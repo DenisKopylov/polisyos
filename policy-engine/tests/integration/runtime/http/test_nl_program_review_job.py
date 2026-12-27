@@ -128,6 +128,7 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The durable worker keeps whole-program relations attached to the exact request."""
+    from polisyos.runtime.http.services.control import run_lifecycle
     from polisyos.runtime.quality import program_review_source
     from polisyos.scientist.orchestration.llm import simulated_gateway
 
@@ -150,6 +151,11 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
         "build_fixture_identity_claims",
         lambda: principal,
     )
+
+    async def forbid_provider_preflight(**kwargs):
+        raise AssertionError("A local dev review or choice must never preflight a provider")
+
+    monkeypatch.setattr(run_lifecycle, "run_provider_preflight", forbid_provider_preflight)
     cases_by_request = {str(case["request"]): case for case in _CASES}
     compiler_requests: list[str] = []
     original_problem_payload = simulated_gateway._design_problem_payload
@@ -275,6 +281,115 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
                     cell_id=principal.cell_id,
                 )
                 assert terminal.manifest.outputs == [review_ref]
+                # A choice creates a new candidate planning run with the identical
+                # question and inputs. It cannot launch a partial or ambiguous program.
+                choice = {
+                    "parent_job_id": job_id,
+                    "review_ref": progress["program_review_ref"],
+                    "member_ids": ["home_repair", "cash_support"],
+                }
+                if case["case_id"] == "one-of":
+                    choice["member_ids"] = ["cash_support"]
+
+                def submit_choice(key, selected, *, question=raw_request, origin=job_id):
+                    return client.post(
+                        _LAUNCH,
+                        headers={"Idempotency-Key": f"d15-{origin}-{key}"},
+                        json={
+                            **_ordinary_request(selected_snapshot),
+                            "request": question,
+                            "context": {"program_review_choice": selected},
+                        },
+                    )
+
+                child_id = None
+                if not case["complete_options"]:
+                    refused = submit_choice("unresolved", choice)
+                    assert refused.status_code == 422, refused.text
+                    assert "nl_program_choice_not_admitted" in refused.text
+                else:
+                    invalid = (
+                        ["home_repair"]
+                        if case["case_id"] == "all-of"
+                        else ["home_repair", "cash_support"]
+                    )
+                    for name, modified in (
+                        ("split", {**choice, "member_ids": invalid}),
+                        ("foreign", {**choice, "parent_job_id": "not-the-origin"}),
+                        ("unknown", {**choice, "member_ids": ["not-a-lever"]}),
+                    ):
+                        refused = submit_choice(name, modified)
+                        assert refused.status_code == 422, refused.text
+                        assert "nl_program_choice_not_admitted" in refused.text
+                    changed = submit_choice("question", choice, question=raw_request + " Revised.")
+                    assert changed.status_code == 422, changed.text
+                    child = submit_choice("selected", choice)
+                    assert child.status_code == 200, child.text
+                    child_id = child.json()["job_id"]
+                    assert child_id != job_id
+                    assert submit_choice("selected", choice).json()["job_id"] == child_id
+                    assert (
+                        dispatch_one_control_job(
+                            store=queue,
+                            handler=service._process_control_job,
+                            expected_job_id=child_id,
+                        )
+                        == child_id
+                    )
+                    child_job = queue.get_job(child_id)
+                    assert child_job is not None and child_job.state == "completed", (
+                        None if child_job is None else child_job.error_message
+                    )
+                    assert child_job.run_id != job.run_id
+                    child_progress = client.get(f"/api/v1/control/jobs/{child_id}").json()[
+                        "progress"
+                    ]
+                    assert child_progress["program_selection_status"] == "selected_for_planning"
+                    assert (
+                        child_progress["program_selection_authority_purpose"]
+                        == "candidate_planning_only"
+                    )
+                    assert child_progress["program_selection_choice"] == choice
+                    assert child_progress["program_selection_relation"] == case["relation"]
+                    assert [
+                        lever["lever_id"] for lever in child_progress["program_selection_levers"]
+                    ] == choice["member_ids"]
+                    assert child_progress["program_selection_ref"]["manifest_profile_sha256"]
+                    assert child_progress["producer_cost_projection_status"] == "reconciled"
+                    assert child_progress["cost_events"] == []
+                    assert all(
+                        child_progress[f"{stage}_status"] == "not_run"
+                        for stage in ("n4", "n5", "n8", "n9", "s8", "simulation", "publication")
+                    )
+                    assert queue.get_job(job_id) == job
+                    if case["case_id"] == "all-of":
+                        # Loss between successful POST and worker lease must not
+                        # allow a second child to reuse the first child's decision.
+                        queued = submit_choice("lost-before-worker", choice)
+                        assert queued.status_code == 200, queued.text
+                        queued_id = queued.json()["job_id"]
+                        assert queued_id != child_id
+                        with tenant_scope(
+                            None, tenant_id=principal.tenant_id, cell_id=principal.cell_id
+                        ):
+                            path = store._paths(review_ref.artifact_id)[0]
+                            retained = path.with_name(path.name + ".before-worker")
+                            path.rename(retained)
+                            try:
+                                assert (
+                                    dispatch_one_control_job(
+                                        store=queue,
+                                        handler=service._process_control_job,
+                                        expected_job_id=queued_id,
+                                    )
+                                    == queued_id
+                                )
+                            finally:
+                                retained.rename(path)
+                        failed = queue.get_job(queued_id)
+                        assert failed is not None and failed.state == "failed"
+                        assert "program_selection_ref" not in failed.progress
+                        assert "program_selection_levers" not in failed.progress
 
                 with tenant_scope(None, tenant_id=principal.tenant_id, cell_id=principal.cell_id):
                     reviewed = program_review_source.read_program_review_source(
@@ -350,6 +465,15 @@ def test_ordinary_nl_worker_persists_and_reopens_composition_reviews(
                             assert "program_review_group_member_ids" not in withdrawn
                             assert "program_review_unresolved_member_ids" not in withdrawn
                             assert "cost_events" not in withdrawn
+                            if child_id is not None:
+                                missing = client.get(f"/api/v1/control/jobs/{child_id}")
+                                assert missing.status_code == 200
+                                cut = missing.json()["progress"]
+                                assert cut["program_selection_status"] == "not_established"
+                                assert "program_selection_levers" not in cut
+                                assert "program_selection_choice" not in cut
+                                assert "program_selection_ref" not in cut
+                                assert submit_choice("withdrawn", choice).status_code == 422
                         finally:
                             held.rename(body_path)
                         restored = client.get(f"/api/v1/control/jobs/{job_id}")

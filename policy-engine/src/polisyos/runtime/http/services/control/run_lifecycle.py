@@ -16183,7 +16183,15 @@ class ControlPlaneService(
             record.progress.get("stage") == "program_composition_review"
             or record.progress.get("program_review_ref") is not None
         )
-        if not program_terminal and not record.progress.get("candidate_proposal_ref"):
+        selection_terminal = (
+            record.progress.get("stage") == "program_composition_selection"
+            or record.progress.get("program_selection_ref") is not None
+        )
+        if (
+            not program_terminal
+            and not selection_terminal
+            and not record.progress.get("candidate_proposal_ref")
+        ):
             if self._local_paid_methodjob_profile is not None and record.progress.get(
                 "compiled_recursive_generation_cycle_artifact_ref"
             ):
@@ -16204,8 +16212,12 @@ class ControlPlaneService(
 
         progress = dict(record.progress)
         for key in tuple(progress):
-            if key.startswith("program_review_"):
+            if key.startswith(("program_review_", "program_selection_")):
                 progress.pop(key)
+        selection_view: dict[str, object] | None = None
+        if selection_terminal:
+            progress["program_selection_status"] = "not_established"
+            progress["program_selection_limitation_code"] = "program_selection_source_unavailable"
         if program_terminal:
             progress.update(
                 program_review_status="not_established",
@@ -16258,7 +16270,22 @@ class ControlPlaneService(
                 raise ValueError("producer_cost_core_execution_profile_mismatch")
             from polisyos.runtime.quality.program_composition import candidate_program_review
 
-            if program_terminal:
+            if selection_terminal:
+                selected = ArtifactRef.model_validate(record.progress.get("program_selection_ref"))
+                if (
+                    program_terminal
+                    or record.progress.get("stage") != "program_composition_selection"
+                    or record.progress.get("execution_intent_band") != "candidate_only"
+                    or terminal.manifest.outputs != [selected]
+                    or record.progress.get("candidate_proposal_ref") is not None
+                    or record.progress.get("capacity_candidate_handoff_ref") is not None
+                ):
+                    raise ValueError("program_selection_terminal_mismatch")
+                selection_view = self._read_program_selection_progress(
+                    record, scope, payload, selected=selected, core_run_id=terminal.run_id
+                )
+                selected_events = ()
+            elif program_terminal:
                 from polisyos.runtime.quality.program_review_source import (
                     read_program_review_source,
                 )
@@ -16364,6 +16391,10 @@ class ControlPlaneService(
             }
             if set(basis) != set(current_records):
                 raise ValueError("producer_cost_dispatch_basis_incomplete")
+            # A planning choice has no provider work at admission or in any
+            # worker attempt. Never filter away an unexpected preflight charge.
+            if selection_terminal and records:
+                raise ValueError("program_selection_unexpected_producer_call")
             for event_id, intent in basis.items():
                 actual = current_records[event_id]
                 if (
@@ -16397,6 +16428,9 @@ class ControlPlaneService(
                 "producer_ledger_reconciliation_failed"
             )
         else:
+            if selection_view is not None:
+                progress.pop("program_selection_limitation_code", None)
+                progress.update(selection_view)
             progress["cost_events"] = events
             progress["producer_cost_projection_status"] = "reconciled"
             progress["producer_cost_basis"] = "core_trace_producer_intents"
@@ -22364,6 +22398,36 @@ class ControlPlaneService(
                 != tuple(sorted(policy.actor.get("roles", ())))
             ):
                 raise ValueError("nl_route_authorization_actor_binding_mismatch")
+        from polisyos.runtime.quality.program_review_source import (
+            PROGRAM_CHOICE_KEY,
+            ProgramReviewChoice,
+        )
+
+        if PROGRAM_CHOICE_KEY in request.context:
+            try:
+                if (
+                    principal is None
+                    or not principal.authenticated
+                    or not principal.tenant_id
+                    or not principal.cell_id
+                    or not principal.subject
+                    or policy.effective_profile != "dev"
+                    or policy.effective_profile
+                    in CONTROL_PRE_ADMISSION_SETTLEMENT_REQUIRED_PROFILES
+                ):
+                    raise ValueError("program_choice_authenticated_dev_scope_required")
+                self._resolve_program_review_choice(
+                    choice=ProgramReviewChoice.model_validate(request.context[PROGRAM_CHOICE_KEY]),
+                    request_snapshot=request_snapshot,
+                    tenant_id=principal.tenant_id,
+                    cell_id=principal.cell_id,
+                    actor_subject=principal.subject,
+                )
+            except (KeyError, OSError, PermissionError, RuntimeError, TypeError, ValueError) as exc:
+                raise unprocessable_entity(
+                    "Select one complete option of the current review for this exact request.",
+                    code="nl_program_choice_not_admitted",
+                ) from exc
         provider_preflight_payload: dict[str, Any] | None = None
         diagnostic_registry: DiagnosticEventTypeRegistry | None = None
         pre_admission_attempt_id: str | None = None

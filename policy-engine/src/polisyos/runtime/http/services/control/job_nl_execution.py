@@ -37,6 +37,7 @@ if TYPE_CHECKING:
         ControlJobPauseRequest,
         ControlJobResponse,
         ControlJobResumeRequest,
+        DataSourceBinding,
     )
     from polisyos.core.llm import LLMProducerIntent
     from polisyos.core.security import AccessScope
@@ -70,6 +71,11 @@ if TYPE_CHECKING:
     )
     from polisyos.runtime.quality.joint_simulation_horizon import JointSimulationRequest
     from polisyos.runtime.quality.problem_framing import ProblemFramingSelectionRequest
+    from polisyos.runtime.quality.program_composition import CandidateProgramReview
+    from polisyos.runtime.quality.program_review_source import (
+        ProgramReviewChoice,
+        ProgramReviewSource,
+    )
 
     from .job_nl_context import _ControlNLJobContext
 
@@ -756,10 +762,237 @@ class ControlNLJobExecutionMixin:
             candidate_context.pop(CAPACITY_CANDIDATE_CONTEXT_KEY, None)
         return _CapacityCandidateInput(selection, framing, snapshot_ref)
 
+    def _resolve_program_review_choice(
+        self,
+        *,
+        choice: ProgramReviewChoice,
+        request_snapshot: object,
+        tenant_id: str,
+        cell_id: str,
+        actor_subject: str,
+    ) -> ProgramReviewSource:
+        """Reopen a completed, actor-owned review for the identical planning request."""
+        from polisyos.core.canon import to_canonical_bytes
+        from polisyos.runtime.http.services.adapters.core_run import (
+            load_completed_control_job_core_run_source,
+        )
+        from polisyos.runtime.quality.program_review_source import (
+            PROGRAM_CHOICE_KEY,
+            read_program_review_source,
+        )
+
+        from .job_attempt_publication import _validate_nl_request_snapshot
+
+        if not all((tenant_id, cell_id, actor_subject)) or not isinstance(request_snapshot, dict):
+            raise ValueError("program_choice_owner_missing")
+        request = request_snapshot.get("request")
+        if not isinstance(request, dict) or not isinstance(request.get("context"), dict):
+            raise ValueError("program_choice_request_missing")
+        original_context = dict(request["context"])
+        declared = original_context.pop(PROGRAM_CHOICE_KEY, None)
+        if to_canonical_bytes(declared) != to_canonical_bytes(choice.model_dump(mode="json")):
+            raise ValueError("program_choice_request_mismatch")
+        original_snapshot = {
+            **request_snapshot,
+            "request": {**request, "context": original_context},
+        }
+        parent = self._control_store.get_job(choice.parent_job_id)
+        if (
+            parent is None
+            or parent.job_id != choice.parent_job_id
+            or parent.kind != "natural_language_run"
+            or parent.state != "completed"
+            or not parent.run_id
+            or parent.submitted_by != actor_subject
+            or parent.effective_execution_profile != "dev"
+            or parent.progress.get("stage") != "program_composition_review"
+            or parent.progress.get("execution_intent_band") != "candidate_only"
+            or parent.progress.get("program_review_ref")
+            != choice.review_ref.model_dump(mode="json")
+        ):
+            raise ValueError("program_choice_parent_unavailable")
+        scope = self._control_store.historical_completed_job_execution_scope(
+            job_id=parent.job_id, expected_run_id=parent.run_id
+        )
+        if (
+            scope.status != "established"
+            or not scope.actor_authenticated
+            or (scope.tenant_id, scope.cell_id, scope.actor_subject)
+            != (tenant_id, cell_id, actor_subject)
+        ):
+            raise ValueError("program_choice_parent_scope_changed")
+        payload = self._load_control_nl_job_payload(parent)
+        receipt = payload.get("nl_authorization_receipt")
+        if not isinstance(receipt, dict):
+            raise ValueError("program_choice_parent_authorization_missing")
+        _validate_nl_request_snapshot(payload, receipt)
+        if to_canonical_bytes(payload.get("nl_request_snapshot")) != to_canonical_bytes(
+            original_snapshot
+        ):
+            raise ValueError("program_choice_request_changed")
+        created = self._control_store.get_job_created_event_payload(parent.job_id)
+        if not isinstance(created, dict):
+            raise ValueError("program_choice_parent_creation_missing")
+        self._require_job_source_binding(scope, created.get("source_use_binding"))
+        terminal = load_completed_control_job_core_run_source(
+            store=self._artifact_store,
+            core_runs_root=self._core_runs_root,
+            job=parent,
+            expected_control_run_id=parent.run_id,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+        )
+        if terminal.manifest.outputs != [choice.review_ref] or (
+            terminal.manifest.execution_profile != parent.effective_execution_profile
+        ):
+            raise ValueError("program_choice_terminal_mismatch")
+        source = read_program_review_source(
+            self._artifact_store,
+            choice.review_ref,
+            job_id=parent.job_id,
+            run_id=parent.run_id,
+            core_run_id=terminal.run_id,
+            attempt=parent.attempt,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            raw_request=request["request"],
+        )
+        choice.require_complete(source)
+        return source
+
+    def _read_program_selection_progress(
+        self,
+        record: ControlJobRecord,
+        scope: ControlJobExecutionScope,
+        payload: dict[str, object],
+        *,
+        selected: ArtifactRef,
+        core_run_id: str,
+    ) -> dict[str, object]:
+        """Recompute a whole-option view from both runs, never from cached progress."""
+        from polisyos.runtime.quality.program_review_source import (
+            PROGRAM_CHOICE_KEY,
+            ProgramReviewChoice,
+            read_program_selection_source,
+        )
+
+        from .job_attempt_publication import _validate_nl_request_snapshot
+
+        raw_context = payload.get("context")
+        receipt = payload.get("nl_authorization_receipt")
+        question = payload.get("request")
+        if (
+            not isinstance(raw_context, dict)
+            or not isinstance(receipt, dict)
+            or not isinstance(question, str)
+            or record.effective_execution_profile != "dev"
+            or not record.run_id
+            or not scope.actor_authenticated
+            or not scope.actor_subject
+            or not scope.tenant_id
+            or not scope.cell_id
+            or scope.actor_subject != record.submitted_by
+        ):
+            raise ValueError("program_selection_scope_invalid")
+        _validate_nl_request_snapshot(payload, receipt)
+        choice = ProgramReviewChoice.model_validate(raw_context.get(PROGRAM_CHOICE_KEY))
+        parent = self._resolve_program_review_choice(
+            choice=choice,
+            request_snapshot=payload.get("nl_request_snapshot"),
+            actor_subject=scope.actor_subject,
+            tenant_id=scope.tenant_id,
+            cell_id=scope.cell_id,
+        )
+        source = read_program_selection_source(
+            self._artifact_store,
+            selected,
+            choice=choice,
+            parent=parent,
+            actor_subject=scope.actor_subject,
+            job_id=record.job_id,
+            run_id=record.run_id,
+            core_run_id=core_run_id,
+            attempt=record.attempt,
+            tenant_id=scope.tenant_id,
+            cell_id=scope.cell_id,
+            raw_request=question,
+        )
+        return {
+            "program_selection_status": "selected_for_planning",
+            "program_selection_authority_purpose": source.authority_purpose,
+            "program_selection_ref": selected.model_dump(mode="json"),
+            "program_selection_choice": source.choice.model_dump(mode="json"),
+            "program_selection_relation": parent.review.relation,
+            "program_selection_levers": [
+                lever.model_dump(mode="json") for lever in source.selected_levers
+            ],
+        }
+
+    def _complete_nl_program_choice(
+        self,
+        context: _ControlNLJobContext,
+        choice: ProgramReviewChoice,
+    ) -> None:
+        """Keep an explicit whole option in a distinct planning run, with no model call."""
+        from polisyos.runtime.quality.program_review_source import write_program_selection_source
+
+        scope, job = context.execution_scope, context.job
+        request = context.payload.get("request")
+        if (
+            context.intent_band is not ExecutionIntentBand.CANDIDATE_ONLY
+            or job.effective_execution_profile != "dev"
+            or scope.status != "established"
+            or not scope.actor_authenticated
+            or not scope.tenant_id
+            or not scope.cell_id
+            or not scope.actor_subject
+            or not job.run_id
+            or not context.core_run_id
+            or not isinstance(request, str)
+        ):
+            raise ValueError("program_choice_candidate_scope_required")
+        self._require_current_generation_job_attempt(job)
+        with self._nl_producer_scope(context, data_source=None, planning_only=True):
+            parent = self._resolve_program_review_choice(
+                choice=choice,
+                request_snapshot=context.payload.get("nl_request_snapshot"),
+                tenant_id=scope.tenant_id,
+                cell_id=scope.cell_id,
+                actor_subject=scope.actor_subject,
+            )
+            ref = write_program_selection_source(
+                self._artifact_store,
+                choice=choice,
+                parent=parent,
+                actor_subject=scope.actor_subject,
+                job_id=job.job_id,
+                run_id=job.run_id,
+                core_run_id=context.core_run_id,
+                attempt=job.attempt,
+                tenant_id=scope.tenant_id,
+                cell_id=scope.cell_id,
+                raw_request=request,
+            )
+        self._publish_program_planning_result(context, ref, selection=True)
+
     def _execute_control_nl_job(
         self, context: _ControlNLJobContext
     ) -> CompiledRecursiveGenerationCycleRun | None:
         """Compile one admitted NL job and persist any terminal candidate lane."""
+        from polisyos.runtime.quality.program_review_source import (
+            PROGRAM_CHOICE_KEY,
+            ProgramReviewChoice,
+        )
+
+        raw_context = context.payload.get("context")
+        if isinstance(raw_context, dict) and PROGRAM_CHOICE_KEY in raw_context:
+            choice = ProgramReviewChoice.model_validate(raw_context[PROGRAM_CHOICE_KEY])
+            self._persist_current_nl_owner_projection(context)
+            with self._guard_nl_source_use(
+                context, for_model=False, selected_dependency_refs=(choice.review_ref,)
+            ):
+                self._complete_nl_program_choice(context, choice)
+            return None
         capacity_candidate = self._select_nl_capacity_candidate(context)
         reviewed_factual_measure = self._selected_nl_reviewed_factual_measure(context)
         resume = None
@@ -1639,6 +1872,99 @@ class ControlNLJobExecutionMixin:
                 expected_run_binding=context.producer_run_binding,
             )
 
+    @contextmanager
+    def _nl_producer_scope(
+        self,
+        context: _ControlNLJobContext,
+        *,
+        data_source: DataSourceBinding | None,
+        planning_only: bool = False,
+    ) -> Iterator[None]:
+        """Record a closed admission interval even for a planning-only, zero-call job."""
+        from polisyos.runtime.http.resilience import run_guarded_dependency_operation
+        from polisyos.runtime.http.services.control.nl_pipeline import (
+            _nl_snapshot_cache_reuse_binding,
+        )
+        from polisyos.runtime.http.services.control.producer_basis import (
+            _ControlJobProducerIntent,
+            control_job_producer_basis_scope,
+        )
+        from polisyos.scientist.orchestration.llm.factory import _gateway_cache_reuse_scope
+
+        if context.core_run_context is None or context.producer_run_binding is None:
+            raise ValueError("nl_producer_ownership_not_established")
+        job = context.job
+        cache_authorizer = (
+            None if planning_only else getattr(self, "_llm_cache_reuse_authorizer", None)
+        )
+        cache_principal, cache_context = _nl_snapshot_cache_reuse_binding(
+            data_source=data_source,
+            execution_scope=context.execution_scope,
+            artifact_store=self._artifact_store,
+            authorizer=cache_authorizer,
+        )
+
+        def bounded_operation[T](operation: Callable[[], T]) -> T:
+            return run_guarded_dependency_operation(self._control_store, operation)
+
+        def validate_current_admission() -> None:
+            if planning_only:
+                raise ValueError("program_choice_model_call_forbidden")
+            bounded_operation(
+                lambda: self._control_store.verify_llm_producer_admission(
+                    expected=context.admission
+                )
+            )
+            with self._guard_nl_source_use(context, for_model=True):
+                pass
+
+        def persist_producer_intent(source: _ControlJobProducerIntent) -> ArtifactRef:
+            actual_binding = source.begin_receipt.run_binding
+            if actual_binding is None:
+                raise ValueError("producer_basis_actual_binding_missing")
+            return self._put_json_artifact_ref(
+                source.model_dump(mode="json"),
+                kind=source.ARTIFACT_KIND,
+                schema_name=source.ARTIFACT_SCHEMA_NAME,
+                schema_version=source.ARTIFACT_SCHEMA_VERSION,
+                tenant_context=ArtifactTenantContextInfo(
+                    tenant_id=actual_binding.tenant_id,
+                    cell_id=actual_binding.cell_id,
+                ),
+            )
+
+        def readback_producer_intent(intent: LLMProducerIntent) -> object:
+            return bounded_operation(
+                lambda: self._llm_producer_settlement_store.resolve_producer_event_safe(
+                    intent.event_id, expected_binding_digest=intent.binding_digest
+                )
+            )
+
+        producer_basis_scope = control_job_producer_basis_scope(
+            context=context.core_run_context,
+            run_binding=context.producer_run_binding,
+            attempt=context.admission.attempt,
+            persist=persist_producer_intent,
+            readback=readback_producer_intent,
+        )
+        with (
+            context.producer_run_binding_scope,
+            producer_basis_scope as producer_basis,
+            _gateway_cache_reuse_scope(
+                authorizer=cache_authorizer,
+                principal=cache_principal,
+                context=cache_context,
+                cache=None if planning_only else getattr(self, "_llm_prompt_cache", None),
+                run_id=str(job.run_id),
+                settlement_store=self._llm_producer_settlement_store,
+                reuse_guard=bounded_operation,
+                validate_admission=validate_current_admission,
+                intent_observer=producer_basis.observe,
+                on_close=producer_basis.close_admission,
+            ),
+        ):
+            yield
+
     def _compile_control_nl_job(
         self,
         context: _ControlNLJobContext,
@@ -1659,22 +1985,13 @@ class ControlNLJobExecutionMixin:
             MeasurementRootDataSnapshotLineage,
         )
         from polisyos.core.contracts.control import DataSourceBinding
-        from polisyos.runtime.http.resilience import run_guarded_dependency_operation
         from polisyos.runtime.http.services.control.nl_pipeline import (
             NaturalLanguagePipelineRefusalError,
-            _nl_snapshot_cache_reuse_binding,
-        )
-        from polisyos.runtime.http.services.control.producer_basis import (
-            _ControlJobProducerIntent,
-            control_job_producer_basis_scope,
         )
         from polisyos.runtime.quality.recursive_generation_cycle import (
             RecursiveCycleBudget,
         )
         from polisyos.scientist import BudgetState
-        from polisyos.scientist.orchestration.llm.factory import (
-            _gateway_cache_reuse_scope,
-        )
 
         if (
             context.execution_scope.status != "established"
@@ -1712,7 +2029,6 @@ class ControlNLJobExecutionMixin:
         recursive_leaf_context_owner = context.recursive_leaf_context_owner
         evaluation_safety = context.evaluation_safety
         trusted_source_context = context.trusted_source_context
-        producer_run_binding_scope = context.producer_run_binding_scope
         producer_run_binding = context.producer_run_binding
 
         from polisyos.runtime.quality.data_forge_binding import (
@@ -1768,47 +2084,6 @@ class ControlNLJobExecutionMixin:
             execution_scope=context.execution_scope,
             selected_data_snapshot_ref=selected_data_snapshot_ref,
         )
-        cache_authorizer = getattr(self, "_llm_cache_reuse_authorizer", None)
-        cache_principal, cache_context = _nl_snapshot_cache_reuse_binding(
-            data_source=data_source,
-            execution_scope=context.execution_scope,
-            artifact_store=self._artifact_store,
-            authorizer=cache_authorizer,
-        )
-
-        def bounded_operation[T](operation: Callable[[], T]) -> T:
-            return run_guarded_dependency_operation(self._control_store, operation)
-
-        def validate_current_admission() -> None:
-            bounded_operation(
-                lambda: self._control_store.verify_llm_producer_admission(
-                    expected=context.admission
-                )
-            )
-            with self._guard_nl_source_use(context, for_model=True):
-                pass
-
-        def persist_producer_intent(source: _ControlJobProducerIntent) -> ArtifactRef:
-            actual_binding = source.begin_receipt.run_binding
-            if actual_binding is None:
-                raise ValueError("producer_basis_actual_binding_missing")
-            return self._put_json_artifact_ref(
-                source.model_dump(mode="json"),
-                kind=source.ARTIFACT_KIND,
-                schema_name=source.ARTIFACT_SCHEMA_NAME,
-                schema_version=source.ARTIFACT_SCHEMA_VERSION,
-                tenant_context=ArtifactTenantContextInfo(
-                    tenant_id=actual_binding.tenant_id,
-                    cell_id=actual_binding.cell_id,
-                ),
-            )
-
-        def readback_producer_intent(intent: LLMProducerIntent) -> object:
-            return bounded_operation(
-                lambda: self._llm_producer_settlement_store.resolve_producer_event_safe(
-                    intent.event_id, expected_binding_digest=intent.binding_digest
-                )
-            )
 
         def advisory_preparer_for_domain(
             domain: str,
@@ -1833,29 +2108,7 @@ class ControlNLJobExecutionMixin:
             joint_request_payload_ref = ArtifactRef.model_validate(raw_ref)
             if str(joint_request_payload_ref.artifact_id) != job.payload_ref:
                 raise ValueError("authored_joint_request_selected_queue_mismatch")
-        producer_basis_scope = control_job_producer_basis_scope(
-            context=context.core_run_context,
-            run_binding=context.producer_run_binding,
-            attempt=context.admission.attempt,
-            persist=persist_producer_intent,
-            readback=readback_producer_intent,
-        )
-        with (
-            producer_run_binding_scope,
-            producer_basis_scope as producer_basis,
-            _gateway_cache_reuse_scope(
-                authorizer=cache_authorizer,
-                principal=cache_principal,
-                context=cache_context,
-                cache=getattr(self, "_llm_prompt_cache", None),
-                run_id=str(job.run_id),
-                settlement_store=self._llm_producer_settlement_store,
-                reuse_guard=bounded_operation,
-                validate_admission=validate_current_admission,
-                intent_observer=producer_basis.observe,
-                on_close=producer_basis.close_admission,
-            ),
-        ):
+        with self._nl_producer_scope(context, data_source=data_source):
             continuation = (
                 {"candidate_n5_resume": candidate_n5_resume}
                 if candidate_n5_resume is not None
@@ -1980,6 +2233,27 @@ class ControlNLJobExecutionMixin:
             or source.nl_preflight_cost_events != compiled.nl_preflight_cost_events
         ):
             raise ValueError("program_review_source_selection_changed")
+        self._publish_program_planning_result(context, ref, review=source.review)
+
+    def _publish_program_planning_result(
+        self,
+        context: _ControlNLJobContext,
+        ref: ArtifactRef,
+        *,
+        review: CandidateProgramReview | None = None,
+        selection: bool = False,
+    ) -> None:
+        """Publish only a review or an explicit planning choice through the same run owner."""
+        job = context.job
+        scope = context.execution_scope
+        if (
+            selection != (review is None)
+            or not job.run_id
+            or not context.core_run_id
+            or context.recursive_budget_resolution is None
+        ):
+            raise ValueError("program_planning_owner_missing")
+        self._require_current_generation_job_attempt(job)
         manifest = self._publish_generation_run(
             job=job,
             payload=context.payload,
@@ -1988,7 +2262,22 @@ class ControlNLJobExecutionMixin:
             run_context=context.core_run_context,
             proposal_ref=ref,
         )
-        review = source.review
+        planning = (
+            {
+                "stage": "program_composition_selection",
+                "limitation_code": "program_selection_planning_only",
+                "program_selection_ref": ref.model_dump(mode="json"),
+            }
+            if review is None
+            else {
+                "stage": "program_composition_review",
+                "limitation_code": "program_composition_review_required",
+                "program_review_ref": ref.model_dump(mode="json"),
+                "program_review_status": review.status,
+                "program_review_relation": review.relation,
+                "program_review_option_count": len(review.complete_options()),
+            }
+        )
         progress = {
             "state": "completed",
             "phase": "natural_language_run",
@@ -1997,13 +2286,8 @@ class ControlNLJobExecutionMixin:
             "execution_intent_band": context.intent_band.value,
             "execution_intent_limitation_code": context.execution_intent_limitation,
             "candidate_computation_status": "not_established",
-            "limitation_code": "program_composition_review_required",
-            "stage": "program_composition_review",
             "run_id": job.run_id,
-            "program_review_ref": ref.model_dump(mode="json"),
-            "program_review_status": review.status,
-            "program_review_relation": review.relation,
-            "program_review_option_count": len(review.complete_options()),
+            **planning,
             "candidate_proposal_ref": None,
             "n4_status": "not_run",
             "n5_status": "not_run",

@@ -261,6 +261,68 @@ def test_concrete_alias_is_certified_specialization() -> None:
     assert _axis_relations(cert)["params"] == "narrower"
 
 
+@pytest.mark.parametrize(
+    ("params", "valid"),
+    [
+        ({"budget": 10, "rate": "0.08"}, True),
+        ({"rate": 0.08, "budget": 10}, True),
+        ({"budget": 0.08}, False),
+        ({"budget": 0.08, "rate": 0.51}, False),
+        ({"budget": 0.08, "rate": True}, False),
+        ({"budget": 0.08, "rate": "NaN"}, False),
+        ({"budget": 0.08, "rate": "0.0_8"}, False),
+        ({"budget": 0.08, "rate": "0.500000000000000001"}, False),
+    ],
+)
+def test_named_operator_range_binds_its_own_value_in_solver_and_axes(
+    params: dict[str, object], valid: bool
+) -> None:
+    reference = _reference(rate_path="params.rate")
+    proposal = _synonym_probe()
+    signature = proposal["signature"]
+    assert isinstance(signature, dict)
+    signature.update(params=params, x_do=params)
+    certificate = GroundingRelationEngine(reference).certificate_for(
+        proposal, proposal_id="rate-with-independent-cost"
+    )
+    if valid:
+        assert certificate.solver_status == "SAT"
+        assert certificate.selected_relation == "certified-specialization"
+        assert _axis_relations(certificate)["params"] == "narrower"
+        assert _axis_relations(certificate)["do_value"] == "narrower"
+    else:
+        assert certificate.solver_status == "UNSAT"
+        assert certificate.selected_relation == "blocked"
+        assert certificate.unsat_core_if_any
+
+
+def test_named_range_does_not_guess_a_leaf_or_reinterpret_a_legacy_edge() -> None:
+    check = grounding_owner._params_in_operator_schema
+    nested = _reference(rate_path="params.policy.rate")
+    assert check(nested, "tax_relief_rate", {"policy": {"rate": 0.3}, "budget": 10})
+    assert not check(nested, "tax_relief_rate", {"rate": 0.3, "policy": {"rate": 0.7}})
+    assert not check(nested, "tax_relief_rate", {"rate": 0.3})
+    assert not check(_reference(), "tax_relief_rate", {"rate": 0.3, "budget": 10})
+
+
+def test_named_operator_direction_and_integral_type_ignore_unrelated_budget() -> None:
+    signature = grounding_owner._signature_from_intervention_atom(
+        {
+            "operator_kind": "tax_relief_rate",
+            "target_world_slots": ["global.tax_rate"],
+            "direct_effect_bundle": {"params": {"budget": -30, "rate": "0.08"}},
+        },
+        reference=_reference(rate_path="params.rate"),
+        disable_alias_resolution=False,
+    )
+    assert signature.sign == "increase"
+    assert signature.params == {"budget": -30, "rate": "0.08"}
+    domain = {"kind": "range", "value_type": "integer", "min_value": 0, "max_value": 10}
+    for value in (1.0, "1", True, None):
+        assert grounding_owner._named_range_value({"n": value}, domain, "params.n") is None
+    assert grounding_owner._named_range_value({"n": 1}, domain, "params.n") == 1
+
+
 def test_false_analog_is_vetoed_not_bound() -> None:
     cert = _engine().certificate_for(_false_analog_probe(), proposal_id="unit-false")
 
@@ -544,9 +606,11 @@ def _selected_tied_semantics(
     )
 
 
-def _reference() -> CredalReference:
+def _reference(*, rate_path: str | None = None) -> CredalReference:
     edges = [
-        _operator_edge("tax_relief_rate", minimum=0.0, maximum=0.5, unit="ratio"),
+        _operator_edge(
+            "tax_relief_rate", minimum=0.0, maximum=0.5, unit="ratio", param_path=rate_path
+        ),
         _target_edge("tax_relief_rate", "global.tax_rate"),
         _lex_edge("tax_relief_statute", "tax_relief_rate"),
         _operator_edge("budget_allocation_multiplier", minimum=0.0, maximum=2.0, unit="ratio"),
@@ -593,6 +657,7 @@ def _operator_edge(
     minimum: float,
     maximum: float,
     unit: str,
+    param_path: str | None = None,
 ) -> CredalReferenceEdge:
     return CredalReferenceEdge(
         modality="L6_KNOB_OPERATOR",
@@ -603,6 +668,7 @@ def _operator_edge(
                 "fixed",
                 {
                     "operator_kind": op,
+                    **({"param_path": param_path} if param_path is not None else {}),
                     "parameter_domain": {
                         "kind": "range",
                         "max_value": maximum,

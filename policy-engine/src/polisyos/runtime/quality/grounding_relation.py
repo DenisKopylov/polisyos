@@ -14,6 +14,7 @@ import re
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from pydantic import (
@@ -1127,6 +1128,8 @@ def _reference_atoms_from_cg0(
         explicit_slots = tuple(_string_list(target_value.get("target_world_slots")))
         domain = _mapping(op_value.get("parameter_domain"))
         candidate_domain = _materialize_reference_mapping(domain)
+        if "param_path" in op_value:
+            candidate_domain["param_path"] = op_value["param_path"]
         target_slots = tuple(
             slot
             for slot in selected_writable_slots
@@ -1288,11 +1291,20 @@ def _signature_from_intervention_atom(
     functional = _canonical_estimand(_text(estimand.get("functional"))) or _text(
         estimand.get("target_kind")
     )
+    direction_params = _mapping(direct.get("params"))
+    if reference is not None:
+        edge = reference.essential_edges.get(("L6_KNOB_OPERATOR", op))
+        operator = _first_completion_value(edge) if edge is not None else {}
+        if "param_path" in operator:
+            value = _named_range_value(
+                direction_params, _mapping(operator.get("parameter_domain")), operator["param_path"]
+            )
+            direction_params = {"control": value}
     return MechanisticSignature(
         op=op or None,
         X_do=targets,
         x_do=x_do,
-        sign=_sign_from_params(_mapping(direct.get("params"))) or _default_sign_for_operator(op),
+        sign=_sign_from_params(direction_params) or _default_sign_for_operator(op),
         params=dict(_mapping(direct.get("params"))),
         scope=_scope_from_atom(atom) or (targets and _scope_for_slot(targets[0])),
         unit=_text(estimand.get("unit_id"))
@@ -2343,6 +2355,46 @@ def _law_token_operator_targets(
     return pairs
 
 
+def _named_range_value(
+    params: Mapping[str, Any], domain: Mapping[str, Any], param_path: object
+) -> Decimal | None:
+    """Check one shadow signature coordinate, without admitting an L6 lever.
+
+    IR ParamValue rejects binary floats and serializes decimal values as text.
+    Compare the original decimal exactly before any owner-side conversion.
+    Integer controls still require an integer, including on the wire.
+    """
+    if not isinstance(param_path, str):
+        return None
+    raw: object = params
+    for part in param_path.removeprefix("params.").split("."):
+        if not part or not isinstance(raw, Mapping) or part not in raw:
+            return None
+        raw = raw[part]
+    if isinstance(raw, bool) or not isinstance(raw, (str, int, float, Decimal)):
+        return None
+    if domain.get("kind") != "range":
+        return None
+    kind = str(domain.get("value_type", "")).casefold()
+    if kind not in {"float", "number", "numeric", "int", "integer"}:
+        return None
+    try:
+        lower = Decimal(str(domain.get("min_value")))
+        upper = Decimal(str(domain.get("max_value")))
+        value = Decimal(str(raw))
+    except InvalidOperation:
+        return None
+    if not all(number.is_finite() for number in (lower, upper, value)):
+        return None
+    if kind in {"int", "integer"} and not isinstance(raw, int):
+        return None
+    if isinstance(raw, str) and not re.fullmatch(
+        r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]+)?", raw
+    ):
+        return None
+    return value if lower <= value <= upper else None
+
+
 def _params_in_operator_schema(
     reference: CredalReference,
     op: str,
@@ -2351,7 +2403,10 @@ def _params_in_operator_schema(
     edge = reference.essential_edges.get(("L6_KNOB_OPERATOR", _canonical_operator(op)))
     if edge is None:
         return False
-    domain = _mapping(_first_completion_value(edge).get("parameter_domain"))
+    operator = _first_completion_value(edge)
+    domain = _mapping(operator.get("parameter_domain"))
+    if "param_path" in operator:
+        return _named_range_value(params, domain, operator["param_path"]) is not None
     minimum = _float(domain.get("min_value"))
     maximum = _float(domain.get("max_value"))
     numeric_values = [_float(value) for value in params.values()]
@@ -2788,6 +2843,8 @@ def _param_subset(left: object, right: object) -> bool:
     domain = _mapping(right_map.get("domain"))
     if not domain:
         return False
+    if "param_path" in domain:
+        return _named_range_value(left_map, domain, domain["param_path"]) is not None
     minimum = _float(domain.get("min_value"))
     maximum = _float(domain.get("max_value"))
     for value in left_map.values():

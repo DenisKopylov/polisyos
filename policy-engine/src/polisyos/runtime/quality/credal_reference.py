@@ -3476,13 +3476,20 @@ def _iter_l6_owned_edges(
                 refusal_provenance,
             )
             continue
+        # The range applies to the declared control, not every numeric field
+        # accompanying a proposal (for example its separate fiscal budget).
+        operator_value: dict[str, Any] = {
+            "operator_kind": resolved.operator_kind,
+            "parameter_domain": resolved.domain.model_dump(mode="json"),
+        }
+        if resolved.domain.kind == "range":
+            param_path = raw_knob.get("param_path") or raw_knob.get("param_id")
+            if isinstance(param_path, str) and param_path.strip():
+                operator_value["param_path"] = param_path.strip()
         yield _confirmed_edge(
             "L6_KNOB_OPERATOR",
             str(knob_id),
-            {
-                "operator_kind": resolved.operator_kind,
-                "parameter_domain": resolved.domain.model_dump(mode="json"),
-            },
+            operator_value,
             provenance,
             unit=resolved.domain.unit,
         )

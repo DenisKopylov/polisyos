@@ -1862,19 +1862,22 @@ def test_credal_reference_consumes_bound_layer_vintage_before_first_yield(
     with db_path.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
 
-    unregistered = iter(_iter_l2_edges(tmp_path))
-    try:
-        assert next(unregistered).edge_id == "cause"
-    finally:
-        unregistered.close()
+    from polisyos.runtime.quality.substrate_registry import run_catalog_source_call
+
+    catalog_source = _selected_empty_n4_catalog_source(tmp_path, "vintage-l2")
+
+    def first_edge() -> CredalReferenceEdge:
+        unregistered = iter(_iter_l2_edges(tmp_path))
+        try:
+            return next(unregistered)
+        finally:
+            unregistered.close()
+
+    assert run_catalog_source_call(catalog_source, first_edge).edge_id == "cause"
 
     monkeypatch.setattr(skg_versioning, "_HISTORICAL_SNAPSHOT_SHA256", digest, raising=False)
-    registered = iter(_iter_l2_edges(tmp_path))
-    try:
-        with pytest.raises(ValueError, match="not_reproducible_under_current_rule"):
-            next(registered)
-    finally:
-        registered.close()
+    with pytest.raises(ValueError, match="not_reproducible_under_current_rule"):
+        run_catalog_source_call(catalog_source, first_edge)
 
 
 @pytest.fixture(scope="module")
@@ -3092,7 +3095,13 @@ def test_credal_controlled_synthetic_source_fake_edge_and_removal_fail_closed(
     )
     build_synthetic_academic_skg_source(records=(record,), db_path=db_path)
     assert db_path.is_file()
-    source_edges = tuple(_iter_l2_edges(tmp_path))
+    from polisyos.runtime.quality.substrate_registry import run_catalog_source_call
+
+    catalog_source = _selected_empty_n4_catalog_source(tmp_path, "synthetic-l2")
+    source_edges = run_catalog_source_call(
+        catalog_source,
+        lambda: tuple(_iter_l2_edges(tmp_path)),
+    )
     selected_source_edges = tuple(
         edge for edge in source_edges if edge.provenance.get("owner") == "L2"
     )
@@ -3532,6 +3541,17 @@ def _selected_n4_catalog_source(repo_root: Path, snapshot_root: Path) -> Catalog
     )
 
 
+def _selected_empty_n4_catalog_source(
+    repo_root: Path,
+    snapshot_name: str,
+) -> CatalogServingSourcePaths:
+    root = repo_root.resolve()
+    snapshot_root = root / "snapshots" / snapshot_name
+    database_path = snapshot_root / "datasets" / "graph" / "dataset_catalog.duckdb"
+    _write_n4_catalog(database_path, ())
+    return _selected_n4_catalog_source(root, snapshot_root)
+
+
 def _build_n4_reference_from_selected_catalog(
     monkeypatch: pytest.MonkeyPatch,
     repo_root: Path,
@@ -3694,6 +3714,7 @@ def test_selected_catalog_context_binds_all_alignment_rows_into_kref(
                 "1" * 64,
             ],
         )
+    source_a = _selected_n4_catalog_source(root, root / "snapshots" / "catalog-a")
     reference_a_with_review_basis = _build_n4_reference_from_selected_catalog(
         monkeypatch, root, source_a
     )
@@ -3704,6 +3725,7 @@ def test_selected_catalog_context_binds_all_alignment_rows_into_kref(
             "WHERE dataset_id = 'selected-a' AND raw_variable = 'tax'",
             ['{"review":"two"}', "2" * 64],
         )
+    source_a = _selected_n4_catalog_source(root, root / "snapshots" / "catalog-a")
     reference_a_with_changed_review_basis = _build_n4_reference_from_selected_catalog(
         monkeypatch, root, source_a
     )
@@ -3860,6 +3882,7 @@ def test_empty_selected_catalog_profile_survives_replay_and_present_source_never
     assert replay.to_reference() == empty_reference
 
     # Missing bytes fail at the actual selector, before a source context exists.
+    (root / "snapshots" / "missing").mkdir(parents=True)
     with pytest.raises(ValueError, match="catalog_source_database_missing"):
         _selected_n4_catalog_source(root, root / "snapshots" / "missing")
 
@@ -3889,7 +3912,7 @@ def test_empty_selected_catalog_profile_survives_replay_and_present_source_never
     )
     with pytest.raises(
         ValueError,
-        match="credal_reference_data_forge_catalog_read_failed",
+        match="catalog_read_native_query_unavailable",
     ):
         _build_n4_reference_from_selected_catalog(monkeypatch, root, missing_table_source)
 
@@ -3919,7 +3942,11 @@ def test_l6_intervention_result_union_preserves_typed_edge_and_bounded_lift(
     from polisyos.runtime.quality import credal_reference as owner
     from polisyos.runtime.quality import intervention_substrate as substrate
 
-    knob_entry: dict[str, str | int | float] = {"min": 0.0, "max": 1.0}
+    knob_entry: dict[str, object] = {
+        "min": 0.0,
+        "max": 1.0,
+        "param_path": "params.fixture_value",
+    }
     if case != "malformed":
         knob_entry["type"] = "float"
     knob_dictionary = {"fixture_knob": knob_entry}
@@ -3945,6 +3972,9 @@ def test_l6_intervention_result_union_preserves_typed_edge_and_bounded_lift(
 
     class UnusedLegalStore:
         def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        def close(self) -> None:
             pass
 
     monkeypatch.setattr(knowledge, "LegalKnowledgeStore", UnusedLegalStore)
@@ -4006,6 +4036,15 @@ def test_l6_intervention_result_union_preserves_typed_edge_and_bounded_lift(
         "L6_KNOB_WORLD_SLOT",
     }
     assert {edge.status for edge in edges} == {expected_status}
+    operator_edge = next(edge for edge in edges if edge.modality == "L6_KNOB_OPERATOR")
+    if case == "resolved":
+        assert operator_edge.status == "confirmed"
+        operator_value = operator_edge.admissible_completions[0]
+        assert operator_value.completion_kind == "fixed"
+        assert operator_value.value["param_path"] == knob_entry["param_path"]
+        assert operator_value.value["parameter_domain"]["kind"] == "range"
+        assert operator_value.value["parameter_domain"]["min_value"] == 0.0
+        assert operator_value.value["parameter_domain"]["max_value"] == 1.0
 
     edge_index = {edge.key: edge for edge in edges}
     component_versions = owner._component_versions(
@@ -4606,6 +4645,7 @@ def test_full_kref_build_matches_source_bound_materialized_skg_counterpart(
 
     with duckdb.connect(str(catalog_path)) as connection:
         connection.execute("DELETE FROM ds_variable_alignments WHERE dataset_id = 'dataset-256'")
+    source = _selected_n4_catalog_source(root, snapshot_root)
     after_catalog_tail_removal = build()
     assert after_catalog_tail_removal.reference_hash != streamed.reference_hash
     assert after_catalog_tail_removal.data_forge_catalog_source_profile is not None
@@ -4665,40 +4705,45 @@ def test_selected_catalog_replacement_between_profile_and_edge_pass_fails_closed
     )
     write_catalog(
         replacement_path,
-        (("replacement", "income", "policy.income", "new", 0.95, "N", False, 0.0),),
+        (("replacement", "income", "policy.income", "new", 0.9375, "N", False, 0.0),),
     )
     source = _selected_n4_catalog_source(root, snapshot_root)
+
+    original_hashes: list[str] = []
 
     async def exercise_generation_boundary() -> None:
         with owner._read_data_forge_catalog_source(root) as selected:
             assert selected is not None
-            first_profile = selected.profile
-            assert first_profile.alignment_row_count == 2
+            assert selected.profile.alignment_row_count == 2
+            original_hashes.append(selected.profile.alignment_rows_sha256)
             os.replace(replacement_path, catalog_path)
-            with pytest.raises(
-                ValueError,
-                match="dataset_registry_kref_source_generation_changed",
-            ):
-                tuple(selected.iter_rows())
+            tuple(selected.iter_rows())
 
+    with pytest.raises(ValueError, match="catalog_read_session_stale"):
+        asyncio.run(run_catalog_source_awaitable(source, exercise_generation_boundary()))
+    (first_alignment_hash,) = original_hashes
+
+    replacement_source = _selected_n4_catalog_source(root, snapshot_root)
+
+    async def read_replacement_generation() -> None:
         with owner._read_data_forge_catalog_source(root) as fresh:
             assert fresh is not None
             assert fresh.profile.alignment_row_count == 1
-            assert fresh.profile.alignment_rows_sha256 != (first_profile.alignment_rows_sha256)
+            assert fresh.profile.alignment_rows_sha256 != first_alignment_hash
             assert tuple(fresh.iter_rows()) == (
                 (
                     "replacement",
                     "income",
                     "policy.income",
                     "new",
-                    0.95,
+                    0.9375,
                     "N",
                     False,
                     0.0,
                 ),
             )
 
-    asyncio.run(run_catalog_source_awaitable(source, exercise_generation_boundary()))
+    asyncio.run(run_catalog_source_awaitable(replacement_source, read_replacement_generation()))
 
 
 def test_selected_owner_payload_readers_batch_and_refuse_payload_fetchall(
@@ -4724,6 +4769,8 @@ def test_selected_owner_payload_readers_batch_and_refuse_payload_fetchall(
         def __init__(self) -> None:
             self.read_batches: dict[str, list[list[int]]] = defaultdict(list)
             self.payload_fetchall: list[str] = []
+            self.metadata_fetchall: list[str] = []
+            self.amendment_version_reads = 0
             self.unclassified_fetchmany: list[tuple[str, int, int]] = []
             self.explain_fetchall_count = 0
 
@@ -4734,7 +4781,7 @@ def test_selected_owner_payload_readers_batch_and_refuse_payload_fetchall(
                 return None
             if "ds_variable_alignments" in normalized:
                 return "catalog.alignment"
-            if "ac_causal_claims_raw" in normalized:
+            if "from main.ac_causal_claims_raw" in normalized:
                 return "skg.synthetic_values"
             if "from ac_causal_claims c left join ac_works w" in normalized:
                 return "skg.causal_claim_results"
@@ -4752,6 +4799,8 @@ def test_selected_owner_payload_readers_batch_and_refuse_payload_fetchall(
                 if "select t.threshold_id, f.doc_family_id" in normalized:
                     return "l3.threshold_metadata"
                 return "l3.threshold_rows"
+            if normalized == "select max(effective_from) from lex_amendments":
+                return None
             if "lex_amendments" in normalized:
                 if "select amendment_id, amended_doc_id" in normalized:
                     return "l3.amendment_metadata"
@@ -4798,13 +4847,29 @@ def test_selected_owner_payload_readers_batch_and_refuse_payload_fetchall(
             return rows
 
         def fetchall(self):
-            if self._statement.lstrip().casefold().startswith("explain"):
+            normalized = " ".join(self._statement.casefold().split())
+            if normalized.startswith("explain "):
                 tracker.explain_fetchall_count += 1
+                return self._result.fetchall()
+            if normalized in {
+                "select table_name from information_schema.tables "
+                "where table_catalog=current_database() and table_schema='main' "
+                "and table_name='ac_skg_versions'",
+                "select column_name, data_type, is_nullable, column_default "
+                "from information_schema.columns "
+                "where table_catalog = ? and table_schema = ? and table_name = ? "
+                "order by ordinal_position",
+            }:
+                tracker.metadata_fetchall.append(normalized)
                 return self._result.fetchall()
             tracker.payload_fetchall.append(self._statement)
             raise AssertionError("owner_payload_fetchall_forbidden")
 
         def fetchone(self):
+            if " ".join(self._statement.casefold().split()) == (
+                "select max(effective_from) from lex_amendments"
+            ):
+                tracker.amendment_version_reads += 1
             return self._result.fetchone()
 
         def __getattr__(self, name: str) -> object:
@@ -4880,4 +4945,7 @@ def test_selected_owner_payload_readers_batch_and_refuse_payload_fetchall(
             assert max(nonempty_batches) <= 256, route
     assert tracker.payload_fetchall == []
     assert tracker.unclassified_fetchmany == []
+    assert tracker.amendment_version_reads == 1
+    assert any("information_schema.tables" in query for query in tracker.metadata_fetchall)
+    assert any("information_schema.columns" in query for query in tracker.metadata_fetchall)
     assert tracker.explain_fetchall_count > 0

@@ -1148,6 +1148,31 @@ def test_actual_source_result_owners_preserve_synthetic_candidate_boundary(actua
     assert n4.GenerationUnderAResult.model_validate(result.model_dump(mode="python")) == result
 
 
+def test_mixed_grounding_outcomes_do_not_double_count_the_same_action(actual_n4_source):
+    """Changing one binding outcome cannot manufacture another action."""
+    _, organ = actual_n4_source
+    (bound,) = organ.result.grounding_dispositions
+    assert bound.disposition == "shadow_bound"
+    source = bound.source_intervention
+    assert source is not None
+    renamed = source.model_copy(update={"intervention_id": "same_action_new_name"})
+    unbound = n4.GroundingDispositionRecord(
+        proposal_id=f"gy_n4.{renamed.intervention_id}",
+        source_intervention=renamed,
+        raw_candidate_hash=n4.gy_content_hash(renamed.model_dump(mode="json")),
+        disposition="unknown_blocked",
+        selected_relation="unknown",
+        legacy_exact_match="would_reject",
+        certificate_chain=bound.certificate_chain,
+    )
+    report = n4.measure_generation_diversity(
+        organ.result.candidates, min_required=2, dispositions=(unbound, bound)
+    )
+    assert report.candidate_count == 2 and report.unique_diversity_key_count == 1
+    assert not report.diverse_enough
+    assert unbound.candidate_id is None and unbound.status == "candidate_unverified"
+
+
 def test_actual_source_result_rejects_removed_canonical_ranking(actual_n4_source, monkeypatch):
     """Keeping generated markers cannot replace coverage from the actual ranker."""
     from pathlib import Path
@@ -1301,7 +1326,8 @@ def test_actual_source_roundtrip_and_repeat_identity(actual_n4_source, tmp_path)
         ("scope_elevation", "generation_source_retained_scope_elevation_refused"),
         ("trace_missing", "native_retained_candidate_grounding_trace_missing"),
         ("shadow_hash", "native_retained_candidate_binding_mismatch"),
-        ("raw_hash", "native_retained_candidate_grounding_evidence_mismatch"),
+        ("raw_hash", "source_intervention_binding_mismatch"),
+        ("rebound_raw_hash", "native_retained_candidate_grounding_evidence_mismatch"),
         ("cg1_id", "native_retained_candidate_grounding_evidence_mismatch"),
         ("cg1_hash", "native_retained_candidate_grounding_evidence_mismatch"),
         ("cg2_id", "native_retained_candidate_grounding_evidence_mismatch"),
@@ -1399,6 +1425,7 @@ def test_native_retained_source_refuses_false_positive_or_scope(
     if mutation in {
         "shadow_hash",
         "raw_hash",
+        "rebound_raw_hash",
         "cg1_id",
         "cg1_hash",
         "cg2_id",
@@ -1412,6 +1439,16 @@ def test_native_retained_source_refuses_false_positive_or_scope(
             record["shadow_atom_content_hash"] = "sha256:" + "f" * 64
         elif mutation == "raw_hash":
             record["raw_candidate_hash"] = "sha256:" + "f" * 64
+        elif mutation == "rebound_raw_hash":
+            # Keep the local action and digest consistent. The retained
+            # source must still be compared with the original program.
+            from polisyos.ir.governance import InterventionSpec
+
+            action = record["source_intervention"]
+            action["notes"] = ["Different occurrence with the same direct effect"]
+            record["raw_candidate_hash"] = n4.gy_content_hash(
+                InterventionSpec.model_validate(action).model_dump(mode="json")
+            )
         elif mutation == "selected_relation":
             record["selected_relation"] = (
                 "exact" if record["selected_relation"] != "exact" else "certified-specialization"

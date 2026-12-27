@@ -939,6 +939,21 @@ class GenerationSourceHandoff(_StrictModel):
                 )
             ):
                 raise ValueError("generation_source_selected_l2_profile_wmr_mismatch")
+        if (
+            self.generation_result.status == "generated"
+            and self.generation_result.diversity_report.action_basis is not None
+        ):
+            # Unbound proposals also contribute to search coverage. Reconcile
+            # their complete ordered source before the no-candidate return.
+            if self.trinity_bundle is None:
+                raise ValueError("generation_source_diversity_bundle_missing")
+            actions = self.trinity_bundle.policy_spec.interventions
+            dispositions = self.generation_result.grounding_dispositions
+            if len(actions) != len(dispositions) or any(
+                gy_content_hash(action.model_dump(mode="json")) != item.raw_candidate_hash
+                for action, item in zip(actions, dispositions, strict=True)
+            ):
+                raise ValueError("generation_source_diversity_action_mismatch")
         candidates = self.generation_result.candidates
         candidate_ids = [candidate.candidate_id for candidate in candidates]
         source_ids = [source.candidate_id for source in self.candidate_sources]

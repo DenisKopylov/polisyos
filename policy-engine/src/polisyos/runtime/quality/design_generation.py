@@ -42,6 +42,7 @@ from polisyos.ir.analytics.interventions import (
     identification_plan_for_intervention,
 )
 from polisyos.ir.governance import InterventionSpec, ScheduleSpec
+from polisyos.ir.governance.schedule import schedule_range
 from polisyos.ir.linker import link_trinity
 from polisyos.pdc import gy_content_hash
 from polisyos.runtime.quality.credal_reference import (
@@ -617,7 +618,11 @@ class DegradedGenerationArtifact(_StrictModel):
 
 
 class GenerationDiversityReport(_StrictModel):
-    """Measured diversity over N2 atom features, not authored candidate counts."""
+    """Source action diversity, separate from the number of executable bindings."""
+
+    action_basis: Literal["source_interventions_v1"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     min_required: int = Field(..., ge=1)
     candidate_count: int = Field(..., ge=0)
@@ -754,6 +759,9 @@ class GroundingDispositionRecord(_StrictModel):
     proposal_id: str = Field(..., min_length=1)
     candidate_id: str | None = Field(None, pattern=r"^candidate_[a-f0-9]{16}$")
     raw_candidate_hash: str = Field(..., pattern=r"^sha256:[0-9a-f]{64}$")
+    source_intervention: InterventionSpec | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     disposition: GroundingDispositionKind
     status: CandidateStatus = "candidate_unverified"
     selected_relation: str = Field(..., min_length=1)
@@ -772,6 +780,8 @@ class GroundingDispositionRecord(_StrictModel):
 
     @model_validator(mode="after")
     def _binding_requires_certificate_and_atom(self) -> GroundingDispositionRecord:
+        if self.source_intervention is not None:
+            _verified_source_intervention(self)
         if self.status != "candidate_unverified":
             raise ValueError("grounding_disposition_not_shadow")
         if self.disposition == "shadow_bound":
@@ -1045,11 +1055,9 @@ class GenerationUnderAResult(_StrictModel):
             raise ValueError("terminal_generation_must_not_emit_candidates")
         if self.status != "generated" and self.grounding_dispositions:
             raise ValueError("terminal_generation_must_not_emit_grounding_dispositions")
-        if (
-            self.status == "generated"
-            and not self.diversity_report.diverse_enough
-            and self.grounding_disposition_summary.total_candidates
-            < self.diversity_report.min_required
+        if self.status == "generated" and (
+            not self.diversity_report.diverse_enough
+            or self.diversity_report.unique_diversity_key_count < self.diversity_report.min_required
         ):
             raise ValueError("generated_result_insufficient_diversity")
         if self.preflight.status != "supported" and self.status == "generated":
@@ -1061,6 +1069,18 @@ class GenerationUnderAResult(_StrictModel):
                 raise ValueError("grounding_disposition_summary_denominator_mismatch")
             if self.diversity_report.candidate_count != len(self.grounding_dispositions):
                 raise ValueError("producer_candidate_denominator_drift")
+            # Older receipts did not carry normalized actions. They remain
+            # readable as historical evidence, outside the live coverage gate.
+            if self.diversity_report.action_basis is not None or any(
+                item.source_intervention is not None for item in self.grounding_dispositions
+            ):
+                expected = measure_generation_diversity(
+                    self.candidates,
+                    min_required=self.diversity_report.min_required,
+                    dispositions=self.grounding_dispositions,
+                )
+                if self.diversity_report != expected:
+                    raise ValueError("generation_diversity_source_mismatch")
             bound_ids = {candidate.candidate_id for candidate in self.candidates}
             disposition_ids = {
                 item.candidate_id
@@ -3498,66 +3518,101 @@ def _bool_env(name: str, default: bool) -> bool:
     return default
 
 
+def _action_diversity_key(
+    action: InterventionSpec, *, predecessors: tuple[str, ...] = ()
+) -> tuple[str, str, str, str]:
+    """Compare declared operations without counting names, notes or review outcomes.
+
+    This describes an individual proposal, not the execution or equivalence of
+    a graph of programs. A dependency ID cannot supply a new direct effect.
+    """
+    selector = gy_content_hash(action.target.model_dump(mode="json"))
+    terms = action.model_dump(
+        mode="json",
+        include={
+            "params",
+            "priority",
+            "target_population_type",
+            "target_sector_ids",
+            "target_region_ids",
+            "measurement_expectations",
+            "identification_mode",
+            "strategic_response_expected",
+            "transmission_channels",
+        },
+        exclude_none=True,
+    )
+    if len(predecessors) != len(action.execution_prerequisites):
+        raise ValueError("source_intervention_prerequisite_missing")
+    terms["execution_prerequisites"] = list(predecessors)
+    terms["schedule"] = list(schedule_range(action.schedule))
+    for name in ("target_sector_ids", "target_region_ids"):
+        terms[name] = sorted(set(terms[name]))
+    return action.kind, selector, action.kind, gy_content_hash(terms)
+
+
+def _source_action_keys(
+    actions: Sequence[InterventionSpec],
+) -> set[tuple[str, str, str, str]]:
+    """Resolve predecessor semantics inside one program, independently of labels."""
+    from graphlib import TopologicalSorter
+
+    indexed = {row.intervention_id: row for row in actions}
+    if len(indexed) != len(actions):
+        raise ValueError("source_intervention_identity_ambiguous")
+    graph = {}
+    for name, row in indexed.items():
+        needs = row.execution_prerequisites
+        if len(needs) != len(set(needs)) or any(
+            dep not in indexed or (row.enabled and not indexed[dep].enabled) for dep in needs
+        ):
+            raise ValueError("source_intervention_prerequisite_missing")
+        graph[name] = needs
+    resolved: dict[str, tuple[str, str, str, str]] = {}
+    for name in TopologicalSorter(graph).static_order():
+        references = tuple(gy_content_hash(list(resolved[parent])) for parent in graph[name])
+        resolved[name] = _action_diversity_key(indexed[name], predecessors=references)
+    return {key for name, key in resolved.items() if indexed[name].enabled}
+
+
+def _verified_source_intervention(item: GroundingDispositionRecord) -> InterventionSpec:
+    """Resolve the action for this occurrence, including after JSON transport."""
+    action = item.source_intervention
+    if (
+        action is None
+        or item.proposal_id != f"gy_n4.{action.intervention_id}"
+        or gy_content_hash(action.model_dump(mode="json")) != item.raw_candidate_hash
+    ):
+        raise ValueError("source_intervention_binding_mismatch")
+    return action
+
+
 def measure_generation_diversity(
     candidates: Sequence[ShadowGeneratedCandidate],
     *,
     min_required: int = 3,
     dispositions: Sequence[GroundingDispositionRecord] = (),
 ) -> GenerationDiversityReport:
-    """Measure real diversity over atom operator/selector/mechanism/parameterization."""
-
-    keys = {candidate.diversity_key for candidate in candidates}
-    for disposition in dispositions:
-        if disposition.disposition != "shadow_bound":
-            keys.add(
-                (
-                    disposition.selected_relation,
-                    disposition.identified_atom_id or disposition.proposal_id,
-                    disposition.cg3_decision or disposition.cg2_decision or disposition.disposition,
-                    disposition.raw_candidate_hash,
-                )
-            )
-    operator_kinds = tuple(
-        sorted(
-            {
-                *(candidate.diversity_key[0] for candidate in candidates),
-                *(item.selected_relation for item in dispositions),
-            }
-        )
-    )
-    target_selectors = tuple(
-        sorted(
-            {
-                *(candidate.diversity_key[1] for candidate in candidates),
-                *(
-                    item.identified_atom_id or item.proposal_id
-                    for item in dispositions
-                    if item.disposition != "shadow_bound"
-                ),
-            }
-        )
-    )
-    mechanisms = tuple(
-        sorted(
-            {
-                *(candidate.diversity_key[2] for candidate in candidates),
-                *(item.disposition for item in dispositions),
-            }
-        )
-    )
-    parameterizations = tuple(
-        sorted(
-            {
-                *(candidate.diversity_key[3] for candidate in candidates),
-                *(item.raw_candidate_hash for item in dispositions),
-            }
-        )
-    )
-    hardcode_detected = mechanisms in {("tax_subsidy",), ("credit_guarantee",)}
+    """Count distinct actions separately from attempts and executable candidates."""
+    if dispositions:
+        actions = [_verified_source_intervention(item) for item in dispositions]
+        keys = _source_action_keys(actions)
+    else:
+        # A caller with only bound atoms can still measure their direct effects.
+        keys = {candidate.diversity_key for candidate in candidates}
+    operator_kinds = tuple(sorted({key[0] for key in keys}))
+    target_selectors = tuple(sorted({key[1] for key in keys}))
+    mechanisms = tuple(sorted({key[2] for key in keys}))
+    parameterizations = tuple(sorted({key[3] for key in keys}))
+    # Keep the legacy atom diagnostic separate from proposal measurements.
+    observed_mechanisms = {candidate.diversity_key[2] for candidate in candidates}
+    observed_mechanisms.update(item.disposition for item in dispositions)
+    hardcode_detected = observed_mechanisms in ({"tax_subsidy"}, {"credit_guarantee"})
     candidate_count = len(dispositions) if dispositions else len(candidates)
     return GenerationDiversityReport(
         min_required=min_required,
         candidate_count=candidate_count,
+        action_basis="source_interventions_v1" if dispositions else None,
         unique_diversity_key_count=len(keys),
         unique_operator_kinds=operator_kinds,
         unique_target_selectors=target_selectors,
@@ -4654,6 +4709,7 @@ def _content_bound_candidates(
                     GroundingDispositionRecord(
                         proposal_id=proposal_id,
                         raw_candidate_hash=raw_candidate_hash,
+                        source_intervention=intervention,
                         disposition="unknown_blocked",
                         selected_relation=cg1.selected_relation,
                         identified_atom_id=_selected_atom_id_from_cg1(cg1),
@@ -4695,6 +4751,7 @@ def _content_bound_candidates(
                 GroundingDispositionRecord(
                     proposal_id=proposal_id,
                     raw_candidate_hash=raw_candidate_hash,
+                    source_intervention=intervention,
                     disposition="non_binding_abstain",
                     selected_relation=cg1.selected_relation,
                     identified_atom_id=_selected_atom_id_from_cg1(cg1),
@@ -4759,6 +4816,7 @@ def _content_bound_candidates(
                     GroundingDispositionRecord(
                         proposal_id=proposal_id,
                         raw_candidate_hash=raw_candidate_hash,
+                        source_intervention=intervention,
                         disposition="unknown_blocked",
                         selected_relation=cg1.selected_relation,
                         identified_atom_id=_selected_atom_id_from_cg1(cg1),
@@ -4805,6 +4863,7 @@ def _content_bound_candidates(
                     proposal_id=proposal_id,
                     candidate_id=candidate.candidate_id,
                     raw_candidate_hash=raw_candidate_hash,
+                    source_intervention=intervention,
                     disposition="shadow_bound",
                     selected_relation=cg1.selected_relation,
                     identified_atom_id=_selected_atom_id_from_cg1(cg1),
@@ -4826,6 +4885,7 @@ def _content_bound_candidates(
                 GroundingDispositionRecord(
                     proposal_id=proposal_id,
                     raw_candidate_hash=raw_candidate_hash,
+                    source_intervention=intervention,
                     disposition="veto_false_analog",
                     selected_relation=cg1.selected_relation,
                     identified_atom_id=_selected_atom_id_from_cg1(cg1),
@@ -4853,6 +4913,7 @@ def _content_bound_candidates(
             GroundingDispositionRecord(
                 proposal_id=proposal_id,
                 raw_candidate_hash=raw_candidate_hash,
+                source_intervention=intervention,
                 disposition=disposition,
                 selected_relation=cg1.selected_relation,
                 identified_atom_id=_selected_atom_id_from_cg1(cg1),

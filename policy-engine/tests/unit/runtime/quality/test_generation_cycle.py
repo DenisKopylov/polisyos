@@ -15631,6 +15631,7 @@ def test_n4_candidate_child_producer_refuses_undeclared_action():
 def test_n4_candidate_child_producer_deduplicates_names_and_refuses_foreign_subject():
     from polisyos.runtime.quality.design_generation import (
         DesignGenerationError,
+        _grounding_disposition_summary,
         derive_n4_candidate_child_problems,
         measure_generation_diversity,
     )
@@ -15654,9 +15655,17 @@ def test_n4_candidate_child_producer_deduplicates_names_and_refuses_foreign_subj
         )
         for row in result.grounding_dispositions
     )
-    payload["grounding_dispositions"] = [
-        row.model_dump(mode="python") for row in duplicate_dispositions
-    ]
+    # Archived dispositions have no source actions. They cannot establish
+    # current diversity. Measure only the two available atoms for this child
+    # derivation probe and keep the three-option refusal as a separate control.
+    with pytest.raises(ValueError, match="source_intervention_binding_mismatch"):
+        measure_generation_diversity((first, alternate), dispositions=duplicate_dispositions)
+    bound = tuple(row for row in duplicate_dispositions if row.candidate_id is not None)
+    assert len(bound) == 2
+    payload["grounding_dispositions"] = [row.model_dump(mode="python") for row in bound]
+    payload["grounding_disposition_summary"] = _grounding_disposition_summary(bound).model_dump(
+        mode="python"
+    )
     first_ranking = next(
         row for row in result.surrogate_rankings if row.candidate_id == first.candidate_id
     )
@@ -15666,10 +15675,13 @@ def test_n4_candidate_child_producer_deduplicates_names_and_refuses_foreign_subj
             mode="python"
         ),
     ]
+    original_floor = measure_generation_diversity(
+        (first, alternate), min_required=result.diversity_report.min_required
+    )
+    assert not original_floor.diverse_enough
+    assert original_floor.unique_diversity_key_count == 1
     payload["diversity_report"] = measure_generation_diversity(
-        (first, alternate),
-        min_required=result.diversity_report.min_required,
-        dispositions=duplicate_dispositions,
+        (first, alternate), min_required=1
     ).model_dump(mode="python")
     duplicate = type(result).model_validate(payload)
     assert (

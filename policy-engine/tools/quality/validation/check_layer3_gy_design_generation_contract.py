@@ -50,6 +50,8 @@ from polisyos.runtime.quality.design_generation import (
     _grounding_proposal_for_intervention,
     _json_for_prompt_size,
     _recognized_confidence_layer_vintage,
+    _source_action_keys,
+    _verified_source_intervention,
     _with_generation_cycle_revision_context,
     _with_lever_space_prompt_slice,
     firewall_issues_for_result,
@@ -871,6 +873,8 @@ def _recording_set_coverage(results: list[GenerationUnderAResult]) -> dict[str, 
 
 def _recording_set_coverage_from_payloads(
     results: list[Mapping[str, Any]],
+    *,
+    historical_counts: bool = False,
 ) -> dict[str, Any]:
     """Compute one full-denominator coverage projection from result payloads."""
 
@@ -888,28 +892,72 @@ def _recording_set_coverage_from_payloads(
     )
     counts = Counter(str(item.get("disposition") or "") for item in dispositions)
     legacy = Counter(str(item.get("legacy_exact_match") or "") for item in dispositions)
-    diversity_keys: set[tuple[str, ...]] = {
-        tuple(str(part) for part in candidate.get("diversity_key") or ())
-        for candidate in candidates
-        if isinstance(candidate.get("diversity_key"), list | tuple)
-    }
+    if historical_counts:
+        # Reproduce only the archived v1 receipt's arithmetic. This projection
+        # never establishes action diversity for current generation.
+        diversity_keys: set[tuple[str, ...]] = {
+            tuple(str(part) for part in candidate.get("diversity_key") or ())
+            for candidate in candidates
+            if isinstance(candidate.get("diversity_key"), list | tuple)
+        }
 
-    diversity_keys.update(
-        (
-            str(disposition.get("proposal_id") or ""),
-            str(disposition.get("disposition") or ""),
-            str(disposition.get("selected_relation") or ""),
-            str(
-                disposition.get("identified_atom_id")
-                or disposition.get("cg3_decision")
-                or disposition.get("cg2_decision")
-                or disposition.get("raw_candidate_hash")
-                or ""
-            ),
+        diversity_keys.update(
+            (
+                str(disposition.get("proposal_id") or ""),
+                str(disposition.get("disposition") or ""),
+                str(disposition.get("selected_relation") or ""),
+                str(
+                    disposition.get("identified_atom_id")
+                    or disposition.get("cg3_decision")
+                    or disposition.get("cg2_decision")
+                    or disposition.get("raw_candidate_hash")
+                    or ""
+                ),
+            )
+            for disposition in dispositions
+            if disposition.get("candidate_id") is None
         )
-        for disposition in dispositions
-        if disposition.get("candidate_id") is None
-    )
+        measurement = {}
+    else:
+        diversity_keys = set()
+        read_hashes: list[str] = []
+        unresolved: list[dict[str, Any]] = []
+        for result_index, result in enumerate(results):
+            rows = result.get("grounding_dispositions")
+            if not isinstance(rows, list | tuple) or not rows:
+                unresolved.append({"result": result_index, "reason": "source_rows_missing"})
+                continue
+            summary = result.get("grounding_disposition_summary")
+            if not isinstance(summary, Mapping) or summary.get("total_candidates") != len(rows):
+                unresolved.append({"result": result_index, "reason": "source_denominator_drift"})
+                continue
+            actions = []
+            for index, row in enumerate(rows):
+                try:
+                    item = GroundingDispositionRecord.model_validate(row)
+                    action = _verified_source_intervention(item)
+                except (TypeError, ValueError):
+                    unresolved.append(
+                        {
+                            "result": result_index,
+                            "row": index,
+                            "reason": "source_intervention_not_established",
+                        }
+                    )
+                    continue
+                read_hashes.append(item.raw_candidate_hash)
+                actions.append(action)
+            try:
+                diversity_keys.update(_source_action_keys(actions))
+            except ValueError:
+                unresolved.append({"result": result_index, "reason": "source_action_graph_invalid"})
+        if unresolved:
+            diversity_keys.clear()
+        measurement = {
+            "action_basis": "source_interventions_v1",
+            "source_intervention_hashes": read_hashes,
+            "unresolved_by_construction": unresolved,
+        }
     has_recovered = any(
         item.get("disposition") == "shadow_bound"
         and item.get("legacy_exact_match") == "would_reject"
@@ -918,6 +966,7 @@ def _recording_set_coverage_from_payloads(
     has_novel = any(item.get("disposition") == "novel_cg3" for item in dispositions)
     candidate_count = len(dispositions)
     return {
+        **measurement,
         "recording_count": len(results),
         "all_recordings_generated": all(item.get("status") == "generated" for item in results),
         "candidate_count": candidate_count,
@@ -1412,8 +1461,13 @@ def validate_payload(payload: dict[str, Any]) -> dict[str, Any]:
                         "proposal_id": disposition.proposal_id,
                     }
                 )
+    historical_counts = _historical_diversity_receipt(payload)
     if results:
-        coverage = _recording_set_coverage(results)
+        coverage = (
+            _recomputed_frozen_coverage(payload)
+            if historical_counts
+            else _recording_set_coverage(results)
+        )
         if coverage["candidate_count"] < 3:
             issues.append({"code": "positive_grounding_denominator_missing"})
         if coverage["unique_diversity_key_count"] < 3:
@@ -1540,6 +1594,9 @@ def validate_payload(payload: dict[str, Any]) -> dict[str, Any]:
         "status": "pass" if not issues else "fail",
         "issues": issues,
         "outputs": declared_outputs(),
+        "diversity_basis": (
+            "historical_counts_only" if historical_counts else "source_interventions_v1"
+        ),
     }
 
 
@@ -1936,10 +1993,36 @@ def _frozen_payoff_receipt_issues(payload: dict[str, Any]) -> list[dict[str, Any
     return issues
 
 
+def _historical_diversity_receipt(payload: dict[str, Any]) -> bool:
+    """Recognize hash-bound archives without treating legacy counts as live evidence."""
+    receipt = payload.get("frozen_payoff_receipt")
+    results = payload.get("generation_results")
+    return (
+        isinstance(receipt, dict)
+        and receipt.get("mode") == "frozen_real_output_payoff_receipt"
+        and receipt.get("content_hash") == _frozen_receipt_hash(payload)
+        and isinstance(results, list)
+        and bool(results)
+        and all(
+            isinstance(result, dict)
+            and isinstance(result.get("diversity_report", {}), dict)
+            and "action_basis" not in result.get("diversity_report", {})
+            and isinstance(result.get("grounding_dispositions"), list)
+            and all(
+                isinstance(row, dict) and "source_intervention" not in row
+                for row in result["grounding_dispositions"]
+            )
+            for result in results
+        )
+    )
+
+
 def _recomputed_frozen_coverage(payload: dict[str, Any]) -> dict[str, Any]:
     """Recompute the frozen receipt's complete disposition denominator."""
-
-    return _recording_set_coverage_from_payloads(_mutable_generation_results(payload))
+    return _recording_set_coverage_from_payloads(
+        _mutable_generation_results(payload),
+        historical_counts=_historical_diversity_receipt(payload),
+    )
 
 
 def _frozen_disposition_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:

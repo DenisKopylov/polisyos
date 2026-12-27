@@ -13,14 +13,21 @@ import chex
 import jax
 import jax.numpy as jnp
 from jax import core as jax_core
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.foundry.agent_sim.actor_critic import ActorCritic
 from polisyos.foundry.agent_sim.executor import PureExecutor
 from polisyos.foundry.agent_sim.rewards import compute_agent_reward
 from polisyos.foundry.agent_sim.temporal import build_temporal_observations
 from polisyos.ir import PosteriorSamplesCarrier, load_uncertainty_envelope
-from polisyos.ir.analytics import UncertaintyCompatibilityError, UncertaintyJoinHandoff
-from polisyos.ir.artifacts import ArtifactStore
+from polisyos.ir.analytics import (
+    UncertaintyCompatibilityError,
+    UncertaintyJoinHandoff,
+)
+from polisyos.ir.analytics.uncertainty import UncertaintyJoinSource, prepare_uncertainty_join
+from polisyos.ir.artifacts import ArtifactStore, InputRef, get_json_artifact, put_json_artifact
+from polisyos.ir.model_layer.canon import CanonSpec
+from polisyos.ir.registry.refs import ArtifactRefModel
 
 
 @dataclass(frozen=True)
@@ -47,6 +54,42 @@ class ProgramEffectComposer:
             raise TypeError("program_effect_composer_must_be_callable")
 
 
+def _joint_program_effect_fingerprint(
+    *,
+    sampling_run_ref: str,
+    sample_ids: tuple[str, ...],
+    sources: tuple[UncertaintyJoinSource, ...],
+    source_sample_ids: tuple[tuple[str, ...], ...],
+    source_samples: tuple[tuple[float, ...], ...],
+    composer_identity: tuple[str, str, str, str],
+    joint_effect_samples: tuple[float, ...],
+    limitation_codes: tuple[str, ...],
+) -> str:
+    """Fingerprint the complete limited candidate and its named branch order."""
+    fingerprint_payload = {
+        "schema": "joint_program_effect_candidate.v2",
+        "source_declarations": [source.model_dump(mode="json") for source in sources],
+        "sampling_run_ref": sampling_run_ref,
+        "sample_ids": list(sample_ids),
+        "source_binding_refs": [source.binding.binding_ref for source in sources],
+        "source_envelope_refs": [source.envelope_ref.artifact_id.root for source in sources],
+        "source_sample_ids": [list(ids) for ids in source_sample_ids],
+        "source_samples": [list(values) for values in source_samples],
+        "composer_identity": list(composer_identity),
+        "joint_effect_samples": list(joint_effect_samples),
+        "limitation_codes": list(limitation_codes),
+    }
+    fingerprint = sha256(
+        json.dumps(
+            fingerprint_payload,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+    ).hexdigest()
+    return f"candidate-joint-effect:sha256:{fingerprint}"
+
+
 @dataclass(frozen=True)
 class JointProgramEffectCandidate:
     """Limited, source-linked paired effects for local planning only.
@@ -67,6 +110,106 @@ class JointProgramEffectCandidate:
     joint_effect_spread: float
     candidate_ref: str
     limitation_codes: tuple[str, ...]
+
+
+class JointProgramEffectSelectionRecord(BaseModel):
+    """Persisted limited branch correspondence and one explicit planner criterion."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["1.0"] = "1.0"
+    candidate_ref: str = Field(pattern=r"^candidate-joint-effect:sha256:[0-9a-f]{64}$")
+    sampling_run_ref: str = Field(min_length=1)
+    sample_ids: tuple[str, ...] = Field(min_length=2)
+    sources: tuple[UncertaintyJoinSource, ...] = Field(min_length=2)
+    source_sample_ids: tuple[tuple[str, ...], ...] = Field(min_length=2)
+    source_samples: tuple[tuple[float, ...], ...] = Field(min_length=2)
+    composer_identity: tuple[str, str, str, str]
+    joint_effect_samples: tuple[float, ...] = Field(min_length=2)
+    joint_effect_spread: float
+    limitation_codes: tuple[str, ...] = Field(min_length=1)
+    selection_rule: Literal["joint_effect_spread_greater_than_threshold.v1"] = (
+        "joint_effect_spread_greater_than_threshold.v1"
+    )
+    threshold: float
+    criterion_passed: bool
+
+    @model_validator(mode="after")
+    def _selection_record_binds_branches_and_criterion(self) -> JointProgramEffectSelectionRecord:
+        if not math.isfinite(self.threshold):
+            raise ValueError("joint_program_effect_selection_threshold_not_finite")
+        if not math.isfinite(self.joint_effect_spread) or self.joint_effect_spread < 0:
+            raise ValueError("joint_program_effect_selection_spread_invalid")
+        if len(self.sources) != len(self.source_sample_ids) or len(self.sources) != len(
+            self.source_samples
+        ):
+            raise ValueError("joint_program_effect_selection_branch_count_mismatch")
+        if len(set(self.sample_ids)) != len(self.sample_ids) or any(
+            not item for item in self.sample_ids
+        ):
+            raise ValueError("joint_program_effect_selection_sample_ids_invalid")
+        if len({source.binding.binding_ref for source in self.sources}) != len(self.sources):
+            raise ValueError("joint_program_effect_selection_binding_duplicate")
+        if len({source.sampling_run_ref for source in self.sources}) != 1 or (
+            self.sampling_run_ref != self.sources[0].sampling_run_ref
+        ):
+            raise ValueError("joint_program_effect_selection_sampling_run_mismatch")
+        if any(
+            source.sampling_run_ref is None or not set(self.sample_ids).issubset(source.sample_ids)
+            for source in self.sources
+        ):
+            raise ValueError("joint_program_effect_selection_sample_manifest_mismatch")
+        if any(
+            ids != source.sample_ids or len(ids) != len(values) or len(set(ids)) != len(ids)
+            for source, ids, values in zip(
+                self.sources, self.source_sample_ids, self.source_samples, strict=True
+            )
+        ):
+            raise ValueError("joint_program_effect_selection_source_draws_mismatch")
+        if len(self.joint_effect_samples) != len(self.sample_ids):
+            raise ValueError("joint_program_effect_selection_joint_draws_mismatch")
+        if any(not math.isfinite(value) for values in self.source_samples for value in values):
+            raise ValueError("joint_program_effect_selection_source_value_not_finite")
+        if any(not math.isfinite(value) for value in self.joint_effect_samples):
+            raise ValueError("joint_program_effect_selection_joint_value_not_finite")
+        observed_spread = max(self.joint_effect_samples) - min(self.joint_effect_samples)
+        if not math.isclose(observed_spread, self.joint_effect_spread, rel_tol=0, abs_tol=0):
+            raise ValueError("joint_program_effect_selection_spread_mismatch")
+        bound_consumers = {
+            (
+                source.binding.consumer_node_id,
+                source.binding.consumer_method_fqn,
+                source.binding.consumer_method_version,
+                source.binding.consumer_abi_digest,
+            )
+            for source in self.sources
+        }
+        if bound_consumers != {self.composer_identity}:
+            raise ValueError("joint_program_effect_selection_composer_binding_mismatch")
+        expected_candidate_ref = _joint_program_effect_fingerprint(
+            sampling_run_ref=self.sampling_run_ref,
+            sample_ids=self.sample_ids,
+            sources=self.sources,
+            source_sample_ids=self.source_sample_ids,
+            source_samples=self.source_samples,
+            composer_identity=self.composer_identity,
+            joint_effect_samples=self.joint_effect_samples,
+            limitation_codes=self.limitation_codes,
+        )
+        if self.candidate_ref != expected_candidate_ref:
+            raise ValueError("joint_program_effect_selection_candidate_binding_mismatch")
+        if self.criterion_passed is not (self.joint_effect_spread > self.threshold):
+            raise ValueError("joint_program_effect_selection_criterion_mismatch")
+        return self
+
+
+class JointProgramEffectSelectionRef(ArtifactRefModel):
+    """Reference to one persisted candidate and threshold selection record."""
+
+    kind: Literal["agent_sim.joint_program_effect_selection"] = (
+        "agent_sim.joint_program_effect_selection"
+    )
+    media_type: Literal["application/json"] = "application/json"
 
 
 def build_joint_program_effect_candidate(
@@ -180,26 +323,6 @@ def build_joint_program_effect_candidate(
         "program_effect_implementation_not_persisted",
         "shared_shock_decomposition_unavailable",
     )
-    fingerprint_payload = {
-        "schema": "joint_program_effect_candidate.v1",
-        "sampling_run_ref": sampling_run_ref,
-        "sample_ids": list(sample_ids),
-        "source_binding_refs": list(binding_refs),
-        "source_envelope_refs": list(envelope_refs),
-        "source_sample_ids": [list(ids) for ids in source_ids],
-        "source_samples": [list(values) for values in source_samples],
-        "composer_identity": list(composer_identity),
-        "joint_effect_samples": list(effect_values),
-        "limitation_codes": list(limitation_codes),
-    }
-    fingerprint = sha256(
-        json.dumps(
-            fingerprint_payload,
-            sort_keys=True,
-            separators=(",", ":"),
-            allow_nan=False,
-        ).encode("utf-8")
-    ).hexdigest()
     return JointProgramEffectCandidate(
         status="limited_candidate",
         sampling_run_ref=sampling_run_ref,
@@ -210,9 +333,123 @@ def build_joint_program_effect_candidate(
         source_samples=tuple(source_samples),
         joint_effect_samples=effect_values,
         joint_effect_spread=spread,
-        candidate_ref=f"candidate-joint-effect:sha256:{fingerprint}",
+        candidate_ref=_joint_program_effect_fingerprint(
+            sampling_run_ref=sampling_run_ref,
+            sample_ids=sample_ids,
+            sources=handoff.sources,
+            source_sample_ids=tuple(source_ids),
+            source_samples=tuple(source_samples),
+            composer_identity=composer_identity,
+            joint_effect_samples=effect_values,
+            limitation_codes=limitation_codes,
+        ),
         limitation_codes=limitation_codes,
     )
+
+
+def _selection_inputs(sources: tuple[UncertaintyJoinSource, ...]) -> tuple[InputRef, ...]:
+    if any(source.envelope_ref.manifest_profile_sha256 is None for source in sources):
+        raise UncertaintyCompatibilityError("joint_program_effect_selection_source_unselected")
+    return tuple(
+        InputRef(
+            artifact_id=source.envelope_ref.artifact_id,
+            role=f"branch_{index}",
+            manifest_profile_sha256=source.envelope_ref.manifest_profile_sha256,
+        )
+        for index, source in enumerate(sources)
+    )
+
+
+def persist_joint_program_effect_selection(
+    store: ArtifactStore,
+    handoff: UncertaintyJoinHandoff,
+    composer: ProgramEffectComposer,
+    *,
+    threshold: float,
+) -> JointProgramEffectSelectionRef:
+    """Persist the source-bound candidate and threshold rule for a local planner.
+
+    The saved record keeps the branch order, source envelopes, declared sampling
+    run, composer identity, computed sample-wise effects, and the selected rule.
+    It remains a limited candidate because source sample IDs, RNG seed, shared
+    shocks, and executable composer code are not independently established here.
+    """
+    if isinstance(threshold, bool) or not isinstance(threshold, (float, int)):
+        raise UncertaintyCompatibilityError("joint_program_effect_selection_threshold_invalid")
+    threshold_value = float(threshold)
+    if not math.isfinite(threshold_value):
+        raise UncertaintyCompatibilityError("joint_program_effect_selection_threshold_invalid")
+    candidate = build_joint_program_effect_candidate(handoff, store, composer)
+    composer_identity = (
+        composer.consumer_node_id,
+        composer.consumer_method_fqn,
+        composer.consumer_method_version,
+        composer.consumer_abi_digest,
+    )
+    record = JointProgramEffectSelectionRecord(
+        candidate_ref=candidate.candidate_ref,
+        sampling_run_ref=candidate.sampling_run_ref,
+        sample_ids=candidate.sample_ids,
+        sources=handoff.sources,
+        source_sample_ids=candidate.source_sample_ids,
+        source_samples=candidate.source_samples,
+        composer_identity=composer_identity,
+        joint_effect_samples=candidate.joint_effect_samples,
+        joint_effect_spread=candidate.joint_effect_spread,
+        limitation_codes=candidate.limitation_codes,
+        threshold=threshold_value,
+        criterion_passed=candidate.joint_effect_spread > threshold_value,
+    )
+    payload_ref = put_json_artifact(
+        store,
+        record.model_dump(mode="python"),
+        kind="agent_sim.joint_program_effect_selection",
+        schema_name="agent_sim.joint_program_effect_selection",
+        schema_version=record.schema_version,
+        inputs=_selection_inputs(handoff.sources),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    return JointProgramEffectSelectionRef.from_selected_write(payload_ref)
+
+
+def load_joint_program_effect_selection(
+    store: ArtifactStore,
+    ref: JointProgramEffectSelectionRef,
+    *,
+    composer: ProgramEffectComposer,
+) -> JointProgramEffectSelectionRecord:
+    """Reopen and recheck a persisted limited selection against its source envelopes."""
+    if (
+        ref.kind != "agent_sim.joint_program_effect_selection"
+        or ref.manifest_profile_sha256 is None
+    ):
+        raise UncertaintyCompatibilityError("joint_program_effect_selection_ref_kind_invalid")
+    payload = get_json_artifact(store, ref)
+    if not isinstance(payload, dict):
+        raise UncertaintyCompatibilityError("joint_program_effect_selection_payload_not_object")
+    record = JointProgramEffectSelectionRecord.model_validate_json(
+        json.dumps(payload, allow_nan=False), strict=True
+    )
+    manifest = json.loads(store.get_manifest_bytes(ref))
+    expected_inputs = _selection_inputs(record.sources)
+    rows = tuple(InputRef.model_validate(edge) for edge in manifest.get("inputs", ()))
+    if (
+        manifest.get("kind") != ref.kind
+        or manifest.get("media_type") != ref.media_type
+        or manifest.get("schema") != {"name": ref.kind, "version": record.schema_version}
+        or tuple(sorted(rows, key=lambda edge: edge.role))
+        != tuple(sorted(expected_inputs, key=lambda edge: edge.role))
+    ):
+        raise UncertaintyCompatibilityError("joint_program_effect_selection_lineage_mismatch")
+    # Reproduce the composed values from the selected inputs. The stored
+    # fingerprint alone cannot tell whether a caller used the declared function.
+    replay = build_joint_program_effect_candidate(
+        prepare_uncertainty_join(record.sources), store, composer
+    )
+    if replay.candidate_ref != record.candidate_ref:
+        raise UncertaintyCompatibilityError("joint_program_effect_selection_composition_mismatch")
+    return record
 
 
 class HybridActionDecision(NamedTuple):
@@ -322,13 +559,36 @@ class HybridPlanner:
     mpc_threshold: float = 0.1
     mpc_signal_provider: Callable[[Any, int], float | jax.Array | None] | None = None
     joint_candidate_provider: Callable[[Any, int], JointProgramEffectCandidate | None] | None = None
+    joint_selection_record_provider: (
+        Callable[[Any, int], JointProgramEffectSelectionRecord | None] | None
+    ) = None
 
     def __post_init__(self) -> None:
-        if self.mpc_signal_provider is not None and self.joint_candidate_provider is not None:
+        configured_providers = sum(
+            provider is not None
+            for provider in (
+                self.mpc_signal_provider,
+                self.joint_candidate_provider,
+                self.joint_selection_record_provider,
+            )
+        )
+        if configured_providers > 1:
             raise ValueError("hybrid_planner_signal_providers_are_mutually_exclusive")
 
     def _resolve_signal(self, state: Any, agent_idx: int) -> float | jax.Array | None:
         """Resolve a local planner signal, preserving unknown candidates as absent."""
+        if self.joint_selection_record_provider is not None:
+            record = self.joint_selection_record_provider(state, agent_idx)
+            if record is None:
+                return None
+            record = JointProgramEffectSelectionRecord.model_validate(
+                record.model_dump(mode="python"), strict=True
+            )
+            if self.mpc_threshold != record.threshold:
+                raise ValueError("hybrid_planner_threshold_does_not_match_selection_record")
+            if record.criterion_passed is not (record.joint_effect_spread > self.mpc_threshold):
+                raise ValueError("hybrid_planner_selection_record_criterion_mismatch")
+            return record.joint_effect_spread
         if self.joint_candidate_provider is not None:
             candidate = self.joint_candidate_provider(state, agent_idx)
             return None if candidate is None else candidate.joint_effect_spread
@@ -366,9 +626,14 @@ class HybridPlanner:
         if signal.shape != ():
             raise ValueError("mpc_signal_provider must return a scalar or None")
         signal_available = jnp.isfinite(signal)
-        should_use_mpc = signal_available & (
-            signal > jnp.asarray(self.mpc_threshold, dtype=jnp.float32)
-        )
+        if self.joint_selection_record_provider is not None:
+            # Evaluate the saved strict inequality before rounding either operand
+            # to the device dtype. Two distinct doubles can map to the same float32.
+            should_use_mpc = signal_available & jnp.asarray(raw_signal > self.mpc_threshold)
+        else:
+            should_use_mpc = signal_available & (
+                signal > jnp.asarray(self.mpc_threshold, dtype=jnp.float32)
+            )
 
         def _use_mpc(key):
             key1, key2 = jax.random.split(key)

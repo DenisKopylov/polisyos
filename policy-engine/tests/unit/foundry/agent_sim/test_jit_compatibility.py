@@ -19,6 +19,8 @@ from polisyos.foundry.agent_sim.mpc import (
     MPCPlanner,
     ProgramEffectComposer,
     build_joint_program_effect_candidate,
+    load_joint_program_effect_selection,
+    persist_joint_program_effect_selection,
 )
 from polisyos.foundry.agent_sim.population import (
     LifecycleConfig,
@@ -83,7 +85,7 @@ def _joint_candidate_inputs(
             distribution_payload=payload,
             sample_size=2,
         )
-        envelope_ref = persist_uncertainty_envelope(store, envelope)
+        envelope_ref = persist_uncertainty_envelope(store, envelope, return_selected_profile=True)
         sources.append(
             UncertaintyJoinSource(
                 binding=MethodOutputBindingIdentity(
@@ -257,6 +259,134 @@ def test_hybrid_planner_keeps_unknown_joint_candidate_unavailable(simple_state) 
     assert not bool(decision.signal_available)
     assert not bool(decision.mpc_selected)
     assert jnp.array_equal(decision.action, expected_action.squeeze(0))
+
+
+def test_hybrid_planner_reopens_branch_bound_selection_and_uses_its_threshold(
+    simple_state,
+    tmp_path: Path,
+) -> None:
+    aligned_dir = tmp_path / "aligned-record"
+    opposed_dir = tmp_path / "opposed-record"
+    aligned_dir.mkdir()
+    opposed_dir.mkdir()
+    aligned_store, aligned_handoff, composer = _joint_candidate_inputs(aligned_dir, (0.0, 4.0))
+    opposed_store, opposed_handoff, opposed_composer = _joint_candidate_inputs(
+        opposed_dir, (4.0, 0.0)
+    )
+    threshold = 1.0
+    aligned_ref = persist_joint_program_effect_selection(
+        aligned_store, aligned_handoff, composer, threshold=threshold
+    )
+    opposed_ref = persist_joint_program_effect_selection(
+        opposed_store, opposed_handoff, opposed_composer, threshold=threshold
+    )
+    aligned_reader = ensure_ir_artifact_store(FileSystemCAS.open_existing_read_only(aligned_dir))
+    opposed_reader = ensure_ir_artifact_store(FileSystemCAS.open_existing_read_only(opposed_dir))
+    aligned_record = load_joint_program_effect_selection(
+        aligned_reader, aligned_ref, composer=composer
+    )
+    opposed_record = load_joint_program_effect_selection(
+        opposed_reader, opposed_ref, composer=opposed_composer
+    )
+
+    assert (
+        aligned_record.sources[0].binding.binding_ref
+        == aligned_handoff.sources[0].binding.binding_ref
+    )
+    assert aligned_record.sources[0].envelope_ref == aligned_handoff.sources[0].envelope_ref
+    assert aligned_record.sampling_run_ref == aligned_handoff.sources[0].sampling_run_ref
+    assert aligned_record.threshold == opposed_record.threshold == threshold
+    assert aligned_record.joint_effect_spread == 8.0
+    assert opposed_record.joint_effect_spread == 0.0
+    assert aligned_record.criterion_passed
+    assert not opposed_record.criterion_passed
+
+    obs_dim = build_temporal_observations(simple_state, horizon=2).shape[-1]
+    actor_critic = ActorCritic(
+        obs_dim=obs_dim,
+        action_dim=1,
+        hidden_dims=[8],
+        key=jax.random.PRNGKey(20),
+    )
+    mpc_planner = MPCPlanner(
+        simulator=PureExecutor([_NoOpMechanism()]),
+        horizon=2,
+        n_samples=2,
+    )
+    selected = HybridPlanner(
+        actor_critic=actor_critic,
+        mpc_planner=mpc_planner,
+        mpc_threshold=threshold,
+        joint_selection_record_provider=lambda _state, _agent_idx: aligned_record,
+    ).get_action_decision(simple_state, 0, jax.random.PRNGKey(21))
+    control = HybridPlanner(
+        actor_critic=actor_critic,
+        mpc_planner=mpc_planner,
+        mpc_threshold=threshold,
+        joint_selection_record_provider=lambda _state, _agent_idx: opposed_record,
+    ).get_action_decision(simple_state, 0, jax.random.PRNGKey(21))
+
+    assert float(selected.signal) == aligned_record.joint_effect_spread
+    assert bool(selected.mpc_selected) is aligned_record.criterion_passed
+    assert bool(control.mpc_selected) is opposed_record.criterion_passed
+    assert not jnp.allclose(selected.action, control.action)
+
+    with pytest.raises(ValueError, match="threshold_does_not_match_selection_record"):
+        HybridPlanner(
+            actor_critic=actor_critic,
+            mpc_planner=mpc_planner,
+            mpc_threshold=9.0,
+            joint_selection_record_provider=lambda _state, _agent_idx: aligned_record,
+        ).get_action_decision(simple_state, 0, jax.random.PRNGKey(21))
+
+    from dataclasses import replace
+    from math import nextafter
+
+    from polisyos.ir.artifacts import put_json_artifact
+    from polisyos.ir.model_layer.canon import CanonSpec
+
+    near_threshold = nextafter(8.0, 0.0)
+    near_ref = persist_joint_program_effect_selection(
+        aligned_store, aligned_handoff, composer, threshold=near_threshold
+    )
+    near_record = load_joint_program_effect_selection(aligned_reader, near_ref, composer=composer)
+    assert near_record.criterion_passed
+    assert float(jnp.float32(near_threshold)) == 8.0
+    near_decision = HybridPlanner(
+        actor_critic=actor_critic,
+        mpc_planner=mpc_planner,
+        mpc_threshold=near_threshold,
+        joint_selection_record_provider=lambda _state, _agent_idx: near_record,
+    ).get_action_decision(simple_state, 0, jax.random.PRNGKey(21))
+    assert bool(near_decision.mpc_selected) is near_record.criterion_passed
+
+    with pytest.raises(UncertaintyCompatibilityError, match="composition_mismatch"):
+        load_joint_program_effect_selection(
+            aligned_reader,
+            aligned_ref,
+            composer=replace(composer, compose=lambda values: max(values)),
+        )
+    # Same payload, different selected sidecar without the branch inputs.
+    detached = put_json_artifact(
+        aligned_store,
+        aligned_record.model_dump(mode="python"),
+        kind=aligned_ref.kind,
+        schema_name=aligned_ref.kind,
+        schema_version=aligned_record.schema_version,
+        inputs=(),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    detached_ref = type(aligned_ref).from_selected_write(detached)
+    assert detached_ref.artifact_id == aligned_ref.artifact_id
+    assert detached_ref.manifest_profile_sha256 != aligned_ref.manifest_profile_sha256
+    with pytest.raises(UncertaintyCompatibilityError, match="lineage_mismatch"):
+        load_joint_program_effect_selection(aligned_reader, detached_ref, composer=composer)
+
+    tampered = aligned_record.model_dump(mode="python")
+    tampered["source_samples"] = ((1.0, 4.0), (0.0, 4.0))
+    with pytest.raises(ValueError, match="candidate_binding_mismatch"):
+        type(aligned_record).model_validate(tampered, strict=True)
 
 
 def test_graph_aware_executor_run_is_jit_safe(simple_state) -> None:

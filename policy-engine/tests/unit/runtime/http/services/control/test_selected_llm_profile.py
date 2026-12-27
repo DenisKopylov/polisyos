@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -512,6 +514,53 @@ def test_nl_gateway_client_refuses_other_request_with_same_profile(
 
     assert exc_info.value.code == "llm_profile_dispatch_admission_not_established"
     assert called is False
+
+
+def test_retained_choice_binds_private_context_without_replaying_it_to_the_compiler() -> None:
+    selected = selected_llm_profile_from_model(_profile("primary", "https://gateway-a.example/v1"))
+
+    def snapshot(receipt: str) -> dict[str, object]:
+        return {
+            "request": {
+                "request": "same user question",
+                "llm_profile_ids": [selected.profile_id],
+                "context": {
+                    "policy_capacity_candidate": {"handoff_ref": {"artifact_id": receipt}},
+                    "other_worker_only_data": "private marker",
+                },
+            },
+            "normalized_llm_models": [selected.model_id],
+        }
+
+    previous = snapshot("old-receipt")
+    original = retain_user_llm_profile_choice(selected, previous)
+    successor = retain_user_llm_profile_choice(selected, snapshot("new-receipt"))
+    expected = json.dumps(previous, sort_keys=True, separators=(",", ":")).encode()
+    assert json.loads(original.request_snapshot_payload) == {
+        "schema_version": "polisyos.runtime.nl_dispatch_binding.v1",
+        "request_sha256": hashlib.sha256(expected).hexdigest(),
+        "selection_fingerprint": selected.selection_fingerprint,
+    }
+    for marker in (
+        "old-receipt",
+        "private marker",
+        "same user question",
+        "policy_capacity_candidate",
+    ):
+        assert marker not in original.request_snapshot_payload
+        assert marker not in repr(original)
+    assert original.matches(
+        selected.as_payload(),
+        model_id=selected.model_id,
+        request_snapshot_payload=retain_user_llm_profile_choice(
+            selected, previous
+        ).request_snapshot_payload,
+    )
+    assert not original.matches(
+        selected.as_payload(),
+        model_id=selected.model_id,
+        request_snapshot_payload=successor.request_snapshot_payload,
+    )
 
 
 def test_retained_choice_recomputes_snapshot_digest_after_mutation() -> None:

@@ -183,11 +183,21 @@ def _launch(
     snapshot_ref: ArtifactRef,
     framing: ProblemFramingSelectionRequest,
     model_ref: ArtifactRef,
+    explicit_profile: bool = False,
     changed_parameters: bool = False,
     candidate_context: dict[str, object] | None = None,
     before_dispatch: Callable[[], None] | None = None,
 ) -> Any:
     """Queue one candidate-only worker run and dispatch it through the real handler."""
+    profile_fields = {}
+    if explicit_profile:
+        profile = service._registry_providers.model_profiles.get("qwen3_235b_gonka")
+        assert profile is not None
+        profile_fields = {
+            "llm_model": profile.model_id,
+            "llm_models": [profile.model_id],
+            "llm_profile_ids": [profile.profile_id],
+        }
     response = client.post(
         _LAUNCH,
         headers=headers,
@@ -195,6 +205,7 @@ def _launch(
             "request": question,
             "execution_profile": "dev",
             "llm_model": "Qwen/Qwen3-235B-A22B-Instruct-2507-FP8",
+            **profile_fields,
             "max_iterations": 1,
             "data_source": {"data_snapshot_ref": snapshot_ref.model_dump(mode="json")},
             "context": {
@@ -215,6 +226,10 @@ def _launch(
     job_id = str(response.json()["job_id"])
     if before_dispatch is not None:
         before_dispatch()
+    return _dispatch_launch(service, job_id)
+
+
+def _dispatch_launch(service: Any, job_id: str) -> Any:
     dispatch_one_control_job(
         store=service._control_store,
         handler=service._process_control_job,
@@ -226,11 +241,27 @@ def _launch(
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("source_use", ["derived", "port_bound", "derive_only", "private_original"])
+@pytest.mark.parametrize(
+    "source_use", ["derived", "port_bound", "profile_port_bound", "derive_only", "private_original"]
+)
 def test_measured_capacity_candidate_runs_only_after_exact_http_frame_and_source_bindings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_use: str
 ) -> None:
     """Prepare from Fabric in /nl, keep the measured ref out of compiler context, then reopen."""
+    exercise_measured_capacity_candidate(tmp_path, monkeypatch, source_use)
+
+
+def exercise_measured_capacity_candidate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source_use: str,
+    *,
+    submit_replay: Callable[[Any, dict[str, str], str, dict[str, str]], str] | None = None,
+) -> None:
+    """Run the same worker and receipt checks for test-client or live browser submission."""
+    explicit_profile = source_use == "profile_port_bound"
+    if explicit_profile:
+        source_use = "port_bound"
     monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "dev")
     monkeypatch.setenv("POLISYOS_CONTROL_WORKER_BACKEND", "external")
     monkeypatch.setenv("POLISYOS_CONTROL_STATE_STORE_BACKEND", "sqlite")
@@ -488,6 +519,7 @@ def test_measured_capacity_candidate_runs_only_after_exact_http_frame_and_source
                 snapshot_ref=snapshot_ref,
                 framing=framing,
                 model_ref=model_ref,
+                explicit_profile=explicit_profile,
             )
             assert completed.state == "completed", completed.error_message
             assert "capacity_candidate_handoff_ref" in completed.progress
@@ -582,16 +614,26 @@ def test_measured_capacity_candidate_runs_only_after_exact_http_frame_and_source
                     "run_id": completed.progress["core_run_id"],
                     "handoff_ref": handoff_ref.model_dump(mode="json"),
                 }
-                reopened = _launch(
-                    client,
-                    service,
-                    headers=_headers(signing_key, cell),
-                    question=_QUESTION,
-                    snapshot_ref=snapshot_ref,
-                    framing=framing,
-                    model_ref=model_ref,
-                    candidate_context=previous_context,
-                )
+                if submit_replay is None:
+                    reopened = _launch(
+                        client,
+                        service,
+                        headers=_headers(signing_key, cell),
+                        question=_QUESTION,
+                        snapshot_ref=snapshot_ref,
+                        framing=framing,
+                        model_ref=model_ref,
+                        candidate_context=previous_context,
+                        explicit_profile=explicit_profile,
+                    )
+                else:
+                    run_id = str(completed.progress["core_run_id"])
+                    headers = _headers(signing_key, cell)
+                    paper = client.get(f"/api/v1/runs/{run_id}/paper", headers=headers)
+                    assert paper.status_code == 200, paper.text
+                    pins = paper.json()["replay_pins"]
+                    job_id = submit_replay(app, headers, run_id, pins)
+                    reopened = _dispatch_launch(service, job_id)
                 assert reopened.state == "completed", reopened.error_message
                 assert len(searches) == 1
                 assert len(compiler_contexts) == 2
@@ -643,7 +685,11 @@ def test_measured_capacity_candidate_runs_only_after_exact_http_frame_and_source
                 }
                 assert reopened_case["capacity_handoff_ref"] == new_ref.model_dump(mode="json")
                 assert str(handoff_ref.artifact_id) not in reopened_paper.text
-                for captured in compiler_contexts:
+                if explicit_profile or submit_replay is not None:
+                    assert "_policyos_selected_llm_profile" in compiler_contexts[-1]
+                assert len(trusted_contexts) == len(compiler_contexts)
+                for captured in (*compiler_contexts, *trusted_contexts):
+                    assert CAPACITY_CANDIDATE_CONTEXT_KEY not in repr(captured)
                     assert str(handoff_ref.artifact_id) not in repr(captured)
                     assert handoff_ref.manifest_profile_sha256 not in repr(captured)
 

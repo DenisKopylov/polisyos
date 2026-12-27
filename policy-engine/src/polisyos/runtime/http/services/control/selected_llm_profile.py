@@ -82,7 +82,11 @@ class SelectedLLMProfile:
 
 @dataclass(frozen=True, slots=True)
 class RetainedUserLLMProfileChoice:
-    """Retain the explicit request choice across worker admission and dispatch."""
+    """Bind a profile to the full admitted request without conveying its contents.
+
+    The snapshot payload here is the worker's dispatch commitment. The full
+    request, including any receipt used for replay, stays on the control job.
+    """
 
     selected: SelectedLLMProfile
     request_profile_id: str
@@ -132,7 +136,7 @@ def retain_user_llm_profile_choice(
     ):
         raise ValueError("llm_profile_selection_request_snapshot_mismatch")
     try:
-        snapshot_payload = json.dumps(
+        canonical_request = json.dumps(
             dict(request_snapshot),
             sort_keys=True,
             separators=(",", ":"),
@@ -141,6 +145,17 @@ def retain_user_llm_profile_choice(
         )
     except (TypeError, ValueError) as exc:
         raise ValueError("llm_profile_selection_request_snapshot_invalid") from exc
+    # Bind every request field, including unknown future worker-only fields.
+    # Never copy the request body into either compiler-side dispatch slot.
+    snapshot_payload = json.dumps(
+        {
+            "schema_version": "polisyos.runtime.nl_dispatch_binding.v1",
+            "request_sha256": hashlib.sha256(canonical_request.encode("utf-8")).hexdigest(),
+            "selection_fingerprint": selected.selection_fingerprint,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
     return RetainedUserLLMProfileChoice(
         selected=selected,
         request_profile_id=selected.profile_id,

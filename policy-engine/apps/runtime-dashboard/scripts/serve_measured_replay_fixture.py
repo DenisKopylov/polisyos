@@ -8,10 +8,11 @@ same-origin /api proxy. With the default ports run:
     corepack pnpm exec vite --host 127.0.0.1 --port 15761 --strictPort
 
 Open the printed composer URL, choose Qwen3-235B (Gonka), set one iteration,
-apply the measured choice and launch once. The loopback server stops after
-acceptance. The fixture dispatches the job in-process and checks the fresh
+apply the measured choice and launch once. The loopback server stays open while
+the browser waits for the accepted job. The fixture checks its fresh
 receipt, paper and source withdrawal through the HTTP test. All identities,
-measurements and model calls are synthetic. Stop Vite after the check.
+measurements and model calls are synthetic. Dispatch runs inside this process.
+Stop Vite after the check.
 """
 
 from __future__ import annotations
@@ -36,7 +37,11 @@ from tests.integration.runtime.http.test_nl_measured_candidate import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+    from polisyos.runtime.http.services.control_plane_store import ControlJobRecord
 
 _LAUNCH = "/api/v1/control/runs/nl"
 
@@ -47,12 +52,16 @@ async def _serve(
     run_id: str,
     pins: dict[str, str],
     *,
+    dispatch: Callable[[str], ControlJobRecord],
     api_port: int,
     ui_port: int,
-) -> str:
+) -> ControlJobRecord:
     origin = f"http://127.0.0.1:{ui_port}"
-    accepted: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+    accepted: asyncio.Future[tuple[str, str]] = asyncio.get_running_loop().create_future()
     reads: set[str] = set()
+    polled = asyncio.Event()
+    opened = asyncio.Event()
+    job_path = alias_path = ""
     paper = f"/api/v1/runs/{run_id}/paper"
 
     async def session(scope: Scope, receive: Receive, send: Send) -> None:
@@ -85,22 +94,31 @@ async def _serve(
                 encoding = Headers(raw=message.get("headers", [])).get("content-encoding", "")
                 sys.stdout.write(f"{method} {path} {status}" + "\n")
                 if status == 200 and method == "GET":
+                    if path == job_path:
+                        polled.set()
+                    if path == alias_path:
+                        opened.set()
                     if path == paper:
                         reads.add("paper")
                     if path.startswith(f"{_LAUNCH}/framing/"):
                         reads.add("framing")
-            elif message["type"] == "http.response.body" and launch and status == 200:
+            elif message["type"] == "http.response.body" and (
+                (launch and status == 200) or (status == 403 and path.startswith("/api/v1/runs/R_"))
+            ):
                 body.extend(message.get("body", b""))
             await send(message)
 
         await app(bound, receive, observe)
+        if status == 403 and body and path.startswith("/api/v1/runs/R_"):
+            error = json.loads(gzip.decompress(body) if encoding == "gzip" else bytes(body))
+            sys.stdout.write(f"Run denial: {error.get('code')}" + "\n")
         if launch and status == 200 and not accepted.done():
             try:
                 if encoding not in ("gzip", "identity", ""):
                     raise ValueError("unexpected content encoding for browser receipt")
                 payload = gzip.decompress(body) if encoding == "gzip" else bytes(body)
                 receipt = json.loads(payload)
-                accepted.set_result(str(receipt["job_id"]))
+                accepted.set_result((str(receipt["job_id"]), str(receipt["run_id"])))
             except (KeyError, OSError, TypeError, ValueError) as error:
                 accepted.set_exception(error)
 
@@ -124,10 +142,20 @@ async def _serve(
             await asyncio.wait((accepted, serving), return_when=asyncio.FIRST_COMPLETED)
             if not accepted.done():
                 raise RuntimeError("browser fixture stopped before acceptance")
-            job_id = accepted.result()
+            job_id, alias = accepted.result()
             if reads != {"paper", "framing"}:
                 raise RuntimeError("browser did not read the measured report and framing")
-            return job_id
+            job_path = f"/api/v1/control/jobs/{job_id}"
+            alias_path = f"/api/v1/runs/{alias}"
+            await asyncio.wait_for(polled.wait(), timeout=24)
+            # Give an interactive browser time to observe the actual queue.
+            await asyncio.sleep(12)
+            result = await asyncio.to_thread(dispatch, job_id)
+            if result.state != "completed" or result.run_id != alias:
+                raise RuntimeError("browser job did not complete under its accepted alias")
+            await asyncio.wait_for(opened.wait(), timeout=30)
+            await asyncio.sleep(8)
+            return result
     finally:
         server.should_exit = True
         await serving
@@ -140,9 +168,23 @@ def main() -> None:
     parser.add_argument("--ui-port", type=int, default=15761)
     args = parser.parse_args()
 
-    def browser(app: ASGIApp, headers: dict[str, str], run_id: str, pins: dict[str, str]) -> str:
+    def browser(
+        app: ASGIApp,
+        headers: dict[str, str],
+        run_id: str,
+        pins: dict[str, str],
+        dispatch: Callable[[str], ControlJobRecord],
+    ) -> ControlJobRecord:
         return asyncio.run(
-            _serve(app, headers, run_id, pins, api_port=args.api_port, ui_port=args.ui_port)
+            _serve(
+                app,
+                headers,
+                run_id,
+                pins,
+                dispatch=dispatch,
+                api_port=args.api_port,
+                ui_port=args.ui_port,
+            )
         )
 
     with (

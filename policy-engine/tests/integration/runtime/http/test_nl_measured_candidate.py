@@ -33,6 +33,7 @@ from polisyos.data_forge.read_api.catalog import build_slice0_fixture_catalog_gr
 from polisyos.fabric.ingestion.source_rights import SourceHolder, SourceRightsJournal
 from polisyos.runtime.http.app import create_runtime_api_app
 from polisyos.runtime.http.services.adapters.core_run import load_terminal_core_run_source
+from polisyos.runtime.http.services.control_plane_store import ControlJobRecord
 from polisyos.runtime.http.services.source_retirement import SourceRetirementService
 from polisyos.runtime.quality import capacity_candidate_handoff
 from polisyos.runtime.quality.capacity_candidate_handoff import (
@@ -229,7 +230,7 @@ def _launch(
     return _dispatch_launch(service, job_id)
 
 
-def _dispatch_launch(service: Any, job_id: str) -> Any:
+def _dispatch_launch(service: Any, job_id: str) -> ControlJobRecord:
     dispatch_one_control_job(
         store=service._control_store,
         handler=service._process_control_job,
@@ -256,7 +257,11 @@ def exercise_measured_capacity_candidate(
     monkeypatch: pytest.MonkeyPatch,
     source_use: str,
     *,
-    submit_replay: Callable[[Any, dict[str, str], str, dict[str, str]], str] | None = None,
+    submit_replay: Callable[
+        [Any, dict[str, str], str, dict[str, str], Callable[[str], ControlJobRecord]],
+        ControlJobRecord,
+    ]
+    | None = None,
 ) -> None:
     """Run the same worker and receipt checks for test-client or live browser submission."""
     explicit_profile = source_use == "profile_port_bound"
@@ -632,8 +637,9 @@ def exercise_measured_capacity_candidate(
                     paper = client.get(f"/api/v1/runs/{run_id}/paper", headers=headers)
                     assert paper.status_code == 200, paper.text
                     pins = paper.json()["replay_pins"]
-                    job_id = submit_replay(app, headers, run_id, pins)
-                    reopened = _dispatch_launch(service, job_id)
+                    reopened = submit_replay(
+                        app, headers, run_id, pins, lambda job_id: _dispatch_launch(service, job_id)
+                    )
                 assert reopened.state == "completed", reopened.error_message
                 assert len(searches) == 1
                 assert len(compiler_contexts) == 2

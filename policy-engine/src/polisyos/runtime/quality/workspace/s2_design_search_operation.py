@@ -55,7 +55,9 @@ def execute_s2_design_search_operation(
     tenant_id = get_current_tenant_id()
     cell_id = get_current_cell_id()
     run_dir = derive_core_run_dir(core_runs_root, run_id)
-    registry_bundle_ref = registry.build_default_registry_bundle(store).bundle_ref
+    registry_bundle_ref = registry.build_default_registry_bundle(
+        store, return_selected_profile=True
+    ).bundle_ref
     run_context = run.RunContext.start(
         store,
         registry_bundle_ref,

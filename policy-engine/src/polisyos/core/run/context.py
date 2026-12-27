@@ -33,6 +33,7 @@ from ..artifacts.manifest import (
     ProducerInfo,
     SchemaInfo,
     WarningRecord,
+    input_ref_from_artifact_ref,
 )
 from ..artifacts.protocol import _require_return_selected_profile_writer
 from ..artifacts.write_contract import ArtifactWriteOptions
@@ -546,12 +547,7 @@ def _run_manifest_write_options(run_manifest: RunManifest) -> ArtifactWriteOptio
         schema=SchemaInfo(name="polisyos.core.RunManifest", version="0.1.0"),
         producer=run_manifest.producer,
         env=run_manifest.env,
-        inputs=[
-            InputRef(
-                artifact_id=run_manifest.registry_bundle.artifact_id,
-                role="registry_bundle",
-            )
-        ],
+        inputs=[input_ref_from_artifact_ref(run_manifest.registry_bundle, role="registry_bundle")],
         tenant_context=tenant_context,
     )
 
@@ -561,11 +557,7 @@ def _run_owner_snapshot_write_options(
 ) -> ArtifactWriteOptions:
     tenant_context = _run_manifest_tenant_context(snapshot.run_manifest)
     inputs = [
-        InputRef(
-            artifact_id=snapshot.run_manifest.registry_bundle.artifact_id,
-            role="registry_bundle",
-            manifest_profile_sha256=(snapshot.run_manifest.registry_bundle.manifest_profile_sha256),
-        )
+        input_ref_from_artifact_ref(snapshot.run_manifest.registry_bundle, role="registry_bundle")
     ]
     if snapshot.previous_snapshot_ref is not None:
         inputs.append(
@@ -648,6 +640,30 @@ def _owner_profile_options_for_persisted_manifest(
     ):
         raise _FinalizeRecoveryError(f"{mismatch_code}_legacy_profile_mismatch")
     return replace(options, tenant_context=None)
+
+
+def _validate_run_registry_bundle_ref(
+    store: ArtifactStore,
+    ref: ArtifactRef,
+    *,
+    require_selected_profile: bool,
+    missing_profile_code: str,
+    invalid_ref_code: str,
+) -> None:
+    """Verify registry CAS state while retaining profileless legacy identity."""
+    if ref.manifest_profile_sha256 is None and require_selected_profile:
+        raise _FinalizeRecoveryError(missing_profile_code)
+    # Keep the historical CAS integrity check, but never return or persist
+    # the currently selected default as though it were this legacy ref.
+    try:
+        verification = store.verify(ref)
+        if not verification.ok:
+            raise _FinalizeRecoveryError(invalid_ref_code)
+        store.get_manifest(ref)
+    except _FinalizeRecoveryError:
+        raise
+    except (OSError, TypeError, ValueError, KeyError) as exc:
+        raise _FinalizeRecoveryError(invalid_ref_code) from exc
 
 
 def _access_scope_sha256(access_scope: AccessScope | None) -> str | None:
@@ -901,12 +917,13 @@ def _validate_run_owner_snapshot_ref(
                 invocation_tail_ref,
                 run_manifest=snapshot.run_manifest,
             )
-        registry_ref = snapshot.run_manifest.registry_bundle
-        if require_registry_profile and registry_ref.manifest_profile_sha256 is None:
-            raise _FinalizeRecoveryError("run_resume_registry_profile_not_established")
-        if not store.verify(registry_ref).ok:
-            raise _FinalizeRecoveryError("run_resume_registry_cas_invalid")
-        store.get_manifest(registry_ref)
+        _validate_run_registry_bundle_ref(
+            store,
+            snapshot.run_manifest.registry_bundle,
+            require_selected_profile=require_registry_profile,
+            missing_profile_code="run_resume_registry_profile_not_established",
+            invalid_ref_code="run_resume_registry_cas_invalid",
+        )
     except _FinalizeRecoveryError:
         raise
     except (OSError, TypeError, ValueError, KeyError) as exc:
@@ -1436,6 +1453,14 @@ def _validate_terminal_run_manifest_ref(
     ):
         raise _FinalizeRecoveryError("run_finalize_manifest_ref_contract_mismatch")
 
+    _validate_run_registry_bundle_ref(
+        store,
+        run_manifest.registry_bundle,
+        require_selected_profile=False,
+        missing_profile_code="run_finalize_registry_profile_not_established",
+        invalid_ref_code="run_finalize_registry_cas_verification_failed",
+    )
+
     try:
         verification = store.verify(run_ref)
         if not verification.ok:
@@ -1462,6 +1487,18 @@ def _validate_terminal_run_manifest_ref(
             options=profile_options,
             mismatch_code="run_finalize_manifest_tenant_context_mismatch",
         )
+        legacy_registry_input = [
+            InputRef(
+                artifact_id=run_manifest.registry_bundle.artifact_id,
+                role="registry_bundle",
+            )
+        ]
+        if artifact_manifest.inputs == legacy_registry_input:
+            # Historical RunManifest writes omitted the selected registry
+            # profile from this one lineage edge. The payload still carries the
+            # exact registry ref, which was verified above. Keep validating the
+            # original sidecar under its original write contract on replay.
+            profile_options = replace(profile_options, inputs=legacy_registry_input)
         ManifestLifecycle.validate_profile(
             artifact_manifest,
             data_size=len(manifest_bytes),

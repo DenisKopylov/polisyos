@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from polisyos.core.artifacts.environment import EnvironmentManifestRef
-from polisyos.core.artifacts.manifest import ArtifactRef, SchemaInfo
+from polisyos.core.artifacts.manifest import ArtifactRef, InputRef, ProducerInfo, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.run.context import (
     RunContext,
     _FinalizeRecoveryError,
+    _run_manifest_write_options,
     _validate_run_owner_snapshot_ref,
+    _validate_terminal_run_manifest_ref,
 )
 from polisyos.core.run.custody import (
     RunOwnerMismatchError,
@@ -51,6 +54,106 @@ class _MemoryTrace:
 
     def emit_many(self, records: list[TraceRecord]) -> None:
         self.records.extend(record.model_copy(deep=True) for record in records)
+
+
+def test_run_manifest_and_owner_snapshot_keep_selected_registry_profile(
+    tmp_path: Path,
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    registry = build_default_registry_bundle(store, return_selected_profile=True)
+    registry_profile = registry.bundle_ref.manifest_profile_sha256
+    assert registry_profile is not None
+    run = RunContext.start(store=store, registry_bundle=registry.bundle_ref)
+    try:
+        run_options = _run_manifest_write_options(run.run_manifest)
+        assert run_options.inputs[0].role == "registry_bundle"
+        assert run_options.inputs[0].manifest_profile_sha256 == registry_profile
+
+        owner_ref = run._owner_snapshot_ref
+        assert owner_ref is not None
+        owner_manifest = store.get_manifest(owner_ref)
+        assert len(owner_manifest.inputs) == 1
+        assert owner_manifest.inputs[0].manifest_profile_sha256 == registry_profile
+
+        terminal_ref = run.finalize(status="ok")
+        terminal_manifest = store.get_manifest(terminal_ref)
+        assert len(terminal_manifest.inputs) == 1
+        assert terminal_manifest.inputs[0].manifest_profile_sha256 == registry_profile
+    finally:
+        if run._active_lease is not None:
+            run.suspend_for_resume()
+
+
+def test_terminal_manifest_replays_legacy_registry_input_profileless_edge(
+    tmp_path: Path,
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    registry = build_default_registry_bundle(store, return_selected_profile=True)
+    run = RunContext.start(store=store, registry_bundle=registry.bundle_ref)
+    try:
+        options = _run_manifest_write_options(run.run_manifest)
+        legacy_options = replace(
+            options,
+            inputs=[
+                InputRef(
+                    artifact_id=run.run_manifest.registry_bundle.artifact_id,
+                    role="registry_bundle",
+                )
+            ],
+        )
+        legacy_ref = store.put_json(
+            run.run_manifest,
+            legacy_options,
+            return_selected_profile=True,
+        )
+
+        _validate_terminal_run_manifest_ref(
+            store,
+            run_manifest=run.run_manifest,
+            run_ref=legacy_ref,
+            require_selected_profile=True,
+        )
+        assert store.get_manifest(legacy_ref).inputs[0].manifest_profile_sha256 is None
+        assert run.run_manifest.registry_bundle.manifest_profile_sha256 is not None
+    finally:
+        run.suspend_for_resume()
+
+
+def test_profileless_registry_compatibility_keeps_profile_unestablished(
+    tmp_path: Path,
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    registry = build_default_registry_bundle(store)
+    assert registry.bundle_ref.manifest_profile_sha256 is None
+    original_manifest = store.get_manifest(registry.bundle_ref)
+    replacement_ref = store.put_bytes(
+        store.get_bytes(registry.bundle_ref),
+        PutOptions(
+            kind=original_manifest.kind,
+            media_type=original_manifest.media_type,
+            schema=original_manifest.artifact_schema,
+            producer=ProducerInfo(component="tests.changed_registry_default", version="1"),
+            env=original_manifest.env,
+            inputs=original_manifest.inputs,
+        ),
+        return_selected_profile=True,
+    )
+    assert replacement_ref.artifact_id == registry.bundle_ref.artifact_id
+    assert replacement_ref.manifest_profile_sha256 is not None
+    run = RunContext.start(store=store, registry_bundle=registry.bundle_ref)
+    try:
+        owner_ref = run._owner_snapshot_ref
+        assert owner_ref is not None
+        snapshot = _validate_run_owner_snapshot_ref(
+            store,
+            owner_ref,
+            require_registry_profile=False,
+        )
+        assert snapshot.run_manifest.registry_bundle.manifest_profile_sha256 is None
+        owner_manifest = store.get_manifest(owner_ref)
+        assert owner_manifest.inputs[0].manifest_profile_sha256 is None
+    finally:
+        run.suspend_for_resume()
 
 
 def test_worker_view_stages_then_parent_capability_merges_once(tmp_path: Path) -> None:

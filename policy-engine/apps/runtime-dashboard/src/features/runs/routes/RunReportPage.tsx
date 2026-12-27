@@ -1,4 +1,4 @@
-import { useLocation, useParams } from "react-router-dom";
+import { Link, useLocation, useParams } from "react-router-dom";
 
 import { useAuthzDecision } from "@/app/authz/AuthzProvider";
 import { useRunDetails } from "@/api/hooks/useRunDetails";
@@ -33,6 +33,39 @@ import {
 } from "@/shared/ui/temporal/TimeSemanticsLabel";
 import type { AdmittedEpochStalenessProjection } from "@/features/runs/domain/epochStaleness";
 import { Button, Card, EmptyState, PanelSkeleton } from "@polisyos/atlas-ui";
+
+function measuredCapacityReopenHref(
+  packet: RunPaperPacket,
+  coreRunId: string,
+): string | null {
+  const caseRecord = packet.case_record;
+  const pins = packet.replay_pins;
+  if (
+    caseRecord.availability !== "candidate_capacity" ||
+    packet.run.run_id !== coreRunId ||
+    caseRecord.measurement_basis.mode !== "declared_inputs_matched" ||
+    !Number.isSafeInteger(caseRecord.measurement_basis.measured_input_count) ||
+    caseRecord.measurement_basis.measured_input_count <= 0 ||
+    pins.manifest_artifact_id !== packet.source.manifest_ref.artifact_id ||
+    pins.manifest_schema_version !== packet.source.manifest_schema_version ||
+    pins.paper_projection_hash !== packet.projection_hash ||
+    pins.paper_projection_rule_version !== packet.projection_rule_version ||
+    Object.values(pins).some((pin) => pin.trim().length === 0)
+  ) {
+    return null;
+  }
+
+  const search = new URLSearchParams({
+    mode: "nl",
+    fromRun: coreRunId,
+    reopenMeasured: "1",
+    manifest_artifact_id: pins.manifest_artifact_id,
+    manifest_schema_version: pins.manifest_schema_version,
+    paper_projection_hash: pins.paper_projection_hash,
+    paper_projection_rule_version: pins.paper_projection_rule_version,
+  });
+  return `/compose?${search.toString()}`;
+}
 
 function PaperFact({
   field,
@@ -683,6 +716,9 @@ function LoadedRunReportPage({
 }) {
   const { t } = useI18n();
   const query = useRunPaper(coreRunId, rawSearch);
+  const reopenMeasuredHref = query.data
+    ? measuredCapacityReopenHref(query.data.packet, coreRunId)
+    : null;
   const epochQuery = useEpochStaleness({ runId: coreRunId });
   const epochProjection = epochQuery.data?.projection;
   const epochSemantics = epochProjection
@@ -706,6 +742,16 @@ function LoadedRunReportPage({
       data-testid="run-report-page"
     >
       <div className="flex flex-wrap gap-2" data-print-hidden="true">
+        {reopenMeasuredHref ? (
+          <Link
+            className="font-semibold underline"
+            data-print-hidden="true"
+            data-testid="reopen-measured-capacity"
+            to={reopenMeasuredHref}
+          >
+            {t("pages.runs.report.paper.capacity.reopenMeasured")}
+          </Link>
+        ) : null}
         <Button
           type="button"
           variant="ghost"

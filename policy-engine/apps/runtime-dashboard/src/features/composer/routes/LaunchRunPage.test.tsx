@@ -15,6 +15,7 @@ import { WorkspaceBoundary } from "@/app/routes/WorkspaceBoundary";
 import { AlertDialogProvider } from "@/app/providers/AlertDialogProvider";
 import { LiveAnnouncerProvider } from "@/app/providers/LiveAnnouncerProvider";
 import { ToastProvider } from "@/app/providers/ToastProvider";
+import * as problemFramingFeature from "@/features/problemFraming";
 import {
   createComposerDraftRepository,
   type ComposerDraftDatabasePort,
@@ -22,6 +23,9 @@ import {
   type ComposerDraftSaveResult,
 } from "@/features/composer/state/composerDraftRepository";
 import { useComposerDraftStore } from "@/features/composer/state/useComposerDraftStore";
+import * as runsFeature from "@/features/runs";
+import type { RunPaperPacket } from "@/features/runs/api/useRunPaper";
+import { candidateCapacityPacketFixture } from "@/test/fixtures/candidateCapacity";
 import { renderRouteWithProviders } from "@/test/routes";
 
 const {
@@ -418,6 +422,107 @@ function restoredProblemFramingReadback(): components["schemas"]["ProblemFraming
     },
     revision_ref: FRAMING_POINTER.revisionRef,
   } as unknown as components["schemas"]["ProblemFramingReadback"];
+}
+
+function measuredProblemFramingReadback(
+  revisionRef: components["schemas"]["ArtifactRef-Output"],
+  frameScopeRef: string,
+  question: string,
+  frameId: string,
+): components["schemas"]["ProblemFramingReadback"] {
+  const base = restoredProblemFramingReadback();
+  const baseFrame = base.revision.submission.frames[0];
+  if (!baseFrame) throw new Error("Fixture must carry a framing candidate");
+  const { case_context: _caseContext, ...submission } =
+    base.revision.submission;
+  const profile: components["schemas"]["CapacityFramingProfile-Output"] = {
+    evidence: { coverage: "17" },
+    input_ports_ref: {
+      artifact_id: "model-input-ports-1",
+      kind: "ir.model_input_port_declaration",
+      manifest_profile_sha256: `sha256:${"d".repeat(64)}`,
+      media_type: "application/json",
+    },
+    known_at: "2026-12-15T12:00:00Z",
+    model_artifact_id: `sha256:${"f".repeat(64)}`,
+    observed_inputs: {
+      households: {
+        artifact_id: "measured-input-1",
+        kind: "catalog.scoped_measurement_occurrence",
+        manifest_profile_sha256: `sha256:${"e".repeat(64)}`,
+        media_type: "application/json",
+      },
+    },
+    outcome_path: [[0, "population", "baseline"]],
+    protected_minimum: "0",
+    world_scope: "national",
+  };
+
+  return {
+    frame_scope_refs: { [frameId]: frameScopeRef },
+    revision: {
+      ...base.revision,
+      actor_subject: "reviewer-a",
+      original_question: question,
+      submission: {
+        ...submission,
+        frames: [
+          { ...baseFrame, capacity_profile: profile, frame_id: frameId },
+        ],
+        question,
+      },
+    },
+    revision_ref: revisionRef,
+  };
+}
+
+function measuredReplayEntry(packet: RunPaperPacket) {
+  const replayPins = packet.replay_pins;
+  return `/compose?${new URLSearchParams({
+    mode: "nl",
+    fromRun: packet.run.run_id,
+    reopenMeasured: "1",
+    manifest_artifact_id: replayPins.manifest_artifact_id,
+    manifest_schema_version: replayPins.manifest_schema_version,
+    paper_projection_rule_version: replayPins.paper_projection_rule_version,
+    paper_projection_hash: replayPins.paper_projection_hash,
+  }).toString()}`;
+}
+
+function mockMeasuredReplayReaders() {
+  const packet = candidateCapacityPacketFixture();
+  if (packet.case_record.availability !== "candidate_capacity") {
+    throw new Error("Fixture must carry the candidate capacity case arm");
+  }
+  const caseRecord = packet.case_record;
+  packet.case_record = {
+    ...caseRecord,
+    measurement_basis: {
+      ...caseRecord.measurement_basis,
+      mode: "declared_inputs_matched",
+      measured_input_count: 1,
+    },
+  };
+  const framing = {
+    frameId: "locally-measured-capacity",
+    frameScopeRef: caseRecord.frame_scope_ref,
+    question: "Model locally measured capacity with its stated limits.",
+    revisionRef: caseRecord.framing_revision_ref,
+  } as Awaited<ReturnType<typeof problemFramingFeature.loadMeasuredFraming>>;
+  const paper = vi.spyOn(runsFeature, "useRunPaper").mockReturnValue({
+    data: {
+      packet,
+      rawPacketBytes: new TextEncoder().encode(JSON.stringify(packet)),
+    },
+    error: null,
+    isError: false,
+    isFetching: false,
+    isLoading: false,
+  } as never);
+  const framingRead = vi
+    .spyOn(problemFramingFeature, "loadMeasuredFraming")
+    .mockResolvedValue(framing);
+  return { caseRecord, framing, framingRead, packet, paper };
 }
 
 describe("LaunchRunPage", () => {
@@ -3618,4 +3723,308 @@ describe("LaunchRunPage", () => {
     );
     expect(screen.getByText(/Launch failed/)).toBeInTheDocument();
   }, 10_000);
+
+  it("reopens one exact measured case only after explicit choice and binds its pointers", async () => {
+    const { caseRecord, framing, framingRead, packet, paper } =
+      mockMeasuredReplayReaders();
+    framingRead.mockRestore();
+    const readback = measuredProblemFramingReadback(
+      caseRecord.framing_revision_ref,
+      caseRecord.frame_scope_ref,
+      framing.question,
+      framing.frameId,
+    );
+    const get = vi
+      .spyOn(runtimeApiClient, "GET")
+      .mockImplementation(async (path) => {
+        if (path !== "/api/v1/control/runs/nl/framing/{revision_id}") {
+          throw new Error(`Unexpected measured framing GET: ${path}`);
+        }
+        return {
+          data: readback,
+          error: undefined,
+          response: new Response(JSON.stringify(readback), {
+            headers: { "Content-Type": "application/json" },
+            status: 200,
+          }),
+        } as never;
+      });
+    useAuthzMock.mockReturnValue({
+      status: "ready",
+      sessionGeneration: readAuthSessionGeneration(),
+      user: {
+        tenant_id: "tenant-a",
+        cell_id: "cell-a",
+        user_id: "reviewer-a",
+      },
+    });
+    const mutate = vi.fn();
+    useLaunchNlRunMock.mockReturnValue({
+      error: null,
+      isPending: false,
+      mutate,
+      recovery: { data: null, error: null },
+    });
+    const user = userEvent.setup();
+    renderLaunchRunPage(measuredReplayEntry(packet));
+
+    const apply = await screen.findByTestId("apply-measured-replay");
+    const launch = screen.getByTestId("composer-launch-nl");
+    expect(launch).toBeDisabled();
+    const primaryProfile = screen.getByTestId("llm-profile-openai_primary");
+    await user.click(primaryProfile);
+    expect(primaryProfile).toHaveAttribute("aria-pressed", "true");
+    expect(launch).toBeDisabled();
+    await user.click(apply);
+
+    expect(screen.getByTestId("composer-nl-brief")).toHaveValue(
+      framing.question,
+    );
+    expect(screen.getByTestId("composer-nl-data-snapshot")).toHaveValue(
+      caseRecord.data_snapshot_ref.artifact_id,
+    );
+    expect(screen.getByTestId("composer-nl-snapshot-profile")).toHaveValue(
+      caseRecord.data_snapshot_ref.manifest_profile_sha256,
+    );
+    await waitFor(() => expect(launch).toBeEnabled());
+    await user.click(launch);
+
+    expect(mutate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        context: {
+          dynamic_text_policy: "source_text_only",
+          locale_preference: "en",
+          policy_capacity_candidate: {
+            handoff_ref: caseRecord.capacity_handoff_ref,
+            mode: "reopen_measured_v1",
+            run_id: packet.run.run_id,
+          },
+          policy_problem_framing: {
+            frame_id: framing.frameId,
+            frame_scope_ref: framing.frameScopeRef,
+            revision_ref: framing.revisionRef,
+          },
+        },
+        data_source: {
+          data_snapshot_ref: {
+            artifact_id: caseRecord.data_snapshot_ref.artifact_id,
+            kind: "fabric.data_snapshot",
+            manifest_profile_sha256:
+              caseRecord.data_snapshot_ref.manifest_profile_sha256,
+            media_type: "application/json",
+          },
+        },
+        request: framing.question,
+      }),
+      expect.any(Object),
+    );
+    const payload = mutate.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(payload).not.toHaveProperty("comparison");
+    expect(payload).not.toHaveProperty("context.comparison");
+    expect(paper).toHaveBeenCalledWith(
+      packet.run.run_id,
+      `?manifest_artifact_id=${encodeURIComponent(packet.replay_pins.manifest_artifact_id)}&manifest_schema_version=${encodeURIComponent(packet.replay_pins.manifest_schema_version)}&paper_projection_rule_version=${encodeURIComponent(packet.replay_pins.paper_projection_rule_version)}&paper_projection_hash=${encodeURIComponent(packet.replay_pins.paper_projection_hash)}`,
+      undefined,
+      true,
+    );
+    expect(get).toHaveBeenCalledWith(
+      "/api/v1/control/runs/nl/framing/{revision_id}",
+      expect.objectContaining({
+        cache: "no-store",
+        params: {
+          path: { revision_id: caseRecord.framing_revision_ref.artifact_id },
+          query: {
+            manifest_profile_sha256:
+              caseRecord.framing_revision_ref.manifest_profile_sha256,
+          },
+        },
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    paper.mockRestore();
+    get.mockRestore();
+  }, 15_000);
+
+  it("does not silently restore a measured choice after its question changes and reverts", async () => {
+    const { framing, framingRead, packet, paper } = mockMeasuredReplayReaders();
+    useAuthzMock.mockReturnValue({
+      status: "ready",
+      sessionGeneration: readAuthSessionGeneration(),
+      user: {
+        tenant_id: "tenant-a",
+        cell_id: "cell-a",
+        user_id: "reviewer-a",
+      },
+    });
+    const mutate = vi.fn();
+    useLaunchNlRunMock.mockReturnValue({
+      error: null,
+      isPending: false,
+      mutate,
+      recovery: { data: null, error: null },
+    });
+    const user = userEvent.setup();
+    renderLaunchRunPage(measuredReplayEntry(packet));
+
+    const primaryProfile = screen.getByTestId("llm-profile-openai_primary");
+    await user.click(primaryProfile);
+    expect(primaryProfile).toHaveAttribute("aria-pressed", "true");
+    await user.click(await screen.findByTestId("apply-measured-replay"));
+    const brief = screen.getByTestId("composer-nl-brief");
+    const launch = screen.getByTestId("composer-launch-nl");
+    await waitFor(() => expect(launch).toBeEnabled());
+    await user.clear(brief);
+    await user.type(brief, "A different question invalidates this selection.");
+    await waitFor(() => expect(launch).toBeDisabled());
+    await user.clear(brief);
+    await user.type(brief, framing.question);
+
+    await waitFor(() => expect(brief).toHaveValue(framing.question));
+    expect(launch).toBeDisabled();
+    expect(screen.getByTestId("apply-measured-replay")).toBeInTheDocument();
+    await user.click(launch);
+    expect(mutate).not.toHaveBeenCalled();
+    paper.mockRestore();
+    framingRead.mockRestore();
+  }, 15_000);
+
+  it.each([
+    ["missing replay pins", "/compose?mode=nl&fromRun=run-1&reopenMeasured=1"],
+    [
+      "malformed replay pin",
+      "/compose?mode=nl&fromRun=run-1&reopenMeasured=1&manifest_artifact_id=not-a-digest&manifest_schema_version=0.1.0&paper_projection_rule_version=policyos.runtime.run_paper.v1&paper_projection_hash=sha256%3Abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    ],
+  ])("does not fallback to a normal launch with %s", async (_label, entry) => {
+    const { framingRead, paper } = mockMeasuredReplayReaders();
+    useAuthzMock.mockReturnValue({
+      status: "ready",
+      sessionGeneration: readAuthSessionGeneration(),
+      user: {
+        tenant_id: "tenant-a",
+        cell_id: "cell-a",
+        user_id: "reviewer-a",
+      },
+    });
+    const mutate = vi.fn();
+    useLaunchNlRunMock.mockReturnValue({
+      error: null,
+      isPending: false,
+      mutate,
+      recovery: { data: null, error: null },
+    });
+    const user = userEvent.setup();
+
+    renderLaunchRunPage(entry);
+
+    const primaryProfile = screen.getByTestId("llm-profile-openai_primary");
+    await user.click(primaryProfile);
+    expect(primaryProfile).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.queryByTestId("apply-measured-replay"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("composer-launch-nl")).toBeDisabled();
+    expect(framingRead).not.toHaveBeenCalled();
+    expect(mutate).not.toHaveBeenCalled();
+    paper.mockRestore();
+    framingRead.mockRestore();
+  });
+
+  it("keeps reopening blocked when the pinned read is revoked", async () => {
+    const { framingRead, packet, paper } = mockMeasuredReplayReaders();
+    paper.mockReturnValue({
+      data: undefined,
+      error: new Error("Run paper read revoked"),
+      isError: true,
+      isFetching: false,
+      isLoading: false,
+    } as never);
+    useAuthzMock.mockReturnValue({
+      status: "ready",
+      sessionGeneration: readAuthSessionGeneration(),
+      user: {
+        tenant_id: "tenant-a",
+        cell_id: "cell-a",
+        user_id: "reviewer-a",
+      },
+    });
+    const mutate = vi.fn();
+    useLaunchNlRunMock.mockReturnValue({
+      error: null,
+      isPending: false,
+      mutate,
+      recovery: { data: null, error: null },
+    });
+    const user = userEvent.setup();
+
+    renderLaunchRunPage(measuredReplayEntry(packet));
+
+    const primaryProfile = screen.getByTestId("llm-profile-openai_primary");
+    await user.click(primaryProfile);
+    expect(primaryProfile).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.queryByTestId("apply-measured-replay"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("composer-launch-nl")).toBeDisabled();
+    expect(framingRead).not.toHaveBeenCalled();
+    expect(mutate).not.toHaveBeenCalled();
+    paper.mockRestore();
+    framingRead.mockRestore();
+  });
+
+  it("clears a selected replay when the active Composer identity changes", async () => {
+    const { framing, framingRead, packet, paper } = mockMeasuredReplayReaders();
+    useAuthzMock.mockReturnValue({
+      status: "ready",
+      sessionGeneration: readAuthSessionGeneration(),
+      user: {
+        tenant_id: "tenant-a",
+        cell_id: "cell-a",
+        user_id: "reviewer-a",
+      },
+    });
+    framingRead.mockImplementation(async (_revision, _scope, actor) => {
+      if (actor.user_id !== "reviewer-a") {
+        throw new Error("Measured framing belongs to another identity");
+      }
+      return framing;
+    });
+    const mutate = vi.fn();
+    useLaunchNlRunMock.mockReturnValue({
+      error: null,
+      isPending: false,
+      mutate,
+      recovery: { data: null, error: null },
+    });
+    const user = userEvent.setup();
+    renderLaunchRunPage(
+      measuredReplayEntry(packet),
+      <ComposerIdentityRerenderHarness />,
+    );
+
+    const primaryProfile = screen.getByTestId("llm-profile-openai_primary");
+    await user.click(primaryProfile);
+    expect(primaryProfile).toHaveAttribute("aria-pressed", "true");
+    await user.click(await screen.findByTestId("apply-measured-replay"));
+    await waitFor(() =>
+      expect(screen.getByTestId("composer-launch-nl")).toBeEnabled(),
+    );
+    useAuthzMock.mockReturnValue({
+      status: "ready",
+      sessionGeneration: readAuthSessionGeneration(),
+      user: {
+        tenant_id: "tenant-a",
+        cell_id: "cell-a",
+        user_id: "reviewer-b",
+      },
+    });
+    await user.click(screen.getByRole("button", { name: "Refresh identity" }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("composer-launch-nl")).toBeDisabled(),
+    );
+    await user.click(screen.getByTestId("composer-launch-nl"));
+    expect(mutate).not.toHaveBeenCalled();
+    paper.mockRestore();
+    framingRead.mockRestore();
+  }, 15_000);
 });

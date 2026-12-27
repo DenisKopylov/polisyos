@@ -1,6 +1,9 @@
 export { ProblemFraming } from "./components/ProblemFraming";
 export type { ProblemFramingProps } from "./components/ProblemFraming";
-export { useProblemFraming } from "./hooks/useProblemFraming";
+export {
+  loadMeasuredFraming,
+  useProblemFraming,
+} from "./hooks/useProblemFraming";
 export type {
   ProblemFramingSelectionAcceptedHandler,
   UseProblemFramingOptions,

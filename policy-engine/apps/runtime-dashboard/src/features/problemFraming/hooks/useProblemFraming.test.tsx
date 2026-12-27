@@ -1,7 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 
 import type { components } from "@/api/types";
-import { useProblemFraming } from "./useProblemFraming";
+import { loadMeasuredFraming, useProblemFraming } from "./useProblemFraming";
 import type { ProblemFramingSelectionPointer } from "../types";
 
 const { getMock, postMock, useAuthzMock } = vi.hoisted(() => ({
@@ -53,11 +53,27 @@ const LIVE_REF = {
   media_type: "application/json",
 } as const;
 const POINT_SCOPE = "sha256:" + "c".repeat(64);
+const INPUT_PORTS_REF = {
+  artifact_id: "model-input-ports-1",
+  kind: "ir.model_input_port_declaration",
+  manifest_profile_sha256: HASH_B,
+  media_type: "application/json",
+} as const;
+const MEASUREMENT_REF = {
+  artifact_id: "measured-input-1",
+  kind: "catalog.scoped_measurement_occurrence",
+  manifest_profile_sha256: HASH_B,
+  media_type: "application/json",
+} as const;
 const REVISION_REF = (revision: string) => ({
   artifact_id: revision,
   kind: "polisyos.problem_framing.revision.v2",
   manifest_profile_sha256: HASH_A,
   media_type: "application/json",
+});
+const MEASURED_REVISION_REF = (revision: string) => ({
+  ...REVISION_REF(revision),
+  kind: "runtime.quality.problem_framing_revision",
 });
 
 function makeContext(overrides: Partial<CaseContext> = {}): CaseContext {
@@ -180,6 +196,55 @@ function selectPointer(): ProblemFramingSelectionPointer {
     frameScopeRef: POINT_SCOPE,
     revisionRef: REVISION_REF("revision-1"),
   };
+}
+
+function makeMeasuredReadback({
+  context,
+  frames,
+  revisionId = "revision-1",
+  frameScopeRefs,
+  revisionOverrides,
+}: {
+  context?: CaseContext | null;
+  frames?: Readback["revision"]["submission"]["frames"];
+  revisionId?: string;
+  frameScopeRefs?: Record<string, string>;
+  revisionOverrides?: Partial<Readback["revision"]>;
+} = {}): Readback {
+  const base = makeReadback({ includeUnknown: false, revisionId });
+  const { case_context: _caseContext, ...submissionWithoutContext } =
+    base.revision.submission;
+  const submission = {
+    ...submissionWithoutContext,
+    ...(context !== undefined ? { case_context: context } : {}),
+    frames: frames ?? [
+      {
+        ...base.revision.submission.frames[1],
+        capacity_profile: {
+          evidence: { coverage: "17" },
+          input_ports_ref: INPUT_PORTS_REF,
+          known_at: "2026-12-15T12:00:00Z",
+          model_artifact_id: HASH_B,
+          observed_inputs: { households: MEASUREMENT_REF },
+          outcome_path: [[0, "population", "baseline"]],
+          protected_minimum: "0",
+          world_scope: "national",
+        },
+      },
+    ],
+  };
+  return {
+    ...base,
+    frame_scope_refs: frameScopeRefs ?? {
+      percentage_point_change: POINT_SCOPE,
+    },
+    revision: {
+      ...base.revision,
+      ...revisionOverrides,
+      submission,
+    },
+    revision_ref: MEASURED_REVISION_REF(revisionId),
+  } as unknown as Readback;
 }
 
 describe("useProblemFraming live case consumer", () => {
@@ -445,5 +510,214 @@ describe("useProblemFraming live case consumer", () => {
     expect(result.current.error).toBe("clerk.framing.answerMismatch");
     expect(result.current.acceptedSelection).toBeNull();
     expect(result.current.canReplay).toBe(false);
+  });
+});
+
+describe("loadMeasuredFraming", () => {
+  const actor = {
+    tenant_id: "tenant-a",
+    cell_id: "cell-a",
+    user_id: "principal-a",
+  };
+
+  beforeEach(() => {
+    getMock.mockReset();
+  });
+
+  it("loads an exact measured frame from a direct revision without case context", async () => {
+    const controller = new AbortController();
+    getMock.mockResolvedValueOnce({
+      data: makeMeasuredReadback(),
+      response: { ok: true },
+    });
+
+    await expect(
+      loadMeasuredFraming(
+        MEASURED_REVISION_REF("revision-1"),
+        POINT_SCOPE,
+        actor,
+        controller.signal,
+      ),
+    ).resolves.toEqual({
+      question: QUESTION,
+      frameId: "percentage_point_change",
+      frameScopeRef: POINT_SCOPE,
+      revisionRef: MEASURED_REVISION_REF("revision-1"),
+    });
+    expect(getMock).toHaveBeenCalledWith(
+      "/api/v1/control/runs/nl/framing/{revision_id}",
+      expect.objectContaining({
+        cache: "no-store",
+        signal: controller.signal,
+        params: {
+          path: { revision_id: "revision-1" },
+          query: { manifest_profile_sha256: HASH_A },
+        },
+      }),
+    );
+  });
+
+  it("accepts a supported context when its answers belong to the current actor", async () => {
+    const readback = makeMeasuredReadback({
+      context: makeContext({ answers: [makeAnswer()] }),
+    });
+    readback.revision.submission.frames[0]!.unknowns = [
+      {
+        affected_scope_ids: [],
+        allow_refusal: true,
+        hard: true,
+        next_work: "Choose one interpretation.",
+        options: [
+          {
+            action_effect: "Use a relative change.",
+            label: "Relative change",
+            option_id: "relative_percent_change",
+          },
+          {
+            action_effect: "Use percentage points.",
+            label: "Percentage points",
+            option_id: "percentage_point_change",
+          },
+        ],
+        question: "Which interpretation applies?",
+        resolution_kind: "user_choice",
+        unknown_id: "percent_interpretation",
+      },
+    ];
+    getMock.mockResolvedValueOnce({
+      data: readback,
+      response: { ok: true },
+    });
+
+    await expect(
+      loadMeasuredFraming(
+        MEASURED_REVISION_REF("revision-1"),
+        POINT_SCOPE,
+        actor,
+        new AbortController().signal,
+      ),
+    ).resolves.toMatchObject({ frameId: "percentage_point_change" });
+  });
+
+  it.each([
+    ["tenant", { tenant_id: "tenant-other" }],
+    ["cell", { cell_id: "cell-other" }],
+    ["actor", { actor_subject: "principal-other" }],
+  ] as const)("rejects revision %s drift", async (_label, drift) => {
+    const revisionOverrides: Partial<Readback["revision"]> =
+      "actor_subject" in drift
+        ? { actor_subject: drift.actor_subject }
+        : "tenant_id" in drift
+          ? { tenant_id: drift.tenant_id }
+          : { cell_id: drift.cell_id };
+    getMock.mockResolvedValueOnce({
+      data: makeMeasuredReadback({ revisionOverrides }),
+      response: { ok: true },
+    });
+
+    await expect(
+      loadMeasuredFraming(
+        MEASURED_REVISION_REF("revision-1"),
+        POINT_SCOPE,
+        actor,
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("Measured framing source changed or is ambiguous.");
+  });
+
+  it("rejects a changed revision manifest and an ambiguous frame scope", async () => {
+    const changedRef = makeMeasuredReadback();
+    changedRef.revision_ref = {
+      ...changedRef.revision_ref,
+      manifest_profile_sha256: HASH_B,
+    };
+    getMock.mockResolvedValueOnce({ data: changedRef, response: { ok: true } });
+
+    await expect(
+      loadMeasuredFraming(
+        MEASURED_REVISION_REF("revision-1"),
+        POINT_SCOPE,
+        actor,
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("Measured framing source changed or is ambiguous.");
+
+    const baseFrame = makeMeasuredReadback().revision.submission.frames[0]!;
+    const ambiguous = makeMeasuredReadback({
+      frames: [baseFrame, { ...baseFrame, frame_id: "another_frame" }],
+      frameScopeRefs: {
+        percentage_point_change: POINT_SCOPE,
+        another_frame: POINT_SCOPE,
+      },
+    });
+    getMock.mockResolvedValueOnce({ data: ambiguous, response: { ok: true } });
+
+    await expect(
+      loadMeasuredFraming(
+        MEASURED_REVISION_REF("revision-1"),
+        POINT_SCOPE,
+        actor,
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("Measured framing source changed or is ambiguous.");
+  });
+
+  it.each([
+    ["input port declaration", { input_ports_ref: null }],
+    ["observed inputs", { observed_inputs: undefined }],
+  ] as const)("rejects a profile without %s", async (_label, patch) => {
+    const readback = makeMeasuredReadback();
+    const frame = readback.revision.submission.frames[0]!;
+    frame.capacity_profile = {
+      ...frame.capacity_profile!,
+      ...patch,
+    };
+    getMock.mockResolvedValueOnce({ data: readback, response: { ok: true } });
+
+    await expect(
+      loadMeasuredFraming(
+        MEASURED_REVISION_REF("revision-1"),
+        POINT_SCOPE,
+        actor,
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("Measured framing source is incomplete or unresolved.");
+  });
+
+  it("rejects an unresolved user-choice unknown", async () => {
+    const readback = makeMeasuredReadback();
+    readback.revision.submission.frames[0]!.unknowns = [
+      {
+        affected_scope_ids: [],
+        allow_refusal: true,
+        hard: true,
+        next_work: "Choose one interpretation.",
+        options: [
+          {
+            action_effect: "Use a relative change.",
+            label: "Relative change",
+            option_id: "relative_percent_change",
+          },
+          {
+            action_effect: "Use percentage points.",
+            label: "Percentage points",
+            option_id: "percentage_point_change",
+          },
+        ],
+        question: "Which interpretation applies?",
+        resolution_kind: "user_choice",
+        unknown_id: "choice-1",
+      },
+    ];
+    getMock.mockResolvedValueOnce({ data: readback, response: { ok: true } });
+
+    await expect(
+      loadMeasuredFraming(
+        MEASURED_REVISION_REF("revision-1"),
+        POINT_SCOPE,
+        actor,
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("Measured framing source is incomplete or unresolved.");
   });
 });

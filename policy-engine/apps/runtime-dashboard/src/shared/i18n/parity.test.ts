@@ -1363,6 +1363,15 @@ const MIGRATION_HISTORY_GOVERNANCE_KEYS = new Set([
 ]);
 
 const PRESENTATION_ADDITIONS = new Set([
+  "pages.composer.measuredReplay.leave",
+  "pages.composer.measuredReplay.limit",
+  "pages.composer.measuredReplay.loading",
+  "pages.composer.measuredReplay.review",
+  "pages.composer.measuredReplay.selected",
+  "pages.composer.measuredReplay.title",
+  "pages.composer.measuredReplay.unavailable",
+  "pages.composer.measuredReplay.use",
+  "pages.runs.report.paper.capacity.reopenMeasured",
   ...MIGRATION_HISTORY_LOCALE_ADDITIONS,
   "pages.runs.report.paper.capacity.measurementBasis.assumedInputs",
   "pages.runs.report.paper.capacity.measurementBasis.assumptionsOnly",
@@ -4766,7 +4775,7 @@ describe("locale catalogs", () => {
       activeLocaleKeys.filter((path) => R07_ACTIVE_LOCALE_ADDITIONS.has(path)),
     ).toEqual([...R07_ACTIVE_LOCALE_ADDITIONS].sort(comparePaths));
     expect(hashPathSet(PRESENTATION_ADDITIONS)).toBe(
-      "0f9488980f959b0da27e4058bee336f8db91e27b6622cd14d39eaf790b7c34ff",
+      "b436b4f44d83d5e6095bacce933b71677611b6cb2df93470594ffee2a7a13afb",
     );
     expect(hashPathSet(R07_ACTIVE_LOCALE_ADDITIONS)).toBe(
       "54cccf4433a27440fb7c8d124dbea19b261e72a5348b8a19e1862280e25a7029",

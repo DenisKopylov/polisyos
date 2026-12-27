@@ -470,7 +470,16 @@ function assertFrozenPaperPacket(
     throw new TypeError("contract_error: run paper run identity is invalid");
   }
   const pins = value.replay_pins;
+  const source = value.source;
+  const manifest = isRecord(source)
+    ? observedArtifactRef(source.manifest_ref, "core.run_manifest")
+    : null;
   if (
+    !isRecord(source) ||
+    manifest === null ||
+    manifest.media_type !== "application/json" ||
+    !MANIFEST_PROFILE_SHA256.test(manifest.artifact_id) ||
+    source.manifest_schema_version !== "0.1.0" ||
     !isRecord(pins) ||
     !hasExactKeys(pins, [
       "manifest_artifact_id",
@@ -478,7 +487,11 @@ function assertFrozenPaperPacket(
       "paper_projection_hash",
       "paper_projection_rule_version",
     ]) ||
-    Object.values(pins).some((pin) => typeof pin !== "string")
+    pins.manifest_artifact_id !== manifest.artifact_id ||
+    pins.manifest_schema_version !== source.manifest_schema_version ||
+    pins.paper_projection_rule_version !== value.projection_rule_version ||
+    typeof pins.paper_projection_hash !== "string" ||
+    !MANIFEST_PROFILE_SHA256.test(pins.paper_projection_hash)
   ) {
     throw new TypeError("contract_error: run paper replay tuple is invalid");
   }

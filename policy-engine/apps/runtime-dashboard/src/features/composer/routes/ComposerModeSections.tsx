@@ -94,6 +94,7 @@ import {
   type ComposerDraftValues,
 } from "../state/composerDraftRepository";
 import { useComposerDraftStore } from "../state/useComposerDraftStore";
+import { useMeasuredReplay } from "../state/useMeasuredReplay";
 
 type RecentLaunch = {
   runId: string;
@@ -2771,6 +2772,36 @@ export function NaturalLanguageComposerSection({
     activeDraft?.mode === "nl"
       ? (activeDraft.problemFramingSelection ?? null)
       : null;
+  const replaySnapshot = useWatch({
+    control: form.control,
+    name: "nlDataSourceRef",
+  });
+  const replayProfile = useWatch({
+    control: form.control,
+    name: "nlDataSourceProfileSha256",
+  });
+  const hasOtherFraming = Boolean(
+    problemFraming.readback ||
+    problemFraming.isPending ||
+    savedProblemFramingSelection,
+  );
+  const measured = useMeasuredReplay(
+    fromRunId,
+    {
+      nlRequest: nlRequest ?? "",
+      nlDataSourceRef: replaySnapshot ?? "",
+      nlDataSourceProfileSha256: replayProfile ?? "",
+    },
+    hasOtherFraming,
+  );
+  const applyMeasured = () => {
+    const saved = measured.choose();
+    if (!saved) return;
+    const options = { shouldDirty: true, shouldValidate: true };
+    form.setValue("nlRequest", saved.framing.question, options);
+    form.setValue("nlDataSourceRef", saved.snapshotId, options);
+    form.setValue("nlDataSourceProfileSha256", saved.snapshotProfile, options);
+  };
   const savedProblemFramingQuestion =
     activeDraft?.mode === "nl" && "nlRequest" in activeDraft.values
       ? activeDraft.values.nlRequest.trim()
@@ -2992,9 +3023,23 @@ export function NaturalLanguageComposerSection({
       selection && problemFraming.question === values.nlRequest.trim()
         ? selection
         : undefined;
-    const launchBody = launchSelection
-      ? bindProblemFramingSelection(body, launchSelection)
-      : body;
+    const repeat = measured.selectedFor(values);
+    if (measured.requested && (!repeat || selection)) return;
+    const frame = repeat?.framing ?? launchSelection;
+    const framed = frame ? bindProblemFramingSelection(body, frame) : body;
+    const launchBody = repeat
+      ? {
+          ...framed,
+          context: {
+            ...framed.context,
+            policy_capacity_candidate: {
+              mode: "reopen_measured_v1",
+              run_id: repeat.runId,
+              handoff_ref: repeat.handoff,
+            },
+          },
+        }
+      : framed;
     launchNlMutation.mutate(launchBody, {
       onSuccess: (data) => {
         discardDraft();
@@ -3093,6 +3138,58 @@ export function NaturalLanguageComposerSection({
           inert={conflict !== null}
           onSubmit={submit}
         >
+          {measured.requested && (
+            <section
+              className="grid gap-3"
+              aria-label={t("pages.composer.measuredReplay.title")}
+            >
+              <h3 className="font-semibold">
+                {t("pages.composer.measuredReplay.title")}
+              </h3>
+              <p className="text-sm" role="status">
+                {measured.loading
+                  ? t("pages.composer.measuredReplay.loading")
+                  : !measured.source || hasOtherFraming
+                    ? t("pages.composer.measuredReplay.unavailable")
+                    : measured.active
+                      ? t("pages.composer.measuredReplay.selected")
+                      : t("pages.composer.measuredReplay.review")}
+              </p>
+              {measured.source && !hasOtherFraming && (
+                <>
+                  <p className="text-sm break-words">
+                    {measured.source.framing.question}
+                  </p>
+                  <p className="text-muted text-sm">
+                    {t("pages.composer.measuredReplay.limit")}
+                  </p>
+                  {!measured.active && (
+                    <div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        data-testid="apply-measured-replay"
+                        onClick={applyMeasured}
+                      >
+                        {t("pages.composer.measuredReplay.use")}
+                      </Button>
+                    </div>
+                  )}
+                </>
+              )}
+              <div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => navigate("/compose?mode=nl")}
+                >
+                  {t("pages.composer.measuredReplay.leave")}
+                </Button>
+              </div>
+            </section>
+          )}
           <ComposerValidationSummary
             fields={[
               [
@@ -3606,6 +3703,7 @@ export function NaturalLanguageComposerSection({
                 data-testid="composer-launch-nl"
                 disabled={
                   launchNlMutation.isPending ||
+                  (measured.requested && !measured.active) ||
                   !form.formState.isValid ||
                   !profileSelectionReady ||
                   (experimentSelected && !experimentReady)

@@ -20,6 +20,32 @@ import {
 import type { RunPaperDesignRecordBinding } from "./useRunPaper";
 
 describe("run paper governed adapter", () => {
+  it("rejects a replay tuple detached from its original manifest or projection", () => {
+    const packet = candidateCapacityPacketFixture();
+    const changed = `sha256:${"9".repeat(64)}`;
+    const pins = packet.replay_pins;
+    for (const unbound of [
+      { ...packet, source: null },
+      { ...packet, source: { ...packet.source, manifest_ref: null } },
+      { ...packet, replay_pins: { ...pins, manifest_artifact_id: changed } },
+      { ...packet, replay_pins: { ...pins, manifest_schema_version: "0.0.1" } },
+      {
+        ...packet,
+        replay_pins: { ...pins, paper_projection_rule_version: "other" },
+      },
+      { ...packet, replay_pins: { ...pins, paper_projection_hash: changed } },
+      {
+        ...packet,
+        projection_hash: "",
+        replay_pins: { ...pins, paper_projection_hash: "" },
+      },
+    ]) {
+      expect(() =>
+        narrowCapturedRunPaper("run-1", unbound, new Uint8Array([1])),
+      ).toThrow(/replay/);
+    }
+  });
+
   it("accepts the linked candidate capacity and refuses malformed or unbound variants", () => {
     const packet = candidateCapacityPacketFixture();
     const bytes = new Uint8Array([1]);

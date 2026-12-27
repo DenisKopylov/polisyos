@@ -3,6 +3,7 @@ import { queryHelpers, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
+import type { components } from "@/api/types";
 import {
   authorityAbstainingRunPaperPacketFixture,
   runPaperBasisBindingFixture,
@@ -88,6 +89,26 @@ vi.mock("@/api/hooks/useRunErrors", () => ({
 
 import RunReportPage from "./RunReportPage";
 
+function candidatePacketWithMeasurementBasis(
+  mode: components["schemas"]["CapacityMeasurementBasis"]["mode"],
+  measuredInputCount: number,
+) {
+  const packet = candidateCapacityPacketFixture();
+  const caseRecord = packet.case_record;
+  if (caseRecord.availability !== "candidate_capacity") {
+    throw new Error("Fixture must carry the candidate capacity case arm");
+  }
+  packet.case_record = {
+    ...caseRecord,
+    measurement_basis: {
+      ...caseRecord.measurement_basis,
+      mode,
+      measured_input_count: measuredInputCount,
+    },
+  };
+  return packet;
+}
+
 function renderReport(
   entry = "/runs/run-1/report?paper_projection_hash=pin",
   displayLocale: "en" | "uk" = "en",
@@ -164,6 +185,112 @@ describe("RunReportPage", () => {
       packet.case_record.framing_revision_ref.artifact_id,
     );
   });
+
+  it("links to measured reopening with the complete packet replay tuple", () => {
+    const packet = candidatePacketWithMeasurementBasis(
+      "declared_inputs_matched",
+      2,
+    );
+    useRunPaperMock.mockReturnValue({
+      data: {
+        packet,
+        rawPacketBytes: new TextEncoder().encode(JSON.stringify(packet)),
+      },
+      isError: false,
+      isLoading: false,
+    });
+
+    renderReport();
+
+    const link = screen.getByRole("link", {
+      name: "pages.runs.report.paper.capacity.reopenMeasured",
+    });
+    expect(link).toHaveAttribute("data-print-hidden", "true");
+    const target = new URL(
+      link.getAttribute("href") ?? "",
+      window.location.origin,
+    );
+    expect(target.pathname).toBe("/compose");
+    expect(Object.fromEntries(target.searchParams)).toEqual({
+      mode: "nl",
+      fromRun: packet.run.run_id,
+      reopenMeasured: "1",
+      manifest_artifact_id: packet.replay_pins.manifest_artifact_id,
+      manifest_schema_version: packet.replay_pins.manifest_schema_version,
+      paper_projection_hash: packet.replay_pins.paper_projection_hash,
+      paper_projection_rule_version:
+        packet.replay_pins.paper_projection_rule_version,
+    });
+  });
+
+  it.each([
+    ["assumptions_only", 2],
+    ["author_assignment", 2],
+    ["declared_inputs_matched", 0],
+  ] as const)(
+    "does not offer measured reopening for %s with %i measured inputs",
+    (mode, measuredInputCount) => {
+      const packet = candidatePacketWithMeasurementBasis(
+        mode,
+        measuredInputCount,
+      );
+      useRunPaperMock.mockReturnValue({
+        data: {
+          packet,
+          rawPacketBytes: new TextEncoder().encode(JSON.stringify(packet)),
+        },
+        isError: false,
+        isLoading: false,
+      });
+
+      renderReport();
+
+      expect(
+        screen.queryByTestId("reopen-measured-capacity"),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it.each([
+    "different run",
+    "changed replay pin",
+    "missing replay pin",
+  ] as const)(
+    "does not offer measured reopening when the packet has a %s",
+    (mutation) => {
+      const packet = candidatePacketWithMeasurementBasis(
+        "declared_inputs_matched",
+        2,
+      );
+      if (mutation === "different run") {
+        packet.run = { ...packet.run, run_id: "other-core-run" };
+      } else if (mutation === "changed replay pin") {
+        packet.replay_pins = {
+          ...packet.replay_pins,
+          paper_projection_hash: "sha256:" + "f".repeat(64),
+        };
+      } else {
+        packet.replay_pins = {
+          ...packet.replay_pins,
+          paper_projection_hash: "",
+        };
+      }
+      useRunPaperMock.mockReturnValue({
+        data: {
+          packet,
+          rawPacketBytes: new TextEncoder().encode(JSON.stringify(packet)),
+        },
+        isError: false,
+        isLoading: false,
+      });
+
+      renderReport();
+
+      expect(
+        screen.queryByTestId("reopen-measured-capacity"),
+      ).not.toBeInTheDocument();
+    },
+  );
 
   it("does not mount the paper query before verified review authorization", () => {
     useAuthzDecisionMock.mockReturnValue({ kind: "unknown" });

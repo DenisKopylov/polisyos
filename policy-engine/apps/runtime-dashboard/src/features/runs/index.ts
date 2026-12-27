@@ -1,3 +1,4 @@
+export { useRunPaper } from "@/features/runs/api/useRunPaper";
 export {
   runsSampleQueryOptions,
   useRunsSample,

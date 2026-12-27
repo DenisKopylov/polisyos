@@ -646,6 +646,16 @@
       "modeNlTitle": "NL mode keeps levers close",
       "modeNlBody": "Use natural-language mode when the brief, model roster, and budget levers should stay compact and fast to adjust.",
       "workflowHeading": "Build a reproducible workflow launch",
+      "measuredReplay": {
+        "title": "Reuse this measured comparison",
+        "loading": "Checking the saved question, data and access…",
+        "unavailable": "This comparison is unavailable for the current session or draft. Open a separate question to continue.",
+        "review": "Review the saved question. Choosing it will replace the question and data snapshot in this form.",
+        "selected": "The saved question and data snapshot are selected. Editing either clears the selection.",
+        "limit": "This is a candidate calculation. The model equations and the current suitability of the data remain unverified.",
+        "use": "Use this question and snapshot",
+        "leave": "Open a separate question"
+      },
       "nlHeading": "Draft a grounded natural-language run",
       "orchestration": "Execution controls",
       "expectedOutputs": "Expected outputs",
@@ -1931,6 +1941,7 @@
             "frameScope": "Selected framing scope",
             "source": "Source snapshot",
             "sourceProfile": "Source snapshot profile",
+            "reopenMeasured": "Reopen in the editor",
             "measurementBasis": {
               "title": "Measurement basis",
               "replayedInputs": "Replayed measured inputs",

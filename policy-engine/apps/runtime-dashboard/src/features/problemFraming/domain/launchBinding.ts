@@ -7,7 +7,10 @@ type ContextualRequest = Readonly<{
 /** Bind one selected frame pointer to a launch request for server revalidation. */
 export function bindProblemFramingSelection<Request extends ContextualRequest>(
   body: Request,
-  selection: ProblemFramingSelectionPointer,
+  selection: Pick<
+    ProblemFramingSelectionPointer,
+    "revisionRef" | "frameId" | "frameScopeRef"
+  >,
 ): Request {
   const existingContext =
     typeof body.context === "object" &&

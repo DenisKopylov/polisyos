@@ -8,6 +8,7 @@ import { useI18n } from "@/shared/i18n/LocaleProvider";
 import type { ProblemFramingSelectionPointer } from "../types";
 
 type FramingReadback = components["schemas"]["ProblemFramingReadback"];
+type FramingDraft = components["schemas"]["ProblemFramingDraft-Output"];
 type FramingArtifactRef = components["schemas"]["ArtifactRef-Output"] & {
   manifest_profile_sha256: string;
 };
@@ -256,6 +257,165 @@ function newOpaqueId(): string {
     throw new Error("A secure browser request identifier is unavailable.");
   }
   return globalThis.crypto.randomUUID();
+}
+
+export type MeasuredFramingActor = Readonly<{
+  tenant_id: string;
+  cell_id: string;
+  user_id: string;
+}>;
+
+export type MeasuredFramingSelection = Readonly<{
+  question: string;
+  frameId: string;
+  frameScopeRef: string;
+  revisionRef: FramingArtifactRef;
+}>;
+
+function hasCompleteMeasuredCapacityProfile(frame: FramingDraft): boolean {
+  const profile = frame.capacity_profile;
+  const inputPorts = profile?.input_ports_ref;
+  const observedInputs = profile?.observed_inputs;
+  if (
+    !profile ||
+    !isExactHash(profile.model_artifact_id) ||
+    typeof profile.world_scope !== "string" ||
+    !profile.world_scope.trim() ||
+    typeof profile.known_at !== "string" ||
+    !Number.isFinite(Date.parse(profile.known_at)) ||
+    typeof profile.protected_minimum !== "string" ||
+    !Number.isFinite(Number(profile.protected_minimum)) ||
+    !Array.isArray(profile.outcome_path) ||
+    profile.outcome_path.length === 0 ||
+    !profile.evidence ||
+    typeof profile.evidence !== "object" ||
+    Array.isArray(profile.evidence) ||
+    Object.values(profile.evidence).some(
+      (value) => !Number.isFinite(Number(value)),
+    ) ||
+    !inputPorts ||
+    !isExactArtifactRef(inputPorts) ||
+    inputPorts.kind !== "ir.model_input_port_declaration" ||
+    inputPorts.media_type !== "application/json" ||
+    !observedInputs
+  ) {
+    return false;
+  }
+  if (typeof observedInputs !== "object" || Array.isArray(observedInputs)) {
+    return false;
+  }
+  const entries = Object.entries(observedInputs);
+  return (
+    entries.length > 0 &&
+    entries.every(
+      ([name, ref]) =>
+        name.trim().length > 0 &&
+        isExactArtifactRef(ref) &&
+        ref.kind === "catalog.scoped_measurement_occurrence" &&
+        ref.media_type === "application/json",
+    )
+  );
+}
+
+export async function loadMeasuredFraming(
+  revisionRef: components["schemas"]["ArtifactRef-Output"],
+  frameScopeRef: string,
+  actor: MeasuredFramingActor,
+  signal: AbortSignal,
+): Promise<MeasuredFramingSelection> {
+  if (
+    !isExactArtifactRef(revisionRef) ||
+    revisionRef.kind !== "runtime.quality.problem_framing_revision" ||
+    revisionRef.media_type !== "application/json" ||
+    !frameScopeRef.trim() ||
+    !isExactHash(frameScopeRef) ||
+    !actor.tenant_id.trim() ||
+    !actor.cell_id.trim() ||
+    !actor.user_id.trim()
+  ) {
+    throw new Error("Measured framing selection is incomplete.");
+  }
+
+  const { data, error, response } = await runtimeApiClient.GET(READ_PATH, {
+    cache: "no-store",
+    signal,
+    params: {
+      path: { revision_id: revisionRef.artifact_id },
+      query: {
+        manifest_profile_sha256: revisionRef.manifest_profile_sha256,
+      },
+    },
+  });
+  if (error || !response.ok || !data) {
+    throw createRuntimeApiError(
+      response,
+      error,
+      "Measured framing source could not be loaded",
+    );
+  }
+
+  const frames = data.revision.submission.frames;
+  const frameIds = frames.map((frame) => frame.frame_id);
+  const declaredScopeIds = Object.keys(data.frame_scope_refs);
+  const matchingFrames = frames.filter(
+    (frame) => data.frame_scope_refs[frame.frame_id] === frameScopeRef,
+  );
+  const caseContext = data.revision.submission.case_context;
+  if (
+    !isExactArtifactRef(data.revision_ref) ||
+    data.revision_ref.kind !== "runtime.quality.problem_framing_revision" ||
+    data.revision_ref.media_type !== "application/json" ||
+    !sameRef(data.revision_ref, revisionRef) ||
+    data.revision.tenant_id !== actor.tenant_id ||
+    data.revision.cell_id !== actor.cell_id ||
+    data.revision.actor_subject !== actor.user_id ||
+    !data.revision.submission.question.trim() ||
+    frameIds.some((frameId) => !frameId.trim()) ||
+    new Set(frameIds).size !== frameIds.length ||
+    declaredScopeIds.length !== frameIds.length ||
+    declaredScopeIds.some((frameId) => !frameIds.includes(frameId)) ||
+    Object.values(data.frame_scope_refs).some(
+      (scopeRef) => !isExactHash(scopeRef),
+    ) ||
+    matchingFrames.length !== 1 ||
+    (caseContext != null &&
+      (!isSupportedCaseContext(caseContext) ||
+        caseContext.answers.some(
+          (record) => record.actor_subject !== actor.user_id,
+        )))
+  ) {
+    throw new Error("Measured framing source changed or is ambiguous.");
+  }
+
+  const [frame] = matchingFrames;
+  if (
+    !frame ||
+    !hasCompleteMeasuredCapacityProfile(frame) ||
+    frame.unknowns.some(
+      (unknown) =>
+        unknown.resolution_kind === "user_choice" &&
+        !hasRecordedChoice(
+          caseContext?.answers ?? [],
+          unknown.unknown_id,
+          frame.frame_id,
+          frameScopeRef,
+        ),
+    )
+  ) {
+    throw new Error("Measured framing source is incomplete or unresolved.");
+  }
+
+  return {
+    question: data.revision.submission.question,
+    frameId: frame.frame_id,
+    frameScopeRef,
+    revisionRef: {
+      artifact_id: data.revision_ref.artifact_id,
+      kind: data.revision_ref.kind,
+      manifest_profile_sha256: data.revision_ref.manifest_profile_sha256,
+      media_type: data.revision_ref.media_type,
+    },
+  };
 }
 
 export type ProblemFramingSelectionAcceptedHandler = (

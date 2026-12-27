@@ -402,7 +402,8 @@ def test_graph_aware_executor_run_is_jit_safe(simple_state) -> None:
     assert "graph_density" in metrics
 
 
-def test_population_aware_executor_run_is_jit_safe(simple_state) -> None:
+@pytest.mark.parametrize("x64", [False, True])
+def test_population_aware_executor_run_is_jit_safe(simple_state, x64: bool) -> None:
     executor = PopulationAwareExecutor(
         [_NoOpMechanism()],
         lifecycle_config=LifecycleConfig(),
@@ -411,9 +412,16 @@ def test_population_aware_executor_run_is_jit_safe(simple_state) -> None:
         graph_update_frequency=0,
     )
 
-    final_state, metrics = executor.run(simple_state, 1, FidelityLevel.SURROGATE_FLUID)
+    with jax.enable_x64(x64):
+        final_state, metrics = executor.run(simple_state, 2, FidelityLevel.SURROGATE_FLUID)
 
-    assert int(final_state.time_step) == int(simple_state.time_step) + 1
+    assert int(final_state.time_step) == int(simple_state.time_step) + 2
+    assert final_state.next_agent_id.dtype == simple_state.next_agent_id.dtype
+    for field in ("free_top", "n_active", "total_births"):
+        assert (
+            getattr(final_state.population_manager, field).dtype
+            == getattr(simple_state.population_manager, field).dtype
+        )
     assert "population/n_active" in metrics
 
 

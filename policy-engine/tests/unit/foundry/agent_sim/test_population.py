@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 import pytest
 
 from polisyos.foundry.agent_sim.population import (
     PopulationConfig,
+    allocate_multiple_slots,
     create_population_manager,
     initialize_population,
 )
@@ -49,3 +51,16 @@ class TestInitializePopulation:
                 rng_key=rng_key,
                 config=PopulationConfig(),
             )
+
+
+@pytest.mark.parametrize(("requested", "expected"), [(-1, 0), (2, 2), (2**32 + 1, 3)])
+def test_batch_allocation_preserves_indices_after_wide_count(requested: int, expected: int) -> None:
+    with jax.enable_x64(True):
+        manager = create_population_manager(max_agents=10, initial_active=7)
+        updated, slots, allocated = allocate_multiple_slots(
+            manager, 4, n_requested=jnp.asarray(requested, dtype=jnp.int64)
+        )
+        assert allocated.dtype == manager.free_top.dtype
+        assert int(allocated) == int((slots >= 0).sum()) == expected
+        assert int(updated.n_active) == int(updated.free_top) == 7 + expected
+        assert int(updated.total_births) == expected

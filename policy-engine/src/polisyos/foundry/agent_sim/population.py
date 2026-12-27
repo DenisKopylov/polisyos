@@ -251,7 +251,11 @@ def allocate_multiple_slots(
         n_requested = jnp.array(n_slots, dtype=jnp.int32)
     available = jnp.array(manager.max_agents, dtype=jnp.int32) - manager.free_top
     n_slots_val = jnp.array(n_slots, dtype=jnp.int32)
-    n_to_allocate = jnp.minimum(jnp.minimum(n_slots_val, available), n_requested)
+    # A reduction over a birth mask may produce int64 in x64 mode. Clamp
+    # before narrowing, then keep the scan carry in the manager's index dtype.
+    n_to_allocate = jnp.clip(n_requested, 0, jnp.minimum(n_slots_val, available)).astype(
+        manager.free_top.dtype
+    )
 
     slot_range = manager.free_top + jnp.arange(n_slots, dtype=jnp.int32)
     slot_range = jnp.clip(slot_range, 0, manager.max_agents - 1)

@@ -97,7 +97,7 @@ def served_labor_candidate_problem(
     ]
     payload["constraints"][0].update(
         constraint_id="labor_request_scope",
-        description="Keep the candidate within the requested USA 2024 labor scope.",
+        description=LABOR_SCOPE_SOURCE,
         source_text=LABOR_SCOPE_SOURCE,
     )
     return DesignProblem.model_validate(payload)

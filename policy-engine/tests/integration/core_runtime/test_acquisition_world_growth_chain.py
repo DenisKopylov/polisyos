@@ -2331,7 +2331,7 @@ async def test_both_reentry_paths_keep_empty_selection_refusal(tmp_path, monkeyp
 @pytest.mark.asyncio
 async def test_default_wdi_cost_selection_is_absent_before_served_execution(tmp_path):
     control = _build_control_service(tmp_path / "control")
-    with pytest.raises(AcquisitionRouteClosureError, match="costed_route_not_unique"):
+    with pytest.raises(AcquisitionRouteClosureError, match="acquisition_cost_basis_missing"):
         await persist_wdi_route(control)
 
 

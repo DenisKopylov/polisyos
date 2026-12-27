@@ -939,10 +939,13 @@ def test_genuine_cov_seed_only_retains_actual_candidate_source(
     from tests._helpers.candidate_cycle_source_profile import (
         build_candidate_cycle_substrate_route_inputs,
         complete_candidate_cycle_catalog_source,
+        single_budget_multiplier_knob_dictionary,
     )
 
     source = build_candidate_cycle_substrate_route_inputs(
-        tmp_path / "candidate-source", include_owner_slot_manifest=True
+        tmp_path / "candidate-source",
+        include_owner_slot_manifest=True,
+        owner_knob_dictionary=single_budget_multiplier_knob_dictionary(),
     )
     observed = []
 
@@ -1029,7 +1032,18 @@ def test_genuine_cov_seed_only_retains_actual_candidate_source(
         assert job.state == "completed" and job.kind == "natural_language_run"
         assert payload["run_id"] == run_id
         assert Decimal(str(payload["run_budget_usd"])) == Decimal("5")
-        assert simulation.status == "joint_simulated"
+        assert simulation.status == "joint_simulated", json.dumps(
+            fixture._candidate_simulation_failure_summary(
+                store=fresh,
+                simulation=simulation,
+                run_id=run_id,
+                job_id=job.job_id,
+                tenant_id=fixture.TENANT,
+                cell_id=fixture.CELL,
+            ),
+            sort_keys=True,
+            default=str,
+        )
         assert cycle.value_port.status == "value_pending_n8"
         assert "candidate_scenario_n5_only" in cycle.value_port.authority_blockers
         assert not cycle.grounding.current_valid
@@ -1059,6 +1073,26 @@ def test_genuine_cov_seed_only_retains_actual_candidate_source(
         assert n5_input.n4_source_ref == simulation.candidate_simulation_n4_source_ref
         assert n5_input.original_candidate_id == cycle.selected_candidate_ref
         assert n4.candidate.candidate_id == cycle.selected_candidate_ref
+        assert len(n4.proposal.trinity_bundle.policy_spec.interventions) == 1
+        selected_intervention = n4.proposal.trinity_bundle.policy_spec.interventions[0]
+        assert selected_intervention.kind == "budget_allocation_multiplier"
+        assert selected_intervention.params == {"multiplier": 2}
+        assumptions = n4.candidate.atom.causal_do_expr.context["assumptions"]
+        assert n4.candidate.atom.status == "candidate_unverified"
+        assert {item for item in assumptions if item.startswith("unresolved_problem_frame:")} == {
+            "unresolved_problem_frame:objectives:unknown_metric:tax_rate",
+            "unresolved_problem_frame:hard_constraints:unknown_constraint:fiscal_request_scope",
+            "unresolved_problem_frame:hard_constraints:unknown_constraint:no_authority_without_a",
+        }
+        assert n4.candidate.atom.direct_effect_bundle.mechanism_id == (
+            "budget_allocation_multiplier"
+        )
+        assert n4.candidate.atom.direct_effect_bundle.params == {"multiplier": 2}
+        assert n4.candidate.atom.target_world_slots == ("government.balance",)
+        assert n4.candidate.atom.causal_do_expr.write_variables == ("government.balance",)
+        assert n4.candidate.atom.intended_downstream_estimand.outcome_variables == (
+            problem.outcome_of_interest.target_variable,
+        )
         from polisyos.runtime.quality.generation_cycle import (
             RealValueOwnerGateway,
             ValueOwnerAccessError,
@@ -1145,6 +1179,7 @@ def test_genuine_cov_seed_only_retains_actual_candidate_source(
             prepared_catalog=prepared,
             provider_mode="synthetic_settled_candidate",
             seed_only_observer=observe,
+            local_candidate_root_fixture="single_fiscal",
             run_budget_usd=5.0,
         )
     assert result is not None and observed == [result["run_id"]]
@@ -1154,9 +1189,11 @@ def test_synthetic_labor_recording_preserves_parent_and_consistent_stages(tmp_pa
     """Validate the synthetic derivative without claiming a runtime N4 result."""
     from polisyos.ir.trinity import TrinityBundle
     from polisyos.pdc import gy_content_hash
+    from polisyos.scientist.agent.critic import _reviewed_bundle_ref
     from polisyos.scientist.agent.drafter_models import _ConsolidationPayload, _CritiquePayload
     from polisyos.scientist.agent.formalizer import (
         _normalize_formalizer_payload_for_validation,
+        _normalize_trinity_bundle_for_linker,
         build_production_metric_taxonomy,
     )
     from tests._helpers import acquisition_chain
@@ -1175,6 +1212,16 @@ def test_synthetic_labor_recording_preserves_parent_and_consistent_stages(tmp_pa
         fiscal,
         raw_request=f"{LABOR_SCOPE_SOURCE} {acquisition_chain.SERVED_WDI_CANDIDATE_ONLY_SOURCE}",
     )
+    assert problem.constraints[0].description == LABOR_SCOPE_SOURCE
+    assert problem.constraints[0].source_text == LABOR_SCOPE_SOURCE
+    # A world slot does not authorize a different catalog construct by itself.
+    declared_scope = problem.runtime_hints["n7_scope_profile"]
+    with pytest.raises(ValueError, match="served_wdi_candidate_construct_not_request_bound"):
+        acquisition_chain._served_wdi_candidate_intent(problem, scope_profile=declared_scope)
+    with pytest.raises(ValueError, match="served_wdi_candidate_construct_not_unique"):
+        acquisition_chain._served_wdi_candidate_intent(
+            problem, scope_profile={**declared_scope, "required_constructs": ["a", "b"]}
+        )
     legacy = acquisition_chain.controlled_served_wdi_generation_recording(
         original, outcome_variable="global.tax_rate"
     )
@@ -1182,10 +1229,18 @@ def test_synthetic_labor_recording_preserves_parent_and_consistent_stages(tmp_pa
         original, outcome_variable="global.tax_rate", labor_problem=None
     )
     profile = acquisition_chain.synthetic_served_wdi_provider_profile(
-        original, problem=problem, evidence_root=tmp_path, labor_scope=True
+        original,
+        problem=problem,
+        evidence_root=tmp_path,
+        labor_scope=True,
+        candidate_scenario_single_set_to=True,
     )
     controlled = acquisition_chain.controlled_served_wdi_generation_recording(
-        original, outcome_variable="global.unemployment_rate", labor_problem=problem
+        original,
+        outcome_variable="global.unemployment_rate",
+        problem=problem,
+        labor_problem=problem,
+        candidate_scenario_single_set_to=True,
     )
     assert controlled["derived_from_content_hash"] == original["recording_content_hash"]
     assert profile.controlled_recording_content_hash == controlled["recording_content_hash"]
@@ -1197,7 +1252,7 @@ def test_synthetic_labor_recording_preserves_parent_and_consistent_stages(tmp_pa
         "formalizer",
         "critic",
     }
-    for row in rows.values():
+    for stage, row in rows.items():
         assert row["raw_response_hash"] == gy_content_hash(row["raw_response"])
         assert row["parent_response_hash"].startswith("sha256:")
         matches = [
@@ -1207,8 +1262,23 @@ def test_synthetic_labor_recording_preserves_parent_and_consistent_stages(tmp_pa
             and parent.get("raw_response_hash") == row["parent_response_hash"]
         ]
         assert len(matches) == 1
-        assert matches[0]["raw_response"] == row["raw_response"]
-        assert matches[0]["raw_response_hash"] == row["raw_response_hash"]
+        if stage == "drafter_consolidation":
+            draft_payload = json.loads(matches[0]["raw_response"])
+            consolidation_payload = json.loads(row["raw_response"])
+            assert consolidation_payload == {
+                field: draft_payload[field]
+                for field in (
+                    "narrative",
+                    "interventions",
+                    "rationale",
+                    "alternatives_considered",
+                    "confidence",
+                )
+                if field in draft_payload
+            }
+        else:
+            assert matches[0]["raw_response"] == row["raw_response"]
+            assert matches[0]["raw_response_hash"] == row["raw_response_hash"]
         assert not any(
             word in row["raw_response"].lower() for word in ("ukrain", "tax_credit", "guarantee")
         )
@@ -1216,9 +1286,14 @@ def test_synthetic_labor_recording_preserves_parent_and_consistent_stages(tmp_pa
             word in row["raw_response"].lower()
             for word in ("usa", "2024", "total_labor_force", "unemployment")
         )
-    draft = _ConsolidationPayload.model_validate(json.loads(rows["draft"]["raw_response"]))
+    draft = json.loads(rows["draft"]["raw_response"])
+    consolidation = _ConsolidationPayload.model_validate(
+        json.loads(rows["drafter_consolidation"]["raw_response"])
+    )
     _CritiquePayload.model_validate(json.loads(rows["drafter_multipass"]["raw_response"]))
-    assert len(draft.interventions) == 1
+    assert len(draft["interventions"]) == 1
+    assert consolidation.interventions == draft["interventions"]
+    assert consolidation.rationale == draft["rationale"]
     formalizer, _events = _normalize_formalizer_payload_for_validation(
         json.loads(rows["formalizer"]["raw_response"]),
         taxonomy=build_production_metric_taxonomy(),
@@ -1227,17 +1302,95 @@ def test_synthetic_labor_recording_preserves_parent_and_consistent_stages(tmp_pa
         draft_id="synthetic_usa_labor_candidate_draft",
     )
     bundle = TrinityBundle.model_validate(formalizer)
+    assert bundle.problem_frame.problem_id == problem.design_problem_id
     assert bundle.problem_frame.domain == "social"
     assert bundle.problem_frame.objectives[0].metric_id == "unemployment_rate"
     assert bundle.problem_frame.objectives[0].direction == "minimize"
     assert len(bundle.policy_spec.interventions) == len(bundle.policy_spec.parameters) == 1
     assert bundle.policy_spec.interventions[0].kind == "budget_allocation_multiplier"
+    assert draft["interventions"][0]["parameters"] == {"multiplier": 2}
+    assert bundle.policy_spec.interventions[0].params == draft["interventions"][0]["parameters"]
     assert bundle.policy_spec.parameters[0].param_path == "multiplier"
     critic = json.loads(rows["critic"]["raw_response"])
     assert critic["verdict"] == "NEEDS_REVISION" and critic["issues"]
-    assert critic["ir_ref"] == gy_content_hash(json.loads(rows["formalizer"]["raw_response"]))
+    assert critic["problem_frame_ref"] == problem.design_problem_id
+    assert critic["ir_ref"] == _reviewed_bundle_ref(_normalize_trinity_bundle_for_linker(bundle))
     assert json.dumps(original, sort_keys=True) == original_bytes
     assert profile.source_recording_content_hash == original["recording_content_hash"]
+
+
+def test_synthetic_fiscal_recording_binds_consolidation_and_critic(tmp_path: Path) -> None:
+    """Bind the explicit single-action fiscal profile to its actual N4 chain."""
+    from polisyos.ir.trinity import TrinityBundle
+    from polisyos.scientist.agent.critic import _reviewed_bundle_ref
+    from polisyos.scientist.agent.drafter_models import _CritiquePayload
+    from polisyos.scientist.agent.formalizer import _normalize_trinity_bundle_for_linker
+    from tests._helpers import acquisition_chain
+    from tests._helpers.controlled_candidate_profile import _current_compiler_problem
+
+    original = acquisition_chain.load_served_wdi_generation_recording()
+    original_bytes = json.dumps(original, sort_keys=True)
+    problem = acquisition_chain.controlled_served_wdi_problem(
+        _current_compiler_problem(original), raw_request=acquisition_chain.SERVED_WDI_FISCAL_REQUEST
+    )
+    controlled = acquisition_chain.controlled_served_wdi_generation_recording(
+        original,
+        outcome_variable="global.tax_rate",
+        problem=problem,
+        single_fiscal_action=True,
+    )
+    profile = acquisition_chain.synthetic_served_wdi_provider_profile(
+        original,
+        problem=problem,
+        evidence_root=tmp_path,
+        single_fiscal_action=True,
+    )
+    assert profile.controlled_recording_content_hash == controlled["recording_content_hash"]
+    rows = {stage: json.loads(row) for stage, row in profile.response_rows}
+    assert rows["drafter_consolidation"]["parent_role"] == "draft"
+    draft_payload = json.loads(rows["draft"]["raw_response"])
+    consolidation = json.loads(rows["drafter_consolidation"]["raw_response"])
+    assert consolidation == {
+        field: draft_payload[field]
+        for field in (
+            "narrative",
+            "interventions",
+            "rationale",
+            "alternatives_considered",
+            "confidence",
+        )
+        if field in draft_payload
+    }
+
+    multipass = _CritiquePayload.model_validate(
+        json.loads(rows["drafter_multipass"]["raw_response"])
+    )
+    assert len(multipass.findings) == 1
+    assert multipass.findings[0].affected_intervention == "Synthetic fiscal budget multiplier 1"
+    assert "independently established" in multipass.findings[0].description
+
+    formalizer_payload = json.loads(rows["formalizer"]["raw_response"])
+    bundle = TrinityBundle.model_validate(formalizer_payload)
+    assert bundle.problem_frame.problem_id == problem.design_problem_id
+    assert bundle.problem_frame.domain == problem.domain
+    assert bundle.problem_frame.objectives[0].metric_id == problem.objectives[0].metric_id
+    assert bundle.problem_frame.objectives[0].direction == problem.objectives[0].direction
+    expected_model_spec = problem.to_model_spec(
+        data_snapshot_ref=bundle.model_spec.data_snapshot_ref
+    )
+    assert bundle.model_spec == expected_model_spec
+    assert len(bundle.policy_spec.interventions) == len(bundle.policy_spec.parameters) == 1
+    intervention = bundle.policy_spec.interventions[0]
+    assert intervention.kind == "budget_allocation_multiplier"
+    assert intervention.params == {"multiplier": 2}
+    assert "do.target=government.balance" in intervention.notes[0]
+    assert "outcome=global.tax_rate" in intervention.notes[0]
+
+    critic = json.loads(rows["critic"]["raw_response"])
+    assert critic["verdict"] == "NEEDS_REVISION" and critic["issues"]
+    assert critic["problem_frame_ref"] == problem.design_problem_id
+    assert critic["ir_ref"] == _reviewed_bundle_ref(_normalize_trinity_bundle_for_linker(bundle))
+    assert json.dumps(original, sort_keys=True) == original_bytes
 
 
 def test_genuine_labor_candidate_seed_reopens_selected_n4_and_cycle(
@@ -1396,9 +1549,17 @@ def test_genuine_labor_candidate_seed_reopens_selected_n4_and_cycle(
         assert n4.candidate.candidate_id == cycle.selected_candidate_ref
         assert n5_input.profile.profile_selection_ref == n4.profile_selection_ref
         atom = n4.candidate.atom
+        assert atom.status == "candidate_unverified"
+        assumptions = atom.causal_do_expr.context["assumptions"]
+        assert {item for item in assumptions if item.startswith("unresolved_problem_frame:")} == {
+            "unresolved_problem_frame:hard_constraints:unknown_constraint:labor_request_scope",
+            "unresolved_problem_frame:hard_constraints:unknown_constraint:no_authority_without_a",
+        }
         assert atom.direct_effect_bundle.mechanism_id == "budget_allocation_multiplier"
         assert atom.direct_effect_bundle.params == {"multiplier": 2}
+        assert atom.target_world_slots == ("government.balance",)
         assert atom.causal_do_expr.write_variables == ("government.balance",)
+        assert atom.intended_downstream_estimand.outcome_variables == ("global.unemployment_rate",)
         parameters = [
             parameter
             for parameter in n4.proposal.trinity_bundle.policy_spec.parameters
@@ -1455,6 +1616,14 @@ def test_genuine_labor_candidate_seed_reopens_selected_n4_and_cycle(
         rows_path = (
             REPO_ROOT / "architecture/policy_design_case/layer2_s3_governed_capability_rows.json"
         )
+        intents = problem.candidate_acquisition_intents
+        assert intents is not None and len(intents.intents) == 1
+        intent = intents.intents[0]
+        intent.validate_request_support(problem.nl_provenance.raw_request)
+        requested_scope = intent.to_scope_profile(design_problem_id=problem.design_problem_id)
+        assert requested_scope is not None
+        assert requested_scope["required_constructs"] == [resolution.query.construct_id]
+        assert "n7_scope_profile" not in problem.runtime_hints
         (tmp_path / "labor-selected-descriptor.json").write_text(
             json.dumps(
                 {
@@ -1462,7 +1631,7 @@ def test_genuine_labor_candidate_seed_reopens_selected_n4_and_cycle(
                     "governed_rows_sha256": hashlib.sha256(rows_path.read_bytes()).hexdigest(),
                     "compiler_report_ref": binding.compiler_report_ref.model_dump(mode="json"),
                     "capability_index_ref": resolution.candidate_discovery.capability_index_ref,
-                    "requested_scope": problem.runtime_hints["n7_scope_profile"],
+                    "requested_scope": requested_scope,
                     "selected_requirement": matches[0].model_dump(mode="json"),
                     "query": resolution.query.model_dump(mode="json"),
                     "candidate": candidates[0].model_dump(mode="json"),
@@ -1544,7 +1713,8 @@ def test_genuine_labor_candidate_seed_reopens_selected_n4_and_cycle(
             cell_id=fixture.CELL,
         )
         with pytest.raises(
-            acquisition_route_loop.AcquisitionRouteClosureError, match="costed_route_not_unique"
+            acquisition_route_loop.AcquisitionRouteClosureError,
+            match="acquisition_cost_basis_missing",
         ):
             route.resolve_current_route(run_id=run_id)
         closure = SimpleNamespace(
@@ -1988,5 +2158,6 @@ def test_genuine_labor_candidate_seed_reopens_selected_n4_and_cycle(
             candidate_acquisition_intent="bounded_experiment_voi_unknown",
             invocation_quota_policy=quota,
             labor_seed=True,
+            candidate_scenario_single_set_to=True,
         )
     assert result is not None and observed == [result["run_id"]]

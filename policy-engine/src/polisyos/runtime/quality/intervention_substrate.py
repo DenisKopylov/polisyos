@@ -71,7 +71,7 @@ from polisyos.ir.kernel import (
     ParamType,
     SlotRegistry,
 )
-from polisyos.ir.linker import link_trinity
+from polisyos.ir.linker import LinkIssueCode, LinkSeverity, link_trinity
 from polisyos.ir.model_layer.model_spec import ModelSpec
 from polisyos.ir.model_layer.types import SelectorOperator
 from polisyos.ir.registry.registry_fragments import RegistryBundle
@@ -95,7 +95,7 @@ from polisyos.runtime.quality.world_model_record import (
 
 if TYPE_CHECKING:
     from polisyos.foundry.methods.selection import MethodRouteConstraint
-    from polisyos.ir.linker import LinkedIntervention
+    from polisyos.ir.linker import LinkedIntervention, LinkReport
     from polisyos.lex.knowledge import LegalKnowledgeStore
     from polisyos.runtime.quality.candidate_simulation import (
         CandidateScenarioDecimalSetToRuleV2,
@@ -118,6 +118,7 @@ if TYPE_CHECKING:
         N4CandidateScenarioSourceRecordV2,
         N4CandidateScenarioSourceRecordV3,
     )
+    from polisyos.runtime.quality.intervention_atom_binding import InterventionAtomBinding
 
 INTERVENTION_SUBSTRATE_SCHEMA_VERSION = "policyos.runtime.intervention_substrate_lift.v2"
 LAW_LEVER_RESOLUTION_SCHEMA_VERSION = "policyos.runtime.intervention_substrate_lift.v3"
@@ -603,13 +604,100 @@ def candidate_scenario_decimal_set_to_value(
     return value
 
 
+_CANDIDATE_FRAME_LIMITATION = "unresolved_problem_frame:"
+
+
+def _candidate_frame_limitations(bundle: TrinityBundle, report: LinkReport) -> tuple[str, ...]:
+    """Name exact unregistered goals or constraints, never an invalid action or unit."""
+    errors = tuple(issue for issue in report.issues if issue.severity == LinkSeverity.ERROR)
+    if report.ok and not errors:
+        return ()
+    failure = "candidate_scenario_selected_intervention_not_linked"
+    if report.ok or not errors:
+        raise InterventionSubstrateError(failure)
+    frame = bundle.problem_frame
+    fields = {
+        "objectives": (frame.objectives, "metric_id", LinkIssueCode.UNKNOWN_METRIC),
+        "kpis": (frame.kpis, "metric_id", LinkIssueCode.UNKNOWN_METRIC),
+        "hard_constraints": (
+            frame.hard_constraints,
+            "constraint_id",
+            LinkIssueCode.UNKNOWN_CONSTRAINT,
+        ),
+        "soft_constraints": (
+            frame.soft_constraints,
+            "constraint_id",
+            LinkIssueCode.UNKNOWN_CONSTRAINT,
+        ),
+    }
+    restrictions: list[str] = []
+    for issue in errors:
+        if len(issue.path) != 4 or issue.path[0] != "problem_frame":
+            raise InterventionSubstrateError(failure)
+        _, group, index, field = issue.path
+        if not isinstance(group, str) or group not in fields or type(index) is not int:
+            raise InterventionSubstrateError(failure)
+        rows, expected_field, code = fields[group]
+        if issue.code != code or field != expected_field or not 0 <= index < len(rows):
+            raise InterventionSubstrateError(failure)
+        identifier = getattr(rows[index], expected_field)
+        if not identifier or issue.data.get(expected_field) != identifier:
+            raise InterventionSubstrateError(failure)
+        restrictions.append(f"{_CANDIDATE_FRAME_LIMITATION}{group}:{code.value}:{identifier}")
+    return tuple(restrictions)
+
+
 def _link_candidate_scenario_intervention(
     trinity_bundle: TrinityBundle,
     *,
     intervention_id: str,
     repo_root: str | Path | None = None,
     substrate_bundle: InterventionSubstrateBundle | None = None,
+    candidate_atom: InterventionAtomBinding | None = None,
 ) -> tuple[LinkedIntervention, str]:
+    """Recheck a limited candidate only when the exact frame limits survive in its atom."""
+    linked, spec_ref, limitations = _link_candidate_scenario_with_scope(
+        trinity_bundle,
+        intervention_id=intervention_id,
+        repo_root=repo_root,
+        substrate_bundle=substrate_bundle,
+    )
+    if candidate_atom is None:
+        if limitations:
+            raise InterventionSubstrateError("candidate_scenario_selected_intervention_not_linked")
+    else:
+        assumptions = candidate_atom.causal_do_expr.context.get("assumptions", ())
+        if (
+            not isinstance(assumptions, (tuple, list))
+            or any(not isinstance(item, str) for item in assumptions)
+            or tuple(item for item in assumptions if item.startswith(_CANDIDATE_FRAME_LIMITATION))
+            != limitations
+            or (
+                limitations
+                and (
+                    candidate_atom.status != "candidate_unverified"
+                    or candidate_atom.intervention_id != intervention_id
+                    # Historical atoms sign the complete policy. The selected
+                    # action and its limitations must still link independently.
+                    or candidate_atom.policy_spec_ref
+                    not in {
+                        spec_ref,
+                        gy_content_hash(trinity_bundle.policy_spec.model_dump(mode="json")),
+                    }
+                )
+            )
+        ):
+            raise InterventionSubstrateError("candidate_scenario_frame_limitations_mismatch")
+    return linked, spec_ref
+
+
+def _link_candidate_scenario_with_scope(
+    trinity_bundle: TrinityBundle,
+    *,
+    intervention_id: str,
+    repo_root: str | Path | None = None,
+    substrate_bundle: InterventionSubstrateBundle | None = None,
+) -> tuple[LinkedIntervention, str, tuple[str, ...]]:
     """Link one source-bound candidate action through the existing L6 registry.
 
     The full source bundle is retained by its owner. This function creates a
@@ -645,14 +733,14 @@ def _link_candidate_scenario_intervention(
         allow_extra_params=True,
         strict=True,
     )
-    if not link_report.ok:
-        raise InterventionSubstrateError("candidate_scenario_selected_intervention_not_linked")
+    limitations = _candidate_frame_limitations(selected_bundle, link_report)
     linked_rows = tuple(linked_bundle.bindings.interventions)
     if len(linked_rows) != 1 or linked_rows[0].intervention_id != intervention_id:
         raise InterventionSubstrateError("candidate_scenario_selected_intervention_link_ambiguous")
     return (
         linked_rows[0],
         gy_content_hash(selected_policy_spec.model_dump(mode="json")),
+        limitations,
     )
 
 
@@ -788,6 +876,7 @@ def materialize_configured_candidate_state_edit(
         source_bundle,
         intervention_id=intervention.intervention_id,
         substrate_bundle=verified_bundle,
+        candidate_atom=candidate.atom,
     )
     if linked_intervention != expected_link:
         raise InterventionSubstrateError("candidate_scenario_linked_source_projection_mismatch")

@@ -157,6 +157,78 @@ def _within_fixture_owner(call, *args, **kwargs):
         return call(*args, **kwargs)
 
 
+def _candidate_simulation_failure_summary(
+    *,
+    store: object,
+    simulation: Any,
+    run_id: str,
+    job_id: str,
+    tenant_id: str,
+    cell_id: str,
+) -> dict[str, object]:
+    """Summarize the exact persisted N4 source when a served N5 seed does not run."""
+    from polisyos.runtime.quality.generation_source import GenerationSourceRepository
+
+    summary: dict[str, object] = {
+        "simulation_status": simulation.status,
+        "simulation_diagnostics": dict(simulation.diagnostics),
+        "n4_source_ref": (
+            simulation.candidate_simulation_n4_source_ref.model_dump(mode="json")
+            if simulation.candidate_simulation_n4_source_ref is not None
+            else None
+        ),
+    }
+    n4_ref = simulation.candidate_simulation_n4_source_ref
+    if n4_ref is None:
+        return summary
+    try:
+        source = GenerationSourceRepository(store).load_candidate_scenario_source_for_n5(
+            n4_ref,
+            expected_run_id=run_id,
+            expected_job_id=job_id,
+            expected_tenant_id=tenant_id,
+            expected_cell_id=cell_id,
+        )
+    except (OSError, RuntimeError, TypeError, ValueError) as exc:
+        summary["n4_source_read_error"] = f"{type(exc).__name__}: {exc}"
+        return summary
+
+    candidate = source.candidate
+    proposal = source.proposal
+    summary["n4_source"] = {
+        "status": source.status,
+        "candidate_limitation_code": source.candidate_limitation_code,
+        "candidate": (
+            {
+                "candidate_id": candidate.candidate_id,
+                "status": candidate.status,
+                "atom_status": candidate.atom.status,
+                "mechanism_id": candidate.atom.direct_effect_bundle.mechanism_id,
+                "params": candidate.atom.direct_effect_bundle.params,
+                "target_world_slots": candidate.atom.target_world_slots,
+                "write_variables": candidate.atom.causal_do_expr.write_variables,
+                "outcome_variables": candidate.atom.intended_downstream_estimand.outcome_variables,
+            }
+            if candidate is not None
+            else None
+        ),
+        "proposal": {
+            "status": proposal.status,
+            "model_id": proposal.model_id,
+            "preflight_status": proposal.preflight.status,
+            "interventions": [
+                {
+                    "intervention_id": item.intervention_id,
+                    "kind": item.kind,
+                    "params": item.params,
+                }
+                for item in proposal.trinity_bundle.policy_spec.interventions
+            ],
+        },
+    }
+    return summary
+
+
 def _independent_fixture_bootstrap(call, *args, **kwargs):
     """Initialize an unrelated fixture owner outside the active catalog context."""
     from polisyos.core.security.tenant_context import (
@@ -1356,6 +1428,7 @@ def _produce_served_acquisition_history(
     ]
     | None = None,
     local_candidate_root_fixture: Literal["single_fiscal", "multiple_fiscal"] | None = None,
+    candidate_scenario_single_set_to: bool = False,
     local_candidate_root_revocation_probe: Literal["owner", "budget"] | None = None,
     candidate_refresh_profile: CandidateWDIProfile | None = None,
     prepared_catalog: tuple[
@@ -1414,6 +1487,17 @@ def _produce_served_acquisition_history(
         raise ValueError("served_acquisition_provider_mode_unknown")
     if local_candidate_root_fixture not in {None, "single_fiscal", "multiple_fiscal"}:
         raise TypeError("served_acquisition_local_candidate_fixture_selector_invalid")
+    if type(candidate_scenario_single_set_to) is not bool:
+        raise TypeError("served_acquisition_candidate_set_to_selector_invalid")
+    if candidate_scenario_single_set_to and (
+        not labor_seed
+        or seed_problem is not None
+        or provider_mode != "synthetic_settled_candidate"
+        or (seed_only_observer is None and seed_only_context_observer is None)
+        or seed_continuation_observer is not None
+        or local_candidate_root_fixture is not None
+    ):
+        raise ValueError("served_acquisition_candidate_set_to_scope_invalid")
     if local_candidate_root_revocation_probe not in {None, "owner", "budget"}:
         raise ValueError("served_acquisition_local_candidate_fixture_probe_invalid")
     local_root = local_candidate_root_fixture is not None
@@ -1617,6 +1701,7 @@ def _produce_served_acquisition_history(
         )
 
         fiscal_nl_request = f"{LABOR_SCOPE_SOURCE} " + (
+            "Use the source construct labor.unemployment_rate for global.unemployment_rate. "
             "For the country scope, use annual observation time from 2024-01-01 "
             f"through 2024-12-31. {candidate_only_source}"
             if candidate_acquisition_intent is not None
@@ -1644,8 +1729,10 @@ def _produce_served_acquisition_history(
         controlled_recording = acquisition_chain.controlled_served_wdi_generation_recording(
             served_n4_recording,
             outcome_variable=recorded_problem.outcome_of_interest.target_variable,
+            problem=compiler_problem,
             labor_problem=compiler_problem if labor_seed else None,
             single_fiscal_action=single_fiscal_action,
+            candidate_scenario_single_set_to=candidate_scenario_single_set_to,
         )
         provider_profile = (
             acquisition_chain.synthetic_served_wdi_provider_profile(
@@ -1654,6 +1741,7 @@ def _produce_served_acquisition_history(
                 evidence_root=tmp_path / "synthetic-provider-exchanges",
                 labor_scope=labor_seed,
                 single_fiscal_action=single_fiscal_action,
+                candidate_scenario_single_set_to=candidate_scenario_single_set_to,
             )
             if provider_mode == "synthetic_settled_candidate"
             else None
@@ -2115,7 +2203,7 @@ def _produce_served_acquisition_history(
             assert control._cycle_substrate_context_admission_owner is not None
             assert control._cycle_substrate_context_admission_owner.store is control._artifact_store
             local_fixture_profile_id = None
-            if local_root:
+            if local_root or candidate_scenario_single_set_to:
                 from tests._helpers.local_nl_fixture import install_local_nl_fixture
 
                 local_fixture_profile_id = install_local_nl_fixture(
@@ -2124,6 +2212,9 @@ def _produce_served_acquisition_history(
                     tmp_path,
                     model_id=served_n4_model_id,
                     questions=(fiscal_nl_request,),
+                    include_consolidation=(
+                        single_fiscal_action or candidate_scenario_single_set_to
+                    ),
                     candidate_simulation_profile=profile,
                 )
             provider_completion_count = 0
@@ -2255,10 +2346,17 @@ def _produce_served_acquisition_history(
                     "provider_completion_count": str(provider_completion_count),
                 }
             assert job is not None and job.state == "completed", getattr(job, "error_message", None)
-            if local_root:
+            if local_root or candidate_scenario_single_set_to:
                 from tests._helpers.local_nl_fixture import assert_local_nl_fixture_run
 
-                assert_local_nl_fixture_run(tmp_path, run_id, seed_job_id)
+                assert_local_nl_fixture_run(
+                    tmp_path,
+                    run_id,
+                    seed_job_id,
+                    include_consolidation=(
+                        single_fiscal_action or candidate_scenario_single_set_to
+                    ),
+                )
             assert compiled_problems
             for compiled in compiled_problems:
                 assert compiled.nl_provenance.raw_request == fiscal_nl_request

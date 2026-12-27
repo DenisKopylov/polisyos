@@ -1,9 +1,9 @@
 """Real served COV seed refusal, selected CAS readback, and candidate limits.
 
-The actual owner emits an unresolved grounding relation/lever, not a WDI
-missing-distribution fact. This oracle proves the candidate research request
-reaches the existing compiler/planner and retains its honest refusal. It does
-not prove a positive costed COV route, acquisition, N8, N9, or current authority.
+The value port emits an L1 variable need alongside an unresolved COV obligation.
+The selected research request must carry both and must preserve the compiler's
+refusal when the catalog supplies no matching rows. No positive costed route,
+acquisition, N8, N9 or current authority follows from this check.
 """
 
 from __future__ import annotations
@@ -55,10 +55,13 @@ def test_served_cov_seed_reaches_persisted_refusal_without_cost_or_authority(
     from tests._helpers.candidate_cycle_source_profile import (
         build_candidate_cycle_substrate_route_inputs,
         complete_candidate_cycle_catalog_source,
+        single_budget_multiplier_knob_dictionary,
     )
 
     source = build_candidate_cycle_substrate_route_inputs(
-        tmp_path / "candidate-source", include_owner_slot_manifest=True
+        tmp_path / "candidate-source",
+        include_owner_slot_manifest=True,
+        owner_knob_dictionary=single_budget_multiplier_knob_dictionary(),
     )
     observed: list[str] = []
     expected_registry: SubstrateRegistry | None = None
@@ -106,15 +109,44 @@ def test_served_cov_seed_reaches_persisted_refusal_without_cost_or_authority(
             design_problem=compiled.design_problem,
             design_problem_ref=compiled.design_problem_ref,
         )
-        assert cycle.simulation.status == "joint_simulated"
+        simulation = cycle.simulation
+        assert simulation.status == "joint_simulated", json.dumps(
+            fixture._candidate_simulation_failure_summary(
+                store=fresh,
+                simulation=simulation,
+                run_id=run_id,
+                job_id=job.job_id,
+                tenant_id=fixture.TENANT,
+                cell_id=fixture.CELL,
+            ),
+            sort_keys=True,
+            default=str,
+        )
         assert cycle.value_port.status == "value_pending_n8"
         assert "candidate_scenario_n5_only" in cycle.value_port.authority_blockers
         assert cycle.acquisition_receipt is None
         request = cycle.revision_request.strategy_payload["acquisition_request"]
-        gap, refusal = cycle_owner._n7_cycle_source_gap(
+        primary, refusal = cycle_owner._n7_cycle_source_gap(
             problem, cycle=cycle, acquisition_request=request
         )
-        assert refusal is None and gap is not None
+        assert refusal is None and primary is not None
+        assert primary.metadata["source"] == "l1_dcat_variable_availability"
+        assert cycle.value_port.candidate_n5_l1_routing is not None
+        assert primary == cycle.value_port.candidate_n5_l1_routing.requirement_gap
+        gap = cycle.grounding.acquisition_requirement
+        assert (
+            gap is not None
+            and primary.metadata["candidate_binding"] == gap.metadata["candidate_binding"]
+        )
+        assert request["accompanying_requirement_gaps"] == [gap.model_dump(mode="json")]
+        for altered in (
+            {**request, "accompanying_requirement_gaps": []},
+            {**request, "requirement_gap": gap.model_dump(mode="json")},
+            {key: value for key, value in request.items() if key != "n7_source_join_rule"},
+        ):
+            assert cycle_owner._n7_cycle_source_gap(
+                problem, cycle=cycle, acquisition_request=altered
+            ) == (None, "unbound_requirement_input_refused")
         assert gap.metadata["source"] == "cgf_grounding_coverage"
         assert gap.metadata["acquisition_family"] == "COV"
         assert gap.metadata["authority_purpose"] == "routing_only"
@@ -125,7 +157,6 @@ def test_served_cov_seed_reaches_persisted_refusal_without_cost_or_authority(
             "design_problem_ref": cycle_owner._problem_ref(problem),
         }
         assert not cycle.grounding.current_valid
-        simulation = cycle.simulation
         input_ref = simulation.candidate_simulation_n5_input_ref
         assert input_ref is not None
         n5_input = CandidateSimulationN5InputV5.model_validate(
@@ -155,6 +186,23 @@ def test_served_cov_seed_reaches_persisted_refusal_without_cost_or_authority(
         )
         assert type(candidate_source) is N4CandidateScenarioSourceRecordV3
         assert candidate_source.candidate.candidate_id == cycle.selected_candidate_ref
+        assert len(candidate_source.proposal.trinity_bundle.policy_spec.interventions) == 1
+        selected_intervention = candidate_source.proposal.trinity_bundle.policy_spec.interventions[
+            0
+        ]
+        assert selected_intervention.kind == "budget_allocation_multiplier"
+        assert selected_intervention.params == {"multiplier": 2}
+        assert candidate_source.candidate.atom.direct_effect_bundle.mechanism_id == (
+            "budget_allocation_multiplier"
+        )
+        assert candidate_source.candidate.atom.direct_effect_bundle.params == {"multiplier": 2}
+        assert candidate_source.candidate.atom.target_world_slots == ("government.balance",)
+        assert candidate_source.candidate.atom.causal_do_expr.write_variables == (
+            "government.balance",
+        )
+        assert candidate_source.candidate.atom.intended_downstream_estimand.outcome_variables == (
+            problem.outcome_of_interest.target_variable,
+        )
         assert n5_input.original_candidate_id == cycle.selected_candidate_ref
         assert n5_input.original_candidate_hash == cycle.selected_candidate_content_hash
         assert candidate_source.stable_subject_ref == compiled.design_problem_ref
@@ -224,23 +272,29 @@ def test_served_cov_seed_reaches_persisted_refusal_without_cost_or_authority(
                 {"code": "acquisition_planner_basis_refusal"},
                 {"code": "acquisition_compiled_requirement_not_in_basis"},
             )
-        # Current owner input has no acquire_data:<family> selector. Its COV
-        # acquisition family is not a fabricated distribution/data-source family.
+        # COV alone still cannot supply a distribution. The declared L1
+        # family does not establish any catalog descriptor or execution right.
         assert gap.metadata["issue_codes"] == ["cgf_disposition_missing"]
         assert cycle_owner._requirement_missing_distributions(gap) == ()
-        assert binding.resolution.state == "not_established"
-        assert binding.resolution.basis_grade == "not_established"
+        assert binding.resolution.state == "established"
+        assert binding.resolution.basis_grade == "consumer_asserted"
+        assert binding.resolution.source == "explicit_scenario_family_declaration"
+        assert len(refs) == 1 and refs[0].endswith(":global.tax_rate")
+        assert loaded.source_route_diagnostic is not None
+        assert loaded.source_route_diagnostic.result == "no_resolution_rows"
+        assert loaded.source_route_diagnostic.exact_descriptor_join_occurrences == 0
+        assert loaded.source_route_diagnostic.model_input_obligation_status == "not_established"
         assert loaded.status == "blocked"
-        assert loaded.basis_limitation_code == "requirement_basis_not_established"
+        assert loaded.basis_limitation_code == "unbound_requirement_input_refused"
         assert loaded.cost_estimation_status == "not_estimated"
         assert loaded.acquisition_records == ()
         assert cycle.acquisition_cost_basis_record is None
         assert cycle.acquisition_cost_basis_hash is None
         assert cycle_owner._N7_SOURCE_SEMANTIC_EMISSION_ENABLED is False
         assert "n7_candidate_source_ref" not in request
-        assert "n7_source_join_rule" not in request
-        # A persisted COV refusal cannot satisfy the old costed WDI consumer.
-        with pytest.raises(AcquisitionRouteClosureError, match=r"^costed_route_not_unique$"):
+        assert request["n7_source_join_rule"] == cycle_owner._N7_CANDIDATE_N5_L1_OBLIGATIONS_RULE
+        # The persisted empty refusal report has no cost basis for the old WDI consumer.
+        with pytest.raises(AcquisitionRouteClosureError, match=r"^acquisition_cost_basis_missing$"):
             resolve_completed_wdi_route(
                 control, run_id=run_id, tenant_id=fixture.TENANT, cell_id=fixture.CELL
             )
@@ -289,6 +343,7 @@ def test_served_cov_seed_reaches_persisted_refusal_without_cost_or_authority(
             provider_mode="synthetic_settled_candidate",
             seed_only_observer=observe,
             prepared_catalog=prepared,
+            local_candidate_root_fixture="single_fiscal",
         )
     assert result is not None and result["run_id"] and result["job_id"]
     assert len(observed) == 1

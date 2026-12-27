@@ -55,6 +55,7 @@ from polisyos.runtime.quality.acquisition_unpriced_candidate_policy import (
 from polisyos.runtime.quality.agent_action_authority import agent_action_content_hash
 from polisyos.runtime.quality.design_problem import DesignProblem
 from polisyos.runtime.quality.generation_cycle import (
+    _N7_ROUTING_FAILURE_CODES,
     AcquisitionOverlayReentryReceipt,
     CandidateSourceReentryReceipt,
     GenerationCycleRecord,
@@ -141,6 +142,8 @@ def _select_source_planner_record(
 ) -> AcquisitionActionRecord:
     """Select one source action without dropping other compiler gaps."""
     records = report.acquisition_records
+    if not records:
+        raise AcquisitionRouteClosureError("acquisition_planner_report_empty")
     if (
         report.candidate_lineage is not None
         and report.candidate_lineage.schema_version
@@ -156,13 +159,15 @@ def _select_source_planner_record(
             and record.compiled_requirement_ref == source.compiled_requirement_ref
             and record.gap_type == source.gap_type
         )
+        if not selected:
+            raise AcquisitionRouteClosureError("model_input_source_planner_record_missing")
         if len(selected) != 1:
-            raise AcquisitionRouteClosureError("model_input_source_planner_record_not_unique")
+            raise AcquisitionRouteClosureError("model_input_source_planner_record_ambiguous")
         return selected[0]
     if len(records) == 1:
         return records[0]
     if source is None:
-        raise AcquisitionRouteClosureError("costed_route_not_unique")
+        raise AcquisitionRouteClosureError("acquisition_source_selection_required")
     selected = tuple(
         record
         for record in records
@@ -173,17 +178,19 @@ def _select_source_planner_record(
     )
     if selected:
         if len(selected) != 1:
-            raise AcquisitionRouteClosureError("costed_route_not_unique")
+            raise AcquisitionRouteClosureError("acquisition_source_record_ambiguous")
         return selected[0]
     fallback_candidates = tuple(
         record
         for record in records
         if source.requirement_gap_id in record.scenario_requirement_refs
     )
-    if len(fallback_candidates) != 1 or not _n7_generic_fallback_source_record_matches(
-        source, fallback_candidates[0]
-    ):
-        raise AcquisitionRouteClosureError("costed_route_not_unique")
+    if not fallback_candidates:
+        raise AcquisitionRouteClosureError("acquisition_source_record_missing")
+    if len(fallback_candidates) != 1:
+        raise AcquisitionRouteClosureError("acquisition_source_record_ambiguous")
+    if not _n7_generic_fallback_source_record_matches(source, fallback_candidates[0]):
+        raise AcquisitionRouteClosureError("acquisition_source_record_missing")
     return fallback_candidates[0]
 
 
@@ -2291,13 +2298,40 @@ class AcquisitionRouteLoop:
             )
             if pre_numerical is not None:
                 return pre_numerical
-        candidates = [
+        reported_routes = [
             (leaf.cycle_run, cycle)
             for leaf in compiled.recursive_run.leaf_nodes
             if leaf.cycle_run is not None
             for cycle in leaf.cycle_run.cycles
             if cycle.acquisition_routing_report is not None
-            and (
+        ]
+        if not reported_routes:
+            # A planner refusal is different from an absent report or an
+            # unpriced route. Never attribute an earlier iteration's failure
+            # to a subsequent terminal or choose among conflicting leaves.
+            pending = [
+                leaf.cycle_run.cycles[-1]
+                for leaf in compiled.recursive_run.leaf_nodes
+                if leaf.cycle_run is not None
+                and leaf.cycle_run.cycles
+                and leaf.cycle_run.cycles[-1].terminal_kind == "acquisition_required"
+            ]
+            if len(pending) == 1:
+                code = pending[0].counterexample.diagnostic.code
+                prefix = "n6.acquisition."
+                reason = code.removeprefix(prefix)
+                family, _, detail = reason.partition(".")
+                if code.startswith(prefix) and family in _N7_ROUTING_FAILURE_CODES:
+                    if detail and (
+                        not detail.isascii() or not detail.isidentifier() or len(detail) > 128
+                    ):
+                        reason = family
+                    raise AcquisitionRouteClosureError(reason)
+            raise AcquisitionRouteClosureError("acquisition_routing_report_missing")
+        candidates = [
+            (generation_run, cycle)
+            for generation_run, cycle in reported_routes
+            if (
                 (
                     native_derivation
                     and cycle.acquisition_routing_report.schema_version
@@ -2312,7 +2346,13 @@ class AcquisitionRouteLoop:
                 )
             )
         ]
-        if len(candidates) != 1:
+        if not candidates and not experiment and not native_derivation:
+            raise AcquisitionRouteClosureError("acquisition_cost_basis_missing")
+        if len(candidates) > 1:
+            raise AcquisitionRouteClosureError(
+                "candidate_experiment_source_not_unique" if experiment else "costed_route_ambiguous"
+            )
+        if not candidates:
             raise AcquisitionRouteClosureError(
                 "candidate_experiment_source_not_unique"
                 if experiment
@@ -2327,8 +2367,10 @@ class AcquisitionRouteLoop:
         )
         report = source_cycle.acquisition_routing_report
         cost = source_cycle.acquisition_cost_basis_record
-        if report is None or (not experiment and not native_derivation and cost is None):
-            raise AcquisitionRouteClosureError("costed_route_not_unique")
+        if report is None:
+            raise AcquisitionRouteClosureError("acquisition_routing_report_missing")
+        if not experiment and not native_derivation and cost is None:
+            raise AcquisitionRouteClosureError("acquisition_cost_basis_missing")
         request = source_cycle.revision_request.strategy_payload.get("acquisition_request")
         configured_port_source = None
         source_rule = request.get("n7_source_join_rule") if isinstance(request, Mapping) else None

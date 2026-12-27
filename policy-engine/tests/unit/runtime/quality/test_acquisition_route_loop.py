@@ -293,7 +293,7 @@ def test_source_planner_selector_accepts_only_one_generic_scenario_join() -> Non
     )
     for invalid in invalid_records:
         assert not generation_cycle._n7_generic_fallback_source_record_matches(source, invalid)
-        with pytest.raises(AcquisitionRouteClosureError, match="costed_route_not_unique"):
+        with pytest.raises(AcquisitionRouteClosureError, match="acquisition_source_record_missing"):
             acquisition_route_loop._select_source_planner_record(with_replacement(invalid), source)
 
     malformed_duplicates = (invalid_records[0], invalid_records[2], invalid_records[-1])
@@ -305,7 +305,9 @@ def test_source_planner_selector_accepts_only_one_generic_scenario_join() -> Non
         ambiguous_malformed_report = report.model_copy(
             update={"acquisition_records": (*report.acquisition_records, duplicate_malformed)}
         )
-        with pytest.raises(AcquisitionRouteClosureError, match="costed_route_not_unique"):
+        with pytest.raises(
+            AcquisitionRouteClosureError, match="acquisition_source_record_ambiguous"
+        ):
             acquisition_route_loop._select_source_planner_record(ambiguous_malformed_report, source)
 
     foreign_source = l1_variable_availability_requirement_gap(
@@ -325,7 +327,7 @@ def test_source_planner_selector_accepts_only_one_generic_scenario_join() -> Non
     assert not generation_cycle._n7_generic_fallback_source_record_matches(
         foreign_source, fallback_record
     )
-    with pytest.raises(AcquisitionRouteClosureError, match="costed_route_not_unique"):
+    with pytest.raises(AcquisitionRouteClosureError, match="acquisition_source_record_missing"):
         acquisition_route_loop._select_source_planner_record(report, foreign_source)
 
     duplicate = fallback_record.model_copy(
@@ -334,7 +336,7 @@ def test_source_planner_selector_accepts_only_one_generic_scenario_join() -> Non
     duplicate_report = report.model_copy(
         update={"acquisition_records": (*report.acquisition_records, duplicate)}
     )
-    with pytest.raises(AcquisitionRouteClosureError, match="costed_route_not_unique"):
+    with pytest.raises(AcquisitionRouteClosureError, match="acquisition_source_record_ambiguous"):
         acquisition_route_loop._select_source_planner_record(duplicate_report, source)
 
     joined = fallback_record.model_copy(
@@ -361,15 +363,85 @@ def test_source_planner_selector_accepts_only_one_generic_scenario_join() -> Non
             )
         }
     )
-    with pytest.raises(AcquisitionRouteClosureError, match="costed_route_not_unique"):
+    with pytest.raises(AcquisitionRouteClosureError, match="acquisition_source_record_ambiguous"):
         acquisition_route_loop._select_source_planner_record(ambiguous_join_report, source)
 
-    with pytest.raises(AcquisitionRouteClosureError, match="costed_route_not_unique"):
+    with pytest.raises(AcquisitionRouteClosureError, match="acquisition_source_selection_required"):
         acquisition_route_loop._select_source_planner_record(report, None)
     single_record_report = report.model_copy(update={"acquisition_records": (fallback_record,)})
     assert acquisition_route_loop._select_source_planner_record(single_record_report, None) == (
         fallback_record
     )
+
+    empty_report = report.model_copy(update={"acquisition_records": ()})
+    with pytest.raises(AcquisitionRouteClosureError, match="acquisition_planner_report_empty"):
+        acquisition_route_loop._select_source_planner_record(empty_report, source)
+
+
+@pytest.mark.parametrize(
+    ("reports", "expected_code"),
+    [
+        ((), "acquisition_routing_report_missing"),
+        (((None, None),), "n7_catalog_source_refused.catalog_source_registry_readmission_required"),
+        (((None, None), (None, None)), "acquisition_routing_report_missing"),
+        (
+            ((SimpleNamespace(schema_version="route-v1"), None),),
+            "acquisition_cost_basis_missing",
+        ),
+        (
+            (
+                (SimpleNamespace(schema_version="route-v1"), object()),
+                (SimpleNamespace(schema_version="route-v1"), object()),
+            ),
+            "costed_route_ambiguous",
+        ),
+    ],
+)
+def test_verified_route_resolution_distinguishes_missing_evidence_from_ambiguity(
+    monkeypatch: pytest.MonkeyPatch,
+    reports: tuple[tuple[object | None, object | None], ...],
+    expected_code: str,
+) -> None:
+    """Missing routing evidence, missing cost and multiple routes have distinct causes."""
+    cycles = tuple(
+        SimpleNamespace(
+            terminal_kind="acquisition_required",
+            counterexample=SimpleNamespace(
+                diagnostic=SimpleNamespace(
+                    code="n6.acquisition.n7_catalog_source_refused.catalog_source_registry_readmission_required",
+                )
+            ),
+            acquisition_routing_report=report,
+            acquisition_cost_basis_record=cost,
+        )
+        for report, cost in reports
+    )
+    leaves = tuple(SimpleNamespace(cycle_run=SimpleNamespace(cycles=(cycle,))) for cycle in cycles)
+    compiled = SimpleNamespace(
+        recursive_run=SimpleNamespace(leaf_nodes=leaves),
+        design_problem=object(),
+        design_problem_ref="design-problem:fixture",
+    )
+    completed = SimpleNamespace(job=object(), compiled=compiled)
+    store = SimpleNamespace(
+        has=lambda *_args, **_kwargs: True,
+        get_bytes=lambda *_args, **_kwargs: b"{}",
+        get_manifest=lambda *_args, **_kwargs: object(),
+    )
+    loop = AcquisitionRouteLoop(
+        control_store=cast("Any", object()),
+        artifact_store=cast("Any", store),
+        event_log=cast("Any", object()),
+        core_source_resolver=cast("Any", object()),
+        tenant_id="tenant",
+        cell_id="cell",
+    )
+    monkeypatch.setattr(loop, "_resolve_completed_nl_origin", lambda **_kwargs: completed)
+
+    with pytest.raises(AcquisitionRouteClosureError) as caught:
+        loop._resolve_verified_origin(run_id="run:decision")
+
+    assert caught.value.code == expected_code
 
 
 async def _compiled(

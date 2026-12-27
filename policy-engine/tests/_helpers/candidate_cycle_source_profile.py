@@ -98,6 +98,26 @@ _REQUIRED_N5_HINTS: dict[str, Any] = {
 }
 
 
+def single_budget_multiplier_knob_dictionary() -> dict[str, dict[str, Any]]:
+    """Declare the one candidate multiplier consumed by the real L6 linker.
+
+    This binds the candidate mechanism's existing ``params.multiplier`` input
+    to its owner-declared slot semantics. It supplies no source authority and
+    does not alter the N4 diversity policy.
+    """
+
+    return {
+        "budget_allocation_multiplier": {
+            "default": 1.0,
+            "type": "float",
+            "min": 1.0,
+            "max": 2.0,
+            "mechanism_id": "budget_allocation_multiplier",
+            "param_path": "params.multiplier",
+        }
+    }
+
+
 @dataclass(frozen=True)
 class CandidateCycleSubstrateOwnerFixture:
     """One portable, owner-built source-profile and V5 handoff fixture."""

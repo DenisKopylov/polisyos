@@ -550,7 +550,7 @@ async def test_fresh_route_selects_one_source_action_and_keeps_unmatched_compile
             loaded = load_acquisition_planner_report(control._artifact_store, ref)
         with pytest.raises(
             acquisition_route_loop.AcquisitionRouteClosureError,
-            match="costed_route_not_unique",
+            match="acquisition_source_record_ambiguous",
         ):
             acquisition_route_loop._select_source_planner_record(loaded, source)
     finally:

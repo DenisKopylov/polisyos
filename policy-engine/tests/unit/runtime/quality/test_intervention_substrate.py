@@ -641,6 +641,289 @@ def test_candidate_scenario_linker_uses_revalidated_context_bundle_without_root_
     assert missing_definition.value.code == ("candidate_scenario_selected_intervention_not_linked")
 
 
+def test_candidate_scenario_linker_carries_exact_unknown_frame_rows_as_limitations() -> None:
+    """The real L6 link preserves unknown ProblemFrame rows as candidate limits."""
+    from polisyos.ir.analytics.interventions import (
+        InterventionContext,
+        NodeIntervention,
+        QueryTarget,
+        VariableAssignment,
+        identification_plan_for_intervention,
+    )
+    from polisyos.ir.governance.policy_spec import PolicySpec
+    from polisyos.ir.governance.problem_frame import (
+        ConstraintSpec,
+        ConstraintType,
+        KPISpec,
+        ObjectiveSpec,
+        ProblemDomain,
+        ProblemFrame,
+    )
+    from polisyos.ir.model_layer.model_spec import ModelSpec
+    from polisyos.ir.model_layer.types import OptimizationDirection
+    from polisyos.ir.trinity import TrinityBundle
+    from polisyos.pdc import gy_content_hash
+    from polisyos.runtime.quality import intervention_substrate as owner
+    from polisyos.runtime.quality.intervention_atom_binding import (
+        build_intervention_atom_binding,
+        intervention_atom_target_selector_ref,
+    )
+
+    substrate = load_l6_intervention_substrate(REPO_ROOT)
+    operator_kind = "budget_allocation_multiplier"
+    raw_knob = substrate.knob_dictionary[operator_kind]
+    slots = owner._owner_slot_registry(substrate)
+    mechanisms = owner._owner_mechanism_registry(substrate, slot_registry=slots)
+    mechanism_id = owner._knob_mechanism_id(
+        operator_kind,
+        raw_knob,
+        mechanism_registry=mechanisms,
+    )
+    parameter_id = owner._knob_param_id(
+        raw_knob,
+        mechanism_id=mechanism_id,
+        mechanism_registry=mechanisms,
+    )
+    intervention = owner._owner_intervention_spec(
+        operator_kind=operator_kind,
+        mechanism_id=mechanism_id,
+        param_id=parameter_id,
+        parameter_value=1.25,
+    )
+    source = TrinityBundle(
+        problem_frame=ProblemFrame(
+            problem_id="candidate_frame_scope_linker_probe",
+            domain=ProblemDomain.FISCAL,
+            objectives=[
+                ObjectiveSpec(
+                    objective_id="unregistered_tax_rate",
+                    metric_id="tax_rate",
+                    direction=OptimizationDirection.MAXIMIZE,
+                )
+            ],
+            kpis=[
+                KPISpec(
+                    kpi_id="unregistered_tax_base",
+                    metric_id="tax_base",
+                    direction=OptimizationDirection.MINIMIZE,
+                )
+            ],
+            hard_constraints=[
+                ConstraintSpec(constraint_id="no_authority_without_a", value="declared")
+            ],
+            soft_constraints=[
+                ConstraintSpec(
+                    constraint_id="fiscal_request_scope",
+                    constraint_type=ConstraintType.SOFT,
+                    value="declared",
+                )
+            ],
+        ),
+        policy_spec=PolicySpec(
+            policy_id="candidate_frame_scope_linker_probe",
+            interventions=[intervention],
+        ),
+        model_spec=ModelSpec(
+            model_id="candidate_frame_scope_linker_probe",
+            data_snapshot_ref="sha256:" + "b" * 64,
+        ),
+    )
+    source_hash = gy_content_hash(source.model_dump(mode="json"))
+
+    linked, selected_spec_ref, limitations = owner._link_candidate_scenario_with_scope(
+        source,
+        intervention_id=intervention.intervention_id,
+        repo_root=REPO_ROOT,
+        substrate_bundle=substrate,
+    )
+
+    assert linked.intervention_id == intervention.intervention_id
+    assert linked.writes_slots == ["government.balance"]
+    assert selected_spec_ref == gy_content_hash(
+        source.policy_spec.model_copy(update={"interventions": [intervention]}).model_dump(
+            mode="json"
+        )
+    )
+    assert limitations == (
+        "unresolved_problem_frame:objectives:unknown_metric:tax_rate",
+        "unresolved_problem_frame:kpis:unknown_metric:tax_base",
+        "unresolved_problem_frame:hard_constraints:unknown_constraint:no_authority_without_a",
+        "unresolved_problem_frame:soft_constraints:unknown_constraint:fiscal_request_scope",
+    )
+    assert gy_content_hash(source.model_dump(mode="json")) == source_hash
+    assert tuple(item.intervention_id for item in source.policy_spec.interventions) == (
+        intervention.intervention_id,
+    )
+
+    with pytest.raises(
+        InterventionSubstrateError,
+        match="candidate_scenario_selected_intervention_not_linked",
+    ):
+        owner._link_candidate_scenario_intervention(
+            source,
+            intervention_id=intervention.intervention_id,
+            repo_root=REPO_ROOT,
+            substrate_bundle=substrate,
+        )
+
+    causal = NodeIntervention(
+        assignments=(
+            VariableAssignment(
+                variable="government.balance",
+                value_expr="government.balance * 1.25",
+            ),
+        )
+    )
+
+    def build_atom(spec_ref: str, assumptions: tuple[str, ...] = limitations):
+        return build_intervention_atom_binding(
+            problem_frame_ref=gy_content_hash(source.problem_frame.model_dump(mode="json")),
+            policy_spec_ref=spec_ref,
+            intervention=intervention,
+            linked_intervention=linked,
+            causal_intervention=causal,
+            query_target=QueryTarget(outcome_variables=("firm_survival",)),
+            identification_plan=identification_plan_for_intervention(causal),
+            causal_context=InterventionContext(
+                source_domain="candidate_scenario_linker_probe",
+                target_domain="fiscal_candidate",
+                selection_diagram_ref=intervention_atom_target_selector_ref(intervention),
+                assumptions=assumptions,
+            ),
+            world_model_record_ref="candidate-world-model",
+            producer_ref="tests.candidate_scenario_linker_probe",
+            operator_proof_type_map={operator_kind: "node"},
+            mechanism_variable_map={operator_kind: ("government.balance",)},
+        )
+
+    atom = build_atom(selected_spec_ref)
+    linked_with_candidate_atom, bound_spec_ref = owner._link_candidate_scenario_intervention(
+        source,
+        intervention_id=intervention.intervention_id,
+        repo_root=REPO_ROOT,
+        substrate_bundle=substrate,
+        candidate_atom=atom,
+    )
+    assert linked_with_candidate_atom.writes_slots == linked.writes_slots
+    assert bound_spec_ref == selected_spec_ref
+    assert atom.status == "candidate_unverified"
+
+    sibling = intervention.model_copy(update={"intervention_id": "other_action"})
+    combined = source.model_copy(
+        update={
+            "policy_spec": source.policy_spec.model_copy(
+                update={"interventions": [sibling, intervention]}
+            )
+        }
+    )
+    complete_ref = gy_content_hash(combined.policy_spec.model_dump(mode="json"))
+    assert complete_ref != selected_spec_ref
+
+    def recheck(candidate):
+        return owner._link_candidate_scenario_intervention(
+            combined,
+            intervention_id=intervention.intervention_id,
+            repo_root=REPO_ROOT,
+            substrate_bundle=substrate,
+            candidate_atom=candidate,
+        )
+
+    for identity in (selected_spec_ref, complete_ref):
+        checked, replayed_ref = recheck(build_atom(identity))
+        assert checked == linked and replayed_ref == selected_spec_ref
+    for invalid in (
+        build_atom("sha256:" + "0" * 64),
+        build_atom(complete_ref, limitations[:-1]),
+        build_atom(complete_ref, (*limitations[:-1], limitations[-1].replace("soft_", "hard_"))),
+        build_atom(complete_ref, (*limitations[:-1], limitations[-1] + "_changed")),
+    ):
+        with pytest.raises(
+            InterventionSubstrateError, match="candidate_scenario_frame_limitations_mismatch"
+        ):
+            recheck(invalid)
+
+
+def test_candidate_scenario_linker_does_not_hide_an_invalid_selected_action(
+    tmp_path: Path,
+) -> None:
+    """Frame limitations cannot turn a broken selected mechanism into a candidate."""
+    from polisyos.ir.governance.policy_spec import InterventionSpec, PolicySpec
+    from polisyos.ir.governance.problem_frame import (
+        ConstraintSpec,
+        ObjectiveSpec,
+        ProblemDomain,
+        ProblemFrame,
+    )
+    from polisyos.ir.model_layer.model_spec import ModelSpec
+    from polisyos.ir.model_layer.types import OptimizationDirection
+    from polisyos.ir.trinity import TrinityBundle
+    from polisyos.runtime.quality import intervention_substrate as owner
+
+    substrate = load_l6_intervention_substrate(REPO_ROOT)
+    operator_kind = "budget_allocation_multiplier"
+    raw_knob = substrate.knob_dictionary[operator_kind]
+    slots = owner._owner_slot_registry(substrate)
+    mechanisms = owner._owner_mechanism_registry(substrate, slot_registry=slots)
+    intervention = owner._owner_intervention_spec(
+        operator_kind=operator_kind,
+        mechanism_id=owner._knob_mechanism_id(
+            operator_kind,
+            raw_knob,
+            mechanism_registry=mechanisms,
+        ),
+        param_id=owner._knob_param_id(
+            raw_knob,
+            mechanism_id=owner._knob_mechanism_id(
+                operator_kind,
+                raw_knob,
+                mechanism_registry=mechanisms,
+            ),
+            mechanism_registry=mechanisms,
+        ),
+        parameter_value=1.25,
+    )
+    frame = ProblemFrame(
+        problem_id="candidate_frame_broken_action_probe",
+        domain=ProblemDomain.FISCAL,
+        objectives=[
+            ObjectiveSpec(
+                objective_id="unregistered_tax_rate",
+                metric_id="tax_rate",
+                direction=OptimizationDirection.MAXIMIZE,
+            )
+        ],
+        hard_constraints=[ConstraintSpec(constraint_id="no_authority_without_a", value="declared")],
+    )
+    invalid_intervention = InterventionSpec.model_validate(
+        {**intervention.model_dump(mode="json"), "kind": "not_registered_here"}
+    )
+    source = TrinityBundle(
+        problem_frame=frame,
+        policy_spec=PolicySpec(
+            policy_id="candidate_frame_broken_action_probe",
+            interventions=[invalid_intervention],
+        ),
+        model_spec=ModelSpec(
+            model_id="candidate_frame_broken_action_probe",
+            data_snapshot_ref="sha256:" + "c" * 64,
+        ),
+    )
+
+    with pytest.raises(
+        InterventionSubstrateError,
+        match="candidate_scenario_selected_intervention_not_linked",
+    ):
+        owner._link_candidate_scenario_with_scope(
+            source,
+            intervention_id=invalid_intervention.intervention_id,
+            repo_root=tmp_path,
+            substrate_bundle=substrate,
+        )
+
+    assert source.policy_spec.interventions == [invalid_intervention]
+    assert source.problem_frame == frame
+
+
 def test_phase5_n8_default_rejects_every_corrupted_real_route() -> None:
     """The real N8 bridge must consume every real route's target validity."""
     from polisyos.runtime.quality.generation_cycle import _select_value_method

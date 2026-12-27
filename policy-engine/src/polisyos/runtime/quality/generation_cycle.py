@@ -22599,6 +22599,7 @@ class GenerationCycleController:
             linked_intervention, _selected_policy_spec_ref = _link_candidate_scenario_intervention(
                 source.trinity_bundle,
                 intervention_id=source_item.intervention_id,
+                candidate_atom=candidate.atom,
                 repo_root=self._repo_root,
                 substrate_bundle=context_bundle,
             )
@@ -22881,6 +22882,7 @@ class GenerationCycleController:
             linked_intervention, selected_policy_spec_ref = _link_candidate_scenario_intervention(
                 source_v1.proposal.trinity_bundle,
                 intervention_id=candidate.intervention_id,
+                candidate_atom=candidate.atom,
                 repo_root=self._repo_root,
                 substrate_bundle=l6_bundle,
             )

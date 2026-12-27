@@ -2342,7 +2342,7 @@ def build_candidate_scenario_proposal_candidate(
     )
     from polisyos.runtime.quality.intervention_substrate import (
         InterventionSubstrateBundle,
-        _link_candidate_scenario_intervention,
+        _link_candidate_scenario_with_scope,
         candidate_scenario_set_to_value,
         verify_intervention_substrate_bundle_content_hash,
     )
@@ -2385,13 +2385,13 @@ def build_candidate_scenario_proposal_candidate(
         return None
 
     rule = profile.rule
-    matches: list[tuple[InterventionSpec, LinkedIntervention, int, str]] = []
+    matches: list[tuple[InterventionSpec, LinkedIntervention, int, str, tuple[str, ...]]] = []
     world = verified_context.world_model_record
     for intervention in proposal.trinity_bundle.policy_spec.interventions:
         if intervention.kind != rule.operator_kind:
             continue
         try:
-            linked, selected_policy_spec_ref = _link_candidate_scenario_intervention(
+            linked, selected_policy_spec_ref, limitations = _link_candidate_scenario_with_scope(
                 proposal.trinity_bundle,
                 intervention_id=intervention.intervention_id,
                 repo_root=repo_root,
@@ -2418,11 +2418,11 @@ def build_candidate_scenario_proposal_candidate(
             or slot.unit != rule.unit_id
         ):
             continue
-        matches.append((intervention, linked, value, selected_policy_spec_ref))
+        matches.append((intervention, linked, value, selected_policy_spec_ref, limitations))
     if len(matches) != 1:
         return None
 
-    intervention, linked, value, policy_spec_ref = matches[0]
+    intervention, linked, value, policy_spec_ref, limitations = matches[0]
     from polisyos.runtime.quality.intervention_atom_binding import (
         build_intervention_atom_binding,
         intervention_atom_target_selector_ref,
@@ -2457,6 +2457,7 @@ def build_candidate_scenario_proposal_candidate(
             "l2_confidence_not_consumed",
             "grounding_not_established",
             f"candidate_scenario_profile:{candidate_simulation_profile_ref(profile)}",
+            *limitations,
         ),
     )
     atom = build_intervention_atom_binding(

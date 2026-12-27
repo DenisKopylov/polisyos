@@ -5587,6 +5587,7 @@ class GenericCycleSimulationAdmissionOwner:
             linked, _ = _link_candidate_scenario_intervention(
                 original_bundle,
                 intervention_id=candidate.atom.intervention_id,
+                candidate_atom=candidate.atom,
                 substrate_bundle=bundle,
             )
             result.append(

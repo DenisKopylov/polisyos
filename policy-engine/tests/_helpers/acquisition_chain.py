@@ -272,11 +272,20 @@ def _served_wdi_candidate_intent(problem: Any, *, scope_profile: Mapping[str, ob
     end = time_window.get("end")
     if not isinstance(start, str) or not isinstance(end, str):
         raise TypeError("served_wdi_candidate_time_window_untyped")
-    if target not in raw_request:
+    constructs = scope_profile.get("required_constructs")
+    if (
+        not isinstance(constructs, (list, tuple))
+        or len(constructs) != 1
+        or not isinstance(constructs[0], str)
+        or not constructs[0].strip()
+    ):
+        raise ValueError("served_wdi_candidate_construct_not_unique")
+    construct = constructs[0]
+    if target not in raw_request or construct not in raw_request:
         raise ValueError("served_wdi_candidate_construct_not_request_bound")
     intent = CandidateAcquisitionIntentV1(
         need_id=needs[0].need_id,
-        construct_ref=CandidateAcquisitionCoordinateV1(value=target, source_excerpt=target),
+        construct_ref=CandidateAcquisitionCoordinateV1(value=construct, source_excerpt=construct),
         geography=CandidateAcquisitionCoordinateV1(
             value=jurisdiction,
             source_excerpt=country_excerpt,
@@ -398,14 +407,23 @@ def controlled_served_wdi_generation_recording(
     recording: dict[str, Any],
     *,
     outcome_variable: str,
+    problem: Any | None = None,
     labor_problem: Any | None = None,
     single_fiscal_action: bool = False,
+    candidate_scenario_single_set_to: bool = False,
     preserve_captured_actions: bool = False,
 ) -> dict[str, Any]:
     """Build a derived candidate recording, optionally preserving captured action semantics."""
     import copy
 
+    from polisyos.ir.trinity import TrinityBundle
     from polisyos.pdc import gy_content_hash
+    from polisyos.scientist.agent.critic import _reviewed_bundle_ref
+    from polisyos.scientist.agent.formalizer import (
+        _normalize_formalizer_payload_for_validation,
+        _normalize_trinity_bundle_for_linker,
+        build_production_metric_taxonomy,
+    )
     from tools.quality.validation import (
         check_layer3_gy_design_generation_contract as n4_contract,
     )
@@ -420,6 +438,16 @@ def controlled_served_wdi_generation_recording(
         )
     ):
         raise ValueError("controlled_candidate_single_fiscal_scope_invalid")
+    if type(candidate_scenario_single_set_to) is not bool:
+        raise TypeError("controlled_candidate_single_set_to_selector_invalid")
+    if candidate_scenario_single_set_to and (
+        labor_problem is None
+        or preserve_captured_actions
+        or outcome_variable != "global.unemployment_rate"
+    ):
+        raise ValueError("controlled_candidate_single_set_to_scope_invalid")
+    if candidate_scenario_single_set_to and single_fiscal_action:
+        raise ValueError("controlled_candidate_single_set_to_scope_conflict")
     if type(preserve_captured_actions) is not bool:
         raise TypeError("controlled_candidate_preserve_actions_selector_invalid")
     if preserve_captured_actions and labor_problem is not None:
@@ -458,13 +486,33 @@ def controlled_served_wdi_generation_recording(
         response["raw_response"] = _controlled_wdi_trinity_response(
             response["raw_response"],
             outcome_variable=outcome_variable,
+            problem=problem or labor_problem,
             labor_problem=labor_problem,
             single_fiscal_action=single_fiscal_action,
+            candidate_scenario_single_set_to=candidate_scenario_single_set_to,
         )
         _bind_synthetic_served_response(response)
 
+    primary_payload = json.loads(primary["raw_response"])
+    problem_frame = primary_payload.get("problem_frame")
+    if not isinstance(problem_frame, dict):
+        raise ValueError("controlled_candidate_recording_problem_frame_missing")
+    problem_frame_ref = problem_frame.get("problem_id")
+    if not isinstance(problem_frame_ref, str) or not problem_frame_ref:
+        raise ValueError("controlled_candidate_recording_problem_frame_ref_missing")
+    # The critic receives the linked, typed view. Preserve original captured
+    # aliases in the recording and apply the same audited read as the producer.
+    normalized, _ = _normalize_formalizer_payload_for_validation(
+        primary_payload,
+        taxonomy=build_production_metric_taxonomy(),
+        fail_unknown_metrics=False,
+        schema_healing_mode="audit",
+    )
+    reviewed_bundle_ref = _reviewed_bundle_ref(
+        _normalize_trinity_bundle_for_linker(TrinityBundle.model_validate(normalized))
+    )
+
     if labor_problem is not None:
-        labor_ir_ref = gy_content_hash(json.loads(primary["raw_response"]))
         for stage in ("draft", "drafter_multipass", "critic"):
             role, parent_hash = _SERVED_WDI_STAGE_PARENTS[stage]
             matches = [
@@ -478,7 +526,11 @@ def controlled_served_wdi_generation_recording(
                 raise ValueError("controlled_labor_stage_parent_identity_unresolved")
             response = matches[0]
             response["raw_response"] = _controlled_labor_stage_response(
-                response["raw_response"], role=role, problem=labor_problem, ir_ref=labor_ir_ref
+                response["raw_response"],
+                role=role,
+                problem=problem or labor_problem,
+                ir_ref=reviewed_bundle_ref,
+                single_set_to=candidate_scenario_single_set_to,
             )
             _bind_synthetic_served_response(response)
     else:
@@ -499,8 +551,49 @@ def controlled_served_wdi_generation_recording(
             draft_response["raw_response"],
             outcome_variable=outcome_variable,
             single_fiscal_action=single_fiscal_action,
+            problem_frame_ref=problem_frame_ref,
         )
         _bind_synthetic_served_response(draft_response)
+
+        fiscal_warning = (
+            "The synthetic budget-allocation candidate targeting government.balance for "
+            f"{outcome_variable} has no independently established causal or measurement support."
+        )
+        draft_payload = json.loads(draft_response["raw_response"])
+        draft_interventions = draft_payload.get("interventions")
+        if not isinstance(draft_interventions, list) or not draft_interventions:
+            raise ValueError("controlled_budget_draft_interventions_missing")
+        intervention_name = draft_interventions[0].get("name")
+        if not isinstance(intervention_name, str) or not intervention_name:
+            raise ValueError("controlled_budget_draft_intervention_name_missing")
+
+        if single_fiscal_action:
+            for stage in ("drafter_multipass", "critic"):
+                role, parent_hash = _SERVED_WDI_STAGE_PARENTS[stage]
+                matches = [
+                    row
+                    for row in responses
+                    if isinstance(row, dict)
+                    and row.get("role") == role
+                    and row.get("raw_response_hash") == parent_hash
+                ]
+                if len(matches) != 1 or gy_content_hash(matches[0]["raw_response"]) != parent_hash:
+                    raise ValueError("controlled_fiscal_stage_parent_identity_unresolved")
+                response = matches[0]
+                if stage == "drafter_multipass":
+                    response["raw_response"] = _controlled_fiscal_multipass_response(
+                        response["raw_response"],
+                        warning=fiscal_warning,
+                        intervention_name=intervention_name,
+                    )
+                else:
+                    response["raw_response"] = _controlled_fiscal_critic_response(
+                        response["raw_response"],
+                        warning=fiscal_warning,
+                        problem_frame_ref=problem_frame_ref,
+                        ir_ref=reviewed_bundle_ref,
+                    )
+                _bind_synthetic_served_response(response)
 
     identity_seed = gy_content_hash(
         {
@@ -540,11 +633,24 @@ def _bind_synthetic_served_response(response: dict[str, Any]) -> None:
     response["raw_llm_response"] = copy.deepcopy(payload)
 
 
+def _controlled_consolidation_response(raw: str) -> str:
+    """Project only the current draft fields accepted by the consolidation parser."""
+    from polisyos.common.serialization import extract_llm_json_object
+
+    draft = extract_llm_json_object(raw)
+    fields = ("narrative", "interventions", "rationale", "alternatives_considered", "confidence")
+    payload = {field: draft[field] for field in fields if field in draft}
+    if not payload:
+        raise ValueError("controlled_candidate_consolidation_payload_missing")
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+
 def _controlled_budget_draft_response(
     raw: str,
     *,
     outcome_variable: str,
     single_fiscal_action: bool,
+    problem_frame_ref: str,
 ) -> str:
     """Write a synthetic budget draft independently of the formalizer output."""
     from polisyos.common.serialization import extract_llm_json_object
@@ -575,6 +681,7 @@ def _controlled_budget_draft_response(
         )
     parent.update(
         draft_id="synthetic_fiscal_budget_multiplier_draft",
+        problem_frame_ref=problem_frame_ref,
         narrative=(
             "Evaluate candidate government-balance budget multipliers against the declared "
             "fiscal outcome in simulation."
@@ -591,8 +698,10 @@ def _controlled_wdi_trinity_response(
     raw: str,
     *,
     outcome_variable: str,
+    problem: Any | None = None,
     labor_problem: Any | None = None,
     single_fiscal_action: bool = False,
+    candidate_scenario_single_set_to: bool = False,
 ) -> str:
     """Rebind the retained actions to the exact candidate-only lever contract."""
     from polisyos.common.serialization import extract_llm_json_object
@@ -655,9 +764,10 @@ def _controlled_wdi_trinity_response(
             "effect_path": ["government.balance", outcome_variable],
             "estimand": "average_treatment_effect",
         }
-        if single_fiscal_action:
+        if single_fiscal_action or candidate_scenario_single_set_to:
             # The single-root set-to contract accepts one integer and no
-            # auxiliary keys. Keep the explanatory path in the original notes.
+            # auxiliary keys. The L6 mechanism binding and resulting N4 atom
+            # retain the target slot; the design problem retains its outcome.
             action["params"] = {"multiplier": multiplier}
         action["notes"] = [
             "do.target=government.balance sign=increase "
@@ -706,6 +816,41 @@ def _controlled_wdi_trinity_response(
             interventions=[intervention],
             parameters=parameter_specs,
         )
+        if not candidate_scenario_single_set_to:
+            model = trinity["model_spec"]
+            model.update(
+                model_id="synthetic_usa_labor_candidate_model",
+                labels=["synthetic", "candidate_only", "usa_labor", "total_labor_force", "2024"],
+                assumptions=[],
+                notes=["synthetic_candidate_model_not_empirically_grounded"],
+            )
+    effective_problem = problem or labor_problem
+    if effective_problem is not None and (single_fiscal_action or candidate_scenario_single_set_to):
+        frame_owner = getattr(effective_problem, "to_ir_problem_frame", None)
+        if not callable(frame_owner):
+            raise TypeError("controlled_candidate_problem_frame_projection_missing")
+        projected_frame = frame_owner()
+        dump = getattr(projected_frame, "model_dump", None)
+        if not callable(dump):
+            raise TypeError("controlled_candidate_problem_frame_projection_untyped")
+        trinity["problem_frame"] = dump(mode="json")
+        source_model_spec = trinity.get("model_spec")
+        data_snapshot_ref = (
+            source_model_spec.get("data_snapshot_ref")
+            if isinstance(source_model_spec, dict)
+            else None
+        )
+        if not isinstance(data_snapshot_ref, str) or not data_snapshot_ref:
+            raise ValueError("controlled_candidate_model_snapshot_ref_missing")
+        model_spec_owner = getattr(effective_problem, "to_model_spec", None)
+        if not callable(model_spec_owner):
+            raise TypeError("controlled_candidate_model_spec_projection_missing")
+        projected_model_spec = model_spec_owner(data_snapshot_ref=data_snapshot_ref)
+        model_dump = getattr(projected_model_spec, "model_dump", None)
+        if not callable(model_dump):
+            raise TypeError("controlled_candidate_model_spec_projection_untyped")
+        trinity["model_spec"] = model_dump(mode="json")
+    elif labor_problem is not None:
         frame = trinity["problem_frame"]
         frame.update(
             problem_id=labor_problem.design_problem_id,
@@ -721,17 +866,69 @@ def _controlled_wdi_trinity_response(
                 "direction": "minimize",
             }
         ]
-        model = trinity["model_spec"]
-        model.update(
-            model_id="synthetic_usa_labor_candidate_model",
-            labels=["synthetic", "candidate_only", "usa_labor", "total_labor_force", "2024"],
-            assumptions=[],
-            notes=["synthetic_candidate_model_not_empirically_grounded"],
-        )
     return json.dumps(trinity, sort_keys=True, separators=(",", ":"))
 
 
-def _controlled_labor_stage_response(raw: str, *, role: str, problem: Any, ir_ref: str) -> str:
+def _controlled_fiscal_multipass_response(
+    raw: str,
+    *,
+    warning: str,
+    intervention_name: str,
+) -> str:
+    """Replace captured review claims with one explicit candidate limitation."""
+    from polisyos.common.serialization import extract_llm_json_object
+
+    payload = extract_llm_json_object(raw)
+    payload["confidence_adjustment"] = 0.0
+    payload["findings"] = [
+        {
+            "category": "side_effect",
+            "severity": "medium",
+            "description": warning,
+            "suggested_fix": "Require independent causal and measurement evidence.",
+            "affected_intervention": intervention_name,
+            "anchor": "intervention:0",
+        }
+    ]
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+
+def _controlled_fiscal_critic_response(
+    raw: str,
+    *,
+    warning: str,
+    problem_frame_ref: str,
+    ir_ref: str,
+) -> str:
+    """Bind a synthetic critique to this fixture's formalized candidate bytes."""
+    from polisyos.common.serialization import extract_llm_json_object
+
+    payload = extract_llm_json_object(raw)
+    payload.update(
+        problem_frame_ref=problem_frame_ref,
+        ir_ref=ir_ref,
+        verdict="NEEDS_REVISION",
+        alignment_score=0.0,
+        completeness_score=0.0,
+        overall_quality=0.0,
+        issues=[
+            {
+                "issue_id": "SYNTHETIC-GROUNDING-001",
+                "category": "ALIGNMENT",
+                "severity": "WARNING",
+                "message": warning,
+                "location": "model_spec.assumptions",
+                "suggestion": "Require independent causal and measurement evidence.",
+            }
+        ],
+        reflexion_hint=warning,
+    )
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+
+def _controlled_labor_stage_response(
+    raw: str, *, role: str, problem: Any, ir_ref: str, single_set_to: bool
+) -> str:
     """Create explicit synthetic labor stages without inheriting foreign claims."""
     from polisyos.common.serialization import extract_llm_json_object
 
@@ -756,7 +953,9 @@ def _controlled_labor_stage_response(raw: str, *, role: str, problem: Any, ir_re
                     "name": "Candidate labor budget multiplier",
                     "description": "Synthetic candidate for the declared USA labor outcome.",
                     "mechanism_type": "budget_allocation_multiplier",
-                    "parameters": {
+                    "parameters": {"multiplier": 2}
+                    if single_set_to
+                    else {
                         "multiplier": 2,
                         "target_world_slot": "government.balance",
                         "outcome_slots": ["global.unemployment_rate"],
@@ -812,6 +1011,7 @@ def synthetic_served_wdi_provider_profile(
     evidence_root: Path,
     labor_scope: bool = False,
     single_fiscal_action: bool = False,
+    candidate_scenario_single_set_to: bool = False,
     preserve_captured_actions: bool = False,
     preserve_source_draft: bool = False,
 ):
@@ -837,9 +1037,11 @@ def synthetic_served_wdi_provider_profile(
     controlled = controlled_served_wdi_generation_recording(
         recording,
         outcome_variable=problem.outcome_of_interest.target_variable,
+        problem=problem,
         labor_problem=problem if labor_scope else None,
         preserve_captured_actions=preserve_captured_actions,
         single_fiscal_action=single_fiscal_action,
+        candidate_scenario_single_set_to=candidate_scenario_single_set_to,
     )
     if preserve_captured_actions and not preserve_source_draft:
         base_recording_id = str(recording.get("recording_id") or "recording")
@@ -896,6 +1098,11 @@ def synthetic_served_wdi_provider_profile(
             raise ValueError("synthetic_provider_parent_response_content_mismatch")
         body = controlled_source["raw_response"]
         controlled_response_hash = controlled_source.get("raw_response_hash")
+        if stage == "drafter_consolidation" and (
+            single_fiscal_action or candidate_scenario_single_set_to
+        ):
+            body = _controlled_consolidation_response(body)
+            controlled_response_hash = gy_content_hash(body)
         if gy_content_hash(body) != controlled_response_hash:
             raise ValueError("synthetic_provider_controlled_response_content_mismatch")
         raw_usage = source.get("usage")

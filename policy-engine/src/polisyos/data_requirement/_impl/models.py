@@ -414,6 +414,35 @@ class DataRequirementCompilationReport(BaseModel):
         """Return strict-reader source bytes without reinterpreting their provenance."""
         return self._source_bytes
 
+    @property
+    def declared_candidate_data_source_families(self) -> tuple[str, ...]:
+        """Return scenario-declared families without treating them as admitted."""
+        return _text_tuple(self.metadata.get("declared_legacy_data_source_families"))
+
+    @property
+    def effective_admissible_data_source_families(self) -> tuple[str, ...]:
+        """Return families whose basis is strong enough to support admission.
+
+        Explicit scenario declarations remain visible through the legacy field
+        and report metadata, but a consumer assertion alone does not establish
+        admissibility. Candidate reports and reports with unavailable grammar
+        authority therefore expose an empty effective projection.
+        """
+        if (
+            self.requirement_basis.state != "established"
+            or self.requirement_basis.basis_grade not in {"recomputed", "independently_reconciled"}
+            or self.metadata.get("grammar_facets_status") == "not_established"
+            or any(
+                spec.metadata.get("scenario_authority_status") == "not_established"
+                for spec in self.specs
+            )
+        ):
+            return ()
+        compiled = {family for spec in self.specs for family in spec.required_data_families}
+        return tuple(
+            family for family in self.legacy_admissible_data_source_families if family in compiled
+        )
+
     @field_validator("legacy_admissible_data_source_families", mode="before")
     @classmethod
     def _clean_family_tuple(cls, value: object) -> tuple[str, ...]:
@@ -431,7 +460,7 @@ class DataRequirementCompilationReport(BaseModel):
             # A missing exclusion marker must not restore a speculative family.
             # Reconcile the legacy list with declared families and the aliases
             # actually queried for explicit constructs in the supplied scope.
-            declared = set(_text_tuple(self.metadata.get("declared_legacy_data_source_families")))
+            declared = set(self.declared_candidate_data_source_families)
             required = {
                 construct
                 for spec in self.specs
@@ -444,7 +473,20 @@ class DataRequirementCompilationReport(BaseModel):
                 if row.query.construct in required and row.query.source_family_alias
             )
             families = tuple(family for family in families if family in declared)
-            if set(self.legacy_admissible_data_source_families).difference(families):
+            legacy_families = set(self.legacy_admissible_data_source_families)
+            candidate_declaration = (
+                self.requirement_basis.state == "established"
+                and self.requirement_basis.source == "explicit_scenario_family_declaration"
+                and self.requirement_basis.basis_grade == "consumer_asserted"
+            )
+            if candidate_declaration:
+                # Keep the original, explicitly declared candidate projection
+                # for replay even when the compiled spec was later narrowed or
+                # changed. It remains non-authoritative and is never included
+                # in effective_admissible_data_source_families.
+                if legacy_families.difference(declared):
+                    raise ValueError("inferred_candidate_family_not_admissible")
+            elif legacy_families.difference(families):
                 raise ValueError("inferred_candidate_family_not_admissible")
         if not self.legacy_admissible_data_source_families:
             object.__setattr__(self, "legacy_admissible_data_source_families", families)

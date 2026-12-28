@@ -2251,7 +2251,6 @@ def _minimal_spec(
         admissibility_predicates=_ADMISSIBILITY_PREDICATES,
         mandatory_facets=_MANDATORY_FACETS,
         facet_refs=("legacy_scenario_contract",),
-        obligation_refs=("legacy_scenario_contract",),
         concept_spine_refs=(f"concept://scenario/{scenario_id}",),
         authority_profile_refs=(f"authority_profile.{scenario_id}",),
         source_requirement_refs=(source_requirement_ref,),

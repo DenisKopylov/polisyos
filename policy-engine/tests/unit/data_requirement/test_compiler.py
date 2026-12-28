@@ -3499,6 +3499,50 @@ def test_grammar_unavailable_candidate_merge_does_not_upgrade_legacy_denominator
         assert report.requirement_basis.basis_grade == "recomputed"
 
 
+def test_candidate_family_projection_replays_without_becoming_effectively_admissible(
+    tmp_path: Path,
+) -> None:
+    """Historical declared families survive readback while changed specs stay non-authoritative."""
+    scenario = _declared_source_scenario("economic.gdp", "national_economy")
+    scenario["expected_evidence_contract"] = {
+        "admissible_data_source_families": ["declared_candidate_panel"]
+    }
+    original = DataRequirementCompiler().compile_for_scenario(scenario)
+    assert original.requirement_basis.basis_grade == "consumer_asserted"
+    assert original.legacy_admissible_data_source_families == ("declared_candidate_panel",)
+
+    changed_spec = original.specs[0].model_copy(
+        update={"required_data_families": ("different_compiled_panel",)}
+    )
+    mixed = original.model_copy(update={"specs": (changed_spec,)})
+    path = write_data_requirement_compilation_report(mixed, tmp_path)
+    raw = path.read_bytes()
+    reopened = parse_data_requirement_compilation_report(raw)
+
+    assert reopened.original_bytes == raw
+    assert reopened.legacy_admissible_data_source_families == ("declared_candidate_panel",)
+    assert reopened.metadata["declared_legacy_data_source_families"] == ["declared_candidate_panel"]
+    assert reopened.declared_candidate_data_source_families == ("declared_candidate_panel",)
+    assert reopened.specs[0].required_data_families == ("different_compiled_panel",)
+    assert reopened.requirement_basis.basis_grade == "consumer_asserted"
+    assert reopened.effective_admissible_data_source_families == ()
+
+    forged = mixed.model_dump(mode="json")
+    forged["legacy_admissible_data_source_families"] = ["undeclared_panel"]
+    with pytest.raises(ValidationError, match="inferred_candidate_family_not_admissible"):
+        DataRequirementCompilationReport.model_validate(forged)
+
+    recomputed = mixed.model_dump(mode="json")
+    recomputed["requirement_basis"] = {
+        **original.requirement_basis.model_dump(mode="json"),
+        "source": "governed_capability_resolution",
+        "basis_grade": "recomputed",
+        "reason_codes": ["governed_capability_basis_resolved"],
+    }
+    with pytest.raises(ValidationError, match="inferred_candidate_family_not_admissible"):
+        DataRequirementCompilationReport.model_validate(recomputed)
+
+
 @pytest.mark.parametrize(
     ("construct", "population", "source_family", "world_slot"),
     [

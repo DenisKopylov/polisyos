@@ -184,6 +184,58 @@ def test_n7_persists_exact_compiler_report_and_replay_rejects_binding_drift(
     assert "n7_compiler_report_digest_mismatch" in {issue["code"] for issue in digest_issues}
 
 
+def test_n7_persists_genuine_legacy_fallback_without_w6_obligation_refs(
+    tmp_path: Path,
+) -> None:
+    from polisyos.core.artifacts import FileSystemCAS, load_core_json_artifact
+    from polisyos.data_requirement import DataRequirementCompilationReport, DataRequirementCompiler
+    from polisyos.runtime.quality.acquisition_planner import (
+        persist_and_verify_data_requirement_compilation_report,
+        validate_persisted_data_requirement_compilation_report,
+    )
+
+    scenario_id = "n7-legacy-fallback-persistence"
+    report = DataRequirementCompiler().compile_for_scenario(
+        {
+            "scenario_id": scenario_id,
+            "text": "Identify a data panel for the policy evidence gap.",
+            "domain": "public_policy",
+            "expected_evidence_contract": {
+                "admissible_data_source_families": ["custom_legacy_panel"]
+            },
+        }
+    )
+
+    assert report.metadata["fallback"] == "candidate_requirements_when_grammar_facets_unavailable"
+    (legacy_spec,) = tuple(
+        spec for spec in report.specs if spec.required_data_families == ("custom_legacy_panel",)
+    )
+    assert legacy_spec.source_requirement_refs == (
+        f"legacy-scenario-contract:{scenario_id}:admissible_data_source_families",
+    )
+    assert legacy_spec.obligation_refs == ()
+
+    store = FileSystemCAS(tmp_path / "legacy-fallback-cas")
+    binding = persist_and_verify_data_requirement_compilation_report(
+        store,
+        report,
+        expected_scenario_id=scenario_id,
+    )
+    reopened = DataRequirementCompilationReport.model_validate(
+        load_core_json_artifact(store, binding.compiler_report_ref)
+    )
+
+    assert reopened.model_dump(mode="json") == report.model_dump(mode="json")
+    assert (
+        validate_persisted_data_requirement_compilation_report(
+            store,
+            binding,
+            expected_report=report,
+        )
+        == ()
+    )
+
+
 def test_n7_present_malformed_or_foreign_compiler_basis_is_a_refusal(
     tmp_path: Path,
 ) -> None:

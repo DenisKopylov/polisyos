@@ -192,7 +192,7 @@ def _exercise_hte_terminal_fence(
         response = secure_client.post(
             "/api/v1/control/runs",
             json=_request_payload(source_ref, binding_ref),
-            headers=headers,
+            headers={**headers, "Idempotency-Key": "completed-hte-terminal-fence"},
         )
         assert response.status_code == 200, response.text
         accepted = response.json()

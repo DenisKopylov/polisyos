@@ -39,6 +39,8 @@ from polisyos.runtime.http.services.control.nl_pipeline import (
     _build_request_text_span_index,
     _build_scientist_context_params,
     _build_source_bound_data_needs,
+    _model_variants_failure_envelope,
+    _nl_objective_fingerprint,
     _preflight_design_problem_model,
     _production_materialization_failure,
     _provider_quality_lane_kind,
@@ -62,7 +64,14 @@ from polisyos.runtime.quality.authority_reconciliation import reconcile_authorit
 from polisyos.runtime.quality.design_problem import DesignProblem, DesignProblemAuthorityError
 from polisyos.runtime.quality.diagnostic_events import DIAGNOSTIC_EVENT_ARTIFACT_KIND
 from polisyos.runtime.quality.scorecard import _phase_barrier_gates
-from polisyos.scientist.agent.protocols import DataNeedSpec, ProblemFrame
+from polisyos.scientist.agent.protocols import (
+    CritiqueCategory,
+    CritiqueIssue,
+    CritiqueReport,
+    CritiqueSeverity,
+    DataNeedSpec,
+    ProblemFrame,
+)
 from polisyos.scientist.orchestration.llm.gateway_client import GatewayLLMResponse, GatewayToolCall
 from polisyos.scientist.orchestration.llm.provider_quality import (
     ProviderModelQualityObservation,
@@ -74,6 +83,40 @@ from tests._helpers.runtime_http import _DeterministicSpanSupportClient
 from tools.ops_runners.runtime.canary_evidence import assemble_canary_evidence
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
+
+
+def _install_approving_critic_for_materialization_test(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep materialization tests independent of critic iteration quality."""
+    from polisyos.core.canon import content_hash
+    from polisyos.scientist.agent.protocols import CritiqueReport
+
+    async def _approve(
+        self: object,
+        ir: Any,
+        problem_frame: ProblemFrame,
+        **kwargs: Any,
+    ) -> Any:
+        del self, kwargs
+        return CritiqueReport(
+            report_id="materialization-test-approval",
+            ir_ref=content_hash(ir.model_dump_json(indent=2)),
+            problem_frame_ref=problem_frame.frame_id,
+            verdict="APPROVE",
+            alignment_score=1.0,
+            completeness_score=1.0,
+            overall_quality=1.0,
+        )
+
+    monkeypatch.setattr(
+        "polisyos.scientist.agent.critic.MockCriticAgent.critique",
+        _approve,
+    )
+    monkeypatch.setattr(
+        "polisyos.scientist.agent.critic.LLMCriticAgent.critique",
+        _approve,
+    )
 
 
 def test_nl_model_variant_selector_excludes_incomplete_bundles_and_keeps_explicit_mock_lane() -> (
@@ -133,6 +176,65 @@ def test_nl_model_variant_selector_excludes_incomplete_bundles_and_keeps_explici
     }
     assert _select_nl_model_variant([mock_fallback], allow_mock_fallback=False) is None
     assert _select_nl_model_variant([mock_fallback], allow_mock_fallback=True) is mock_fallback
+
+
+def test_iteration_limited_variant_is_not_selectable_and_reports_applied_cap() -> None:
+    limited = {
+        "model_variant_id": "limited-variant",
+        "model": "example-model",
+        "provider": "gateway",
+        "status": "limited",
+        "verdict": "REPLAN_METHOD",
+        "issue_count": 1,
+        "budget_status": "within_limit",
+        "requested_max_iterations": 8,
+        "effective_max_iterations": 3,
+        "iterations_completed": 3,
+        "iteration_limit_reached": True,
+        "iteration_state_selected_ref": {
+            "artifact_id": "sha256:" + "a" * 64,
+            "manifest_profile_sha256": "sha256:" + "b" * 64,
+            "kind": "scientist.iteration_state",
+            "media_type": "application/json",
+        },
+        "_bundle": object(),
+    }
+
+    assert _select_nl_model_variant([limited], allow_mock_fallback=False) is None
+    failure = _model_variants_failure_envelope([limited])
+
+    assert failure["code"] == "nl_iteration_limit_reached"
+    assert failure["variants"] == [
+        {
+            "model_variant_id": "limited-variant",
+            "model": "example-model",
+            "provider": "gateway",
+            "verdict": "REPLAN_METHOD",
+            "issue_count": 1,
+            "requested_max_iterations": 8,
+            "plan_max_iterations": None,
+            "effective_max_iterations": 3,
+            "iteration_limit_profile": None,
+            "parallel_models_limit_profile": None,
+            "iterations_completed": 3,
+            "iteration_state_ref": {
+                "artifact_id": "sha256:" + "a" * 64,
+                "manifest_profile_sha256": "sha256:" + "b" * 64,
+                "kind": "scientist.iteration_state",
+                "media_type": "application/json",
+            },
+            "iteration_resume_assessment": None,
+        }
+    ]
+
+
+def test_nl_objective_fingerprint_binds_the_selected_domain() -> None:
+    request = "Build a policy to improve household resilience."
+    fiscal = _nl_objective_fingerprint(request, "fiscal")
+
+    assert fiscal == _nl_objective_fingerprint(request, "fiscal")
+    assert fiscal != _nl_objective_fingerprint(request, "health")
+    assert fiscal != _nl_objective_fingerprint(request, None)
 
 
 @pytest.mark.parametrize(
@@ -4051,6 +4153,7 @@ def test_nl_pipeline_materializes_data_snapshot_without_data_source(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    _install_approving_critic_for_materialization_test(monkeypatch)
     captured: dict[str, Any] = {}
 
     def _capture_state(payload: dict[str, Any], **kwargs: Any) -> None:
@@ -4335,6 +4438,79 @@ def _simulated_policy_service(
     return service, captured
 
 
+def test_nl_pipeline_exposes_source_checked_resume_context_after_iteration_limit(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    service, _captured = _simulated_policy_service(monkeypatch, tmp_path)
+
+    async def _replan_with_objection(
+        self: object,
+        ir: Any,
+        problem_frame: ProblemFrame,
+        **kwargs: Any,
+    ) -> CritiqueReport:
+        del self, ir, kwargs
+        return CritiqueReport(
+            report_id="resume-context-test",
+            ir_ref="candidate-ir",
+            problem_frame_ref=problem_frame.frame_id,
+            verdict="NEEDS_REVISION",
+            issues=[
+                CritiqueIssue(
+                    issue_id="preserve-this-objection",
+                    category=CritiqueCategory.ALIGNMENT,
+                    severity=CritiqueSeverity.BLOCKER,
+                    message="The refusal from the first review remains unresolved.",
+                    location="problem_frame.objectives[0]",
+                )
+            ],
+        )
+
+    monkeypatch.setattr(
+        "polisyos.scientist.agent.critic.LLMCriticAgent.critique",
+        _replan_with_objection,
+    )
+    context = _intent_context(requested_authority_level="dev")
+    try:
+        with pytest.raises(RuntimeError, match="nl_iteration_limit_reached:"):
+            _run_nl_pipeline_with_live_admission(
+                service,
+                service._execute_nl_pipeline,
+                run_id="R_nl_iteration_resume_context",
+                nl_request="Review the policy and preserve every unresolved objection.",
+                context=context,
+                domain_hint="fiscal",
+                data_source=None,
+                max_iterations=1,
+                llm_models=["simulated-qwen"],
+                max_parallel_models=1,
+                run_budget_usd=None,
+                per_model_budget_usd=None,
+                checkpoint_policy="strict",
+                execution_plan_ref=None,
+                execution_plan_payload=None,
+                stop_criteria_payload={},
+                governance_constraints_payload=[],
+                expected_outputs_payload=[],
+                allow_mock_fallback=False,
+            )
+        job = service._control_store.get_job("job_test_R_nl_iteration_resume_context")
+        assert job is not None
+        failure = job.progress["failure"]
+        assert failure["code"] == "nl_iteration_limit_reached"
+        variant = failure["variants"][0]
+        assessment = variant["iteration_resume_assessment"]
+        assert assessment["status"] == "limited"
+        assert assessment["reasons"] == ["refreshed_iteration_capacity_exhausted"]
+        assert assessment["working_context"][-1]["objections"][0]["objection_id"] == (
+            "preserve-this-objection"
+        )
+        assert assessment["working_context"][-1]["objections"][0]["authority"] == "candidate"
+    finally:
+        service.close()
+
+
 @pytest.mark.parametrize(
     ("proposal_status", "fabric_enabled"),
     [
@@ -4491,6 +4667,11 @@ def test_nl_pipeline_can_run_simulated_llm_without_mock_fallback(
     service, captured = _simulated_policy_service(monkeypatch, tmp_path)
     llm_ledger_path = tmp_path / "llm-cost-ledger.json"
     context = _intent_context(requested_authority_level="dev")
+    pi_source_payload: dict[str, Any] = {}
+    compiler_report_payload: dict[str, Any] = {}
+    pi_binding_payload: dict[str, Any] = {}
+    pi_source_manifest = None
+    compiler_report_manifest = None
     try:
         _run_nl_pipeline_with_live_admission(
             service,
@@ -4514,8 +4695,21 @@ def test_nl_pipeline_can_run_simulated_llm_without_mock_fallback(
             allow_mock_fallback=False,
         )
         catalog_ref = captured["payload"]["params"]["method_catalog_snapshot_ref"]
+        variant = captured["payload"]["params"]["llm_model_variants"][0]
+        pi_binding_payload = variant["retrieval_context"]["pi_requirement_binding"]
+        source_ref = ArtifactRef.model_validate(pi_binding_payload["source_ref"])
+        compiler_report_ref = ArtifactRef.model_validate(
+            pi_binding_payload["requirement_binding"]["compiler_report_ref"]
+        )
         with tenant_scope(None, tenant_id=context["tenant_id"], cell_id=context["cell_id"]):
             catalog_manifest = service._artifact_store.get_manifest(catalog_ref)
+            pi_source_manifest = service._artifact_store.get_manifest(source_ref)
+            compiler_report_manifest = service._artifact_store.get_manifest(compiler_report_ref)
+            pi_source_payload = read_core_json_artifact(service._artifact_store, source_ref).value
+            compiler_report_payload = read_core_json_artifact(
+                service._artifact_store,
+                compiler_report_ref,
+            ).value
     finally:
         service.close()
 
@@ -4523,6 +4717,49 @@ def test_nl_pipeline_can_run_simulated_llm_without_mock_fallback(
     assert captured["kwargs"]["store"] is service._artifact_store
     params = payload["params"]
     variants = params["llm_model_variants"]
+
+    pi_requirement_binding = variants[0]["retrieval_context"]["pi_requirement_binding"]
+    assert pi_requirement_binding == pi_binding_payload
+    assert pi_requirement_binding["schema_version"] == "polisyos.pi_requirement_binding.v1"
+    assert pi_requirement_binding["tenant_context"] == {
+        "tenant_id": context["tenant_id"],
+        "cell_id": context["cell_id"],
+    }
+    assert pi_source_manifest is not None
+    assert compiler_report_manifest is not None
+    assert pi_source_manifest.tenant_context.tenant_id == context["tenant_id"]
+    assert pi_source_manifest.tenant_context.cell_id == context["cell_id"]
+    assert compiler_report_manifest.tenant_context.tenant_id == context["tenant_id"]
+    assert compiler_report_manifest.tenant_context.cell_id == context["cell_id"]
+    assert pi_requirement_binding["domain_status"] in {"unknown", "candidate", "contested"}
+    assert pi_requirement_binding["source_provenance"] == "consumer_asserted"
+    assert pi_requirement_binding["authoritative_for"] == []
+    assert set(pi_requirement_binding["may_not_use_for"]) == {
+        "domain_semantic_support",
+        "source_authority",
+    }
+    assert "original_request" not in pi_requirement_binding
+    assert "problem_statement" not in pi_requirement_binding
+    assert (
+        pi_source_payload["domain_resolution"]["status"]
+        == (pi_requirement_binding["domain_status"])
+    )
+    requirement_metadata = compiler_report_payload["metadata"]["scenario_domain_resolution"]
+    assert requirement_metadata["status"] == pi_requirement_binding["domain_status"]
+    assert (
+        requirement_metadata["pi_source_sha256"]
+        == pi_requirement_binding["source_ref"]["artifact_id"]
+    )
+    assert requirement_metadata["authoritative_for"] == []
+    coverage = variants[0]["retrieval_context"]["data_need_registry_coverage"]
+    assert coverage["status"] in {"complete", "partial", "not_used"}
+    assert coverage["registry_count"] >= coverage["visible_count"]
+    if coverage["status"] == "not_used":
+        assert coverage["has_more"] is None
+    else:
+        assert coverage["has_more"] is (coverage["status"] == "partial")
+    if coverage["status"] == "partial":
+        assert "data_need_registry_coverage_partial" in variants[0]["notes"]
 
     assert params["llm_model"] == "simulated-qwen"
     assert variants[0]["status"] == "completed"
@@ -9560,6 +9797,7 @@ def test_nl_pipeline_carries_same_payload_variant_profiles_into_selected_citatio
     tmp_path: Path,
 ) -> None:
     """Keep map-owned CAS edges after legacy projection removal."""
+    _install_approving_critic_for_materialization_test(monkeypatch)
     from polisyos.core.artifacts import ensure_ir_artifact_store
     from polisyos.core.artifacts.backends.config import (
         with_ambient_ownership_enforcement_if_supported,

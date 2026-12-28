@@ -83,6 +83,7 @@ def _submit_v2_request(
     stop_embedded_control_worker(service)
     response = runtime_api_env["client"].post(
         "/api/v1/control/runs",
+        headers={"Idempotency-Key": "owned-anchor-v2-run-details-semantics"},
         json={
             "observational_input": {
                 "protocol": "method_input_envelope_v1",

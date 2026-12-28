@@ -905,6 +905,7 @@ def _dispatch_refused_request(
     )
     response = runtime_api_env["client"].post(
         "/api/v1/control/runs",
+        headers={"Idempotency-Key": "owned-anchor-valid-hta"},
         json={
             "observational_input": {
                 "protocol": "method_input_envelope_v1",
@@ -1209,6 +1210,7 @@ def test_completed_attempt_projection_matches_full_association_without_output_pa
     )
     unknown_protocol_response = runtime_api_env["client"].post(
         "/api/v1/control/runs",
+        headers={"Idempotency-Key": "owned-anchor-unknown-protocol"},
         json={
             "observational_input": {
                 "protocol": "candidate_unknown_v1",
@@ -1233,6 +1235,7 @@ def test_completed_attempt_projection_matches_full_association_without_output_pa
 
     response = runtime_api_env["client"].post(
         "/api/v1/control/runs",
+        headers={"Idempotency-Key": "owned-anchor-valid-hta-after-unknown"},
         json={
             "observational_input": {
                 "protocol": "method_input_envelope_v1",

@@ -81,7 +81,7 @@ def test_schema_and_bureaucratic_render_refuse_the_same_selected_mismatch(
     with pytest.raises(CanonicalProfileRefusalError, match="canon_profile_payload_nonconformant"):
         BureaucraticRenderingService(store=store).render_document(
             ref.artifact_id,
-            BureaucraticRenderRequest(genre="postanova_kmu"),
+            BureaucraticRenderRequest(genre="postanova_kmu", jurisdiction="ua", language="uk"),
             manifest=store.get_manifest(ref),
         )
 

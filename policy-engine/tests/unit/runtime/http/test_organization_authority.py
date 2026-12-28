@@ -479,9 +479,14 @@ def test_live_oidc_membership_and_mandates_use_native_http_and_worker(
     render_body: dict[str, object] = {
         "genre": "analitichna_zapyska",
         "jurisdiction": "ua",
+        "language": "uk",
     }
     render_payload = _canonical_json(render_body)
-    unproved_render_body = {"genre": "postanova_kmu", "jurisdiction": "ua"}
+    unproved_render_body = {
+        "genre": "postanova_kmu",
+        "jurisdiction": "ua",
+        "language": "uk",
+    }
     unproved_render_payload = _canonical_json(unproved_render_body)
     dependency = "norm::v32-appointment-sandbox"
     publication_body: dict[str, object] = {

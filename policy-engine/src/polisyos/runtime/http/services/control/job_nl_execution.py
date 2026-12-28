@@ -2201,6 +2201,7 @@ class ControlNLJobExecutionMixin:
         from polisyos.core.contracts.control import DataSourceBinding
         from polisyos.runtime.http.services.control.nl_pipeline import (
             NaturalLanguagePipelineRefusalError,
+            _nl_pipeline_timeout_seconds,
         )
         from polisyos.runtime.quality.recursive_generation_cycle import (
             RecursiveCycleBudget,
@@ -2332,6 +2333,9 @@ class ControlNLJobExecutionMixin:
                 if intent_band is ExecutionIntentBand.SIMULATE_ONLY_ATTEMPT
                 else {}
             )
+            # Cycle count bounds search, not wall time. Use the deployment's
+            # pipeline timeout before creating the coroutine on this path too.
+            pipeline_timeout = _nl_pipeline_timeout_seconds()
             compiled = async_tools.run_coro_sync(
                 self.compile_and_run_recursive_generation_cycle(
                     raw_request=str(payload.get("request") or ""),
@@ -2397,7 +2401,7 @@ class ControlNLJobExecutionMixin:
                         else {}
                     ),
                 ),
-                timeout_seconds=max(120.0, 120.0 * max_cycles),
+                timeout_seconds=pipeline_timeout,
             )
         return compiled
 

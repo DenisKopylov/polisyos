@@ -147,7 +147,9 @@ def test_native_point_fallback_association_binds_the_materialization_ref_and_rej
         assert foreign_binding_ref is not None
         assert foreign_binding_ref.manifest_profile_sha256 is not None
         response = runtime_api_env["client"].post(
-            "/api/v1/control/runs", json=_request_payload(source_ref)
+            "/api/v1/control/runs",
+            json=_request_payload(source_ref),
+            headers={"Idempotency-Key": "owned-hte-foreign-binding"},
         )
 
     assert response.status_code == 200, response.text

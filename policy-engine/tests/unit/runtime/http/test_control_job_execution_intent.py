@@ -519,6 +519,8 @@ def test_lex_worker_keeps_completion_diagnostic_under_admitted_scope(
                 },
             ),
             principal=RuntimePrincipal.from_user_claims(_fixture_claims()),
+            idempotency_key="lex-worker-diagnostic-idempotency-01",
+            actor_principal_type="user",
         )
         admission_events = service._control_store.list_diagnostic_events(  # noqa: SLF001
             job_id=launch.job_id
@@ -2764,5 +2766,201 @@ async def test_candidate_only_budget_scope_is_replayed_under_actual_worker_lease
         assert len(observed) == 1
         with pytest.raises((RuntimeError, ValueError)):
             observed[0].require_current_physical_budget_scope()
+    finally:
+        service.close()
+
+
+def _lex_trigger_request(tmp_path, *, cards_name: str = "cards.json") -> LexTriggerRequest:
+    return LexTriggerRequest(
+        cards_path=str(tmp_path / cards_name),
+        texts_path=str(tmp_path / "texts"),
+        output_dir=str(tmp_path / "lex-output"),
+        stages={
+            "parse": True,
+            "structure": False,
+            "spo": False,
+            "graph": False,
+            "embed": False,
+        },
+    )
+
+
+def test_lex_trigger_replays_exact_intent_and_refuses_body_mismatch(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = _build_control_service(tmp_path)
+    principal = RuntimePrincipal.from_user_claims(_fixture_claims())
+    original_enqueue = service._enqueue_job  # noqa: SLF001
+    enqueue_calls: list[str] = []
+
+    def track_enqueue(**kwargs):
+        enqueue_calls.append(kwargs["job_id"])
+        return original_enqueue(**kwargs)
+
+    monkeypatch.setattr(service, "_enqueue_job", track_enqueue)
+    request = _lex_trigger_request(tmp_path)
+    try:
+        first = service.trigger_lex_pipeline(
+            request,
+            request_id="lex-request-first",
+            principal=principal,
+            idempotency_key="lex-trigger-idempotent-01",
+            actor_principal_type="user",
+        )
+        replay = service.trigger_lex_pipeline(
+            request,
+            request_id="lex-request-replay",
+            principal=principal,
+            idempotency_key="lex-trigger-idempotent-01",
+            actor_principal_type="user",
+        )
+        assert first.status == replay.status == "accepted"
+        assert replay.pipeline_id == first.pipeline_id
+        assert replay.job_id == first.job_id
+        assert replay.meta.request_id == "lex-request-replay"
+        assert enqueue_calls == [first.job_id]
+
+        with pytest.raises(RuntimeHTTPError) as raised:
+            service.trigger_lex_pipeline(
+                _lex_trigger_request(tmp_path, cards_name="different-cards.json"),
+                principal=principal,
+                idempotency_key="lex-trigger-idempotent-01",
+                actor_principal_type="user",
+            )
+        assert raised.value.code == "lex_trigger_intent_body_conflict"
+        assert enqueue_calls == [first.job_id]
+
+        new_operation = service.trigger_lex_pipeline(
+            request,
+            principal=principal,
+            idempotency_key="lex-trigger-idempotent-02",
+            actor_principal_type="user",
+        )
+        assert new_operation.status == "accepted"
+        assert new_operation.job_id != first.job_id
+        assert len(enqueue_calls) == 2
+    finally:
+        service.close()
+
+
+def test_lex_trigger_recovers_created_job_from_real_outbox_after_completion_fault(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = _build_control_service(tmp_path)
+    principal = RuntimePrincipal.from_user_claims(_fixture_claims())
+    store = service._control_store  # noqa: SLF001
+    original_enqueue = service._enqueue_job  # noqa: SLF001
+    original_complete = store.complete_runtime_operation_intent_with_outbox
+    enqueue_calls: list[str] = []
+    completion_calls = 0
+
+    def track_enqueue(**kwargs):
+        enqueue_calls.append(kwargs["job_id"])
+        return original_enqueue(**kwargs)
+
+    def interrupt_first_completion(**kwargs):
+        nonlocal completion_calls
+        completion_calls += 1
+        if completion_calls == 1:
+            raise RuntimeError("injected_after_job_created_outbox")
+        return original_complete(**kwargs)
+
+    monkeypatch.setattr(service, "_enqueue_job", track_enqueue)
+    monkeypatch.setattr(
+        store,
+        "complete_runtime_operation_intent_with_outbox",
+        interrupt_first_completion,
+    )
+    request = _lex_trigger_request(tmp_path)
+    try:
+        first = service.trigger_lex_pipeline(
+            request,
+            principal=principal,
+            idempotency_key="lex-trigger-recovery-01",
+            actor_principal_type="user",
+        )
+        replay = service.trigger_lex_pipeline(
+            request,
+            principal=principal,
+            idempotency_key="lex-trigger-recovery-01",
+            actor_principal_type="user",
+        )
+        job = store.get_job(first.job_id)
+        assert job is not None
+        assert store.get_job_created_outbox_event(first.job_id) is not None
+        store._reconcile_control_job_creation_envelope(  # noqa: SLF001
+            job,
+            expected_actor_issuer_sha256=principal.actor_issuer_sha256,
+        )
+        assert first.status == replay.status == "accepted"
+        assert replay.job_id == first.job_id
+        assert replay.pipeline_id == first.pipeline_id
+        assert enqueue_calls == [first.job_id]
+        assert completion_calls == 2
+    finally:
+        service.close()
+
+
+def test_lex_trigger_parallel_retry_and_issuer_scope_isolation(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    service = _build_control_service(tmp_path)
+    claims = _fixture_claims()
+    principal = RuntimePrincipal.from_user_claims(claims)
+    original_enqueue = service._enqueue_job  # noqa: SLF001
+    enqueue_calls: list[str] = []
+
+    def track_enqueue(**kwargs):
+        enqueue_calls.append(kwargs["job_id"])
+        return original_enqueue(**kwargs)
+
+    monkeypatch.setattr(service, "_enqueue_job", track_enqueue)
+    request = _lex_trigger_request(tmp_path)
+    start = Barrier(2)
+
+    def trigger_once():
+        start.wait(timeout=20)
+        try:
+            return service.trigger_lex_pipeline(
+                request,
+                principal=principal,
+                idempotency_key="lex-trigger-parallel-01",
+                actor_principal_type="user",
+            )
+        except RuntimeHTTPError as exc:
+            return exc
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            outcomes = tuple(executor.map(lambda _index: trigger_once(), range(2)))
+        accepted = [item for item in outcomes if not isinstance(item, RuntimeHTTPError)]
+        assert accepted
+        assert all(item.job_id == accepted[0].job_id for item in accepted)
+        assert len(enqueue_calls) == 1
+
+        replay = service.trigger_lex_pipeline(
+            request,
+            principal=principal,
+            idempotency_key="lex-trigger-parallel-01",
+            actor_principal_type="user",
+        )
+        assert replay.job_id == accepted[0].job_id
+        second_issuer = RuntimePrincipal.from_user_claims(
+            claims.model_copy(update={"iss": "https://second-idp.example/realm/polisyos"})
+        )
+        isolated = service.trigger_lex_pipeline(
+            request,
+            principal=second_issuer,
+            idempotency_key="lex-trigger-parallel-01",
+            actor_principal_type="user",
+        )
+        assert isolated.job_id != replay.job_id
+        assert len(enqueue_calls) == 2
     finally:
         service.close()

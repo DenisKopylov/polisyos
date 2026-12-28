@@ -506,9 +506,27 @@ def launch_run(
     idempotency_key: str | None = Header(
         default=None,
         alias="Idempotency-Key",
-        description="Optional durable intent key for a new ordinary data-snapshot workflow.",
+        min_length=1,
+        max_length=128,
+        description=(
+            "One durable intent key is required for every workflow launch, including stress "
+            "and ordinary data-snapshot runs. Prefer Idempotency-Key; the legacy "
+            "X-Idempotency-Key remains accepted by the compatibility middleware."
+        ),
     ),
 ) -> RunLaunchResponse:
+    standard_key_count = len(request.headers.getlist("Idempotency-Key"))
+    legacy_key_count = len(request.headers.getlist("X-Idempotency-Key"))
+    if (
+        standard_key_count > 1
+        or legacy_key_count > 1
+        or (standard_key_count and legacy_key_count)
+        or (idempotency_key is None and legacy_key_count == 0)
+    ):
+        raise unprocessable_entity(
+            "Provide exactly one durable Idempotency-Key or legacy X-Idempotency-Key.",
+            code="workflow_launch_idempotency_key_required_or_ambiguous",
+        )
     set_authz_resource(
         request,
         tenant_id=getattr(request.state, "tenant_id", None),
@@ -532,20 +550,43 @@ def launch_run(
     control = _get_control_service(request)
     request_id = ensure_request_id(request)
     principal = _get_principal(request)
-    if idempotency_key is not None:
-        if (
-            len(request.headers.getlist("Idempotency-Key")) != 1
-            or "X-Idempotency-Key" in request.headers
-        ):
-            raise unprocessable_entity(
-                "Use one Idempotency-Key header for this workflow intent.",
-                code="workflow_launch_idempotency_key_ambiguous",
-            )
+    data_source = body.data_source
+    ordinary_intent_supported = (
+        body.mode == "workflow"
+        and body.observational_input is None
+        and body.stress_objective_intent is None
+        and body.registered_sql_model_input is None
+        and data_source is not None
+        and bool(data_source.data_snapshot_ref)
+        and data_source.input_bindings_ref is None
+        and data_source.data_view_request_ref is None
+        and data_source.registered_sql_admission_ref is None
+    )
+    if body.stress_objective_intent is not None and idempotency_key is not None:
+        result, replayed = control.launch_idempotent_stress_workflow_run(
+            body,
+            idempotency_key=idempotency_key,
+            request_id=request_id,
+            principal=principal,
+            actor_principal_type=getattr(
+                getattr(request.state, "authz_effective_scope", None), "principal_type", None
+            ),
+            authorization_proof=getattr(request.state, "action_permission_verification", None),
+            authorization_request_body=request_bytes[0],
+            authorization_query_bytes=request_bytes[1],
+        )
+        if replayed:
+            response.headers["X-Idempotent-Replay"] = "true"
+        return result
+    if idempotency_key is not None and ordinary_intent_supported:
         result, replayed = control.launch_idempotent_workflow_run(
             body,
             idempotency_key=idempotency_key,
             request_id=request_id,
             principal=principal,
+            actor_principal_type=getattr(
+                getattr(request.state, "authz_effective_scope", None), "principal_type", None
+            ),
             authorization_proof=getattr(request.state, "action_permission_verification", None),
             authorization_request_body=request_bytes[0],
             authorization_query_bytes=request_bytes[1],
@@ -1472,7 +1513,20 @@ if router is not None:
         )
         control = _get_control_service(request)
         request_id = ensure_request_id(request)
-        return control.run_data_ingestion(body, request_id=request_id)
+        from polisyos.runtime.http.execution_policy import RuntimePrincipal
+
+        effective_scope = getattr(request.state, "authz_effective_scope", None)
+        principal = RuntimePrincipal.from_access_scope(
+            effective_scope,
+            verified_claims=getattr(request.state, "user_claims", None),
+        )
+        return control.run_data_ingestion(
+            body,
+            request_id=request_id,
+            idempotency_key=request.headers.get("Idempotency-Key"),
+            access_scope=effective_scope,
+            actor_issuer_sha256=principal.actor_issuer_sha256,
+        )
 
     @router.post(
         "/data/resolve",
@@ -1813,7 +1867,29 @@ if router is not None:
     def trigger_lex_pipeline(
         body: LexTriggerRequest,
         request: Request,
+        idempotency_key: str | None = Header(
+            default=None,
+            alias="Idempotency-Key",
+            min_length=1,
+            max_length=128,
+            description=(
+                "One durable operation intent key is required for this Lex trigger. "
+                "The legacy X-Idempotency-Key remains accepted for compatibility."
+            ),
+        ),
     ) -> LexTriggerResponse:
+        standard_key_count = len(request.headers.getlist("Idempotency-Key"))
+        legacy_key_count = len(request.headers.getlist("X-Idempotency-Key"))
+        if (
+            standard_key_count > 1
+            or legacy_key_count > 1
+            or (standard_key_count and legacy_key_count)
+            or (idempotency_key is None and legacy_key_count == 0)
+        ):
+            raise unprocessable_entity(
+                "Provide exactly one durable Idempotency-Key or legacy X-Idempotency-Key.",
+                code="lex_trigger_idempotency_key_required_or_ambiguous",
+            )
         set_authz_resource(
             request,
             tenant_id=getattr(request.state, "tenant_id", None),
@@ -1821,10 +1897,17 @@ if router is not None:
         )
         control = _get_control_service(request)
         request_id = ensure_request_id(request)
+        effective_scope = getattr(request.state, "authz_effective_scope", None)
+        if idempotency_key is None:
+            idempotency_key = request.headers.get("X-Idempotency-Key")
         return control.trigger_lex_pipeline(
             body,
             request_id=request_id,
             principal=_get_principal(request),
+            idempotency_key=idempotency_key,
+            actor_principal_type=(
+                effective_scope.principal_type if isinstance(effective_scope, AccessScope) else None
+            ),
         )
 
     @router.get(

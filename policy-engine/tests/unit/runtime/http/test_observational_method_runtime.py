@@ -975,7 +975,11 @@ def test_http_post_rejects_every_silently_dropped_observational_workflow_field(
         },
         field: value,
     }
-    response = runtime_api_env["client"].post("/api/v1/control/runs", json=body)
+    response = runtime_api_env["client"].post(
+        "/api/v1/control/runs",
+        json=body,
+        headers={"Idempotency-Key": "observational-workflow-invalid-field"},
+    )
 
     assert response.status_code == 422
     assert expected_error in response.text
@@ -1004,6 +1008,7 @@ def test_http_post_rejects_empty_present_observational_data_source(
     monkeypatch.setattr(service, "launch_workflow_run", record_launch)
     response = runtime_api_env["client"].post(
         "/api/v1/control/runs",
+        headers={"Idempotency-Key": "observational-empty-data-source"},
         json={
             "observational_input": {
                 "protocol": "method_input_envelope_v1",
@@ -1321,7 +1326,7 @@ def test_http_post_accepts_currently_owned_public_tenant_scoped_source(
     )
     response = case["client"].post(
         "/api/v1/control/runs",
-        headers=case["headers_a"],
+        headers={**case["headers_a"], "Idempotency-Key": "observational-current-source"},
         json={
             "observational_input": {
                 "protocol": "method_input_envelope_v1",

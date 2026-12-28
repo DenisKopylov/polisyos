@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -63,7 +64,7 @@ def _post(
 ) -> Any:
     return case["client"].post(
         "/api/v1/control/runs",
-        headers=case["headers_" + actor],
+        headers={**case["headers_" + actor], "Idempotency-Key": uuid.uuid4().hex},
         json={
             "observational_input": {
                 "protocol": protocol,
@@ -846,7 +847,7 @@ def test_shared_source_native_result_is_owned_by_job_and_reopened_by_fresh_servi
     monkeypatch.setattr(MethodDispatcher, "_instance", MethodDispatcher(runtime_history=history))
     response = case["client"].post(
         "/api/v1/control/runs",
-        headers=case["headers_b"],
+        headers={**case["headers_b"], "Idempotency-Key": uuid.uuid4().hex},
         json={
             "observational_input": {
                 "protocol": "method_input_envelope_v1",

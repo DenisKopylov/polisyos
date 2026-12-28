@@ -167,6 +167,7 @@ def test_present_unadmitted_source_refuses_through_http_worker_and_fresh_get(
         with client:
             launch = client.post(
                 "/api/v1/control/runs",
+                headers={"Idempotency-Key": "evaluation-safety-source-test"},
                 json={
                     "data_source": {
                         "data_snapshot_ref": env["data_snapshot_artifact_id"],

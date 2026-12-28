@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+import uuid
 from csv import DictReader
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -431,6 +432,7 @@ def test_retained_fabric_binding_runs_and_reopens_through_stock_workflow_api(
         return {
             "Authorization": external.authorization_header("acquisition-operator"),
             "X-Tenant-ID": TENANT,
+            "Idempotency-Key": f"retained-fabric-{uuid.uuid4().hex}",
         }
 
     def launch_once(workflow_request=request):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import sqlite3
 import time
@@ -1126,7 +1127,14 @@ def test_selected_sql_graph_input_uses_actual_compiled_candidate_and_worker_leas
     ).model_dump(mode="json", exclude_none=True)
 
     def launch(payload):
-        return client.post("/api/v1/control/runs", headers=analyst_headers, json=payload)
+        intent = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        return client.post(
+            "/api/v1/control/runs",
+            headers={**analyst_headers, "Idempotency-Key": f"registered-sql-{intent}"},
+            json=payload,
+        )
 
     unsupported = copy.deepcopy(request)
     unsupported["params"]["control_plane_transition"] = "workspace_loop"
@@ -1505,10 +1513,14 @@ def test_real_sql_workflows_recheck_current_use_on_every_debug_get(
                 "execution_plan": plan.model_dump(mode="json"),
             },
         )
+        body = request.model_dump(mode="json", exclude_none=True)
+        intent = hashlib.sha256(
+            json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
         response = client.post(
             "/api/v1/control/runs",
-            headers=analyst_headers,
-            json=request.model_dump(mode="json", exclude_none=True),
+            headers={**analyst_headers, "Idempotency-Key": f"registered-sql-{intent}"},
+            json=body,
         )
         assert response.status_code == 200, response.text
         launched = response.json()

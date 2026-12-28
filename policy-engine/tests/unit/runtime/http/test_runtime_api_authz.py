@@ -1130,7 +1130,11 @@ def _authorized_mutation_request(
         return default_path, {"artifact_ids": [packet_id]}
     if case_id == "render-bureaucratic-artifact":
         _align_decision_packet_owner(runtime_api_env, cell_id=cell_id)
-        return f"/api/v1/artifacts/{packet_id}/render", {"genre": "expert_vysnovok"}
+        return f"/api/v1/artifacts/{packet_id}/render", {
+            "genre": "expert_vysnovok",
+            "jurisdiction": "ua",
+            "language": "uk",
+        }
     if case_id == "estimate-causal-frontier-sae":
         return default_path, _causal_frontier_body()
     if case_id == "search-capabilities":
@@ -5857,6 +5861,90 @@ def test_job_status_requires_the_verified_creation_tenant_and_cell(runtime_api_e
                 problem = refusal.json()
                 assert problem["code"] == "not_found"
                 assert "job_id" not in problem and "progress" not in problem
+
+
+def test_run_list_cursor_rechecks_current_user_role_on_the_real_route(
+    runtime_api_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _DenyViewerRunListOPA(_CaptureOPA):
+        async def check(self, authz_input):
+            self.inputs.append(authz_input)
+            if (
+                authz_input.request_method == "GET"
+                and authz_input.request_path == "/api/v1/runs"
+                and PolicyOSRole.VIEWER.value in authz_input.identity_roles
+            ):
+                return AuthzResult(
+                    decision=AuthzDecision.DENY,
+                    policy="polisyos/authz/decision",
+                    reasons=("RUN_LIST_ROLE_REVOKED",),
+                )
+            return AuthzResult(decision=AuthzDecision.ALLOW, policy="polisyos/authz/decision")
+
+    tenant_id = runtime_api_env["tenant_a"]
+    analyst_bearer = _fixture_bearer("run-list-analyst")
+    viewer_bearer = _fixture_bearer("run-list-viewer")
+    opa = _DenyViewerRunListOPA()
+    client, cell, provider = _build_secure_client(
+        runtime_api_env,
+        opa_client=opa,
+        claims_by_token={},
+        raise_server_exceptions=False,
+    )
+    analyst_claim = _claims(
+        tenant_id=tenant_id,
+        cell_id=cell.cell_id,
+        jti="jwt-run-list-analyst",
+        roles=frozenset({PolicyOSRole.ANALYST}),
+    ).model_copy(update={"sub": "run-list-analyst", "email": "run-list-analyst@example.com"})
+    viewer_claim = _claims(
+        tenant_id=tenant_id,
+        cell_id=cell.cell_id,
+        jti="jwt-run-list-viewer",
+        roles=frozenset({PolicyOSRole.VIEWER}),
+    ).model_copy(update={"sub": "run-list-viewer", "email": "run-list-viewer@example.com"})
+    provider.put_claim(analyst_bearer, analyst_claim)
+    provider.put_claim(viewer_bearer, viewer_claim)
+
+    list_reads = 0
+    run_index = client.app.state.runtime_container.runtime_api_context.run_index
+    original_list_runs = run_index.list_runs
+
+    def _count_list_reads(*args: Any, **kwargs: Any):
+        nonlocal list_reads
+        list_reads += 1
+        return original_list_runs(*args, **kwargs)
+
+    monkeypatch.setattr(run_index, "list_runs", _count_list_reads)
+    first_page = client.get(
+        "/api/v1/runs?limit=1",
+        headers={
+            "Authorization": f"Bearer {analyst_bearer}",
+            "X-Tenant-ID": tenant_id,
+        },
+    )
+    assert first_page.status_code == 200, first_page.text
+    cursor = first_page.json()["page"]["next_cursor"]
+    assert isinstance(cursor, str) and cursor.startswith("v1.")
+    assert list_reads == 1
+
+    continuation = client.get(
+        f"/api/v1/runs?limit=1&cursor={cursor}",
+        headers={
+            "Authorization": f"Bearer {viewer_bearer}",
+            "X-Tenant-ID": tenant_id,
+        },
+    )
+    assert continuation.status_code == 403, continuation.text
+    assert list_reads == 1
+    assert [item.identity_sub for item in opa.inputs] == [analyst_claim.sub, viewer_claim.sub]
+    assert [item.identity_roles for item in opa.inputs] == [
+        frozenset({PolicyOSRole.ANALYST.value}),
+        frozenset({PolicyOSRole.VIEWER.value}),
+    ]
+    assert all(item.identity_tenant_id == tenant_id for item in opa.inputs)
+    assert all(item.identity_cell_id == cell.cell_id for item in opa.inputs)
 
 
 def test_runtime_api_denies_cross_tenant_run_access(runtime_api_env) -> None:

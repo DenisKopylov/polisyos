@@ -577,8 +577,17 @@ def test_runtime_rate_limit_metrics_capture_throttle(
         },
     )
 
-    first = env["client"].post("/api/v1/control/runs", json=_launch_payload(env))
-    second = env["client"].post("/api/v1/control/runs", json=_launch_payload(env))
+    payload = _launch_payload(env)
+    first = env["client"].post(
+        "/api/v1/control/runs",
+        json=payload,
+        headers={"Idempotency-Key": "runtime-rate-first"},
+    )
+    second = env["client"].post(
+        "/api/v1/control/runs",
+        json=payload,
+        headers={"Idempotency-Key": "runtime-rate-second"},
+    )
 
     assert first.status_code == 200
     assert second.status_code == 429
@@ -739,7 +748,11 @@ def test_runtime_slo_producer_emits_get_and_post_to_real_otel_metrics(
 
     client = runtime_api_env["client"]
     get_response = client.get(f"/api/v1/runs/{runtime_api_env['core_run_id']}")
-    post_response = client.post("/api/v1/control/runs", json=_launch_payload(runtime_api_env))
+    post_response = client.post(
+        "/api/v1/control/runs",
+        headers={"Idempotency-Key": "runtime-slo-launch"},
+        json=_launch_payload(runtime_api_env),
+    )
     assert get_response.status_code == 200
     assert post_response.status_code == 200
 
@@ -826,7 +839,11 @@ def test_live_control_queue_age_uses_dispatch_eligibility_before_completion(
     try:
         with env["client"] as client:
             assert queue_age() == [(0, {"env": "test"})]
-            launch = client.post("/api/v1/control/runs", json=_launch_payload(env))
+            launch = client.post(
+                "/api/v1/control/runs",
+                headers={"Idempotency-Key": "queue-age-launch"},
+                json=_launch_payload(env),
+            )
             assert launch.status_code == 200
             job_id = launch.json()["job_id"]
             store = env["app"].state._control_service._control_store

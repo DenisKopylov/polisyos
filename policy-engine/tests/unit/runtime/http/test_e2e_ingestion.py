@@ -61,6 +61,7 @@ def secured_ingestion_request(runtime_api_env, request: pytest.FixtureRequest):
                 "Authorization": f"Bearer {bearer}",
                 "X-Tenant-ID": runtime_api_env["tenant_a"],
                 "X-PolicyOS-Step-Up": step_up,
+                "Idempotency-Key": f"e2e-ingestion-{request.node.name}",
             },
         )
 
@@ -161,6 +162,146 @@ class TestE2ESourceProfiles:
 
 
 class TestE2EIngestionDispatch:
+    def test_retry_replays_the_completed_ingestion_without_dispatch(
+        self, secured_ingestion_request, monkeypatch
+    ):
+        client, headers = secured_ingestion_request
+        calls = []
+
+        def ingest(**kwargs):
+            calls.append(kwargs)
+            return None
+
+        monkeypatch.setattr("polisyos.fabric.ingestion.run_connectors_ingestion", ingest)
+        payload = {
+            "datasets": [{"connector_id": "worldbank.wdi", "dataset_id": "NY.GDP.MKTP.CD"}],
+            "connection_profile": "worldbank_wdi",
+            "source": "test",
+            "license_name": "open",
+        }
+
+        first = client.post("/api/v1/control/data/ingest", json=payload, headers=headers)
+        replay_headers = {
+            **headers,
+            "X-PolicyOS-Step-Up": _install_bound_test_step_up(client),
+        }
+        replay = client.post("/api/v1/control/data/ingest", json=payload, headers=replay_headers)
+
+        assert first.status_code == replay.status_code == 200, (first.text, replay.text)
+        first_result = first.json()
+        replay_result = replay.json()
+        first_result.pop("meta", None)
+        replay_result.pop("meta", None)
+        assert replay_result == first_result
+        assert len(calls) == 1
+
+    def test_same_key_isolated_between_verified_user_issuers(self, runtime_api_env, monkeypatch):
+        bearer_a = _fixture_bearer("e2e-ingestion-issuer-a")
+        bearer_b = _fixture_bearer("e2e-ingestion-issuer-b")
+        client, cell, provider = _build_secure_client(
+            runtime_api_env,
+            opa_client=_AllowOPA(),
+            claims_by_token={},
+            raise_server_exceptions=False,
+        )
+        common_claims = _claims(
+            tenant_id=runtime_api_env["tenant_a"],
+            cell_id=cell.cell_id,
+            jti="jwt-e2e-ingestion-issuer-a",
+            roles=frozenset({PolicyOSRole.ANALYST}),
+        )
+        provider.put_claim(bearer_a, common_claims)
+        provider.put_claim(
+            bearer_b,
+            common_claims.model_copy(
+                update={
+                    "iss": "https://second-idp.example/realm/polisyos",
+                    "jti": "jwt-e2e-ingestion-issuer-b",
+                }
+            ),
+        )
+        calls = []
+
+        def ingest(**kwargs):
+            calls.append(kwargs)
+            return None
+
+        monkeypatch.setattr("polisyos.fabric.ingestion.run_connectors_ingestion", ingest)
+        payload = {
+            "datasets": [{"connector_id": "worldbank.wdi", "dataset_id": "NY.GDP.MKTP.CD"}],
+            "connection_profile": "worldbank_wdi",
+            "source": "test",
+            "license_name": "open",
+        }
+
+        with client:
+            headers_a = {
+                "Authorization": f"Bearer {bearer_a}",
+                "X-Tenant-ID": runtime_api_env["tenant_a"],
+                "X-PolicyOS-Step-Up": _install_bound_test_step_up(client),
+                "Idempotency-Key": "same-ingestion-key-across-issuers",
+            }
+            first = client.post("/api/v1/control/data/ingest", json=payload, headers=headers_a)
+            headers_b = {
+                **headers_a,
+                "Authorization": f"Bearer {bearer_b}",
+                "X-PolicyOS-Step-Up": _install_bound_test_step_up(client),
+            }
+            second = client.post("/api/v1/control/data/ingest", json=payload, headers=headers_b)
+
+        assert first.status_code == second.status_code == 200, (first.text, second.text)
+        assert len(calls) == 2
+
+    def test_standard_launch_key_isolated_between_verified_user_issuers(self, runtime_api_env):
+        bearer_a = _fixture_bearer("e2e-workflow-launch-issuer-a")
+        bearer_b = _fixture_bearer("e2e-workflow-launch-issuer-b")
+        client, cell, provider = _build_secure_client(
+            runtime_api_env,
+            opa_client=_AllowOPA(),
+            claims_by_token={},
+            raise_server_exceptions=False,
+        )
+        common_claims = _claims(
+            tenant_id=runtime_api_env["tenant_a"],
+            cell_id=cell.cell_id,
+            jti="jwt-e2e-workflow-launch-issuer-a",
+            roles=frozenset({PolicyOSRole.ANALYST}),
+        )
+        provider.put_claim(bearer_a, common_claims)
+        provider.put_claim(
+            bearer_b,
+            common_claims.model_copy(
+                update={
+                    "iss": "https://second-idp.example/realm/polisyos",
+                    "jti": "jwt-e2e-workflow-launch-issuer-b",
+                }
+            ),
+        )
+        payload = {"data_source": {"data_snapshot_ref": runtime_api_env["root_artifact_id"]}}
+        key = "same-workflow-launch-key-across-issuers"
+        with client:
+            first = client.post(
+                "/api/v1/control/runs",
+                json=payload,
+                headers={
+                    "Authorization": f"Bearer {bearer_a}",
+                    "X-Tenant-ID": runtime_api_env["tenant_a"],
+                    "Idempotency-Key": key,
+                },
+            )
+            second = client.post(
+                "/api/v1/control/runs",
+                json=payload,
+                headers={
+                    "Authorization": f"Bearer {bearer_b}",
+                    "X-Tenant-ID": runtime_api_env["tenant_a"],
+                    "Idempotency-Key": key,
+                },
+            )
+
+        assert first.status_code == second.status_code == 200, (first.text, second.text)
+        assert first.json()["run_id"] != second.json()["run_id"]
+
     def test_ingest_with_worldbank_profile(self, secured_ingestion_request):
         client, headers = secured_ingestion_request
         with patch(

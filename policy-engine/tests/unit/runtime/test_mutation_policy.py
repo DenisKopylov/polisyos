@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     )
 
 _LIVE_PATH = "/api/v1/runs/live"
-_POST_PATH = "/api/v1/control/runs"
+_POST_PATH = "/api/v1/control/capture-probe"
 _EVENT = b"data: selected\n\n"
 _X_KEY = {"X-Idempotency-Key": "legacy-write"}
 
@@ -211,24 +211,33 @@ async def test_http_post_releases_local_slot_without_repeating_effect(
                         await asyncio.wait_for(request, timeout=5)
             else:
                 refusal = await client.post(_POST_PATH, json={"value": 1}, headers=_X_KEY)
-                assert refusal.status_code == 500
+                if cut == "handler":
+                    assert refusal.status_code == 500
+                else:
+                    assert refusal.status_code == 409
+                    assert refusal.json()["code"] == "mutation_response_unavailable"
+                    assert (
+                        refusal.json()["extensions"]["reason"]
+                        == {
+                            "decode": "invalid_or_interrupted_response",
+                            "persist": "receipt_unavailable",
+                            "audit": "audit_unavailable",
+                        }[cut]
+                    )
         interrupted = False
         assert not cache._pending
         (record,) = (tmp_path / "runtime/idempotency").glob("*.json")
-        if cut != "audit":
-            guard = json.loads(record.read_text(encoding="utf-8"))
-            assert set(guard) == {"state", "request_hash", "opened_at"}
-            assert guard["state"] == "unresolved"
+        guard = json.loads(record.read_text(encoding="utf-8"))
+        assert set(guard) == {"state", "request_hash", "opened_at", "response_capacity"}
+        assert guard["state"] == "unresolved"
+        assert guard["response_capacity"]["schema"] == (
+            "policyos.runtime.mutation-response-capacity.v1"
+        )
         for observer in (client, fresh_client):
             same = await observer.post(_POST_PATH, json={"value": 1}, headers=_X_KEY)
-            if cut == "audit":
-                assert same.status_code == 200
-                assert same.json() == {"job_id": "selected"}
-                assert same.headers["X-Idempotent-Replay"] == "true"
-            else:
-                assert same.status_code == 409
-                assert same.json()["code"] == "idempotency_request_unresolved"
-                assert "X-Idempotent-Replay" not in same.headers
+            assert same.status_code == 409
+            assert same.json()["code"] == "idempotency_request_unresolved"
+            assert "X-Idempotent-Replay" not in same.headers
             changed = await observer.post(_POST_PATH, json={"value": 2}, headers=_X_KEY)
             assert changed.status_code == 409
             assert changed.json()["code"] == "idempotency_key_reused"
@@ -251,8 +260,12 @@ async def test_http_post_pre_handoff_refusal_does_not_reserve_effect(
         effects.append(body["value"])
         return JSONResponse({"value": body["value"]})
 
-    def fail_guard_write(*_args: object, **_kwargs: object) -> bool:
-        raise OSError("fixture guard creation failure")
+    original_write = mutation_policy.write_bytes_once
+
+    def fail_guard_write(path: Path, data: bytes, *, durable_parent: bool = False) -> bool:
+        if path.suffix == ".json":
+            raise OSError("fixture guard creation failure")
+        return original_write(path, data, durable_parent=durable_parent)
 
     app, cache, _ = _post_app(tmp_path, handler)
     async with _post_client(app) as client:
@@ -269,7 +282,10 @@ async def test_http_post_pre_handoff_refusal_does_not_reserve_effect(
             assert rejected.status_code == 500
             assert not effects
         assert not cache._pending
-        assert not list((tmp_path / "runtime/idempotency").iterdir())
+        directory = tmp_path / "runtime/idempotency"
+        assert not list(directory.glob("*.json"))
+        assert not list(directory.glob("*.json.rollback"))
+        assert not list(directory.glob(".mutation-capacity/*.tmp"))
         clock += 61.0
         admitted = await client.post(_POST_PATH, json={"value": 2}, headers=_X_KEY)
         replay = await client.post(_POST_PATH, json={"value": 2}, headers=_X_KEY)

@@ -201,6 +201,8 @@ def _secure_control_client(
         "Authorization": f"Bearer {bearer}",
         "X-Tenant-ID": runtime_api_env["tenant_a"],
     }
+    if case_id.startswith("ingest-"):
+        headers["Idempotency-Key"] = f"test-ingest-{case_id}"
     return client, cell.cell_id, headers
 
 
@@ -340,8 +342,13 @@ def _register_lifecycle_decision_packet(
 def _reset_connector_registry():
     """Reset ConnectorRegistry singleton before each test to avoid bootstrap hang."""
     ConnectorRegistry.reset_instance()
-    # Create instance without bootstrap (no component discovery)
-    ConnectorRegistry.get_instance(bootstrap=False)
+    # Register one real local source class without component discovery. Tests
+    # mock ingestion dispatch, so preflight exercises a registered source with
+    # no network I/O.
+    from polisyos.fabric.connectors.sources.world_bank import WorldBankConnector
+
+    registry = ConnectorRegistry.get_instance(bootstrap=False)
+    registry.register(WorldBankConnector)
     yield
     ConnectorRegistry.reset_instance()
 
@@ -353,6 +360,7 @@ class TestLaunchRun:
         artifact_id = runtime_api_env["root_artifact_id"]
         resp = client.post(
             "/api/v1/control/runs",
+            headers={"Idempotency-Key": "control-api-launch-workflow"},
             json={
                 "mode": "workflow",
                 "data_source": {"data_snapshot_ref": artifact_id},
@@ -374,6 +382,7 @@ class TestLaunchRun:
         artifact_id = runtime_api_env["root_artifact_id"]
         resp = client.post(
             "/api/v1/control/runs",
+            headers={"Idempotency-Key": "control-api-launch-trinity"},
             json={
                 "data_source": {"input_bindings_ref": artifact_id},
                 "trinity_bundle_ref": artifact_id,
@@ -388,6 +397,7 @@ class TestLaunchRun:
         client = runtime_api_env["client"]
         resp = client.post(
             "/api/v1/control/runs",
+            headers={"Idempotency-Key": "control-api-missing-data-source"},
             json={
                 "data_source": {},
             },
@@ -400,6 +410,7 @@ class TestLaunchRun:
         client = runtime_api_env["client"]
         resp = client.post(
             "/api/v1/control/runs",
+            headers={"Idempotency-Key": "control-api-invalid-launch-body"},
             json={"invalid_field": "value"},
         )
         assert resp.status_code == 422
@@ -424,6 +435,7 @@ class TestCapabilities:
         assert isinstance(body["features"], list)
         assert body["features"] == []
         assert body["workspaces"] == []
+        assert body["constraints"]["nl_resource_edition"] == "policyos.nl.resource.v1"
         assert body["constraints"]["max_parallel_models"] == 16
         assert body["constraints"]["durable_control_profiles"] == [
             "research",
@@ -514,6 +526,7 @@ class TestCapabilities:
         client = runtime_api_env["client"]
         launch = client.post(
             "/api/v1/control/runs",
+            headers={"Idempotency-Key": "control-api-status-launch"},
             json={
                 "mode": "workflow",
                 "data_source": {"data_snapshot_ref": runtime_api_env["root_artifact_id"]},
@@ -2649,7 +2662,92 @@ class TestDataIngestion:
                     "license_name": "open",
                 },
             )
-        assert resp.status_code == 200
+        assert resp.status_code == 200, resp.text
+
+
+class TestLexTriggerIntent:
+    def test_replay_requires_current_knowledge_trigger_permission(
+        self, runtime_api_env, monkeypatch
+    ):
+        bearer = _fixture_bearer("lex-trigger-intent-current-authorization")
+        client, cell, provider = _build_secure_client(
+            runtime_api_env,
+            opa_client=_AllowOPA(),
+            claims_by_token={},
+            raise_server_exceptions=False,
+        )
+        analyst_claims = _claims(
+            tenant_id=runtime_api_env["tenant_a"],
+            cell_id=cell.cell_id,
+            jti="jwt-lex-trigger-intent-analyst",
+            roles=frozenset({PolicyOSRole.ANALYST}),
+        )
+        provider.put_claim(bearer, analyst_claims)
+        headers = {
+            "Authorization": f"Bearer {bearer}",
+            "X-Tenant-ID": runtime_api_env["tenant_a"],
+            "Idempotency-Key": "lex-trigger-http-intent-01",
+        }
+        enqueue_calls: list[str] = []
+        payload = {
+            "cards_path": str(runtime_api_env["cas_root"] / "lex-cards.json"),
+            "texts_path": str(runtime_api_env["cas_root"] / "lex-texts"),
+            "output_dir": str(runtime_api_env["cas_root"] / "lex-output"),
+            "stages": {
+                "parse": True,
+                "structure": False,
+                "spo": False,
+                "graph": False,
+                "embed": False,
+            },
+        }
+        with client:
+            service = client.app.state._control_service
+            assert service is not None
+            original_enqueue = service._enqueue_job
+
+            def track_enqueue(**kwargs):
+                enqueue_calls.append(kwargs["job_id"])
+                return original_enqueue(**kwargs)
+
+            monkeypatch.setattr(service, "_enqueue_job", track_enqueue)
+            missing_key = client.post(
+                "/api/v1/control/lex/trigger",
+                json=payload,
+                headers={
+                    "Authorization": headers["Authorization"],
+                    "X-Tenant-ID": headers["X-Tenant-ID"],
+                },
+            )
+            first = client.post("/api/v1/control/lex/trigger", json=payload, headers=headers)
+            provider.put_claim(
+                bearer,
+                analyst_claims.model_copy(
+                    update={
+                        "roles": frozenset({PolicyOSRole.VIEWER}),
+                        "jti": "jwt-lex-trigger-intent-viewer",
+                    }
+                ),
+            )
+            denied_replay = client.post(
+                "/api/v1/control/lex/trigger", json=payload, headers=headers
+            )
+            provider.put_claim(
+                bearer,
+                analyst_claims.model_copy(update={"jti": "jwt-lex-trigger-intent-reauthorized"}),
+            )
+            authorized_replay = client.post(
+                "/api/v1/control/lex/trigger", json=payload, headers=headers
+            )
+
+        assert missing_key.status_code == 422
+        assert first.status_code == authorized_replay.status_code == 200
+        assert denied_replay.status_code == 403
+        assert authorized_replay.json()["job_id"] == first.json()["job_id"]
+        assert authorized_replay.json()["pipeline_id"] == first.json()["pipeline_id"]
+        assert authorized_replay.headers.get("X-Idempotent-Replay") is None
+        assert authorized_replay.json()["meta"]["request_id"] != first.json()["meta"]["request_id"]
+        assert enqueue_calls == [first.json()["job_id"]]
 
     def test_ingest_data_empty_datasets_returns_422(self, runtime_api_env):
         client, _cell_id, headers = _secure_control_client(
@@ -3182,7 +3280,7 @@ class TestIngestRecordReplay:
                 json={
                     "datasets": [
                         {
-                            "connector_id": "test.conn",
+                            "connector_id": "worldbank.wdi",
                             "dataset_id": "ds1",
                         }
                     ],
@@ -3212,7 +3310,7 @@ class TestIngestRecordReplay:
                 json={
                     "datasets": [
                         {
-                            "connector_id": "test.conn",
+                            "connector_id": "worldbank.wdi",
                             "dataset_id": "ds1",
                         }
                     ],
@@ -3245,7 +3343,7 @@ class TestIngestRecordReplay:
                 json={
                     "datasets": [
                         {
-                            "connector_id": "test.conn",
+                            "connector_id": "worldbank.wdi",
                             "dataset_id": "ds1",
                         }
                     ],
@@ -3277,7 +3375,7 @@ class TestIngestRecordReplay:
                 json={
                     "datasets": [
                         {
-                            "connector_id": "test.conn",
+                            "connector_id": "worldbank.wdi",
                             "dataset_id": "ds1",
                         }
                     ],
@@ -3307,7 +3405,7 @@ class TestIngestRecordReplay:
                 json={
                     "datasets": [
                         {
-                            "connector_id": "test.conn",
+                            "connector_id": "worldbank.wdi",
                             "dataset_id": "ds1",
                         }
                     ],
@@ -3335,7 +3433,7 @@ class TestIngestRecordReplay:
                 json={
                     "datasets": [
                         {
-                            "connector_id": "test.conn",
+                            "connector_id": "worldbank.wdi",
                             "dataset_id": "ds1",
                         }
                     ],

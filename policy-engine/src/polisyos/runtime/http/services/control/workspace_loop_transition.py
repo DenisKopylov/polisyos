@@ -560,6 +560,7 @@ class ControlPlaneWorkspaceLoopTransitionMixin:
             result = WorkspaceLoop(
                 catalog_graph=getattr(self._registry_providers, "gy_catalog_graph", None),
                 artifact_store=self._artifact_store,
+                constraint_capacity_profile=self._constraint_store_capacity_profile,
             ).execute_registered_s2_design_search_operation(
                 operation_id=S2_DESIGN_SEARCH_OPERATION_ID,
                 search_input=search_input,
@@ -803,6 +804,7 @@ class ControlPlaneWorkspaceLoopTransitionMixin:
                 catalog_graph=self._registry_providers.gy_catalog_graph,
                 artifact_store=self._artifact_store,
                 execution_scope_binding=execution_scope_binding,
+                constraint_capacity_profile=self._constraint_store_capacity_profile,
             ).run_production_case(request_ref=request_ref, fixture_id=fixture_id)
         except Exception as exc:
             progress = self._workflow_failure_progress(
@@ -830,6 +832,7 @@ class ControlPlaneWorkspaceLoopTransitionMixin:
                 catalog_graph=getattr(self._registry_providers, "gy_catalog_graph", None),
                 artifact_store=self._artifact_store,
                 execution_scope_binding=execution_scope_binding,
+                constraint_capacity_profile=self._constraint_store_capacity_profile,
             )
             contract = loop.run_control_plane_fixture(fixture_id)
             return contract, loop.producer_profile_witnesses

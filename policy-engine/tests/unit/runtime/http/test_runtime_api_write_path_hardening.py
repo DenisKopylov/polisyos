@@ -54,6 +54,29 @@ def test_control_run_launch_replays_idempotent_post(
     assert second.json()["job_id"] == first.json()["job_id"]
 
 
+def test_control_run_launch_replays_standard_route_intent(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    monkeypatch.setenv("POLISYOS_RUNTIME_WRITE_RATE_LIMIT", "10")
+    env = build_runtime_api_env(
+        tmp_path,
+        include_test_client=True,
+        app_kwargs={"catalog_source_selection": build_isolated_candidate_catalog(tmp_path)},
+    )
+    client = env["client"]
+    headers = {"Idempotency-Key": "run-launch-standard-intent-001"}
+    payload = _launch_payload(env)
+
+    first = client.post("/api/v1/control/runs", json=payload, headers=headers)
+    replay = client.post("/api/v1/control/runs", json=payload, headers=headers)
+
+    assert first.status_code == replay.status_code == 200
+    assert replay.headers.get("X-Idempotent-Replay") == "true"
+    assert replay.json()["run_id"] == first.json()["run_id"]
+    assert replay.json()["job_id"] == first.json()["job_id"]
+
+
 def test_control_run_launch_rate_limits_per_tenant(
     monkeypatch,
     tmp_path,
@@ -67,8 +90,17 @@ def test_control_run_launch_rate_limits_per_tenant(
     )
     client = env["client"]
 
-    first = client.post("/api/v1/control/runs", json=_launch_payload(env))
-    second = client.post("/api/v1/control/runs", json=_launch_payload(env))
+    payload = _launch_payload(env)
+    first = client.post(
+        "/api/v1/control/runs",
+        json=payload,
+        headers={"Idempotency-Key": "run-launch-rate-001"},
+    )
+    second = client.post(
+        "/api/v1/control/runs",
+        json=payload,
+        headers={"Idempotency-Key": "run-launch-rate-002"},
+    )
 
     assert first.status_code == 200
     assert second.status_code == 429
@@ -153,7 +185,11 @@ def test_control_store_timeout_opens_circuit_and_returns_503_or_504(
     client = env["client"]
     app = env["app"]
 
-    launch = client.post("/api/v1/control/runs", json=_launch_payload(env))
+    launch = client.post(
+        "/api/v1/control/runs",
+        json=_launch_payload(env),
+        headers={"Idempotency-Key": "control-store-timeout-launch"},
+    )
     assert launch.status_code == 200
     job_id = launch.json()["job_id"]
 
@@ -188,7 +224,11 @@ def test_job_binding_timeout_matches_route_and_stops_job_read(
         app_kwargs={"catalog_source_selection": build_isolated_candidate_catalog(tmp_path)},
     )
     client = env["client"]
-    launch = client.post("/api/v1/control/runs", json=_launch_payload(env))
+    launch = client.post(
+        "/api/v1/control/runs",
+        json=_launch_payload(env),
+        headers={"Idempotency-Key": "job-binding-timeout-launch"},
+    )
     assert launch.status_code == 200
     path = f"/api/v1/control/jobs/{launch.json()['job_id']}"
     calls: list[str] = []

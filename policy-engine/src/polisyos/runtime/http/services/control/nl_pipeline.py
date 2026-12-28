@@ -6,6 +6,7 @@ import asyncio
 import contextvars
 import hashlib
 import json
+import math
 import os
 import re
 import threading
@@ -645,6 +646,16 @@ def _request_text_span_id(
         separators=(",", ":"),
     ).encode("utf-8")
     return f"request-span:v1:{hashlib.sha256(identity).hexdigest()}"
+
+
+def _nl_objective_fingerprint(nl_request: str, domain_hint: str | None) -> str:
+    """Bind a saved NL decision history to the user's request and its domain."""
+    payload = {
+        "schema_version": "polisyos.nl_objective.v1",
+        "request": nl_request,
+        "domain_hint": domain_hint,
+    }
+    return hashlib.sha256(to_canonical_bytes(payload)).hexdigest()
 
 
 def _build_request_text_span_index(
@@ -2473,6 +2484,94 @@ def _select_nl_model_variant(
 def _model_variants_failure_envelope(
     variants: list[Mapping[str, Any]],
 ) -> dict[str, Any]:
+    iteration_limited = [
+        {
+            "model_variant_id": variant.get("model_variant_id"),
+            "model": variant.get("model"),
+            "provider": variant.get("provider"),
+            "verdict": variant.get("verdict"),
+            "issue_count": variant.get("issue_count"),
+            "requested_max_iterations": variant.get("requested_max_iterations"),
+            "plan_max_iterations": variant.get("plan_max_iterations"),
+            "effective_max_iterations": variant.get("effective_max_iterations"),
+            "iteration_limit_profile": variant.get("iteration_limit_profile"),
+            "parallel_models_limit_profile": variant.get("parallel_models_limit_profile"),
+            "iterations_completed": variant.get("iterations_completed"),
+            "iteration_state_ref": variant.get("iteration_state_selected_ref"),
+            "iteration_resume_assessment": variant.get("iteration_resume_assessment"),
+        }
+        for variant in variants
+        if str(variant.get("status") or "").casefold() == "limited"
+        and variant.get("iteration_limit_reached") is True
+    ]
+    if iteration_limited:
+        return {
+            "code": "nl_iteration_limit_reached",
+            "layer": "nl_pipeline",
+            "phase": "model_variants",
+            "message": (
+                "The effective iteration limit was reached with unresolved evaluator findings."
+            ),
+            "retryable": False,
+            "next_action": (
+                "Review the retained evaluator report and resume from the recorded iteration."
+            ),
+            "variants": iteration_limited,
+        }
+    budget_limited = [
+        {
+            "model_variant_id": variant.get("model_variant_id"),
+            "model": variant.get("model"),
+            "provider": variant.get("provider"),
+            "verdict": variant.get("verdict"),
+            "requested_max_iterations": variant.get("requested_max_iterations"),
+            "plan_max_iterations": variant.get("plan_max_iterations"),
+            "effective_max_iterations": variant.get("effective_max_iterations"),
+            "iteration_limit_profile": variant.get("iteration_limit_profile"),
+            "parallel_models_limit_profile": variant.get("parallel_models_limit_profile"),
+            "iterations_completed": variant.get("iterations_completed"),
+            "iteration_state_ref": variant.get("iteration_state_selected_ref"),
+            "iteration_resume_assessment": variant.get("iteration_resume_assessment"),
+        }
+        for variant in variants
+        if str(variant.get("status") or "").casefold() == "budget_limited"
+    ]
+    if budget_limited:
+        return {
+            "code": "nl_iteration_budget_exhausted",
+            "layer": "nl_pipeline",
+            "phase": "model_variants",
+            "message": (
+                "The evaluator stopped the iteration because the available budget was exhausted."
+            ),
+            "retryable": False,
+            "next_action": (
+                "Review the retained evaluator report and resume only with an admitted budget."
+            ),
+            "variants": budget_limited,
+        }
+    decision_limited = [
+        {
+            "model_variant_id": variant.get("model_variant_id"),
+            "model": variant.get("model"),
+            "provider": variant.get("provider"),
+            "verdict": variant.get("verdict"),
+            "iteration_state_ref": variant.get("iteration_state_selected_ref"),
+        }
+        for variant in variants
+        if str(variant.get("status") or "").casefold() == "limited"
+    ]
+    if decision_limited:
+        return {
+            "code": "nl_evaluator_verdict_unresolved",
+            "layer": "nl_pipeline",
+            "phase": "model_variants",
+            "message": "No candidate variant received an approving evaluator verdict.",
+            "retryable": False,
+            "next_action": "Review the retained decision state before starting a new revision.",
+            "variants": decision_limited,
+        }
+
     failures: list[dict[str, Any]] = []
     for variant in variants:
         if str(variant.get("status") or "").lower() != "failed":
@@ -4300,13 +4399,11 @@ def _nl_pipeline_timeout_seconds() -> float:
         return 1800.0
     try:
         timeout = float(raw.strip())
-    except ValueError:
-        logger.warning(
-            "Invalid POLISYOS_NL_PIPELINE_TIMEOUT_SECONDS=%r; using 1800s",
-            raw,
-        )
-        return 1800.0
-    return max(timeout, 1.0)
+    except ValueError as exc:
+        raise ValueError("nl_pipeline_timeout_invalid") from exc
+    if not math.isfinite(timeout) or not 0 < timeout <= threading.TIMEOUT_MAX - 1.0:
+        raise ValueError("nl_pipeline_timeout_invalid")
+    return timeout
 
 
 def _enum_value(value: object) -> object:
@@ -4902,6 +4999,28 @@ class NaturalLanguageRunMixin:
     ) -> dict[str, Any]:
         """Shared implementation used by the fenced production and contract-test routers."""
         from polisyos.common.async_tools import run_coro_sync
+        from polisyos.runtime.http.resource_limits import (
+            nl_execution_profile,
+            require_nl_request_within_edition,
+        )
+
+        requested_max_iterations = max_iterations
+        requested_max_parallel_models = max_parallel_models
+        require_nl_request_within_edition(
+            requested_max_iterations,
+            requested_max_parallel_models,
+        )
+        iteration_limit_profile, parallel_models_limit_profile = nl_execution_profile(
+            requested_max_iterations,
+            requested_max_parallel_models,
+        )
+        if (
+            iteration_limit_profile.effective is None
+            or parallel_models_limit_profile.effective is None
+        ):
+            raise ValueError("nl_execution_capacity_not_established")
+        max_iterations = iteration_limit_profile.effective
+        max_parallel_models = parallel_models_limit_profile.effective
 
         allow_mock_fallback = contract_testing_agent_factory is not None
 
@@ -5028,8 +5147,11 @@ class NaturalLanguageRunMixin:
             from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
             from polisyos.core.canon import CanonSpec
             from polisyos.core.contracts.execution_plan import (
+                BudgetSpec,
+                EvaluatorObjection,
                 ExecutionPlan,
                 ExecutionPlanRef,
+                IterationDecisionRecord,
                 IterationState,
                 MethodCatalogSnapshot,
                 MethodCatalogSnapshotRef,
@@ -5123,6 +5245,7 @@ class NaturalLanguageRunMixin:
                 build_default_execution_plan,
                 build_reproducibility_manifest,
                 evaluate_iteration,
+                load_iteration_resume_assessment,
                 persist_evaluator_report,
                 persist_execution_plan,
                 persist_iteration_state,
@@ -9669,6 +9792,8 @@ class NaturalLanguageRunMixin:
                 preflight_report_ref_str: str | None = None
                 evaluator_report_ref_str: str | None = None
                 iteration_state_ref_str: str | None = None
+                iteration_state_ref = None
+                iteration_state: IterationState | None = None
                 reproducibility_manifest_ref_str: str | None = None
                 preflight_ready = True
                 preflight_diagnostics: list[dict[str, Any]] = []
@@ -9861,12 +9986,98 @@ class NaturalLanguageRunMixin:
                         summary="Problem frame created",
                     )
                     await pi.hold_problem_frame(problem_frame)
-                    data_need_specs = await _capture_step(
-                        agent="data_need_extractor",
-                        action="extract_data_need",
-                        coro=data_need_extractor.extract_data_needs(problem_frame),
-                        summary="Data needs extracted from problem frame",
+                    if contract_testing_agent_factory is None:
+                        from polisyos.runtime.quality.pi_requirement_bridge import (
+                            persist_pi_requirement_binding,
+                        )
+
+                        pi_requirement_binding = await _capture_step(
+                            agent="data_requirement_compiler",
+                            action="bind_pi_data_requirements",
+                            coro=run_blocking_async(
+                                persist_pi_requirement_binding,
+                                self._artifact_store,
+                                problem_frame,
+                                tenant_context=trinity_bundle_tenant_context,
+                                expected_request=nl_request,
+                                expected_domain_hint=domain_hint or "custom",
+                                timeout_seconds=_nl_pipeline_timeout_seconds(),
+                            ),
+                            summary="PI domain and candidate requirements bound",
+                        )
+                        _remember_selected_materialization_ref(pi_requirement_binding.source_ref)
+                        _remember_selected_materialization_ref(
+                            pi_requirement_binding.requirement_binding.compiler_report_ref
+                        )
+                        retrieval_context_payload["pi_requirement_binding"] = (
+                            pi_requirement_binding.model_dump(mode="json")
+                        )
+                        if pi_requirement_binding.domain_status in {"unknown", "contested"}:
+                            notes.append(
+                                f"pi_domain_{pi_requirement_binding.domain_status}_candidate_only"
+                            )
+                        basis_grade = (
+                            pi_requirement_binding.requirement_binding.resolution.basis_grade
+                        )
+                        if basis_grade not in {"recomputed", "independently_reconciled"}:
+                            notes.append(f"pi_requirement_basis_{basis_grade}")
+                        if problem_frame.context.get("frame_status") == "unparsed":
+                            notes.append("pi_frame_unparsed_candidate_only")
+                    extract_with_coverage = getattr(
+                        data_need_extractor, "extract_data_needs_with_coverage", None
                     )
+                    if callable(extract_with_coverage):
+                        from polisyos.scientist.agent import DataNeedExtractionResult
+
+                        extraction = await _capture_step(
+                            agent="data_need_extractor",
+                            action="extract_data_need",
+                            coro=extract_with_coverage(problem_frame),
+                            summary="Data needs extracted from problem frame",
+                        )
+                        try:
+                            if not isinstance(extraction, DataNeedExtractionResult):
+                                raise ValueError("data_need_extraction_result_untyped")
+                            coverage_payload = extraction.registry_coverage.to_payload()
+                            data_need_specs = list(extraction.needs)
+                        except (AttributeError, TypeError, ValueError) as exc:
+                            refusal = NaturalLanguagePipelineRefusalError(
+                                "nl_data_need_coverage_invalid"
+                            )
+                            refusal.failure = {  # type: ignore[attr-defined]
+                                "code": refusal.code,
+                                "layer": "nl_pipeline",
+                                "phase": "extract_data_need",
+                                "retryable": False,
+                                "next_action": "Return typed data-need registry coverage.",
+                            }
+                            raise refusal from exc
+                        retrieval_context_payload["data_need_registry_coverage"] = coverage_payload
+                        if coverage_payload.get("status") == "partial":
+                            notes.append("data_need_registry_coverage_partial")
+                    elif contract_testing_agent_factory is not None:
+                        data_need_specs = await _capture_step(
+                            agent="data_need_extractor",
+                            action="extract_data_need",
+                            coro=data_need_extractor.extract_data_needs(problem_frame),
+                            summary="Data needs extracted from problem frame",
+                        )
+                        retrieval_context_payload["data_need_registry_coverage"] = {
+                            "status": "not_established",
+                            "reason": "legacy_contract_testing_extractor",
+                        }
+                    else:
+                        refusal = NaturalLanguagePipelineRefusalError(
+                            "nl_data_need_coverage_missing"
+                        )
+                        refusal.failure = {  # type: ignore[attr-defined]
+                            "code": refusal.code,
+                            "layer": "nl_pipeline",
+                            "phase": "extract_data_need",
+                            "retryable": False,
+                            "next_action": "Use an extractor that reports registry coverage.",
+                        }
+                        raise refusal
                     data_needs = _build_source_bound_data_needs(problem_frame, data_need_specs)
                     if len(data_needs) < sum(bool(spec.metric) for spec in data_need_specs):
                         notes.append("candidate_data_need_source_reference_unverified")
@@ -9922,6 +10133,8 @@ class NaturalLanguageRunMixin:
                             governance_constraints=governance_constraints_payload,
                             expected_outputs=expected_outputs_payload,
                         )
+                    plan_max_iterations = execution_plan.budgets.max_iterations
+                    effective_max_iterations = min(max_iterations, plan_max_iterations)
 
                     if not execution_plan_ref_str:
                         execution_plan_ref_obj = await _persist_nl_execution_artifact(
@@ -9937,6 +10150,9 @@ class NaturalLanguageRunMixin:
                             "execution_plan_ref": execution_plan_ref_str,
                             "data_needs": len(execution_plan.data_needs),
                             "method_dag_nodes": len(execution_plan.method_dag),
+                            "requested_max_iterations": requested_max_iterations,
+                            "plan_max_iterations": plan_max_iterations,
+                            "effective_max_iterations": effective_max_iterations,
                         },
                     )
 
@@ -10012,10 +10228,18 @@ class NaturalLanguageRunMixin:
                     )
 
                     iteration_state = IterationState(
-                        schema_version="1.0",
+                        schema_version="1.2",
                         run_id=run_id,
                         iteration=1,
                         lifecycle_state="plan_created",
+                        objective_fingerprint=_nl_objective_fingerprint(nl_request, domain_hint),
+                        requested_max_iterations=requested_max_iterations,
+                        plan_max_iterations=plan_max_iterations,
+                        effective_max_iterations=effective_max_iterations,
+                        requested_max_parallel_models=requested_max_parallel_models,
+                        effective_max_parallel_models=max_parallel_models,
+                        iteration_limit_profile=iteration_limit_profile,
+                        parallel_models_limit_profile=parallel_models_limit_profile,
                         plan_ref=ExecutionPlanRef.model_validate(
                             _selected_nl_execution_artifact_ref(
                                 execution_plan_ref_str, kind="scientist.execution_plan"
@@ -10443,7 +10667,7 @@ class NaturalLanguageRunMixin:
                             formalizer=formalizer,
                             critic=critic,
                             artifact_store=store,
-                            max_iterations=max_iterations,
+                            max_iterations=effective_max_iterations,
                             on_program_review=None if fabric.config.shadow_mode else review_program,
                         )
                         if fabric.config.shadow_mode:
@@ -10518,7 +10742,7 @@ class NaturalLanguageRunMixin:
                                     exc,
                                 )
                                 notes.append("iteration_state_execute_transition_failed")
-                        for iteration in range(max_iterations):
+                        for iteration in range(effective_max_iterations):
                             critique = await _capture_step(
                                 agent="critic",
                                 action="critique",
@@ -10567,6 +10791,48 @@ class NaturalLanguageRunMixin:
                                 retrieval_quality=retrieval_quality,
                                 budget_remaining_ratio=budget_remaining_ratio,
                             )
+                            objection_ids: set[str] = set()
+                            objections: list[EvaluatorObjection] = []
+                            for issue_index, issue in enumerate(critique.issues, start=1):
+                                category = str(_enum_value(getattr(issue, "category", None)))
+                                severity = str(_enum_value(getattr(issue, "severity", None)))
+                                message = str(getattr(issue, "message", ""))
+                                location = str(getattr(issue, "location", ""))
+                                suggestion = str(getattr(issue, "suggestion", ""))
+                                issue_id = str(getattr(issue, "issue_id", "") or "").strip()
+                                if not issue_id:
+                                    issue_id = hashlib.sha256(
+                                        f"{category}\0{location}\0{message}\0{issue_index}".encode()
+                                    ).hexdigest()
+                                if issue_id in objection_ids:
+                                    issue_id = f"{issue_id}:{issue_index}"
+                                objection_ids.add(issue_id)
+                                objections.append(
+                                    EvaluatorObjection(
+                                        objection_id=issue_id,
+                                        category=category,
+                                        severity=severity,
+                                        message=message or "Critique issue text was unavailable.",
+                                        location=location,
+                                        suggestion=suggestion,
+                                    )
+                                )
+                            evaluator_report = evaluator_report.model_copy(
+                                update={
+                                    "objections": objections,
+                                    "run_id": run_id,
+                                    "iteration": iteration + 1,
+                                    "objective_fingerprint": _nl_objective_fingerprint(
+                                        nl_request,
+                                        domain_hint,
+                                    ),
+                                    "budget_snapshot": BudgetSpec(
+                                        max_iterations=effective_max_iterations,
+                                        run_budget_usd=run_budget_usd,
+                                        per_model_budget_usd=per_model_budget_usd,
+                                    ),
+                                }
+                            )
                             evaluator_report_ref = await _persist_nl_execution_artifact(
                                 persist_evaluator_report,
                                 evaluator_report,
@@ -10585,6 +10851,51 @@ class NaturalLanguageRunMixin:
                                     "evaluator_report_ref": evaluator_report_ref_str,
                                 },
                             )
+                            iteration_number = iteration + 1
+                            at_iteration_limit = iteration_number >= effective_max_iterations
+                            if evaluator_report.verdict == "APPROVE":
+                                disposition = "approved"
+                            elif evaluator_report.verdict == "STOP_BUDGET":
+                                disposition = "budget_stopped"
+                            elif at_iteration_limit:
+                                disposition = "iteration_limit_reached"
+                            else:
+                                disposition = "replan_required"
+                            decision_record = IterationDecisionRecord(
+                                iteration=iteration_number,
+                                evaluator_report_ref=evaluator_report_ref,
+                                verdict=evaluator_report.verdict,
+                                issue_count=issue_count,
+                                objection_ids=[item.objection_id for item in objections],
+                                disposition=disposition,
+                            )
+                            iteration_state = iteration_state.model_copy(
+                                update={
+                                    "iteration": iteration_number,
+                                    "evaluator_report_ref": evaluator_report_ref,
+                                    "last_verdict": evaluator_report.verdict,
+                                    "decision_history": [
+                                        *iteration_state.decision_history,
+                                        decision_record,
+                                    ],
+                                    "requested_max_iterations": requested_max_iterations,
+                                    "plan_max_iterations": plan_max_iterations,
+                                    "effective_max_iterations": effective_max_iterations,
+                                    "requested_max_parallel_models": (
+                                        requested_max_parallel_models
+                                    ),
+                                    "effective_max_parallel_models": max_parallel_models,
+                                    "resume_iteration": (
+                                        iteration_number + 1
+                                        if evaluator_report.verdict == "STOP_BUDGET"
+                                        or (
+                                            at_iteration_limit
+                                            and evaluator_report.verdict != "APPROVE"
+                                        )
+                                        else None
+                                    ),
+                                }
+                            )
                             try:
                                 if evaluator_report.verdict == "APPROVE":
                                     iteration_state = transition(
@@ -10602,6 +10913,14 @@ class NaturalLanguageRunMixin:
                                         stop_reason="budget_exhausted",
                                         notes=["stopped_by_budget_guard"],
                                     )
+                                elif at_iteration_limit:
+                                    iteration_state = transition(
+                                        iteration_state,
+                                        "stop_iteration_limit",
+                                        verdict=evaluator_report.verdict,
+                                        stop_reason="iteration_limit",
+                                        notes=["stopped_with_unresolved_evaluator_verdict"],
+                                    )
                                 else:
                                     iteration_state = transition(
                                         iteration_state,
@@ -10617,6 +10936,14 @@ class NaturalLanguageRunMixin:
                                 )
                                 notes.append("iteration_state_evaluator_transition_failed")
 
+                            iteration_state_ref = await _persist_nl_execution_artifact(
+                                persist_iteration_state,
+                                iteration_state.model_copy(
+                                    update={"parent_state_ref": iteration_state_ref}
+                                ),
+                            )
+                            iteration_state_ref_str = str(iteration_state_ref.artifact_id)
+
                             if evaluator_report.verdict == "APPROVE":
                                 verdict = "APPROVE"
                                 break
@@ -10624,7 +10951,10 @@ class NaturalLanguageRunMixin:
                                 verdict = "STOP_BUDGET"
                                 notes.append("evaluator_stop_budget")
                                 break
-                            if iteration < max_iterations - 1:
+                            if at_iteration_limit:
+                                notes.append("iteration_limit_reached_with_unresolved_verdict")
+                                break
+                            if iteration < effective_max_iterations - 1:
                                 draft = await _capture_step(
                                     agent="drafter",
                                     action="refine_draft",
@@ -10716,11 +11046,61 @@ class NaturalLanguageRunMixin:
                                 status="warn",
                                 details={"error": str(exc)},
                             )
-                    iteration_state_ref = await _persist_nl_execution_artifact(
-                        persist_iteration_state,
-                        iteration_state,
-                    )
-                    iteration_state_ref_str = str(iteration_state_ref.artifact_id)
+                except asyncio.CancelledError:
+                    if iteration_state is not None and iteration_state.lifecycle_state not in {
+                        "approved",
+                        "stopped_budget",
+                        "stopped_no_delta",
+                        "stopped_iteration_limit",
+                        "stopped_cancelled",
+                        "stopped_guardrail",
+                    }:
+                        try:
+                            next_iteration = (
+                                iteration_state.decision_history[-1].iteration + 1
+                                if iteration_state.decision_history
+                                else 1
+                            )
+                            cancelled_state = IterationState.model_validate(
+                                transition(
+                                    iteration_state,
+                                    "stop_cancelled",
+                                    stop_reason="cancelled",
+                                    notes=["cancelled_with_resume_position"],
+                                )
+                                .model_copy(update={"resume_iteration": next_iteration})
+                                .model_dump(mode="python")
+                            )
+                            cancelled_state_ref = await _persist_nl_execution_artifact(
+                                persist_iteration_state,
+                                cancelled_state.model_copy(
+                                    update={"parent_state_ref": iteration_state_ref}
+                                ),
+                            )
+                            iteration_state_ref = cancelled_state_ref
+                            iteration_state_ref_str = str(cancelled_state_ref.artifact_id)
+                            _emit_job_progress(
+                                phase="iteration_cancelled",
+                                variant_id=variant_id,
+                                variant_status="limited",
+                                details={
+                                    "iteration_state_selected_ref": (
+                                        cancelled_state_ref.model_dump(mode="json")
+                                    ),
+                                    "resume_iteration": next_iteration,
+                                    "unresolved_objection_ids": [
+                                        objection_id
+                                        for decision in cancelled_state.decision_history
+                                        for objection_id in decision.objection_ids
+                                    ],
+                                },
+                            )
+                        except (AttributeError, LookupError, RuntimeError, TypeError, ValueError):
+                            logger.exception(
+                                "Failed to persist cancelled iteration state for run %s",
+                                run_id,
+                            )
+                    raise
                 except (
                     AttributeError,
                     LookupError,
@@ -10824,7 +11204,29 @@ class NaturalLanguageRunMixin:
                 variant_cost = (
                     round(variant_cost_value, 8) if variant_cost_value is not None else None
                 )
-                status = "completed"
+                iteration_limit_reached = (
+                    iteration_state.lifecycle_state == "stopped_iteration_limit"
+                )
+                budget_stop = iteration_state.lifecycle_state == "stopped_budget"
+                last_evaluator_verdict = iteration_state.last_verdict
+                candidate_approved = (
+                    last_evaluator_verdict == "APPROVE"
+                    if last_evaluator_verdict is not None
+                    else str(verdict).upper() == "APPROVE"
+                )
+                status = (
+                    "limited"
+                    if iteration_limit_reached
+                    else "budget_limited"
+                    if budget_stop
+                    else "limited"
+                    if not candidate_approved
+                    else "completed"
+                )
+                if iteration_limit_reached:
+                    notes.append("iteration_limit_reached_with_unresolved_verdict")
+                elif not candidate_approved:
+                    notes.append("evaluator_verdict_not_approved")
                 budget_status = "not_configured"
                 if per_model_budget_usd is not None:
                     if variant_cost is None:
@@ -10836,7 +11238,7 @@ class NaturalLanguageRunMixin:
                         notes.append("per_model_budget_exceeded")
                     else:
                         budget_status = "within_limit"
-                if llm_client is None and model_name:
+                if llm_client is None and model_name and candidate_approved and not budget_stop:
                     status = "fallback_mock"
 
                 preflight_selected_ref = _selected_nl_execution_artifact_ref(
@@ -10987,12 +11389,61 @@ class NaturalLanguageRunMixin:
                         "_bundle": trinity_bundle,
                     }
 
+                iteration_resume_assessment_payload: dict[str, Any] | None = None
+                if iteration_state.lifecycle_state in {
+                    "stopped_budget",
+                    "stopped_no_delta",
+                    "stopped_iteration_limit",
+                    "stopped_cancelled",
+                }:
+                    try:
+                        refreshed_iteration_profile, refreshed_parallel_profile = (
+                            nl_execution_profile(
+                                requested_max_iterations,
+                                requested_max_parallel_models,
+                            )
+                        )
+                        iteration_resume_assessment = load_iteration_resume_assessment(
+                            store,
+                            iteration_state_ref,
+                            current_objective_fingerprint=_nl_objective_fingerprint(
+                                nl_request,
+                                domain_hint,
+                            ),
+                            trusted_original_iteration_limit_profile=iteration_limit_profile,
+                            trusted_original_parallel_models_limit_profile=(
+                                parallel_models_limit_profile
+                            ),
+                            refreshed_iteration_limit_profile=refreshed_iteration_profile,
+                            refreshed_parallel_models_limit_profile=refreshed_parallel_profile,
+                            history_window_size=2,
+                        )
+                        iteration_resume_assessment_payload = (
+                            iteration_resume_assessment.model_dump(mode="json")
+                        )
+                    except (OSError, RuntimeError, TypeError, ValueError) as exc:
+                        notes.append(f"iteration_resume_assessment_unavailable:{exc}")
+
                 return {
                     "model_variant_id": variant_id,
                     "model": model_name,
                     "provider": provider,
                     "status": status,
                     "verdict": verdict,
+                    "requested_max_iterations": requested_max_iterations,
+                    "plan_max_iterations": plan_max_iterations,
+                    "effective_max_iterations": effective_max_iterations,
+                    "requested_max_parallel_models": requested_max_parallel_models,
+                    "effective_max_parallel_models": max_parallel_models,
+                    "iteration_limit_profile": iteration_limit_profile.model_dump(mode="json"),
+                    "parallel_models_limit_profile": (
+                        parallel_models_limit_profile.model_dump(mode="json")
+                    ),
+                    "iterations_completed": len(iteration_state.decision_history),
+                    "iteration_limit_reached": iteration_limit_reached,
+                    "budget_stop": budget_stop,
+                    "iteration_state_selected_ref": iteration_state_ref.model_dump(mode="json"),
+                    "iteration_resume_assessment": iteration_resume_assessment_payload,
                     "issue_count": int(issue_count),
                     "prompt_tokens": int(usage["prompt_tokens"]),
                     "completion_tokens": int(usage["completion_tokens"]),
@@ -11046,6 +11497,11 @@ class NaturalLanguageRunMixin:
                     "preflight_ready": preflight_ready,
                     "preflight_diagnostics": preflight_diagnostics,
                     "evaluator_report_ref": evaluator_report_ref_str,
+                    "evaluator_report_selected_ref": (
+                        evaluator_report_ref.model_dump(mode="json")
+                        if evaluator_report_ref is not None
+                        else None
+                    ),
                     "evaluator": evaluator_payload,
                     "critic": critique_payload,
                     "iteration_state_ref": iteration_state_ref_str,
@@ -11177,6 +11633,17 @@ class NaturalLanguageRunMixin:
                     "provider": item.get("provider"),
                     "status": item.get("status"),
                     "verdict": item.get("verdict"),
+                    "requested_max_iterations": item.get("requested_max_iterations"),
+                    "plan_max_iterations": item.get("plan_max_iterations"),
+                    "effective_max_iterations": item.get("effective_max_iterations"),
+                    "requested_max_parallel_models": item.get("requested_max_parallel_models"),
+                    "effective_max_parallel_models": item.get("effective_max_parallel_models"),
+                    "iteration_limit_profile": item.get("iteration_limit_profile"),
+                    "parallel_models_limit_profile": item.get("parallel_models_limit_profile"),
+                    "iterations_completed": item.get("iterations_completed"),
+                    "iteration_limit_reached": item.get("iteration_limit_reached"),
+                    "budget_stop": item.get("budget_stop"),
+                    "iteration_state_ref": item.get("iteration_state_selected_ref"),
                     "steps_completed": len(item.get("steps") or []),
                     "cost_usd": _cost_number(item.get("cost_usd")),
                     "cost_events": list(item.get("cost_events") or []),
@@ -11230,7 +11697,23 @@ class NaturalLanguageRunMixin:
                     "provider": selected_variant.get("provider"),
                     "status": selected_variant.get("status"),
                     "verdict": selected_variant.get("verdict"),
+                    "requested_max_iterations": selected_variant.get("requested_max_iterations"),
+                    "plan_max_iterations": selected_variant.get("plan_max_iterations"),
+                    "effective_max_iterations": selected_variant.get("effective_max_iterations"),
+                    "requested_max_parallel_models": selected_variant.get(
+                        "requested_max_parallel_models"
+                    ),
+                    "effective_max_parallel_models": selected_variant.get(
+                        "effective_max_parallel_models"
+                    ),
+                    "iteration_limit_profile": selected_variant.get("iteration_limit_profile"),
+                    "parallel_models_limit_profile": selected_variant.get(
+                        "parallel_models_limit_profile"
+                    ),
+                    "iterations_completed": selected_variant.get("iterations_completed"),
+                    "iteration_limit_reached": selected_variant.get("iteration_limit_reached"),
                     "selected_for_workflow": True,
+                    "iteration_state_ref": selected_variant.get("iteration_state_selected_ref"),
                     "steps_completed": len(selected_variant.get("steps") or []),
                     "cost_usd": _cost_number(selected_variant.get("cost_usd")),
                     "cost_events": list(selected_variant.get("cost_events") or []),
@@ -12096,6 +12579,20 @@ class NaturalLanguageRunMixin:
                         "run_budget_usd": run_budget_usd,
                         "per_model_budget_usd": per_model_budget_usd,
                         "max_parallel_models": max_parallel_models,
+                        "requested_max_iterations": requested_max_iterations,
+                        "plan_max_iterations": selected_variant.get("plan_max_iterations"),
+                        "effective_max_iterations": selected_variant.get(
+                            "effective_max_iterations"
+                        ),
+                        "requested_max_parallel_models": requested_max_parallel_models,
+                        "effective_max_parallel_models": max_parallel_models,
+                        "iteration_limit_profile": selected_variant.get("iteration_limit_profile"),
+                        "parallel_models_limit_profile": selected_variant.get(
+                            "parallel_models_limit_profile"
+                        ),
+                        "iteration_limit_reached": bool(
+                            selected_variant.get("iteration_limit_reached")
+                        ),
                         "checkpoint_policy": checkpoint_policy,
                         "unified_dag_enabled": _is_unified_dag_enabled(),
                         "required_preflight_enabled": _is_required_preflight_enabled(),
@@ -12227,7 +12724,10 @@ class NaturalLanguageRunMixin:
                     kind="scientist.evaluator_report",
                 )
             iteration_ref_value = selected_variant.get("iteration_state_ref")
-            if isinstance(iteration_ref_value, str) and iteration_ref_value:
+            iteration_selected_ref_value = selected_variant.get("iteration_state_selected_ref")
+            if isinstance(iteration_selected_ref_value, Mapping):
+                state_payload["iteration_state_ref"] = dict(iteration_selected_ref_value)
+            elif isinstance(iteration_ref_value, str) and iteration_ref_value:
                 state_payload["iteration_state_ref"] = _make_artifact_ref(
                     iteration_ref_value,
                     kind="scientist.iteration_state",
@@ -13622,9 +14122,10 @@ class NaturalLanguageRunMixin:
             tenant_id=trinity_bundle_tenant_context.tenant_id,
             cell_id=trinity_bundle_tenant_context.cell_id,
         ):
+            pipeline_timeout = _nl_pipeline_timeout_seconds()
             result: dict[str, Any] = run_coro_sync(
                 _agent_pipeline(),
-                timeout_seconds=_nl_pipeline_timeout_seconds(),
+                timeout_seconds=pipeline_timeout,
             )
         return result
 

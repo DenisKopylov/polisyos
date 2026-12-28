@@ -406,6 +406,7 @@ def test_real_transport_candidate_is_freshly_served_only_for_verified_review_sco
     analyst_headers = {
         "Authorization": f"Bearer {analyst_token}",
         "X-Tenant-ID": tenant_id,
+        "Idempotency-Key": "conditional-transport-candidate",
     }
     viewer_headers = {
         "Authorization": f"Bearer {viewer_token}",

@@ -56,6 +56,7 @@ from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.canon import (
     CanonSpec,
     content_hash,
+    fingerprint,
     to_canonical_bytes,
 )
 from polisyos.core.contracts import (
@@ -68,6 +69,7 @@ from polisyos.core.contracts import (
     DataSnapshot,
     DataSnapshotRef,
     ExploratoryQuestionSelection,
+    ResolvedLimit,
     SearchRequest,
     WorkflowStressObjectiveAdmission,
 )
@@ -123,6 +125,7 @@ from polisyos.core.contracts.decision_validity import (
 from polisyos.core.contracts.runtime import CompletedMethodHTESource
 from polisyos.core.observability import get_metrics, get_tracer
 from polisyos.core.security import AccessScope, clear_tenant_context
+from polisyos.ir.connectors import FetchRequest
 from polisyos.runtime.http.authorization import CANONICAL_ROLE_AUTHORIZATION_SOURCE
 from polisyos.runtime.http.errors import (
     RuntimeDependencyTimeoutError,
@@ -8623,6 +8626,7 @@ class ControlPlaneService(
         *,
         cas_root: Path,
         core_runs_root: Path,
+        constraint_store_capacity_profile: ResolvedLimit | None = None,
         repo_root: Path | None = None,
         metrics: MetricsRegistry | None = None,
         tracer: PolicyOSTracer | None = None,
@@ -8676,8 +8680,29 @@ class ControlPlaneService(
         if type(fastlane_resolution_policy) is not FastLaneResolutionPolicy:
             raise TypeError("fastlane_resolution_policy_must_be_typed")
 
+        from polisyos.runtime.http.resource_limits import (
+            constraint_store_capacity_profile as resolve_constraint_store_capacity_profile,
+        )
+        from polisyos.runtime.http.resource_limits import (
+            verify_runtime_constraint_store_capacity_profile,
+        )
+
+        if constraint_store_capacity_profile is None:
+            constraint_store_capacity_profile = resolve_constraint_store_capacity_profile()
+        if type(constraint_store_capacity_profile) is not ResolvedLimit:
+            raise TypeError("control_constraint_store_capacity_profile_must_be_resolved_limit")
+        try:
+            selected_constraint_capacity = verify_runtime_constraint_store_capacity_profile(
+                constraint_store_capacity_profile
+            )
+        except ValueError as exc:
+            if str(exc) == "runtime_constraint_store_capacity_not_established":
+                raise ValueError("control_constraint_store_capacity_not_established") from exc
+            raise ValueError("control_constraint_store_capacity_profile_invalid") from exc
+
         self._cas_root = cas_root
         self._core_runs_root = core_runs_root
+        self._constraint_store_capacity_profile = selected_constraint_capacity
         self._run_design_workspace_profiles = run_design_workspace_profiles
         self._fastlane_resolution_policy = fastlane_resolution_policy
         from polisyos.scientist.orchestration.engine import (
@@ -8728,6 +8753,17 @@ class ControlPlaneService(
         ):
             raise TypeError("llm_producer_settlement_store_must_be_budget_middleware")
         self._llm_producer_settlement_store = llm_producer_settlement_store
+        self._rest_ingestion_owner: object | None = None
+        if llm_producer_settlement_store is not None:
+            from polisyos.runtime.http.services.control.rest_ingestion_budget import (
+                RESTIngestionHostProfile,
+                RESTIngestionOperationOwner,
+            )
+
+            self._rest_ingestion_owner = RESTIngestionOperationOwner(
+                budget=llm_producer_settlement_store,
+                profile=RESTIngestionHostProfile.from_environment(),
+            )
         self._llm_cache_reuse_authorizer: CacheReuseAuthorizer | None = None
         self._llm_prompt_cache: PromptCacheProtocol | None = None
         self.bind_llm_cache_reuse(
@@ -9228,6 +9264,16 @@ class ControlPlaneService(
         if current is not None and current is not store:
             raise ValueError("llm_producer_settlement_store_already_bound")
         self._llm_producer_settlement_store = store
+        if self._rest_ingestion_owner is None:
+            from polisyos.runtime.http.services.control.rest_ingestion_budget import (
+                RESTIngestionHostProfile,
+                RESTIngestionOperationOwner,
+            )
+
+            self._rest_ingestion_owner = RESTIngestionOperationOwner(
+                budget=store,
+                profile=RESTIngestionHostProfile.from_environment(),
+            )
 
     def bind_llm_cache_reuse(
         self,
@@ -20596,6 +20642,7 @@ class ControlPlaneService(
         authorization_proof: object,
         authorization_request_body: bytes,
         authorization_query_bytes: bytes,
+        actor_principal_type: str | None = None,
     ) -> tuple[RunLaunchResponse, bool]:
         """Claim or replay an authorized ordinary data-snapshot workflow launch."""
         from polisyos.core.run.context import new_run_id
@@ -20644,13 +20691,52 @@ class ControlPlaneService(
                 code="workflow_launch_authorization_not_established",
             ) from exc
 
+        actor_type = actor_principal_type or (
+            "user" if principal.actor_issuer_sha256 is not None else "service"
+        )
+        if actor_type not in {"user", "service"} or (
+            actor_type == "user" and not principal.actor_issuer_sha256
+        ):
+            raise forbidden(
+                "The verified workflow principal identity is incomplete.",
+                code="workflow_launch_intent_scope_unavailable",
+            )
+        legacy_intent_id = hashlib.sha256(idempotency_key.encode("ascii")).hexdigest()
+        scoped_intent_id = hashlib.sha256(
+            "|".join(
+                (
+                    legacy_intent_id,
+                    actor_type,
+                    binding.actor_subject,
+                    principal.actor_issuer_sha256 or "",
+                )
+            ).encode("utf-8")
+        ).hexdigest()
+        legacy_key = RuntimeOperationIntentKey(
+            purpose=_WORKFLOW_LAUNCH_PURPOSE,
+            tenant_id=binding.tenant_id,
+            cell_id=binding.cell_id,
+            actor_subject_sha256=hashlib.sha256(binding.actor_subject.encode("utf-8")).hexdigest(),
+            run_id="legacy-" + legacy_intent_id[:32],
+            intent_id=legacy_intent_id,
+            body_sha256=binding.resource_digest.removeprefix("sha256:"),
+            scope_kind="route",
+            scope_id=_WORKFLOW_LAUNCH_SCOPE,
+        )
+        legacy_snapshot = self._control_store.get_runtime_operation_intent(legacy_key)
+        if legacy_snapshot.status != "unknown":
+            raise conflict(
+                "An earlier workflow intent lacks issuer-bound identity "
+                "and requires reconciliation.",
+                code="workflow_launch_intent_legacy_scope_unverifiable",
+            )
         key = RuntimeOperationIntentKey(
             purpose=_WORKFLOW_LAUNCH_PURPOSE,
             tenant_id=binding.tenant_id,
             cell_id=binding.cell_id,
             actor_subject_sha256=hashlib.sha256(binding.actor_subject.encode("utf-8")).hexdigest(),
             run_id=new_run_id(),
-            intent_id=hashlib.sha256(idempotency_key.encode("ascii")).hexdigest(),
+            intent_id=scoped_intent_id,
             body_sha256=binding.resource_digest.removeprefix("sha256:"),
             scope_kind="route",
             scope_id=_WORKFLOW_LAUNCH_SCOPE,
@@ -20697,6 +20783,122 @@ class ControlPlaneService(
             ),
         )
         return response, False
+
+    def launch_idempotent_stress_workflow_run(
+        self,
+        request: WorkflowRunRequest,
+        *,
+        idempotency_key: str,
+        request_id: str,
+        principal: RuntimePrincipal,
+        actor_principal_type: str | None,
+        authorization_proof: object,
+        authorization_request_body: bytes,
+        authorization_query_bytes: bytes,
+    ) -> tuple[RunLaunchResponse, bool]:
+        """Durably own standard-key stress launches and replay exact completion.
+
+        An unresolved launch stays fenced after an ambiguous failure, so retry
+        cannot enqueue a second stress workflow even if result persistence failed.
+        """
+        if (
+            request.stress_objective_intent is None
+            or not isinstance(principal, RuntimePrincipal)
+            or not principal.authenticated
+            or not principal.tenant_id
+            or not principal.cell_id
+            or not principal.subject
+            or actor_principal_type not in {"user", "service"}
+            or (actor_principal_type == "user" and not principal.actor_issuer_sha256)
+            or not idempotency_key
+            or len(idempotency_key) > 128
+            or any(ord(character) < 33 or ord(character) > 126 for character in idempotency_key)
+            or not isinstance(authorization_request_body, bytes)
+            or not isinstance(authorization_query_bytes, bytes)
+        ):
+            raise unprocessable_entity(
+                "A verified principal and one printable Idempotency-Key are required.",
+                code="workflow_stress_intent_invalid",
+            )
+
+        actor_binding = "|".join(
+            (
+                actor_principal_type,
+                principal.subject,
+                principal.actor_issuer_sha256 or "",
+            )
+        )
+        intent_id = hashlib.sha256(idempotency_key.encode("ascii")).hexdigest()
+        request_digest = hashlib.sha256(
+            authorization_request_body + b"\0" + authorization_query_bytes
+        ).hexdigest()
+        key = RuntimeOperationIntentKey(
+            purpose="runtime.workflow.stress_launch.v1",
+            tenant_id=principal.tenant_id,
+            cell_id=principal.cell_id,
+            actor_subject_sha256=hashlib.sha256(actor_binding.encode("utf-8")).hexdigest(),
+            run_id="stress-" + intent_id[:32],
+            intent_id=intent_id,
+            body_sha256=request_digest,
+            scope_kind="route",
+            scope_id="control.runs.stress",
+        )
+        claim = self._control_store.begin_runtime_operation_intent(key)
+        if claim.disposition == "body_conflict":
+            raise conflict(
+                "Idempotency-Key already belongs to a different stress launch request.",
+                code="workflow_stress_intent_body_conflict",
+            )
+        if claim.disposition == "completed":
+            record = claim.record
+            if record is None or not record.result_ref_json:
+                raise conflict(
+                    "The original stress launch result cannot be verified.",
+                    code="workflow_stress_intent_unresolved",
+                )
+            try:
+                prior = RunLaunchResponse.model_validate_json(record.result_ref_json)
+            except ValueError as exc:
+                raise conflict(
+                    "The original stress launch result cannot be verified.",
+                    code="workflow_stress_intent_unresolved",
+                ) from exc
+            return prior.model_copy(update={"meta": _build_api_meta(request_id)}), True
+        if claim.disposition != "owner" or claim.owner_token is None:
+            raise conflict(
+                "The original stress launch remains unresolved.",
+                code="workflow_stress_intent_unresolved",
+            )
+
+        try:
+            response = self.launch_workflow_run(
+                request,
+                request_id=request_id,
+                principal=principal,
+                authorization_proof=authorization_proof,
+                authorization_request_body=authorization_request_body,
+                authorization_query_bytes=authorization_query_bytes,
+            )
+            result_json = response.model_dump_json(round_trip=True)
+            self._control_store.complete_runtime_operation_intent_with_outbox(
+                key=key,
+                owner_token=claim.owner_token,
+                result_ref_json=result_json,
+                topic="runtime.workflow.stress_launch.completed.v1",
+                event_key=(
+                    "runtime.workflow.stress_launch:"
+                    + fingerprint({"scope_identity": list(key.scope_identity)})
+                ),
+                payload=response.model_dump(mode="json"),
+            )
+            return response, False
+        except Exception:
+            self._control_store.require_runtime_operation_recovery(
+                key=key,
+                owner_token=claim.owner_token,
+                reason_code="workflow_stress_launch_outcome_unresolved",
+            )
+            raise
 
     def launch_workflow_run(
         self,
@@ -22153,6 +22355,18 @@ class ControlPlaneService(
         if authorization_proof is None:
             raise ValueError("nl_route_authorization_proof_not_established")
         _validate_nl_request_json_values(request)
+        from polisyos.runtime.http.resource_limits import require_nl_request_within_edition
+
+        try:
+            require_nl_request_within_edition(
+                request.max_iterations,
+                request.max_parallel_models,
+            )
+        except ValueError as exc:
+            raise unprocessable_entity(
+                "The requested NL limits exceed this deployment's selected resource edition.",
+                code=str(exc),
+            ) from exc
         from .selected_llm_profile import require_single_nl_profile_selection
 
         try:
@@ -23088,6 +23302,9 @@ class ControlPlaneService(
         request: IngestRequest,
         *,
         request_id: str | None = None,
+        idempotency_key: str | None = None,
+        access_scope: AccessScope | None = None,
+        actor_issuer_sha256: str | None = None,
     ) -> IngestResponse:
         """Execute connector ingestion and return refs/status for produced artifacts."""
         from polisyos.core.artifacts import ArtifactOwnershipError, legacy_default_artifact_id
@@ -23095,9 +23312,8 @@ class ControlPlaneService(
             ConnectorManifestSpec,
             DatasetFetchSpec,
             IngestionDependencies,
-        )
-        from polisyos.fabric.ingestion.ingestion_providers import (
             IngestionStoreBindingError,
+            RESTIngestionAttemptBinding,
         )
         from polisyos.fabric.storage.tenant_cas import TenantSidecarScope
         from polisyos.runtime.http.errors import forbidden
@@ -23174,12 +23390,187 @@ class ControlPlaneService(
             )
 
         sidecar_scope = TenantSidecarScope.from_current_context(self._cas_root)
+        rest_owner = self._rest_ingestion_owner
+        if idempotency_key is not None:
+            from polisyos.runtime.http.services.control.rest_ingestion_budget import (
+                is_rest_ingestion_owner_ready,
+            )
+
+            if not is_rest_ingestion_owner_ready(rest_owner):
+                raise service_unavailable(
+                    "The durable ingestion operation owner is not available.",
+                    code="ingestion_intent_owner_unavailable",
+                )
+        intent_key: RuntimeOperationIntentKey | None = None
+        intent_owner_token: str | None = None
+        if idempotency_key is not None:
+            import hashlib
+
+            if (
+                not idempotency_key
+                or len(idempotency_key) > 128
+                or any(ord(character) < 33 or ord(character) > 126 for character in idempotency_key)
+            ):
+                raise unprocessable_entity(
+                    "Idempotency-Key must be non-empty printable ASCII "
+                    "with at most 128 characters.",
+                    code="ingestion_intent_key_invalid",
+                )
+            if not isinstance(access_scope, AccessScope) or not access_scope.tenant_id:
+                raise forbidden(
+                    "Data ingestion intent requires a verified tenant scope.",
+                    code="ingestion_intent_scope_unavailable",
+                )
+            subject = access_scope.user_sub or access_scope.spiffe_id
+            if not subject or access_scope.cell_id is None:
+                raise forbidden(
+                    "Data ingestion intent requires a resolved actor and cell scope.",
+                    code="ingestion_intent_scope_unavailable",
+                )
+            key_digest = hashlib.sha256(idempotency_key.encode("ascii")).hexdigest()
+            if access_scope.principal_type == "user" and not actor_issuer_sha256:
+                raise forbidden(
+                    "Data ingestion intent requires a verified user issuer.",
+                    code="ingestion_intent_scope_unavailable",
+                )
+            actor_binding = "|".join(
+                (
+                    access_scope.principal_type,
+                    subject,
+                    actor_issuer_sha256 or "",
+                )
+            )
+            intent_key = RuntimeOperationIntentKey(
+                purpose="runtime.rest_ingestion.v1",
+                tenant_id=access_scope.tenant_id,
+                cell_id=access_scope.cell_id,
+                actor_subject_sha256=hashlib.sha256(actor_binding.encode("utf-8")).hexdigest(),
+                run_id="ingest-" + key_digest[:32],
+                intent_id=key_digest,
+                body_sha256=fingerprint(request.model_dump(mode="json")),
+                scope_kind="route",
+                scope_id="control.data.ingest",
+            )
+            claim = self._control_store.begin_runtime_operation_intent(intent_key)
+            if claim.disposition == "body_conflict":
+                raise conflict(
+                    "Idempotency-Key already belongs to a different ingestion request.",
+                    code="ingestion_intent_body_conflict",
+                )
+            if claim.disposition == "completed":
+                record = claim.record
+                if record is None or not record.result_ref_json:
+                    raise conflict(
+                        "The original ingestion result cannot be verified.",
+                        code="ingestion_intent_unresolved",
+                    )
+                try:
+                    prior = IngestResponse.model_validate_json(record.result_ref_json)
+                except ValueError as exc:
+                    raise conflict(
+                        "The original ingestion result cannot be verified.",
+                        code="ingestion_intent_unresolved",
+                    ) from exc
+                return prior.model_copy(update={"meta": _build_api_meta(request_id)})
+            if claim.disposition != "owner" or claim.owner_token is None:
+                raise conflict(
+                    "The original ingestion operation remains unresolved.",
+                    code="ingestion_intent_unresolved",
+                )
+            intent_owner_token = claim.owner_token
+
+        def _complete_ingestion_intent(response: IngestResponse) -> IngestResponse:
+            if intent_key is None or intent_owner_token is None:
+                return response
+            result_json = response.model_dump_json()
+            self._control_store.complete_runtime_operation_intent_with_outbox(
+                key=intent_key,
+                owner_token=intent_owner_token,
+                result_ref_json=result_json,
+                topic="runtime.rest_ingestion.completed.v1",
+                event_key=(
+                    "runtime.rest_ingestion:"
+                    + fingerprint({"scope_identity": list(intent_key.scope_identity)})
+                ),
+                payload=response.model_dump(mode="json"),
+            )
+            return response
+
+        rest_attempt_bindings = {}
+        if idempotency_key is not None and access_scope is not None:
+            from polisyos.fabric.connectors import GenericRESTConnector
+            from polisyos.fabric.ingestion import parse_optional_datetime
+            from polisyos.runtime.http.services.control.rest_ingestion_budget import (
+                RESTIngestionOperationOwner,
+                RESTIngestionSource,
+                select_rest_source,
+            )
+
+            if type(rest_owner) is RESTIngestionOperationOwner:
+                selected_sources: list[RESTIngestionSource] = []
+                for dataset in datasets:
+                    connector = self._registry_providers.connectors.get(
+                        dataset.connector_id, enable_cache=False
+                    )
+                    if not isinstance(connector, GenericRESTConnector):
+                        continue
+                    if connection_config is None:
+                        entry = self._registry_providers.connectors.get_entry(dataset.connector_id)
+                        source_config = entry.default_config
+                        if source_config is None:
+                            raise ValueError(
+                                "No default_config registered for connector "
+                                f"'{dataset.connector_id}'"
+                            )
+                    else:
+                        source_config = connection_config
+                    source_request = FetchRequest(
+                        dataset_id=dataset.dataset_id,
+                        filters=tuple(
+                            (name, tuple(values))
+                            for name, values in sorted((dataset.filters or {}).items())
+                        ),
+                        date_start=parse_optional_datetime(dataset.date_start),
+                        date_end=parse_optional_datetime(dataset.date_end),
+                        include_metadata=True,
+                        include_schema=True,
+                    )
+                    selected_sources.append(
+                        select_rest_source(
+                            connector_id=dataset.connector_id,
+                            connector_class=type(connector),
+                            config=source_config,
+                            request=source_request,
+                            profile=rest_owner.profile,
+                            requested_json_bytes=request.rest_page_json_bytes,
+                        )
+                    )
+                if selected_sources:
+                    if intent_key is None:
+                        raise ValueError("REST ingestion requires an owned operation intent")
+                    grants = rest_owner.prepare(
+                        key=intent_key,
+                        scope=access_scope,
+                        sources=tuple(selected_sources),
+                        actor_issuer_sha256=actor_issuer_sha256,
+                    )
+                    rest_attempt_bindings = {
+                        identity: RESTIngestionAttemptBinding(
+                            config=source.config,
+                            data_authorizer=grant.data_authorizer,
+                            health_authorizer=grant.health_authorizer,
+                        )
+                        for identity, grant in grants.items()
+                        for source in selected_sources
+                        if identity == (source.connector_id, source.dataset_id)
+                    }
         ingestion_dependencies = IngestionDependencies(
             registry=cast("Any", self._registry_providers.connectors),
             tracer=self._tracer,
             metrics=self._metrics,
             store_factory=_served_ingestion_store,
             source_progress_readers=self._registry_providers.source_progress_readers,
+            rest_attempt_bindings=rest_attempt_bindings,
         )
 
         mode = request.execution_mode
@@ -23277,49 +23668,54 @@ class ControlPlaneService(
                     ),
                 )
 
-            return IngestResponse(
-                meta=_build_api_meta(request_id),
-                status=result.status,
-                evidence_bundle_ref=(
-                    _legacy_default_ref(
-                        result.evidence_bundle_ref,
-                        str(result.evidence_bundle_ref.artifact_id.hex),
-                    )
-                    if result.evidence_bundle_ref
-                    else None
-                ),
-                data_snapshot_ref=(
-                    _legacy_default_ref(
-                        result.data_snapshot_ref,
-                        str(result.data_snapshot_ref.artifact_id.hex),
-                    )
-                    if ingestion_is_complete(result) and result.data_snapshot_ref
-                    else None
-                ),
-                evidence_bundle_selected_ref=(
-                    result.evidence_bundle_ref
-                    if result.evidence_bundle_ref is not None
-                    and result.evidence_bundle_ref.manifest_profile_sha256 is not None
-                    else None
-                ),
-                data_snapshot_selected_ref=(
-                    result.data_snapshot_ref
-                    if ingestion_is_complete(result)
-                    and result.data_snapshot_ref is not None
-                    and result.data_snapshot_ref.manifest_profile_sha256 is not None
-                    else None
-                ),
-                datasets_fetched=result.datasets_fetched,
-                message=(
-                    f"Successfully ingested {result.datasets_fetched} dataset(s)."
-                    if ingestion_is_complete(result)
-                    else f"Ingestion {result.status}: {result.datasets_fetched} source(s) retained."
-                ),
-                warnings=result.warnings,
-                cursor_ref=result.cursor_ref,
-                mode_effective=result.mode_effective or mode,
-                record_session_selected_ref=result.record_session_selected_ref,
-                input_bindings_ref=input_bindings_ref,
+            return _complete_ingestion_intent(
+                IngestResponse(
+                    meta=_build_api_meta(request_id),
+                    status=result.status,
+                    evidence_bundle_ref=(
+                        _legacy_default_ref(
+                            result.evidence_bundle_ref,
+                            str(result.evidence_bundle_ref.artifact_id.hex),
+                        )
+                        if result.evidence_bundle_ref
+                        else None
+                    ),
+                    data_snapshot_ref=(
+                        _legacy_default_ref(
+                            result.data_snapshot_ref,
+                            str(result.data_snapshot_ref.artifact_id.hex),
+                        )
+                        if ingestion_is_complete(result) and result.data_snapshot_ref
+                        else None
+                    ),
+                    evidence_bundle_selected_ref=(
+                        result.evidence_bundle_ref
+                        if result.evidence_bundle_ref is not None
+                        and result.evidence_bundle_ref.manifest_profile_sha256 is not None
+                        else None
+                    ),
+                    data_snapshot_selected_ref=(
+                        result.data_snapshot_ref
+                        if ingestion_is_complete(result)
+                        and result.data_snapshot_ref is not None
+                        and result.data_snapshot_ref.manifest_profile_sha256 is not None
+                        else None
+                    ),
+                    datasets_fetched=result.datasets_fetched,
+                    message=(
+                        f"Successfully ingested {result.datasets_fetched} dataset(s)."
+                        if ingestion_is_complete(result)
+                        else (
+                            f"Ingestion {result.status}: "
+                            f"{result.datasets_fetched} source(s) retained."
+                        )
+                    ),
+                    warnings=result.warnings,
+                    cursor_ref=result.cursor_ref,
+                    mode_effective=result.mode_effective or mode,
+                    record_session_selected_ref=result.record_session_selected_ref,
+                    input_bindings_ref=input_bindings_ref,
+                )
             )
         except ArtifactOwnershipError as exc:
             raise forbidden(
@@ -23328,12 +23724,14 @@ class ControlPlaneService(
             ) from exc
         except (LookupError, OSError, RuntimeError, TypeError, ValueError) as exc:
             logger.exception("Data ingestion failed: %s", exc)
-            return IngestResponse(
-                meta=_build_api_meta(request_id),
-                status="failed",
-                datasets_fetched=0,
-                message=f"Ingestion failed: {exc}",
-                mode_effective=mode,
+            return _complete_ingestion_intent(
+                IngestResponse(
+                    meta=_build_api_meta(request_id),
+                    status="failed",
+                    datasets_fetched=0,
+                    message=f"Ingestion failed: {exc}",
+                    mode_effective=mode,
+                )
             )
 
     def data_resolve(

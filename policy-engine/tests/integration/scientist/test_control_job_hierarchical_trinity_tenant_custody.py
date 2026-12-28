@@ -316,7 +316,7 @@ def test_admitted_control_job_scope_reaches_hierarchical_trinity_consumer(
 
         accepted_response = client.post(
             "/api/v1/control/runs",
-            headers=headers,
+            headers={**headers, "Idempotency-Key": "hierarchical-trinity-accepted"},
             json=request.model_dump(mode="json", exclude_none=True),
         )
         assert accepted_response.status_code == 200, accepted_response.text

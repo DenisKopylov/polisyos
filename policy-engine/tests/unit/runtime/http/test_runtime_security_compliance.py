@@ -46,7 +46,10 @@ def test_cookie_authenticated_mutations_require_csrf_token(tmp_path: Path) -> No
     allowed = client.post(
         "/api/v1/control/runs",
         json=payload_without_side_effects,
-        headers={"X-CSRF-Token": "csrf-1"},
+        headers={
+            "X-CSRF-Token": "csrf-1",
+            "Idempotency-Key": "runtime-csrf-allowed-run",
+        },
     )
 
     assert blocked.status_code == 403

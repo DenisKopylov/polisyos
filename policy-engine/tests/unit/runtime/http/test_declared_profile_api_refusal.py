@@ -178,6 +178,8 @@ def test_semantic_views_refuse_selected_profile_mismatch_and_raw_accept_preserve
         f"{base_path}/render",
         json={
             "genre": "postanova_kmu",
+            "jurisdiction": "ua",
+            "language": "uk",
             "manifest_profile_sha256": conformant.manifest_profile_sha256,
         },
     )
@@ -190,7 +192,12 @@ def test_semantic_views_refuse_selected_profile_mismatch_and_raw_accept_preserve
         runtime_api_env,
         runtime_api_env["client"].get,
         f"{base_path}/export",
-        params={"manifest_profile_sha256": conformant.manifest_profile_sha256},
+        params={
+            "manifest_profile_sha256": conformant.manifest_profile_sha256,
+            "genre": "postanova_kmu",
+            "jurisdiction": "ua",
+            "language": "uk",
+        },
     )
     assert export.status_code == 200, export.text
     assert export.json()["metadata"]["canon_read_status"] == "declared_bytes_conformant"
@@ -226,6 +233,8 @@ def test_semantic_views_refuse_selected_profile_mismatch_and_raw_accept_preserve
         f"{base_path}/render",
         json={
             "genre": "postanova_kmu",
+            "jurisdiction": "ua",
+            "language": "uk",
             "manifest_profile_sha256": mismatched.manifest_profile_sha256,
         },
     )
@@ -236,7 +245,12 @@ def test_semantic_views_refuse_selected_profile_mismatch_and_raw_accept_preserve
         runtime_api_env,
         runtime_api_env["client"].get,
         f"{base_path}/export",
-        params=mismatch_profile,
+        params={
+            **mismatch_profile,
+            "genre": "postanova_kmu",
+            "jurisdiction": "ua",
+            "language": "uk",
+        },
     )
     assert export_refusal.status_code == 409, export_refusal.text
     assert export_refusal.json()["code"] == "canon_profile_payload_nonconformant"

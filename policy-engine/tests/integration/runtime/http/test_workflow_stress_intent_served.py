@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import uuid
 from contextlib import closing, contextmanager
 from decimal import Decimal
 from typing import TYPE_CHECKING
@@ -324,6 +325,7 @@ def test_authorized_stress_selection_executes_and_replays_through_fresh_api(
             return {
                 "Authorization": trust.authorization_header(_OPERATOR),
                 "X-Tenant-ID": TENANT,
+                "Idempotency-Key": f"stress-intent-{uuid.uuid4().hex}",
             }
 
         with TestClient(new_app()) as launcher:

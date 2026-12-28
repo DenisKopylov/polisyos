@@ -1048,8 +1048,16 @@ def test_search_post_snapshot_survives_same_generation_worker_admission(
         )
     stop_embedded_control_worker(service)
     request_payload = _request_payload(source_ref, binding_ref)
-    first_response = client.post("/api/v1/control/runs", json=request_payload, headers=headers)
-    second_response = client.post("/api/v1/control/runs", json=request_payload, headers=headers)
+    first_response = client.post(
+        "/api/v1/control/runs",
+        json=request_payload,
+        headers={**headers, "Idempotency-Key": "search-hte-first-attempt"},
+    )
+    second_response = client.post(
+        "/api/v1/control/runs",
+        json=request_payload,
+        headers={**headers, "Idempotency-Key": "search-hte-second-attempt"},
+    )
     assert first_response.status_code == 200, first_response.text
     assert second_response.status_code == 200, second_response.text
     first_job_id = first_response.json()["job_id"]
@@ -1183,7 +1191,11 @@ def test_search_post_snapshot_survives_same_generation_worker_admission(
     assert set(jobs_before_fresh_post[0]) == {first_job_id, second_job_id}
     assert set(jobs_before_fresh_post[1]) == {first_job_id, second_job_id}
 
-    fresh_post_response = client.post("/api/v1/control/runs", json=request_payload, headers=headers)
+    fresh_post_response = client.post(
+        "/api/v1/control/runs",
+        json=request_payload,
+        headers={**headers, "Idempotency-Key": "search-hte-stale-binding-attempt"},
+    )
     assert fresh_post_response.status_code == 422, fresh_post_response.text
     fresh_post_problem = fresh_post_response.json()
     assert fresh_post_problem["status"] == 422
@@ -1454,12 +1466,12 @@ def test_owned_hte_outbox_records_first_assessment_without_authority_promotion(
     first_response = client.post(
         "/api/v1/control/runs",
         json=request_payload,
-        headers=headers,
+        headers={**headers, "Idempotency-Key": "search-hte-selection-first-attempt"},
     )
     second_response = client.post(
         "/api/v1/control/runs",
         json=request_payload,
-        headers=headers,
+        headers={**headers, "Idempotency-Key": "search-hte-selection-second-attempt"},
     )
     assert first_response.status_code == 200, first_response.text
     assert second_response.status_code == 200, second_response.text

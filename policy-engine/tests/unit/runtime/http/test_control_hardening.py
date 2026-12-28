@@ -118,6 +118,7 @@ def test_dev_fixture_identity_cannot_request_governed_run(
     client = env["client"]
     response = client.post(
         "/api/v1/control/runs",
+        headers={"Idempotency-Key": "control-hardening-governed"},
         json={
             "data_source": {"data_snapshot_ref": env["root_artifact_id"]},
             "execution_profile": "governed",
@@ -138,6 +139,7 @@ def test_dev_fixture_identity_cannot_request_research_run(
     client = env["client"]
     response = client.post(
         "/api/v1/control/runs",
+        headers={"Idempotency-Key": "control-hardening-research"},
         json={
             "data_source": {"data_snapshot_ref": env["root_artifact_id"]},
             "execution_profile": "research",

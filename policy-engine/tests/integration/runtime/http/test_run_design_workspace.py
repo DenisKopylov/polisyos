@@ -356,10 +356,13 @@ def test_selected_composer_question_reaches_a_native_candidate_ledger(
     with client:
         service = client.app.state._control_service
         stop_embedded_control_worker(service)
+        launch_count = 0
 
         def launch(
             workflow_source: ArtifactRef, *, case: str, scenario: str, anchor: str = _RUN_ID
         ):
+            nonlocal launch_count
+            launch_count += 1
             analyst = headers[PolicyOSRole.ANALYST]
             launched = client.post(
                 "/api/v1/control/runs",
@@ -375,7 +378,10 @@ def test_selected_composer_question_reaches_a_native_candidate_ledger(
                         "layer2_s2_design_search_input": {**search, "case_id": case},
                     },
                 },
-                headers=analyst,
+                headers={
+                    **analyst,
+                    "Idempotency-Key": f"design-workspace-{case}-{scenario}-{launch_count}",
+                },
             )
             assert launched.status_code == 200, launched.text
             ids = launched.json()

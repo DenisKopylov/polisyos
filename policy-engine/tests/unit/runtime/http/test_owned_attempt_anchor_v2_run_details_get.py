@@ -236,6 +236,7 @@ def test_v2_completed_hte_is_served_by_fresh_run_details_get(
     )
     accepted_response = runtime_api_env["client"].post(
         "/api/v1/control/runs",
+        headers={"Idempotency-Key": "owned-anchor-v2-run-details"},
         json={
             "observational_input": {
                 "protocol": "method_input_envelope_v1",

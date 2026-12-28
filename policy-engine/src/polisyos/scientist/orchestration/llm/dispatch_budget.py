@@ -47,6 +47,11 @@ if TYPE_CHECKING:
 
     from .fallback_router import GatewayDispatch
     from .provider_verification import ProviderCapabilityVerification
+    from .request_profile import (
+        ModelRequestIdentity,
+        RequestProfileResolution,
+        RequestWireInspector,
+    )
 
 _HexDigest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 _AttemptId = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
@@ -192,6 +197,11 @@ class GatewayRouteBudget:
 
     def _profile(self) -> str:
         return _digest(self.tariff.model_dump(mode="json"))
+
+    @property
+    def tariff_sha256(self) -> str:
+        """Return the stable bare SHA-256 identity of the selected route tariff."""
+        return self._profile()
 
     def _event_id(self, attempt_id: str) -> str:
         return f"gateway:{attempt_id}"
@@ -564,7 +574,13 @@ class GatewayRouteBudget:
         *,
         schema_completion_ceiling: int | None = None,
     ) -> bool:
-        """Recheck functional evidence and the selected schema response budget."""
+        """Recheck functional evidence for a selected provider capability.
+
+        ``schema_completion_ceiling`` remains accepted for callers replaying
+        older bindings. It does not cap a new request: only exact measured
+        context, route tariff, wire-size and currently available spend establish
+        a permitted size. Actual output evidence remains separately observable.
+        """
         if schema_completion_ceiling is not None and (
             type(schema_completion_ceiling) is not int or schema_completion_ceiling <= 0
         ):
@@ -584,6 +600,183 @@ class GatewayRouteBudget:
             verification,
             allow_connection=False,
             schema_completion_ceiling=schema_completion_ceiling,
+        )
+
+    def resolve_request_profile(
+        self,
+        *,
+        identity: ModelRequestIdentity,
+        estimated_prompt_tokens: int,
+        context_margin_tokens: int,
+        desired_completion_tokens: int,
+        minimum_completion_tokens: int,
+        inspect_wire: RequestWireInspector,
+    ) -> RequestProfileResolution:
+        """Resolve one request from reconciled provider evidence and current spend.
+
+        This public budget facade reopens the exact saved provider verification,
+        its capability observation and usage artifact before selecting a size.
+        It keeps the measured output length separate from the permitted request
+        ceiling. Current request size is bounded by the measured total context,
+        exact wire byte lower bound, current route tariff and available budget.
+
+        Args:
+            identity: Exact model profile, endpoint, provider, and response schema.
+            estimated_prompt_tokens: Conservative estimate for this request body.
+            context_margin_tokens: Explicit space reserved after prompt and output.
+            desired_completion_tokens: Caller-selected upper completion size.
+            minimum_completion_tokens: Smallest useful permitted size.
+            inspect_wire: Exact canonical request serializer for each candidate.
+
+        Returns:
+            RequestProfileResolution: Reconciled size, evidence, and spend bounds.
+
+        Raises:
+            RequestProfileRefused: When evidence, route, wire scope or budget is
+                missing, stale, unbound, mismatched, or insufficient.
+        """
+        from .provider_verification import (
+            is_model_profile_capability_verified,
+            load_provider_verification,
+            provider_endpoint_fingerprint,
+        )
+        from .request_profile import (
+            ReconciledRequestCapacity,
+            RequestBudgetEnvelope,
+            RequestProfileRefused,
+            resolve_request_profile,
+        )
+
+        tariff = self.tariff
+        try:
+            tariff_endpoint = provider_endpoint_fingerprint(tariff.provider_route)
+        except ValueError as exc:
+            raise RequestProfileRefused("request_profile_tariff_scope_mismatch") from exc
+        if tariff.model != identity.model_id or tariff_endpoint != identity.endpoint_fingerprint:
+            raise RequestProfileRefused("request_profile_tariff_scope_mismatch")
+        if not tariff.response_format_allowed:
+            raise RequestProfileRefused("request_profile_schema_not_permitted")
+        verification = load_provider_verification(
+            provider=identity.provider,
+            model_id=identity.model_id,
+            profile_id=identity.profile_id,
+        )
+        if (
+            verification is None
+            or verification.diagnostic_only
+            or not verification.model_available_verified
+            or verification.profile_id != identity.profile_id
+            or verification.provider.strip().lower() != identity.provider.strip().lower()
+            or verification.model_id != identity.model_id
+            or verification.endpoint_fingerprint != identity.endpoint_fingerprint
+            or verification.profile_fingerprint != identity.profile_fingerprint
+            or "json_schema" not in verification.verified_capabilities
+        ):
+            raise RequestProfileRefused("request_profile_measurement_not_current")
+        exact_schema_observations = [
+            observation
+            for observation in verification.successful_probe_observations
+            if observation.capability == "json_schema"
+            and observation.format_sha256 == identity.response_format_sha256
+            and observation.tools_sha256 is None
+            and observation.physical_attempt_id
+            and observation.producer_event_id
+        ]
+        if not exact_schema_observations:
+            raise RequestProfileRefused("request_profile_measurement_scope_mismatch")
+        first = verification.successful_probe_observations[0]
+        selected = exact_schema_observations[0]
+        if (
+            first.physical_attempt_id != selected.physical_attempt_id
+            or first.probe_payload_sha256 != selected.probe_payload_sha256
+            or first.input_bytes != selected.input_bytes
+            or first.context_tokens != selected.context_tokens
+            or first.format_sha256 != identity.response_format_sha256
+            or first.context_tokens is None
+            or not self.reconcile_capability_observation(verification)
+        ):
+            raise RequestProfileRefused("request_profile_measurement_not_current")
+        probe_budget_key = self.functional_probe_key or self.budget_key
+        try:
+            record = replace(self, budget_key=probe_budget_key).ledger.resolve_compute(
+                self._event_id(first.physical_attempt_id or "")
+            )
+            if record is None or record.selected_observation_ref is None:
+                raise RequestProfileRefused("request_profile_measurement_artifact_missing")
+            raw_observation = self.cas.get_bytes(record.selected_observation_ref)
+            observed = _ObservedProbe.model_validate_json(raw_observation)
+            if (
+                str(record.selected_observation_ref.artifact_id)
+                != "sha256:" + sha256(raw_observation).hexdigest()
+                or observed.prompt_tokens + observed.completion_tokens != first.context_tokens
+                or observed.event.physical_attempt_id != first.physical_attempt_id
+                or observed.event.event_id != first.producer_event_id
+                or observed.event.physical_payload_sha256 != first.probe_payload_sha256
+                or observed.event.model != identity.model_id
+                or observed.event.provider.strip().lower() != identity.provider.strip().lower()
+            ):
+                raise RequestProfileRefused("request_profile_measurement_artifact_mismatch")
+            capacity = ReconciledRequestCapacity(
+                identity=identity,
+                observed_at=verification.checked_at,
+                input_bytes=first.input_bytes,
+                prompt_tokens=observed.prompt_tokens,
+                completion_tokens=observed.completion_tokens,
+                context_tokens=first.context_tokens,
+                evidence_ref=str(record.selected_observation_ref.artifact_id),
+                probe_payload_sha256=first.probe_payload_sha256,
+                physical_attempt_id=first.physical_attempt_id,
+                producer_event_id=first.producer_event_id,
+            )
+        except RequestProfileRefused:
+            raise
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+            raise RequestProfileRefused("request_profile_measurement_reconcile_failed") from exc
+        if not is_model_profile_capability_verified(
+            profile_id=identity.profile_id,
+            provider=identity.provider,
+            model_id=identity.model_id,
+            base_url=verification.base_url,
+            requested_capabilities=("json_schema",),
+            format_sha256=identity.response_format_sha256,
+            reconcile=self.reconcile_capability_observation,
+        ):
+            raise RequestProfileRefused("request_profile_measurement_not_current")
+        try:
+            state, available = self.ledger.load_for_admission(self.budget_key)
+        except (OSError, RuntimeError, ValueError, KeyError) as exc:
+            raise RequestProfileRefused("request_profile_budget_not_established") from exc
+        if available is None:
+            raise RequestProfileRefused("request_profile_budget_not_established")
+        budget_snapshot = {
+            "budget_key": self.budget_key,
+            "state": state.model_dump(mode="json"),
+            "available_usd": str(available),
+        }
+        snapshot_sha256 = "sha256:" + sha256(_bytes(budget_snapshot)).hexdigest()
+        envelope = RequestBudgetEnvelope(
+            identity=identity,
+            budget_key=self.budget_key,
+            tariff_sha256=self.tariff_sha256,
+            budget_snapshot_sha256=snapshot_sha256,
+            max_request_bytes=tariff.max_request_bytes,
+            max_completion_tokens=tariff.max_completion_tokens,
+            max_charge_usd=tariff.max_charge_usd,
+            available_usd=available,
+            response_format_allowed=tariff.response_format_allowed,
+        )
+        return resolve_request_profile(
+            identity=identity,
+            capacity=capacity,
+            budget=envelope,
+            estimated_prompt_tokens=estimated_prompt_tokens,
+            context_margin_tokens=context_margin_tokens,
+            desired_completion_tokens=desired_completion_tokens,
+            minimum_completion_tokens=minimum_completion_tokens,
+            inspect_wire=inspect_wire,
+            reconcile_capacity=lambda _capacity: self.reconcile_capability_observation(
+                verification
+            ),
         )
 
     def _reconcile_observation(
@@ -660,13 +853,12 @@ class GatewayRouteBudget:
                     or origin.operation_binding.operation_ref.kind == "scientist.gateway.chat_probe"
                 ):
                     return False
-            observed_ceiling = original._check_observed_probe(observed, verification)
-            if (
-                schema_completion_ceiling is not None
-                and "json_schema" in verification.verified_capabilities
-                and schema_completion_ceiling > observed_ceiling
-            ):
-                return False
+            # The probe's requested max_tokens is not evidence of generated
+            # length and is not a provider-wide maximum. Future dispatch size
+            # is admitted from measured context, exact schema, route tariff,
+            # request bytes, and available spend; it can be permitted but still
+            # unmeasured as a completion length.
+            original._check_observed_probe(observed, verification)
             return (
                 original.read_admitted(first.physical_attempt_id, first.probe_payload_sha256)
                 == record

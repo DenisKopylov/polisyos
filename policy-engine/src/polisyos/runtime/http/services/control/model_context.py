@@ -60,7 +60,12 @@ from polisyos.runtime.quality.prompt_tool_ledger import (
 from polisyos.scientist import (
     GatewayDispatch,
     GatewayLLMConfig,
+    ModelRequestIdentity,
+    RequestProfileRefused,
+    RequestWireFacts,
     create_traced_gateway_client,
+    estimate_scoped_prompt_tokens,
+    freeze_wire_object,
 )
 
 if TYPE_CHECKING:
@@ -585,8 +590,9 @@ def _operation_artifact_payload(
     model_name: str,
     url: str,
     max_completion_tokens: int,
+    request_profile: dict[str, object] | None = None,
 ) -> dict[str, object]:
-    return {
+    payload: dict[str, object] = {
         "schema_version": "runtime.model_context.operation.v1",
         "tenant_id": tenant,
         "cell_id": cell,
@@ -605,6 +611,9 @@ def _operation_artifact_payload(
         "url": url,
         "max_completion_tokens": max_completion_tokens,
     }
+    if request_profile is not None:
+        payload["request_profile"] = request_profile
+    return payload
 
 
 def _live_permission_payload(
@@ -724,6 +733,7 @@ def _check_bound_operation_artifacts(
     provider: str,
     model_name: str,
     url: str,
+    route_budget: GatewayRouteBudget | None = None,
 ) -> int:
     tenant, cell, actor = _scope_identity(scope)
     store = cas.for_tenant(tenant, cell)
@@ -737,6 +747,38 @@ def _check_bound_operation_artifacts(
     max_completion_tokens = operation.get("max_completion_tokens")
     if type(max_completion_tokens) is not int or max_completion_tokens < 1:
         raise ValueError("model_context_operation_token_limit_changed")
+    request_profile = operation.get("request_profile")
+    if request_profile is not None:
+        profile_identity = (
+            request_profile.get("identity") if type(request_profile) is dict else None
+        )
+        if (
+            type(request_profile) is not dict
+            or request_profile.get("schema_version") != "scientist.gateway.request_profile.v1"
+            or type(profile_identity) is not dict
+            or request_profile.get("completion_tokens") != max_completion_tokens
+            or request_profile.get("request_payload_sha256")
+            != binding.input_sha256.removeprefix("sha256:")
+            or request_profile.get("budget_key") != binding.spend_identity
+            or profile_identity.get("profile_id") != profile_id
+            or profile_identity.get("provider") != provider
+            or profile_identity.get("model_id") != model_name
+            or profile_identity.get("endpoint_fingerprint") != endpoint_fingerprint
+            or profile_identity.get("profile_fingerprint") != profile_fingerprint
+            or (
+                route_budget is not None
+                and (
+                    route_budget.operation_binding != binding
+                    or route_budget.budget_key != binding.spend_identity
+                    or (route_budget.tariff.provider_route, route_budget.tariff.model)
+                    != (url, model_name)
+                    or request_profile.get("tariff_sha256") != route_budget.tariff_sha256
+                    or request_profile.get("maximum_attempt_charge_usd")
+                    != str(route_budget.tariff.max_charge_usd)
+                )
+            )
+        ):
+            raise ValueError("model_context_operation_request_profile_changed")
     selection_sha256 = _digest(selection.model_dump_json().encode())
     expected_operation = _operation_artifact_payload(
         tenant=tenant,
@@ -754,6 +796,7 @@ def _check_bound_operation_artifacts(
         model_name=model_name,
         url=url,
         max_completion_tokens=max_completion_tokens,
+        request_profile=request_profile,
     )
     if operation != expected_operation:
         raise ValueError("model_context_operation_selection_changed")
@@ -836,7 +879,10 @@ def prepare_context_operation_binding(
     profile_id: str,
     operation_id: str,
     spend_identity: str,
-    max_completion_tokens: int = _DEFAULT_COMPLETION_TOKENS,
+    max_completion_tokens: int | None = None,
+    route_budget: GatewayRouteBudget | None = None,
+    context_margin_tokens: int = 32,
+    minimum_completion_tokens: int = 64,
 ) -> LLMProducerOperationBinding:
     """Persist caller-selected, tenant-scoped facts for one candidate operation.
 
@@ -853,7 +899,12 @@ def prepare_context_operation_binding(
         profile_id: Enabled registry profile selected by the caller.
         operation_id: Caller-selected identity of the logical operation.
         spend_identity: Caller-selected identity used by its route budget.
-        max_completion_tokens: Exact completion ceiling included in the wire digest.
+        max_completion_tokens: Optional caller ceiling. Without a route budget the
+            historical default remains 384. With a route budget, an omitted ceiling
+            lets exact reconciled evidence and the tariff choose the request ceiling.
+        route_budget: Optional public route-budget facade for profile-based sizing.
+        context_margin_tokens: Explicit context left after the prompt and output.
+        minimum_completion_tokens: Smallest useful completion ceiling for the request.
 
     Returns:
         LLMProducerOperationBinding: Caller-owned binding for budget construction and dispatch.
@@ -865,8 +916,14 @@ def prepare_context_operation_binding(
     tenant, cell, actor = _scope_identity(scope)
     if config.default_provider is None:
         raise ValueError("model_context_operation_provider_not_established")
-    if type(max_completion_tokens) is not int or max_completion_tokens < 1:
+    if max_completion_tokens is not None and (
+        type(max_completion_tokens) is not int or max_completion_tokens < 1
+    ):
         raise ValueError("model_context_completion_token_limit_invalid")
+    if type(context_margin_tokens) is not int or context_margin_tokens < 0:
+        raise ValueError("model_context_context_margin_invalid")
+    if type(minimum_completion_tokens) is not int or minimum_completion_tokens < 1:
+        raise ValueError("model_context_minimum_completion_invalid")
     pack = _assemble_context(
         cas=cas, rights=rights, scope=scope, selection=selection, effect="model"
     )
@@ -882,8 +939,77 @@ def prepare_context_operation_binding(
         pack=pack,
         recipient=recipient,
     )
-    request = _completion_request(selection, pack, max_completion_tokens=max_completion_tokens)
+    request_profile: dict[str, object] | None = None
+    if route_budget is None:
+        selected_completion_tokens = (
+            _DEFAULT_COMPLETION_TOKENS if max_completion_tokens is None else max_completion_tokens
+        )
+    else:
+        from polisyos.scientist import GatewayRouteBudget
+
+        if (
+            type(route_budget) is not GatewayRouteBudget
+            or route_budget.operation_binding is not None
+            or route_budget.budget_key != spend_identity
+            or (route_budget.tariff.provider_route, route_budget.tariff.model)
+            != (config.base_url, model_name)
+        ):
+            raise ValueError("model_context_request_profile_route_mismatch")
+        desired_completion_tokens = min(
+            route_budget.tariff.max_completion_tokens,
+            max_completion_tokens
+            if max_completion_tokens is not None
+            else route_budget.tariff.max_completion_tokens,
+        )
+        if desired_completion_tokens < minimum_completion_tokens:
+            raise RequestProfileRefused("model_context_request_profile_ceiling_too_small")
+        schema = _response_format(pack, selection)
+
+        def inspect_wire(candidate: int) -> RequestWireFacts:
+            candidate_request = _completion_request(
+                selection, pack, max_completion_tokens=candidate
+            )
+            body = config._completion_bytes(model_name, candidate_request)
+            payload = json.loads(body)
+            if type(payload) is not dict:
+                raise ValueError("model_context_request_profile_wire_invalid")
+            return RequestWireFacts(
+                input_bytes=len(body),
+                payload_sha256=sha256(body).hexdigest(),
+                response_format_sha256=sha256(freeze_wire_object(schema)).hexdigest(),
+            )
+
+        preview_request = _completion_request(
+            selection, pack, max_completion_tokens=desired_completion_tokens
+        )
+        preview_body = config._completion_bytes(model_name, preview_request)
+        prompt_payload = json.loads(preview_body)
+        if type(prompt_payload) is not dict:
+            raise ValueError("model_context_request_profile_wire_invalid")
+        estimated_prompt_tokens = estimate_scoped_prompt_tokens(prompt_payload)
+        resolution = route_budget.resolve_request_profile(
+            identity=ModelRequestIdentity(
+                profile_id=profile_id,
+                provider=config.default_provider,
+                model_id=model_name,
+                endpoint_fingerprint=endpoint_fingerprint,
+                profile_fingerprint=profile_fingerprint,
+                response_format_sha256=sha256(freeze_wire_object(schema)).hexdigest(),
+            ),
+            estimated_prompt_tokens=estimated_prompt_tokens,
+            context_margin_tokens=context_margin_tokens,
+            desired_completion_tokens=desired_completion_tokens,
+            minimum_completion_tokens=minimum_completion_tokens,
+            inspect_wire=inspect_wire,
+        )
+        selected_completion_tokens = resolution.completion_tokens
+        request_profile = resolution.model_dump(mode="json")
+    request = _completion_request(selection, pack, max_completion_tokens=selected_completion_tokens)
     input_sha256 = config.completion_input_sha256(model_name=model_name, request=request)
+    if request_profile is not None and request_profile.get("request_payload_sha256") != (
+        input_sha256.removeprefix("sha256:")
+    ):
+        raise ValueError("model_context_request_profile_wire_changed")
     store = cas.for_tenant(tenant, cell)
     operation_ref = _put_binding_artifact(
         store=store,
@@ -905,7 +1031,8 @@ def prepare_context_operation_binding(
             provider=config.default_provider,
             model_name=model_name,
             url=config.base_url,
-            max_completion_tokens=max_completion_tokens,
+            max_completion_tokens=selected_completion_tokens,
+            request_profile=request_profile,
         ),
     )
     result_schema_ref = _put_binding_artifact(
@@ -1153,6 +1280,7 @@ def preview_context_candidate(
         provider=config.default_provider,
         model_name=budget.tariff.model,
         url=config.base_url,
+        route_budget=budget,
     )
     request = _completion_request(selection, pack, max_completion_tokens=cap)
     if (
@@ -1230,6 +1358,7 @@ async def produce_context_candidate(
                 provider=config.default_provider,
                 model_name=model_name,
                 url=config.base_url,
+                route_budget=(route_budgets or {}).get(config.base_url),
             )
             request = _completion_request(
                 selection, pack, max_completion_tokens=max_completion_tokens

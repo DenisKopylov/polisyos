@@ -1058,12 +1058,7 @@ def _require_operation_dispatch(
         input_bytes=dispatch.request_size_bytes,
         format_sha256=dispatch.format_sha256,
         tools_sha256=dispatch.tools_sha256,
-        reconcile=partial(
-            budget.reconcile_capability_observation,
-            schema_completion_ceiling=(
-                dispatch.max_completion_tokens if dispatch.requires_json_schema else None
-            ),
-        ),
+        reconcile=budget.reconcile_capability_observation,
     ):
         raise LLMSettlementOwnershipError("gateway_operation_capability_unverified")
 

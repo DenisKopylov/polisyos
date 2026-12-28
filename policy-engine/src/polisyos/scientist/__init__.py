@@ -65,11 +65,23 @@ if TYPE_CHECKING:
     from polisyos.scientist.nodes.builtins.causal.transport_resolution_inputs import (
         resolve_transport_attempt_selection,
     )
+    from polisyos.scientist.orchestration.engine.budget_ledger import (
+        BudgetLedgerComputeReservation,
+        BudgetLedgerPhysicalAttemptPolicy,
+    )
+    from polisyos.scientist.orchestration.llm.dispatch_budget import SignedGatewayProviderReceipt
     from polisyos.scientist.orchestration.llm.gateway_client import (
         GatewayLLMResponse,
         GatewayToolCall,
     )
     from polisyos.scientist.orchestration.llm.profiles import ModelProfile, ModelProfileRegistry
+    from polisyos.scientist.orchestration.llm.request_profile import (
+        ModelRequestIdentity,
+        RequestProfileRefused,
+        RequestProfileResolution,
+        RequestWireFacts,
+    )
+    from polisyos.scientist.orchestration.llm.token_estimator import estimate_scoped_prompt_tokens
     from polisyos.scientist.orchestration.memory import (
         BalancedMemoryAuthorityBoundary,
         BalancedMemoryDecayPolicy,
@@ -158,6 +170,14 @@ __all__ = [
     "GatewayToolCall",
     "GatewayRouteBudget",
     "GatewayRouteTariff",
+    "BudgetLedgerComputeReservation",
+    "BudgetLedgerPhysicalAttemptPolicy",
+    "SignedGatewayProviderReceipt",
+    "ModelRequestIdentity",
+    "RequestProfileRefused",
+    "RequestProfileResolution",
+    "RequestWireFacts",
+    "estimate_scoped_prompt_tokens",
     "freeze_wire_object",
     "SimulatedGatewayLLMClient",
     "gateway_cache_reuse_scope",
@@ -418,6 +438,38 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "GatewayRouteTariff": (
         "polisyos.scientist.orchestration.llm.dispatch_budget",
         "GatewayRouteTariff",
+    ),
+    "BudgetLedgerComputeReservation": (
+        "polisyos.scientist.orchestration.engine.budget_ledger",
+        "BudgetLedgerComputeReservation",
+    ),
+    "BudgetLedgerPhysicalAttemptPolicy": (
+        "polisyos.scientist.orchestration.engine.budget_ledger",
+        "BudgetLedgerPhysicalAttemptPolicy",
+    ),
+    "SignedGatewayProviderReceipt": (
+        "polisyos.scientist.orchestration.llm.dispatch_budget",
+        "SignedGatewayProviderReceipt",
+    ),
+    "ModelRequestIdentity": (
+        "polisyos.scientist.orchestration.llm.request_profile",
+        "ModelRequestIdentity",
+    ),
+    "RequestProfileRefused": (
+        "polisyos.scientist.orchestration.llm.request_profile",
+        "RequestProfileRefused",
+    ),
+    "RequestProfileResolution": (
+        "polisyos.scientist.orchestration.llm.request_profile",
+        "RequestProfileResolution",
+    ),
+    "RequestWireFacts": (
+        "polisyos.scientist.orchestration.llm.request_profile",
+        "RequestWireFacts",
+    ),
+    "estimate_scoped_prompt_tokens": (
+        "polisyos.scientist.orchestration.llm.token_estimator",
+        "estimate_scoped_prompt_tokens",
     ),
     "freeze_wire_object": (
         "polisyos.scientist.orchestration.llm.prepared_request",

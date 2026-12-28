@@ -9,13 +9,18 @@ from decimal import Decimal
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
 
-from polisyos.core.artifacts import ArtifactID, FileSystemCAS
+from polisyos.core.artifacts import ArtifactID, ArtifactRef, FileSystemCAS
 from polisyos.core.contracts import SelectedArtifactRef
-from polisyos.core.llm import LLMProducerOperationBinding, LLMSettlementOwnershipError
+from polisyos.core.llm import (
+    LLMProducerEvent,
+    LLMProducerOperationBinding,
+    LLMSettlementOwnershipError,
+)
 from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
 from polisyos.scientist.orchestration.engine.budget_ledger import (
     BudgetLedgerComputeProviderDispatch,
@@ -37,6 +42,17 @@ from polisyos.scientist.orchestration.llm.fallback_router import (
     GatewayRouteUnavailable,
 )
 from polisyos.scientist.orchestration.llm.gateway_client import GatewayLLMClient
+from polisyos.scientist.orchestration.llm.prepared_request import freeze_wire_object
+from polisyos.scientist.orchestration.llm.provider_verification import (
+    ProviderCapabilityVerification,
+    ProviderSyntheticProbeObservation,
+    provider_endpoint_fingerprint,
+    provider_profile_fingerprint,
+)
+from polisyos.scientist.orchestration.llm.request_profile import (
+    ModelRequestIdentity,
+    RequestWireFacts,
+)
 
 _ACCOUNT = "run:shared"
 _CAP = Decimal("1.00")
@@ -136,6 +152,157 @@ def _bootstrap(path: Path, *, key: str = _ACCOUNT, cap: Decimal = _CAP) -> FileB
     ledger = FileBudgetLedger(path)
     ledger.load_or_bootstrap(BudgetState(limits={key: BudgetLimit(key=key, max_usd=cap)}))
     return ledger
+
+
+def test_budget_facade_resolves_paid_unmeasured_size_without_receipt_key(monkeypatch) -> None:
+    """Use reconciled context and a firm reserve without claiming receipt settlement."""
+    import polisyos.scientist.orchestration.llm.dispatch_budget as dispatch_budget
+    import polisyos.scientist.orchestration.llm.provider_verification as provider_verification
+    from polisyos.scientist.orchestration.llm.dispatch_budget import _ObservedProbe
+
+    route, model, provider, profile_id = (
+        "https://gateway.example/v1",
+        "fixture-model",
+        "provider-test",
+        "large_profile",
+    )
+    schema = {"type": "json_schema", "json_schema": {"name": "candidate-v1"}}
+    format_sha256 = sha256(freeze_wire_object(schema)).hexdigest()
+    endpoint = provider_endpoint_fingerprint(route)
+    profile = provider_profile_fingerprint(
+        profile_id=profile_id, provider=provider, model_id=model, base_url=route
+    )
+    identity = ModelRequestIdentity(
+        profile_id=profile_id,
+        provider=provider,
+        model_id=model,
+        endpoint_fingerprint=endpoint,
+        profile_fingerprint=profile,
+        response_format_sha256=format_sha256,
+    )
+    attempt_id, payload_digest, event_id = "a" * 32, "b" * 64, "probe-event-1"
+    verification = ProviderCapabilityVerification(
+        provider=provider,
+        model_id=model,
+        base_url=route,
+        checked_at=datetime.now(UTC),
+        profile_id=profile_id,
+        diagnostic_only=False,
+        endpoint_fingerprint=endpoint,
+        profile_fingerprint=profile,
+        model_available_verified=True,
+        verified_capabilities=["json_schema"],
+        successful_probe_observations=[
+            ProviderSyntheticProbeObservation(
+                capability="json_schema",
+                input_bytes=65_536,
+                context_tokens=3_661,
+                probe_payload_sha256=payload_digest,
+                physical_attempt_id=attempt_id,
+                producer_event_id=event_id,
+                format_sha256=format_sha256,
+            )
+        ],
+    )
+    observed = _ObservedProbe(
+        event=LLMProducerEvent(
+            event_id=event_id,
+            request_digest="c" * 64,
+            response_digest="d" * 64,
+            model=model,
+            provider=provider,
+            amount=Decimal("0.01"),
+            cost_origin="reported",
+            physical_attempt_id=attempt_id,
+            physical_payload_sha256=payload_digest,
+        ),
+        synthetic_answer="short successful answer",
+        prompt_tokens=3_600,
+        completion_tokens=61,
+        verification=verification.model_dump(mode="json"),
+    )
+    raw = observed.model_dump_json().encode()
+    ref = ArtifactRef(
+        artifact_id=ArtifactID.from_sha256_hex(sha256(raw).hexdigest()),
+        kind="scientist.gateway.capability_observation",
+        media_type="application/json",
+    )
+    record = SimpleNamespace(selected_observation_ref=ref)
+
+    class _CAS:
+        def get_bytes(self, _ref: ArtifactRef) -> bytes:
+            return raw
+
+    class _Ledger:
+        def resolve_compute(self, _event: str) -> SimpleNamespace:
+            return record
+
+        def load_for_admission(self, _key: str) -> tuple[BudgetState, Decimal]:
+            return (
+                BudgetState(limits={_ACCOUNT: BudgetLimit(key=_ACCOUNT, max_usd=Decimal("0.50"))}),
+                Decimal("0.50"),
+            )
+
+    budget = GatewayRouteBudget(
+        ledger=_Ledger(),  # type: ignore[arg-type]
+        cas=_CAS(),  # type: ignore[arg-type]
+        tariff=GatewayRouteTariff(
+            tariff_id="large-profile-route",
+            provider_route=route,
+            model=model,
+            provider_receipt_public_key=None,
+            max_charge_usd=Decimal("0.40"),
+            max_request_bytes=65_536,
+            max_completion_tokens=8_192,
+            max_timeout_s=30,
+            tools_allowed=False,
+            response_format_allowed=True,
+        ),
+        budget_key=_ACCOUNT,
+        attempt_number=1,
+    )
+    monkeypatch.setattr(
+        provider_verification, "load_provider_verification", lambda **_kwargs: verification
+    )
+    monkeypatch.setattr(
+        provider_verification,
+        "is_model_profile_capability_verified",
+        lambda **kwargs: kwargs["reconcile"](verification),
+    )
+    monkeypatch.setattr(
+        dispatch_budget.GatewayRouteBudget,
+        "_reconcile_observation",
+        lambda *_args, **_kwargs: True,
+    )
+
+    def inspect_wire(size: int) -> RequestWireFacts:
+        body = json.dumps(
+            {"messages": [{"role": "user", "content": "policy evidence"}], "max_tokens": size},
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+        return RequestWireFacts(
+            input_bytes=len(body),
+            payload_sha256=sha256(body).hexdigest(),
+            response_format_sha256=format_sha256,
+        )
+
+    resolution = budget.resolve_request_profile(
+        identity=identity,
+        estimated_prompt_tokens=1_000,
+        context_margin_tokens=101,
+        desired_completion_tokens=8_192,
+        minimum_completion_tokens=128,
+        inspect_wire=inspect_wire,
+    )
+
+    assert budget.tariff_sha256 == resolution.tariff_sha256
+    assert resolution.completion_tokens == 2_560
+    assert resolution.observed_completion_tokens == 61
+    assert resolution.response_length_evidence == "permitted_unmeasured"
+    assert resolution.maximum_attempt_charge_usd == Decimal("0.40")
+    assert resolution.available_budget_usd == Decimal("0.50")
+    assert resolution.payment_status == "not_established_before_dispatch"
 
 
 def test_accepts_route_budgets_sharing_one_durable_account(tmp_path: Path) -> None:

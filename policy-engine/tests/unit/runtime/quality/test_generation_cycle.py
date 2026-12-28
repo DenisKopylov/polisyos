@@ -714,7 +714,18 @@ substrate_registry.default_substrate_catalog_paths = _missing_paths
         "test_cycle_world_identity_rejects_shaped_atom_even_when_strings_match"
     )
     result = subprocess.run(  # noqa: S603 - lock-bound pytest with a local probe plugin.
-        [sys.executable, "-m", "pytest", node_id, "-q", "-rs"],
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-o",
+            "addopts=",
+            "-p",
+            "no:cacheprovider",
+            node_id,
+            "-q",
+            "-rs",
+        ],
         cwd=REPO_ROOT,
         env=environment,
         check=False,
@@ -2663,11 +2674,55 @@ def test_old_packet_after_prior_head_advance_requires_validity_batch(
     assert result.code == "policy_admission_missing"
 
 
+def test_admitted_n9_batch_rejects_another_problem_before_any_context(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fresh ledger for a revised problem cannot reuse yesterday's admissions."""
+    original = _problem("revised_problem")
+    other = original.model_copy(
+        update={"problem_statement": original.problem_statement + " Revised."}
+    )
+    runtime = PromotionRuntime(store=FileSystemCAS(tmp_path / "cas"))
+    admitted = _positive_epoch_admitted_batch(
+        runtime=runtime,
+        problem=original,
+        summaries=(_open_world_summary(),),
+    )
+
+    def forbidden_context(*_args: Any) -> Any:
+        pytest.fail("mismatched problem reached context preparation")
+
+    port = CanonicalN9PromotionPort(
+        promotion_runtime=runtime, context_provider=forbidden_context, repo_root=REPO_ROOT
+    )
+
+    def forbidden_ledger(*_args: Any, **_kwargs: Any) -> Any:
+        pytest.fail("mismatched problem reached the production ledger")
+
+    monkeypatch.setattr(port, "_open_confidence_ledger_session", forbidden_ledger)
+    with pytest.raises(ValueError, match="pre_n9_admitted_batch_problem_mismatch"):
+        port(
+            admitted_batch=admitted,
+            problem=other,
+            deployment_identity=_canonical_loaded_deployment_identity(),
+        )
+    session = contract._OneShotVerificationSessionFactory(REPO_ROOT, tmp_path / "verification")(
+        other, ()
+    )
+    with pytest.raises(ValueError, match="pre_n9_admitted_batch_problem_mismatch"):
+        port._replay_admitted_batch_for_verification(
+            admitted_batch=admitted,
+            problem=other,
+            confidence_ledger_session=session,
+        )
+
+
 def test_post_n9_packet_binds_exact_subject_and_gate_receipt(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The emitted N9 receipt binds the exact owner admission handles."""
+    """Isolated N9 replay binds the exact owner handles without granting authority."""
 
     monkeypatch.setattr(
         promotion_sequence_module,
@@ -2675,9 +2730,6 @@ def test_post_n9_packet_binds_exact_subject_and_gate_receipt(
         lambda repo_root: (),
     )
     runtime = PromotionRuntime(store=FileSystemCAS(tmp_path / "cas"))
-    # The canonical repo ledger is durable across invocations. Use a fresh owner
-    # key so previous source-version receipts cannot alias this exact-binding
-    # test and trigger the ledger's correct immutable-root refusal.
     problem = _problem(f"post_n9_exact_epoch_binding_{uuid4().hex}")
     admitted = _positive_epoch_admitted_batch(
         runtime=runtime,
@@ -2685,20 +2737,7 @@ def test_post_n9_packet_binds_exact_subject_and_gate_receipt(
         summaries=(_open_world_summary("post_n9_exact_epoch_candidate"),),
     )
     admission = admitted.ordered_admissions[0]
-    observation = CanonicalN9PromotionPort(
-        promotion_runtime=runtime,
-        epoch_n9_evidence_resolver=runtime.epoch_n9_evidence_resolver,
-        repo_root=REPO_ROOT,
-    )(
-        admitted_batch=admitted,
-        problem=problem,
-        deployment_identity=_canonical_loaded_deployment_identity(),
-    )
-    assert observation.receipts, (
-        "expected N9 to emit the owner-bound subject/gate receipt; "
-        f"status={observation.status!r}; reason={observation.reason!r}"
-    )
-    receipt = CanonicalPromotionReceipt.model_validate(observation.receipts[0])
+    receipt, _session = _verify_open_world_batch(runtime, problem, admitted, tmp_path)
     projection = receipt.owner_projection.epoch_validity_projection
 
     assert projection is not None
@@ -2787,7 +2826,7 @@ def test_offline_epoch_projection_types_corrupt_completed_owner_state(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    runtime, _, _, receipt = _run_open_world_n9_case(
+    runtime, _, _, receipt, _session = _run_open_world_n9_case(
         tmp_path=tmp_path,
         monkeypatch=monkeypatch,
     )
@@ -6842,6 +6881,78 @@ def test_joint_port_types_tampered_strict_atom_as_unresolved_world_identity() ->
 
 
 @_requires_owner_catalog
+def test_explicit_joint_request_requires_complete_plan_after_world_identity() -> None:
+    """A matching WMR does not authorize a partial typed request."""
+    from polisyos.runtime.quality.joint_simulation_horizon import JointSimulationRequest
+
+    _, base_context, _ = _canonical_strict_world_case()
+    world = base_context.world_model_record
+    request = JointSimulationRequest.model_construct(
+        world_model_record_ref=world.world_model_record_id, world_model_record=world
+    )
+    problem, context, candidate = _canonical_context_case_with_runtime_hints(
+        {"joint_simulation_request": request}
+    )
+    assert context.world_model_record.content_hash == world.content_hash
+
+    class NoDispatch(JointSimulationHorizonController):
+        def run(self, *_args: Any, **_kwargs: Any) -> Any:
+            raise AssertionError("incomplete request reached N5")
+
+    observation = JointSimulationPort(
+        controller=NoDispatch(),
+        repo_root=REPO_ROOT,
+        cycle_substrate_context=context,
+    )(candidate=candidate, problem=problem, cycle_index=0)
+
+    assert observation.status == "simulation_blocked"
+    assert observation.authority_blockers == ("joint_simulation_request_invalid",)
+
+
+@_requires_owner_catalog
+@pytest.mark.parametrize("defect", ["plan", "world"])
+def test_nested_request_damage_stops_before_store_or_dispatch(defect: str) -> None:
+    """Catching an incomplete outer object must not mask malformed inner models."""
+    from polisyos.runtime.quality.joint_simulation_horizon import (
+        EnginePlan,
+        HorizonSpec,
+        JointSimulationRequest,
+    )
+
+    _, base_context, base_candidate = _canonical_strict_world_case()
+    world = base_context.world_model_record
+    plan = EnginePlan(engine_kind="program_graph", objective_ref="objective://growth")
+    request = JointSimulationRequest(
+        world_model_record_ref=world.world_model_record_id,
+        world_model_record=world,
+        intervention_atoms=(base_candidate.atom,),
+        selected_outcomes=("employment_retention",),
+        horizon=HorizonSpec(start=0, end=1),
+        engine_plan=(plan,),
+    )
+    if defect == "plan":
+        request = request.model_copy(
+            update={"engine_plan": (plan.model_copy(update={"objective_ref": ""}),)}
+        )
+    else:
+        request = request.model_copy(
+            update={"world_model_record": world.model_copy(update={"resolution": "changed"})}
+        )
+    problem, context, candidate = _canonical_context_case_with_runtime_hints(
+        {"joint_simulation_request": request}
+    )
+    assert context.world_model_record.content_hash == world.content_hash
+    observation = JointSimulationPort(repo_root=REPO_ROOT, cycle_substrate_context=context)(
+        candidate=candidate,
+        problem=problem,
+        cycle_index=0,
+    )
+    assert observation.status == "simulation_blocked"
+    # Reaching the (absent) runtime store would give n5_runtime_store_not_established.
+    assert observation.authority_blockers == ("joint_simulation_request_invalid",)
+
+
+@_requires_owner_catalog
 def test_explicit_joint_request_cannot_bypass_context_wmr() -> None:
     """An explicit N5 request with another concrete WMR is refused before simulation."""
 
@@ -9472,6 +9583,21 @@ async def test_default_production_n7_without_runtime_store_keeps_typed_limit(
     replayed = GenerationCycleRun.model_validate(serialized)
     assert replayed.model_dump(mode="json") == serialized
     assert validate_generation_cycle_run_history(serialized) == ()
+    original_currentness = generation_cycle_module.observe_n6_deployment_currentness(
+        recorded_identity_status=None, recorded_deployment_identity=None
+    )
+    assert original_currentness.status == "not_established"
+    assert original_currentness.loaded_identity_status == run.deployment_identity_status
+    assert original_currentness.loaded_deployment_identity == run.deployment_identity
+    if run.deployment_identity_status != "established":
+        assert generation_cycle_module.currentness_for_generation_cycle_run(run).reason_code == (
+            "historical_deployment_identity_not_recorded"
+        )
+    assert original_currentness.reason_code == (
+        "n6_census_issuer_not_appointed"
+        if run.deployment_identity_status == "established"
+        else "loaded_deployment_identity_not_established"
+    )
     passing_source_root = tmp_path / "passing-source-census"
     passing_source = passing_source_root / "src/polisyos/minimal.py"
     passing_source.parent.mkdir(parents=True)
@@ -9529,7 +9655,7 @@ async def test_default_production_n7_without_runtime_store_keeps_typed_limit(
     assert run.strangle_receipt.status == "not_established"
     assert run.promotion_port.status == "not_promoted"
     assert run.promotion_port.reason == (
-        "generation_cycle_n6_census_not_established:loaded_deployment_identity_not_established"
+        f"generation_cycle_n6_census_not_established:{original_currentness.reason_code}"
     )
     assert not (tmp_path / ".n7-live-cas").exists()
     assert not (tmp_path / ".polisyos" / "runtime" / "generation_source").exists()
@@ -14102,18 +14228,73 @@ def test_every_promotion_input_is_preceded_by_produce_persist_and_fresh_resolve(
         deployment_identity=_canonical_loaded_deployment_identity(),
     )
 
-    assert events == ["fresh_resolve_vector", "n9"]
     assert observation.status == "not_promoted"
-    receipt = CanonicalPromotionReceipt.model_validate(observation.receipts[0])
+    assert observation.reason == "confidence_ledger_refused:n6_census_issuer_not_appointed"
+    assert observation.certified_candidate_ids == ()
+    assert observation.receipts == ()
+    assert "n9" not in events
+
+    # The production call stops before the ledger opens. The isolated replay
+    # still has to reopen the stored vector before the verification runner.
+    events.clear()
+    verification_runner = (
+        promotion_sequence_module._run_canonical_promotion_sequence_for_verification
+    )
+
+    def verify_n9(*args: Any, **kwargs: Any) -> Any:
+        events.append("verification_n9")
+        return verification_runner(*args, **kwargs)
+
+    monkeypatch.setattr(
+        promotion_sequence_module, "_run_canonical_promotion_sequence_for_verification", verify_n9
+    )
+    receipt, _session = _verify_open_world_batch(runtime, problem, admitted_batch, tmp_path)
+    assert events == ["fresh_resolve_vector", "verification_n9"]
     gate = receipt.owner_projection.open_world_gate
     assert gate is not None
     assert gate.status == "not_established"
     assert "open_world_risk:deployment_scope_not_established" in receipt.refusal_reasons
 
 
+def _verify_open_world_batch(
+    runtime: PromotionRuntime,
+    problem: DesignProblem,
+    admitted: core_contracts.PersistedPreN9AdmittedCandidateBatch,
+    tmp_path: Path,
+) -> tuple[CanonicalPromotionReceipt, confidence_ledger_module.ConfidenceLedgerSession]:
+    """Replay the real batch projections in an isolated, non-authority ledger."""
+    port = CanonicalN9PromotionPort(promotion_runtime=runtime, repo_root=REPO_ROOT)
+    factory = contract._OneShotVerificationSessionFactory(REPO_ROOT, tmp_path / "isolated-n9")
+    session = factory(problem, ())
+    assert not session.is_authority_session
+    observation = port._replay_admitted_batch_for_verification(
+        admitted_batch=admitted,
+        problem=problem,
+        confidence_ledger_session=session,
+    )
+    assert observation.status == "not_promoted"
+    assert observation.certified_candidate_ids == ()
+    assert observation.reason == "verification_n9_sequence_non_consumer", observation.reason
+    (raw,) = observation.receipts
+    receipt = CanonicalPromotionReceipt.model_validate(raw)
+    assert receipt.confidence_ledger_projection.authority_provenance == "verification"
+    assert receipt.non_promotable_reason == "verification_only_replay"
+    assert not receipt.promoted and not receipt.consumer_promotable
+    assert validate_canonical_promotion_receipt(receipt) == (
+        {"code": "confidence_ledger_authority_provenance_invalid"},
+    )
+    return receipt, session
+
+
 def _run_open_world_n9_case(
     *, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> tuple[PromotionRuntime, DesignProblem, CandidateSummary, CanonicalPromotionReceipt]:
+) -> tuple[
+    PromotionRuntime,
+    DesignProblem,
+    CandidateSummary,
+    CanonicalPromotionReceipt,
+    confidence_ledger_module.ConfidenceLedgerSession,
+]:
     monkeypatch.setattr(
         promotion_sequence_module,
         "_legacy_policy_promotion_callers",
@@ -14127,29 +14308,15 @@ def _run_open_world_n9_case(
         problem=problem,
         summaries=(summary,),
     )
-    observation = CanonicalN9PromotionPort(
-        promotion_runtime=runtime,
-        epoch_n9_evidence_resolver=runtime.epoch_n9_evidence_resolver,
-        repo_root=REPO_ROOT,
-    )(
-        admitted_batch=admitted_batch,
-        problem=problem,
-        deployment_identity=_canonical_loaded_deployment_identity(),
-    )
-    assert observation.receipts
-    return (
-        runtime,
-        problem,
-        summary,
-        CanonicalPromotionReceipt.model_validate(observation.receipts[0]),
-    )
+    receipt, session = _verify_open_world_batch(runtime, problem, admitted_batch, tmp_path)
+    return runtime, problem, summary, receipt, session
 
 
 def test_offline_replay_recomputes_open_world_vector_and_verifier_provenance(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    runtime, problem, summary, receipt = _run_open_world_n9_case(
+    runtime, problem, summary, receipt, session = _run_open_world_n9_case(
         tmp_path=tmp_path,
         monkeypatch=monkeypatch,
     )
@@ -14160,8 +14327,10 @@ def test_offline_replay_recomputes_open_world_vector_and_verifier_provenance(
         completed_epoch_batches=DecisionValidityService(fresh_store),
     ).epoch_n9_evidence_resolver
 
-    issues = validate_canonical_promotion_receipt(
+    issues = promotion_sequence_module._validate_canonical_promotion_receipt_for_verification(
         receipt,
+        repo_root=REPO_ROOT,
+        confidence_ledger_session=session,
         candidate_summary=summary,
         design_problem=problem,
         open_world_resolver=fresh_resolver,
@@ -14176,13 +14345,15 @@ def test_offline_replay_rejects_missing_or_mutated_epoch_gate_evidence(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    runtime, problem, summary, receipt = _run_open_world_n9_case(
+    runtime, problem, summary, receipt, session = _run_open_world_n9_case(
         tmp_path=tmp_path,
         monkeypatch=monkeypatch,
     )
 
-    missing = validate_canonical_promotion_receipt(
+    missing = promotion_sequence_module._validate_canonical_promotion_receipt_for_verification(
         receipt,
+        repo_root=REPO_ROOT,
+        confidence_ledger_session=session,
         candidate_summary=summary,
         design_problem=problem,
         open_world_resolver=runtime.resolver,
@@ -14194,8 +14365,10 @@ def test_offline_replay_rejects_missing_or_mutated_epoch_gate_evidence(
     gate_blob, _ = runtime.store._paths(projection.gate_receipt_ref.artifact_id)
     gate_blob.write_bytes(b'{"forged":"gate"}')
 
-    rejected = validate_canonical_promotion_receipt(
+    rejected = promotion_sequence_module._validate_canonical_promotion_receipt_for_verification(
         receipt,
+        repo_root=REPO_ROOT,
+        confidence_ledger_session=session,
         candidate_summary=summary,
         design_problem=problem,
         open_world_resolver=runtime.resolver,
@@ -14265,7 +14438,7 @@ def test_decision_front_replays_epoch_owner_and_preserves_refusal(
 ) -> None:
     """Certification markers cannot replace fresh epoch evidence or erase refusals."""
 
-    runtime, problem, summary, receipt = _run_open_world_n9_case(
+    runtime, problem, summary, receipt, session = _run_open_world_n9_case(
         tmp_path=tmp_path,
         monkeypatch=monkeypatch,
     )
@@ -14290,7 +14463,12 @@ def test_decision_front_replays_epoch_owner_and_preserves_refusal(
 
     def validate_with_owner(*args: Any, **kwargs: Any) -> tuple[dict[str, Any], ...]:
         issues = original_validate(*args, **kwargs)
-        replay_issues.append(issues)
+        assert issues == ({"code": "confidence_ledger_authority_provenance_invalid"},)
+        replay_issues.append(
+            promotion_sequence_module._validate_canonical_promotion_receipt_for_verification(
+                *args, repo_root=REPO_ROOT, confidence_ledger_session=session, **kwargs
+            )
+        )
         return issues
 
     monkeypatch.setattr(
@@ -14326,7 +14504,7 @@ def test_fresh_process_replay_rejects_deleted_or_mutated_open_world_vector(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    runtime, problem, summary, receipt = _run_open_world_n9_case(
+    runtime, problem, summary, receipt, session = _run_open_world_n9_case(
         tmp_path=tmp_path,
         monkeypatch=monkeypatch,
     )
@@ -14334,8 +14512,10 @@ def test_fresh_process_replay_rejects_deleted_or_mutated_open_world_vector(
         store=FileSystemCAS(tmp_path / "empty-cas")
     )
 
-    issues = validate_canonical_promotion_receipt(
+    issues = promotion_sequence_module._validate_canonical_promotion_receipt_for_verification(
         receipt,
+        repo_root=REPO_ROOT,
+        confidence_ledger_session=session,
         candidate_summary=summary,
         design_problem=problem,
         open_world_resolver=missing_resolver,
@@ -14347,13 +14527,17 @@ def test_fresh_process_replay_rejects_deleted_or_mutated_open_world_vector(
     assert gate is not None
     blob_file, _ = runtime.store._paths(gate.vector_artifact_ref.artifact_id)
     blob_file.write_bytes(b"corrupted-open-world-vector")
-    corrupted_issues = validate_canonical_promotion_receipt(
-        receipt,
-        candidate_summary=summary,
-        design_problem=problem,
-        open_world_resolver=OpenWorldRiskVectorArtifactRepository(
-            store=FileSystemCAS(tmp_path / "cas")
-        ),
+    corrupted_issues = (
+        promotion_sequence_module._validate_canonical_promotion_receipt_for_verification(
+            receipt,
+            repo_root=REPO_ROOT,
+            confidence_ledger_session=session,
+            candidate_summary=summary,
+            design_problem=problem,
+            open_world_resolver=OpenWorldRiskVectorArtifactRepository(
+                store=FileSystemCAS(tmp_path / "cas")
+            ),
+        )
     )
     assert {row["code"] for row in corrupted_issues} & {
         "open_world_vector_unresolved",
@@ -14365,15 +14549,17 @@ def test_remove_vector_keep_gate_markers_fails_replay(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _, problem, summary, receipt = _run_open_world_n9_case(
+    _, problem, summary, receipt, session = _run_open_world_n9_case(
         tmp_path=tmp_path,
         monkeypatch=monkeypatch,
     )
     gate = receipt.owner_projection.open_world_gate
     assert gate is not None
 
-    issues = validate_canonical_promotion_receipt(
+    issues = promotion_sequence_module._validate_canonical_promotion_receipt_for_verification(
         receipt,
+        repo_root=REPO_ROOT,
+        confidence_ledger_session=session,
         candidate_summary=summary,
         design_problem=problem,
         open_world_resolver=OpenWorldRiskVectorArtifactRepository(
@@ -14411,10 +14597,26 @@ async def test_value_data_gap_cannot_repoint_same_candidate_content() -> None:
 
 
 @pytest.mark.asyncio
-async def test_typed_value_world_knowledge_gap_routes_without_renaming_blocker() -> None:
+async def test_typed_value_world_knowledge_gap_routes_without_renaming_blocker(
+    tmp_path: Path,
+) -> None:
+    await _assert_world_knowledge_gap_route(tmp_path, preserve=False)
+
+
+@pytest.mark.asyncio
+async def test_world_knowledge_gap_preserves_unbound_routing_refusal(tmp_path: Path) -> None:
+    await _assert_world_knowledge_gap_route(tmp_path, preserve=True)
+
+
+async def _assert_world_knowledge_gap_route(tmp_path: Path, *, preserve: bool) -> None:
+    from polisyos.runtime.quality.acquisition_planner import load_acquisition_planner_report
+
+    store = FileSystemCAS(tmp_path / "knowledge-gap") if preserve else None
     controller = GenerationCycleController(
         generation_port=_CgfGenerationPort(),
         value_port=_WorldKnowledgeGapValuePort(),
+        artifact_store=store,
+        authority_scope="contract_testing" if preserve else "production",
     )
 
     run = await controller.run(_problem(), budget_state=_budget(), max_cycles=1)
@@ -14427,9 +14629,23 @@ async def test_typed_value_world_knowledge_gap_routes_without_renaming_blocker()
     assert acquisition["requirement_gap"]["requirement_gap_id"] == (
         "requirement-gap:data_requirement:value-input-world-knowledge"
     )
-    assert acquisition["requirement_gap"]["metadata"]["satisfaction_status"] == ("unsatisfied")
-    assert cycle.acquisition_routing_report is not None
+    assert acquisition["requirement_gap"]["metadata"]["satisfaction_status"] == "unsatisfied"
     assert cycle.acquisition_receipt is None
+    if store is None:
+        assert cycle.acquisition_routing_report is None
+        assert cycle.acquisition_routing_report_ref is None
+        assert cycle.counterexample.diagnostic.code == (
+            "n6.acquisition.n7_compiler_report_persistence_unavailable"
+        )
+        return
+    assert cycle.acquisition_routing_report is not None
+    assert cycle.acquisition_routing_report_ref is not None
+    assert (
+        load_acquisition_planner_report(
+            FileSystemCAS(tmp_path / "knowledge-gap"), cycle.acquisition_routing_report_ref
+        )
+        == cycle.acquisition_routing_report
+    )
     assert cycle.acquisition_routing_report.status == "blocked"
     assert cycle.acquisition_routing_report.basis_limitation_code == (
         "unbound_requirement_input_refused"
@@ -14537,9 +14753,10 @@ async def test_generation_cycle_contract_mutations_turn_red(
         assert "N9 callback was not reached" in measurement["predicate"]
         return
 
-    # This is the original positive semantic witness, retained for a head where
-    # a real N9 owner callback becomes available.
-    assert census_count == 1
+    # The isolated callback can exercise all mutations without an appointed
+    # production issuer. Neither validation pass may invent a source census.
+    unappointed = replay_context.run.strangle_receipt.status == "not_established"
+    assert census_count == (0 if unappointed else 1), census_count
     strangle_mutation = next(
         item
         for item in payload["behavioral_mutations"]
@@ -14548,9 +14765,23 @@ async def test_generation_cycle_contract_mutations_turn_red(
     assert strangle_mutation["status"] == "red"
     assert "strangle_receipt_stale" in strangle_mutation["issue_codes"]
     report = contract.validate_payload(payload, repo_root=REPO_ROOT)
-    assert census_count == 2
-
-    assert report["status"] == "pass", report["issues"]
+    assert census_count == (0 if unappointed else 2), census_count
+    if unappointed:
+        assert report["status"] == "fail"
+        assert {issue["code"] for issue in report["issues"]} == {
+            "generation_cycle_source_preservation_not_established",
+            "strangle_receipt_currentness_not_established",
+            "single_pass_fixture_survives_as_production_cycle",
+        }, report["issues"]
+        candidate = contract.validate_current_verification_json(REPO_ROOT, json.dumps(payload))
+        assert candidate["candidate_validation"]["status"] == "pass", candidate[
+            "candidate_validation"
+        ]
+        assert candidate["existing_current_owner_validation"] == report
+        assert candidate["consumer_promotable"] is False
+        assert candidate["historical_equivalence"] == "not_established"
+    else:
+        assert report["status"] == "pass", report["issues"]
     assert len(replay_context.run.cycles) >= 2
     assert replay_context.callback_count == 1
     assert replay_context.session_open_count == 1
@@ -14896,14 +15127,37 @@ def test_generation_cycle_contract_check_discloses_measured_inputs_and_n9_denomi
     assert report["measurement"]["unresolved_by_construction"]
 
 
-def test_generation_cycle_contract_write_refuses_when_n9_is_not_reached() -> None:
-    """The write refuses to mint the artifact before the live N9 predicate is reached."""
+def test_generation_cycle_contract_write_refuses_when_n9_is_not_reached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Loss of the loaded identity blocks even an isolated N9 replay."""
+    observe = generation_cycle_module.observe_n6_deployment_currentness
 
+    def without_loaded_identity(**kwargs: Any) -> Any:
+        return observe(**kwargs).model_copy(
+            update={
+                "status": "not_established",
+                "census_verdict": "UNRUN",
+                "loaded_identity_status": "not_established",
+                "loaded_deployment_identity": None,
+                "loaded_identity_reason_code": "loaded_deployment_identity_not_established",
+                "reason_code": "loaded_deployment_identity_not_established",
+            }
+        )
+
+    monkeypatch.setattr(
+        generation_cycle_module, "observe_n6_deployment_currentness", without_loaded_identity
+    )
     with pytest.raises(contract._N6VerificationReplayUnavailableError) as raised:
         contract.build_contract_json_for_write(REPO_ROOT)
 
     assert raised.value.code == "n9_final_problem_session_not_reached"
     assert raised.value.measurement["callback_attempt_count"] == 0
+    assert raised.value.measurement["session_open_count"] == 0
+    assert (
+        raised.value.measurement["n6_gate_observation"]["deployment_identity_status"]
+        == "not_established"
+    )
 
 
 def test_generation_cycle_contract_owner_refuses_stale_comparison_admission(
@@ -16207,10 +16461,56 @@ def test_n7_candidate_only_proposal_does_not_suppress_scope_fallback() -> None:
     )
 
 
+def test_n5_pins_default_graph_and_plan_before_loading_payload(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Changing a default view cannot redirect a selected JSON read."""
+    from polisyos.core.artifacts import artifact_manifest_profile_sha256
+    from polisyos.core.security.tenant_context import tenant_scope
+
+    witness = _owner_program_graph_n5_witness(tmp_path, income_values=(1000.0, 2000.0))
+    try:
+        with tenant_scope(None, tenant_id="tenant-n5-owner", cell_id="cell-n5-owner"):
+            request = witness.port._build_joint_simulation_request(
+                candidate=witness.candidate,
+                problem=witness.problem,
+            )
+            plan = request.engine_plan[0]
+            refs = (plan.program_graph_ref, plan.exec_plan_ref)
+            assert all(ref.manifest_profile_sha256 is None for ref in refs)
+            pins = {
+                str(ref.artifact_id): artifact_manifest_profile_sha256(
+                    witness.store.get_manifest(ref)
+                )
+                for ref in refs
+            }
+            observed: dict[str, list[str | None]] = {key: [] for key in pins}
+            raw = witness.store.get_raw_manifest_bytes
+
+            def rotating_default(ref: Any, *, manifest_profile_sha256: str | None = None) -> bytes:
+                key = str(getattr(ref, "artifact_id", ref))
+                if key in pins:
+                    selected = manifest_profile_sha256 or getattr(
+                        ref, "manifest_profile_sha256", None
+                    )
+                    if observed[key] and selected != pins[key]:
+                        pytest.fail("N5 resolved a mutable default after selecting the artifact")
+                    observed[key].append(selected)
+                return raw(ref, manifest_profile_sha256=manifest_profile_sha256)
+
+            monkeypatch.setattr(witness.store, "get_raw_manifest_bytes", rotating_default)
+            bound, _ = witness.port._bound_program_plan(request, plan)
+            assert bound.program_store is not None
+            for key, seen in observed.items():
+                assert seen[:2] == [None, pins[key]], (key, seen)
+    finally:
+        witness.store.close()
+
+
 @pytest.mark.parametrize("artifact_role", ["program_graph", "exec_plan", "state_snapshot"])
 def test_owner_program_graph_n5_refuses_profileless_selected_json_semantic_inputs(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     artifact_role: str,
 ) -> None:
     """Each semantic N5 JSON read refuses a present sidecar with its CanonInfo removed."""
@@ -16238,28 +16538,15 @@ def test_owner_program_graph_n5_refuses_profileless_selected_json_semantic_input
         }[artifact_role]
         assert target is not None
         assert target.manifest_profile_sha256 is None
-        target_id = str(target.artifact_id)
-        original_raw_manifest = witness.store.get_raw_manifest_bytes
-        original_manifest = witness.store.get_manifest
-
-        def without_canon_raw(ref: object, *, manifest_profile_sha256: str | None = None) -> bytes:
-            raw = original_raw_manifest(ref, manifest_profile_sha256=manifest_profile_sha256)
-            artifact_id = getattr(ref, "artifact_id", ref)
-            if str(artifact_id) != target_id:
-                return raw
-            payload = json.loads(raw)
-            payload.pop("canon", None)
-            return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-
-        def without_canon_typed(ref: object) -> object:
-            manifest = original_manifest(ref)
-            artifact_id = getattr(ref, "artifact_id", ref)
-            if str(artifact_id) == target_id:
-                return manifest.model_copy(update={"canon": None})
-            return manifest
-
-        monkeypatch.setattr(witness.store, "get_raw_manifest_bytes", without_canon_raw)
-        monkeypatch.setattr(witness.store, "get_manifest", without_canon_typed)
+        # Change the actual disposable manifest so both the bounded wrapper
+        # reader and the ordinary selected JSON reader see the same corruption.
+        store = FileSystemCAS(tmp_path / "owner-runtime-cas")
+        path = store._manifest_path_for_ref(target.artifact_id, None)
+        assert path.resolve().is_relative_to(tmp_path.resolve())
+        assert path.stat().st_nlink == 1
+        payload = json.loads(path.read_bytes())
+        assert payload.pop("canon") is not None
+        path.write_bytes(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode())
         with (
             tenant_scope(None, tenant_id="tenant-n5-owner", cell_id="cell-n5-owner"),
             pytest.raises(CanonicalProfileRefusalError, match="canon_profile_absent"),

@@ -4104,6 +4104,7 @@ def _resolve_pre_n9_batch_owner_binding(
     *,
     admitted_batch: core_contracts.PersistedPreN9AdmittedCandidateBatch,
     promotion_runtime: PromotionRuntime,
+    problem: DesignProblem | None = None,
 ) -> tuple[Any, Any]:
     """Reject a shaped batch before any unrelated confidence-ledger mutation."""
 
@@ -4119,6 +4120,12 @@ def _resolve_pre_n9_batch_owner_binding(
         or aggregate.serialization_status != "current_serialization"
     ):
         raise ValueError("pre_n9_admitted_batch_aggregate_unresolved")
+    if (
+        problem is not None
+        and aggregate.statement.design_problem_binding_content_hash
+        != _semantic_hash("runtime.design_problem", problem)
+    ):
+        raise ValueError("pre_n9_admitted_batch_problem_mismatch")
     denominator = promotion_runtime.context_repository.resolve_denominator(
         denominator_ref=admitted_batch.candidate_denominator_ref
     )
@@ -4370,6 +4377,7 @@ class CanonicalN9PromotionPort:
         aggregate, _denominator = _resolve_pre_n9_batch_owner_binding(
             admitted_batch=admitted_batch,
             promotion_runtime=self._promotion_runtime,
+            problem=problem,
         )
         for admission in admitted_batch.ordered_admissions:
             epoch_projection = self._epoch_n9_evidence_resolver.resolve_verified(
@@ -4402,6 +4410,43 @@ class CanonicalN9PromotionPort:
                 status="not_promoted",
                 reason="confidence_ledger_refused:deployment_identity_mismatch",
             )
+        return self._evaluate_admitted_batch(
+            admitted_batch=admitted_batch,
+            problem=problem,
+            problem_binding=problem_binding,
+            confidence_ledger_session=confidence_ledger_session,
+        )
+
+    def _replay_admitted_batch_for_verification(
+        self,
+        *,
+        admitted_batch: core_contracts.PersistedPreN9AdmittedCandidateBatch,
+        problem: DesignProblem,
+        confidence_ledger_session: ConfidenceLedgerSession,
+    ) -> PromotionPortObservation:
+        """Reopen owner evidence under an isolated ledger without issuing authority."""
+        root = Path(__file__).resolve().parents[4]
+        if self._ledger_root != root:
+            raise ValueError("verification_owner_repo_root_invalid")
+        _require_verification_confidence_ledger_session(confidence_ledger_session, repo_root=root)
+        if admitted_batch is None or self._promotion_runtime is None:
+            raise ValueError("pre_n9_admitted_batch_composition_mismatch")
+        return self._evaluate_admitted_batch(
+            admitted_batch=admitted_batch,
+            problem=problem,
+            problem_binding=N9DesignProblemBinding.from_problem(problem),
+            confidence_ledger_session=confidence_ledger_session,
+        )
+
+    def _evaluate_admitted_batch(
+        self,
+        *,
+        admitted_batch: core_contracts.PersistedPreN9AdmittedCandidateBatch,
+        problem: DesignProblem,
+        problem_binding: N9DesignProblemBinding,
+        confidence_ledger_session: ConfidenceLedgerSession,
+    ) -> PromotionPortObservation:
+        """Share the owner-bound input path while preserving the ledger's provenance."""
         return _run_n9_promotion_port_batch(
             admitted_batch=admitted_batch,
             problem=problem,
@@ -4497,16 +4542,24 @@ def _run_n9_promotion_port_batch(
     open_world_gates: tuple[OpenWorldRiskPromotionGate | None, ...]
     if admitted_batch is not None:
         if (
-            verification
-            or promotion_runtime is None
+            promotion_runtime is None
             or epoch_n9_evidence_resolver is None
+            or epoch_n9_evidence_resolver is not promotion_runtime.epoch_n9_evidence_resolver
             or summaries
         ):
             raise ValueError("pre_n9_admitted_batch_composition_mismatch")
         aggregate, _denominator = _resolve_pre_n9_batch_owner_binding(
             admitted_batch=admitted_batch,
             promotion_runtime=promotion_runtime,
+            problem=problem,
         )
+        if verification:
+            owner_root = Path(__file__).resolve().parents[4]
+            _require_verification_confidence_ledger_session(
+                confidence_ledger_session, repo_root=owner_root
+            )
+        if problem_binding != N9DesignProblemBinding.from_problem(problem):
+            raise ValueError("pre_n9_admitted_batch_problem_mismatch")
         resolved_summaries: list[CandidateSummary] = []
         resolved_epoch: list[core_contracts.EpochValidityN9Projection] = []
         resolved_open_world: list[OpenWorldRiskPromotionGate] = []

@@ -654,9 +654,9 @@ def test_execute_api_loader_rejects_selected_program_version_drift(tmp_path) -> 
         ],
     )
 
-    def persist(version: str) -> ArtifactRef:
+    def persist(version: str, payload: ProgramGraph = graph) -> ArtifactRef:
         return store.put_json(
-            graph.to_artifact_payload(),
+            payload.to_artifact_payload(),
             PutOptions(
                 kind=ProgramGraph.ARTIFACT_KIND,
                 media_type=ProgramGraph.ARTIFACT_MEDIA_TYPE,
@@ -676,6 +676,18 @@ def test_execute_api_loader_rejects_selected_program_version_drift(tmp_path) -> 
         match="canon_profile_typed_artifact_schema_version_mismatch",
     ):
         _load_model(store, ref, ProgramGraph)
+
+    legacy = ProgramGraph(ir_ref=_dummy_ir_ref())
+    current_legacy = persist(legacy.artifact_schema_version, legacy)
+    assert _load_model(store, current_legacy, ProgramGraph) == legacy
+    mismatched = persist(graph.artifact_schema_version, legacy)
+    assert mismatched.artifact_id == current_legacy.artifact_id
+    assert mismatched.manifest_profile_sha256 != current_legacy.manifest_profile_sha256
+    with pytest.raises(
+        CanonicalProfileRefusalError,
+        match="canon_profile_typed_artifact_schema_version_mismatch",
+    ):
+        _load_model(store, mismatched, ProgramGraph)
 
 
 def test_execute_selected_basis_loads_trinity_through_ir_owner_reader(tmp_path) -> None:

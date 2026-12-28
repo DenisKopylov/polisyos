@@ -176,6 +176,7 @@ def test_solver_prerequisite_is_declared_not_ambient(
     expected_names = {
         "test_effect_exact_or_bounded_entailment_satisfies_without_minting",
         "test_production_n9_port_persists_effect_but_refuses_contract_only_cg2",
+        "test_verification_n9_port_replays_effect_but_refuses_contract_only_cg2",
         "test_promotion_history_remains_readable_after_exact_v3_to_v6_reissue",
     }
     declared_names = {
@@ -196,7 +197,7 @@ def test_solver_prerequisite_is_declared_not_ambient(
             if mark.name == "parametrize"
         )
         declared_node_count += len(parametrizations[0].args[1]) if parametrizations else 1
-    assert declared_node_count == 4
+    assert declared_node_count == 5
 
     def _missing_cp_sat(name: str, package: str | None = None) -> object:
         del package
@@ -245,12 +246,23 @@ importlib.import_module = _without_cp_sat
     )
     node_id = (
         "tests/unit/runtime/quality/test_promotion_sequence.py::"
-        "test_production_n9_port_persists_effect_but_refuses_contract_only_cg2"
+        "test_verification_n9_port_replays_effect_but_refuses_contract_only_cg2"
     )
     timeout_seconds = 120.0
     try:
         result = subprocess.run(  # noqa: S603 - local pytest probe plugin.
-            [sys.executable, "-m", "pytest", node_id, "-q", "-rs"],
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-o",
+                "addopts=",
+                "-p",
+                "no:cacheprovider",
+                node_id,
+                "-q",
+                "-rs",
+            ],
             cwd=REPO_ROOT,
             env=environment,
             check=False,
@@ -5706,16 +5718,24 @@ def test_owned_source_selection_reaches_default_controller_and_real_n9_writers(
     )
     controller = generation_cycle_module.GenerationCycleController(
         promotion_runtime=runtime,
+        measurement_root_execution_binding=owner.measurement_execution_binding,
         repo_root=REPO_ROOT,
     )
     assert controller._source_repository is None
     monkeypatch.setattr(promotion_sequence_module, "_legacy_policy_promotion_callers", lambda _: ())
-    observation = controller._promotion_port(
+    _assert_production_n9_refuses_unappointed_issuer(
+        controller._promotion_port,
         admitted_batch=admitted,
         problem=owner.problem,
-        deployment_identity=_canonical_loaded_deployment_identity(),
     )
-    receipt = CanonicalPromotionReceipt.model_validate(observation.receipts[0])
+    observation, _session, receipts = _replay_admitted_batch_for_verification(
+        controller._promotion_port,
+        admitted_batch=admitted,
+        problem=owner.problem,
+    )
+    assert observation.reason == "verification_n9_sequence_non_consumer"
+    assert len(receipts) == 1
+    receipt = receipts[0]
     independence = next(
         row
         for row in receipt.obligations
@@ -5728,7 +5748,7 @@ def test_owned_source_selection_reaches_default_controller_and_real_n9_writers(
         else PromotionObligationStatus.SCOPE_INSUFFICIENT
     )
     assert independence.status == expected
-    assert measurement.status == expected
+    assert measurement.status == expected, measurement.detail
     source_refs = tuple(
         ref
         for ref in receipt.owner_projection.producer_root_refs
@@ -5740,18 +5760,6 @@ def test_owned_source_selection_reaches_default_controller_and_real_n9_writers(
     assert persisted["unresolved_by_construction"]
     assert persisted["status"] == (
         "selected" if selection_matches else "unresolved_by_construction"
-    )
-    assert (
-        validate_canonical_promotion_receipt(
-            receipt,
-            repo_root=REPO_ROOT,
-            candidate_summary=summary,
-            design_problem=owner.problem,
-            open_world_resolver=runtime.resolver,
-            epoch_validity_resolver=runtime.epoch_n9_evidence_resolver,
-            promotion_evidence_resolver=controller._promotion_evidence_resolver,
-        )
-        == ()
     )
     assert receipt.consumer_promotable is False
     context = controller._promotion_source_context(summary, owner.problem)
@@ -5962,6 +5970,66 @@ def test_effect_exact_or_bounded_entailment_satisfies_without_minting(
     assert row.owner_ref.endswith("persist_effect_obligation")
 
 
+def test_verification_n9_port_replays_and_consumes_dependent_independence_evidence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        promotion_sequence_module,
+        "_legacy_policy_promotion_callers",
+        lambda repo_root: (),
+    )
+    from tests.unit.runtime.quality.test_generation_cycle import (
+        _positive_epoch_admitted_batch,
+        _problem,
+    )
+
+    runtime = PromotionRuntime(store=FileSystemCAS(tmp_path / "cas"))
+    problem = _problem(f"n9_independence_writer_{uuid4().hex}")
+    summary = _summary()
+    admitted_batch = _positive_epoch_admitted_batch(
+        runtime=runtime,
+        problem=problem,
+        summaries=(summary,),
+    )
+    port = CanonicalN9PromotionPort(
+        context_provider=lambda _summary, _problem: {
+            "effective_independence_writer_input": {
+                "evidence_lines": (
+                    _independence_line("publication-1", primary_source="journal"),
+                    _independence_line("publication-2", primary_source="working-paper"),
+                ),
+                "portfolio_designs": (_independence_portfolio_design(),),
+                "graph_id": "effective-independence:n9-production-dependent",
+            }
+        },
+        promotion_runtime=runtime,
+        epoch_n9_evidence_resolver=runtime.epoch_n9_evidence_resolver,
+        repo_root=REPO_ROOT,
+    )
+
+    observation, _session, receipts = _replay_admitted_batch_for_verification(
+        port,
+        admitted_batch=admitted_batch,
+        problem=problem,
+    )
+    assert observation.reason == "verification_n9_sequence_non_consumer"
+    assert len(receipts) == 1
+    receipt = receipts[0]
+    independence = next(
+        item
+        for item in receipt.obligations
+        if item.source_obligation_ref.endswith("#effective_independence")
+    )
+
+    assert independence.status == PromotionObligationStatus.FAILED
+    assert "dependent_evidence_collapsed" in independence.detail
+    assert any(
+        item.artifact_type == "N9EffectiveIndependenceBridge"
+        for item in receipt.owner_projection.producer_root_refs
+    )
+
+
 def test_production_n9_port_persists_and_consumes_dependent_independence_evidence(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -6005,6 +6073,7 @@ def test_production_n9_port_persists_and_consumes_dependent_independence_evidenc
         problem=problem,
         deployment_identity=_canonical_loaded_deployment_identity(),
     )
+    assert observation.receipts, observation.reason
     assert len(observation.receipts) == 1, observation.reason
     receipt = CanonicalPromotionReceipt.model_validate(observation.receipts[0])
     independence = next(
@@ -6296,6 +6365,7 @@ def test_production_n9_port_persists_and_consumes_measurement_root_evidence(
         promotion_runtime=runtime,
         measurement_catalog=owner.graph,
         measurement_providers=owner.providers,
+        execution_scope_binding=owner.measurement_execution_binding,
         epoch_n9_evidence_resolver=runtime.epoch_n9_evidence_resolver,
         repo_root=REPO_ROOT,
     )
@@ -6305,10 +6375,11 @@ def test_production_n9_port_persists_and_consumes_measurement_root_evidence(
         problem=problem,
         deployment_identity=_canonical_loaded_deployment_identity(),
     )
+    assert observation.receipts, observation.reason
     receipt = CanonicalPromotionReceipt.model_validate(observation.receipts[0])
     measurement = _obligation(receipt, PromotionObligationClass.MEASUREMENT)
 
-    assert measurement.status == PromotionObligationStatus.SATISFIED
+    assert measurement.status == PromotionObligationStatus.SATISFIED, measurement.detail
     assert envelope.payload_ref in measurement.evidence_refs
     assert any(
         item.artifact_type == "N9MeasurementRootBridge"
@@ -6324,6 +6395,115 @@ def test_production_n9_port_persists_and_consumes_measurement_root_evidence(
             promotion_evidence_resolver=port.promotion_evidence_resolver,
         )
         == ()
+    )
+
+
+def test_verification_n9_port_replays_and_consumes_measurement_root_evidence(
+    fabric_measurement_owner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        promotion_sequence_module,
+        "_legacy_policy_promotion_callers",
+        lambda repo_root: (),
+    )
+    from tests.unit.runtime.quality.test_generation_cycle import (
+        _positive_epoch_admitted_batch,
+    )
+
+    owner = fabric_measurement_owner
+    runtime = PromotionRuntime(store=owner.store)
+    envelope = _fabric_measurement_envelope(owner, selected_plan=owner.plan)
+    problem = owner.problem
+    summary = _summary()
+    admitted_batch = _positive_epoch_admitted_batch(
+        runtime=runtime,
+        problem=problem,
+        summaries=(summary,),
+    )
+    port = CanonicalN9PromotionPort(
+        context_provider=lambda _summary, _problem: {
+            "measurement_root_writer_input": {"envelope": envelope}
+        },
+        promotion_runtime=runtime,
+        measurement_catalog=owner.graph,
+        measurement_providers=owner.providers,
+        execution_scope_binding=owner.measurement_execution_binding,
+        epoch_n9_evidence_resolver=runtime.epoch_n9_evidence_resolver,
+        repo_root=REPO_ROOT,
+    )
+
+    observation, _session, receipts = _replay_admitted_batch_for_verification(
+        port,
+        admitted_batch=admitted_batch,
+        problem=problem,
+    )
+    assert observation.reason == "verification_n9_sequence_non_consumer"
+    assert len(receipts) == 1
+    receipt = receipts[0]
+    measurement = _obligation(receipt, PromotionObligationClass.MEASUREMENT)
+
+    assert measurement.status == PromotionObligationStatus.SATISFIED, measurement.detail
+    assert envelope.payload_ref in measurement.evidence_refs
+    assert any(
+        item.artifact_type == "N9MeasurementRootBridge"
+        for item in receipt.owner_projection.producer_root_refs
+    )
+
+
+@_requires_cp_sat
+def test_verification_n9_port_replays_effect_but_refuses_contract_only_cg2(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        promotion_sequence_module,
+        "_legacy_policy_promotion_callers",
+        lambda repo_root: (),
+    )
+    from tests.unit.runtime.quality.test_generation_cycle import (
+        _positive_epoch_admitted_batch,
+        _problem,
+    )
+
+    runtime = PromotionRuntime(store=FileSystemCAS(tmp_path / "cas"))
+    problem = _problem(f"n9_effect_writer_{uuid4().hex}")
+    summary = _summary()
+    admitted_batch = _positive_epoch_admitted_batch(
+        runtime=runtime,
+        problem=problem,
+        summaries=(summary,),
+    )
+    fixture_input = _promotion_input()
+    reference = fixture_input.credal_reference
+    decision = fixture_input.grounding_decision_certificate
+    assert reference is not None and decision is not None
+    port = CanonicalN9PromotionPort(
+        context_provider=lambda _summary, _problem: {
+            "credal_reference": reference,
+            "grounding_decision_certificate": decision,
+            "effect_obligation_writer_input": _effect_writer_input(fixture_input),
+        },
+        promotion_runtime=runtime,
+        epoch_n9_evidence_resolver=runtime.epoch_n9_evidence_resolver,
+        repo_root=REPO_ROOT,
+    )
+
+    observation, _session, receipts = _replay_admitted_batch_for_verification(
+        port,
+        admitted_batch=admitted_batch,
+        problem=problem,
+    )
+    assert observation.reason == "verification_n9_sequence_non_consumer"
+    assert len(receipts) == 1
+    receipt = receipts[0]
+    effect = _obligation(receipt, PromotionObligationClass.EFFECT)
+
+    assert effect.status == PromotionObligationStatus.FAILED
+    assert "effect_binding_authority_not_established" in effect.detail
+    assert any(
+        item.artifact_type == "N9EffectObligationBridge"
+        for item in receipt.owner_projection.producer_root_refs
     )
 
 
@@ -6370,6 +6550,7 @@ def test_production_n9_port_persists_effect_but_refuses_contract_only_cg2(
         problem=problem,
         deployment_identity=_canonical_loaded_deployment_identity(),
     )
+    assert observation.receipts, observation.reason
     receipt = CanonicalPromotionReceipt.model_validate(observation.receipts[0])
     effect = _obligation(receipt, PromotionObligationClass.EFFECT)
 
@@ -6837,6 +7018,60 @@ def test_schedule_slot_is_reserved_before_obligation_outcomes(
     )
 
 
+def test_verification_n9_port_rebinds_every_adaptive_receipt_to_one_final_ledger_head(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(
+        promotion_sequence_module,
+        "_legacy_policy_promotion_callers",
+        lambda repo_root: (),
+    )
+    runtime = PromotionRuntime(store=FileSystemCAS(tmp_path / "cas"))
+    problem_id = f"adaptive_ledger_{uuid4().hex}"
+    from tests.unit.runtime.quality.test_generation_cycle import (
+        _positive_epoch_admitted_batch,
+        _problem,
+    )
+
+    problem = _problem(problem_id)
+    first = _summary()
+    second = first.model_copy(
+        update={
+            "candidate_id": "candidate_n9_second",
+            "content_hash": _hash("8"),
+        }
+    )
+
+    admitted_batch = _positive_epoch_admitted_batch(
+        runtime=runtime,
+        problem=problem,
+        summaries=(first, second),
+    )
+    port = CanonicalN9PromotionPort(
+        repo_root=REPO_ROOT,
+        promotion_runtime=runtime,
+        epoch_n9_evidence_resolver=runtime.epoch_n9_evidence_resolver,
+    )
+    assert port.epoch_validity_resolver is runtime.epoch_n9_evidence_resolver
+    observation, _session, receipts = _replay_admitted_batch_for_verification(
+        port,
+        admitted_batch=admitted_batch,
+        problem=problem,
+    )
+
+    assert observation.reason == "verification_n9_sequence_non_consumer"
+    assert len(receipts) == 2
+    assert len({item.confidence_ledger_head_id for item in receipts}) == 1
+    assert len({item.confidence_ledger_receipt_id for item in receipts}) == 1
+    check_refs = {item.risk_spend.spend_records[0].n11_confidence_ledger_ref for item in receipts}
+    projected_check_refs = {
+        row.check_id for row in receipts[0].confidence_ledger_projection.promotion_rows
+    }
+    assert len(check_refs) == 2
+    assert check_refs <= projected_check_refs
+
+
 def test_n9_port_rebinds_every_adaptive_receipt_to_one_final_ledger_head(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -6878,6 +7113,7 @@ def test_n9_port_rebinds_every_adaptive_receipt_to_one_final_ledger_head(
         problem=problem,
         deployment_identity=_canonical_loaded_deployment_identity(),
     )
+    assert observation.receipts, observation.reason
     receipts = tuple(
         CanonicalPromotionReceipt.model_validate(item) for item in observation.receipts
     )
@@ -6933,11 +7169,17 @@ def test_promotion_context_cannot_supply_open_world_gate(
     )
     assert port.epoch_validity_resolver is runtime.epoch_n9_evidence_resolver
 
+    _assert_production_n9_refuses_unappointed_issuer(
+        port,
+        admitted_batch=admitted_batch,
+        problem=problem,
+    )
+    session = _verification_ledger_session(binding=N9DesignProblemBinding.from_problem(problem))
     with pytest.raises(ValueError, match="promotion_context_cannot_supply_open_world_gate"):
-        port(
+        port._replay_admitted_batch_for_verification(
             admitted_batch=admitted_batch,
             problem=problem,
-            deployment_identity=_canonical_loaded_deployment_identity(),
+            confidence_ledger_session=session,
         )
 
 
@@ -7004,16 +7246,18 @@ def test_promotion_context_cannot_supply_legacy_gate_predicate(
         repo_root=REPO_ROOT,
     )
 
-    def submit_context() -> None:
-        result = port(
+    _assert_production_n9_refuses_unappointed_issuer(
+        port,
+        admitted_batch=admitted_batch,
+        problem=problem,
+    )
+    session = _verification_ledger_session(binding=N9DesignProblemBinding.from_problem(problem))
+    with pytest.raises(ValueError, match="promotion_context_cannot_supply_gate_predicate"):
+        port._replay_admitted_batch_for_verification(
             admitted_batch=admitted_batch,
             problem=problem,
-            deployment_identity=_canonical_loaded_deployment_identity(),
+            confidence_ledger_session=session,
         )
-        pytest.fail(f"gate check not reached: calls={len(calls)}, result={result.reason}")
-
-    with pytest.raises(ValueError, match="promotion_context_cannot_supply_gate_predicate"):
-        submit_context()
     assert len(calls) == 1
 
 
@@ -7073,6 +7317,45 @@ def test_verification_port_never_certifies_candidates() -> None:
     assert receipt.confidence_ledger_projection.authority_provenance == "verification"
     assert receipt.consumer_promotable is False
     assert receipt.non_promotable_reason == "verification_only_replay"
+
+
+def test_verification_admitted_replay_rejects_problem_and_ledger_scope_mismatch(
+    tmp_path: Path,
+) -> None:
+    from tests.unit.runtime.quality.test_generation_cycle import (
+        _positive_epoch_admitted_batch,
+        _problem,
+    )
+
+    runtime = PromotionRuntime(store=FileSystemCAS(tmp_path / "cas"))
+    problem = _problem(f"verification_owner_{uuid4().hex}")
+    other_problem = _problem(f"verification_foreign_{uuid4().hex}")
+    admitted_batch = _positive_epoch_admitted_batch(
+        runtime=runtime,
+        problem=problem,
+        summaries=(_summary(),),
+    )
+    port = CanonicalN9PromotionPort(
+        promotion_runtime=runtime,
+        epoch_n9_evidence_resolver=runtime.epoch_n9_evidence_resolver,
+        repo_root=REPO_ROOT,
+    )
+    foreign_session = _verification_ledger_session(
+        binding=N9DesignProblemBinding.from_problem(other_problem)
+    )
+
+    with pytest.raises(ValueError, match="pre_n9_admitted_batch_problem_mismatch"):
+        port._replay_admitted_batch_for_verification(
+            admitted_batch=admitted_batch,
+            problem=other_problem,
+            confidence_ledger_session=foreign_session,
+        )
+    with pytest.raises(ValueError, match="confidence_ledger_scope_binding_mismatch"):
+        port._replay_admitted_batch_for_verification(
+            admitted_batch=admitted_batch,
+            problem=problem,
+            confidence_ledger_session=foreign_session,
+        )
 
 
 def test_verification_port_requires_loaded_repo_for_non_ledger_owners(
@@ -7870,6 +8153,71 @@ def _verification_ledger_session(
         certificate_resolver=resolver,
         certificate_verifier=verifier,
     )
+
+
+def _assert_production_n9_refuses_unappointed_issuer(
+    port: Any,
+    *,
+    admitted_batch: core_contracts.PersistedPreN9AdmittedCandidateBatch,
+    problem: Any,
+) -> None:
+    observation = port(
+        admitted_batch=admitted_batch,
+        problem=problem,
+        deployment_identity=_canonical_loaded_deployment_identity(),
+    )
+
+    assert observation.status == "not_promoted"
+    assert observation.reason == "confidence_ledger_refused:n6_census_issuer_not_appointed"
+    assert observation.certified_candidate_ids == ()
+    assert observation.receipts == ()
+
+
+def _replay_admitted_batch_for_verification(
+    port: Any,
+    *,
+    admitted_batch: core_contracts.PersistedPreN9AdmittedCandidateBatch,
+    problem: Any,
+) -> tuple[
+    PromotionPortObservation, ConfidenceLedgerSession, tuple[CanonicalPromotionReceipt, ...]
+]:
+    binding = N9DesignProblemBinding.from_problem(problem)
+    session = _verification_ledger_session(binding=binding)
+    observation = port._replay_admitted_batch_for_verification(
+        admitted_batch=admitted_batch,
+        problem=problem,
+        confidence_ledger_session=session,
+    )
+    receipts = tuple(
+        CanonicalPromotionReceipt.model_validate(item) for item in observation.receipts
+    )
+
+    assert observation.status == "not_promoted"
+    assert observation.reason == "verification_n9_sequence_non_consumer"
+    assert observation.certified_candidate_ids == ()
+    assert receipts
+    for receipt in receipts:
+        assert receipt.confidence_ledger_projection.authority_provenance == "verification"
+        assert receipt.promoted is False
+        assert receipt.consumer_promotable is False
+        assert receipt.non_promotable_reason == "verification_only_replay"
+        assert (
+            promotion_sequence_module._validate_canonical_promotion_receipt_for_verification(
+                receipt,
+                repo_root=REPO_ROOT,
+                candidate_summary=receipt.owner_projection.candidate_summary,
+                design_problem=problem,
+                open_world_resolver=port.open_world_resolver,
+                epoch_validity_resolver=port.epoch_validity_resolver,
+                promotion_evidence_resolver=port.promotion_evidence_resolver,
+                confidence_ledger_session=session,
+            )
+            == ()
+        )
+        assert validate_canonical_promotion_receipt(receipt) == (
+            {"code": "confidence_ledger_authority_provenance_invalid"},
+        )
+    return observation, session, receipts
 
 
 def _verify_obligation_receipt(

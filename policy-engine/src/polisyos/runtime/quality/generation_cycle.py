@@ -54,6 +54,7 @@ from pydantic import (
     SerializationInfo,
     SerializerFunctionWrapHandler,
     TypeAdapter,
+    ValidationError,
     field_validator,
     model_serializer,
     model_validator,
@@ -7110,11 +7111,57 @@ class JointSimulationPort:
                 k_world_ref_after=(world_record.content_hash if world_record is not None else None),
                 world_model_record=world_record,
             )
-        request = (
-            request
-            if isinstance(request, JointSimulationRequest)
-            else JointSimulationRequest.model_validate(request)
-        )
+        try:
+            if not isinstance(request, JointSimulationRequest):
+                request = JointSimulationRequest.model_validate(request)
+            if not isinstance(
+                getattr(request, "world_model_record", None), WorldModelRecord
+            ) or not getattr(request, "world_model_record_ref", None):
+                raise WorldModelRecordError("joint_simulation_request_invalid")
+            # A copied/constructed record can retain its old identifiers after
+            # nested facts change. Recheck its contents before trusting either.
+            WorldModelRecord.model_validate(
+                request.world_model_record.model_dump(mode="python", round_trip=True)
+            )
+            request = self._request_with_verified_world_model(
+                request=request,
+                candidate=candidate,
+                problem=problem,
+            )
+            # Do not serialize the whole request. EnginePlan deliberately excludes
+            # live stores, registries and owner refs from its serialized view.
+            fields = dict(request)
+            plans = fields.get("engine_plan")
+            if isinstance(plans, (list, tuple)):
+                fields["engine_plan"] = tuple(
+                    dict(plan) if isinstance(plan, EnginePlan) else plan for plan in plans
+                )
+            request = JointSimulationRequest.model_validate(fields)
+        except WorldModelRecordError as exc:
+            source = (
+                "cycle_substrate_context"
+                if self._cycle_substrate_context is not None
+                else "joint_simulation_request"
+            )
+            return produced(
+                candidate_id=candidate_id,
+                status="simulation_blocked",
+                authority_blockers=(exc.code,),
+                diagnostics={
+                    "port": "N5",
+                    "reason": exc.code,
+                    "world_model_source": source,
+                    "world_model_error": str(exc),
+                },
+            )
+        except ValidationError:
+            code = "joint_simulation_request_invalid"
+            return produced(
+                candidate_id=candidate_id,
+                status="simulation_blocked",
+                authority_blockers=(code,),
+                diagnostics={"port": "N5", "reason": code},
+            )
         selected_program_profile = any(
             plan.program_compilation_ref is not None for plan in request.engine_plan
         )
@@ -7135,29 +7182,6 @@ class JointSimulationPort:
                     authority_blockers=(code,),
                     diagnostics={"port": "N5", "reason": code},
                 )
-        try:
-            request = self._request_with_verified_world_model(
-                request=request,
-                candidate=candidate,
-                problem=problem,
-            )
-        except WorldModelRecordError as exc:
-            source = (
-                "cycle_substrate_context"
-                if self._cycle_substrate_context is not None
-                else "joint_simulation_request"
-            )
-            return produced(
-                candidate_id=candidate_id,
-                status="simulation_blocked",
-                authority_blockers=(exc.code,),
-                diagnostics={
-                    "port": "N5",
-                    "reason": exc.code,
-                    "world_model_source": source,
-                    "world_model_error": str(exc),
-                },
-            )
         if self._artifact_store is None:
             return produced(
                 candidate_id=candidate_id,
@@ -7798,8 +7822,6 @@ class JointSimulationPort:
         plan: EnginePlan,
     ) -> tuple[EnginePlan, WorldStateConsumptionRecord]:
         """Bind one selectable graph plan to the WMR through the tenant store."""
-        from polisyos.core.artifacts import load_core_json_artifact
-
         store = self._artifact_store
         if store is None:
             raise WorldModelRecordError("n5_runtime_store_not_established")
@@ -7876,32 +7898,12 @@ class JointSimulationPort:
                 not in request.world_model_record.simulation_model_ref.program_graph_refs
             ):
                 raise WorldModelRecordError("n5_program_graph_not_wmr_listed")
-        graph_manifest = store.get_manifest(graph_ref)
-        plan_manifest = store.get_manifest(exec_plan_ref)
-        if (
-            graph_manifest.kind != "foundry.program_graph"
-            or graph_manifest.media_type != "application/json"
-            or graph_manifest.artifact_schema is None
-            or graph_manifest.artifact_schema.name != "polisyos.core.ProgramGraph"
-            or graph_manifest.artifact_schema.version not in {"0.2.0", "0.3.0"}
-            or plan_manifest.kind != "foundry.exec_plan"
-            or plan_manifest.media_type != "application/json"
-            or plan_manifest.artifact_schema is None
-            or plan_manifest.artifact_schema.name != "polisyos.core.ExecPlan"
-            or plan_manifest.artifact_schema.version != "0.2.0"
-        ):
-            raise WorldModelRecordError("n5_program_artifact_profile_invalid")
-        loaded_graph = (
-            validate_core_model_json_artifact(ProgramGraph, store, graph_ref)
-            if graph_manifest.artifact_schema.version == "0.3.0"
-            else ProgramGraph.model_validate(load_core_json_artifact(store, graph_ref))
-        )
-        if loaded_graph.schema_version not in {"0.2", "0.3"} or (
-            loaded_graph.schema_version == "0.3"
-            and graph_manifest.artifact_schema.version != "0.3.0"
-        ):
+        # Keep kind, media type, schema and payload on the same selected view,
+        # including when a historical WMR names the mutable default.
+        loaded_graph = validate_core_model_json_artifact(ProgramGraph, store, graph_ref)
+        if loaded_graph.schema_version not in {"0.2", "0.3"}:
             raise WorldModelRecordError("n5_program_graph_payload_version_invalid")
-        loaded_plan = ExecPlan.model_validate(load_core_json_artifact(store, exec_plan_ref))
+        loaded_plan = validate_core_model_json_artifact(ExecPlan, store, exec_plan_ref)
         if loaded_plan.program_ref != graph_ref:
             raise WorldModelRecordError("n5_exec_plan_program_graph_mismatch")
         world_input = consume_world_model_record_for_simulation(request.world_model_record)

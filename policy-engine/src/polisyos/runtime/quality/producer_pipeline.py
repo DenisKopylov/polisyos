@@ -2140,8 +2140,8 @@ def _scholar_requirement_report(
     source_binding_status = "not_established"
     source_bundle = scholar_evidence_bundle
     if source_bytes_store is not None:
-        from polisyos.scholar.search.models import WebEvidenceBundle
-        from polisyos.scholar.search.source_binding import (
+        from polisyos.scholar import (
+            WebEvidenceBundle,
             validate_web_evidence_source_binding,
         )
 

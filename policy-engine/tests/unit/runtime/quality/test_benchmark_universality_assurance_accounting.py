@@ -516,6 +516,10 @@ def test_inaccessible_usage_source_returns_safe_aggregate_with_unknown_cost(tmp_
 
 def test_search_comparison_separates_tool_from_added_search_and_rechecks_readback(tmp_path) -> None:
     """Three open families retain paired tool/search deltas and reject false admissions."""
+    import hashlib
+
+    from polisyos.core.contracts import SelectedArtifactRef
+    from polisyos.core.llm import LLMProducerEvent, LLMProducerOperationBinding, LLMSettlementAck
     from polisyos.runtime.quality.design_axes.universality_assurance import (
         BenchmarkSearchComparisonProtocol,
         BenchmarkSearchResourceBudget,
@@ -611,6 +615,7 @@ def test_search_comparison_separates_tool_from_added_search_and_rechecks_readbac
         task_tool_calls: dict[str, int] | None = None,
         task_outcomes: dict[str, str] | None = None,
         task_ref_overrides: dict[int, str | None] | None = None,
+        physical_attempt_ids: dict[int, str] | None = None,
     ):
         attempts = []
         for attempt_index in range(1, attempt_count + 1):
@@ -644,29 +649,128 @@ def test_search_comparison_separates_tool_from_added_search_and_rechecks_readbac
                 )
                 for event_index in range(model_calls)
             )
+            usage_payload = {
+                "attempt_index": attempt_index,
+                "loop_id": f"d26-open-{arm}-{repeat}",
+                "arm": arm,
+                "repeat_index": repeat if usage_repeat_override is None else usage_repeat_override,
+                "cost_event_ids": [event.event_id for event in events],
+                "task_ref": task_ref,
+                "model_invocations": model_calls,
+                "tool_invocations": attempt_tool_calls,
+                "cas_reads": cas_reads,
+                "cas_writes": cas_writes,
+                "tool_profile_bindings": [
+                    {
+                        "artifact_id": str(ref.artifact_id),
+                        "manifest_profile_sha256": ref.manifest_profile_sha256,
+                    }
+                    for ref in attempt_source_tool_profile_refs
+                ],
+            }
+            physical_attempt_id = (
+                physical_attempt_ids.get(attempt_index)
+                if physical_attempt_ids is not None
+                else None
+            )
+            if physical_attempt_id is not None:
+                assert model_calls == 1
+                physical_payload_sha256 = hashlib.sha256(
+                    f"d26-unit-input:{arm}:{repeat}:{attempt_index}".encode()
+                ).hexdigest()
+
+                def selected(ref):
+                    return SelectedArtifactRef.model_validate(ref.model_dump(mode="python"))
+
+                operation_binding = LLMProducerOperationBinding(
+                    operation_ref=selected(suite_ref),
+                    input_refs=(selected(split_ref),),
+                    input_sha256=f"sha256:{physical_payload_sha256}",
+                    result_schema_ref=selected(rule_ref),
+                    consumer_ref=selected(suite_ref),
+                    permission_ref=selected(split_ref),
+                    profile_id="d26-controlled-unit-profile",
+                    profile_fingerprint=f"sha256:{'a' * 64}",
+                    endpoint_fingerprint=f"sha256:{'b' * 64}",
+                    operation_id=f"d26:{arm}:{repeat}:{attempt_index}",
+                    spend_identity=f"d26:{arm}:{repeat}:{attempt_index}",
+                )
+                provider_event = LLMProducerEvent(
+                    event_id=events[0].event_id,
+                    request_digest=hashlib.sha256(
+                        f"d26-unit-request:{arm}:{repeat}:{attempt_index}".encode()
+                    ).hexdigest(),
+                    response_digest=hashlib.sha256(
+                        f"d26-unit-response:{arm}:{repeat}:{attempt_index}".encode()
+                    ).hexdigest(),
+                    model=protocol.model_revision,
+                    provider="d26-controlled-unit-provider",
+                    amount=events[0].amount,
+                    cost_origin="reported",
+                    operation_binding=operation_binding,
+                    physical_attempt_id=physical_attempt_id,
+                    physical_payload_sha256=physical_payload_sha256,
+                )
+                receipt = LLMSettlementAck(
+                    event_id=provider_event.event_id,
+                    payload_digest=provider_event.payload_digest,
+                    status="committed",
+                    receipts=(f"d26-unit-receipt:{arm}:{repeat}:{attempt_index}",),
+                    durability="ledger",
+                )
+                events = (
+                    AgentPipelineCostEvent(
+                        event_id=provider_event.event_id,
+                        cost_origin=provider_event.cost_origin,
+                        amount=provider_event.amount,
+                        settlement_status=receipt.status,
+                        durability=receipt.durability,
+                        receipts=receipt.receipts,
+                        payload_digest=provider_event.payload_digest,
+                        model=provider_event.model,
+                        provider=provider_event.provider,
+                        control_job_attempt=attempt_index,
+                    ),
+                )
+                usage_payload["cost_event_ids"] = [provider_event.event_id]
+                usage_payload["physical_dispatch_evidence"] = {
+                    "schema_version": "policyos.benchmark_attempt_dispatch_evidence.v1",
+                    "claimed_loop_id": f"d26-open-{arm}-{repeat}",
+                    "claimed_run_mode": BenchmarkSplit.SELECTION.value,
+                    "claimed_task_ref": task_ref,
+                    "claimed_attempt_index": attempt_index,
+                    "claimed_repeat_index": repeat,
+                    "claimed_arm": arm,
+                    "settled_dispatches": [
+                        {
+                            "producer_event": {
+                                "event_id": provider_event.event_id,
+                                "request_digest": provider_event.request_digest,
+                                "response_digest": provider_event.response_digest,
+                                "model": provider_event.model,
+                                "provider": provider_event.provider,
+                                "amount": str(provider_event.amount),
+                                "cost_origin": provider_event.cost_origin,
+                                "kind": provider_event.kind,
+                                "origin_event_id": provider_event.origin_event_id,
+                                "operation_binding": operation_binding.model_dump(mode="json"),
+                                "physical_attempt_id": provider_event.physical_attempt_id,
+                                "physical_payload_sha256": provider_event.physical_payload_sha256,
+                                "structured_response_digest": provider_event.structured_response_digest,
+                            },
+                            "receipt": {
+                                "event_id": receipt.event_id,
+                                "payload_digest": receipt.payload_digest,
+                                "status": receipt.status,
+                                "receipts": list(receipt.receipts),
+                                "durability": receipt.durability,
+                            },
+                        }
+                    ],
+                }
             usage_ref = _put_json(
                 store,
-                {
-                    "attempt_index": attempt_index,
-                    "loop_id": f"d26-open-{arm}-{repeat}",
-                    "arm": arm,
-                    "repeat_index": repeat
-                    if usage_repeat_override is None
-                    else usage_repeat_override,
-                    "cost_event_ids": [event.event_id for event in events],
-                    "task_ref": task_ref,
-                    "model_invocations": model_calls,
-                    "tool_invocations": attempt_tool_calls,
-                    "cas_reads": cas_reads,
-                    "cas_writes": cas_writes,
-                    "tool_profile_bindings": [
-                        {
-                            "artifact_id": str(ref.artifact_id),
-                            "manifest_profile_sha256": ref.manifest_profile_sha256,
-                        }
-                        for ref in attempt_source_tool_profile_refs
-                    ],
-                },
+                usage_payload,
                 kind="benchmark.usage_report",
                 schema_name="tests.BenchmarkUsageReport",
             )
@@ -960,4 +1064,27 @@ def test_search_comparison_separates_tool_from_added_search_and_rechecks_readbac
             store=store,
             protocol_ref=protocol_ref,
             evaluation_refs=[*evaluation_refs[:-1], evaluation_refs[0]],
+        )
+
+    # Synthetic receipts here exercise product identity enforcement only. They are
+    # independent of the factual Gonka attempt inventory checked by the local audit.
+    repeated_physical_attempt = list(evaluation_refs)
+    repeated_physical_id = "d" * 32
+    repeated_physical_attempt[0] = persist_arm(
+        "baseline_no_tool",
+        0,
+        tool_calls=0,
+        physical_attempt_ids={1: repeated_physical_id},
+    )
+    repeated_physical_attempt[2] = persist_arm(
+        "routed_with_tool",
+        0,
+        tool_calls=1,
+        physical_attempt_ids={1: repeated_physical_id},
+    )
+    with pytest.raises(ValueError, match="benchmark_search_physical_attempt_reused"):
+        build_benchmark_search_comparison(
+            store=store,
+            protocol_ref=protocol_ref,
+            evaluation_refs=repeated_physical_attempt,
         )

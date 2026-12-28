@@ -548,8 +548,8 @@ MigrationEnvironment schema SHA-256 `fd2dcc5dbbb643955c8e8a4d22c90bf9a84511df5f1
 
 | Owner input | SHA-256 |
 | --- | --- |
-| schemas/runtime_api_v1.openapi.json | 252682f9519eddb81e7166ef2d67ca573e55541c7f05a9c0c48860a780744657 |
-| src/polisyos/runtime/http/services/human_decision_contracts.py | b01c290e71727836014af69a68554b78559e429da746910e5a8c25760802be1f |
+| schemas/runtime_api_v1.openapi.json | ef43856bc125ee86ed59bb5d8d4858d1ff41d80e387bc4404f7514c56e146222 |
+| src/polisyos/runtime/http/services/human_decision_contracts.py | 521084897fe23670567c19427e83203d098a113a6cf4346fab3566be52ac604e |
 | src/polisyos/runtime/http/routes/human_decisions.py | 841a4e6a0b2d83d05e8f828a3e6c3b967ccac6d8c0cbc7509dc10d5849c5581d |
 | src/polisyos/core/contracts/migration.py | 5bcf417505e49dbec154df377cf57fbff54b60f7c615473923ecbc080eb81f2a |
 | src/polisyos/core/contracts/owned_attempt_anchor.py | 8aac55d69983ad38e99a3bf6de3674a1f227f074d3e077a7734557ab64c30e1b |

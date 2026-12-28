@@ -188,9 +188,9 @@ This is a reviewer projection. The committed Runtime OpenAPI snapshot defines th
 | Resolution time field | resolved_at |
 | Fixed value of `operational_authority` | false |
 
-- OpenAPI snapshot SHA-256 `252682f9519eddb81e7166ef2d67ca573e55541c7f05a9c0c48860a780744657`.
-- Response and referenced components SHA-256 `fc6293fdf3bb251b4642795f66176af6c24aae15fe954387d99c1d45c267f412`.
-- Owning model SHA-256 `b01c290e71727836014af69a68554b78559e429da746910e5a8c25760802be1f`. Route owner SHA-256 `841a4e6a0b2d83d05e8f828a3e6c3b967ccac6d8c0cbc7509dc10d5849c5581d`.
+- OpenAPI snapshot SHA-256 `ef43856bc125ee86ed59bb5d8d4858d1ff41d80e387bc4404f7514c56e146222`.
+- Response and referenced components SHA-256 `c02aae1ecaaf681822fe97b561228d8b848985b074bea6e9bc9683a501a8449e`.
+- Owning model SHA-256 `521084897fe23670567c19427e83203d098a113a6cf4346fab3566be52ac604e`. Route owner SHA-256 `841a4e6a0b2d83d05e8f828a3e6c3b967ccac6d8c0cbc7509dc10d5849c5581d`.
 
 Regenerate these blocks with `uv run --offline python -m tools.quality.validation.check_docs_accuracy --write-contract-docs --repo-root .`.
 
@@ -488,6 +488,40 @@ Regenerate these blocks with `uv run --offline python -m tools.quality.validatio
             "time_rule"
           ],
           "title": "HumanDecisionFiveRightsBinding",
+          "type": "object"
+        },
+        "HumanDecisionFramingRevisionReferenceSurface": {
+          "additionalProperties": false,
+          "description": "Manifest-bound framing revision reference safe for the public projection.",
+          "properties": {
+            "artifact_id": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "title": "Artifact Id",
+              "type": "string"
+            },
+            "kind": {
+              "const": "runtime.quality.problem_framing_revision",
+              "title": "Kind",
+              "type": "string"
+            },
+            "manifest_profile_sha256": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "title": "Manifest Profile Sha256",
+              "type": "string"
+            },
+            "media_type": {
+              "const": "application/json",
+              "title": "Media Type",
+              "type": "string"
+            }
+          },
+          "required": [
+            "artifact_id",
+            "kind",
+            "media_type",
+            "manifest_profile_sha256"
+          ],
+          "title": "HumanDecisionFramingRevisionReferenceSurface",
           "type": "object"
         },
         "HumanDecisionGateReason": {
@@ -805,6 +839,41 @@ Regenerate these blocks with `uv run --offline python -m tools.quality.validatio
             },
             "five_rights_requirements": {
               "$ref": "#/components/schemas/FiveRightsRequirement"
+            },
+            "framing_frame_id": {
+              "anyOf": [
+                {
+                  "maxLength": 120,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Framing Frame Id"
+            },
+            "framing_revision_ref": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/HumanDecisionFramingRevisionReferenceSurface"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "framing_scope_ref": {
+              "anyOf": [
+                {
+                  "pattern": "^sha256:[0-9a-f]{64}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Framing Scope Ref"
             },
             "requested_at": {
               "format": "date-time",

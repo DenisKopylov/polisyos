@@ -237,7 +237,7 @@ Clients reading `policyos.runtime.human_decision_gate.v1` must handle each respo
 
 Reading the gate gives the reviewer a record of the decision. Submitting a decision requires a separate protected operation. Regenerate strict API clients when the response or a referenced component changes.
 
-See the [Runs API reference](runs.md#human-decision-gate-response-contract) for the complete schema. The OpenAPI snapshot has SHA-256 `252682f9519eddb81e7166ef2d67ca573e55541c7f05a9c0c48860a780744657`. The response and its referenced components have SHA-256 `fc6293fdf3bb251b4642795f66176af6c24aae15fe954387d99c1d45c267f412`.
+See the [Runs API reference](runs.md#human-decision-gate-response-contract) for the complete schema. The OpenAPI snapshot has SHA-256 `ef43856bc125ee86ed59bb5d8d4858d1ff41d80e387bc4404f7514c56e146222`. The response and its referenced components have SHA-256 `c02aae1ecaaf681822fe97b561228d8b848985b074bea6e9bc9683a501a8449e`.
 <!-- END POLICYOS GENERATED: human-decision-gate-client-migration -->
 
 ## Capacity reports and reviewed programs

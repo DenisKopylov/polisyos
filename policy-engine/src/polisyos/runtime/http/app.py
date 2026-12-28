@@ -949,6 +949,16 @@ def _install_request_telemetry_middleware(
         matched_route = request.scope.get("route")
         if request_method == "GET" and (
             request_path.startswith("/api/v1/control/admission-attempts/")
+            # Cursors, rankings and comparison failures depend on the reader's
+            # current grants even when two requests use exactly the same URL.
+            or getattr(matched_route, "operation_id", None)
+            in {
+                "list_runs",
+                "get_run_details",
+                "get_run_model_input_use_n5_result",
+                "get_run_compare_candidates",
+                "compare_runs",
+            }
             or getattr(matched_route, "path", None)
             == "/api/v1/debug/runs/{run_id}/nodes/{alias}/simulation-result"
         ):

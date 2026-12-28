@@ -82,6 +82,7 @@ def test_cross_tenant_error_maps_to_forbidden_problem_response() -> None:
 
     assert response.status_code == 403
     payload = response.json()
+    assert response.headers["Cache-Control"] == "no-store"
     assert payload["code"] == "cross_tenant_access_denied"
     assert payload["error"] == "forbidden"
     assert payload["request_id"] == "req-123"

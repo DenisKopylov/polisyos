@@ -27,6 +27,7 @@ def test_compare_runs_returns_comparison_frame_and_quantity_deltas(runtime_api_e
     payload = response.json()
     assert response.headers["X-Temporal-Scope"] == "current"
     assert payload["comparison_frame"]["run_a"] == run_a
+    assert response.headers["Cache-Control"] == "no-store"
     assert payload["comparison_frame"]["run_b"] == run_b
     assert payload["comparison_frame"]["temporal_scope"] is None
     assert payload["comparability"]["status"] in {"compatible", "warning"}
@@ -478,12 +479,14 @@ def test_compare_candidates_respects_tenant_and_reports_comparability(runtime_ap
     payload = response.json()
     candidate_ids = {item["run_id"] for item in payload["candidates"]}
     assert payload["ranking_scope"] == "page"
+    assert response.headers["Cache-Control"] == "no-store"
     assert run_id not in candidate_ids
     assert payload["page"]["count"] == len(candidate_ids)
     assert payload["page"]["total"] >= len(candidate_ids)
     invalid = client.get(f"/api/v1/runs/{run_id}/compare-candidates", params={"cursor": "1"})
     assert invalid.status_code == 400
     assert invalid.json()["code"] == "run_list_cursor_invalid"
+    assert invalid.headers["Cache-Control"] == "no-store"
     assert runtime_api_env["core_run_id_secondary"] in candidate_ids
     assert runtime_api_env["cross_tenant_run_id"] not in candidate_ids
     assert all("comparability" in item for item in payload["candidates"])

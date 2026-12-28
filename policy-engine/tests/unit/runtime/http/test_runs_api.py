@@ -2218,12 +2218,19 @@ def test_get_run_details_returns_normalized_payload(runtime_api_env) -> None:
     assert core_payload["tenant_id"] == runtime_api_env["tenant_a"]
     assert core_payload["execution_profile"] == "governed"
     assert core_payload["control_job_id"] == "job_ctrl_fixture_001"
+    assert core.headers["Cache-Control"] == "no-store"
+    missing = client.get(
+        f"/api/v1/runs/{runtime_api_env['core_run_id']}/model-input-use/missing-action/n5-result"
+    )
+    assert missing.status_code in {403, 404}, missing.text
+    assert missing.headers["Cache-Control"] == "no-store"
     for inventory in ("actions", "observations"):
         stale = client.get(
             f"/api/v1/runs/{runtime_api_env['core_run_id']}",
             params={f"model_input_{inventory}_cursor": "not-a-current-listing"},
         )
         assert stale.status_code == 409, stale.text
+        assert stale.headers["Cache-Control"] == "no-store"
         assert stale.json()["code"] == "run_list_cursor_expired"
         assert "run" not in stale.json()
     assert (
@@ -2626,6 +2633,7 @@ def test_list_runs_cursor_pagination(runtime_api_env, monkeypatch) -> None:
     client = runtime_api_env["client"]
     first_page = client.get("/api/v1/runs?limit=1")
     assert first_page.status_code == 200
+    assert first_page.headers["Cache-Control"] == "no-store"
     first_payload = first_page.json()
     assert first_payload["page"]["count"] == 1
     next_cursor = first_payload["page"]["next_cursor"]
@@ -2647,6 +2655,7 @@ def test_list_runs_cursor_pagination(runtime_api_env, monkeypatch) -> None:
         scoped.setattr(runs_routes, "require_access_scope", changed_roles)
         wrong_role = client.get("/api/v1/runs", params={"limit": 1, "cursor": next_cursor})
         assert wrong_role.status_code == 400
+        assert wrong_role.headers["Cache-Control"] == "no-store"
         assert wrong_role.json()["code"] == "run_list_cursor_invalid"
 
     monkeypatch.setattr(

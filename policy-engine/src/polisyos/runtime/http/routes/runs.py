@@ -9591,11 +9591,6 @@ if router is not None:
                 request, ctx, run
             ),
         )
-        if comparability.blocked_reasons == [
-            "no_overlapping_decision_metrics",
-            "no_compatible_metric_units",
-        ]:
-            response.headers["Cache-Control"] = "no-store"
         record_data_access_audit(
             request,
             resource_id=f"{run_a_id}:{run_b_id}",

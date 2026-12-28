@@ -231,6 +231,9 @@ def _response_for_problem(payload: RuntimeApiProblem, *, status_code: int) -> _R
             status_code=status_code,
             content=content,
             media_type="application/problem+json",
+            # Failures can include request and tenant context. Some are emitted
+            # before routing, so a route-specific cache policy cannot cover them.
+            headers={"Cache-Control": "no-store"},
         ),
     )
 

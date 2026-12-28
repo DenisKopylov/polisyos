@@ -50,6 +50,34 @@ def test_parametric_probe_uses_selected_dimensions_and_format(tokens: int) -> No
     assert _probe_answer_failure(request, too_long) == "json_schema"
 
 
+@pytest.mark.parametrize("padding_bytes", [0, 1, 2, 3, 4, 503])
+def test_context_probe_distinguishes_token_density_at_same_wire_size(padding_bytes: int) -> None:
+    """A word probe cannot reuse an approval for a different byte stream."""
+    config = GatewayLLMConfig(base_url="https://example.invalid/v1", api_key="")
+    digits = ContextProbeProfile(
+        max_completion_tokens=853, padding_bytes=padding_bytes, concise=False
+    )
+    assert "padding_pattern" not in digits.model_dump()
+    words = digits.model_copy(update={"padding_pattern": "words"})
+    assert ContextProbeProfile.model_validate_json(words.model_dump_json()) == words
+
+    def sample(profile: ContextProbeProfile) -> dict:
+        return config.synthetic_context_probe(
+            ("span-1", "span-2"), profile="parametric", spec=profile, max_request_bytes=4096
+        )
+
+    first, second = sample(digits), sample(words)
+    assert len(first["user"]) == len(second["user"])
+    assert first["response_format"] == second["response_format"]
+    assert json.loads(second["user"])["padding"] == ("pad " * padding_bytes)[:padding_bytes]
+    assert (
+        config.completion_input_sha256(model_name="model", request=first)
+        == config.completion_input_sha256(model_name="model", request=second)
+    ) is (padding_bytes == 0)
+    with pytest.raises(ValueError):
+        sample(words.model_copy(update={"padding_pattern": "custom"}))
+
+
 def test_parametric_probe_rejects_unvalidated_or_mixed_profiles() -> None:
     """Copied profiles cannot smuggle invalid limits or arbitrary requests."""
     config = GatewayLLMConfig(base_url="https://example.invalid/v1", api_key="")

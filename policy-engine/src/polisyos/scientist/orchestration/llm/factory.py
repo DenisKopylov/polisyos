@@ -537,8 +537,12 @@ class GatewayLLMConfig:
             spec = ContextProbeProfile.model_validate(spec.model_dump(mode="python"))
             if spec.padding_bytes > max_request_bytes:
                 raise ValueError("gateway_context_probe_profile_invalid")
-            unit, padding, ceiling = "0,", spec.padding_bytes // 2, spec.max_completion_tokens
-            padding_suffix = "0" if spec.padding_bytes % 2 else ""
+            # Compare word-like and punctuation-heavy inputs at an exact byte
+            # budget. Neither pattern implies a token count for the receiver.
+            unit = "pad " if spec.padding_pattern == "words" else "0,"
+            padding, remainder = divmod(spec.padding_bytes, len(unit))
+            padding_suffix = unit[:remainder]
+            ceiling = spec.max_completion_tokens
             concise = spec.concise
         elif (
             isinstance(profile, str)

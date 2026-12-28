@@ -53,6 +53,9 @@ class ContextProbeProfile(BaseModel):
     schema_version: Literal["policyos.context_probe.v1"] = "policyos.context_probe.v1"
     max_completion_tokens: int = Field(gt=0)
     padding_bytes: int = Field(ge=0)
+    padding_pattern: Literal["digits", "words"] = Field(
+        default="digits", exclude_if=lambda value: value == "digits"
+    )
     concise: bool
     output_profile: ContextOutputProfile | None = Field(
         default=None, exclude_if=lambda v: v is None

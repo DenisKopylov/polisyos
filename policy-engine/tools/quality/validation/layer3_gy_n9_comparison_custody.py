@@ -253,7 +253,50 @@ def _reconcile_frozen_contract(
     identity_fields = _COMPARISON_IDENTITY_FIELDS | {"contract_content_hash"}
     frozen_body = {key: value for key, value in frozen.items() if key not in identity_fields}
     live_body = {key: value for key, value in live.items() if key not in identity_fields}
-    reconciled = plan.preserve_admitted_blocks(frozen_body, live_body)
+    try:
+        reconciled = plan.preserve_admitted_blocks(frozen_body, live_body)
+    except ValueError as exc:
+        # A completed, owner-verified comparison can refuse equivalence even
+        # when the admission manifest itself is unchanged. Do not relabel a
+        # missing owner, malformed record or failed live replay as such a verdict.
+        if (
+            exc.args != ("promotion_legacy_comparison_semantic_mismatch",)
+            or not isinstance(exc.__cause__, ValueError)
+            or exc.__cause__.args
+            not in (
+                ("current_governing_projection_drift",),
+                ("migrated_semantic_projection_drift",),
+            )
+            or frozen.get("comparison_admission_manifest") != plan.manifest
+            or live.get("comparison_admission_manifest") != plan.manifest
+            or not _live_plan_has_exact_owner_proofs(live, plan)
+            or live.get("contract_content_hash") != _contract_content_hash(live)
+            or _comparison_identity_issues(frozen)
+            or _comparison_identity_issues(live)
+        ):
+            raise
+        changed = []
+        for entry in plan.entries:
+            (key,) = entry.path
+            old_view = entry.projector(frozen_body[key])
+            new_view = entry.projector(live_body[key])
+            if old_view != new_view:
+                changed.append(key)
+        if not changed:
+            raise
+        raise _PromotionContractReconciliationDriftError(
+            "promotion_legacy_comparison_semantic_mismatch",
+            details={
+                "stage": (
+                    "governing_projection"
+                    if exc.__cause__.args[0] == "current_governing_projection_drift"
+                    else "migrated_semantic_projection"
+                ),
+                "owner_refusal": exc.__cause__.args[0],
+                "changed_receipts": sorted(changed),
+                "compared_receipts": sorted(path[0] for path in _N9_COMPARISON_RECEIPT_PATHS),
+            },
+        ) from exc
     if not isinstance(reconciled, dict):  # pragma: no cover - mapping inputs
         raise ValueError("promotion_contract_comparison_projection_invalid")
     _set_comparison_identity(reconciled, plan)

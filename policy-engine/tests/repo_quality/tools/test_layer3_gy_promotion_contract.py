@@ -808,6 +808,50 @@ def test_n9_new_input_epoch_reissue_removal_keeps_the_ordinary_owner_strict(
     assert output.read_bytes() == historical
 
 
+def test_n9_same_manifest_refusal_keeps_the_selected_history_and_requires_owner_proofs(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    live_credal_epoch_comparison: tuple[dict[str, Any], checker.GyComparisonProjectionPlan],
+) -> None:
+    """A v3 catalog replay cannot silently substitute for a selected v2 reference."""
+    historical = (POLICY_ENGINE_ROOT / checker.OUTPUT_PATH).read_bytes()
+    path = tmp_path / "selected.json"
+    path.write_bytes(historical)
+    monkeypatch.setattr(checker, "OUTPUT_PATH", str(path))
+    original, plan = live_credal_epoch_comparison
+    live = copy.deepcopy(original)
+    checker._finalize_contract_payload(live, plan)
+    frozen = json.loads(historical)
+    assert frozen["comparison_admission_manifest"] == live["comparison_admission_manifest"]
+    assert checker.validate_payload(live)["status"] == "pass"
+    with pytest.raises(checker._PromotionContractReconciliationDriftError) as refusal:
+        checker._reconcile_frozen_contract(POLICY_ENGINE_ROOT, live, plan)
+    assert refusal.value.code == "promotion_legacy_comparison_semantic_mismatch"
+    details = refusal.value.details
+    assert details["stage"] == "governing_projection"
+    assert details["owner_refusal"] == "current_governing_projection_drift"
+    assert len(details["compared_receipts"]) == 3
+    assert "contract_lane_anytime_refusal" in details["changed_receipts"]
+    assert "non_promotable_contract_stamp" in details["changed_receipts"]
+    assert path.read_bytes() == historical
+
+    wrong_rule = copy.deepcopy(live)
+    wrong_rule["comparison_rule_version"] = "unrecognized"
+    wrong_rule["contract_content_hash"] = checker._contract_content_hash(wrong_rule)
+    with pytest.raises(ValueError) as malformed:
+        checker._reconcile_frozen_contract(POLICY_ENGINE_ROOT, wrong_rule, plan)
+    assert not isinstance(malformed.value, checker._PromotionContractReconciliationDriftError)
+
+    # Absent owner evidence must not be described as a completed comparison.
+    incomplete = replace(
+        plan, entries=(replace(plan.entries[0], producer_proof=None), *plan.entries[1:])
+    )
+    with pytest.raises(ValueError) as missing:
+        checker._reconcile_frozen_contract(POLICY_ENGINE_ROOT, live, incomplete)
+    assert not isinstance(missing.value, checker._PromotionContractReconciliationDriftError)
+    assert path.read_bytes() == historical
+
+
 def test_n9_reissue_predicate_accepts_only_complete_v3_to_v6_transition() -> None:
     receipt_keys = (
         "contract_lane_anytime_refusal",

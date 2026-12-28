@@ -518,7 +518,10 @@ def validate(repo_root: Path, *, recorded_source: bool = False) -> dict[str, Any
                     "was not run and no reconciliation result was reached."
                 )
                 finding_coverage = "frozen artifact JSON syntax only"
-            elif "promotion_comparison_admission_manifest_drift" in issue_codes:
+            elif issue_codes & {
+                "promotion_comparison_admission_manifest_drift",
+                "promotion_legacy_comparison_semantic_mismatch",
+            }:
                 verdict_scope = (
                     "Frozen artifact validation and the canonical owner replay reached a "
                     "typed owner reconciliation refusal; byte equality was not established."
@@ -1009,6 +1012,8 @@ def _write_recorded_current_contract(repo_root: Path, output: Path) -> dict[str,
                 "status": "refused",
                 "issue": error.code,
                 "stage": error.details.get("stage"),
+                "changed_receipts": error.details.get("changed_receipts"),
+                "compared_receipts": error.details.get("compared_receipts"),
             }
         else:
             historical_reconciliation = {"status": "reconciled"}

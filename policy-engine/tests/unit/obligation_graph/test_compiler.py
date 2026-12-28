@@ -16,6 +16,7 @@ from polisyos.obligation_graph import (
     FacetSnapshot,
     GovernedObligationRule,
     ObligationCandidateInput,
+    ObligationGraph,
     ObligationGraphCompileError,
     PriorityClass,
     SourceClass,
@@ -35,6 +36,23 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 NOW = datetime(2026, 5, 23, 12, 0, tzinfo=UTC)
+
+
+def _assert_unestablished_source(graph: ObligationGraph) -> None:
+    """Keep source-less bundle selection visible without granting closeout authority."""
+    assert graph.schema_version == "policyos.obligation_graph.v2"
+    assert graph.contract_id == "policy_design_case.obligation_graph.v2"
+    assert graph.source_basis_status == "not_established"
+    assert graph.blocking_frontier == ()
+    selected_ids = {bundle.bundle_id for bundle in graph.candidate_frontier}
+    source_deferred_ids = [
+        record.bundle_id
+        for record in graph.deferred_or_rejected
+        if record.reason == "facet_source_not_established"
+    ]
+    assert set(source_deferred_ids) == selected_ids
+    assert len(source_deferred_ids) == len(selected_ids)
+    assert "obligation_frontier_selection" in graph.authority_boundary["may_not_use_for"]
 
 
 def _facet() -> FacetSnapshot:
@@ -97,6 +115,28 @@ def _candidate(
     )
 
 
+def test_empty_graph_marks_all_undefined_telemetry_as_not_measured() -> None:
+    graph = compile_obligation_graph(
+        run_id="run-empty-telemetry",
+        facets=(_facet(),),
+        generated_at=NOW,
+    )
+
+    _assert_unestablished_source(graph)
+    assert graph.candidate_ledger == ()
+    assert graph.bundle_ledger == ()
+    assert graph.candidate_frontier == ()
+    assert graph.deferred_or_rejected == ()
+    for metric in (
+        "silent_drop_rate",
+        "candidate_to_blocking_ratio",
+        "llm_authority_leakage_rate",
+        "deferred_visibility_rate",
+        "rejected_reason_coverage",
+    ):
+        assert graph.telemetry[metric] is None
+
+
 def test_llm_burst_stays_candidate_only_and_collapses_to_one_visible_bundle() -> None:
     llm_candidates = tuple(
         _candidate(
@@ -122,15 +162,19 @@ def test_llm_burst_stays_candidate_only_and_collapses_to_one_visible_bundle() ->
     assert graph.bundle_ledger[0].child_count == 120
     assert graph.bundle_ledger[0].active is True
     assert SourceClass.LLM_CANDIDATE in graph.bundle_ledger[0].source_classes
-    assert graph.blocking_frontier == ()
+    _assert_unestablished_source(graph)
+    assert graph.candidate_frontier == ()
     assert graph.deferred_or_rejected[0].reason == "source_ceiling_candidate_not_blocking"
     assert graph.deferred_or_rejected[0].owner == "team-runtime-quality"
     assert graph.deferred_or_rejected[0].reopen_trigger
     assert graph.telemetry["silent_drop_rate"] == 0.0
-    assert graph.telemetry["llm_authority_leakage_rate"] == 0.0
+    assert graph.telemetry["candidate_to_blocking_ratio"] is None
+    assert graph.telemetry["llm_authority_leakage_rate"] is None
 
 
-def test_frontier_promotes_lexicographic_winners_and_keeps_budget_deferrals_visible() -> None:
+def test_candidate_frontier_selects_lexicographic_winners_and_keeps_budget_deferrals_visible() -> (
+    None
+):
     rule = GovernedObligationRule(
         rule_id="rule:legal-competence",
         rule_family="legal",
@@ -191,11 +235,12 @@ def test_frontier_promotes_lexicographic_winners_and_keeps_budget_deferrals_visi
         generated_at=NOW,
     )
 
-    assert [item.priority_class for item in graph.blocking_frontier] == [
+    _assert_unestablished_source(graph)
+    assert [item.canonical_priority for item in graph.candidate_frontier] == [
         PriorityClass.AUTHORITY_LEVEL_MANDATORY,
         PriorityClass.MANDATORY,
     ]
-    assert len(graph.blocking_frontier) == 2
+    assert len(graph.candidate_frontier) == 2
     freshness_bundle = next(
         bundle for bundle in graph.bundle_ledger if bundle.remedy_path == "source_freshness"
     )
@@ -272,8 +317,9 @@ def test_structured_facet_pattern_rules_promote_vertical_metadata_to_frontier() 
         intent_text="Ukraine wartime MSME credit support",
     )
 
-    assert len(graph.blocking_frontier) == 1
-    item = graph.blocking_frontier[0]
+    _assert_unestablished_source(graph)
+    assert len(graph.candidate_frontier) == 1
+    item = graph.candidate_frontier[0]
     assert item.bundle_key.remedy_path == (
         "program_evaluation_or_counterfactual_credit_additionality"
     )
@@ -330,7 +376,8 @@ def test_structured_facet_pattern_rule_does_not_match_without_claim_text_fallbac
         intent_text="UK levelling up competitive capital grant fund",
     )
 
-    assert graph.blocking_frontier == ()
+    _assert_unestablished_source(graph)
+    assert graph.candidate_frontier == ()
 
 
 def test_llm_critic_consensus_enters_frontier_at_review_required_ceiling() -> None:
@@ -348,9 +395,15 @@ def test_llm_critic_consensus_enters_frontier_at_review_required_ceiling() -> No
         generated_at=NOW,
     )
 
-    assert graph.blocking_frontier[0].priority_class == PriorityClass.REVIEW_REQUIRED
+    _assert_unestablished_source(graph)
+    assert graph.candidate_frontier[0].canonical_priority == PriorityClass.REVIEW_REQUIRED
     assert graph.candidate_ledger[0].ceiling_reason == (
         "llm_critic_consensus_review_required_ceiling"
+    )
+    assert any(
+        record.bundle_id == graph.candidate_frontier[0].bundle_id
+        and record.reason == "facet_source_not_established"
+        for record in graph.deferred_or_rejected
     )
 
 
@@ -385,12 +438,13 @@ def test_compiler_consumes_policy_grammar_case_and_governed_rule_catalog() -> No
         complexity_budget=ComplexityBudget(max_frontier_items=8),
     )
 
+    _assert_unestablished_source(graph)
     assert graph.candidate_ledger
     assert graph.bundle_ledger
-    assert graph.blocking_frontier
+    assert graph.candidate_frontier
     assert {entry.source_class for entry in graph.candidate_ledger} == {SourceClass.GOVERNED_RULE}
     assert all(
-        item.source_classes == (SourceClass.GOVERNED_RULE,) for item in graph.blocking_frontier
+        item.source_classes == (SourceClass.GOVERNED_RULE,) for item in graph.candidate_frontier
     )
 
 
@@ -410,7 +464,8 @@ def test_legal_requirement_needs_competence_time_scope_proof_for_authority_promo
         generated_at=NOW,
     )
 
-    assert graph.blocking_frontier == ()
+    _assert_unestablished_source(graph)
+    assert graph.candidate_frontier == ()
     assert graph.deferred_or_rejected[0].reason == "legal_requirement_proof_missing"
     assert graph.bundle_ledger[0].canonical_priority == PriorityClass.REVIEW_REQUIRED
 
@@ -431,7 +486,8 @@ def test_legal_requirement_needs_competence_time_scope_proof_for_authority_promo
         generated_at=NOW,
     )
 
-    assert [item.priority_class for item in proved_graph.blocking_frontier] == [
+    _assert_unestablished_source(proved_graph)
+    assert [item.canonical_priority for item in proved_graph.candidate_frontier] == [
         PriorityClass.AUTHORITY_LEVEL_MANDATORY
     ]
 
@@ -455,10 +511,15 @@ def test_artifact_writer_and_audit_surface_preserve_visibility_paths(tmp_path: P
     payload = json.loads(artifact_path.read_text(encoding="utf-8"))
     audit_surface = obligation_graph_audit_surface(graph)
 
-    assert payload["schema_version"] == "policyos.obligation_graph.v1"
+    _assert_unestablished_source(graph)
+    assert payload["schema_version"] == "policyos.obligation_graph.v2"
     assert payload["run_id"] == "run-artifact"
     assert audit_surface["candidate_ledger"][1]["source_class"] == "llm_candidate"
-    assert audit_surface["deferred_or_rejected"][0]["reason"] == (
-        "source_ceiling_candidate_not_blocking"
+    assert audit_surface["effective_source_basis_status"] == "not_established"
+    assert audit_surface["blocking_frontier"] == []
+    assert any(
+        record["reason"] == "source_ceiling_candidate_not_blocking"
+        for record in audit_surface["deferred_or_rejected"]
     )
-    assert "domain_evidence" in audit_surface["authority_boundary"]["may_not_use_for"]
+    assert "domain_evidence" in audit_surface["effective_authority_boundary"]["may_not_use_for"]
+    assert audit_surface["candidate_frontier"]

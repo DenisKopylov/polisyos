@@ -10,7 +10,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, get_args
+from typing import TYPE_CHECKING, Any, Literal, get_args
+
+from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 from polisyos.core import contracts
 from polisyos.core.artifacts import (
@@ -29,7 +31,13 @@ from polisyos.core.contracts import (
     ModelInputContext,
     candidate_source_time_coverage,
 )
-from polisyos.ir.governance import PolicyLayerLevel, ProblemDomain
+from polisyos.ir import PolicyDomainIdentity
+from polisyos.ir.governance import (
+    PolicyLayerLevel,
+    ProblemDomain,
+    candidate_domain_name,
+    select_candidate_domain,
+)
 from polisyos.obligation_graph import (
     ComplexityBudget,
     ObligationGraph,
@@ -225,6 +233,9 @@ class ClaimScopeInputError(ScenarioScopeProfileInputError):
 
 
 _SCENARIO_DOMAIN_RULE_REF = "policyos.data_requirement.scenario_domain.v1"
+_SCENARIO_DOMAIN_IDENTITY_RULE_REF = "policyos.data_requirement.scenario_domain.v2"
+_SCENARIO_PI_DOMAIN_RULE_REF = "policyos.data_requirement.pi_domain_resolution.v1"
+_UNVERIFIED_OBLIGATION_SOURCE_RULE_REF = "policyos.data_requirement.unverified_obligation_source.v1"
 _SCENARIO_AUTHORITY_RULE_REF = "policyos.data_requirement.scenario_authority_type.v1"
 _SCENARIO_LAYER_INVARIANT_CONSTRUCTS_RULE_REF = (
     "policyos.data_requirement.scenario_layer_invariant_construct_candidates.v1"
@@ -238,6 +249,43 @@ _CLAIM_CONSTRUCT_KEYS = (
 )
 
 
+class _PIDomainResolution(BaseModel):
+    """Candidate PI domain statement; it never confers source authority."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    status: Literal["unknown", "candidate", "contested"]
+    source: Literal["unresolved", "user_hint", "llm_candidate"]
+    reason_code: Literal[
+        "llm_frame_unparseable",
+        "domain_candidates_disagree",
+        "llm_domain_not_supplied",
+        "llm_domain_invalid",
+        "llm_domain_unspecified",
+        "domain_candidate_only",
+    ]
+    user_hint: str | None
+    llm_candidate: str | None
+    authoritative_for: tuple[str, ...]
+    may_not_use_for: tuple[str, ...]
+
+    @model_validator(mode="after")
+    def _validate_candidate_boundary(self) -> _PIDomainResolution:
+        if self.authoritative_for or not {
+            "domain_semantic_support",
+            "source_authority",
+        } <= set(self.may_not_use_for):
+            raise ValueError("pi_domain_authority_not_candidate_only")
+        selected = select_candidate_domain(self.user_hint, self.llm_candidate)
+        if self.source != selected.source or self.status != selected.status:
+            raise ValueError("pi_domain_status_source_mismatch")
+        if (self.reason_code == "domain_candidates_disagree") != (
+            self.status == "contested"
+        ) and self.reason_code != "llm_frame_unparseable":
+            raise ValueError("pi_domain_reason_status_mismatch")
+        return self
+
+
 @dataclass(frozen=True)
 class _ScenarioDomainResolution:
     """Declared routing vocabulary and its original, unpromoted input."""
@@ -246,10 +294,25 @@ class _ScenarioDomainResolution:
     raw_inputs: tuple[tuple[str, str], ...]
     status: str
     reason_code: str
+    identity: PolicyDomainIdentity | None = None
+    pi_resolution: _PIDomainResolution | None = None
+    pi_frame_status: Literal["candidate_unverified", "unparsed"] | None = None
+    pi_source_sha256: str | None = None
+
+    @property
+    def rule_version_ref(self) -> str:
+        """Keep the historic routing rule distinct from candidate identity binding."""
+        if self.pi_resolution is not None:
+            return _SCENARIO_PI_DOMAIN_RULE_REF
+        return (
+            _SCENARIO_DOMAIN_IDENTITY_RULE_REF
+            if self.identity is not None
+            else _SCENARIO_DOMAIN_RULE_REF
+        )
 
     def metadata(self) -> dict[str, Any]:
-        return {
-            "rule_version_ref": _SCENARIO_DOMAIN_RULE_REF,
+        metadata: dict[str, Any] = {
+            "rule_version_ref": self.rule_version_ref,
             "canonical_domain": self.domain.value,
             "raw_inputs": dict(self.raw_inputs),
             "status": self.status,
@@ -257,6 +320,24 @@ class _ScenarioDomainResolution:
             "purpose": "routing_vocabulary_only",
             "may_not_use_for": ["domain_semantic_support", "source_authority"],
         }
+        if self.identity is not None:
+            metadata.update(
+                candidate_identity=self.identity.model_dump(mode="json"),
+                candidate_identity_ref=self.identity.candidate_ref(),
+                candidate_identity_status="candidate_only",
+            )
+        if self.pi_resolution is not None:
+            metadata.update(
+                routing_status=self.status,
+                status=self.pi_resolution.status,
+                reason_code=self.pi_resolution.reason_code,
+                pi_frame_status=self.pi_frame_status,
+                pi_source_sha256=self.pi_source_sha256,
+                pi_domain_resolution=self.pi_resolution.model_dump(mode="json"),
+                source_provenance="consumer_asserted",
+                authoritative_for=[],
+            )
+        return metadata
 
 
 @dataclass(frozen=True)
@@ -591,6 +672,7 @@ class DataRequirementCompiler:
                 frontier_refs=frontier_refs,
                 component_id=component_id,
                 component_graph=bool(graph_component_constructs),
+                unverified_graph=obligation_graph is not None,
             )
             claim_scoped_constructs[claim_id] = scoped
             if component_id is not None and component_constructs:
@@ -845,6 +927,10 @@ class DataRequirementCompiler:
             capability_resolutions=capability_resolutions,
             scenario_family_construct_rows=self._scenario_family_construct_rows,
         )
+        if obligation_graph is not None:
+            rule_version_refs = tuple(
+                dict.fromkeys((*rule_version_refs, _UNVERIFIED_OBLIGATION_SOURCE_RULE_REF))
+            )
         if (
             resolution_inputs.candidate_only_constructs
             or resolution_inputs.candidate_only_source_layers
@@ -892,7 +978,7 @@ class DataRequirementCompiler:
                 "reuse_classification": "wire_existing",
                 "consumes": [
                     "policy_grammar.facet_snapshots_for_obligation_graph",
-                    "obligation_graph.blocking_frontier",
+                    "obligation_graph.candidate_frontier",
                     "scientist.claim_decomposition.ClaimLedger",
                     "core.contracts.CapabilityResolverPort",
                 ],
@@ -904,6 +990,28 @@ class DataRequirementCompiler:
                     )
                 ),
                 "candidate_construct_proposals": resolution_inputs.candidate_construct_proposals,
+                **(
+                    {
+                        "candidate_claim_obligation_refs": {
+                            "source_basis_status": "not_established",
+                            "rule_version_ref": _UNVERIFIED_OBLIGATION_SOURCE_RULE_REF,
+                            "claims": [
+                                {
+                                    "claim_id": _text(getattr(claim, "claim_id", None))
+                                    or "claim:unknown",
+                                    "obligation_refs": list(
+                                        _text_tuple(getattr(claim, "obligation_refs", ()))
+                                    ),
+                                }
+                                for claim in claims
+                                if _text_tuple(getattr(claim, "obligation_refs", ()))
+                            ],
+                        }
+                    }
+                    if obligation_graph is not None
+                    and any(_text_tuple(getattr(claim, "obligation_refs", ())) for claim in claims)
+                    else {}
+                ),
                 **(
                     {
                         "candidate_only_semantic_constructs": {
@@ -981,6 +1089,67 @@ class DataRequirementCompiler:
             obligation_graph=obligation_graph,
         )
 
+    def compile_for_pi_scenario(
+        self,
+        scenario: Mapping[str, Any],
+        *,
+        pi_domain_resolution: Mapping[str, Any],
+        pi_frame_status: Literal["candidate_unverified", "unparsed"],
+    ) -> DataRequirementCompilationReport:
+        """Compile a PI candidate while retaining its unresolved domain statement.
+
+        The caller supplies a content reference to its PI frame in
+        ``context.pi_source_sha256``. The reference and all domain fields remain
+        consumer-asserted candidates until an external bridge reopens and
+        verifies the originating frame.
+
+        Args:
+            scenario: Candidate scenario carrying the source digest in context.
+            pi_domain_resolution: Complete original PI domain resolution.
+            pi_frame_status: Candidate or unparsed status of the source frame.
+
+        Returns:
+            A data-requirement report retaining the candidate domain context.
+
+        Raises:
+            ScenarioDomainInputError: If the PI fields, context, or binding conflict.
+        """
+        if not isinstance(scenario, Mapping):
+            raise ScenarioDomainInputError("pi_scenario_wrong_type", "scenario")
+        if not isinstance(pi_domain_resolution, Mapping):
+            raise ScenarioDomainInputError(
+                "pi_domain_resolution_wrong_type", "pi_domain_resolution"
+            )
+        try:
+            resolution = _PIDomainResolution.model_validate(pi_domain_resolution)
+        except (TypeError, ValueError, ValidationError) as exc:
+            raise ScenarioDomainInputError(
+                "pi_domain_resolution_invalid", "pi_domain_resolution"
+            ) from exc
+        raw_context = scenario.get("context")
+        if not isinstance(raw_context, Mapping):
+            raise ScenarioDomainInputError("pi_domain_context_incomplete", "context")
+        context = dict(raw_context)
+        if "pi_domain_resolution" in context:
+            supplied_resolution = context["pi_domain_resolution"]
+            try:
+                existing = _PIDomainResolution.model_validate(supplied_resolution)
+            except (TypeError, ValueError, ValidationError) as exc:
+                raise ScenarioDomainInputError(
+                    "pi_domain_resolution_invalid", "context.pi_domain_resolution"
+                ) from exc
+            if existing != resolution:
+                raise ScenarioDomainInputError(
+                    "pi_domain_context_mismatch", "context.pi_domain_resolution"
+                )
+        if "pi_frame_status" in context and context["pi_frame_status"] != pi_frame_status:
+            raise ScenarioDomainInputError("pi_domain_context_mismatch", "context.pi_frame_status")
+        context["pi_domain_resolution"] = resolution.model_dump(mode="json")
+        context["pi_frame_status"] = pi_frame_status
+        bound_scenario = {**scenario, "context": context}
+        _scenario_pi_domain_context(bound_scenario)
+        return self.compile_for_scenario(bound_scenario)
+
     def compile_for_scenario(
         self,
         scenario: Mapping[str, Any],
@@ -989,6 +1158,13 @@ class DataRequirementCompiler:
 
         adapter_input = _scenario_adapter_input(scenario)
         scenario_id = adapter_input.scenario_id
+        if adapter_input.domain_resolution.identity is not None:
+            # Avoid reusing a requirement identity across unrelated, explicitly
+            # scoped domains that happen to have the same short label.
+            domain_digest = adapter_input.domain_resolution.identity.candidate_ref().rsplit(":", 1)[
+                1
+            ]
+            scenario_id = f"{scenario_id}-domain-{domain_digest}"
         text = adapter_input.text
         domain = adapter_input.domain
         authority_resolution = adapter_input.authority_resolution
@@ -1050,6 +1226,25 @@ class DataRequirementCompiler:
             complexity_budget=ComplexityBudget(max_frontier_items=8),
             intent_text=text,
         )
+        if not graph.blocking_frontier:
+            # Claim decomposition requires an admitted obligation, which a
+            # candidate-only graph cannot supply. Retain the graph's proposed
+            # constructs through the existing candidate requirement route.
+            report = self.compile_for_claim_ledger(
+                run_id=f"scenario-{scenario_id}",
+                scenario_id=scenario_id,
+                claim_ledger={"claims": ()},
+                facet_snapshots=facets,
+                obligation_graph=graph,
+                authority_profile_refs=(case.authority_profile.profile_id,),
+                scope_profile=adapter_input.scope_profile,
+            )
+            return _bind_scenario_compilation_inputs(
+                report,
+                scenario=scenario,
+                domain_resolution=adapter_input.domain_resolution,
+                authority_resolution=authority_resolution,
+            )
         claim_ledger = _compile_claim_decomposition(
             {
                 "run_id": f"scenario-{scenario_id}",
@@ -2293,6 +2488,12 @@ def _construct_resolution_inputs(
         facets=facets,
         scenario_family_construct_rows=rows,
     )
+    candidate_graph_global, candidate_graph_components = _obligation_graph_construct_bindings(
+        obligation_graph,
+        facets=facets,
+        scenario_family_construct_rows=rows,
+        candidate_view=True,
+    )
     graph_constructs = tuple(
         dict.fromkeys(
             (
@@ -2325,6 +2526,12 @@ def _construct_resolution_inputs(
             (
                 *_normalised_construct_refs(candidate_construct_proposals),
                 *_construct_proposals_from_semantics(facets=facets, claims=claims),
+                *candidate_graph_global,
+                *(
+                    construct
+                    for _, component_constructs in candidate_graph_components
+                    for construct in component_constructs
+                ),
             )
         )
     )
@@ -2359,24 +2566,53 @@ def _required_constructs_from_obligation_graph(
     )
 
 
+def _obligation_frontier_view(
+    value: object | Mapping[str, Any] | None, *, candidate_view: bool
+) -> tuple[Any, ...]:
+    """Read unverified graph selections only as candidate inputs.
+
+    W6.C currently has no receiver-verifiable source basis. A supplied status,
+    old frontier, or self-labelled proof therefore cannot authorize a data
+    requirement. The candidate view preserves proposed material for review.
+    """
+    if value is None or not candidate_view:
+        return ()
+    if isinstance(value, Mapping):
+        schema_version = value.get("schema_version")
+        items = (
+            value.get("candidate_frontier")
+            if schema_version == "policyos.obligation_graph.v2"
+            else value.get("blocking_frontier")
+        )
+    else:
+        schema_version = getattr(value, "schema_version", None)
+        items = (
+            getattr(value, "candidate_frontier", ())
+            if schema_version == "policyos.obligation_graph.v2"
+            else getattr(value, "blocking_frontier", ())
+        )
+    if not isinstance(items, Sequence) or isinstance(items, str | bytes | bytearray):
+        return ()
+    return tuple(items)
+
+
 def _obligation_graph_construct_bindings(
     obligation_graph: object | Mapping[str, Any] | None,
     *,
     facets: Sequence[Mapping[str, Any]],
     scenario_family_construct_rows: contracts.ScenarioFamilyConstructRows = (),
     validate_components: bool = True,
+    candidate_view: bool = False,
 ) -> tuple[tuple[str, ...], tuple[tuple[str, tuple[str, ...]], ...]]:
     """Separate global graph constructs from component-bound constructs.
 
     Component evidence requirements retain the exact W6.C component and facet
-    lineage. They are eligible for claim-scoped resolution only when the
-    compiler receives the matching component facet snapshots.
+    lineage. Candidate-view results are proposals only; they do not enter the
+    required resolver input or establish a claim-scoped obligation.
     """
     if obligation_graph is None:
         return (), ()
-    frontier = getattr(obligation_graph, "blocking_frontier", None)
-    if frontier is None and isinstance(obligation_graph, Mapping):
-        frontier = obligation_graph.get("blocking_frontier")
+    frontier = _obligation_frontier_view(obligation_graph, candidate_view=candidate_view)
     rows = tuple(
         contracts.ScenarioFamilyConstructRow.model_validate(row)
         for row in scenario_family_construct_rows
@@ -2786,7 +3022,7 @@ def _bind_scenario_compilation_inputs(
             (
                 *report.rule_version_refs,
                 "policyos.data_requirement.compiler.v2",
-                _SCENARIO_DOMAIN_RULE_REF,
+                domain_resolution.rule_version_ref,
                 _SCENARIO_AUTHORITY_RULE_REF,
                 *(spec.rule_version_ref for spec in report.specs),
                 *(
@@ -2865,6 +3101,22 @@ def _bind_scenario_compilation_inputs(
         )
 
     payload = report.model_dump(mode="python")
+    if domain_resolution.identity is not None or domain_resolution.pi_resolution is not None:
+        identity_metadata = domain_resolution.metadata()
+        payload["specs"] = tuple(
+            spec.model_copy(
+                update={
+                    "metadata": {
+                        **spec.metadata,
+                        "scenario_domain_resolution": identity_metadata,
+                    }
+                }
+            )
+            for spec in report.specs
+        )
+        # Keep the user-supplied identifier at the report surface. Internal run
+        # and requirement references remain scoped to the declared identity.
+        payload["scenario_id"] = scenario_id
     payload.update(
         {
             "requirement_basis": basis,
@@ -2938,12 +3190,22 @@ def _data_requirement_rule_refs(
 def _obligation_selection(value: object) -> dict[str, Any]:
     """Expose structural omissions without granting evidence or closeout authority."""
     if isinstance(value, ObligationGraph):
-        graph = value
+        graph = ObligationGraph.model_validate(value.model_dump(mode="python"))
     elif isinstance(value, Mapping) and "bundle_ledger" in value:
         graph = ObligationGraph.model_validate(value)
     else:
-        return {"issues": ["obligation_ledger_not_established"]}
-    issues = []
+        selection = {
+            "issues": ["obligation_ledger_not_established"],
+            "source_basis_status": "not_established",
+            "unselected_mandatory_ids": None,
+        }
+        if value is not None:
+            selection["source_basis_rule_version_ref"] = _UNVERIFIED_OBLIGATION_SOURCE_RULE_REF
+        return selection
+    # A caller-supplied graph, including a historical v1 frontier, does not
+    # establish an independently verified W6.C source. Keep it as candidate
+    # information and surface the missing authority basis explicitly.
+    issues = ["obligation_facet_source_not_established"]
     catalog_digest = graph.telemetry.get("rule_catalog_content_sha256")
     if not catalog_digest or not graph.telemetry.get("rule_catalog_ref"):
         issues.append("catalog_basis_not_established")
@@ -2952,13 +3214,20 @@ def _obligation_selection(value: object) -> dict[str, Any]:
     if not graph.bundle_ledger:
         issues.append("no_matched_obligations")
     if graph.unselected_mandatory:
-        issues.append("mandatory_duty_unselected")
+        issues.append("candidate_obligations_not_admitted")
+    candidate_frontier = _obligation_frontier_view(graph, candidate_view=True)
     return {
         "issues": issues,
         "graph_ref": graph.graph_id,
         "rule_catalog_ref": graph.telemetry.get("rule_catalog_ref"),
         "rule_catalog_content_sha256": catalog_digest,
-        "unselected_mandatory_ids": [row.bundle_id for row in graph.unselected_mandatory],
+        "unselected_mandatory_ids": None,
+        "candidate_unselected_ids": [row.bundle_id for row in graph.unselected_mandatory],
+        "source_basis_status": "not_established",
+        "source_basis_rule_version_ref": _UNVERIFIED_OBLIGATION_SOURCE_RULE_REF,
+        "candidate_bundle_count": len(graph.bundle_ledger),
+        "candidate_frontier_count": len(candidate_frontier),
+        "deferred_record_count": len(graph.deferred_or_rejected),
         "selection_sha256": _sha256_json_value(
             {
                 "candidates": [
@@ -2966,6 +3235,8 @@ def _obligation_selection(value: object) -> dict[str, Any]:
                     for row in graph.candidate_ledger
                 ],
                 "budget": graph.complexity_budget.model_dump(mode="json"),
+                "source_basis_status": "not_established",
+                "candidate_frontier": candidate_frontier,
                 "governed": graph.telemetry.get("governed_rule_ids"),
                 "unmatched": graph.telemetry.get("unmatched_governed_rule_ids"),
                 "deferred_or_rejected": [
@@ -3009,11 +3280,7 @@ def _data_requirement_input_content_hash(
     claim_rows = [
         {field: getattr(claim, field, None) for field in claim_fields} for claim in claims
     ]
-    frontier = (
-        getattr(obligation_graph, "blocking_frontier", None)
-        if not isinstance(obligation_graph, Mapping)
-        else obligation_graph.get("blocking_frontier")
-    )
+    frontier = _obligation_frontier_view(obligation_graph, candidate_view=False)
     obligation_rows = []
     for item in frontier or ():
         metadata = (
@@ -3084,6 +3351,9 @@ def _data_requirement_input_content_hash(
         "capability_resolutions": capability_rows,
         "scenario_family_construct_rows": rows,
     }
+    candidate_frontier = _obligation_frontier_view(obligation_graph, candidate_view=True)
+    if candidate_frontier:
+        payload["candidate_obligation_frontier"] = candidate_frontier
     return _sha256_json_value(payload)
 
 
@@ -3311,11 +3581,7 @@ def _frontier_obligation_refs(
 ) -> tuple[tuple[str, str, str | None], ...]:
     if obligation_graph is None:
         return ()
-    frontier = (
-        getattr(obligation_graph, "blocking_frontier", None)
-        if not isinstance(obligation_graph, Mapping)
-        else obligation_graph.get("blocking_frontier")
-    )
+    frontier = _obligation_frontier_view(obligation_graph, candidate_view=False)
     refs: list[tuple[str, str, str | None]] = []
     for item in frontier or ():
         ref = _text(
@@ -3351,6 +3617,7 @@ def _select_claim_obligation_refs(
     frontier_refs: tuple[tuple[str, str, str | None], ...],
     component_id: str | None,
     component_graph: bool,
+    unverified_graph: bool,
 ) -> tuple[str, ...]:
     """Keep scoped obligations with their own claim and retain declared global obligations."""
     owners = (None, component_id)
@@ -3367,6 +3634,10 @@ def _select_claim_obligation_refs(
             "claim_obligation_reference_outside_component_scope",
             f"claims[{claim.claim_id}].obligation_refs",
         )
+    if unverified_graph:
+        # The claim may merely copy ids from the supplied, unverified graph.
+        # Preserve them separately as candidates, never as requirement refs.
+        return ()
     return claim_refs
 
 
@@ -3889,8 +4160,87 @@ def _token_text(value: object) -> str:
     return str(value).replace("_", " ").replace("-", " ")
 
 
+def _scenario_pi_domain_context(
+    scenario: Mapping[str, Any],
+) -> tuple[_PIDomainResolution, Literal["candidate_unverified", "unparsed"], str] | None:
+    context = scenario.get("context")
+    if not isinstance(context, Mapping):
+        return None
+    keys = ("pi_domain_resolution", "pi_frame_status", "pi_source_sha256")
+    if not any(key in context for key in keys):
+        return None
+    if not all(key in context for key in keys):
+        raise ScenarioDomainInputError("pi_domain_context_incomplete", "context")
+    raw_resolution = context["pi_domain_resolution"]
+    if not isinstance(raw_resolution, Mapping):
+        raise ScenarioDomainInputError(
+            "pi_domain_resolution_wrong_type", "context.pi_domain_resolution"
+        )
+    try:
+        resolution = _PIDomainResolution.model_validate(raw_resolution)
+    except (TypeError, ValueError, ValidationError) as exc:
+        raise ScenarioDomainInputError(
+            "pi_domain_resolution_invalid", "context.pi_domain_resolution"
+        ) from exc
+    frame_status = context["pi_frame_status"]
+    if frame_status not in ("candidate_unverified", "unparsed") or not isinstance(
+        frame_status, str
+    ):
+        raise ScenarioDomainInputError("pi_frame_status_invalid", "context.pi_frame_status")
+    if (frame_status == "unparsed") != (resolution.reason_code == "llm_frame_unparseable"):
+        raise ScenarioDomainInputError("pi_frame_reason_mismatch", "context.pi_frame_status")
+    if frame_status != "unparsed":
+        candidate = resolution.llm_candidate
+        if resolution.status == "contested":
+            allowed_reasons = {"domain_candidates_disagree"}
+        elif candidate is None:
+            # The serialized PI output cannot distinguish a missing value
+            # from a non-string value; neither is promoted to a domain.
+            allowed_reasons = {"llm_domain_not_supplied", "llm_domain_invalid"}
+        elif not candidate.strip():
+            allowed_reasons = {"llm_domain_invalid"}
+        elif candidate_domain_name(candidate) is None:
+            allowed_reasons = {"llm_domain_unspecified"}
+        else:
+            allowed_reasons = {"domain_candidate_only"}
+        if resolution.reason_code not in allowed_reasons:
+            raise ScenarioDomainInputError(
+                "pi_domain_reason_mismatch", "context.pi_domain_resolution.reason_code"
+            )
+    source_ref = context["pi_source_sha256"]
+    if not isinstance(source_ref, str) or re.fullmatch(r"sha256:[0-9a-f]{64}", source_ref) is None:
+        raise ScenarioDomainInputError("pi_source_sha256_invalid", "context.pi_source_sha256")
+    return resolution, frame_status, source_ref
+
+
 def _problem_domain_for_scenario(scenario: Mapping[str, Any]) -> _ScenarioDomainResolution:
     """Resolve exact declared vocabulary, never content or an opaque identifier."""
+
+    pi_context = _scenario_pi_domain_context(scenario)
+    identity = None
+    if "domain_identity" in scenario:
+        raw_identity = scenario["domain_identity"]
+        if not isinstance(raw_identity, Mapping):
+            raise ScenarioDomainInputError("domain_identity_wrong_type", "domain_identity")
+        try:
+            identity = PolicyDomainIdentity.model_validate(raw_identity)
+        except (TypeError, ValueError) as exc:
+            raise ScenarioDomainInputError("domain_identity_invalid", "domain_identity") from exc
+    if pi_context is not None:
+        resolution, _, _ = pi_context
+        raw_domain = scenario.get("domain")
+        if not isinstance(raw_domain, str) or raw_domain.strip().casefold() != "custom":
+            raise ScenarioDomainInputError("pi_domain_requires_custom_route", "domain")
+        selected = select_candidate_domain(resolution.user_hint, resolution.llm_candidate)
+        selected_name = None if selected.status == "unknown" else selected.name
+        if (selected_name is None) != (identity is None) or (
+            identity is not None and identity.name != selected_name
+        ):
+            raise ScenarioDomainInputError("pi_domain_identity_mismatch", "domain_identity")
+        if identity is not None and (identity.namespace is not None or identity.labels):
+            raise ScenarioDomainInputError(
+                "pi_domain_identity_scope_not_in_frame", "domain_identity"
+            )
 
     def spelling(value: str) -> tuple[str, ...]:
         return tuple(value.casefold().replace("-", " ").replace("_", " ").split())
@@ -3923,7 +4273,12 @@ def _problem_domain_for_scenario(scenario: Mapping[str, Any]) -> _ScenarioDomain
         resolutions.append((token, aliases.get(base_token)))
     if not resolutions:
         return _ScenarioDomainResolution(
-            ProblemDomain.CUSTOM, (), "not_supplied", "domain_not_supplied"
+            ProblemDomain.CUSTOM,
+            (),
+            "not_supplied",
+            "domain_not_supplied",
+            identity,
+            *(pi_context or (None, None, None)),
         )
     first_token, first_domain = resolutions[0]
     if len(resolutions) == 2:
@@ -3938,6 +4293,8 @@ def _problem_domain_for_scenario(scenario: Mapping[str, Any]) -> _ScenarioDomain
         tuple(raw_inputs),
         "resolved" if first_domain is not None else "unresolved",
         "domain_vocabulary_resolved" if first_domain is not None else "domain_vocabulary_unknown",
+        identity,
+        *(pi_context or (None, None, None)),
     )
 
 

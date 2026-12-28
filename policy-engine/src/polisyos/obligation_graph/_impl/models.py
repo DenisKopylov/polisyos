@@ -8,8 +8,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
-OBLIGATION_GRAPH_SCHEMA_VERSION = "policyos.obligation_graph.v1"
-OBLIGATION_GRAPH_CONTRACT_ID = "policy_design_case.obligation_graph.v1"
+LEGACY_OBLIGATION_GRAPH_SCHEMA_VERSION = "policyos.obligation_graph.v1"
+OBLIGATION_GRAPH_SCHEMA_VERSION = "policyos.obligation_graph.v2"
+LEGACY_OBLIGATION_GRAPH_CONTRACT_ID = "policy_design_case.obligation_graph.v1"
+OBLIGATION_GRAPH_CONTRACT_ID = "policy_design_case.obligation_graph.v2"
 
 
 class SourceClass(StrEnum):
@@ -465,8 +467,12 @@ class ObligationGraph(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: Literal["policyos.obligation_graph.v1"] = OBLIGATION_GRAPH_SCHEMA_VERSION
-    contract_id: Literal["policy_design_case.obligation_graph.v1"] = OBLIGATION_GRAPH_CONTRACT_ID
+    schema_version: Literal["policyos.obligation_graph.v1", "policyos.obligation_graph.v2"] = (
+        LEGACY_OBLIGATION_GRAPH_SCHEMA_VERSION
+    )
+    contract_id: Literal[
+        "policy_design_case.obligation_graph.v1", "policy_design_case.obligation_graph.v2"
+    ] = LEGACY_OBLIGATION_GRAPH_CONTRACT_ID
     graph_id: str = Field(min_length=1)
     run_id: str = Field(min_length=1)
     generated_at: datetime
@@ -474,6 +480,14 @@ class ObligationGraph(BaseModel):
     candidate_ledger: tuple[CandidateLedgerEntry, ...] = Field(default=())
     bundle_ledger: tuple[ObligationBundle, ...] = Field(default=())
     blocking_frontier: tuple[FrontierItem, ...] = Field(default=())
+    source_basis_status: Literal["not_established"] | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+    candidate_frontier: tuple[ObligationBundle, ...] = Field(
+        default=(),
+        exclude_if=lambda value: not value,
+    )
     deferred_or_rejected: tuple[DeferredObligationRecord, ...] = Field(default=())
     complexity_budget: ComplexityBudget
     telemetry: dict[str, Any] = Field(default_factory=dict)
@@ -481,6 +495,77 @@ class ObligationGraph(BaseModel):
     evidence_ref: str = Field(min_length=1)
     authority_boundary: dict[str, tuple[str, ...]] = Field(default_factory=dict)
     surface: Literal["obligation_graph.audit_surface"] = "obligation_graph.audit_surface"
+
+    @model_validator(mode="after")
+    def _candidate_source_is_nonblocking(self) -> ObligationGraph:
+        """Keep unestablished facet sources visible without granting authority."""
+        if self.schema_version == "policyos.obligation_graph.v1":
+            if self.contract_id != "policy_design_case.obligation_graph.v1":
+                raise ValueError("schema_v1_requires_contract_v1")
+            if self.source_basis_status is not None or self.candidate_frontier:
+                raise ValueError("candidate_source_fields_require_schema_v2")
+            return self
+
+        if self.contract_id != "policy_design_case.obligation_graph.v2":
+            raise ValueError("schema_v2_requires_contract_v2")
+        if self.source_basis_status != "not_established":
+            raise ValueError("candidate_source_basis_status_not_established")
+        if self.blocking_frontier:
+            raise ValueError("unestablished_candidate_source_cannot_block")
+        allowed_authority = {
+            "obligation_candidate_visibility",
+            "obligation_bundle_deduplication",
+            "candidate_frontier_selection",
+        }
+        authoritative_for = set(self.authority_boundary.get("authoritative_for", ()))
+        if not authoritative_for <= allowed_authority:
+            raise ValueError("candidate_source_authority_boundary_exceeded")
+        required_exclusions = {
+            "obligation_frontier_selection",
+            "closeout_effect_without_verified_facet_source",
+        }
+        may_not_use_for = set(self.authority_boundary.get("may_not_use_for", ()))
+        if not required_exclusions <= may_not_use_for:
+            raise ValueError("candidate_source_authority_boundary_incomplete")
+
+        bundles_by_id = {bundle.bundle_id: bundle for bundle in self.bundle_ledger}
+        candidates_by_id = {bundle.bundle_id: bundle for bundle in self.candidate_frontier}
+        if len(bundles_by_id) != len(self.bundle_ledger):
+            raise ValueError("candidate_source_bundle_ledger_ids_not_unique")
+        if len(candidates_by_id) != len(self.candidate_frontier):
+            raise ValueError("candidate_source_frontier_ids_not_unique")
+        if any(
+            bundles_by_id.get(bundle_id) != bundle for bundle_id, bundle in candidates_by_id.items()
+        ):
+            raise ValueError("candidate_frontier_must_match_bundle_ledger")
+
+        deferred_by_id: dict[str, DeferredObligationRecord] = {}
+        source_deferred_ids: set[str] = set()
+        for record in self.deferred_or_rejected:
+            if record.bundle_id in deferred_by_id:
+                raise ValueError("candidate_source_deferred_bundle_ids_not_unique")
+            deferred_by_id[record.bundle_id] = record
+            if record.reason == "facet_source_not_established":
+                source_deferred_ids.add(record.bundle_id)
+        candidate_bundle_ids = set(candidates_by_id)
+        if source_deferred_ids != candidate_bundle_ids:
+            raise ValueError("candidate_source_deferred_partition_incomplete")
+        for bundle_id in candidate_bundle_ids:
+            bundle = bundles_by_id[bundle_id]
+            record = deferred_by_id.get(bundle_id)
+            if (
+                record is None
+                or record.reason != "facet_source_not_established"
+                or record.bundle_key != bundle.bundle_key
+                or record.candidate_refs != bundle.candidate_refs
+                or record.priority_class != bundle.canonical_priority
+            ):
+                raise ValueError("candidate_source_deferred_record_mismatch")
+
+        candidate_ids = tuple(entry.candidate_id for entry in self.candidate_ledger)
+        if len(set(candidate_ids)) != len(candidate_ids) or not self.selection_partition_complete:
+            raise ValueError("candidate_source_selection_partition_invalid")
+        return self
 
     @property
     def selection_partition_complete(self) -> bool:
@@ -502,7 +587,16 @@ class ObligationGraph(BaseModel):
 
     @property
     def unselected_mandatory(self) -> tuple[DeferredObligationRecord, ...]:
-        """Return unresolved mandatory duties, including rejected promotions."""
+        """Return unresolved mandatory candidates, including rejected promotions.
+
+        The rows remain candidate obligations until their source basis is
+        independently established. Consumers must preserve that limitation.
+        """
+        return self.candidate_unselected_mandatory
+
+    @property
+    def candidate_unselected_mandatory(self) -> tuple[DeferredObligationRecord, ...]:
+        """Return candidate mandatory rows without asserting their authority."""
         mandatory = {PriorityClass.AUTHORITY_LEVEL_MANDATORY, PriorityClass.MANDATORY}
         return tuple(row for row in self.deferred_or_rejected if row.priority_class in mandatory)
 
@@ -534,6 +628,8 @@ def _text_tuple(value: object) -> tuple[str, ...]:
 
 
 __all__ = [
+    "LEGACY_OBLIGATION_GRAPH_CONTRACT_ID",
+    "LEGACY_OBLIGATION_GRAPH_SCHEMA_VERSION",
     "OBLIGATION_GRAPH_CONTRACT_ID",
     "OBLIGATION_GRAPH_SCHEMA_VERSION",
     "BundleKey",

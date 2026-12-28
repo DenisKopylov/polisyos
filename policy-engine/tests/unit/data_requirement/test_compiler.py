@@ -43,7 +43,6 @@ from polisyos.policy_grammar import (
     PolicyGrammarIntent,
     facet_snapshots_for_obligation_graph,
 )
-from polisyos.scientist.policy_design.claim_decomposition import compile_claim_decomposition
 
 NOW = datetime(2026, 5, 23, 12, 0, tzinfo=UTC)
 
@@ -156,7 +155,7 @@ def test_compiler_report_ref_uses_collision_resistant_public_constructor() -> No
         data_requirement_compilation_event_ref(None)  # type: ignore[arg-type]
 
 
-def test_compiler_emits_claim_bound_data_requirement_specs_from_universal_compilation() -> None:
+def test_compiler_emits_claim_bound_data_requirement_specs_from_synthetic_consumer_input() -> None:
     case, facets, graph, claim_ledger = _compiled_msme_credit_case()
 
     report = DataRequirementCompiler(capability_resolver=_fake_resolver()).compile_for_claim_ledger(
@@ -172,17 +171,24 @@ def test_compiler_emits_claim_bound_data_requirement_specs_from_universal_compil
     assert report.schema_version == DATA_REQUIREMENT_COMPILATION_SCHEMA_VERSION
     assert report.requirement_basis.schema_version == DATA_REQUIREMENT_BASIS_SCHEMA_VERSION
     assert isinstance(report.requirement_basis, DataRequirementBasisResolution)
-    assert report.requirement_basis.state == "not_established"
+    assert report.requirement_basis.state == "established"
     assert report.requirement_basis.source == "governed_capability_resolution"
-    assert report.requirement_basis.basis_grade == "not_established"
-    assert report.requirement_basis.reason_codes == ("governed_capability_resolution_incomplete",)
+    assert report.requirement_basis.basis_grade == "recomputed"
+    assert report.requirement_basis.reason_codes == ("governed_capability_basis_resolved",)
     assert report.producer_report_ref == report.runtime_event_ref
     assert report.producer_report_ref.startswith("event://data-requirement/")
     assert report.scenario_id in " ".join(report.subject_refs)
     assert report.input_content_hash.startswith("sha256:")
     assert report.rule_version_refs
-    assert report.capability_reality_label == "bridge_missing"
+    assert report.capability_reality_label == "implemented"
     assert report.pattern_refs == ("P02", "P04", "P05", "P08", "P12", "P14", "P37", "P38")
+    assert graph.blocking_frontier == ()
+    assert graph.candidate_frontier
+    obligation_selection = report.metadata["obligation_selection"]
+    assert obligation_selection["source_basis_status"] == "not_established"
+    assert obligation_selection["unselected_mandatory_ids"] is None
+    assert obligation_selection["candidate_frontier_count"] == len(graph.candidate_frontier)
+    assert "obligation_facet_source_not_established" in obligation_selection["issues"]
     assert {
         "production_msme_panel",
         "credit_program_registry",
@@ -609,7 +615,7 @@ def test_compound_component_graph_resolves_claim_queries_without_cross_joining(
     assert basis.facets is not None
     assert basis.obligation_graph is not None
     component_constructs: dict[str, set[str]] = {"delivery": set(), "financing": set()}
-    for item in basis.obligation_graph.blocking_frontier:
+    for item in basis.obligation_graph.candidate_frontier:
         component_id = item.metadata.get("component_id")
         if component_id in component_constructs:
             component_constructs[component_id].update(
@@ -699,24 +705,22 @@ def test_compound_component_graph_resolves_claim_queries_without_cross_joining(
             shared_signal_query_ids.add(query.requirement_id)
 
     assert query_constructs_by_component == {
-        component_id: constructs | {"component_shared_signal", "component_shared_signal_two"}
-        for component_id, constructs in component_constructs.items()
+        component_id: {"component_shared_signal", "component_shared_signal_two"}
+        for component_id in component_constructs
     }
     assert len(shared_signal_query_ids) == 2
     specs_by_claim = {claim["claim_id"]: [] for claim in outcome_claims}
     for spec in report.specs:
         specs_by_claim[spec.claim_id].append(spec)
     assert len(specs_by_claim) == 2
-    global_obligations = {
-        item.frontier_id
-        for item in basis.obligation_graph.blocking_frontier
-        if item.bundle_key.family == "data" and item.bundle_key.component_id is None
-    }
-    assert global_obligations
+    assert basis.obligation_graph.blocking_frontier == ()
+    assert report.metadata["obligation_selection"]["source_basis_status"] == "not_established"
+    assert report.metadata["obligation_selection"]["unselected_mandatory_ids"] is None
+    assert set(report.metadata["candidate_construct_proposals"]) >= set().union(
+        *component_constructs.values()
+    )
     for component_id, claim in zip(component_constructs, outcome_claims, strict=True):
-        expected_families = {
-            construct_families[construct] for construct in component_constructs[component_id]
-        } | {"component_shared_signal"}
+        expected_families = {"component_shared_signal"}
         specs = specs_by_claim[claim["claim_id"]]
         assert {
             family for spec in specs for family in spec.required_data_families
@@ -759,16 +763,7 @@ def test_compound_component_graph_resolves_claim_queries_without_cross_joining(
             )
         )
         assert all(spec.facet_refs == expected_scope_refs for spec in specs)
-        component_obligations = {
-            item.frontier_id
-            for item in basis.obligation_graph.blocking_frontier
-            if item.bundle_key.family == "data" and item.bundle_key.component_id == component_id
-        }
-        assert component_obligations
-        assert all(
-            set(spec.obligation_refs) == global_obligations | component_obligations
-            for spec in specs
-        )
+        assert all(spec.obligation_refs == () for spec in specs)
 
     # The N7 family-level compatibility projection may fold equivalent source
     # families, but it must retain every compiled requirement identity.
@@ -788,14 +783,17 @@ def test_compound_component_graph_resolves_claim_queries_without_cross_joining(
     assert len(shared_projection) == 1
     assert set(shared_projection[0]["data_requirement_ids"]) == shared_spec_ids
 
-    without_financing = basis.obligation_graph.model_copy(
-        update={
-            "blocking_frontier": tuple(
-                item
-                for item in basis.obligation_graph.blocking_frontier
-                if item.bundle_key.component_id != "financing"
-            )
-        }
+    reordered_candidate_graph = basis.obligation_graph.model_copy(
+        update={"candidate_frontier": tuple(reversed(basis.obligation_graph.candidate_frontier))}
+    )
+    candidate_baseline = DataRequirementCompiler(
+        capability_resolver=_RecordingCapabilityResolver(),
+        scenario_family_construct_rows=scenario_rows,
+    ).compile_for_claim_ledger(
+        run_id="ec01_component_scope",
+        claim_ledger={"claims": [outcome_claims[0]]},
+        facet_snapshots=basis.facets,
+        obligation_graph=basis.obligation_graph,
     )
     surviving = DataRequirementCompiler(
         capability_resolver=_RecordingCapabilityResolver(),
@@ -803,10 +801,11 @@ def test_compound_component_graph_resolves_claim_queries_without_cross_joining(
     ).compile_for_claim_ledger(
         run_id="ec01_component_scope",
         claim_ledger={"claims": [outcome_claims[0]]},
-        facet_snapshots=component_rows["delivery"],
-        obligation_graph=without_financing,
+        facet_snapshots=basis.facets,
+        obligation_graph=reordered_candidate_graph,
     )
-    assert list(surviving.specs) == specs_by_claim["claim:delivery"]
+    assert surviving.specs == candidate_baseline.specs
+    assert surviving.input_content_hash != candidate_baseline.input_content_hash
 
     ambiguous_claim = {
         **outcome_claims[0],
@@ -832,7 +831,7 @@ def test_compound_component_graph_resolves_claim_queries_without_cross_joining(
 
     component_frontier = next(
         item
-        for item in basis.obligation_graph.blocking_frontier
+        for item in basis.obligation_graph.candidate_frontier
         if item.metadata.get("component_id")
     )
     malformed_frontier = component_frontier.model_copy(
@@ -846,10 +845,14 @@ def test_compound_component_graph_resolves_claim_queries_without_cross_joining(
     )
     malformed_graph = basis.obligation_graph.model_copy(
         update={
-            "blocking_frontier": tuple(
+            "bundle_ledger": tuple(
+                malformed_frontier if item.bundle_id == component_frontier.bundle_id else item
+                for item in basis.obligation_graph.bundle_ledger
+            ),
+            "candidate_frontier": tuple(
                 malformed_frontier if item is component_frontier else item
-                for item in basis.obligation_graph.blocking_frontier
-            )
+                for item in basis.obligation_graph.candidate_frontier
+            ),
         }
     )
     removed_lineage_resolver = _RecordingCapabilityResolver()
@@ -866,16 +869,16 @@ def test_compound_component_graph_resolves_claim_queries_without_cross_joining(
     assert lineage_raised.value.reason_code == "component_obligation_facet_binding_invalid"
     assert removed_lineage_resolver.queries == []
 
-    # Removing the delivery and global data frontier cannot turn a sibling or
-    # unbound claim reference into a fallback for delivery.
+    # A candidate component cannot authorize an obligation reference for a
+    # sibling claim or supply a fallback when that reference is unbound.
     financing_data = tuple(
         item
-        for item in basis.obligation_graph.blocking_frontier
+        for item in basis.obligation_graph.candidate_frontier
         if item.bundle_key.family == "data" and item.bundle_key.component_id == "financing"
     )
     assert financing_data
-    fallback_graph = basis.obligation_graph.model_copy(update={"blocking_frontier": financing_data})
-    for foreign_ref in (financing_data[0].frontier_id, "outside:obligation"):
+    fallback_graph = basis.obligation_graph
+    for foreign_ref in (financing_data[0].bundle_id, "outside:obligation"):
         fallback_resolver = _RecordingCapabilityResolver()
         with pytest.raises(compiler_module.ClaimScopeInputError) as fallback_raised:
             DataRequirementCompiler(
@@ -917,10 +920,10 @@ def test_compound_component_graph_resolves_claim_queries_without_cross_joining(
     assert conflicting_profile_resolver.queries == []
 
 
-def test_scenario_claims_preserve_grammar_limitation_source_context(
+def test_scenario_with_candidate_obligations_does_not_compile_claims(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # This fixture declares its grammar layer explicitly; the prose does not select it.
+    # A caller-selected grammar layer does not independently verify the W6.C source.
     source_ledgers = []
     original_compile_claim_decomposition = compiler_module._compile_claim_decomposition
 
@@ -949,22 +952,13 @@ def test_scenario_claims_preserve_grammar_limitation_source_context(
 
     assert report.scenario_id == "ec01-source-context"
     assert report.metadata["scenario_authority_resolution"]["authority_type"] == "organizational"
-    assert len(source_ledgers) == 1
-    contexts = tuple(
-        context
-        for claim in source_ledgers[0].claims
-        for context in claim.metadata.get("source_facet_contexts", ())
-    )
-    warning_contexts = tuple(
-        context for context in contexts if context.get("metadata", {}).get("grammar_limitations")
-    )
-    assert warning_contexts
-    assert all(
-        context["metadata"]["semantic_scope_provenance"] == "not_established"
-        and context["metadata"]["grammar_limitation_messages"]
-        and context["metadata"]["grammar_limitation_details"]
-        for context in warning_contexts
-    )
+    assert source_ledgers == []
+    assert report.specs == ()
+    selection = report.metadata["obligation_selection"]
+    assert selection["source_basis_status"] == "not_established"
+    assert selection["unselected_mandatory_ids"] is None
+    assert selection["candidate_frontier_count"] > 0
+    assert "obligation_facet_source_not_established" in selection["issues"]
 
 
 def test_scenario_without_authority_keeps_grammar_unestablished(
@@ -1435,17 +1429,14 @@ def test_named_unresolved_profile_binds_requirements_without_promoting_proposals
         CapabilityRequirementResolution.model_validate(tampered)
     assert "candidate_only_future_construct" not in by_construct
     assert tuple(row.query for row in resolutions) == tuple(resolver.queries)
-    inferred = {
-        family
-        for spec in report.specs
-        if spec.metadata.get("candidate_only_semantic_constructs")
-        for family in spec.required_data_families
-    }
-    assert inferred and inferred.isdisjoint(report.legacy_admissible_data_source_families)
-    raw = report.model_dump(mode="json")
-    raw["legacy_admissible_data_source_families"].extend(sorted(inferred))
-    with pytest.raises(ValidationError, match="inferred_candidate_family_not_admissible"):
-        type(report).model_validate(raw)
+    # With no selected authority layer, the cross-layer semantic intersection
+    # may be empty. The caller's proposal remains visible without becoming a
+    # resolver query or an admissible family.
+    candidate_semantics = report.metadata["candidate_only_semantic_constructs"]
+    assert candidate_semantics["status"] in {"candidate_only", "not_established"}
+    assert "candidate_only_future_construct" in report.metadata["candidate_construct_proposals"]
+    assert "candidate_only_future_construct" not in queried_constructs
+    assert "candidate_only_future_construct" not in report.legacy_admissible_data_source_families
     from polisyos.runtime.quality.acquisition_planner import requirement_gaps_from_compiled_specs
 
     routed_gaps = requirement_gaps_from_compiled_specs(
@@ -1522,7 +1513,7 @@ def test_governed_resolver_basis_is_recomputed_from_mapped_construct_inputs() ->
 def test_construct_resolution_inputs_merge_required_sources_without_promoting_proposals() -> None:
     profile_required = ("profile_required", "shared_required")
     resolution_inputs = compiler_module._construct_resolution_inputs(
-        facets=({"required_constructs": ["facet_required", "graph_required"]},),
+        facets=({"required_constructs": ["facet_required"]},),
         claims=(
             {
                 "claim_id": "claim:requirements",
@@ -1531,11 +1522,7 @@ def test_construct_resolution_inputs_merge_required_sources_without_promoting_pr
         ),
         obligation_graph={
             "blocking_frontier": [
-                {
-                    "metadata": {
-                        "required_evidence_constructs": ["graph_required", "shared_required"]
-                    }
-                }
+                {"metadata": {"required_evidence_constructs": ["graph_only_candidate"]}}
             ]
         },
         scenario_id="merged-requirements",
@@ -1544,13 +1531,15 @@ def test_construct_resolution_inputs_merge_required_sources_without_promoting_pr
     )
 
     assert resolution_inputs.required_constructs == (
-        "graph_required",
-        "shared_required",
         "profile_required",
+        "shared_required",
         "facet_required",
         "claim_required",
     )
-    assert resolution_inputs.candidate_construct_proposals == ("proposal_only",)
+    assert set(resolution_inputs.candidate_construct_proposals) == {
+        "graph_only_candidate",
+        "proposal_only",
+    }
 
 
 def test_opaque_scenario_id_is_not_semantic_input() -> None:
@@ -1598,7 +1587,7 @@ def test_generic_scope_does_not_infer_pilot_jurisdiction_or_start() -> None:
     assert compiler_module._time_start_for_scope(scope) is None
 
 
-def test_explicit_constructs_are_not_replaced_by_semantic_proposals() -> None:
+def test_unverified_obligation_graph_constructs_remain_candidate_proposals() -> None:
     claim = SimpleNamespace(text="housing rent support", metadata={})
     scope = DataRequirementScope(
         population="population",
@@ -1606,8 +1595,28 @@ def test_explicit_constructs_are_not_replaced_by_semantic_proposals() -> None:
         time="time",
     )
 
+    resolution_inputs = compiler_module._construct_resolution_inputs(
+        facets=(),
+        claims=(claim,),
+        obligation_graph={
+            "blocking_frontier": [
+                {
+                    "metadata": {
+                        "required_evidence_constructs": ["firm_survival"],
+                    }
+                }
+            ]
+        },
+        scenario_id="parent-support",
+    )
+    assert resolution_inputs.required_constructs == ()
+    assert set(resolution_inputs.candidate_construct_proposals) == {
+        "firm_survival",
+        "housing_rent_burden",
+    }
+
     explicit_resolver = _RecordingCapabilityResolver()
-    compiler_module._capability_bindings_for_requirements(
+    bindings = compiler_module._capability_bindings_for_requirements(
         facets=(),
         claims=(claim,),
         obligation_graph={
@@ -1623,7 +1632,8 @@ def test_explicit_constructs_are_not_replaced_by_semantic_proposals() -> None:
         scope=scope,
         resolver=explicit_resolver,
     )
-    assert [query.construct for query in explicit_resolver.queries] == ["firm_survival"]
+    assert bindings == ()
+    assert explicit_resolver.queries == []
 
     proposal_resolver = _RecordingCapabilityResolver()
     bindings = compiler_module._capability_bindings_for_requirements(
@@ -1636,6 +1646,38 @@ def test_explicit_constructs_are_not_replaced_by_semantic_proposals() -> None:
     )
     assert bindings == ()
     assert proposal_resolver.queries == []
+
+
+def test_claim_obligation_refs_from_unverified_graph_remain_candidate_metadata() -> None:
+    _, facets, graph, _ = _compiled_msme_credit_case()
+    claim = {
+        "claim_id": "claim:unverified-obligation-ref",
+        "claim_family": "causal",
+        "claim_type": "causal",
+        "claim_use": "decision_support",
+        "text": "Synthetic consumer input with a copied obligation reference.",
+        "metadata": {"required_constructs": ["firm_survival"]},
+        "obligation_refs": ("obl:copied-unverified-reference",),
+        "source_attribution": ("synthetic_data_requirement_consumer_fixture",),
+    }
+
+    report = DataRequirementCompiler(capability_resolver=_fake_resolver()).compile_for_claim_ledger(
+        run_id="run-unverified-obligation-ref",
+        claim_ledger={"claims": [claim]},
+        facet_snapshots=facets,
+        obligation_graph=graph,
+    )
+
+    assert report.specs
+    assert all(spec.obligation_refs == () for spec in report.specs)
+    candidate_refs = report.metadata["candidate_claim_obligation_refs"]
+    assert candidate_refs["source_basis_status"] == "not_established"
+    assert candidate_refs["claims"] == [
+        {
+            "claim_id": "claim:unverified-obligation-ref",
+            "obligation_refs": ["obl:copied-unverified-reference"],
+        }
+    ]
 
 
 def test_semantic_topic_proposal_does_not_cross_capability_authority_boundary() -> None:
@@ -2202,42 +2244,44 @@ def _compiled_msme_credit_case() -> tuple[Any, tuple[dict[str, object], ...], An
         complexity_budget=ComplexityBudget(max_frontier_items=8),
         intent_text=text,
     )
-    claim_ledger = compile_claim_decomposition(
-        {
-            "run_id": "run-msme-credit",
-            "intent": text,
-            "facets": [
-                {
-                    "facet_id": facet["facet_id"],
-                    "facet_type": facet["facet_type"],
-                    "value": facet["value"],
-                    "concept_spine_refs": [facet["concept_ref"]],
-                    "authority_profile_refs": [facet["authority_profile"]],
-                }
-                for facet in facets
-            ],
-            "obligations": [
-                {
-                    "obligation_id": item.frontier_id,
-                    "family": item.bundle_key.family,
-                    "description": item.obligation_text,
-                    "facet_refs": [facet["facet_id"] for facet in facets],
-                    "concept_spine_refs": [facet["concept_ref"] for facet in facets],
-                    "authority_profile_refs": [facet["authority_profile"] for facet in facets],
-                }
-                for item in graph.blocking_frontier
-            ],
-            "named_alternatives": [
-                {
-                    "alternative_id": "alternative-cash-grant",
-                    "label": "Direct cash grant",
-                    "description": "Direct grant instead of a credit guarantee.",
-                }
-            ],
-            "concept_spine_refs": [case.concept_spine_ref],
-            "authority_profile_refs": [case.authority_profile.profile_id],
+    # This is an explicit synthetic input for the DataRequirementCompiler
+    # consumer tests. The separately supplied W6.C graph is candidate-only and
+    # is intentionally not used to manufacture claim obligations.
+    scope_facets = tuple(
+        facet
+        for facet in facets
+        if facet["facet_type"]
+        in {
+            "population_predicate",
+            "geography_predicate",
+            "time_predicate",
+            "instrument_type",
+            "delivery_channel",
         }
     )
+    claim_ledger = {
+        "claims": [
+            {
+                "claim_id": "claim:synthetic-msme-credit-consumer-fixture",
+                "claim_family": "causal",
+                "claim_type": "causal",
+                "claim_use": "decision_support",
+                "text": text,
+                "metadata": {
+                    "required_constructs": [
+                        "firm_survival",
+                        "credit_program_enrollment",
+                        "regional_displacement_pressure",
+                    ],
+                    "fixture_source": "explicit_synthetic_data_requirement_consumer_input",
+                },
+                "facet_refs": tuple(facet["facet_id"] for facet in scope_facets),
+                "concept_spine_refs": (case.concept_spine_ref,),
+                "authority_profile_refs": (case.authority_profile.profile_id,),
+                "source_attribution": ("synthetic_data_requirement_consumer_fixture",),
+            }
+        ]
+    }
     return case, facets, graph, claim_ledger
 
 
@@ -2811,7 +2855,7 @@ def test_unestablished_scenario_authority_basis_cannot_be_promoted() -> None:
         )
 
 
-def test_candidate_only_scenario_proposal_does_not_replace_semantic_requirements(
+def test_unselected_scenario_proposal_stays_candidate_without_resolver_query(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     resolver = _RecordingCapabilityResolver()
@@ -2841,23 +2885,15 @@ def test_candidate_only_scenario_proposal_does_not_replace_semantic_requirements
     assert len(resolver_owners) == len(PolicyLayerLevel) + 1
     assert resolver_owners[:-1] == [None] * len(PolicyLayerLevel)
     assert resolver_owners[-1] is resolver
-    assert resolver.queries
+    assert resolver.queries == []
     queried = {query.construct for query in resolver.queries}
     assert "candidate_only_future_construct" not in queried
     assert "candidate_only_future_construct" in report.metadata["candidate_construct_proposals"]
     candidate = report.metadata["candidate_only_semantic_constructs"]
-    assert candidate["status"] == "candidate_only"
-    assert candidate["constructs"]
-    assert queried == set(candidate["constructs"])
-    assert report.specs and not report.legacy_admissible_data_source_families
-    stripped = report.model_dump(mode="json")
-    stripped["metadata"].pop("candidate_only_semantic_constructs")
-    for spec in stripped["specs"]:
-        spec["metadata"].pop("candidate_only_semantic_constructs", None)
-    assert not type(report).model_validate(stripped).legacy_admissible_data_source_families
-    stripped["legacy_admissible_data_source_families"] = [report.specs[0].required_data_families[0]]
-    with pytest.raises(ValidationError, match="inferred_candidate_family_not_admissible"):
-        type(report).model_validate(stripped)
+    assert candidate["status"] in {"candidate_only", "not_established"}
+    assert set(queried) == set(candidate["constructs"])
+    assert report.specs == ()
+    assert not report.legacy_admissible_data_source_families
     assert candidate["hypothetical_authority_layers"] == [layer.value for layer in PolicyLayerLevel]
     assert candidate["limitations"] == [
         "no_authority_layer_selected",
@@ -2868,11 +2904,6 @@ def test_candidate_only_scenario_proposal_does_not_replace_semantic_requirements
     assert report.metadata["scenario_authority_resolution"]["status"] == "not_established"
     assert report.requirement_basis.state == "not_established"
     assert candidate["rule_version_ref"] in report.rule_version_refs
-    assert all(
-        spec.metadata["candidate_status"] == "candidate_only"
-        and spec.metadata["scenario_authority_status"] == "not_established"
-        for spec in report.specs
-    )
 
 
 def test_scenario_semantic_candidate_constructs_are_intersected_across_layers() -> None:
@@ -4195,13 +4226,22 @@ def test_budget_cannot_hide_a_new_mandatory_rule_from_the_data_audit() -> None:
     # Use the actual governed priority ordering. Start with its first winner
     # and then add one applicable mandatory rule outside the same budget.
     full = graph_for(catalog.rules)
-    first = full.blocking_frontier[0].candidate_refs[0]
-    other = full.unselected_mandatory[0].candidate_refs[0]
+    first = full.candidate_frontier[0].candidate_refs[0]
     by_id = {f"rule:{rule.rule_id}": rule for rule in catalog.rules}
+    other = next(
+        rule_ref
+        for item in full.unselected_mandatory
+        for rule_ref in item.candidate_refs
+        if rule_ref != first
+    )
     before = graph_for((by_id[first],))
     after = graph_for((by_id[first], by_id[other]))
-    assert before.blocking_frontier == after.blocking_frontier
-    assert len(after.unselected_mandatory) == 1
+    assert before.candidate_frontier == after.candidate_frontier
+    before_unselected_ids = {item.bundle_id for item in before.unselected_mandatory}
+    added_mandatory = next(
+        item for item in after.unselected_mandatory if other in item.candidate_refs
+    )
+    assert added_mandatory.bundle_id not in before_unselected_ids
 
     def summarize(graph):
         report = DataRequirementCompiler(
@@ -4219,12 +4259,13 @@ def test_budget_cannot_hide_a_new_mandatory_rule_from_the_data_audit() -> None:
     assert one["specs"] == two["specs"]
     assert one["input_content_hash"] != two["input_content_hash"]
     coverage = two["metadata"]["obligation_selection"]
-    assert coverage["unselected_mandatory_ids"] == [after.unselected_mandatory[0].bundle_id]
-    assert coverage["issues"] == ["catalog_basis_not_established", "mandatory_duty_unselected"]
+    assert coverage["source_basis_status"] == "not_established"
+    assert coverage["unselected_mandatory_ids"] is None
+    assert added_mandatory.bundle_id in coverage["candidate_unselected_ids"]
+    assert "obligation_facet_source_not_established" in coverage["issues"]
+    assert "candidate_obligations_not_admitted" in coverage["issues"]
     assert summarize(after.model_dump(mode="json")) == two
-    missing = summarize(after.model_copy(update={"deferred_or_rejected": ()}))
-    assert (
-        "obligation_partition_incomplete" in missing["metadata"]["obligation_selection"]["issues"]
-    )
+    with pytest.raises(ValidationError, match="candidate_source_deferred_partition_incomplete"):
+        summarize(after.model_copy(update={"deferred_or_rejected": ()}))
     empty = summarize(graph_for(()))
     assert "no_matched_obligations" in empty["metadata"]["obligation_selection"]["issues"]

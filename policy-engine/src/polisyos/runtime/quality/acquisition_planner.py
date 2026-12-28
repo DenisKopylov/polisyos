@@ -246,6 +246,9 @@ DATA_REQUIREMENT_COMPILATION_ARTIFACT_KIND = "runtime.data_requirement_compilati
 DATA_REQUIREMENT_COMPILATION_ARTIFACT_SCHEMA = (
     "polisyos.data_requirement.DataRequirementCompilationReport"
 )
+_UNVERIFIED_W6_OBLIGATION_SOURCE_RULE_REF = (
+    "policyos.data_requirement.unverified_obligation_source.v1"
+)
 
 
 class AcquisitionPlannerBindingError(ValueError):
@@ -2324,8 +2327,7 @@ class RealAcquisitionOwnerGateway:
 
         if (
             type(self._selected_data_snapshot_ref) is not DataSnapshotRef
-            or type(self._measurement_root_execution_binding)
-            is not MeasurementRootExecutionBinding
+            or type(self._measurement_root_execution_binding) is not MeasurementRootExecutionBinding
             or not self._measurement_root_execution_binding.authority_eligible
             or self._measurement_root_execution_binding.selected_data_snapshot_ref
             != self._selected_data_snapshot_ref
@@ -3779,22 +3781,16 @@ def run_acquisition_closed_loop(
 
     request = dict(acquisition_request)
     candidate_selected_snapshot_read = request.get(_N7_CANDIDATE_SELECTED_SNAPSHOT_READ_KEY)
-    candidate_selected_requirement_ref = request.get(
-        _N7_CANDIDATE_SELECTED_REQUIREMENT_REF_KEY
-    )
+    candidate_selected_requirement_ref = request.get(_N7_CANDIDATE_SELECTED_REQUIREMENT_REF_KEY)
     if _N7_CANDIDATE_SELECTED_SNAPSHOT_READ_KEY in request and (
         candidate_selected_snapshot_read is not True
     ):
-        raise AcquisitionPlannerBindingError(
-            "n7_candidate_selected_snapshot_request_unbound"
-        )
+        raise AcquisitionPlannerBindingError("n7_candidate_selected_snapshot_request_unbound")
     if (
         _N7_CANDIDATE_SELECTED_REQUIREMENT_REF_KEY in request
         and candidate_selected_snapshot_read is not True
     ):
-        raise AcquisitionPlannerBindingError(
-            "n7_candidate_selected_snapshot_request_unbound"
-        )
+        raise AcquisitionPlannerBindingError("n7_candidate_selected_snapshot_request_unbound")
     candidate_only_retained_read = candidate_selected_snapshot_read is True
     gateway = owner_gateway or RecordedAcquisitionOwnerGateway(artifacts_by_requirement={})
     if candidate_only_retained_read:
@@ -3808,9 +3804,7 @@ def run_acquisition_closed_loop(
             or requirement_basis_binding is None
             or artifact_store is None
         ):
-            raise AcquisitionPlannerBindingError(
-                "n7_candidate_selected_snapshot_request_unbound"
-            )
+            raise AcquisitionPlannerBindingError("n7_candidate_selected_snapshot_request_unbound")
         if not isinstance(candidate_selected_requirement_ref, str):
             raise AcquisitionPlannerBindingError(
                 "candidate_acquisition_intent_requirement_not_unique"
@@ -3823,9 +3817,7 @@ def run_acquisition_closed_loop(
             artifact_store=artifact_store,
         )
     elif candidate_selected_requirement_ref is not None:
-        raise AcquisitionPlannerBindingError(
-            "n7_candidate_selected_snapshot_request_unbound"
-        )
+        raise AcquisitionPlannerBindingError("n7_candidate_selected_snapshot_request_unbound")
     if request.get("n7_source_join_rule") == _N7_CANDIDATE_N5_L1_OBLIGATIONS_RULE:
         # This legacy loop dispatches every report row against compiler specs.
         # The accompanying COV row is an independent, still-unsatisfied
@@ -3930,9 +3922,7 @@ def run_acquisition_closed_loop(
                 requirement_basis_binding=requirement_basis_binding,
             )
             if planner_report != expected_candidate_report:
-                raise AcquisitionPlannerBindingError(
-                    "n7_candidate_selected_snapshot_plan_mismatch"
-                )
+                raise AcquisitionPlannerBindingError("n7_candidate_selected_snapshot_plan_mismatch")
         # Refuse a blocked or inconsistent supplied plan before looking for a
         # dispatch gateway. Denial does not rely on this report as authority.
         if (
@@ -3968,9 +3958,7 @@ def run_acquisition_closed_loop(
                 or actual_records != expected_records
                 or len(planner_report.acquisition_records) != 1
             ):
-                raise AcquisitionPlannerBindingError(
-                    "n7_candidate_selected_snapshot_plan_mismatch"
-                )
+                raise AcquisitionPlannerBindingError("n7_candidate_selected_snapshot_plan_mismatch")
         elif source_rule is not None or actual_records != expected_records or source_semantic_row:
             # A source-semantic candidate action is not a compiled-only gap.
             # It may use a Recorded gateway only after reading the actual
@@ -4072,8 +4060,7 @@ def run_acquisition_closed_loop(
                     )
                 )
                 typed_specs = tuple(
-                    DataRequirementSpec.model_validate(_spec_payload(spec))
-                    for spec in spec_rows
+                    DataRequirementSpec.model_validate(_spec_payload(spec)) for spec in spec_rows
                 )
             except (OSError, RuntimeError, TypeError, ValueError) as exc:
                 raise AcquisitionPlannerBindingError(
@@ -4082,8 +4069,7 @@ def run_acquisition_closed_loop(
             if (
                 persisted_compiler_report.scenario_id != design_problem.design_problem_id
                 or persisted_compiler_report.specs != typed_specs
-                or persisted_compiler_report.capability_requirement_resolutions
-                != resolution_rows
+                or persisted_compiler_report.capability_requirement_resolutions != resolution_rows
             ):
                 raise AcquisitionPlannerBindingError(
                     "n7_compiler_report_candidate_projection_mismatch"
@@ -4104,8 +4090,7 @@ def run_acquisition_closed_loop(
         candidate_spec = spec_by_ref.get(str(candidate_selected_requirement_ref), {})
         if (
             candidate_record.terminal_disposition is not AcquisitionDisposition.ACQUIRE
-            or _owner_component_for_record(candidate_record, candidate_spec)
-            != "fabric.retrieval"
+            or _owner_component_for_record(candidate_record, candidate_spec) != "fabric.retrieval"
         ):
             raise AcquisitionPlannerBindingError(
                 "n7_candidate_selected_snapshot_gateway_not_established"
@@ -6424,13 +6409,9 @@ def _candidate_selected_snapshot_requirement_gaps(
 
     selected_ref = selected_requirement_ref
     if not isinstance(selected_ref, str) or not selected_ref.strip():
-        raise AcquisitionPlannerBindingError(
-            "candidate_acquisition_intent_requirement_not_unique"
-        )
+        raise AcquisitionPlannerBindingError("candidate_acquisition_intent_requirement_not_unique")
     if len(data_requirement_specs) != 1:
-        raise AcquisitionPlannerBindingError(
-            "candidate_acquisition_intent_requirement_not_unique"
-        )
+        raise AcquisitionPlannerBindingError("candidate_acquisition_intent_requirement_not_unique")
     try:
         spec = DataRequirementSpec.model_validate(_spec_payload(data_requirement_specs[0]))
     except (TypeError, ValueError) as exc:
@@ -6442,14 +6423,10 @@ def _candidate_selected_snapshot_requirement_gaps(
         or spec.requirement_id != selected_ref
         or len(spec.required_data_families) != 1
     ):
-        raise AcquisitionPlannerBindingError(
-            "candidate_acquisition_intent_requirement_not_unique"
-        )
+        raise AcquisitionPlannerBindingError("candidate_acquisition_intent_requirement_not_unique")
     scope_profile = spec.metadata.get("scope_profile")
     if not isinstance(scope_profile, Mapping):
-        raise AcquisitionPlannerBindingError(
-            "candidate_acquisition_intent_requirement_not_unique"
-        )
+        raise AcquisitionPlannerBindingError("candidate_acquisition_intent_requirement_not_unique")
     try:
         occurrence = verify_candidate_scope_occurrence_profile(scope_profile)
     except (TypeError, ValueError) as exc:
@@ -6459,9 +6436,7 @@ def _candidate_selected_snapshot_requirement_gaps(
     if occurrence is None or not spec.requirement_id.endswith(
         f":candidate:{occurrence.need_id}:{occurrence.scope_content_sha256}"
     ):
-        raise AcquisitionPlannerBindingError(
-            "candidate_acquisition_intent_requirement_not_unique"
-        )
+        raise AcquisitionPlannerBindingError("candidate_acquisition_intent_requirement_not_unique")
 
     selected_gaps = tuple(
         gap
@@ -6471,9 +6446,7 @@ def _candidate_selected_snapshot_requirement_gaps(
         and gap.requirement_family is RequirementGapFamily.DATA
     )
     if len(selected_gaps) != 1:
-        raise AcquisitionPlannerBindingError(
-            "candidate_acquisition_intent_requirement_not_unique"
-        )
+        raise AcquisitionPlannerBindingError("candidate_acquisition_intent_requirement_not_unique")
     return selected_gaps
 
 
@@ -6578,9 +6551,7 @@ def _require_candidate_selected_snapshot_gateway(
             "n7_candidate_selected_snapshot_gateway_not_established"
         )
     if not selected_requirement_ref.strip():
-        raise AcquisitionPlannerBindingError(
-            "candidate_acquisition_intent_requirement_not_unique"
-        )
+        raise AcquisitionPlannerBindingError("candidate_acquisition_intent_requirement_not_unique")
 
 
 def _n7_requirement_family(requirement: AcquisitionRequirementGap) -> str | None:
@@ -9737,9 +9708,23 @@ def _data_requirement_compilation_write_profile(
     report: DataRequirementCompilationReport,
     *,
     authored_source: AuthoredJointRequirementReportSource | None = None,
+    tenant_context: artifacts.ArtifactTenantContextInfo | None = None,
 ) -> tuple[artifacts.PutOptions, canon.CanonSpec]:
     """Declare the actual compiler-report representation shared by writer/readers."""
 
+    authored_tenant_context = (
+        artifacts.ArtifactTenantContextInfo(
+            tenant_id=authored_source.tenant_id, cell_id=authored_source.cell_id
+        )
+        if authored_source is not None
+        else None
+    )
+    if authored_tenant_context is not None and tenant_context not in (
+        None,
+        authored_tenant_context,
+    ):
+        raise ValueError("n7_compiler_report_tenant_context_mismatch")
+    selected_tenant_context = tenant_context or authored_tenant_context
     spec = canon.CanonSpec(forbid_floats=False)
     return (
         artifacts.PutOptions(
@@ -9758,13 +9743,7 @@ def _data_requirement_compilation_write_profile(
                 if authored_source is not None
                 else None
             ),
-            tenant_context=(
-                artifacts.ArtifactTenantContextInfo(
-                    tenant_id=authored_source.tenant_id, cell_id=authored_source.cell_id
-                )
-                if authored_source is not None
-                else None
-            ),
+            tenant_context=selected_tenant_context,
             same_input_closure=(
                 artifacts.ArtifactSameInputClosureInfo(
                     closure_id=f"authored-joint-requirements:{authored_source.relation_ref.artifact_id}",
@@ -9788,6 +9767,7 @@ def persist_and_verify_data_requirement_compilation_report(
     *,
     expected_scenario_id: str,
     authored_source: AuthoredJointRequirementReportSource | None = None,
+    tenant_context: artifacts.ArtifactTenantContextInfo | None = None,
 ) -> AcquisitionRequirementBasisBinding:
     """Persist and reopen an exact compiler report in its declared scope."""
 
@@ -9797,7 +9777,7 @@ def persist_and_verify_data_requirement_compilation_report(
     if not _compiler_report_source_binding_is_complete(report, scenario_id=scenario_id):
         raise ValueError("n7_compiler_report_subject_or_input_binding_mismatch")
     options, spec = _data_requirement_compilation_write_profile(
-        report, authored_source=authored_source
+        report, authored_source=authored_source, tenant_context=tenant_context
     )
     ref = store.put_json(
         report,
@@ -9819,6 +9799,7 @@ def persist_and_verify_data_requirement_compilation_report(
         expected_report=report,
         require_selected_writer_profile=True,
         authored_source=authored_source,
+        tenant_context=tenant_context,
     )
     if issues:
         raise ValueError(json.dumps(issues, sort_keys=True))
@@ -9832,6 +9813,7 @@ def _validate_persisted_data_requirement_compilation_report(
     expected_report: DataRequirementCompilationReport | None = None,
     require_selected_writer_profile: bool = False,
     authored_source: AuthoredJointRequirementReportSource | None = None,
+    tenant_context: artifacts.ArtifactTenantContextInfo | None = None,
 ) -> tuple[dict[str, Any], ...]:
     """Resolve a basis CAS ref and compare its complete typed report and digest."""
 
@@ -9861,6 +9843,9 @@ def _validate_persisted_data_requirement_compilation_report(
 
         payload = load_core_json_artifact(store, ref)
         report = DataRequirementCompilationReport.model_validate(payload)
+        source_issues = _n7_compiler_report_obligation_source_issues(report)
+        if source_issues:
+            return source_issues
         authored_relation = report.metadata.get("authored_joint_relation_ref")
         closure = manifest.same_input_closure
         if authored_source is None and (
@@ -9885,7 +9870,9 @@ def _validate_persisted_data_requirement_compilation_report(
                     )
         if require_selected_writer_profile:
             options, spec = _data_requirement_compilation_write_profile(
-                report, authored_source=authored_source
+                report,
+                authored_source=authored_source,
+                tenant_context=tenant_context,
             )
             expected_manifest = artifacts.expected_artifact_manifest_for_write(
                 artifact_id=ref.artifact_id,
@@ -9925,6 +9912,53 @@ def _validate_persisted_data_requirement_compilation_report(
     return ()
 
 
+def _n7_compiler_report_obligation_source_issues(
+    report: DataRequirementCompilationReport,
+) -> tuple[dict[str, Any], ...]:
+    """Keep unverified W6 inputs from becoming an N7 acquisition basis.
+
+    A typed capability resolver can independently establish a data basis when
+    the report explicitly records that W6 selection is unestablished. Reports
+    that retain W6 refs, or whose source-rule lineage is missing or inconsistent,
+    cannot use those refs as obligation, priority, or cost authority.
+    """
+
+    selection = report.metadata.get("obligation_selection")
+    if not isinstance(selection, Mapping):
+        return ({"code": "n7_compiler_report_obligation_selection_missing"},)
+
+    w6_refs = any(spec.obligation_refs for spec in report.specs) or any(
+        isinstance(ref, str) and ref.startswith("obligation:")
+        for ref in (*report.subject_refs, *report.requirement_basis.source_refs)
+    )
+    if w6_refs:
+        return ({"code": "n7_compiler_report_w6_obligation_reference_not_admissible"},)
+
+    source_status = selection.get("source_basis_status")
+    if source_status != "not_established":
+        return ({"code": "n7_compiler_report_w6_source_basis_not_established"},)
+
+    source_rule_ref = selection.get("source_basis_rule_version_ref")
+    graph_ref = selection.get("graph_ref")
+    candidate_claim_refs = report.metadata.get("candidate_claim_obligation_refs")
+    has_w6_source_marker = bool(
+        source_rule_ref
+        or graph_ref
+        or isinstance(candidate_claim_refs, Mapping)
+        or any(
+            isinstance(rule_ref, str)
+            and rule_ref.startswith("policyos.data_requirement.unverified_obligation_source.")
+            for rule_ref in report.rule_version_refs
+        )
+    )
+    if has_w6_source_marker and (
+        source_rule_ref != _UNVERIFIED_W6_OBLIGATION_SOURCE_RULE_REF
+        or _UNVERIFIED_W6_OBLIGATION_SOURCE_RULE_REF not in report.rule_version_refs
+    ):
+        return ({"code": "n7_compiler_report_w6_source_binding_missing"},)
+    return ()
+
+
 def _compiler_report_source_binding_is_complete(
     report: DataRequirementCompilationReport,
     *,
@@ -9956,6 +9990,7 @@ def validate_persisted_data_requirement_compilation_report(
     expected_report: DataRequirementCompilationReport | None = None,
     require_selected_writer_profile: bool = False,
     authored_source: AuthoredJointRequirementReportSource | None = None,
+    tenant_context: artifacts.ArtifactTenantContextInfo | None = None,
 ) -> tuple[dict[str, Any], ...]:
     """Validate compiler content and optionally its exact current write representation.
 
@@ -9971,6 +10006,7 @@ def validate_persisted_data_requirement_compilation_report(
         expected_report=expected_report,
         require_selected_writer_profile=require_selected_writer_profile,
         authored_source=authored_source,
+        tenant_context=tenant_context,
     )
 
 

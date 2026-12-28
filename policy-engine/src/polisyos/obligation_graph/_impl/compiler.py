@@ -136,14 +136,35 @@ def compile_obligation_graph(
         for index, candidate in enumerate(candidates)
     )
     bundle_ledger = _bundle_ledger(candidate_ledger)
-    blocking_frontier, deferred_or_rejected = _promote_frontier(
+    proposed_frontier, deferred_or_rejected = _promote_frontier(
         bundle_ledger,
         candidate_ledger=candidate_ledger,
         budget=budget,
         observed_at=now,
     )
+    # Neither a caller-supplied case nor a legacy snapshot establishes its own
+    # producer provenance. Keep the computed selection as candidate bundles;
+    # no selection may acquire a closeout effect before an independent owner
+    # provides and this receiver verifies a content-bound source basis.
+    bundles_by_id = {bundle.bundle_id: bundle for bundle in bundle_ledger}
+    candidate_frontier = tuple(bundles_by_id[item.bundle_id] for item in proposed_frontier)
+    deferred_or_rejected = tuple(
+        sorted(
+            (
+                *deferred_or_rejected,
+                *(
+                    _visibility_record(bundle, "facet_source_not_established", observed_at=now)
+                    for bundle in candidate_frontier
+                ),
+            ),
+            key=lambda record: (record.reason, record.bundle_id),
+        )
+    )
+    blocking_frontier: tuple[FrontierItem, ...] = ()
     graph_identifier = graph_id or f"obligation-graph-{_slug(normalized_run_id)}"
     graph = ObligationGraph(
+        schema_version="policyos.obligation_graph.v2",
+        contract_id="policy_design_case.obligation_graph.v2",
         graph_id=graph_identifier,
         run_id=normalized_run_id,
         generated_at=now,
@@ -151,21 +172,26 @@ def compile_obligation_graph(
         candidate_ledger=candidate_ledger,
         bundle_ledger=bundle_ledger,
         blocking_frontier=blocking_frontier,
+        candidate_frontier=candidate_frontier,
+        source_basis_status="not_established",
         deferred_or_rejected=deferred_or_rejected,
         complexity_budget=budget,
-        telemetry=_telemetry(
-            candidate_ledger=candidate_ledger,
-            bundle_ledger=bundle_ledger,
-            blocking_frontier=blocking_frontier,
-            deferred_or_rejected=deferred_or_rejected,
-        ),
+        telemetry={
+            **_telemetry(
+                candidate_ledger=candidate_ledger,
+                bundle_ledger=bundle_ledger,
+                blocking_frontier=blocking_frontier,
+                deferred_or_rejected=deferred_or_rejected,
+            ),
+            "candidate_frontier_count": len(candidate_frontier),
+        },
         runtime_event_ref=f"event://runtime/obligation-graph/{_slug(normalized_run_id)}",
         evidence_ref=f"artifact://policy-design-case/{_slug(normalized_run_id)}/obligation-graph",
         authority_boundary={
             "authoritative_for": (
                 "obligation_candidate_visibility",
                 "obligation_bundle_deduplication",
-                "obligation_frontier_selection",
+                "candidate_frontier_selection",
             ),
             "may_not_use_for": (
                 "domain_evidence",
@@ -174,6 +200,8 @@ def compile_obligation_graph(
                 "method_validity",
                 "participation_legitimacy",
                 "projection_authority",
+                "obligation_frontier_selection",
+                "closeout_effect_without_verified_facet_source",
             ),
         },
     )
@@ -195,9 +223,7 @@ def write_obligation_graph_artifact(
         Path to the written JSON artifact.
     """
 
-    graph_model = (
-        graph if isinstance(graph, ObligationGraph) else ObligationGraph.model_validate(graph)
-    )
+    graph_model = _revalidate_graph(graph)
     directory = Path(output_dir)
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{_slug(graph_model.graph_id)}.json"
@@ -211,9 +237,7 @@ def write_obligation_graph_artifact(
 def obligation_graph_audit_surface(graph: ObligationGraph | Mapping[str, Any]) -> dict[str, Any]:
     """Return the machine/audit projection for the compiled obligation graph."""
 
-    graph_model = (
-        graph if isinstance(graph, ObligationGraph) else ObligationGraph.model_validate(graph)
-    )
+    graph_model = _revalidate_graph(graph)
     payload = graph_model.model_dump(mode="json")
     payload["surface"] = "obligation_graph.audit_surface"
     payload["visibility_contract"] = {
@@ -222,7 +246,53 @@ def obligation_graph_audit_surface(graph: ObligationGraph | Mapping[str, Any]) -
         "blocking_frontier": "bounded_by_complexity_budget_after_authority_filters",
         "deferred_or_rejected": "visible_with_reason_owner_time_reopen_trigger",
     }
+    if graph_model.schema_version == "policyos.obligation_graph.v2":
+        payload["visibility_contract"]["candidate_frontier"] = (
+            "proposed_bundles_no_closeout_effect_without_verified_facet_source"
+        )
+    payload["effective_source_basis_status"] = "not_established"
+    recorded_boundary = payload["authority_boundary"]
+    effective_boundary = {
+        "authoritative_for": [
+            "obligation_candidate_visibility",
+            "obligation_bundle_deduplication",
+            "candidate_frontier_selection",
+        ],
+        "may_not_use_for": list(
+            dict.fromkeys(
+                (
+                    *recorded_boundary.get("may_not_use_for", ()),
+                    "obligation_frontier_selection",
+                    "closeout_effect_without_verified_facet_source",
+                )
+            )
+        ),
+    }
+    payload["effective_authority_boundary"] = effective_boundary
+    payload["authority_boundary"] = effective_boundary
+    if graph_model.schema_version == "policyos.obligation_graph.v1":
+        payload["historical_authority_boundary"] = recorded_boundary
+        recorded_frontier = payload["blocking_frontier"]
+        bundles = {bundle["bundle_id"]: bundle for bundle in payload["bundle_ledger"]}
+        candidate_frontier = [
+            bundles[item["bundle_id"]] for item in recorded_frontier if item["bundle_id"] in bundles
+        ]
+        payload["historical_blocking_frontier"] = recorded_frontier
+        payload["blocking_frontier"] = []
+        payload["candidate_frontier"] = candidate_frontier
+        payload["historical_frontier_reconciliation"] = (
+            "matched"
+            if graph_model.selection_partition_complete
+            and len(candidate_frontier) == len(recorded_frontier)
+            else "incomplete"
+        )
     return payload
+
+
+def _revalidate_graph(graph: ObligationGraph | Mapping[str, Any]) -> ObligationGraph:
+    """Reject invalid model-copy or nested mutation at artifact and audit boundaries."""
+    payload = graph.model_dump(mode="python") if isinstance(graph, ObligationGraph) else graph
+    return ObligationGraph.model_validate(payload)
 
 
 def _candidates_from_governed_rules(
@@ -350,6 +420,7 @@ def _validate_grammar_facets(
             raise ObligationGraphCompileError(
                 "grammar_facet_source_mismatch", "The selected case and facet source do not agree."
             )
+        _validate_case_grammar_limitations(facets, source_case)
     shared = ("case_id", "intent_id", "source_intent_sha256", "grammar_case_schema_version")
     if not isinstance(selected.get("intent_id"), str) or not selected["intent_id"].strip():
         raise ObligationGraphCompileError(
@@ -440,6 +511,43 @@ def _validate_grammar_facets(
             raise ObligationGraphCompileError(
                 "grammar_facet_binding_conflict",
                 "Projected scope and window must be derived from the same declared facets.",
+            )
+
+
+def _validate_case_grammar_limitations(
+    facets: Sequence[FacetSnapshot], source_case: UniversalPolicyDesignCase
+) -> None:
+    """Reconcile limitation metadata with the selected grammar case, not a caller's copy."""
+    warnings = tuple(item for item in source_case.blockers if item.severity == "warning")
+    expected = {
+        "grammar_limitations": tuple(item.code for item in warnings),
+        "grammar_limitation_messages": tuple(item.message for item in warnings),
+        "grammar_limitation_details": tuple(item.details for item in warnings),
+    }
+    for facet in facets:
+        metadata = facet.metadata
+        if warnings:
+            valid_scope = metadata.get("semantic_scope_provenance") == "not_established"
+            valid_limitations = all(
+                isinstance(metadata.get(name), (list, tuple)) and tuple(metadata[name]) == value
+                for name, value in expected.items()
+            )
+        else:
+            valid_scope = "semantic_scope_provenance" not in metadata
+            valid_limitations = all(name not in metadata for name in expected)
+        if source_case.components:
+            component_values = (
+                ("component_limitations", expected["grammar_limitations"]),
+                ("component_limitation_messages", expected["grammar_limitation_messages"]),
+            )
+            valid_limitations = valid_limitations and all(
+                isinstance(metadata.get(name), (list, tuple)) and tuple(metadata[name]) == value
+                for name, value in component_values
+            )
+        if not valid_scope or not valid_limitations:
+            raise ObligationGraphCompileError(
+                "grammar_facet_limitation_mismatch",
+                "The selected case's grammar limitations must be retained in every facet.",
             )
 
 
@@ -1394,6 +1502,8 @@ def _visibility_record(
 
 def _reopen_trigger(reason: str) -> str:
     match reason:
+        case "facet_source_not_established":
+            return "reopen after the receiver verifies a content-bound facet source"
         case "legal_requirement_proof_missing":
             return "reopen when competence, time, and scope proof refs are attached"
         case "authority_allowance_failed":
@@ -1426,27 +1536,31 @@ def _telemetry(
     collapsed_lineage_count = sum(
         max(0, bundle.child_count - len(bundle.lineage_refs)) for bundle in bundle_ledger
     )
+    bundled_candidate_refs = {ref for bundle in bundle_ledger for ref in bundle.candidate_refs}
+    silently_dropped_count = sum(
+        1 for candidate in candidate_ledger if candidate.candidate_id not in bundled_candidate_refs
+    )
     non_frontier_count = max(0, len(bundle_ledger) - frontier_count)
     return {
         "candidate_count": candidate_count,
         "bundle_count": len(bundle_ledger),
         "active_frontier_count": frontier_count,
         "candidate_to_blocking_ratio": (
-            float(candidate_count) / float(frontier_count)
-            if frontier_count
-            else float(candidate_count)
+            float(candidate_count) / float(frontier_count) if frontier_count else None
         ),
-        "silent_drop_rate": 0.0,
+        "silent_drop_rate": (
+            float(silently_dropped_count) / float(candidate_count) if candidate_count else None
+        ),
         "llm_authority_leakage_rate": (
-            float(llm_frontier_count) / float(frontier_count) if frontier_count else 0.0
+            float(llm_frontier_count) / float(frontier_count) if frontier_count else None
         ),
         "deferred_visibility_rate": (
-            float(deferred_count) / float(non_frontier_count) if non_frontier_count else 1.0
+            float(deferred_count) / float(non_frontier_count) if non_frontier_count else None
         ),
         "rejected_reason_coverage": (
             sum(1 for record in deferred_or_rejected if record.reason) / float(deferred_count)
             if deferred_count
-            else 1.0
+            else None
         ),
         "lineage_collapse_count": collapsed_lineage_count,
         "pattern_refs": ["P02", "P13", "P14", "P15"],

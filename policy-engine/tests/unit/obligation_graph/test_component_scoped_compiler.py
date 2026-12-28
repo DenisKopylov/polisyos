@@ -12,6 +12,7 @@ from polisyos.obligation_graph import (
     BundleKey,
     FacetSnapshot,
     GovernedObligationRule,
+    ObligationGraph,
     ObligationGraphCompileError,
     SourceClass,
     compile_obligation_graph,
@@ -26,6 +27,23 @@ from polisyos.policy_grammar import (
 
 NOW = datetime(2026, 11, 11, 12, 0, tzinfo=UTC)
 _INTENT_DIGEST = "sha256:" + "2" * 64
+
+
+def _assert_unestablished_source(graph: ObligationGraph) -> None:
+    """Keep source-less bundle selection visible without granting closeout authority."""
+    assert graph.schema_version == "policyos.obligation_graph.v2"
+    assert graph.contract_id == "policy_design_case.obligation_graph.v2"
+    assert graph.source_basis_status == "not_established"
+    assert graph.blocking_frontier == ()
+    selected_ids = {bundle.bundle_id for bundle in graph.candidate_frontier}
+    source_deferred_ids = [
+        record.bundle_id
+        for record in graph.deferred_or_rejected
+        if record.reason == "facet_source_not_established"
+    ]
+    assert set(source_deferred_ids) == selected_ids
+    assert len(source_deferred_ids) == len(selected_ids)
+    assert "obligation_frontier_selection" in graph.authority_boundary["may_not_use_for"]
 
 
 def _component_facets(
@@ -120,6 +138,8 @@ def test_component_rule_never_cross_joins_facets_from_distinct_interventions() -
 
     assert graph.candidate_ledger == ()
     assert graph.bundle_ledger == ()
+    _assert_unestablished_source(graph)
+    assert graph.candidate_frontier == ()
 
 
 def test_component_candidate_retains_every_facet_and_shared_limitations() -> None:
@@ -157,6 +177,9 @@ def test_component_candidate_retains_every_facet_and_shared_limitations() -> Non
     )
     assert candidate.metadata["source_intent_sha256"] == _INTENT_DIGEST
     assert candidate.metadata["source_contract_refs"] == ("intervention://service",)
+    _assert_unestablished_source(graph)
+    assert len(graph.candidate_frontier) == 1
+    assert graph.candidate_frontier[0].candidate_refs == (candidate.candidate_id,)
     key = graph.bundle_ledger[0].bundle_key
     assert key.scope == "municipal"
     assert key.component_id == "service"
@@ -187,6 +210,8 @@ def test_identical_component_obligations_keep_distinct_claim_bindings_and_bundle
         "service",
     }
     assert all(bundle.child_count == 1 for bundle in graph.bundle_ledger)
+    _assert_unestablished_source(graph)
+    assert len(graph.candidate_frontier) == 2
 
 
 def test_component_order_and_removal_preserve_only_the_selected_candidate() -> None:
@@ -198,6 +223,8 @@ def test_component_order_and_removal_preserve_only_the_selected_candidate() -> N
     reverse = _graph((*credit, *service), rule)
     removed = _graph(service, rule)
 
+    for graph in (forward, reverse, removed):
+        _assert_unestablished_source(graph)
     assert [row.candidate_id for row in forward.candidate_ledger] == [
         row.candidate_id for row in reverse.candidate_ledger
     ]
@@ -239,12 +266,14 @@ def test_legacy_facets_keep_default_bundle_wire_without_component_fields() -> No
         ),
         _rule(required_facets={"instrument_type": "public_service"}),
     )
+    _assert_unestablished_source(graph)
+    assert len(graph.candidate_frontier) == 1
     assert graph.bundle_ledger[0].bundle_id == (
         "bundle-data-municipal-candidate-case_lifecycle-source_evidence"
     )
 
 
-def test_v1_bridge_carries_selected_case_refs_and_relevant_grammar_limitations() -> None:
+def test_case_bridge_carries_selected_case_refs_and_relevant_grammar_limitations() -> None:
     intent = PolicyGrammarIntent(
         intent_id="v1-warning-transport",
         text=(
@@ -276,6 +305,7 @@ def test_v1_bridge_carries_selected_case_refs_and_relevant_grammar_limitations()
         intent_text=intent.text,
     )
 
+    _assert_unestablished_source(graph)
     assert len(graph.candidate_ledger) == 1
     candidate = graph.candidate_ledger[0]
     matched_ref = f"{case.case_id}:instrument_type"
@@ -307,7 +337,7 @@ def test_v1_bridge_carries_selected_case_refs_and_relevant_grammar_limitations()
     assert candidate.metadata["semantic_scope_provenance"] == "not_established"
     assert candidate.source_class is SourceClass.GOVERNED_RULE
     frontier = next(
-        item for item in graph.blocking_frontier if candidate.candidate_id in item.candidate_refs
+        item for item in graph.candidate_frontier if candidate.candidate_id in item.candidate_refs
     )
     frontier_candidate_metadata = frontier.metadata["candidate_metadata_refs"][
         candidate.candidate_id
@@ -355,6 +385,7 @@ def test_component_candidate_carries_deduplicated_grammar_limitation_details() -
         _rule(required_facets={"instrument_type": "public_service"}),
     )
 
+    _assert_unestablished_source(graph)
     assert len(graph.candidate_ledger) == 1
     candidate = graph.candidate_ledger[0]
     assert candidate.metadata["grammar_limitations"] == ("policy_grammar_facet_choice_not_scoped",)
@@ -436,6 +467,8 @@ def test_unanchored_shared_rule_is_emitted_once_for_the_whole_policy() -> None:
 
     graph = _graph(facets, _rule(rule_id="shared-context"))
 
+    _assert_unestablished_source(graph)
+    assert len(graph.candidate_frontier) == 1
     assert len(graph.candidate_ledger) == 1
     assert graph.candidate_ledger[0].candidate_id == "rule:shared-context"
     assert "component_id" not in graph.candidate_ledger[0].metadata
@@ -480,8 +513,10 @@ def test_scalar_scope_survives_bundle_and_audit_identity(change: dict[str, str])
     first = _graph(original, rule)
     second = _graph(changed, rule)
     reverse = _graph(tuple(reversed(original)), rule)
+    for graph in (first, second, reverse):
+        _assert_unestablished_source(graph)
     assert first.bundle_ledger == reverse.bundle_ledger
-    assert first.blocking_frontier == reverse.blocking_frontier
+    assert first.candidate_frontier == reverse.candidate_frontier
     assert first.facets[0].facet_id != second.facets[0].facet_id
     assert first.bundle_ledger[0].bundle_id != second.bundle_ledger[0].bundle_id
     for graph in (first, second):
@@ -490,7 +525,7 @@ def test_scalar_scope_survives_bundle_and_audit_identity(change: dict[str, str])
         assert key.applicability_scope == source.scope
         assert key.applicability_authority_profile == source.authority_profile
         assert key.applicability_temporal_window == source.temporal_window
-        assert graph.blocking_frontier[0].bundle_id == graph.bundle_ledger[0].bundle_id
+        assert graph.candidate_frontier[0].bundle_id == graph.bundle_ledger[0].bundle_id
         audit = obligation_graph_audit_surface(graph)
         assert audit["bundle_ledger"][0]["bundle_key"]["applicability_scope"] == source.scope
 
@@ -514,7 +549,9 @@ def test_scalar_scope_survives_bundle_and_audit_identity(change: dict[str, str])
 def test_scalar_grammar_facet_loss_cannot_retain_a_promoted_rule(loss: str) -> None:
     rule = _rule(required_facets={"instrument_type": "service"})
     rows = list(_scoped_service())
-    assert _graph(tuple(rows), rule).blocking_frontier
+    baseline = _graph(tuple(rows), rule)
+    _assert_unestablished_source(baseline)
+    assert baseline.candidate_frontier
     index = next(i for i, row in enumerate(rows) if row.facet_type == "instrument_type")
     original = rows[index]
     if loss == "conflict":
@@ -572,7 +609,11 @@ def test_case_identity_cannot_reorder_a_tied_budget_frontier() -> None:
             complexity_budget=ComplexityBudget(max_frontier_items=1),
             generated_at=NOW,
         )
-        assert len(graph.blocking_frontier) == 1
-        assert len(graph.deferred_or_rejected) == 3
-        winners.append(graph.blocking_frontier[0].candidate_refs)
+        _assert_unestablished_source(graph)
+        assert len(graph.candidate_frontier) == 1
+        reasons = [record.reason for record in graph.deferred_or_rejected]
+        assert reasons.count("complexity_budget_exceeded") == 3
+        assert reasons.count("facet_source_not_established") == 1
+        assert len(reasons) == 4
+        winners.append(graph.candidate_frontier[0].candidate_refs)
     assert winners == [("rule:source-four",)] * 3

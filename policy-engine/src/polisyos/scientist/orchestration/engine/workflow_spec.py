@@ -47,7 +47,12 @@ class NodeInvocation(BaseModel):
     params: dict[str, JsonValue] = Field(default_factory=dict)
     depends_on: list[str] = Field(default_factory=list, description="List of node aliases")
     retry: RetryPolicy | None = Field(default=None, description="Per-node retry policy")
-    timeout_s: float | None = Field(default=None, ge=1.0, le=3600.0)
+    timeout_s: float | None = Field(
+        default=None,
+        ge=1.0,
+        allow_inf_nan=False,
+        description="Finite positive node budget, capped by the execution owner's deadline.",
+    )
     condition: NodeCondition | None = Field(
         default=None,
         description="Optional condition — node skipped/failed when expression evaluates to False",

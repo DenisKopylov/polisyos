@@ -33,7 +33,7 @@ from polisyos.core.artifacts import (
 from polisyos.core.artifacts.signing import Ed25519Signer, Ed25519Verifier
 from polisyos.core.canon import to_canonical_bytes
 from polisyos.core.contracts.scholar import SourceSpec
-from polisyos.core.llm import producer_operation_binding_digest
+from polisyos.core.llm import LLMSettlementOwnershipError, producer_operation_binding_digest
 from polisyos.core.security import AccessScope
 from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.fabric.docs.library import (
@@ -621,16 +621,17 @@ def test_context_operation_binding_prepares_scoped_refs_without_provider_call(
         "blocked_reason",
         "empty_completion_tokens",
         "response_model_mismatch",
+        "verification_profile",
     ),
     [
-        (False, None, None, None, False),
-        (True, None, None, None, False),
-        (True, "λ" * 500, None, None, False),
-        (True, "λ" * 501, "model_candidate_explanation_too_long", None, False),
-        (True, " " * 20, "model_candidate_explanation_empty", None, False),
-        (True, None, "model_candidate_response_invalid", 640, False),
-        (True, None, "model_candidate_response_invalid", 960, False),
-        (True, None, "model_context_model_failed", 640, True),
+        (False, None, None, None, False, "standard"),
+        (True, None, None, None, False, "standard"),
+        (True, "λ" * 500, None, None, False, "standard"),
+        (True, "λ" * 501, "model_candidate_explanation_too_long", None, False, "standard"),
+        (True, " " * 20, "model_candidate_explanation_empty", None, False, "standard"),
+        (True, None, "model_candidate_response_invalid", 640, False, "extended"),
+        (True, None, "model_candidate_response_invalid", 960, False, "extended"),
+        (True, None, "model_context_model_failed", 640, True, "extended"),
     ],
     ids=[
         "unreported",
@@ -649,6 +650,7 @@ def test_bound_context_candidate_reads_live_source_event_and_independent_receipt
     blocked_reason: str | None,
     empty_completion_tokens: int | None,
     response_model_mismatch: bool,
+    verification_profile: str,
     authenticated_runtime: SimpleNamespace,
     context_origin: tuple[str, _CapturedPrompts],
     tmp_path: Path,
@@ -763,8 +765,10 @@ def test_bound_context_candidate_reads_live_source_event_and_independent_receipt
             model=model,
             provider_receipt_public_key=receipt_key,
             max_charge_usd=Decimal("0.005"),
-            max_request_bytes=16_384,
-            max_completion_tokens=completion_ceiling,
+            max_request_bytes=(32_768 if verification_profile == "extended" else 16_384),
+            max_completion_tokens=(
+                2560 if verification_profile == "extended" else completion_ceiling
+            ),
             max_timeout_s=20,
             tools_allowed=False,
             response_format_allowed=True,
@@ -774,7 +778,7 @@ def test_bound_context_candidate_reads_live_source_event_and_independent_receipt
         operation_binding=binding,
     )
     with tenant_scope(None, tenant_id=local.tenant, cell_id=local.cell):
-        _measure_context_profile(local, config, budget)
+        _measure_context_profile(local, config, budget, profile=verification_profile)
         assert len(received.probes) == 1
         assert _QUESTION.encode() not in received.probes[0]
         assert not received
@@ -1545,6 +1549,7 @@ def test_context_candidate_uses_declared_completion_ceiling(
         _READERS[0],
         selection_case.selection,
         ceiling=cap,
+        verification_profile="extended" if cap > 384 else "standard",
         signer=signer,
     )
     assert case.route_budgets is not None
@@ -2456,3 +2461,174 @@ def test_local_policy_target_get_uses_live_review_authorization_and_case_scope(
             assert wrong_subject.status_code == 404
             foreign_tenant = client.get(route, headers=local.headers(foreign=True))
             assert foreign_tenant.status_code == 404
+
+
+def test_extended_context_schema_probe_receipt_reopens_for_larger_exact_operation(
+    authenticated_runtime: SimpleNamespace,
+    context_origin: tuple[str, _CapturedPrompts],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reuse an exact extended JSON-schema probe and refuse smaller or changed evidence."""
+    from contextlib import nullcontext
+
+    from polisyos.scientist.orchestration.llm.factory import verify_selected_chat
+
+    local = authenticated_runtime
+    origin, received = context_origin
+    model_url = origin + "/v1"
+    library = tmp_path / "extended-context-library"
+    store = FileSystemCAS(library)
+    rights, holder, source_signer, documents = _authorized_documents(
+        local,
+        tmp_path,
+        origin,
+        store,
+        model_recipients=(_model_recipient(model_url, _BOUND_MODEL),),
+    )
+    config = GatewayLLMConfig(
+        base_url=model_url,
+        api_key="",
+        timeout_s=20,
+        max_retries=0,
+        default_provider="training-gateway",
+    )
+    selection = _selection(documents[_READERS[0]])
+    scope = AccessScope.from_dict(
+        {
+            "tenant_id": local.tenant,
+            "cell_id": local.cell,
+            "user_sub": _READERS[0],
+            "roles": ["analyst"],
+        }
+    )
+
+    standard_dir = tmp_path / "standard-profile"
+    standard_dir.mkdir()
+    standard_case = _bound_case(
+        local,
+        standard_dir,
+        monkeypatch,
+        rights,
+        store,
+        config,
+        _BOUND_MODEL,
+        _READERS[0],
+        selection,
+        ceiling=385,
+        verification_profile="standard",
+    )
+    assert len(received.probes) == 1
+    assert not received.request_bodies
+    standard_budget = standard_case.route_budgets[model_url]
+    assert standard_budget.operation_binding is not None
+    with tenant_scope(None, tenant_id=local.tenant, cell_id=local.cell):
+        rejected_ref = asyncio.run(
+            produce_context_candidate(
+                cas=store,
+                rights=rights,
+                scope=scope,
+                selection=selection,
+                config=config,
+                model_name=_BOUND_MODEL,
+                operation_binding=standard_budget.operation_binding,
+                route_budgets=standard_case.route_budgets,
+            )
+        )
+        rejected = read_context_candidate(
+            cas=FileSystemCAS(library),
+            rights=rights,
+            scope=scope,
+            selection=selection,
+            record_ref=rejected_ref,
+            expected_operation_binding=standard_budget.operation_binding,
+        )
+        assert rejected.status == "blocked"
+        assert rejected.reason == "model_context_dispatch_refused"
+        assert not rejected.authoritative_for and rejected.explanation is None
+    assert not received.request_bodies
+
+    extended_dir = tmp_path / "extended-profile"
+    extended_dir.mkdir()
+    verified_probe_bindings = []
+    extended_case = _bound_case(
+        local,
+        extended_dir,
+        monkeypatch,
+        rights,
+        store,
+        config,
+        _BOUND_MODEL,
+        _READERS[0],
+        selection,
+        ceiling=2560,
+        verification_profile="extended",
+        verification_binding_sink=verified_probe_bindings,
+    )
+    assert len(verified_probe_bindings) == 1
+    probe_binding = verified_probe_bindings[0]
+    probe_wire = json.loads(received.probes[-1])
+    probe_prompt = json.loads(probe_wire["messages"][-1]["content"])
+    assert len(probe_prompt["padding"].split()) == 5200
+    assert probe_wire["max_tokens"] == 2560
+    assert len(received.probes[-1]) > 16_384
+    schema = json.loads(
+        store.for_tenant(local.tenant, local.cell).get_bytes(probe_binding.result_schema_ref)
+    )
+    assert probe_wire["response_format"] == schema
+
+    extended_budget = extended_case.route_budgets[model_url]
+    changed_binding = probe_binding.model_copy(update={"input_sha256": "sha256:" + "f" * 64})
+    changed_budget = replace(
+        extended_budget,
+        tariff=extended_budget.tariff.model_copy(update={"max_request_bytes": 32_768}),
+        operation_binding=changed_binding,
+    )
+    provider_attempts_before = len(received.request_paths)
+    with pytest.raises(
+        LLMSettlementOwnershipError, match="gateway_operation_payload_binding_mismatch"
+    ):
+        asyncio.run(
+            verify_selected_chat(
+                config=config,
+                budget=changed_budget,
+                dispatch_admission=lambda _dispatch: nullcontext(),
+            )
+        )
+    assert len(received.request_paths) == provider_attempts_before
+
+    with tenant_scope(None, tenant_id=local.tenant, cell_id=local.cell):
+        record_ref = asyncio.run(
+            produce_context_candidate(
+                cas=store,
+                rights=rights,
+                scope=scope,
+                selection=selection,
+                config=config,
+                model_name=_BOUND_MODEL,
+                operation_binding=extended_budget.operation_binding,
+                route_budgets=extended_case.route_budgets,
+            )
+        )
+    assert len(received) == 1
+    live_request = received[0]
+    assert live_request["max_tokens"] == 2560
+    assert live_request["payload_sha256"] == (
+        extended_budget.operation_binding.input_sha256.removeprefix("sha256:")
+    )
+    reader = SourceRightsJournal(
+        tmp_path / "rights.sqlite",
+        holder_keys={holder: source_signer.public_key().public_bytes_raw()},
+    )
+    reading = read_context_candidate(
+        cas=FileSystemCAS(library),
+        rights=reader,
+        scope=scope,
+        selection=selection,
+        record_ref=record_ref,
+        expected_operation_binding=extended_budget.operation_binding,
+    )
+    assert reading.status == "candidate_unverified"
+    assert reading.authoritative_for == ()
+    assert reading.independent_calculation is not None
+    assert reading.independent_calculation.difference == "7"

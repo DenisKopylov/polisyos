@@ -9,12 +9,13 @@ from dataclasses import replace
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from polisyos.core.artifacts import FileSystemCAS
+from polisyos.core.llm import LLMProducerOperationBinding
 from polisyos.core.security import AccessScope
 from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.fabric.ingestion.source_rights import (
@@ -43,14 +44,18 @@ if TYPE_CHECKING:
 
 
 def measure_context_profile(
-    local: SimpleNamespace, config: GatewayLLMConfig, budget: GatewayRouteBudget
-) -> None:
+    local: SimpleNamespace,
+    config: GatewayLLMConfig,
+    budget: GatewayRouteBudget,
+    *,
+    profile: Literal["standard", "extended"] = "standard",
+) -> LLMProducerOperationBinding:
     """Meter the exact synthetic schema on the selected local recipient first."""
     base = budget.operation_binding
     assert base is not None
     schema = json.loads(budget.cas.get_bytes(base.result_schema_ref))
     labels = schema["json_schema"]["schema"]["properties"]["citation_ids"]["items"]["enum"]
-    request = config.synthetic_context_probe(tuple(labels))
+    request = config.synthetic_context_probe(tuple(labels), profile=profile)
     assert request["response_format"] == schema
     assert config.base_url.startswith("http://127.0.0.1:")
 
@@ -85,6 +90,7 @@ def measure_context_profile(
     assert event.physical_attempt_id
     record = probe.read_admitted(event.physical_attempt_id, event.physical_payload_sha256)
     assert record.selected_observation_ref is not None
+    return binding
 
 
 def bound_context_case(
@@ -99,6 +105,8 @@ def bound_context_case(
     selection: ContextSelection,
     *,
     ceiling: int = 384,
+    verification_profile: Literal["standard", "extended"] = "standard",
+    verification_binding_sink: list[LLMProducerOperationBinding] | None = None,
     signer: Ed25519PrivateKey | None = None,
 ) -> ContextCandidateCase:
     """Create a server-selected operation with an independently exercised local profile."""
@@ -164,7 +172,19 @@ def bound_context_case(
             attempt_number=1,
             operation_binding=binding,
         )
-        measure_context_profile(local, config, budget)
+        verification_budget = budget
+        if verification_profile == "extended":
+            verification_budget = replace(
+                budget,
+                tariff=budget.tariff.model_copy(
+                    update={"max_request_bytes": 32768, "max_completion_tokens": 2560}
+                ),
+            )
+        probe_binding = measure_context_profile(
+            local, config, verification_budget, profile=verification_profile
+        )
+        if verification_binding_sink is not None:
+            verification_binding_sink.append(probe_binding)
     return ContextCandidateCase(
         tenant_id=local.tenant,
         cell_id=local.cell,

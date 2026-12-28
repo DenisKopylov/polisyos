@@ -26,6 +26,7 @@ from polisyos.scholar.search.fetcher import (
     local_source_key_from_url_and_content,
 )
 from polisyos.scholar.search.limits import (
+    MAX_PROVIDER_NAME_CHARS,
     MAX_PROVIDER_SEARCH_CURSOR_CHARS,
     MAX_PUBLIC_SEARCH_CURSOR_CHARS,
 )
@@ -209,6 +210,12 @@ class ScholarDeepSearchService:
         )
         if type(max_results) is not int or max_results < 1:
             raise ValueError("scholar_search_page_size_must_be_positive")
+        if provider_name is not None and (
+            not isinstance(provider_name, str)
+            or not provider_name
+            or len(provider_name) > MAX_PROVIDER_NAME_CHARS
+        ):
+            raise ValueError("scholar_search_provider_identity_invalid")
         provider_cursor = None
         if cursor is not None:
             provider_name, provider_cursor = _decode_public_search_cursor(
@@ -226,6 +233,8 @@ class ScholarDeepSearchService:
             cursor=provider_cursor,
             provider_name=provider_name,
         )
+        if not page.provider or len(page.provider) > MAX_PROVIDER_NAME_CHARS:
+            raise ValueError("scholar_search_provider_identity_too_large")
         scored = [hit.model_copy(update={"score": score_search_hit(hit)}) for hit in page.hits]
         next_cursor = (
             _encode_public_search_cursor(
@@ -1293,6 +1302,10 @@ def _encode_public_search_cursor(
 ) -> str:
     """Bind provider continuation to the exact public search request."""
 
+    if not isinstance(provider_name, str) or not provider_name:
+        raise ValueError("scholar_search_provider_identity_invalid")
+    if len(provider_name) > MAX_PROVIDER_NAME_CHARS:
+        raise ValueError("scholar_search_provider_identity_too_large")
     if not provider_cursor or len(provider_cursor) > MAX_PROVIDER_SEARCH_CURSOR_CHARS:
         raise ValueError("provider_search_cursor_invalid")
     payload = {
@@ -1320,6 +1333,12 @@ def _decode_public_search_cursor(
 ) -> tuple[str, str]:
     """Reject provider cursors from a different query, filter, or page size."""
 
+    if provider_name is not None and (
+        not isinstance(provider_name, str)
+        or not provider_name
+        or len(provider_name) > MAX_PROVIDER_NAME_CHARS
+    ):
+        raise ValueError("scholar_search_cursor_provider_invalid")
     if not isinstance(cursor, str) or not cursor or len(cursor) > MAX_PUBLIC_SEARCH_CURSOR_CHARS:
         raise ValueError("scholar_search_cursor_invalid")
     try:
@@ -1348,7 +1367,11 @@ def _decode_public_search_cursor(
         raise ValueError("scholar_search_cursor_page_size_changed")
     selected_provider = payload["provider"]
     provider_cursor = payload["provider_cursor"]
-    if not isinstance(selected_provider, str) or not selected_provider:
+    if (
+        not isinstance(selected_provider, str)
+        or not selected_provider
+        or len(selected_provider) > MAX_PROVIDER_NAME_CHARS
+    ):
         raise ValueError("scholar_search_cursor_invalid")
     if (
         not isinstance(provider_cursor, str)

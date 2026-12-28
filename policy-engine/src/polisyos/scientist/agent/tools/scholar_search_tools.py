@@ -6,7 +6,7 @@ import hashlib
 import inspect
 from typing import Any
 
-from polisyos.scholar.search import MAX_PUBLIC_SEARCH_CURSOR_CHARS
+from polisyos.scholar.search import MAX_PROVIDER_NAME_CHARS, MAX_PUBLIC_SEARCH_CURSOR_CHARS
 from polisyos.scholar.search.models import FetchSafetyEvent, SearchConstraints
 from polisyos.scholar.search.service import ScholarDeepSearchService
 from polisyos.scientist.evidence.safe_fetch import (
@@ -54,7 +54,11 @@ def build_scholar_search_tool_registry(
                         "minLength": 1,
                         "maxLength": MAX_PUBLIC_SEARCH_CURSOR_CHARS,
                     },
-                    "provider": {"type": ["string", "null"], "minLength": 1, "maxLength": 128},
+                    "provider": {
+                        "type": ["string", "null"],
+                        "minLength": 1,
+                        "maxLength": MAX_PROVIDER_NAME_CHARS,
+                    },
                     "allowed_domains": {
                         "type": "array",
                         "items": {"type": "string", "maxLength": 255},

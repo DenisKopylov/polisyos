@@ -367,6 +367,12 @@ class ProviderFailoverPolicy:
                     normalization_rejections = {}
                     constraint_rejections = {}
 
+                if next_cursor is not None and (
+                    not isinstance(next_cursor, str)
+                    or not next_cursor
+                    or len(next_cursor) > MAX_PROVIDER_SEARCH_CURSOR_CHARS
+                ):
+                    raise ValueError("provider_search_cursor_invalid")
                 if next_cursor is not None and search_reach == "complete":
                     raise TypeError("complete provider search page returned a continuation")
                 elif next_cursor is None and search_reach == "partial":

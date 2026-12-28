@@ -7,7 +7,12 @@ import base64
 import copy
 import hashlib
 import json
+import os
 import socket
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -25,8 +30,13 @@ from polisyos.core.contracts import BoundedLivenessConfig
 from polisyos.scholar import build_scholar_academic_evidence_report_from_web_bundle
 from polisyos.scholar.api import ScholarService
 from polisyos.scholar.search import (
+    MAX_PROVIDER_NAME_CHARS,
     MAX_PROVIDER_SEARCH_CURSOR_CHARS,
     MAX_PUBLIC_SEARCH_CURSOR_CHARS,
+    PROVIDER_NAME_LIMIT_ENV,
+    PROVIDER_SEARCH_CURSOR_LIMIT_ENV,
+    PUBLIC_SEARCH_CURSOR_LIMIT_ENV,
+    resolve_search_cursor_limits,
 )
 from polisyos.scholar.search.jobs import DeepResearchJobManager
 from polisyos.scholar.search.models import (
@@ -1306,6 +1316,169 @@ def test_provider_cursor_limit_is_shared_with_persisted_query_contracts() -> Non
             search_page_cursor_query_sha256=hashlib.sha256(b"policy evidence").hexdigest(),
             search_page_size=10,
         )
+
+
+@pytest.mark.asyncio
+async def test_oversized_provider_continuation_stays_unknown_and_unresumable() -> None:
+    class _OversizedContinuationProvider:
+        name = "oversized-continuation"
+
+        async def search_page_with_diagnostics(
+            self, query, *, constraints, max_results, timeout_s, cursor
+        ):
+            del query, constraints, max_results, timeout_s, cursor
+            return provider_module._ProviderSearchOutcome(
+                hits=(),
+                raw_result_count=0,
+                pre_filter_candidate_count=0,
+                eligible_candidate_count=0,
+                normalization_rejection_counts=(),
+                constraint_rejection_counts=(),
+                next_cursor="p" * (MAX_PROVIDER_SEARCH_CURSOR_CHARS + 1),
+                search_reach="partial",
+            )
+
+    result = await ProviderFailoverPolicy(
+        [_OversizedContinuationProvider()]
+    ).search_page_with_attempts(
+        "policy evidence",
+        constraints=SearchConstraints(),
+        max_results=2,
+    )
+
+    assert result.error is not None
+    assert "provider_search_cursor_invalid" in result.error
+    assert result.next_cursor is None
+    assert result.search_reach == "unknown"
+
+
+def test_operator_cursor_limits_include_public_encoding_and_reject_mismatched_settings() -> None:
+    defaults = resolve_search_cursor_limits({})
+    assert defaults.provider_chars == MAX_PROVIDER_SEARCH_CURSOR_CHARS == 2_048
+    assert defaults.public_chars == MAX_PUBLIC_SEARCH_CURSOR_CHARS == 4_096
+    assert defaults.provider_name_chars == MAX_PROVIDER_NAME_CHARS == 128
+
+    expanded = resolve_search_cursor_limits(
+        {
+            PROVIDER_SEARCH_CURSOR_LIMIT_ENV: "3000",
+            PROVIDER_NAME_LIMIT_ENV: "256",
+        }
+    )
+    assert expanded.provider_chars == 3_000
+    assert expanded.provider_name_chars == 256
+    assert expanded.public_chars > MAX_PUBLIC_SEARCH_CURSOR_CHARS
+
+    large = resolve_search_cursor_limits({PROVIDER_SEARCH_CURSOR_LIMIT_ENV: "100000"})
+    assert large.provider_chars == 100_000
+    assert large.public_chars > 12 * large.provider_chars
+    with pytest.raises(ValueError, match="public_limit_out_of_range"):
+        resolve_search_cursor_limits({PROVIDER_SEARCH_CURSOR_LIMIT_ENV: str(sys.maxsize)})
+
+    with pytest.raises(ValueError, match="public_limit_below_encoded_provider"):
+        resolve_search_cursor_limits(
+            {
+                PROVIDER_SEARCH_CURSOR_LIMIT_ENV: "3000",
+                PROVIDER_NAME_LIMIT_ENV: "256",
+                PUBLIC_SEARCH_CURSOR_LIMIT_ENV: "4096",
+            }
+        )
+    with pytest.raises(ValueError, match="resource_profile_invalid"):
+        resolve_search_cursor_limits({PROVIDER_SEARCH_CURSOR_LIMIT_ENV: "many"})
+
+
+def test_operator_cursor_limits_roundtrip_long_provider_token_through_real_pagination() -> None:
+    project_root = Path(__file__).resolve().parents[4]
+    environment = os.environ.copy()
+    environment["PYTHONPATH"] = str(project_root / "src")
+    environment[PROVIDER_SEARCH_CURSOR_LIMIT_ENV] = "3000"
+    environment[PROVIDER_NAME_LIMIT_ENV] = "256"
+    environment.pop(PUBLIC_SEARCH_CURSOR_LIMIT_ENV, None)
+    script = textwrap.dedent(
+        """
+        import asyncio
+        import hashlib
+
+        from polisyos.scholar.search.models import QueryNode, WebSearchHit
+        from polisyos.scholar.search.limits import (
+            MAX_PROVIDER_NAME_CHARS,
+            MAX_PUBLIC_SEARCH_CURSOR_CHARS,
+        )
+        from polisyos.scholar.search.providers import ProviderFailoverPolicy, ProviderSearchPage
+        from polisyos.scholar.search.service import ScholarDeepSearchService
+        from polisyos.scientist.agent.tools.scholar_search_tools import build_scholar_search_tool_registry
+        token = "😀" * 3_000
+        provider_name = "🚀" * 130
+
+        class LongCursorProvider:
+            name = provider_name
+
+            async def search_page(self, query, *, constraints, max_results, timeout_s, cursor):
+                del constraints, max_results, timeout_s
+                if cursor is None:
+                    return ProviderSearchPage(
+                        hits=(WebSearchHit(
+                            url="https://research.example/report",
+                            provider=self.name,
+                            query=query,
+                            rank=1,
+                        ),),
+                        next_cursor=token,
+                        search_reach="partial",
+                    )
+                assert cursor == token
+                return ProviderSearchPage(hits=(), search_reach="complete")
+
+        async def main():
+            tool_registry = build_scholar_search_tool_registry(None)
+            search_tool = next(
+                item for item in tool_registry.list_definitions()
+                if item.name == "scholar_web_search"
+            )
+            assert search_tool.parameters["additionalProperties"] is False
+            properties = search_tool.parameters["properties"]
+            assert (
+                properties["cursor"]["maxLength"] == MAX_PUBLIC_SEARCH_CURSOR_CHARS
+            )
+            assert properties["provider"]["maxLength"] == MAX_PROVIDER_NAME_CHARS
+            assert "provider_cursor_max_chars" not in properties
+            assert "public_cursor_max_chars" not in properties
+            assert MAX_PUBLIC_SEARCH_CURSOR_CHARS > 4_096
+            service = ScholarDeepSearchService(
+                provider_policy=ProviderFailoverPolicy([LongCursorProvider()])
+            )
+            first = await service.scholar_web_search(
+                query="policy evidence", max_results=2, allowed_domains=["research.example"]
+            )
+            assert first["search_reach"] == "partial"
+            assert len(first["next_cursor"]) > 4_096
+            assert len(first["provider"]) > 128
+            second = await service.scholar_web_search(
+                query="policy evidence", max_results=2, cursor=first["next_cursor"],
+                allowed_domains=["research.example"]
+            )
+            assert second["search_reach"] == "complete"
+            assert second["next_cursor"] is None
+            QueryNode(
+                node_id="long-cursor", query="policy evidence", perspective="root",
+                provider=provider_name, status="pending", search_reach="partial",
+                search_page_cursor=token,
+                search_page_cursor_query_sha256=hashlib.sha256(b"policy evidence").hexdigest(),
+                search_page_size=2,
+            )
+
+        asyncio.run(main())
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=project_root,
+        env=environment,
+        capture_output=True,
+        check=False,
+        timeout=30,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.asyncio

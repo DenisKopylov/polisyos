@@ -10,7 +10,18 @@ from .fetcher import (
     local_source_key_from_url_and_content,
 )
 from .jobs import DeepResearchJobManager
-from .limits import MAX_PROVIDER_SEARCH_CURSOR_CHARS, MAX_PUBLIC_SEARCH_CURSOR_CHARS
+from .limits import (
+    CURSOR_LIMITS,
+    MAX_OPERATOR_CURSOR_CHARS,
+    MAX_PROVIDER_NAME_CHARS,
+    MAX_PROVIDER_SEARCH_CURSOR_CHARS,
+    MAX_PUBLIC_SEARCH_CURSOR_CHARS,
+    PROVIDER_NAME_LIMIT_ENV,
+    PROVIDER_SEARCH_CURSOR_LIMIT_ENV,
+    PUBLIC_SEARCH_CURSOR_LIMIT_ENV,
+    ScholarSearchCursorLimits,
+    resolve_search_cursor_limits,
+)
 from .models import (
     ClaimSupportLink,
     FetchResult,
@@ -75,8 +86,14 @@ from .source_binding import (
 )
 
 __all__ = [
+    "CURSOR_LIMITS",
+    "MAX_OPERATOR_CURSOR_CHARS",
+    "MAX_PROVIDER_NAME_CHARS",
     "MAX_PROVIDER_SEARCH_CURSOR_CHARS",
     "MAX_PUBLIC_SEARCH_CURSOR_CHARS",
+    "PROVIDER_NAME_LIMIT_ENV",
+    "PROVIDER_SEARCH_CURSOR_LIMIT_ENV",
+    "PUBLIC_SEARCH_CURSOR_LIMIT_ENV",
     "BraveSearchProvider",
     "CachedPageRecord",
     "CheckNewsHit",
@@ -99,6 +116,7 @@ __all__ = [
     "ResearchJobStatus",
     "ResearchProgressEvent",
     "ScholarDeepSearchService",
+    "ScholarSearchCursorLimits",
     "ScopedSearchRequest",
     "SearchBudgetControls",
     "SearchConstraints",
@@ -128,6 +146,7 @@ __all__ = [
     "local_source_key_from_url_and_content",
     "plan_query_graph",
     "reconstruct_openalex_abstract",
+    "resolve_search_cursor_limits",
     "sanitize_untrusted_text",
     "score_search_hit",
     "search_spam_penalty",

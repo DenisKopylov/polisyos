@@ -2143,6 +2143,70 @@ def test_recovery_requires_an_unambiguous_owned_terminal_fact(
     assert finalized[0].refs.outputs[0].kind == "core.run_manifest"
 
 
+def test_model_input_inventory_first_get_and_followup_are_private(
+    runtime_api_env, tmp_path, monkeypatch
+) -> None:
+    """Exercise the dashboard request without a cursor, then resume after no visible rows."""
+    from polisyos.runtime.http.routes import runs as routes
+    from tests.unit.runtime.http.routes import test_runs_model_input_use_actions as inventory
+
+    # Mount the real discovery store on the HTTP fixture. Keep its source
+    # resolver scoped to this projection so the other route owners still run.
+    with monkeypatch.context() as setup:
+        case = inventory._case(tmp_path, setup)
+        resolver = inventory.ControlPlaneService.resolve_completed_control_job_core_run_source
+        inventory._action(case, "zzz-real")
+        other = inventory._put(
+            case.store,
+            "runtime.control_job_payload.acquisition",
+            "other-kind",
+            payload={"action_kind": "runtime.evidence.candidate_experiment.reuse"},
+        )
+        inventory._job(
+            case,
+            job_id="aaa-other",
+            kind="acquisition",
+            run_id="logical-run",
+            payload_ref=str(other.artifact_id),
+        )
+    discover = routes._model_input_use_actions_for_indexed_run
+
+    def mount(_run: Any, *, store: Any, control_service: Any, window: Any) -> Any:
+        assert window.recipient_ref
+        with monkeypatch.context() as local:
+            local.setattr(
+                inventory.ControlPlaneService,
+                "resolve_completed_control_job_core_run_source",
+                resolver,
+            )
+            return discover(case.run, store=case.store, control_service=case.control, window=window)
+
+    monkeypatch.setattr(routes, "_model_input_use_actions_for_indexed_run", mount)
+    client = runtime_api_env["client"]
+    path = f"/api/v1/runs/{runtime_api_env['core_run_id']}"
+    first = client.get(path, params={"model_input_page_size": 1})
+    assert first.status_code == 200, first.text
+    assert first.headers["cache-control"] == "no-store"
+    start = first.json()["run"]["model_input_use_actions"]
+    assert start["actions"] == []
+    assert start["page"]["count"] == 1 and start["page"]["total"] == 2
+    token = start["page"]["next_cursor"]
+    assert token
+    second = client.get(
+        path, params={"model_input_actions_cursor": token, "model_input_page_size": 2}
+    )
+    assert second.status_code == 200, second.text
+    assert second.headers["cache-control"] == "no-store"
+    end = second.json()["run"]["model_input_use_actions"]
+    assert [item["action_job_id"] for item in end["actions"]] == ["zzz-real"]
+    assert end["page"].get("next_cursor") is None
+    assert end["inventory_status"] == "limited"
+    complete = client.get(path)
+    assert complete.status_code == 200, complete.text
+    assert complete.headers["cache-control"] == "no-store"
+    assert complete.json()["run"]["model_input_use_actions"]["inventory_status"] == "complete"
+
+
 def test_get_run_details_returns_normalized_payload(runtime_api_env) -> None:
     client = runtime_api_env["client"]
 

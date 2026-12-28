@@ -10583,10 +10583,8 @@ if router is not None:
                 if model_input_initial_observations is not None:
                     updates["model_input_initial_observations"] = model_input_initial_observations
                 if (
-                    model_input_use_actions is not None and model_input_use_actions.page is not None
-                ) or (
-                    model_input_initial_observations is not None
-                    and model_input_initial_observations.page is not None
+                    model_input_use_actions is not None
+                    or model_input_initial_observations is not None
                 ):
                     response.headers["Cache-Control"] = "no-store"
             if operator_diagnostic is not None:

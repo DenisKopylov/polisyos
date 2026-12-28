@@ -557,9 +557,26 @@ class FetchResult[DataT](BaseModel):
         return value
 
     @property
+    def pagination_exhausted(self) -> bool:
+        """Return whether the transport supplied no further page or continuation."""
+        return not self.has_more and self.next_page_token is None
+
+    @property
     def is_complete(self) -> bool:
-        """Check if this result contains all available data."""
-        return not self.has_more
+        """Return whether this payload declares full coverage and no further page.
+
+        This predicate is not independent source admission. A source-owned
+        denominator and any applicable rights remain separate evidence.
+        """
+        unknown_coverage = {
+            "source_completeness_not_established",
+            "output_completeness_not_established",
+        }
+        return (
+            self.pagination_exhausted
+            and self.completeness == 1.0
+            and all(flag.rsplit(".", 1)[-1] not in unknown_coverage for flag in self.quality_flags)
+        )
 
     @property
     def is_high_quality(self) -> bool:

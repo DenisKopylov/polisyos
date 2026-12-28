@@ -592,11 +592,11 @@ def _validate_method_metric_plan_binding(
     )
     if (
         binding_manifest.kind != MethodMetricBindingSet.ARTIFACT_KIND
-        or binding_manifest.artifact_schema
-        != SchemaInfo(
-            name=MethodMetricBindingSet.ARTIFACT_SCHEMA_NAME,
-            version=MethodMetricBindingSet.ARTIFACT_SCHEMA_VERSION,
-        )
+        or binding_manifest.artifact_schema is None
+        or binding_manifest.artifact_schema.name != MethodMetricBindingSet.ARTIFACT_SCHEMA_NAME
+        or binding_manifest.artifact_schema.version
+        not in MethodMetricBindingSet.ARTIFACT_SCHEMA_VERSIONS
+        or binding_set.schema_version != binding_manifest.artifact_schema.version
     ):
         raise ValueError("method_metric_binding_set_schema_or_profile_mismatch")
     if binding_set.program_graph_ref != graph_ref:

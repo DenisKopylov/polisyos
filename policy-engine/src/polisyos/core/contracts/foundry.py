@@ -292,11 +292,44 @@ class MethodMetricBinding(BaseModel):
     adapter_id: StrictStr
     adapter_version: StrictStr
     adapter_code_digest: StrictStr = Field(pattern=r"^sha256:[0-9a-f]{64}$")
-    conversion_operation: Literal["identity", "ratio_to_percent", "percent_to_ratio", "unsupported"]
+    conversion_operation: Literal[
+        "identity",
+        "ratio_to_percent",
+        "percent_to_ratio",
+        "registered_factor",
+        "unsupported",
+    ]
     conversion_factor_numerator: StrictInt | None = None
     conversion_factor_denominator: StrictInt | None = None
+    conversion_ids: tuple[StrictStr, ...] = Field(
+        default_factory=tuple,
+        exclude_if=lambda value: not value,
+    )
+    conversion_evidence_refs: tuple[StrictStr, ...] = Field(
+        default_factory=tuple,
+        exclude_if=lambda value: not value,
+    )
+    conversion_evidence_sha256s: tuple[StrictStr, ...] = Field(
+        default_factory=tuple,
+        exclude_if=lambda value: not value,
+    )
+    conversion_registry_digest: StrictStr | None = Field(
+        default=None,
+        pattern=r"^[0-9a-f]{64}$",
+        exclude_if=lambda value: value is None,
+    )
     availability: Literal["available", "unavailable"]
     limitation: StrictStr | None = None
+
+    @field_validator("conversion_evidence_sha256s")
+    @classmethod
+    def validate_conversion_evidence_hashes(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if any(
+            len(digest) != 64 or any(character not in "0123456789abcdef" for character in digest)
+            for digest in value
+        ):
+            raise ValueError("method_metric_conversion_evidence_hash_invalid")
+        return value
 
     @model_validator(mode="after")
     def validate_binding(self) -> MethodMetricBinding:
@@ -311,6 +344,21 @@ class MethodMetricBinding(BaseModel):
             and self.output_value_path != self.semantics.output_value_path
         ):
             raise ValueError("method_metric_binding_output_path_differs_from_semantics")
+        if self.conversion_operation == "registered_factor":
+            if (
+                not self.conversion_ids
+                or len(self.conversion_ids) != len(self.conversion_evidence_refs)
+                or len(self.conversion_ids) != len(self.conversion_evidence_sha256s)
+                or self.conversion_registry_digest is None
+            ):
+                raise ValueError("registry_factor_binding_requires_evidence_bound_path")
+        elif (
+            self.conversion_ids
+            or self.conversion_evidence_refs
+            or self.conversion_evidence_sha256s
+            or self.conversion_registry_digest is not None
+        ):
+            raise ValueError("non_registry_binding_cannot_claim_conversion_evidence")
         if self.availability == "available":
             if (
                 self.semantics is None
@@ -333,6 +381,7 @@ class MethodMetricBindingSet(BaseModel):
 
     ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.core.MethodMetricBindingSet"
     ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.0"
+    ARTIFACT_SCHEMA_VERSIONS: ClassVar[frozenset[str]] = frozenset({"1.0", "1.1"})
     ARTIFACT_KIND: ClassVar[Literal["foundry.method_metric_binding_set"]] = (
         "foundry.method_metric_binding_set"
     )
@@ -340,7 +389,7 @@ class MethodMetricBindingSet(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: Literal["1.0"] = "1.0"
+    schema_version: Literal["1.0", "1.1"] = "1.0"
     program_graph_ref: ProgramGraphRef
     policy_ref: ArtifactRef
     registry_bundle_ref: ArtifactRef
@@ -365,6 +414,10 @@ class MethodMetricBindingSet(BaseModel):
             raise ValueError("duplicate_method_metric_binding_selection")
         if len(output_selections) != len(set(output_selections)):
             raise ValueError("duplicate_method_metric_selected_output_slot")
+        if self.schema_version == "1.0" and any(
+            item.conversion_operation == "registered_factor" for item in self.bindings
+        ):
+            raise ValueError("registered_conversion_binding_requires_schema_1_1")
         return self
 
 

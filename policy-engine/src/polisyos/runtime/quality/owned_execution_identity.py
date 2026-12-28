@@ -482,7 +482,7 @@ class _RestrictedExecutionIdentityOwner:
             "foundry.method_metric_binding_set": (
                 MethodMetricBindingSet,
                 MethodMetricBindingSet.ARTIFACT_SCHEMA_NAME,
-                {MethodMetricBindingSet.ARTIFACT_SCHEMA_VERSION},
+                set(MethodMetricBindingSet.ARTIFACT_SCHEMA_VERSIONS),
             ),
             "scientist.execution_plan": (
                 ExecutionPlan,

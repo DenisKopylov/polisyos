@@ -2,8 +2,8 @@
 
 These rules are deliberately small: method output semantics are candidate
 evidence. Only the registered Ex-Ante mean-change law plus its exact unit identity
-can produce an available numeric observation; the generic direct-output path is
-fail-closed.
+or an exact registry conversion can produce an available numeric observation; the
+generic direct-output path is fail-closed.
 """
 
 from __future__ import annotations
@@ -23,14 +23,21 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 from .base import KernelModel
-from .units import GenericUnit, MoneyUnit, RateUnit, UnitSpecType
+from .units import (
+    GenericUnit,
+    MoneyUnit,
+    RateUnit,
+    UnitConversionContext,
+    UnitSpecType,
+    UnitsRegistry,
+)
 
 METHOD_METRIC_DIRECT_OUTPUT_LAW_ID = "policyos.ir.method_metric.direct_output.v1"
 METHOD_METRIC_DIRECT_OUTPUT_LAW_VERSION = "1.0"
 METHOD_METRIC_EX_ANTE_MEAN_CHANGE_LAW_ID = "policyos.ir.method_metric.ex_ante_mean_change.v1"
 METHOD_METRIC_EX_ANTE_MEAN_CHANGE_LAW_VERSION = "1.0"
 METHOD_METRIC_UNIT_ADAPTER_ID = "policyos.ir.method_metric.unit_adapter.v1"
-METHOD_METRIC_UNIT_ADAPTER_VERSION = "1.0"
+METHOD_METRIC_UNIT_ADAPTER_VERSION = "1.2"
 
 
 class MethodMetricInputRole(KernelModel):
@@ -52,6 +59,10 @@ class MethodMetricSemanticContract(KernelModel):
     producer_contract_id: str = Field(min_length=1)
     input_roles: tuple[MethodMetricInputRole, ...] = ()
     output_value_path: tuple[str, ...] = ()
+    unit_conversion_context: UnitConversionContext | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode="after")
     def validate_semantics(self) -> MethodMetricSemanticContract:
@@ -68,6 +79,11 @@ class MethodMetricSemanticContract(KernelModel):
             raise ValueError("method_metric_semantic_identity_must_be_non_empty")
         if self.denominator_id is not None and not self.denominator_id.strip():
             raise ValueError("method_metric_denominator_id_must_be_non_empty")
+        if self.unit_conversion_context is not None and (
+            self.unit_conversion_context.as_of is None
+            and self.unit_conversion_context.geography_id is None
+        ):
+            raise ValueError("method_metric_unit_conversion_context_empty")
         if any(not axis.strip() for axis in self.axes):
             raise ValueError("method_metric_axes_must_be_non_empty")
         if any(not segment.strip() for segment in self.output_value_path):
@@ -342,24 +358,63 @@ class RegisteredMethodMetricUnitAdapter(KernelModel):
         "identity",
         "ratio_to_percent",
         "percent_to_ratio",
+        "registered_factor",
         "unsupported",
     ]
     factor_numerator: int | None = None
     factor_denominator: int | None = None
+    conversion_ids: tuple[str, ...] = Field(
+        default_factory=tuple, exclude_if=lambda value: not value
+    )
+    conversion_evidence_refs: tuple[str, ...] = Field(
+        default_factory=tuple, exclude_if=lambda value: not value
+    )
+    conversion_evidence_sha256s: tuple[str, ...] = Field(
+        default_factory=tuple,
+        exclude_if=lambda value: not value,
+    )
+    conversion_registry_digest: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-f]{64}$",
+        exclude_if=lambda value: value is None,
+    )
     limitation: str | None = None
 
     @model_validator(mode="after")
     def validate_factor(self) -> RegisteredMethodMetricUnitAdapter:
         if self.operation == "unsupported":
-            if not self.limitation or self.factor_numerator is not None:
+            if (
+                not self.limitation
+                or self.factor_numerator is not None
+                or self.conversion_ids
+                or self.conversion_evidence_refs
+                or self.conversion_evidence_sha256s
+                or self.conversion_registry_digest is not None
+            ):
                 raise ValueError("unsupported_unit_adapter_requires_limitation")
         elif (
             self.limitation is not None
             or self.factor_numerator is None
             or self.factor_denominator is None
+            or self.factor_numerator <= 0
             or self.factor_denominator <= 0
         ):
             raise ValueError("registered_unit_adapter_requires_exact_factor")
+        if self.operation == "registered_factor":
+            if (
+                not self.conversion_ids
+                or len(self.conversion_ids) != len(self.conversion_evidence_refs)
+                or len(self.conversion_ids) != len(self.conversion_evidence_sha256s)
+                or self.conversion_registry_digest is None
+            ):
+                raise ValueError("registry_factor_adapter_requires_evidence_bound_path")
+        elif (
+            self.conversion_ids
+            or self.conversion_evidence_refs
+            or self.conversion_evidence_sha256s
+            or self.conversion_registry_digest is not None
+        ):
+            raise ValueError("non_registry_unit_adapter_cannot_claim_conversion_evidence")
         return self
 
 
@@ -611,15 +666,35 @@ def resolve_registered_method_metric_unit_adapter(
     *,
     law_id: str | None = None,
     semantics: MethodMetricSemanticContract | None = None,
+    units_registry: UnitsRegistry | None = None,
+    target_unit_id: str | None = None,
+    conversion_context: UnitConversionContext | None = None,
 ) -> RegisteredMethodMetricUnitAdapter:
-    """Resolve only exact identities and the registered ratio/percent relation.
+    """Resolve exact identities, built-in ratio/percent, or an evidence path.
 
-    No conversion is authorized by dimensional compatibility alone. The only
-    non-identity conversion is the exact rational ratio/percent pair.
+    Dimensional compatibility alone never authorizes a conversion. Registry paths
+    need one exact source ABI match, an exact target ID, a registered method law,
+    and a consistent rational path in the selected units registry. Scoped paths
+    remain unavailable unless the caller supplies their time and geography.
     """
     factor: Fraction | None = None
-    operation: Literal["identity", "ratio_to_percent", "percent_to_ratio"] | None = None
+    operation: (
+        Literal[
+            "identity",
+            "ratio_to_percent",
+            "percent_to_ratio",
+            "registered_factor",
+        ]
+        | None
+    ) = None
 
+    if (
+        isinstance(target, RateUnit)
+        and semantics is not None
+        and semantics.quantity_kind == "ratio"
+        and not semantics.denominator_id
+    ):
+        return _unsupported("method_metric_denominator_not_established")
     if (
         law_id == METHOD_METRIC_EX_ANTE_MEAN_CHANGE_LAW_ID
         and semantics is not None
@@ -675,11 +750,59 @@ def resolve_registered_method_metric_unit_adapter(
                 operation = "ratio_to_percent"
             else:
                 operation = "percent_to_ratio"
+    conversion_ids: tuple[str, ...] = ()
+    conversion_evidence_refs: tuple[str, ...] = ()
+    conversion_evidence_sha256s: tuple[str, ...] = ()
+    conversion_registry_digest: str | None = None
+    registry_limitation: str | None = None
+    if (
+        factor is None
+        and units_registry is not None
+        and target_unit_id is not None
+        and law_id == METHOD_METRIC_EX_ANTE_MEAN_CHANGE_LAW_ID
+        and semantics is not None
+        and _is_exact_ex_ante_mean_change_semantics(semantics)
+        and units_registry.units.get(target_unit_id) == target
+    ):
+        source_ids = units_registry.unit_ids_for_method_descriptor(
+            dimension=source.dimension,
+            symbol=source.symbol,
+            scale=source.scale,
+        )
+        if len(source_ids) == 1:
+            resolution = units_registry.resolve_conversion(
+                source_ids[0], target_unit_id, context=conversion_context
+            )
+            if resolution.status == "available":
+                if (
+                    resolution.factor_numerator is None
+                    or resolution.factor_denominator is None
+                    or resolution.registry_digest is None
+                ):
+                    registry_limitation = "unit_conversion_resolution_missing_path_identity"
+                else:
+                    factor = Fraction(
+                        resolution.factor_numerator,
+                        resolution.factor_denominator,
+                    )
+                    operation = "registered_factor"
+                    conversion_ids = resolution.conversion_ids
+                    conversion_evidence_refs = resolution.evidence_refs
+                    conversion_evidence_sha256s = resolution.evidence_sha256s
+                    conversion_registry_digest = resolution.registry_digest
+            else:
+                registry_limitation = resolution.limitation
+        elif len(source_ids) > 1:
+            registry_limitation = "method_source_unit_matches_multiple_registry_units"
+        else:
+            registry_limitation = "method_source_unit_not_registered"
+
     # Other dimensional identities are not inferred from matching labels. They need
-    # an exact method law that establishes the same quantity and is registered here.
+    # an exact method law plus one unambiguous registered source descriptor and an
+    # evidence-bound conversion path from the selected units registry.
 
     if factor is None or operation is None:
-        return _unsupported("unit_relation_not_registered")
+        return _unsupported(registry_limitation or "unit_relation_not_registered")
     return RegisteredMethodMetricUnitAdapter(
         adapter_id=METHOD_METRIC_UNIT_ADAPTER_ID,
         adapter_version=METHOD_METRIC_UNIT_ADAPTER_VERSION,
@@ -687,6 +810,10 @@ def resolve_registered_method_metric_unit_adapter(
         operation=operation,
         factor_numerator=factor.numerator,
         factor_denominator=factor.denominator,
+        conversion_ids=conversion_ids,
+        conversion_evidence_refs=conversion_evidence_refs,
+        conversion_evidence_sha256s=conversion_evidence_sha256s,
+        conversion_registry_digest=conversion_registry_digest,
     )
 
 
@@ -964,7 +1091,7 @@ def apply_registered_ex_ante_mean_change_law(
             (
                 semantics.quantity_kind == "value"
                 and isinstance(target_unit, GenericUnit)
-                and target_unit.label == "value"
+                and (target_unit.label == "value" or target_unit.dimension_id == "value")
             )
             or (
                 semantics.quantity_kind == "money"

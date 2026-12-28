@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from datetime import date
+from fractions import Fraction
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
-from pydantic import Field
+from pydantic import Field, StrictInt, StrictStr, model_validator
 
 from polisyos.ir.kernel.base import ID_PATTERN, KernelModel
 from polisyos.ir.kernel.constraints import ConstraintRegistry
@@ -64,7 +66,225 @@ class GeoAreaSpec(KernelModel):
     geo_id: str = Field(..., pattern=ID_PATTERN)
     name: str | None = None
     kind: str | None = None
+    edition_id: str | None = Field(
+        default=None, pattern=ID_PATTERN, exclude_if=lambda value: value is None
+    )
     notes: list[str] = Field(default_factory=list)
+
+
+class ExactRational(KernelModel):
+    """Reduced rational used for auditable geography weights and measures."""
+
+    numerator: StrictInt
+    denominator: StrictInt = Field(gt=0)
+
+    @model_validator(mode="after")
+    def validate_reduced(self) -> ExactRational:
+        if Fraction(self.numerator, self.denominator).as_integer_ratio() != (
+            self.numerator,
+            self.denominator,
+        ):
+            raise ValueError("geo_rational_value_must_be_reduced")
+        return self
+
+    def as_fraction(self) -> Fraction:
+        """Return the exact represented value."""
+        return Fraction(self.numerator, self.denominator)
+
+    @classmethod
+    def from_fraction(cls, value: Fraction) -> ExactRational:
+        """Build a canonical rational from an exact fraction."""
+        return cls(numerator=value.numerator, denominator=value.denominator)
+
+
+class GeoEditionCrosswalkCell(KernelModel):
+    """One explicitly evidenced target cell in a versioned territory split."""
+
+    target_geo_id: StrictStr = Field(pattern=ID_PATTERN)
+    amount_weight: ExactRational
+    denominator_weight: ExactRational
+    amount_weight_uncertainty: ExactRational
+    denominator_weight_uncertainty: ExactRational
+
+    @model_validator(mode="after")
+    def validate_weights(self) -> GeoEditionCrosswalkCell:
+        for weight, uncertainty in (
+            (self.amount_weight.as_fraction(), self.amount_weight_uncertainty.as_fraction()),
+            (
+                self.denominator_weight.as_fraction(),
+                self.denominator_weight_uncertainty.as_fraction(),
+            ),
+        ):
+            if weight <= 0 or weight > 1 or uncertainty < 0:
+                raise ValueError("geo_crosswalk_weight_out_of_range")
+            if weight - uncertainty < 0 or weight + uncertainty > 1:
+                raise ValueError("geo_crosswalk_weight_uncertainty_out_of_range")
+        return self
+
+
+class GeoEditionTransition(KernelModel):
+    """A verified crosswalk for one source territory and two named editions."""
+
+    transition_id: StrictStr = Field(pattern=ID_PATTERN)
+    source_edition_id: StrictStr = Field(pattern=ID_PATTERN)
+    target_edition_id: StrictStr = Field(pattern=ID_PATTERN)
+    source_geo_id: StrictStr = Field(pattern=ID_PATTERN)
+    effective_from: date
+    effective_through: date
+    verification_classification: Literal[
+        "recomputed",
+        "independently_reconciled",
+        "consumer_asserted",
+        "institutionally_supplied",
+        "not_established",
+    ]
+    basis_evidence_ref: StrictStr = Field(min_length=1, max_length=512)
+    basis_evidence_sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+    verifier_id: StrictStr | None = Field(default=None, min_length=1, max_length=256)
+    verifier_code_sha256: StrictStr | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    verification_ref: StrictStr | None = Field(default=None, min_length=1, max_length=512)
+    verification_sha256: StrictStr | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    cells: tuple[GeoEditionCrosswalkCell, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_transition(self) -> GeoEditionTransition:
+        if not self.basis_evidence_ref.strip():
+            raise ValueError("geo_transition_basis_evidence_ref_must_be_non_empty")
+        if self.source_edition_id == self.target_edition_id:
+            raise ValueError("geo_transition_editions_must_differ")
+        if self.effective_through < self.effective_from:
+            raise ValueError("geo_transition_validity_interval_is_reversed")
+        target_ids = [cell.target_geo_id for cell in self.cells]
+        if len(target_ids) != len(set(target_ids)):
+            raise ValueError("geo_transition_target_cells_must_be_unique")
+        if self.verification_classification in {"recomputed", "independently_reconciled"} and (
+            self.verifier_id is None
+            or self.verifier_code_sha256 is None
+            or self.verification_ref is None
+            or self.verification_sha256 is None
+            or not self.verification_ref.strip()
+        ):
+            raise ValueError("geo_transition_verified_basis_requires_verifier_provenance")
+        amount_weights = [cell.amount_weight.as_fraction() for cell in self.cells]
+        denominator_weights = [cell.denominator_weight.as_fraction() for cell in self.cells]
+        amount_lower = [
+            cell.amount_weight.as_fraction() - cell.amount_weight_uncertainty.as_fraction()
+            for cell in self.cells
+        ]
+        amount_upper = [
+            cell.amount_weight.as_fraction() + cell.amount_weight_uncertainty.as_fraction()
+            for cell in self.cells
+        ]
+        denominator_lower = [
+            cell.denominator_weight.as_fraction()
+            - cell.denominator_weight_uncertainty.as_fraction()
+            for cell in self.cells
+        ]
+        denominator_upper = [
+            cell.denominator_weight.as_fraction()
+            + cell.denominator_weight_uncertainty.as_fraction()
+            for cell in self.cells
+        ]
+        if sum(amount_weights, Fraction()) != 1 or sum(denominator_weights, Fraction()) != 1:
+            raise ValueError("geo_transition_weights_must_preserve_source_total")
+        if sum(amount_lower, Fraction()) > 1 or sum(amount_upper, Fraction()) < 1:
+            raise ValueError("geo_transition_amount_weight_uncertainty_infeasible")
+        if sum(denominator_lower, Fraction()) > 1 or sum(denominator_upper, Fraction()) < 1:
+            raise ValueError("geo_transition_denominator_weight_uncertainty_infeasible")
+        return self
+
+
+class GeoPartitionAllocation(KernelModel):
+    """Exact target allocation with its crosswalk uncertainty interval."""
+
+    target_geo_id: StrictStr = Field(pattern=ID_PATTERN)
+    amount: ExactRational
+    amount_lower: ExactRational
+    amount_upper: ExactRational
+    denominator: ExactRational
+
+
+class GeoTransitionReconciliation(KernelModel):
+    """Numerical reconciliation that remains candidate evidence."""
+
+    status: Literal["recomputed", "limited", "unavailable"]
+    authority_status: Literal["candidate"] = "candidate"
+    transition_id: StrictStr = Field(pattern=ID_PATTERN)
+    source_geo_id: StrictStr | None = Field(default=None, pattern=ID_PATTERN)
+    source_edition_id: StrictStr | None = Field(default=None, pattern=ID_PATTERN)
+    target_edition_id: StrictStr | None = Field(default=None, pattern=ID_PATTERN)
+    verification_classification: Literal["recomputed", "independently_reconciled"] | None = None
+    as_of: date | None = None
+    transition_digest: StrictStr | None = Field(
+        default=None,
+        pattern=r"^sha256:[0-9a-f]{64}$",
+    )
+    source_amount: ExactRational | None = None
+    source_denominator: ExactRational | None = None
+    source_share: ExactRational | None = None
+    weighted_share: ExactRational | None = None
+    weighted_share_lower: ExactRational | None = None
+    weighted_share_upper: ExactRational | None = None
+    allocations: tuple[GeoPartitionAllocation, ...] = ()
+    evidence_ref: StrictStr | None = None
+    evidence_sha256: StrictStr | None = None
+    verification_ref: StrictStr | None = None
+    verification_sha256: StrictStr | None = None
+    limitation: StrictStr | None = None
+
+    @model_validator(mode="after")
+    def validate_reconciliation(self) -> GeoTransitionReconciliation:
+        if self.status == "unavailable":
+            if (
+                self.limitation is None
+                or self.source_geo_id is not None
+                or self.source_edition_id is not None
+                or self.target_edition_id is not None
+                or self.verification_classification is not None
+                or self.as_of is not None
+                or self.transition_digest is not None
+                or self.source_amount is not None
+                or self.source_denominator is not None
+                or self.source_share is not None
+                or self.weighted_share is not None
+                or self.weighted_share_lower is not None
+                or self.weighted_share_upper is not None
+                or self.allocations
+                or self.evidence_ref is not None
+                or self.evidence_sha256 is not None
+                or self.verification_ref is not None
+                or self.verification_sha256 is not None
+            ):
+                raise ValueError("unavailable_geo_reconciliation_requires_limitation_only")
+        elif (
+            self.limitation is not None
+            or self.source_geo_id is None
+            or self.source_edition_id is None
+            or self.target_edition_id is None
+            or self.verification_classification is None
+            or self.as_of is None
+            or self.transition_digest is None
+            or self.source_amount is None
+            or self.source_denominator is None
+            or self.source_share is None
+            or self.weighted_share is None
+            or self.weighted_share_lower is None
+            or self.weighted_share_upper is None
+            or not self.allocations
+            or self.evidence_ref is None
+            or self.evidence_sha256 is None
+            or self.verification_ref is None
+            or self.verification_sha256 is None
+        ):
+            raise ValueError("reconciled_geo_transition_requires_provenance_and_values")
+        elif (
+            self.weighted_share_lower is None
+            or self.weighted_share_upper is None
+            or self.weighted_share_lower.as_fraction() > self.weighted_share.as_fraction()
+            or self.weighted_share.as_fraction() > self.weighted_share_upper.as_fraction()
+        ):
+            raise ValueError("geo_transition_share_uncertainty_bounds_invalid")
+        return self
 
 
 class GeoRegistry(KernelModel):
@@ -72,7 +292,220 @@ class GeoRegistry(KernelModel):
 
     schema_version: str = Field("1.0", pattern=SCHEMA_VERSION_PATTERN)
     areas: dict[str, GeoAreaSpec] = Field(default_factory=dict)
+    transitions: dict[str, GeoEditionTransition] = Field(
+        default_factory=dict,
+        exclude_if=lambda value: not value,
+    )
     notes: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_transitions(self) -> GeoRegistry:
+        if self.transitions and self.schema_version != "1.1":
+            raise ValueError("geo_transitions_require_geo_registry_schema_1_1")
+        for transition_id, transition in self.transitions.items():
+            if transition_id != transition.transition_id:
+                raise ValueError("geo_transition_key_differs_from_identity")
+            source = self.areas.get(transition.source_geo_id)
+            if source is None or source.geo_id != transition.source_geo_id:
+                raise ValueError("geo_transition_source_area_identity_mismatch")
+            if source.edition_id != transition.source_edition_id:
+                raise ValueError("geo_transition_source_area_edition_mismatch")
+            for cell in transition.cells:
+                target = self.areas.get(cell.target_geo_id)
+                if target is None or target.geo_id != cell.target_geo_id:
+                    raise ValueError("geo_transition_target_area_identity_mismatch")
+                if target.edition_id != transition.target_edition_id:
+                    raise ValueError("geo_transition_target_area_edition_mismatch")
+        return self
+
+    def reconcile_transition(
+        self,
+        transition_id: str,
+        *,
+        source_amount: ExactRational,
+        source_share: ExactRational,
+        source_denominator: ExactRational,
+        target_shares: dict[str, ExactRational],
+        as_of: date | None,
+    ) -> GeoTransitionReconciliation:
+        """Recompute amount conservation and denominator-weighted share agreement.
+
+        The method does not establish that a supplied crosswalk matches a real
+        territorial authority. It requires verifier provenance in the pinned
+        registry and returns only candidate arithmetic evidence.
+        """
+        transition = self.transitions.get(transition_id)
+        if transition is None:
+            return _unavailable_geo_reconciliation(transition_id, "geo_transition_not_registered")
+        if transition.verification_classification not in {
+            "recomputed",
+            "independently_reconciled",
+        }:
+            return _unavailable_geo_reconciliation(
+                transition_id,
+                "geo_transition_basis_not_established",
+            )
+        if as_of is None:
+            return _unavailable_geo_reconciliation(
+                transition_id,
+                "geo_transition_time_context_not_established",
+            )
+        if not transition.effective_from <= as_of <= transition.effective_through:
+            return _unavailable_geo_reconciliation(
+                transition_id,
+                "geo_transition_not_applicable_at_time",
+            )
+        denominator = source_denominator.as_fraction()
+        source_rate = source_share.as_fraction()
+        source_value = source_amount.as_fraction()
+        if denominator <= 0:
+            return _unavailable_geo_reconciliation(
+                transition_id,
+                "geo_transition_source_denominator_not_established",
+            )
+        if source_rate < 0 or source_rate > 1:
+            return _unavailable_geo_reconciliation(
+                transition_id,
+                "geo_transition_source_share_out_of_range",
+            )
+        expected_target_ids = {cell.target_geo_id for cell in transition.cells}
+        if set(target_shares) != expected_target_ids:
+            return _unavailable_geo_reconciliation(
+                transition_id,
+                "geo_transition_target_share_inventory_mismatch",
+            )
+        if any(
+            value.as_fraction() < 0 or value.as_fraction() > 1 for value in target_shares.values()
+        ):
+            return _unavailable_geo_reconciliation(
+                transition_id,
+                "geo_transition_target_share_out_of_range",
+            )
+        allocations = tuple(
+            GeoPartitionAllocation(
+                target_geo_id=cell.target_geo_id,
+                amount=ExactRational.from_fraction(source_value * cell.amount_weight.as_fraction()),
+                amount_lower=ExactRational.from_fraction(
+                    source_value
+                    * (
+                        cell.amount_weight.as_fraction()
+                        - cell.amount_weight_uncertainty.as_fraction()
+                        if source_value >= 0
+                        else cell.amount_weight.as_fraction()
+                        + cell.amount_weight_uncertainty.as_fraction()
+                    )
+                ),
+                amount_upper=ExactRational.from_fraction(
+                    source_value
+                    * (
+                        cell.amount_weight.as_fraction()
+                        + cell.amount_weight_uncertainty.as_fraction()
+                        if source_value >= 0
+                        else cell.amount_weight.as_fraction()
+                        - cell.amount_weight_uncertainty.as_fraction()
+                    )
+                ),
+                denominator=ExactRational.from_fraction(
+                    denominator * cell.denominator_weight.as_fraction()
+                ),
+            )
+            for cell in transition.cells
+        )
+        if sum((row.amount.as_fraction() for row in allocations), Fraction()) != source_value:
+            return _unavailable_geo_reconciliation(
+                transition_id,
+                "geo_transition_amount_conservation_failed",
+            )
+        weighted_share = (
+            sum(
+                (
+                    target_shares[row.target_geo_id].as_fraction() * row.denominator.as_fraction()
+                    for row in allocations
+                ),
+                Fraction(),
+            )
+            / denominator
+        )
+        if weighted_share != source_rate:
+            return _unavailable_geo_reconciliation(
+                transition_id,
+                "geo_transition_weighted_share_reconciliation_failed",
+            )
+        lower_share, upper_share = _weighted_share_uncertainty_bounds(
+            transition.cells,
+            target_shares,
+        )
+        has_uncertainty = any(
+            cell.amount_weight_uncertainty.as_fraction()
+            or cell.denominator_weight_uncertainty.as_fraction()
+            for cell in transition.cells
+        )
+        return GeoTransitionReconciliation(
+            status="limited" if has_uncertainty else "recomputed",
+            transition_id=transition_id,
+            source_geo_id=transition.source_geo_id,
+            source_edition_id=transition.source_edition_id,
+            target_edition_id=transition.target_edition_id,
+            verification_classification=transition.verification_classification,
+            as_of=as_of,
+            transition_digest=_hash_item(transition),
+            source_amount=source_amount,
+            source_denominator=source_denominator,
+            source_share=source_share,
+            weighted_share=ExactRational.from_fraction(weighted_share),
+            weighted_share_lower=ExactRational.from_fraction(lower_share),
+            weighted_share_upper=ExactRational.from_fraction(upper_share),
+            allocations=allocations,
+            evidence_ref=transition.basis_evidence_ref,
+            evidence_sha256=transition.basis_evidence_sha256,
+            verification_ref=transition.verification_ref,
+            verification_sha256=transition.verification_sha256,
+        )
+
+
+def _unavailable_geo_reconciliation(
+    transition_id: str,
+    limitation: str,
+) -> GeoTransitionReconciliation:
+    return GeoTransitionReconciliation(
+        status="unavailable",
+        transition_id=transition_id,
+        limitation=limitation,
+    )
+
+
+def _weighted_share_uncertainty_bounds(
+    cells: tuple[GeoEditionCrosswalkCell, ...],
+    target_shares: dict[str, ExactRational],
+) -> tuple[Fraction, Fraction]:
+    """Find exact share bounds under normalized denominator-weight intervals."""
+    shares = {key: value.as_fraction() for key, value in target_shares.items()}
+    bounds = {
+        cell.target_geo_id: (
+            cell.denominator_weight.as_fraction()
+            - cell.denominator_weight_uncertainty.as_fraction(),
+            cell.denominator_weight.as_fraction()
+            + cell.denominator_weight_uncertainty.as_fraction(),
+        )
+        for cell in cells
+    }
+
+    def _bound(order: list[str]) -> Fraction:
+        weights = {geo_id: bounds[geo_id][0] for geo_id in bounds}
+        remaining = Fraction(1) - sum(weights.values(), Fraction())
+        for geo_id in order:
+            capacity = bounds[geo_id][1] - weights[geo_id]
+            added = min(remaining, capacity)
+            weights[geo_id] += added
+            remaining -= added
+            if remaining == 0:
+                break
+        if remaining != 0:
+            raise ValueError("geo_transition_denominator_weight_uncertainty_infeasible")
+        return sum((shares[geo_id] * weights[geo_id] for geo_id in weights), Fraction())
+
+    by_share = sorted(shares, key=lambda geo_id: (shares[geo_id], geo_id))
+    return _bound(by_share), _bound(list(reversed(by_share)))
 
 
 class ActorTypeSpec(KernelModel):
@@ -471,6 +904,9 @@ def _registry_items(registry: object | None, *, kind: str) -> list[tuple[str, st
 
     if kind == "units":
         items.extend(("units", key, value) for key, value in _items("units"))
+        items.extend(
+            ("units", f"unit-conversion:{key}", value) for key, value in _items("conversions")
+        )
     elif kind == "trust":
         items.extend(("trust", key, value) for key, value in _items("policies"))
     elif kind == "predicates":
@@ -494,6 +930,9 @@ def _registry_items(registry: object | None, *, kind: str) -> list[tuple[str, st
         items.extend(("time", key, value) for key, value in _items("axes"))
     elif kind == "geo":
         items.extend(("geo", key, value) for key, value in _items("areas"))
+        items.extend(
+            ("geo", f"geo-transition:{key}", value) for key, value in _items("transitions")
+        )
     elif kind == "actors":
         items.extend(("actors", key, value) for key, value in _items("actor_types"))
     elif kind == "concepts":
@@ -621,7 +1060,25 @@ def _apply_items_to_registry(
     if registry is None:
         return None
     if kind == "units":
-        return UnitsRegistry(units=items, notes=list(registry.notes))
+        units = {
+            key: value for key, value in items.items() if not key.startswith("unit-conversion:")
+        }
+        conversions = {
+            key.removeprefix("unit-conversion:"): value
+            for key, value in items.items()
+            if key.startswith("unit-conversion:")
+        }
+        schema_version = (
+            "1.1"
+            if conversions
+            else (registry.schema_version if isinstance(registry, UnitsRegistry) else "1.0")
+        )
+        return UnitsRegistry(
+            schema_version=schema_version,
+            units=units,
+            conversions=conversions,
+            notes=list(registry.notes),
+        )
     if kind == "trust":
         return TrustRegistry(policies=items, notes=list(registry.notes))
     if kind == "predicates":
@@ -645,7 +1102,25 @@ def _apply_items_to_registry(
     if kind == "time":
         return TimeAxisRegistry(axes=items, notes=list(registry.notes))
     if kind == "geo":
-        return GeoRegistry(areas=items, notes=list(registry.notes))
+        areas = {
+            key: value for key, value in items.items() if not key.startswith("geo-transition:")
+        }
+        transitions = {
+            key.removeprefix("geo-transition:"): value
+            for key, value in items.items()
+            if key.startswith("geo-transition:")
+        }
+        schema_version = (
+            "1.1"
+            if transitions
+            else (registry.schema_version if isinstance(registry, GeoRegistry) else "1.0")
+        )
+        return GeoRegistry(
+            schema_version=schema_version,
+            areas=areas,
+            transitions=transitions,
+            notes=list(registry.notes),
+        )
     if kind == "actors":
         return ActorRegistry(actor_types=items, notes=list(registry.notes))
     if kind == "concepts":
@@ -703,10 +1178,42 @@ def _apply_fragment_items(
     )
 
     for registry_kind, key, value in items:
+        scoped_key = (
+            key.removeprefix("unit-conversion:")
+            if registry_kind == "units" and key.startswith("unit-conversion:")
+            else key.removeprefix("geo-transition:")
+            if registry_kind == "geo" and key.startswith("geo-transition:")
+            else key
+        )
+        reserved_conversion_endpoint = (
+            registry_kind == "units"
+            and key.startswith("unit-conversion:")
+            and any(
+                endpoint.startswith(prefix)
+                for endpoint in (
+                    getattr(value, "source_unit_id", ""),
+                    getattr(value, "target_unit_id", ""),
+                )
+                for prefix in reserved_prefixes
+            )
+        )
+        reserved_transition_endpoint = (
+            registry_kind == "geo"
+            and key.startswith("geo-transition:")
+            and any(
+                endpoint.startswith(prefix)
+                for endpoint in (
+                    getattr(value, "source_geo_id", ""),
+                    *(cell.target_geo_id for cell in getattr(value, "cells", ())),
+                )
+                for prefix in reserved_prefixes
+            )
+        )
         if (
-            any(key.startswith(prefix) for prefix in reserved_prefixes)
-            and not is_reserved_namespace
-        ):
+            any(scoped_key.startswith(prefix) for prefix in reserved_prefixes)
+            or reserved_conversion_endpoint
+            or reserved_transition_endpoint
+        ) and not is_reserved_namespace:
             conflicts.append(
                 RegistryConflict(
                     registry_kind=registry_kind,
@@ -1013,8 +1520,14 @@ __all__ = [
     "ConceptRegistry",
     "ConceptsFragment",
     "ConstraintsFragment",
+    "ExactRational",
+    "GeoAreaSpec",
+    "GeoEditionCrosswalkCell",
+    "GeoEditionTransition",
     "GeoFragment",
+    "GeoPartitionAllocation",
     "GeoRegistry",
+    "GeoTransitionReconciliation",
     "MechanismsFragment",
     "MergeRulesFragment",
     "MetricsFragment",

@@ -79,7 +79,7 @@ if TYPE_CHECKING:
         ProgramGraph,
     )
     from polisyos.ir.kernel.method_metrics import MethodMetricSourceUnit
-    from polisyos.ir.kernel.units import UnitSpecType
+    from polisyos.ir.kernel.units import UnitSpecType, UnitsRegistry
     from polisyos.ir.trinity import TrinityBundle
 
 MAX_POLICY_EVALUATION_VECTOR_BYTES = 8 * 1024 * 1024
@@ -2193,7 +2193,7 @@ def _validate_small_source_manifests(
         raise _InvalidProjectionError("selected_method_execution_bundle_schema_invalid")
     if binding_manifest.artifact_schema is None or (
         binding_manifest.artifact_schema.name != "polisyos.core.MethodMetricBindingSet"
-        or binding_manifest.artifact_schema.version != "1.0"
+        or binding_manifest.artifact_schema.version not in {"1.0", "1.1"}
     ):
         raise _InvalidProjectionError("selected_method_metric_binding_set_schema_invalid")
     _require_exact_manifest_edge(
@@ -2270,7 +2270,7 @@ def _validate_small_source_manifests(
             "units_registry",
             "ir.units_registry",
             "polisyos.ir.kernel.UnitsRegistry",
-            {"1.0"},
+            {"1.0", "1.1"},
         ),
     ):
         ref = _one_profiled_manifest_input(
@@ -4340,10 +4340,15 @@ def _admit_method_metric_observations(
         model=MethodMetricBindingSet,
         expected_kind="foundry.method_metric_binding_set",
         expected_schema_name="polisyos.core.MethodMetricBindingSet",
-        expected_schema_versions={"1.0"},
+        expected_schema_versions={"1.0", "1.1"},
         max_bytes=MAX_METHOD_METRIC_SOURCE_BYTES,
         read_budget=read_budget,
     )
+    if (
+        binding_manifest.artifact_schema is None
+        or binding_set.schema_version != binding_manifest.artifact_schema.version
+    ):
+        raise _InvalidProjectionError("method_metric_binding_schema_version_mismatch")
     _require_payload_ref_match(
         binding_set.program_graph_ref,
         graph_ref,
@@ -4416,7 +4421,7 @@ def _admit_method_metric_observations(
         model=UnitsRegistry,
         expected_kind="ir.units_registry",
         expected_schema_name="polisyos.ir.kernel.UnitsRegistry",
-        expected_schema_versions={"1.0"},
+        expected_schema_versions={"1.0", "1.1"},
         max_bytes=MAX_METHOD_METRIC_SOURCE_BYTES,
         read_budget=read_budget,
     )
@@ -4812,6 +4817,7 @@ def _admit_method_metric_observations(
                         objective=objective,
                         objective_count=objective_count,
                         metric_unit_id=metric.unit_id,
+                        units_registry=units_registry,
                         graph_ref=graph_ref,
                         plan_ref=plan_ref,
                         environment_ref=environment_ref,
@@ -5742,6 +5748,7 @@ def _observe_binding_occurrence(
     objective: Any,
     objective_count: int,
     metric_unit_id: str,
+    units_registry: UnitsRegistry,
     graph_ref: SelectedMethodMetricArtifactRef,
     plan_ref: SelectedMethodMetricArtifactRef,
     environment_ref: SelectedMethodMetricArtifactRef | None,
@@ -6229,6 +6236,9 @@ def _observe_binding_occurrence(
         target_unit,
         law_id=binding.law_id,
         semantics=semantics,
+        units_registry=units_registry,
+        target_unit_id=metric_unit_id,
+        conversion_context=semantics.unit_conversion_context,
     )
     if (
         (law.law_id, law.law_version, law.code_digest) != law_identity
@@ -6236,6 +6246,10 @@ def _observe_binding_occurrence(
         or adapter.operation != binding.conversion_operation
         or adapter.factor_numerator != binding.conversion_factor_numerator
         or adapter.factor_denominator != binding.conversion_factor_denominator
+        or adapter.conversion_ids != binding.conversion_ids
+        or adapter.conversion_evidence_refs != binding.conversion_evidence_refs
+        or adapter.conversion_evidence_sha256s != binding.conversion_evidence_sha256s
+        or adapter.conversion_registry_digest != binding.conversion_registry_digest
     ):
         raise _InvalidProjectionError("method_metric_registered_law_or_adapter_replay_mismatch")
     if law.status != "available" or adapter.operation == "unsupported":

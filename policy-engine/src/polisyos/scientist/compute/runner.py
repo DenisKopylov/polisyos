@@ -2338,7 +2338,7 @@ def read_job_result_method_execution_capture(
             if (
                 schema is None
                 or schema.name != MethodMetricBindingSet.ARTIFACT_SCHEMA_NAME
-                or schema.version != MethodMetricBindingSet.ARTIFACT_SCHEMA_VERSION
+                or schema.version not in MethodMetricBindingSet.ARTIFACT_SCHEMA_VERSIONS
             ):
                 raise ValueError("method metric binding set role has an unexpected schema")
         resolved[role] = selected_ref

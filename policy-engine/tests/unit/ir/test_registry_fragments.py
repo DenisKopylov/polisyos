@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from polisyos.ir.kernel.units import MoneyUnit, UnitsRegistry
+from polisyos.ir.kernel.units import GenericUnit, MoneyUnit, UnitConversion, UnitsRegistry
 from polisyos.ir.registry.registry_fragments import (
     ComposePolicy,
+    RegistryBundle,
     RegistryComposeRequest,
     RegistryFragmentMeta,
     UnitsFragment,
@@ -153,3 +154,76 @@ def test_topological_order_is_deterministic_across_input_orders() -> None:
 
     assert result_a.applied_fragments == result_b.applied_fragments
     assert result_a.deterministic_hash == result_b.deterministic_hash
+
+
+def test_evidence_bound_unit_conversions_survive_registry_composition() -> None:
+    meta = RegistryFragmentMeta(fragment_id="frag_units", namespace="roads")
+    registry = UnitsRegistry(
+        schema_version="1.1",
+        units={
+            "source": GenericUnit(label="source", dimension_id="policy.value"),
+            "target": GenericUnit(label="target", dimension_id="policy.value"),
+        },
+        conversions={
+            "conversion.local": UnitConversion(
+                conversion_id="conversion.local",
+                source_unit_id="source",
+                target_unit_id="target",
+                factor_numerator=5,
+                factor_denominator=2,
+                evidence_ref="evidence:conversion.local",
+                evidence_sha256="a" * 64,
+            )
+        },
+    )
+
+    result = compose_registry_fragments(
+        RegistryComposeRequest(fragments=[UnitsFragment(meta=meta, payload=registry)])
+    )
+
+    assert result.composed is not None
+    assert result.composed.units is not None
+    assert result.composed.units.schema_version == "1.1"
+    assert result.composed.units.conversions == registry.conversions
+
+
+def test_non_reserved_fragment_cannot_extend_a_reserved_unit_conversion_graph() -> None:
+    core_units = UnitsRegistry(
+        units={"core.amount": GenericUnit(label="amount", dimension_id="value")}
+    )
+    fragment = UnitsFragment(
+        meta=RegistryFragmentMeta(fragment_id="frag_units", namespace="roads"),
+        payload=UnitsRegistry(
+            schema_version="1.1",
+            units={
+                "core.amount": GenericUnit(label="amount", dimension_id="value"),
+                "roads.amount": GenericUnit(label="road_amount", dimension_id="value"),
+            },
+            conversions={
+                "conversion.core_to_road": UnitConversion(
+                    conversion_id="conversion.core_to_road",
+                    source_unit_id="core.amount",
+                    target_unit_id="roads.amount",
+                    factor_numerator=1,
+                    factor_denominator=1,
+                    evidence_ref="evidence:core_to_road",
+                    evidence_sha256="b" * 64,
+                )
+            },
+        ),
+    )
+
+    result = compose_registry_fragments(
+        RegistryComposeRequest(
+            fragments=[fragment],
+            base_registries=RegistryBundle(units=core_units),
+            policy=ComposePolicy(mode="error_on_conflict"),
+        )
+    )
+
+    assert result.composed is None
+    assert any(
+        conflict.conflict_kind == "reserved_prefix"
+        and conflict.item_key == "unit-conversion:conversion.core_to_road"
+        for conflict in result.conflicts
+    )

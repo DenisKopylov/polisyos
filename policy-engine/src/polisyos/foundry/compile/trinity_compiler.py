@@ -1049,6 +1049,11 @@ def _compile_method_metric_binding_set(
             target_unit,
             law_id=law_id if ex_ante_semantics else None,
             semantics=semantics if ex_ante_semantics else None,
+            units_registry=units_registry,
+            target_unit_id=metric_spec.unit_id,
+            conversion_context=(
+                semantics.unit_conversion_context if semantics is not None else None
+            ),
         )
         output_shape = (
             "scalar" if ex_ante_semantics or slot.slot_type is SlotType.SCALAR else "non_scalar"
@@ -1142,6 +1147,10 @@ def _compile_method_metric_binding_set(
                 conversion_operation=adapter.operation,
                 conversion_factor_numerator=adapter.factor_numerator,
                 conversion_factor_denominator=adapter.factor_denominator,
+                conversion_ids=adapter.conversion_ids,
+                conversion_evidence_refs=adapter.conversion_evidence_refs,
+                conversion_evidence_sha256s=adapter.conversion_evidence_sha256s,
+                conversion_registry_digest=adapter.conversion_registry_digest,
                 availability="unavailable" if limitations else "available",
                 limitation=";".join(dict.fromkeys(limitations)) or None,
             )
@@ -1152,7 +1161,13 @@ def _compile_method_metric_binding_set(
     exact_registry_ref = _selected_profile_ref(store, registry_bundle_ref)
     exact_metric_ref = _selected_profile_ref(store, metric_registry_ref)
     exact_units_ref = _selected_profile_ref(store, units_registry_ref)
+    binding_schema_version = (
+        "1.1"
+        if any(binding.conversion_operation == "registered_factor" for binding in bindings)
+        else "1.0"
+    )
     payload = MethodMetricBindingSet(
+        schema_version=binding_schema_version,
         program_graph_ref=ProgramGraphRef.model_validate(
             exact_program_ref.model_dump(mode="python")
         ),
@@ -1169,7 +1184,7 @@ def _compile_method_metric_binding_set(
             media_type=MethodMetricBindingSet.ARTIFACT_MEDIA_TYPE,
             schema=SchemaInfo(
                 name=MethodMetricBindingSet.ARTIFACT_SCHEMA_NAME,
-                version=MethodMetricBindingSet.ARTIFACT_SCHEMA_VERSION,
+                version=payload.schema_version,
             ),
             inputs=[
                 input_ref_from_artifact_ref(exact_program_ref, role="program_graph"),

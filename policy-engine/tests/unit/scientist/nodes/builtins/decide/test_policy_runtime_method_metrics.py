@@ -3,6 +3,7 @@ from __future__ import annotations
 import pickle
 from copy import copy, deepcopy
 from dataclasses import asdict, dataclass, replace
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal
@@ -1343,6 +1344,10 @@ def _exercise_public_execute_method_metric_source(
     capture_only: bool = False,
     prepare_only: bool = False,
     canonical_compile: bool = False,
+    registered_unit_conversion: bool = False,
+    registered_conversion_path_length: int = 1,
+    registered_conversion_factor: int = 2,
+    registered_conversion_context: Any | None = None,
     request: pytest.FixtureRequest | None = None,
     scenario_values: tuple[float, ...] | None = None,
     baseline_values: tuple[float, ...] | None = None,
@@ -1438,7 +1443,12 @@ def _exercise_public_execute_method_metric_source(
         SlotValueType,
     )
     from polisyos.ir.kernel.time_semantics import TimeFrequency, TimeSemantics
-    from polisyos.ir.kernel.units import GenericUnit, UnitRef
+    from polisyos.ir.kernel.units import (
+        GenericUnit,
+        UnitConversion,
+        UnitConversionContext,
+        UnitRef,
+    )
     from polisyos.ir.model_layer.model_spec import ModelSpec
     from polisyos.ir.model_layer.types import OptimizationDirection
     from polisyos.ir.trinity import TrinityBundle
@@ -1514,6 +1524,7 @@ def _exercise_public_execute_method_metric_source(
             MethodMetricInputRole(role_id="scenario", method_input_slot_id="scenario"),
         ),
         output_value_path=("mean_change",),
+        unit_conversion_context=registered_conversion_context,
     )
     method_signature = ExAnteSimulationEstimator.signature
     method_execution_outputs: list[dict[str, Any]] = []
@@ -1530,12 +1541,90 @@ def _exercise_public_execute_method_metric_source(
         symbol=source_slot.unit.symbol,
         scale=float(source_slot.unit.scale),
     )
-    target_unit = GenericUnit(label="value")
+    target_unit_id = "scaled_value" if registered_unit_conversion else "value"
+    target_unit = (
+        GenericUnit(label="scaled_value", dimension_id="value")
+        if registered_unit_conversion
+        else GenericUnit(label="value")
+    )
+    if registered_conversion_context is not None and not isinstance(
+        registered_conversion_context, UnitConversionContext
+    ):
+        raise TypeError("registered_conversion_context_must_be_typed")
+    if not registered_unit_conversion and registered_conversion_context is not None:
+        raise ValueError("registered_conversion_context_requires_registered_conversion")
+    if registered_conversion_path_length < 1 or registered_conversion_factor < 1:
+        raise ValueError("registered_conversion_path_and_factor_must_be_positive")
+    conversion_units: dict[str, GenericUnit] = {
+        "amount": GenericUnit(label="amount", dimension_id="value")
+    }
+    conversion_records: dict[str, UnitConversion] = {}
+    if registered_unit_conversion:
+        intermediate_ids = [
+            f"conversion_bridge_{index:03}" for index in range(1, registered_conversion_path_length)
+        ]
+        path_unit_ids = ["amount", *intermediate_ids, "scaled_value"]
+        conversion_units.update(
+            {
+                unit_id: GenericUnit(label=unit_id, dimension_id="value")
+                for unit_id in intermediate_ids
+            }
+        )
+        for index, (source_id, target_id) in enumerate(pairwise(path_unit_ids)):
+            conversion_id = (
+                "conversion.amount_to_scaled_value"
+                if registered_conversion_path_length == 1
+                else f"conversion.scoped_link_{index:03}"
+            )
+            conversion_records[conversion_id] = UnitConversion(
+                conversion_id=conversion_id,
+                source_unit_id=source_id,
+                target_unit_id=target_id,
+                factor_numerator=(
+                    registered_conversion_factor
+                    if index == registered_conversion_path_length - 1
+                    else 1
+                ),
+                factor_denominator=1,
+                evidence_ref=f"evidence:{conversion_id}",
+                evidence_sha256=hashlib.sha256(conversion_id.encode()).hexdigest(),
+                valid_from=(
+                    "2026-01-01"
+                    if registered_conversion_context is not None
+                    and registered_conversion_context.as_of is not None
+                    else None
+                ),
+                valid_through=(
+                    "2026-12-31"
+                    if registered_conversion_context is not None
+                    and registered_conversion_context.as_of is not None
+                    else None
+                ),
+                geography_id=(
+                    registered_conversion_context.geography_id
+                    if registered_conversion_context is not None
+                    else None
+                ),
+            )
+    units_registry = DEFAULT_UNITS_REGISTRY.model_copy(
+        update={
+            "schema_version": "1.1" if registered_unit_conversion else "1.0",
+            "units": {
+                **DEFAULT_UNITS_REGISTRY.units,
+                **conversion_units,
+                target_unit_id: target_unit,
+            },
+            "conversions": conversion_records,
+        },
+    )
     adapter = resolve_registered_method_metric_unit_adapter(
         source_unit,
         target_unit,
         law_id=law_identity[0],
         semantics=semantics,
+        units_registry=units_registry,
+        target_unit_id=target_unit_id,
+        conversion_context=registered_conversion_context,
     )
     adapter_identity = registered_method_metric_unit_adapter_metadata()
     metric_id = "metric_ex_ante_mean_change"
@@ -1546,19 +1635,10 @@ def _exercise_public_execute_method_metric_source(
             **DEFAULT_METRIC_REGISTRY.metrics,
             metric_id: MetricSpec(
                 metric_id=metric_id,
-                unit_id="value",
+                unit_id=target_unit_id,
                 description="Candidate-only model-input mean scenario delta",
                 method_semantics=semantics,
             ),
-        },
-    )
-    units_registry = DEFAULT_UNITS_REGISTRY.model_copy(
-        update={
-            "units": {
-                **DEFAULT_UNITS_REGISTRY.units,
-                "amount": GenericUnit(label="amount"),
-                "value": target_unit,
-            }
         },
     )
     slots = dict(DEFAULT_SLOT_REGISTRY.slots)
@@ -2260,6 +2340,10 @@ def _exercise_public_execute_method_metric_source(
         conversion_operation=adapter.operation,
         conversion_factor_numerator=adapter.factor_numerator,
         conversion_factor_denominator=adapter.factor_denominator,
+        conversion_ids=adapter.conversion_ids,
+        conversion_evidence_refs=adapter.conversion_evidence_refs,
+        conversion_evidence_sha256s=adapter.conversion_evidence_sha256s,
+        conversion_registry_digest=adapter.conversion_registry_digest,
         availability="available",
     )
     assert _registered_method_metric_output_slot_contract_matches(
@@ -2306,6 +2390,7 @@ def _exercise_public_execute_method_metric_source(
         assert plan_ref is not None
     else:
         binding_set = MethodMetricBindingSet(
+            schema_version="1.1" if registered_unit_conversion else "1.0",
             program_graph_ref=graph_ref,
             policy_ref=trinity_ref,
             registry_bundle_ref=registry.bundle_ref,
@@ -2317,7 +2402,7 @@ def _exercise_public_execute_method_metric_source(
             binding_set,
             kind=MethodMetricBindingSet.ARTIFACT_KIND,
             schema_name=MethodMetricBindingSet.ARTIFACT_SCHEMA_NAME,
-            schema_version=MethodMetricBindingSet.ARTIFACT_SCHEMA_VERSION,
+            schema_version=binding_set.schema_version,
             inputs=[
                 input_ref_from_artifact_ref(graph_ref, role="program_graph"),
                 input_ref_from_artifact_ref(trinity_ref, role="policy"),
@@ -2492,7 +2577,10 @@ def _exercise_public_execute_method_metric_source(
         f"{observation.source_status}:{','.join(observation.limitations)}; "
         f"returned_inventory={returned_inventory!r}"
     )
-    assert observation.value == expected_from_capture
+    expected_converted_value = expected_from_capture * (
+        float(registered_conversion_factor) if registered_unit_conversion else 1.0
+    )
+    assert observation.value == expected_converted_value
     assert "external_causal_validity_not_established" in observation.limitations
     assert "external_empirical_calibration_not_established" in observation.limitations
     assert "external_legal_permission_not_established" in observation.limitations
@@ -2990,6 +3078,8 @@ def _exercise_public_execute_method_metric_source(
         "candidate_ref": candidate_ref,
         "experiment_state_ref": experiment_state_ref,
         "binding_ref": binding_ref,
+        "binding_set": binding_set,
+        "binding": binding,
         "bundle_ref": bundle_ref,
         "projection_admission": outcome.admission,
         "projection": completed_projection,
@@ -3325,6 +3415,61 @@ def test_public_execute_source_is_admitted_and_missing_prestate_edge_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _exercise_public_execute_method_metric_source(tmp_path, monkeypatch)
+
+
+def test_compiler_and_runtime_replay_evidence_bound_registered_unit_conversion(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    producer = _exercise_public_execute_method_metric_source(
+        tmp_path,
+        monkeypatch,
+        canonical_compile=True,
+        registered_unit_conversion=True,
+    )
+
+    assert producer["observation"].value == pytest.approx(2.0)
+
+
+def test_compiler_and_runtime_replay_33_link_geography_and_time_scoped_conversion(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.ir.kernel.units import UnitConversionContext
+
+    context = UnitConversionContext(as_of="2026-06-01", geography_id="geo.north")
+    producer = _exercise_public_execute_method_metric_source(
+        tmp_path,
+        monkeypatch,
+        canonical_compile=True,
+        registered_unit_conversion=True,
+        registered_conversion_path_length=33,
+        registered_conversion_factor=3,
+        registered_conversion_context=context,
+    )
+
+    binding = producer["binding"]
+    assert len(binding.conversion_ids) == 33
+    assert len(binding.conversion_evidence_refs) == 33
+    assert len(binding.conversion_evidence_sha256s) == 33
+    assert binding.semantics.unit_conversion_context == context
+    assert producer["observation"].value == pytest.approx(3.0)
+
+
+def test_registered_conversion_keeps_actual_value_independent_from_conversion_basis(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    producer = _exercise_public_execute_method_metric_source(
+        tmp_path,
+        monkeypatch,
+        canonical_compile=True,
+        registered_unit_conversion=True,
+        scenario_values=(12.0, 22.0, 42.0),
+    )
+
+    assert producer["binding"].conversion_factor_numerator == 2
+    assert producer["observation"].value == pytest.approx(4.0)
 
 
 def test_registry_bundle_uses_exact_schema_absence_with_typed_selected_profile(

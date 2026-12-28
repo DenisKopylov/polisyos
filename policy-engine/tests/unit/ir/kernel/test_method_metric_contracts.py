@@ -33,7 +33,16 @@ from polisyos.ir.kernel.method_metrics import (
     registered_method_metric_semantics_match,
     resolve_registered_method_metric_unit_adapter,
 )
-from polisyos.ir.kernel.units import CountUnit, GenericUnit, MoneyUnit, RateUnit
+from polisyos.ir.kernel.units import (
+    CountUnit,
+    GenericUnit,
+    MoneyUnit,
+    RateUnit,
+    UnitConversion,
+    UnitConversionContext,
+    UnitConversionResolution,
+    UnitsRegistry,
+)
 
 
 def _semantic_contract(*, input_roles=()):
@@ -209,6 +218,324 @@ def test_equal_dimensions_do_not_authorize_unregistered_unit_conversion() -> Non
 
     assert conversion.operation == "unsupported"
     assert conversion.limitation == "unit_relation_not_registered"
+
+
+def test_registered_conversion_paths_are_exact_evidence_bound_and_conflict_closed() -> None:
+    units = {
+        "source": GenericUnit(label="source", dimension_id="policy.value"),
+        "bridge_a": GenericUnit(label="bridge_a", dimension_id="policy.value"),
+        "bridge_b": GenericUnit(label="bridge_b", dimension_id="policy.value"),
+        "target": GenericUnit(label="target", dimension_id="policy.value"),
+    }
+
+    def conversion(
+        conversion_id: str,
+        source_unit_id: str,
+        target_unit_id: str,
+        numerator: int,
+        denominator: int,
+    ) -> UnitConversion:
+        return UnitConversion(
+            conversion_id=conversion_id,
+            source_unit_id=source_unit_id,
+            target_unit_id=target_unit_id,
+            factor_numerator=numerator,
+            factor_denominator=denominator,
+            evidence_ref=f"evidence:{conversion_id}",
+            evidence_sha256=hashlib.sha256(conversion_id.encode()).hexdigest(),
+        )
+
+    registry = UnitsRegistry(
+        schema_version="1.1",
+        units=units,
+        conversions={
+            "conversion.a1": conversion("conversion.a1", "source", "bridge_a", 1, 2),
+            "conversion.a2": conversion("conversion.a2", "bridge_a", "target", 2, 1),
+            "conversion.b1": conversion("conversion.b1", "source", "bridge_b", 3, 1),
+            "conversion.b2": conversion("conversion.b2", "bridge_b", "target", 1, 3),
+        },
+    )
+    source = MethodMetricSourceUnit(dimension="policy.value", symbol="source", scale=1)
+    semantics = MethodMetricSemanticContract(
+        quantity_kind="value",
+        quantity_role="scenario_delta",
+        population_id="captured_model_input_rows",
+        axes=("n_agents",),
+        denominator_id="n_agents",
+        time_role="pre_dispatch_state",
+        producer_contract_id=METHOD_METRIC_EX_ANTE_MEAN_CHANGE_LAW_ID,
+        input_roles=(
+            MethodMetricInputRole(role_id="baseline", method_input_slot_id="baseline"),
+            MethodMetricInputRole(role_id="scenario", method_input_slot_id="scenario"),
+        ),
+        output_value_path=("mean_change",),
+    )
+
+    adapter = resolve_registered_method_metric_unit_adapter(
+        source,
+        units["target"],
+        law_id=METHOD_METRIC_EX_ANTE_MEAN_CHANGE_LAW_ID,
+        semantics=semantics,
+        units_registry=registry,
+        target_unit_id="target",
+    )
+
+    assert adapter.operation == "registered_factor"
+    assert (adapter.factor_numerator, adapter.factor_denominator) == (1, 1)
+    assert adapter.conversion_ids == ("conversion.a1", "conversion.a2")
+    assert adapter.conversion_evidence_refs == ("evidence:conversion.a1", "evidence:conversion.a2")
+    assert len(adapter.conversion_evidence_sha256s) == 2
+    assert adapter.conversion_registry_digest is not None
+    reordered = registry.model_copy(
+        update={"conversions": dict(reversed(registry.conversions.items()))}
+    )
+    assert reordered.resolve_conversion("source", "target") == registry.resolve_conversion(
+        "source", "target"
+    )
+    changed_path_registry = registry.model_copy(
+        update={
+            "units": {
+                **registry.units,
+                "bridge_a": GenericUnit(label="bridge_a_revision_2", dimension_id="policy.value"),
+            }
+        }
+    )
+    changed_path = changed_path_registry.resolve_conversion("source", "target")
+    assert changed_path.status == "available"
+    assert changed_path.registry_digest != adapter.conversion_registry_digest
+
+    conflicting = registry.model_copy(
+        update={
+            "conversions": {
+                **registry.conversions,
+                "conversion.conflict": conversion("conversion.conflict", "source", "target", 2, 1),
+            }
+        }
+    )
+    conflict = resolve_registered_method_metric_unit_adapter(
+        source,
+        units["target"],
+        law_id=METHOD_METRIC_EX_ANTE_MEAN_CHANGE_LAW_ID,
+        semantics=semantics,
+        units_registry=conflicting,
+        target_unit_id="target",
+    )
+    assert conflict.operation == "unsupported"
+    assert conflict.limitation == "unit_conversion_paths_conflict"
+
+
+def test_long_conversion_chain_keeps_reverse_evidence_and_checks_past_target() -> None:
+    units = {
+        f"unit{i}": GenericUnit(label=f"unit{i}", dimension_id="policy.value") for i in range(1002)
+    }
+    links = {
+        f"link{i}": UnitConversion(
+            conversion_id=f"link{i}",
+            source_unit_id=f"unit{i}",
+            target_unit_id=f"unit{i + 1}",
+            factor_numerator=2 if i == 0 else 1,
+            factor_denominator=1,
+            evidence_ref=f"evidence:link{i}",
+            evidence_sha256=hashlib.sha256(str(i).encode()).hexdigest(),
+        )
+        for i in range(1001)
+    }
+    registry = UnitsRegistry(schema_version="1.1", units=units, conversions=links)
+    reverse = registry.resolve_conversion("unit1001", "unit0")
+    assert (reverse.factor_numerator, reverse.factor_denominator) == (1, 2)
+    assert reverse.conversion_ids == tuple(reversed(links))
+    assert reverse.evidence_refs == tuple(f"evidence:{key}" for key in reversed(links))
+    fork = links["link1000"].model_copy(update={"conversion_id": "conflict", "factor_numerator": 3})
+    conflicted = UnitsRegistry(
+        schema_version="1.1", units=units, conversions={**links, "conflict": fork}
+    )
+    assert (
+        conflicted.resolve_conversion("unit0", "unit1").limitation
+        == "unit_conversion_paths_conflict"
+    )
+
+
+def test_contextual_conversion_requires_exact_time_and_geography() -> None:
+    conversion = UnitConversion(
+        conversion_id="conversion.local",
+        source_unit_id="source",
+        target_unit_id="target",
+        factor_numerator=7,
+        factor_denominator=3,
+        evidence_ref="evidence:local-conversion",
+        evidence_sha256="a" * 64,
+        valid_from="2026-01-01",
+        valid_through="2026-12-31",
+        geography_id="geo.north",
+    )
+    registry = UnitsRegistry(
+        schema_version="1.1",
+        units={
+            "source": GenericUnit(label="source", dimension_id="policy.value"),
+            "target": GenericUnit(label="target", dimension_id="policy.value"),
+        },
+        conversions={"conversion.local": conversion},
+    )
+
+    absent_context = registry.resolve_conversion("source", "target")
+    exact_context = registry.resolve_conversion(
+        "source",
+        "target",
+        context=UnitConversionContext(as_of="2026-06-01", geography_id="geo.north"),
+    )
+    second_day_same_scope = registry.resolve_conversion(
+        "source",
+        "target",
+        context=UnitConversionContext(as_of="2026-06-02", geography_id="geo.north"),
+    )
+    wrong_context = registry.resolve_conversion(
+        "source",
+        "target",
+        context=UnitConversionContext(as_of="2027-01-01", geography_id="geo.north"),
+    )
+    wrong_geography = registry.resolve_conversion(
+        "source",
+        "target",
+        context=UnitConversionContext(as_of="2026-06-01", geography_id="geo.south"),
+    )
+
+    assert absent_context.status == "unavailable"
+    assert absent_context.limitation == "unit_conversion_context_not_established"
+    assert exact_context.status == "available"
+    assert (exact_context.factor_numerator, exact_context.factor_denominator) == (7, 3)
+    assert second_day_same_scope.status == "available"
+    assert (
+        second_day_same_scope.factor_numerator,
+        second_day_same_scope.factor_denominator,
+    ) == (7, 3)
+    assert second_day_same_scope.registry_digest != exact_context.registry_digest
+    assert wrong_context.status == "unavailable"
+    assert wrong_context.limitation == "unit_conversion_context_inapplicable"
+    assert wrong_geography.status == "unavailable"
+    assert wrong_geography.limitation == "unit_conversion_context_inapplicable"
+
+
+def test_conversion_value_and_evidence_basis_substitutions_change_distinct_outputs() -> None:
+    conversion = UnitConversion(
+        conversion_id="conversion.local",
+        source_unit_id="source",
+        target_unit_id="target",
+        factor_numerator=7,
+        factor_denominator=3,
+        evidence_ref="evidence:local-conversion",
+        evidence_sha256="a" * 64,
+        valid_from="2026-01-01",
+        valid_through="2026-12-31",
+        geography_id="geo.north",
+    )
+    registry = UnitsRegistry(
+        schema_version="1.1",
+        units={
+            "source": GenericUnit(label="source", dimension_id="policy.value"),
+            "target": GenericUnit(label="target", dimension_id="policy.value"),
+        },
+        conversions={"conversion.local": conversion},
+    )
+    context = UnitConversionContext(as_of="2026-06-01", geography_id="geo.north")
+    initial = registry.resolve_conversion("source", "target", context=context)
+    changed_value = registry.model_copy(
+        update={
+            "conversions": {
+                "conversion.local": conversion.model_copy(update={"factor_numerator": 8})
+            }
+        }
+    ).resolve_conversion("source", "target", context=context)
+    changed_evidence = registry.model_copy(
+        update={
+            "conversions": {
+                "conversion.local": conversion.model_copy(
+                    update={
+                        "evidence_ref": "evidence:independent-revision",
+                        "evidence_sha256": "b" * 64,
+                    }
+                )
+            }
+        }
+    ).resolve_conversion("source", "target", context=context)
+
+    assert initial.status == changed_value.status == changed_evidence.status == "available"
+    assert (initial.factor_numerator, initial.factor_denominator) == (7, 3)
+    assert (changed_value.factor_numerator, changed_value.factor_denominator) == (8, 3)
+    assert (changed_evidence.factor_numerator, changed_evidence.factor_denominator) == (7, 3)
+    assert changed_value.registry_digest != initial.registry_digest
+    assert changed_evidence.registry_digest != initial.registry_digest
+    assert changed_evidence.evidence_refs != initial.evidence_refs
+
+
+def test_money_base_or_currency_changes_require_time_bounded_evidence() -> None:
+    conversion = UnitConversion(
+        conversion_id="conversion.real_value",
+        source_unit_id="usd_2020",
+        target_unit_id="usd_2024",
+        factor_numerator=6,
+        factor_denominator=5,
+        evidence_ref="evidence:real_value",
+        evidence_sha256="c" * 64,
+    )
+    with pytest.raises(ValueError, match="money_unit_conversion_requires_time_bounds"):
+        UnitsRegistry(
+            schema_version="1.1",
+            units={
+                "usd_2020": MoneyUnit(currency="USD", nominal_year=2020),
+                "usd_2024": MoneyUnit(currency="USD", nominal_year=2024),
+            },
+            conversions={"conversion.real_value": conversion},
+        )
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_generic_currency_label_cannot_supply_a_monetary_basis(reverse: bool) -> None:
+    ids = ("amount", "label")
+    link = UnitConversion(
+        conversion_id="fx",
+        source_unit_id=ids[int(reverse)],
+        target_unit_id=ids[int(not reverse)],
+        factor_numerator=1,
+        factor_denominator=1,
+        evidence_ref="evidence:fx",
+        evidence_sha256="c" * 64,
+    )
+    with pytest.raises(ValueError, match="incompatible_dimensions"):
+        UnitsRegistry(
+            schema_version="1.1",
+            units={
+                "amount": MoneyUnit(currency="USD"),
+                "label": GenericUnit(label="USD", dimension_id="currency"),
+            },
+            conversions={"fx": link},
+        )
+
+
+def test_conversion_contracts_are_available_through_the_kernel_facade() -> None:
+    assert kernel_facade.UnitConversion is UnitConversion
+    assert kernel_facade.UnitConversionContext is UnitConversionContext
+    assert kernel_facade.UnitConversionResolution is UnitConversionResolution
+
+
+def test_ratio_conversion_without_declared_denominator_is_limited() -> None:
+    semantics = MethodMetricSemanticContract(
+        quantity_kind="ratio",
+        quantity_role="rate",
+        population_id="population.target",
+        axes=("time.year",),
+        time_role="period.end",
+        producer_contract_id=METHOD_METRIC_DIRECT_OUTPUT_LAW_ID,
+    )
+
+    adapter = resolve_registered_method_metric_unit_adapter(
+        MethodMetricSourceUnit(dimension="ratio", symbol="ratio", scale=1),
+        RateUnit(base="percent"),
+        law_id=METHOD_METRIC_DIRECT_OUTPUT_LAW_ID,
+        semantics=semantics,
+    )
+
+    assert adapter.operation == "unsupported"
+    assert adapter.limitation == "method_metric_denominator_not_established"
 
 
 @pytest.mark.parametrize(

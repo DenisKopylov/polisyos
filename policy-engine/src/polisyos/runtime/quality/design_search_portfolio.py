@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from decimal import Decimal
 from fractions import Fraction
 from functools import partial
@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, field_validator,
 
 from polisyos.core.artifacts import (
     ArtifactRef,
+    CoreJsonReadLimits,
     ProducerInfo,
     PutOptions,
     SchemaInfo,
@@ -22,6 +23,8 @@ from polisyos.core.artifacts import (
     ensure_ir_artifact_store,
     input_ref_from_artifact_ref,
     load_core_json_artifact,
+    read_core_json_artifact_bounded,
+    validate_core_model_bounded_read,
     validate_core_model_json_artifact,
 )
 from polisyos.core.canon import CanonSpec
@@ -34,6 +37,7 @@ from polisyos.core.contracts import (
     FoundryExecConfig,
     FoundryInputBindingsRef,
     ProgramGraph,
+    ResolvedLimit,
     SimulationResultRef,
     ValueOuterSet,
     VariableRepresentationRef,
@@ -44,15 +48,25 @@ from polisyos.foundry.execute import (
     get_state_path,
     load_state_snapshot,
 )
+from polisyos.ir.loading import PolicyPortfolio
 from polisyos.ir.trinity import ModelSpec, load_trinity_bundle_artifact
 from polisyos.pdc import gy_content_hash
+from polisyos.runtime.quality.candidate_mechanism_growth import (
+    CandidateMechanismExpansionProfile,
+    current_candidate_mechanism_expansion_profile,
+    selected_candidate_mechanism_expansion_profile,
+    selected_candidate_mechanism_expansion_read_limits,
+)
 from polisyos.runtime.quality.candidate_mechanism_registry import (
     CandidateMechanism,
     CandidateMechanismExclusion,
     ExploratoryProgramProjection,
+    _compose_policy_sequence,
     read_candidate_mechanism_registry,
 )
 from polisyos.runtime.quality.design_axes.executed_composition import (
+    CompositionEvidenceReading,
+    composition_evidence_reading,
     execute_composed_program,
     read_executed_composition,
 )
@@ -80,7 +94,7 @@ from polisyos.scientist.policy_design import (
 )
 
 if TYPE_CHECKING:
-    from polisyos.core.artifacts import FileSystemCAS, InputRef
+    from polisyos.core.artifacts import ArtifactManifest, FileSystemCAS, InputRef
     from polisyos.core.contracts import StateSnapshotRef
     from polisyos.core.registry import RegistryBundleContent
     from polisyos.ir.governance import ConstraintSpec
@@ -90,15 +104,21 @@ if TYPE_CHECKING:
 _PortfolioVersion = Literal[
     "policyos.runtime.design_search_portfolio.v1",
     "policyos.runtime.design_search_portfolio.v2",
+    "policyos.runtime.design_search_portfolio.v3",
 ]
 _VERSION: _PortfolioVersion = "policyos.runtime.design_search_portfolio.v2"
+_EXPANDED_VERSION: _PortfolioVersion = "policyos.runtime.design_search_portfolio.v3"
+_EXACT_VERSIONS = frozenset({_VERSION, _EXPANDED_VERSION})
 type _ModelCounts = dict[str, dict[str, tuple[int, int]]]
 type _PortfolioCounts = dict[str, _ModelCounts]
 _KIND = "runtime.quality.design_search_portfolio"
+_EXPANDED_KIND = "runtime.quality.design_search_portfolio.v3"
 _TRIAL_KIND = "runtime.quality.design_search_joint_trial"
 _PRODUCER = ProducerInfo(component=__name__, version="1.0")
 _EXACT_PRODUCER = ProducerInfo(component=__name__, version="2.0")
+_EXPANDED_PRODUCER = ProducerInfo(component=__name__, version="3.0")
 _CANON = CanonSpec(forbid_floats=False, exclude_none=False)
+_LEGACY_PROGRAM_LIMIT = 512
 _ID = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_:-]{1,120}$")]
 _Text = Annotated[str, Field(min_length=1)]
 
@@ -142,7 +162,9 @@ class DesignSearchRequest(_Record):
     model_worlds: dict[_ID, ArtifactRef] = Field(min_length=1, max_length=8)
     axes: tuple[FiniteProgramAxis, ...] = Field(min_length=1, max_length=16)
     metrics: tuple[DesignSearchMetric, ...] = Field(min_length=1, max_length=32)
-    programs: tuple[DesignSearchProgram, ...] = Field(min_length=1, max_length=512)
+    programs: tuple[DesignSearchProgram, ...] = Field(
+        min_length=1, max_length=_LEGACY_PROGRAM_LIMIT
+    )
     budget: FiniteProgramBudget
     strategy: Literal["approximation_first", "coverage_reserved"] = "coverage_reserved"
     seed: Annotated[int, Field(ge=0, le=2**31 - 1, strict=True)] = 0
@@ -173,6 +195,21 @@ class DesignSearchRequest(_Record):
             or artifact_ref_identity_key(self.world_ref) not in identities
         ):
             raise ValueError("design_search_world_denominator_mismatch")
+        return self
+
+
+class ExpandedDesignSearchRequest(DesignSearchRequest):
+    """A larger selected denominator admitted only by an active owner profile."""
+
+    programs: tuple[DesignSearchProgram, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _admit_expanded_programs(self) -> Self:
+        profile = selected_candidate_mechanism_expansion_profile()
+        if len(self.programs) <= _LEGACY_PROGRAM_LIMIT:
+            raise ValueError("design_search_expanded_request_requires_larger_denominator")
+        if len(self.programs) > profile.max_n6_programs:
+            raise ValueError("design_search_selected_program_capacity_exceeded")
         return self
 
 
@@ -288,8 +325,43 @@ class _PortfolioRecord(_Record):
     ARTIFACT_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.0", "2.0")
 
     rule_version: _PortfolioVersion = _VERSION
-    request: DesignSearchRequest
+    request: ExpandedDesignSearchRequest | DesignSearchRequest
     run: FiniteProgramRun
+    work_profile: CandidateMechanismExpansionProfile | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    work_profile_provenance: Literal["consumer_asserted"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def _expanded_profile_binding(self) -> Self:
+        expanded = self.rule_version == _EXPANDED_VERSION
+        if (
+            expanded != (self.work_profile is not None)
+            or expanded != (self.work_profile_provenance is not None)
+            or expanded != isinstance(self.request, ExpandedDesignSearchRequest)
+        ):
+            raise ValueError("design_search_expanded_profile_version_mismatch")
+        if expanded and self.work_profile != selected_candidate_mechanism_expansion_profile():
+            raise ValueError("design_search_expanded_profile_mismatch")
+        return self
+
+
+class _ExactPortfolioRecord(_PortfolioRecord):
+    """Read persisted v1/v2 selections with the exact non-expanded request type."""
+
+    request: DesignSearchRequest
+
+
+class _ExpandedPortfolioRecord(_PortfolioRecord):
+    """Read persisted v3 selections with the owner-scoped expanded request type."""
+
+    ARTIFACT_KIND: ClassVar[str] = _EXPANDED_KIND
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "3.0"
+    ARTIFACT_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("3.0",)
+
+    request: ExpandedDesignSearchRequest
 
 
 class DesignSearchRead(_Record):
@@ -301,7 +373,13 @@ class DesignSearchRead(_Record):
     measurement_counts: _PortfolioCounts = Field(
         description="Threshold hits and selected population per candidate, model and metric.",
     )
-    request: DesignSearchRequest
+    request: ExpandedDesignSearchRequest | DesignSearchRequest
+    work_profile: CandidateMechanismExpansionProfile | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    work_profile_provenance: Literal["consumer_asserted"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     axes: tuple[FiniteProgramAxis, ...]
     model_ids: tuple[str, ...]
     trials: tuple[FiniteProgramTrial, ...]
@@ -335,6 +413,11 @@ class DesignSearchRead(_Record):
     value_sets: dict[str, ValueOuterSet]
     coverage: Literal["complete_selected_finite_space", "open_selected_finite_space"]
     temporal_scope: Literal["single_native_step_only"] = "single_native_step_only"
+    composition_read_limit: ResolvedLimit | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Owner-selected replay bound; execution profiles remain on native receipts.",
+    )
     actual_work_units: int
     local_compute_charge: Decimal | None
     attempts: int
@@ -345,6 +428,9 @@ class DesignSearchRead(_Record):
     first_useful_ns: int | None
     native_result_refs: dict[str, dict[str, SimulationResultRef]]
     composition_refs: dict[str, dict[str, ArtifactRef]]
+    composition_evidence: dict[str, dict[str, CompositionEvidenceReading]] = Field(
+        default_factory=dict
+    )
     checked_constraints: dict[str, dict[str, tuple[MeasuredBoundReading, ...]]]
     run: FiniteProgramRun
     authority_purpose: Literal["candidate_portfolio_comparison"] = "candidate_portfolio_comparison"
@@ -355,6 +441,9 @@ class DesignSearchRead(_Record):
         "publication_authority",
         "unbounded_optimality",
         "multi_period_effect_or_capacity_feasibility",
+        "observed_mask_as_verified_target_scope",
+        "causal_interaction_graph_completeness",
+        "composition_authority_from_structural_gate",
     )
 
     def frontier_without(self, excluded: frozenset[str]) -> tuple[str, ...]:
@@ -369,7 +458,10 @@ class DesignSearchRead(_Record):
 
     def require_current_comparison(self) -> None:
         """Require a reissued comparison before reusing a rounded historical frontier."""
-        if self.rule_version != _VERSION or self.protected_cohort_scope == "historical_unbound":
+        if (
+            self.rule_version not in _EXACT_VERSIONS
+            or self.protected_cohort_scope == "historical_unbound"
+        ):
             raise ValueError("design_search_historical_portfolio_requires_reissue")
 
     @field_validator("value_sets", mode="before")
@@ -388,6 +480,11 @@ class DesignSearchRead(_Record):
 
     @model_validator(mode="after")
     def _frontier_scope_matches_trials(self) -> Self:
+        expanded = self.rule_version == _EXPANDED_VERSION
+        if expanded != (self.work_profile is not None) or expanded != (
+            self.work_profile_provenance is not None
+        ):
+            raise ValueError("design_search_expanded_profile_version_mismatch")
         requested_ids = tuple(sorted(program.candidate_id for program in self.request.programs))
         trial_ids = tuple(sorted(row.candidate_id for row in self.trials))
         if trial_ids != requested_ids:
@@ -397,7 +494,7 @@ class DesignSearchRead(_Record):
         expected_counts = {
             metric.metric_id
             for metric in self.request.metrics
-            if metric.threshold is not None and self.rule_version == _VERSION
+            if metric.threshold is not None and self.rule_version in _EXACT_VERSIONS
         }
         counted_rows = {
             row.candidate_id for row in self.trials if row.model_values and expected_counts
@@ -464,6 +561,7 @@ class _PreparedCompile:
 class _PreparedPortfolio:
     worlds: dict[str, WorldModelRecord]
     programs: tuple[FiniteProgramCandidate, ...]
+    registry_candidates: tuple[CandidateMechanism, ...]
     decision: MeasuredDecisionResult
     registry_exclusions: tuple[CandidateMechanismExclusion, ...]
     selected_program_refs: dict[str, ArtifactRef]
@@ -479,17 +577,24 @@ def _put(
     store: FileSystemCAS, value: _JointTrial | _PortfolioRecord, inputs: list[InputRef]
 ) -> ArtifactRef:
     portfolio = isinstance(value, _PortfolioRecord)
-    exact = isinstance(value, _PortfolioRecord) and value.rule_version == _VERSION
+    expanded = isinstance(value, _PortfolioRecord) and value.rule_version == _EXPANDED_VERSION
+    exact = isinstance(value, _PortfolioRecord) and value.rule_version in _EXACT_VERSIONS
     return store.put_json(
         value.model_dump(mode="json"),
         PutOptions(
-            kind=value.ARTIFACT_KIND,
+            kind=_EXPANDED_KIND if expanded else value.ARTIFACT_KIND,
             media_type=value.ARTIFACT_MEDIA_TYPE,
             schema=SchemaInfo(
                 name=value.ARTIFACT_SCHEMA_NAME,
-                version="1.0" if portfolio and not exact else value.ARTIFACT_SCHEMA_VERSION,
+                version=(
+                    "3.0"
+                    if expanded
+                    else "1.0"
+                    if portfolio and not exact
+                    else value.ARTIFACT_SCHEMA_VERSION
+                ),
             ),
-            producer=_EXACT_PRODUCER if exact else _PRODUCER,
+            producer=_EXPANDED_PRODUCER if expanded else _EXACT_PRODUCER if exact else _PRODUCER,
             inputs=inputs,
         ),
         canon_spec=_CANON,
@@ -503,9 +608,20 @@ def _verify_inputs(
     inputs: list[InputRef],
     *,
     portfolio_rule: _PortfolioVersion | None = None,
+    selected_manifest: ArtifactManifest | None = None,
 ) -> None:
-    manifest = store.get_manifest(ref)
-    producer = _EXACT_PRODUCER if portfolio_rule == _VERSION else _PRODUCER
+    manifest = selected_manifest if selected_manifest is not None else store.get_manifest(ref)
+    producer = (
+        _EXPANDED_PRODUCER
+        if portfolio_rule == _EXPANDED_VERSION
+        else _EXACT_PRODUCER
+        if portfolio_rule == _VERSION
+        else _PRODUCER
+    )
+    if portfolio_rule is not None and ref.kind != (
+        _EXPANDED_KIND if portfolio_rule == _EXPANDED_VERSION else _KIND
+    ):
+        raise ValueError("design_search_portfolio_rule_schema_mismatch")
     if portfolio_rule is not None and manifest.artifact_schema != SchemaInfo(
         name=_PortfolioRecord.ARTIFACT_SCHEMA_NAME, version=producer.version
     ):
@@ -565,8 +681,33 @@ def _trial_inputs(trial: _JointTrial) -> list[InputRef]:
     ]
 
 
-def _load_joint_trial(store: FileSystemCAS, ref: ArtifactRef) -> _JointTrial:
+def _load_joint_trial(
+    store: FileSystemCAS, ref: ArtifactRef, *, limits: CoreJsonReadLimits | None = None
+) -> _JointTrial:
     """Read current trials and preserve replay of the original one-step schema."""
+    if limits is not None:
+        loaded = read_core_json_artifact_bounded(store, ref, limits=limits)
+        manifest = loaded.manifest
+        schema = manifest.artifact_schema
+        if (
+            manifest.kind != _TRIAL_KIND
+            or manifest.media_type != _JointTrial.ARTIFACT_MEDIA_TYPE
+            or schema is None
+            or schema.name != _JointTrial.ARTIFACT_SCHEMA_NAME
+        ):
+            raise ValueError("design_search_joint_trial_owner_schema_mismatch")
+        if schema.version == _LegacyJointTrial.ARTIFACT_SCHEMA_VERSION:
+            legacy = _LegacyJointTrial.model_validate(loaded.value)
+            trial = _JointTrial.model_validate(legacy.model_dump(mode="python"))
+        elif schema.version == _Legacy11JointTrial.ARTIFACT_SCHEMA_VERSION:
+            legacy11 = _Legacy11JointTrial.model_validate(loaded.value)
+            trial = _JointTrial.model_validate(legacy11.model_dump(mode="python"))
+        elif schema.version == _JointTrial.ARTIFACT_SCHEMA_VERSION:
+            trial = _JointTrial.model_validate(loaded.value)
+        else:
+            raise ValueError("design_search_joint_trial_owner_schema_mismatch")
+        _verify_inputs(store, ref, _trial_inputs(trial), selected_manifest=manifest)
+        return trial
     manifest = store.get_manifest(ref)
     if not store.verify(ref).ok:
         raise ValueError("design_search_joint_trial_unverified")
@@ -827,10 +968,45 @@ def _strategy_family(candidate: CandidateMechanism, *, rule_version: str) -> str
     return gy_content_hash({"actions": actions, "composition": candidate.policy.composition})
 
 
+def _selected_direct_read_limits(
+    request: DesignSearchRequest | ExpandedDesignSearchRequest,
+    requested: CoreJsonReadLimits | None,
+) -> CoreJsonReadLimits | None:
+    """Propagate the owner scope into expanded N6 native and receipt reads."""
+    if (
+        not isinstance(request, ExpandedDesignSearchRequest)
+        and request.registry_ref.kind != "runtime.quality.candidate_mechanism_expansion_page"
+    ):
+        return requested
+    owner = selected_candidate_mechanism_expansion_read_limits()
+    if requested is None:
+        return owner
+    if type(requested) is not CoreJsonReadLimits:
+        raise TypeError("design_search_direct_read_limits_invalid")
+    fields = ("max_bytes", "max_depth", "max_elements", "max_manifest_bytes")
+    if any(getattr(requested, name) > getattr(owner, name) for name in fields):
+        raise ValueError("design_search_direct_read_limits_exceed_owner")
+    return requested
+
+
 def _prepare(
-    store: FileSystemCAS, request: DesignSearchRequest, trust: CurrentPolicyTrust
+    store: FileSystemCAS,
+    request: DesignSearchRequest | ExpandedDesignSearchRequest,
+    trust: CurrentPolicyTrust,
 ) -> _PreparedPortfolio:
-    registry = read_candidate_mechanism_registry(store, request.registry_ref, trust=trust)
+    selected_profile = current_candidate_mechanism_expansion_profile()
+    if selected_profile is not None and len(request.programs) > selected_profile.max_n6_programs:
+        raise ValueError("design_search_selected_program_capacity_exceeded")
+    if request.registry_ref.kind == "runtime.quality.candidate_mechanism_expansion_page":
+        from polisyos.runtime.quality.candidate_mechanism_growth import (
+            read_expanded_candidate_mechanism_registry_for_search,
+        )
+
+        registry = read_expanded_candidate_mechanism_registry_for_search(
+            store, request.registry_ref, trust=trust
+        )
+    else:
+        registry = read_candidate_mechanism_registry(store, request.registry_ref, trust=trust)
     decision = read_measured_decision(
         store, request.decision_ref, verify_framing=partial(verify_measured_decision_framing, store)
     )
@@ -969,6 +1145,7 @@ def _prepare(
     return _PreparedPortfolio(
         worlds=worlds,
         programs=tuple(programs),
+        registry_candidates=registry.candidates,
         decision=decision,
         registry_exclusions=registry.excluded,
         selected_program_refs={
@@ -1023,7 +1200,7 @@ def _measure_program(
         {
             key: pair
             for key, (_, pair) in measured.items()
-            if pair is not None and rule_version == _VERSION
+            if pair is not None and rule_version in _EXACT_VERSIONS
         },
     )
 
@@ -1082,13 +1259,17 @@ def _read_trial(
     ref: ArtifactRef,
     *,
     rule_version: _PortfolioVersion,
-) -> tuple[FiniteProgramOutcome, _ModelCounts]:
-    trial = _load_joint_trial(store, ref)
-    _verify_inputs(store, ref, _trial_inputs(trial))
+    composition_limit: ResolvedLimit | None = None,
+    direct_read_limits: CoreJsonReadLimits | None = None,
+) -> tuple[FiniteProgramOutcome, _ModelCounts, dict[str, CompositionEvidenceReading]]:
+    trial = _load_joint_trial(store, ref, limits=direct_read_limits)
+    if direct_read_limits is None:
+        _verify_inputs(store, ref, _trial_inputs(trial))
     if not _joint_trial_matches_selected_scope(trial, request, program, tuple(prepared.worlds)):
         raise ValueError("design_search_joint_trial_scope_mismatch")
     values = {}
     model_counts: _ModelCounts = {}
+    composition_evidence: dict[str, CompositionEvidenceReading] = {}
     reasons: list[str] = []
     performed = 0
     violated = False
@@ -1145,13 +1326,21 @@ def _read_trial(
         if attempt.composition_ref is None:
             reasons.append(f"{model}:selected_native_composition_not_established")
             continue
-        composition = read_executed_composition(store, attempt.composition_ref)
+        composition = read_executed_composition(
+            store,
+            attempt.composition_ref,
+            composition_limit=composition_limit,
+            direct_read_limits=direct_read_limits,
+        )
         if (
             artifact_ref_identity_key(composition.result_ref)
             != artifact_ref_identity_key(attempt.result_ref)
             or composition.candidate_ref != program.candidate_id
         ):
             raise ValueError("design_search_native_composition_scope_mismatch")
+        composition_evidence[model] = composition_evidence_reading(
+            composition, direct_read_limits=direct_read_limits
+        )
         certificate = composition.certificate
         if certificate is not None and certificate.coupling_gate.verdict != "valid":
             reasons.append(f"{model}:composition_gate:{certificate.coupling_gate.verdict}")
@@ -1172,19 +1361,37 @@ def _read_trial(
                 violated = violated or verdict.status == "violated"
     if rule is None:
         reasons.append("protected_rule_not_established")
-    return FiniteProgramOutcome(
-        status="infeasible" if violated else "limited" if reasons else "feasible",
-        joint_result_ref=ref,
-        model_values=values,
-        work_units=performed,
-        reasons=tuple(reasons),
-    ), model_counts
+    return (
+        FiniteProgramOutcome(
+            status="infeasible" if violated else "limited" if reasons else "feasible",
+            joint_result_ref=ref,
+            model_values=values,
+            work_units=performed,
+            reasons=tuple(reasons),
+        ),
+        model_counts,
+        composition_evidence,
+    )
 
 
 def execute_design_search_portfolio(
-    store: FileSystemCAS, request: DesignSearchRequest, *, trust: CurrentPolicyTrust
+    store: FileSystemCAS,
+    request: DesignSearchRequest | ExpandedDesignSearchRequest,
+    *,
+    trust: CurrentPolicyTrust,
+    composition_limit: ResolvedLimit | None = None,
+    direct_read_limits: CoreJsonReadLimits | None = None,
 ) -> ArtifactRef:
     """Run a budgeted search through the selected candidate's native Foundry program."""
+    if isinstance(request, ExpandedDesignSearchRequest):
+        request = ExpandedDesignSearchRequest.model_validate(request.model_dump(mode="python"))
+        rule_version = _EXPANDED_VERSION
+        work_profile = selected_candidate_mechanism_expansion_profile()
+    else:
+        request = DesignSearchRequest.model_validate(request.model_dump(mode="python"))
+        rule_version = _VERSION
+        work_profile = None
+    direct_read_limits = _selected_direct_read_limits(request, direct_read_limits)
     prepared = _prepare(store, request, trust)
     if prepared.protected_cohort_scope == "historical_unbound":
         raise ValueError("design_search_protected_group_unbound")
@@ -1218,7 +1425,11 @@ def execute_design_search_portfolio(
                 continue
             try:
                 native, composition_ref = execute_composed_program(
-                    store, prepared_compile.request, candidate_ref=candidate.candidate_id
+                    store,
+                    prepared_compile.request,
+                    candidate_ref=candidate.candidate_id,
+                    composition_limit=composition_limit,
+                    direct_read_limits=direct_read_limits,
                 )
             except ValueError:
                 attempts.append(
@@ -1255,20 +1466,41 @@ def execute_design_search_portfolio(
             attempts=tuple(attempts),
         )
         ref = _put(store, trial, _trial_inputs(trial))
-        outcome, _ = _read_trial(store, request, prepared, program, ref, rule_version=_VERSION)
+        outcome, _, _ = _read_trial(
+            store,
+            request,
+            prepared,
+            program,
+            ref,
+            rule_version=rule_version,
+            composition_limit=composition_limit,
+            direct_read_limits=direct_read_limits,
+        )
         return outcome
 
     native_run = run_finite_program_search(
         prepared.programs, request.budget, request.strategy, evaluate
     )
-    record = _PortfolioRecord(request=request, run=native_run)
+    record = _PortfolioRecord(
+        request=request,
+        run=native_run,
+        rule_version=rule_version,
+        work_profile=work_profile,
+        work_profile_provenance="consumer_asserted" if work_profile is not None else None,
+    )
     return _put(store, record, _portfolio_inputs(record))
 
 
 def _check_trial_replay(
-    store: FileSystemCAS, prepared: _PreparedPortfolio, record: _PortfolioRecord
-) -> _PortfolioCounts:
+    store: FileSystemCAS,
+    prepared: _PreparedPortfolio,
+    record: _PortfolioRecord,
+    *,
+    composition_limit: ResolvedLimit | None = None,
+    direct_read_limits: CoreJsonReadLimits | None = None,
+) -> tuple[_PortfolioCounts, dict[str, dict[str, CompositionEvidenceReading]]]:
     counts: _PortfolioCounts = {}
+    evidence: dict[str, dict[str, CompositionEvidenceReading]] = {}
     request, run = record.request, record.run
     expected_order, expected_schedule = finite_program_schedule(
         prepared.programs, request.budget, request.strategy
@@ -1301,16 +1533,20 @@ def _check_trial_replay(
             ):
                 raise ValueError("design_search_replay_missing_required_trial")
             continue
-        actual, model_counts = _read_trial(
+        actual, model_counts, model_evidence = _read_trial(
             store,
             request,
             prepared,
             programs[row.candidate_id],
             row.joint_result_ref,
             rule_version=record.rule_version,
+            composition_limit=composition_limit,
+            direct_read_limits=direct_read_limits,
         )
         if model_counts:
             counts[row.candidate_id] = model_counts
+        if model_evidence:
+            evidence[row.candidate_id] = model_evidence
         if (
             row.status != actual.status
             or row.model_values != actual.model_values
@@ -1341,7 +1577,7 @@ def _check_trial_replay(
         )
     ):
         raise ValueError("design_search_replay_dispatch_or_budget_mismatch")
-    return counts
+    return counts, evidence
 
 
 def _value_set(row: FiniteProgramTrial, request: DesignSearchRequest) -> ValueOuterSet:
@@ -1405,22 +1641,50 @@ def _portfolio_frontier(
     return frontier_for_trials(request.axes, models, frontier_trials)
 
 
-def read_design_search_portfolio(
-    store: FileSystemCAS, ref: ArtifactRef, *, trust: CurrentPolicyTrust
-) -> DesignSearchRead:
-    """Reopen actual joined Foundry outputs, and recompute the bounded frontier and counts."""
-    record = validate_core_model_json_artifact(_PortfolioRecord, store, ref)
-    _verify_inputs(store, ref, _portfolio_inputs(record), portfolio_rule=record.rule_version)
+def _read_design_search_portfolio_prepared(
+    store: FileSystemCAS,
+    ref: ArtifactRef,
+    *,
+    trust: CurrentPolicyTrust,
+    composition_limit: ResolvedLimit | None = None,
+    direct_read_limits: CoreJsonReadLimits | None = None,
+) -> tuple[DesignSearchRead, _PreparedPortfolio]:
+    """Reopen the selected search and retain its already verified preparation."""
+    if ref.kind == _EXPANDED_KIND:
+        loaded = read_core_json_artifact_bounded(
+            store, ref, limits=selected_candidate_mechanism_expansion_read_limits()
+        )
+        record = validate_core_model_bounded_read(_ExpandedPortfolioRecord, loaded)
+        manifest = loaded.manifest
+    else:
+        record = validate_core_model_json_artifact(_ExactPortfolioRecord, store, ref)
+        manifest = None
+    _verify_inputs(
+        store,
+        ref,
+        _portfolio_inputs(record),
+        portfolio_rule=record.rule_version,
+        selected_manifest=manifest,
+    )
     request = record.request
+    direct_read_limits = _selected_direct_read_limits(request, direct_read_limits)
     prepared = _prepare(store, request, trust)
-    counts = _check_trial_replay(store, prepared, record)
+    counts, evidence = _check_trial_replay(
+        store,
+        prepared,
+        record,
+        composition_limit=composition_limit,
+        direct_read_limits=direct_read_limits,
+    )
     trials = record.run.trials
     models = tuple(prepared.worlds)
     frontier, dominated = _portfolio_frontier(request, models, trials)
     feasible = [row for row in trials if row.status == "feasible"]
     first = min(feasible, key=lambda row: row.completed_ns or 0) if feasible else None
     attempted = {
-        row.candidate_id: _load_joint_trial(store, row.joint_result_ref).attempts
+        row.candidate_id: _load_joint_trial(
+            store, row.joint_result_ref, limits=direct_read_limits
+        ).attempts
         for row in trials
         if row.joint_result_ref is not None
     }
@@ -1429,12 +1693,14 @@ def read_design_search_portfolio(
         sorted(row.candidate_id for row in trials if row.status in {"open", "limited", "excluded"})
     )
     tariff = request.local_tariff_per_work_unit
-    return DesignSearchRead(
+    view = DesignSearchRead(
         search_ref=ref,
         rule_version=record.rule_version,
         protected_cohort_scope=prepared.protected_cohort_scope,
         measurement_counts=counts,
         request=request,
+        work_profile=record.work_profile,
+        work_profile_provenance=record.work_profile_provenance,
         axes=request.axes,
         model_ids=models,
         trials=trials,
@@ -1464,6 +1730,7 @@ def read_design_search_portfolio(
         or any(row.status in {"open", "limited", "excluded"} for row in trials)
         else "complete_selected_finite_space",
         temporal_scope="single_native_step_only",
+        composition_read_limit=composition_limit,
         actual_work_units=actual_work_units,
         local_compute_charge=None if tariff is None else actual_work_units * tariff,
         attempts=record.run.native_stage_b,
@@ -1488,6 +1755,7 @@ def read_design_search_portfolio(
             }
             for key, rows in attempted.items()
         },
+        composition_evidence=evidence,
         checked_constraints={
             row.candidate_id: {
                 name: _checks(prepared, vals, counts.get(row.candidate_id, {}).get(name, {}))
@@ -1498,3 +1766,424 @@ def read_design_search_portfolio(
         },
         run=record.run,
     )
+    return view, prepared
+
+
+def read_design_search_portfolio(
+    store: FileSystemCAS,
+    ref: ArtifactRef,
+    *,
+    trust: CurrentPolicyTrust,
+    composition_limit: ResolvedLimit | None = None,
+    direct_read_limits: CoreJsonReadLimits | None = None,
+) -> DesignSearchRead:
+    """Reopen actual joined Foundry outputs, and recompute the bounded frontier and counts."""
+    view, _ = _read_design_search_portfolio_prepared(
+        store,
+        ref,
+        trust=trust,
+        composition_limit=composition_limit,
+        direct_read_limits=direct_read_limits,
+    )
+    return view
+
+
+_JOINT_COMPARISON_PRODUCER = ProducerInfo(component=__name__, version="joint-comparison.1")
+
+
+class CandidatePortfolioArtifact(_Record):
+    """A saved candidate portfolio, without independent authority over its inputs."""
+
+    ARTIFACT_KIND: ClassVar[str] = "runtime.quality.candidate_policy_portfolio"
+    ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
+    ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.runtime.CandidatePolicyPortfolio"
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.0"
+
+    portfolio: PolicyPortfolio
+    authority_purpose: Literal["candidate_comparison_only"] = "candidate_comparison_only"
+
+
+class JointSubsetSelection(_Record):
+    """One actual native candidate for an ordered singleton or pair."""
+
+    policy_ids: tuple[_ID, ...] = Field(min_length=1, max_length=2)
+    candidate_id: _ID
+
+
+class JointPortfolioComparisonRequest(_Record):
+    """Bind an authored portfolio to actual native trials in a selected search."""
+
+    portfolio_ref: ArtifactRef
+    search_ref: ArtifactRef
+    ordered_policy_ids: tuple[_ID, ...] = Field(min_length=1)
+    joint_candidate_id: _ID
+    subset_candidates: tuple[JointSubsetSelection, ...] = ()
+    metric_id: _ID
+
+    @model_validator(mode="after")
+    def _validate_selection(self) -> Self:
+        if self.portfolio_ref.manifest_profile_sha256 is None or (
+            self.search_ref.manifest_profile_sha256 is None
+        ):
+            raise ValueError("joint_portfolio_selected_artifact_required")
+        if len(set(self.ordered_policy_ids)) != len(self.ordered_policy_ids):
+            raise ValueError("joint_portfolio_policy_repeated")
+        index = {item: i for i, item in enumerate(self.ordered_policy_ids)}
+        seen: set[tuple[str, ...]] = set()
+        for subset in self.subset_candidates:
+            if (
+                len(set(subset.policy_ids)) != len(subset.policy_ids)
+                or any(item not in index for item in subset.policy_ids)
+                or tuple(sorted(subset.policy_ids, key=index.__getitem__)) != subset.policy_ids
+                or subset.policy_ids in seen
+            ):
+                raise ValueError("joint_portfolio_subset_scope_mismatch")
+            seen.add(subset.policy_ids)
+        return self
+
+
+class JointModelComparison(_Record):
+    """Measurements from one selected world; missing trials remain explicit."""
+
+    status: Literal["compared", "partial", "not_observed"]
+    baseline: FiniteFloat
+    joint_value: FiniteFloat | None
+    pairwise_prediction: FiniteFloat | None
+    joint_residual: FiniteFloat | None
+    observed_singletons: tuple[str, ...]
+    observed_pair_count: int = Field(ge=0)
+    required_pair_count: int = Field(ge=0)
+    limitations: tuple[str, ...] = ()
+
+
+class JointPortfolioComparison(_Record):
+    """Scoped readback of shared resources and actual composed native results."""
+
+    request: JointPortfolioComparisonRequest
+    native_trial_status: Literal["feasible", "infeasible", "limited", "open", "excluded"]
+    candidate_status: Literal["excluded", "limited", "open"]
+    combination_status: Literal["valid", "invalid", "not_established"]
+    combination_reason: str | None
+    resource_basis: Literal["consumer_asserted", "not_established"]
+    resource_status: Literal["fit", "exceeded", "not_established"]
+    resource_reason: str | None
+    resource_ref: str | None
+    resource_period: int | None
+    resource_load: Decimal | None
+    resource_capacity: Decimal | None
+    resource_shortage: Decimal | None
+    resource_arithmetic_digits_required: int | None
+    resource_arithmetic_digit_budget: int | None
+    model_comparisons: dict[str, JointModelComparison]
+    composition_read_limit: ResolvedLimit | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    authority_purpose: Literal["candidate_model_comparison"] = "candidate_model_comparison"
+    may_not_use_for: tuple[str, ...] = (
+        "population_effect_authority",
+        "legal_compliance",
+        "independently_verified_resource_capacity",
+        "publication_authority",
+        "multi_period_effect_or_capacity_feasibility",
+        "causal_completeness_beyond_selected_native_models",
+    )
+
+
+class JointPortfolioComparisonRead(JointPortfolioComparison):
+    """A freshly recomputed comparison and its exact selected artifact reference."""
+
+    comparison_ref: ArtifactRef
+
+
+class _JointPortfolioRecord(_Record):
+    ARTIFACT_KIND: ClassVar[str] = "runtime.quality.joint_portfolio_comparison"
+    ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
+    ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.runtime.JointPortfolioComparison"
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.0"
+
+    comparison: JointPortfolioComparison
+
+
+def _joint_inputs(request: JointPortfolioComparisonRequest) -> list[InputRef]:
+    return [
+        input_ref_from_artifact_ref(request.portfolio_ref, role="candidate_portfolio"),
+        input_ref_from_artifact_ref(request.search_ref, role="native_search"),
+    ]
+
+
+def _put_joint_artifact(
+    store: FileSystemCAS,
+    value: CandidatePortfolioArtifact | _JointPortfolioRecord,
+    inputs: list[InputRef],
+) -> ArtifactRef:
+    return store.put_json(
+        value.model_dump(mode="json"),
+        PutOptions(
+            kind=value.ARTIFACT_KIND,
+            media_type=value.ARTIFACT_MEDIA_TYPE,
+            schema=SchemaInfo(
+                name=value.ARTIFACT_SCHEMA_NAME, version=value.ARTIFACT_SCHEMA_VERSION
+            ),
+            producer=_JOINT_COMPARISON_PRODUCER,
+            inputs=inputs,
+        ),
+        canon_spec=_CANON,
+        return_selected_profile=True,
+    )
+
+
+def persist_candidate_policy_portfolio(
+    store: FileSystemCAS, portfolio: PolicyPortfolio
+) -> ArtifactRef:
+    """Save the exact candidate basis; its declared evidence is not authenticated here."""
+    checked = PolicyPortfolio.model_validate(portfolio.model_dump(mode="python"))
+    return _put_joint_artifact(store, CandidatePortfolioArtifact(portfolio=checked), [])
+
+
+def _read_candidate_policy_portfolio(store: FileSystemCAS, ref: ArtifactRef) -> PolicyPortfolio:
+    record = validate_core_model_json_artifact(CandidatePortfolioArtifact, store, ref)
+    manifest = store.get_manifest(ref)
+    if manifest.producer != _JOINT_COMPARISON_PRODUCER or manifest.inputs:
+        raise ValueError("joint_portfolio_candidate_lineage_mismatch")
+    return record.portfolio
+
+
+def _joint_subsets(
+    portfolio: PolicyPortfolio,
+    registry: tuple[CandidateMechanism, ...],
+    request: JointPortfolioComparisonRequest,
+) -> tuple[dict[str, CandidateMechanism], dict[tuple[str, ...], str]]:
+    """Bind each selected source and ordered composition to its actual native policy."""
+    policies = {item.policy_id: item for item in portfolio.policies}
+    if portfolio.policy_refs or not set(request.ordered_policy_ids) <= policies.keys():
+        raise ValueError("joint_portfolio_policy_roster_unresolved")
+    candidates = {item.candidate_id: item for item in registry}
+    sources: dict[str, CandidateMechanism] = {}
+    for policy_id in request.ordered_policy_ids:
+        matches = [
+            item
+            for item in registry
+            if item.origin == "grammar"
+            and item.derivation == "authored"
+            and item.policy == policies[policy_id]
+        ]
+        if len(matches) != 1:
+            raise ValueError("joint_portfolio_source_policy_unmatched")
+        sources[policy_id] = matches[0]
+
+    def match(ids: tuple[str, ...], candidate_id: str) -> None:
+        candidate = candidates.get(candidate_id)
+        if candidate is None:
+            raise ValueError("joint_portfolio_native_candidate_missing")
+        if len(ids) == 1:
+            expected = sources[ids[0]].policy
+        else:
+            try:
+                expected = _compose_policy_sequence(tuple(sources[item] for item in ids))
+            except ValueError as exc:
+                raise ValueError("joint_portfolio_source_composition_unsupported") from exc
+        if candidate.policy != expected:
+            raise ValueError("joint_portfolio_native_composition_mismatch")
+
+    match(request.ordered_policy_ids, request.joint_candidate_id)
+    subsets = {}
+    for row in request.subset_candidates:
+        match(row.policy_ids, row.candidate_id)
+        subsets[row.policy_ids] = row.candidate_id
+    return candidates, subsets
+
+
+def _joint_candidate_status(
+    native_status: Literal["feasible", "infeasible", "limited", "open", "excluded"],
+) -> Literal["excluded", "limited", "open"]:
+    """Retain native exclusions while capping claims about the whole candidate."""
+    if native_status == "excluded":
+        return "excluded"
+    if native_status == "open":
+        return "open"
+    # Neither a declared capacity nor one simulated world establishes the real
+    # feasibility of the candidate. The native status stays visible separately.
+    return "limited"
+
+
+def _computed_joint_comparison(
+    store: FileSystemCAS,
+    request: JointPortfolioComparisonRequest,
+    trust: CurrentPolicyTrust,
+    *,
+    composition_limit: ResolvedLimit | None = None,
+    direct_read_limits: CoreJsonReadLimits | None = None,
+) -> JointPortfolioComparison:
+    request = JointPortfolioComparisonRequest.model_validate(request.model_dump(mode="python"))
+    portfolio = _read_candidate_policy_portfolio(store, request.portfolio_ref)
+    search, prepared = _read_design_search_portfolio_prepared(
+        store,
+        request.search_ref,
+        trust=trust,
+        composition_limit=composition_limit,
+        direct_read_limits=direct_read_limits,
+    )
+    _, subsets = _joint_subsets(portfolio, prepared.registry_candidates, request)
+    trials = {row.candidate_id: row for row in search.trials}
+    joint_trial = trials.get(request.joint_candidate_id)
+    if joint_trial is None:
+        raise ValueError("joint_portfolio_native_joint_trial_missing")
+    metrics = {item.metric_id: item for item in search.request.metrics}
+    if request.metric_id not in metrics:
+        raise ValueError("joint_portfolio_metric_not_in_native_search")
+    resource = portfolio.assess_combination(set(request.ordered_policy_ids))
+    assessment = resource.resources
+    if assessment is None:
+        resource_fields = {
+            "resource_status": "not_established",
+            "resource_reason": resource.reason or "resource_plan_missing",
+            "resource_ref": None,
+            "resource_period": None,
+            "resource_load": None,
+            "resource_capacity": None,
+            "resource_shortage": None,
+            "resource_arithmetic_digits_required": None,
+            "resource_arithmetic_digit_budget": None,
+        }
+    else:
+        data = asdict(assessment)
+        resource_fields = {
+            "resource_status": data["status"],
+            "resource_reason": data["reason"],
+            "resource_ref": data["resource_ref"],
+            "resource_period": data["period_index"],
+            "resource_load": data["load"],
+            "resource_capacity": data["capacity"],
+            "resource_shortage": data["shortage"],
+            "resource_arithmetic_digits_required": data["arithmetic_digits_required"],
+            "resource_arithmetic_digit_budget": data["arithmetic_digit_budget"],
+        }
+
+    comparisons = {}
+    ids = request.ordered_policy_ids
+    required_pair_count = len(ids) * (len(ids) - 1) // 2
+    metric = metrics[request.metric_id]
+
+    def measured(candidate_id: str, model_id: str) -> Fraction | None:
+        trial = trials.get(candidate_id)
+        if trial is None or trial.status in {"open", "limited", "excluded"}:
+            return None
+        observed = trial.model_values.get(model_id, {}).get(request.metric_id)
+        if observed is None:
+            return None
+        counts = search.measurement_counts.get(candidate_id, {}).get(model_id, {})
+        count = counts.get(request.metric_id)
+        return Fraction(*count) if count else Fraction(str(observed))
+
+    for model_id in search.model_ids:
+        world = load_world_model_record(store, search.request.model_worlds[model_id])
+        snapshot = world_model_artifact_views(world).bound_state_snapshot_ref
+        baseline_float, baseline_count = _measure(store, world, snapshot, metric)
+        baseline = Fraction(*baseline_count) if baseline_count else Fraction(str(baseline_float))
+
+        joint = measured(request.joint_candidate_id, model_id)
+        singles = {
+            key[0]: value
+            for key, candidate_id in subsets.items()
+            if len(key) == 1 and (value := measured(candidate_id, model_id)) is not None
+        }
+        pairs = {
+            key: value
+            for key, candidate_id in subsets.items()
+            if len(key) == 2 and (value := measured(candidate_id, model_id)) is not None
+        }
+        complete = len(singles) == len(ids) and len(pairs) == required_pair_count
+        pairwise = None
+        residual = None
+        if joint is not None and complete:
+            pairwise = baseline + sum((value - baseline for value in singles.values()), Fraction(0))
+            pairwise += sum(
+                (
+                    value - singles[key[0]] - singles[key[1]] + baseline
+                    for key, value in pairs.items()
+                ),
+                Fraction(0),
+            )
+            residual = joint - pairwise
+        limitations = []
+        if joint is None:
+            limitations.append("joint_native_result_missing_or_limited")
+        if len(singles) != len(ids):
+            limitations.append("singleton_native_results_incomplete")
+        if len(pairs) != required_pair_count:
+            limitations.append("pairwise_native_results_incomplete")
+        comparisons[model_id] = JointModelComparison(
+            status="not_observed" if joint is None else "compared" if complete else "partial",
+            baseline=float(baseline),
+            joint_value=float(joint) if joint is not None else None,
+            pairwise_prediction=float(pairwise) if pairwise is not None else None,
+            joint_residual=float(residual) if residual is not None else None,
+            observed_singletons=tuple(sorted(singles)),
+            observed_pair_count=len(pairs),
+            required_pair_count=required_pair_count,
+            limitations=tuple(limitations),
+        )
+    return JointPortfolioComparison(
+        request=request,
+        native_trial_status=joint_trial.status,
+        candidate_status=_joint_candidate_status(joint_trial.status),
+        combination_status=resource.status,
+        combination_reason=resource.reason,
+        resource_basis="consumer_asserted"
+        if portfolio.resource_plan is not None
+        else "not_established",
+        model_comparisons=comparisons,
+        composition_read_limit=composition_limit,
+        **resource_fields,
+    )
+
+
+def execute_joint_portfolio_comparison(
+    store: FileSystemCAS,
+    request: JointPortfolioComparisonRequest,
+    *,
+    trust: CurrentPolicyTrust,
+    composition_limit: ResolvedLimit | None = None,
+    direct_read_limits: CoreJsonReadLimits | None = None,
+) -> ArtifactRef:
+    """Reconcile selected native outcomes and persist the candidate-only comparison."""
+    comparison = _computed_joint_comparison(
+        store,
+        request,
+        trust,
+        composition_limit=composition_limit,
+        direct_read_limits=direct_read_limits,
+    )
+    return _put_joint_artifact(
+        store, _JointPortfolioRecord(comparison=comparison), _joint_inputs(request)
+    )
+
+
+def read_joint_portfolio_comparison(
+    store: FileSystemCAS,
+    ref: ArtifactRef,
+    *,
+    trust: CurrentPolicyTrust,
+    composition_limit: ResolvedLimit | None = None,
+    direct_read_limits: CoreJsonReadLimits | None = None,
+) -> JointPortfolioComparisonRead:
+    """Independently reopen all inputs and recompute the selected comparison."""
+    if ref.manifest_profile_sha256 is None:
+        raise ValueError("joint_portfolio_selected_artifact_required")
+    record = validate_core_model_json_artifact(_JointPortfolioRecord, store, ref)
+    manifest = store.get_manifest(ref)
+    request = record.comparison.request
+    if manifest.producer != _JOINT_COMPARISON_PRODUCER or list(manifest.inputs) != _joint_inputs(
+        request
+    ):
+        raise ValueError("joint_portfolio_comparison_lineage_mismatch")
+    actual = _computed_joint_comparison(
+        store,
+        request,
+        trust,
+        composition_limit=composition_limit,
+        direct_read_limits=direct_read_limits,
+    )
+    if actual != record.comparison:
+        raise ValueError("joint_portfolio_comparison_replay_mismatch")
+    return JointPortfolioComparisonRead(**actual.model_dump(mode="python"), comparison_ref=ref)

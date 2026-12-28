@@ -1022,6 +1022,8 @@ def test_s2_counterexample_classes_are_governed_and_typed() -> None:
 
 
 def test_constraint_store_snapshot_carries_typed_constraint_records() -> None:
+    from polisyos.core.contracts.resource_policy import resolve_limit
+
     entry = ConstraintStoreEntry(
         constraint_id="layer2.s6.measurability.block",
         cell_ref="SYSTEM.measurability",
@@ -1034,6 +1036,12 @@ def test_constraint_store_snapshot_carries_typed_constraint_records() -> None:
         rule_version_ref="policyos.layer2.s6.blind_spot_firewalls.v1",
     )
     snapshot = ConstraintStoreSnapshot(
+        capacity_profile=resolve_limit(
+            operation="constraint_store_snapshot",
+            unit="constraint_records",
+            constraints={"layer2_snapshot_owner": 40},
+            profile_version="layer2.snapshot.v1",
+        ),
         snapshot_id="layer2.s2.constraints.ua_msme",
         snapshot_ref="pdc://layer2/s2/ua-msme/constraint-store",
         grammar_expansion_ref="pdc://layer2/s2/ua-msme/grammar-expansion",
@@ -1045,6 +1053,55 @@ def test_constraint_store_snapshot_carries_typed_constraint_records() -> None:
 
     assert snapshot.constraint_records == [entry]
     assert snapshot.constraint_records[0].refinement_route == "block_candidate"
+
+
+def test_constraint_store_snapshot_requires_admitted_capacity_profile() -> None:
+    from polisyos.core.contracts.resource_policy import resolve_limit
+
+    entry = ConstraintStoreEntry(
+        constraint_id="constraint-000",
+        cell_ref="SYSTEM.measurability",
+        status="block",
+        source_ref="pdc://source/constraint",
+        consumer_ref="KNOWLEDGE.epistemic_regime",
+        refinement_route="block_candidate",
+        reason="capacity profile boundary check",
+        rule_version_ref="policyos.layer2.s6.blind_spot_firewalls.v1",
+    )
+    records = [
+        entry.model_copy(update={"constraint_id": f"constraint-{index:03}"}) for index in range(129)
+    ]
+    fields = {
+        "snapshot_id": "snapshot-41",
+        "snapshot_ref": "pdc://snapshot/41",
+        "grammar_expansion_ref": "pdc://grammar/41",
+        "constraint_ids": [record.constraint_id for record in records],
+        "hard_constraint_ids": [],
+        "governance_owned_gap_ids": [],
+        "constraint_records": records,
+    }
+
+    snapshot = ConstraintStoreSnapshot(
+        **fields,
+        capacity_profile=resolve_limit(
+            operation="constraint_store_snapshot",
+            unit="constraint_records",
+            constraints={"owner": 200},
+            profile_version="test.capacity.v2",
+        ),
+    )
+
+    assert len(snapshot.constraint_records) == 129
+    with pytest.raises(ValueError, match="constraint_store_capacity_profile_exceeded"):
+        ConstraintStoreSnapshot(
+            **fields,
+            capacity_profile=resolve_limit(
+                operation="constraint_store_snapshot",
+                unit="constraint_records",
+                constraints={"owner": 128},
+                profile_version="test.capacity.v2",
+            ),
+        )
 
 
 def test_constraint_store_snapshot_rejects_extra_constraint_fields() -> None:

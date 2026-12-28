@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Literal, cast
 from pydantic import AwareDatetime, Field, model_validator
 
 from polisyos.core import artifacts, canon
+from polisyos.core.contracts import ResolvedLimit, resolve_limit
 
 from .gy_waist import (
     PromotionFailClosedReason,
@@ -746,13 +747,26 @@ class ConstraintStoreSnapshot(Layer2ReadinessModel):
     """Snapshot of S2 constraints consumed by A-side verification."""
 
     schema_version: str = S2_DESIGN_SEARCH_SCHEMA_VERSION
+    capacity_profile: ResolvedLimit
     snapshot_id: str
     snapshot_ref: str
     grammar_expansion_ref: str
     constraint_ids: list[str]
     hard_constraint_ids: list[str]
     governance_owned_gap_ids: list[str]
-    constraint_records: list[ConstraintStoreEntry] = Field(default_factory=list, max_length=40)
+    constraint_records: list[ConstraintStoreEntry] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_capacity_profile(self) -> ConstraintStoreSnapshot:
+        if (
+            self.capacity_profile.operation != "constraint_store_snapshot"
+            or self.capacity_profile.unit != "constraint_records"
+            or self.capacity_profile.effective is None
+        ):
+            raise ValueError("constraint_store_capacity_profile_invalid")
+        if len(self.constraint_records) > self.capacity_profile.effective:
+            raise ValueError("constraint_store_capacity_profile_exceeded")
+        return self
 
 
 class CounterexampleRecord(Layer2ReadinessModel):
@@ -2170,6 +2184,12 @@ def _constraint_store(
         *s13_constraints,
     ]
     return ConstraintStoreSnapshot(
+        capacity_profile=resolve_limit(
+            operation="constraint_store_snapshot",
+            unit="constraint_records",
+            constraints={"layer2_snapshot_owner": 40},
+            profile_version="layer2.snapshot.v1",
+        ),
         snapshot_id=f"layer2.s2.constraints.{slug}",
         snapshot_ref=f"pdc://layer2/s2/{slug}/constraint-store",
         grammar_expansion_ref=expansion.expansion_ref,

@@ -696,7 +696,9 @@ def _write_parameter_path(
     return updated
 
 
-def _grammar_parameter_variants(policy: PolicySpec) -> tuple[PolicySpec, ...]:
+def _grammar_parameter_variants(
+    policy: PolicySpec, *, combination_limit: int = _MAX_PARAMETER_COMBINATIONS
+) -> tuple[PolicySpec, ...]:
     """Enumerate every bounded endpoint combination in the selected grammar seed."""
     actions = {action.intervention_id: action for action in policy.interventions if action.enabled}
     domains: list[tuple[ParameterSpec, tuple[Decimal, ...]]] = []
@@ -731,9 +733,9 @@ def _grammar_parameter_variants(policy: PolicySpec) -> tuple[PolicySpec, ...]:
         return ()
     combination_count = 1
     for _, domain in domains:
+        if combination_count > combination_limit // len(domain):
+            raise ValueError("candidate_registry_parameter_space_exceeds_materialization_limit")
         combination_count *= len(domain)
-    if combination_count > _MAX_PARAMETER_COMBINATIONS:
-        raise ValueError("candidate_registry_parameter_space_exceeds_materialization_limit")
 
     variants: list[PolicySpec] = []
     for values in product(*(domain for _, domain in domains)):
@@ -1143,6 +1145,9 @@ def _assemble(
     selections: _ProgramSelections,
     *,
     rule_version: _RuleVersion = _RULE,
+    parameter_combination_limit: int = _MAX_PARAMETER_COMBINATIONS,
+    base_input_limit: int | None = None,
+    candidate_limit: int = _MAX_REGISTRY_CANDIDATES,
 ) -> tuple[_CandidateMechanismReceipt, ExploratoryProgramProjection | None]:
     observation, model_policy = _provider_observation(
         store, request, problem, gy_content_hash(context), model_ref
@@ -1155,13 +1160,21 @@ def _assemble(
     )
     inputs: list[tuple[PolicySpec, artifacts.ArtifactRef, _Origin, _Derivation]] = []
     for ref in request.grammar_refs:
+        if base_input_limit is not None and len(inputs) >= base_input_limit:
+            raise ValueError("candidate_registry_base_work_budget_exceeded")
         bundle = load_trinity_bundle_artifact(artifacts.ensure_ir_artifact_store(store), ref)
         if bundle.problem_frame != selected_frame or bundle.model_spec != selected_model:
             raise ValueError("candidate_registry_grammar_selected_basis_mismatch")
         inputs.append((bundle.policy_spec, ref, "grammar", "authored"))
+        parameter_limit = parameter_combination_limit
+        if base_input_limit is not None:
+            # One grid cell is the authored value and is not emitted twice.
+            parameter_limit = min(parameter_limit, base_input_limit - len(inputs) + 1)
         inputs.extend(
             (policy, ref, "grammar", "bounded_parameter")
-            for policy in _grammar_parameter_variants(bundle.policy_spec)
+            for policy in _grammar_parameter_variants(
+                bundle.policy_spec, combination_limit=parameter_limit
+            )
         )
     projection = None
     if model_policy is not None and model_ref is not None:
@@ -1250,6 +1263,8 @@ def _assemble(
             )
         else:
             accepted[candidate.mechanism_key] = candidate
+            if len(accepted) > candidate_limit:
+                raise ValueError("candidate_registry_exceeds_materialization_limit")
     if request.composition_depth >= 2:
         atomic = tuple(
             sorted(
@@ -1263,7 +1278,7 @@ def _assemble(
             )
         )
         composition_count = len(atomic) ** request.composition_depth
-        if composition_count > _MAX_REGISTRY_CANDIDATES:
+        if composition_count > candidate_limit:
             raise ValueError("candidate_registry_composition_space_exceeds_materialization_limit")
         for sequence in product(atomic, repeat=request.composition_depth):
             source_refs = _unique_source_refs(
@@ -1315,6 +1330,8 @@ def _assemble(
             existing = accepted.get(candidate.mechanism_key)
             if existing is None:
                 accepted[candidate.mechanism_key] = candidate
+                if len(accepted) > candidate_limit:
+                    raise ValueError("candidate_registry_exceeds_materialization_limit")
                 continue
             excluded.append(
                 CandidateMechanismExclusion(
@@ -1340,7 +1357,7 @@ def _assemble(
                     ),
                 }
             )
-    if len(accepted) > _MAX_REGISTRY_CANDIDATES:
+    if len(accepted) > candidate_limit:
         raise ValueError("candidate_registry_exceeds_materialization_limit")
     candidates = tuple(accepted[key] for key in sorted(accepted))
     if request.program_selection_refs and {

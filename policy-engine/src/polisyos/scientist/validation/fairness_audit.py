@@ -7,7 +7,6 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import chain, combinations
-from math import comb
 from statistics import NormalDist
 from typing import Literal, Protocol, Self
 
@@ -15,6 +14,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from polisyos.core.resources import encode_exact_count, subset_count
 from polisyos.ir.analytics.fairness_audit_report import FairnessAuditReport
 
 ArrayInput = Sequence[object] | np.ndarray | pd.Series
@@ -1301,8 +1301,12 @@ def _build_attribute_frames(
     unique_names = list(dict.fromkeys(declared_names))
     attribute_count = len(unique_names)
     max_order = min(config.intersectional.max_order, attribute_count)
-    all_combinations = sum(comb(attribute_count, order) for order in range(2, attribute_count + 1))
-    configured_combinations = sum(comb(attribute_count, order) for order in range(2, max_order + 1))
+    all_combinations = subset_count(attribute_count, min_size=2)
+    configured_combinations = subset_count(
+        attribute_count,
+        min_size=2,
+        max_size=max_order,
+    )
     priority: list[tuple[str, ...]] = []
     priority_sources: dict[tuple[str, ...], list[dict[str, str]]] = {}
     unresolved_requirements: list[dict[str, object]] = []
@@ -1446,20 +1450,21 @@ def _build_attribute_frames(
     }
     coverage: dict[str, object] = {
         "enabled": config.intersectional.enabled,
-        "attribute_count": attribute_count,
-        "configured_max_order": config.intersectional.max_order,
-        "maximum_combinations": config.intersectional.max_combinations,
-        "maximum_row_groupings": config.intersectional.max_row_groupings,
-        "all_possible_combinations": all_combinations,
-        "evaluated_combinations": evaluated,
-        "row_groupings": row_groupings,
+        "attribute_count": encode_exact_count(attribute_count),
+        "configured_max_order": encode_exact_count(config.intersectional.max_order),
+        "maximum_combinations": encode_exact_count(config.intersectional.max_combinations),
+        "maximum_row_groupings": encode_exact_count(config.intersectional.max_row_groupings),
+        "all_possible_combinations": encode_exact_count(all_combinations),
+        "evaluated_combinations": encode_exact_count(evaluated),
+        "row_groupings": encode_exact_count(row_groupings),
         "evaluated_by_order": {
-            str(order): evaluated_by_order[order] for order in sorted(evaluated_by_order)
+            str(order): encode_exact_count(evaluated_by_order[order])
+            for order in sorted(evaluated_by_order)
         },
-        "unavailable_combinations": unavailable,
-        "omitted_by_configured_order": order_omitted,
-        "omitted_by_resource_budget": budget_omitted,
-        "omitted_by_disabled_check": disabled_omitted,
+        "unavailable_combinations": encode_exact_count(unavailable),
+        "omitted_by_configured_order": encode_exact_count(order_omitted),
+        "omitted_by_resource_budget": encode_exact_count(budget_omitted),
+        "omitted_by_disabled_check": encode_exact_count(disabled_omitted),
         "invalid_priority_intersections": invalid_config_priorities,
         "priority_selection": priority_selection,
         "stop_reasons": sorted(stop_reasons),

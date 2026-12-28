@@ -12,10 +12,24 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
 
 from polisyos.core import canon
 from polisyos.core.contracts import SelectedArtifactRef
+from polisyos.core.resources import (
+    decode_exact_count,
+    encode_exact_count,
+    subset_count,
+    subset_positions,
+)
 from polisyos.ir.loading.portfolio import PolicyPortfolio, PortfolioBenefitValidationError
 
 if TYPE_CHECKING:
@@ -357,15 +371,15 @@ class _StoredPortfolioProfile(BaseModel):
 class _StoredPortfolioPage(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: Literal["1.0.0", "1.1.0", "1.2.0"] = "1.0.0"
+    schema_version: Literal["1.0.0", "1.1.0", "1.2.0", "1.3.0"] = "1.0.0"
     space_fingerprint: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     evaluation_basis: str = Field(min_length=1)
     evaluation_execution: Literal["caller_asserted_pure", "durable_paid_owner"]
     paid_owner_ref: SelectedArtifactRef | None = None
-    start_index: int = Field(ge=0, strict=True)
-    next_index: int | None = Field(default=None, ge=0, strict=True)
-    inspected_subsets: int = Field(ge=0, strict=True)
-    total_subsets: int = Field(ge=0, strict=True)
+    start_index: StrictInt | StrictStr
+    next_index: StrictInt | StrictStr | None = None
+    inspected_subsets: StrictInt | StrictStr
+    total_subsets: StrictInt | StrictStr
     searched_combinations: int = Field(ge=0, strict=True)
     coverage: Literal["complete_selected_space", "open_selected_space"]
     coverage_reasons: list[PortfolioCoverageReason]
@@ -374,6 +388,47 @@ class _StoredPortfolioPage(BaseModel):
     unresolved_combinations: list[_StoredPortfolioIssue]
     results: list[_StoredPortfolioResult]
     search_profile: _StoredPortfolioProfile | None = None
+
+    @model_validator(mode="after")
+    def _validate_versioned_counts_and_owner(self) -> _StoredPortfolioPage:
+        """Keep historical integer pages readable and require canonical wide counts."""
+        counts = (self.start_index, self.inspected_subsets, self.total_subsets)
+        if self.next_index is not None:
+            counts = (*counts, self.next_index)
+        if self.schema_version == "1.3.0":
+            try:
+                for value in counts:
+                    decode_exact_count(value)
+            except ValueError as exc:
+                raise ValueError("portfolio wide page count is not canonical") from exc
+        elif any(type(value) is not int or value < 0 for value in counts):
+            raise ValueError("historical portfolio page counts must be JSON integers")
+
+        has_profile = self.search_profile is not None
+        has_paid_owner = self.paid_owner_ref is not None
+        is_paid = self.evaluation_execution == "durable_paid_owner"
+        if self.schema_version == "1.0.0" and (has_profile or has_paid_owner or is_paid):
+            raise ValueError("portfolio page legacy schema relation mismatch")
+        if self.schema_version == "1.1.0" and (not has_profile or has_paid_owner or is_paid):
+            raise ValueError("portfolio page profile schema relation mismatch")
+        if self.schema_version == "1.2.0" and (
+            not has_profile or not has_paid_owner or not is_paid
+        ):
+            raise ValueError("portfolio page paid schema relation mismatch")
+        if self.schema_version == "1.3.0" and (
+            has_paid_owner != is_paid or (is_paid and not has_profile)
+        ):
+            raise ValueError("portfolio wide page execution schema relation mismatch")
+        return self
+
+
+def _stored_page_count(value: int | str, schema_version: str) -> int:
+    """Normalize one validated page count to an exact Python integer."""
+    if schema_version == "1.3.0":
+        return decode_exact_count(value)
+    if type(value) is not int or value < 0:
+        raise ValueError("historical portfolio page counts must be JSON integers")
+    return value
 
 
 _PORTFOLIO_PAGE_KIND = "search.portfolio.evaluation_page"
@@ -426,12 +481,37 @@ def save_portfolio_sweep_page(store: ArtifactStore, report: PortfolioSweepReport
         )
     if report.evaluation_execution == "durable_paid_owner" and profile is None:
         raise ValueError("portfolio paid page requires its search profile")
+    wide_counts = any(
+        isinstance(encode_exact_count(value), str)
+        for value in (
+            report.start_index,
+            report.inspected_subsets,
+            report.total_subsets,
+            report.next_cursor.next_index if report.next_cursor is not None else 0,
+        )
+    )
     schema_version = (
-        "1.2.0"
+        "1.3.0"
+        if wide_counts
+        else "1.2.0"
         if report.evaluation_execution == "durable_paid_owner"
         else "1.1.0"
         if profile is not None
         else "1.0.0"
+    )
+    start_index = encode_exact_count(report.start_index) if wide_counts else report.start_index
+    next_index = (
+        encode_exact_count(report.next_cursor.next_index)
+        if wide_counts and report.next_cursor is not None
+        else report.next_cursor.next_index
+        if report.next_cursor is not None
+        else None
+    )
+    inspected_subsets = (
+        encode_exact_count(report.inspected_subsets) if wide_counts else report.inspected_subsets
+    )
+    total_subsets = (
+        encode_exact_count(report.total_subsets) if wide_counts else report.total_subsets
     )
     dto = _StoredPortfolioPage(
         schema_version=schema_version,
@@ -439,10 +519,10 @@ def save_portfolio_sweep_page(store: ArtifactStore, report: PortfolioSweepReport
         evaluation_basis=report.evaluation_basis,
         evaluation_execution=report.evaluation_execution,
         paid_owner_ref=report.paid_owner_ref,
-        start_index=report.start_index,
-        next_index=report.next_cursor.next_index if report.next_cursor else None,
-        inspected_subsets=report.inspected_subsets,
-        total_subsets=report.total_subsets,
+        start_index=start_index,
+        next_index=next_index,
+        inspected_subsets=inspected_subsets,
+        total_subsets=total_subsets,
         searched_combinations=report.searched_combinations,
         coverage=report.coverage,
         coverage_reasons=list(report.coverage_reasons),
@@ -501,22 +581,25 @@ def read_portfolio_sweep_page(
         or manifest.media_type != "application/json"
         or manifest.artifact_schema is None
         or manifest.artifact_schema.name != _PORTFOLIO_PAGE_KIND
-        or manifest.artifact_schema.version not in ("1.0.0", "1.1.0", "1.2.0")
+        or manifest.artifact_schema.version not in ("1.0.0", "1.1.0", "1.2.0", "1.3.0")
         or manifest.producer is None
         or str(manifest.producer.component) != _PORTFOLIO_PAGE_PRODUCER
         or manifest.producer.version != manifest.artifact_schema.version
     ):
         raise ValueError("portfolio page manifest mismatch")
     page = _StoredPortfolioPage.model_validate(read.value)
-    if (
-        page.schema_version != manifest.artifact_schema.version
-        or (page.schema_version != "1.0.0") != (page.search_profile is not None)
-        or (page.schema_version == "1.2.0") != (page.paid_owner_ref is not None)
-        or (page.schema_version == "1.2.0") != (page.evaluation_execution == "durable_paid_owner")
-    ):
+    if page.schema_version != manifest.artifact_schema.version:
         raise ValueError("portfolio page profile schema mismatch")
-    end = page.start_index + page.inspected_subsets
-    if end > page.total_subsets or (page.next_index is not None and page.next_index != end):
+    start_index = _stored_page_count(page.start_index, page.schema_version)
+    next_index = (
+        _stored_page_count(page.next_index, page.schema_version)
+        if page.next_index is not None
+        else None
+    )
+    inspected_subsets = _stored_page_count(page.inspected_subsets, page.schema_version)
+    total_subsets = _stored_page_count(page.total_subsets, page.schema_version)
+    end = start_index + inspected_subsets
+    if end > total_subsets or (next_index is not None and next_index != end):
         raise ValueError("portfolio page continuation is inconsistent")
     results = tuple(
         PortfolioEvaluationResult(
@@ -562,14 +645,14 @@ def read_portfolio_sweep_page(
         search_profile_provenance=(
             "consumer_asserted" if page.search_profile is not None else "not_established"
         ),
-        start_index=page.start_index,
+        start_index=start_index,
         next_cursor=(
-            PortfolioSearchCursor(page.space_fingerprint, page.evaluation_basis, page.next_index)
-            if page.next_index is not None
+            PortfolioSearchCursor(page.space_fingerprint, page.evaluation_basis, next_index)
+            if next_index is not None
             else None
         ),
-        inspected_subsets=page.inspected_subsets,
-        total_subsets=page.total_subsets,
+        inspected_subsets=inspected_subsets,
+        total_subsets=total_subsets,
         unresolved_combinations=tuple(
             (row.combination_key, row.reason) for row in page.unresolved_combinations
         ),
@@ -699,30 +782,14 @@ class PortfolioSearchSpace:
             max_optional = min(
                 max_optional, self.portfolio.max_active_policies - len(self._required)
             )
-        cardinalities = [math.comb(len(self._optional), size) for size in range(max_optional + 1)]
-        total = sum(cardinalities)
+        total = subset_count(len(self._optional), max_size=max_optional)
         if start_index > total:
             raise ValueError("portfolio continuation is outside the selected space")
 
         def combination_at(ordinal: int) -> set[str]:
-            # Unranking avoids replaying all earlier combinations on continuation.
-            remaining = ordinal
-            cardinality = 0
-            for cardinality, count in enumerate(cardinalities):
-                if remaining < count:
-                    break
-                remaining -= count
-            selected: set[str] = set(self._required)
-            next_position = 0
-            for positions_left in range(cardinality, 0, -1):
-                for position in range(next_position, len(self._optional)):
-                    count = math.comb(len(self._optional) - position - 1, positions_left - 1)
-                    if remaining < count:
-                        selected.add(self._optional[position])
-                        next_position = position + 1
-                        break
-                    remaining -= count
-            return selected
+            # Random access avoids materializing cardinalities or earlier subsets.
+            positions = subset_positions(len(self._optional), ordinal, max_size=max_optional)
+            return self._required | {self._optional[position] for position in positions}
 
         combinations: list[PortfolioCombination] = []
         unresolved: list[tuple[str, str]] = []

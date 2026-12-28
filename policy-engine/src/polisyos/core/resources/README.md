@@ -6,6 +6,13 @@ preallocated output files. Higher layers import these named operations from the 
 
 ## Public surface
 
+- `subset_count` measures the exact size of a size-bounded combination space.
+  `subset_positions` finds one combination by its size-major lexicographic rank.
+  Neither operation establishes feasibility, optimality or actual work completed.
+- `encode_exact_count` and `decode_exact_count` preserve the integer value through JSON.
+  Numbers above the interoperable integer range use canonical lowercase hexadecimal strings.
+  The consuming schema must select this representation and enforce its own read limits.
+
 - `WorkResourceProfile` records the owner, work unit, per-unit memory estimate, capacity, and the
   declared sources of those values.
 - `available_memory_bytes` reports conservative host-available memory together with the platform

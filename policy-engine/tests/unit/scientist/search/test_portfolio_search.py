@@ -33,6 +33,7 @@ from polisyos.scientist.methods.search.portfolio import (
     PortfolioSweepConfig,
     PortfolioSweepReport,
     _PortfolioEnumerationLimitExceeded,
+    _StoredPortfolioPage,
 )
 from polisyos.scientist.methods.search.stopping import MaxIterations
 
@@ -108,6 +109,70 @@ def test_portfolio_search_space_filters_constraints() -> None:
     assert "a|b" in keys
     assert "a|c" in keys
     assert "a|b|c" not in keys
+
+
+def test_portfolio_page_random_access_preserves_size_major_combination_order() -> None:
+    names = [f"p{i}" for i in range(5)]
+    space = PortfolioSearchSpace(
+        PolicyPortfolio(
+            portfolio_id="ordered_pages",
+            policies=[PolicySpec(policy_id=name) for name in names],
+        )
+    )
+    actual: list[frozenset[str]] = []
+    start_index = 0
+    while True:
+        page = space.enumerate_page(
+            start_index=start_index, max_combinations=32, inspection_limit=7
+        )
+        actual.extend(row.active_policy_ids for row in page.combinations)
+        assert page.start_index == start_index
+        assert page.total_subsets == 32
+        if page.next_index is None:
+            break
+        assert page.next_index == start_index + page.inspected
+        start_index = page.next_index
+
+    expected = [
+        frozenset(subset)
+        for size in range(len(names) + 1)
+        for subset in itertools.combinations(names, size)
+    ]
+    assert actual == expected
+
+
+def test_portfolio_bounded_page_handles_thousands_without_a_cardinality_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from polisyos.scientist.methods.search import portfolio as portfolio_module
+
+    names = [f"p{i}" for i in range(1_000)]
+    portfolio = PolicyPortfolio.model_construct(
+        portfolio_id="large_resolved_roster",
+        policies=[PolicySpec(policy_id=name) for name in names],
+    )
+    space = PortfolioSearchSpace.__new__(PortfolioSearchSpace)
+    space.portfolio = portfolio
+    space.enumeration_limit = 10
+    space._portfolio_state = portfolio.model_dump(mode="python")
+    space._all_ids = names
+    space._required = set()
+    space._excluded = set()
+    space._optional = names
+    monkeypatch.setattr(space, "_is_valid", lambda _active: True)
+    monkeypatch.setattr(
+        portfolio_module,
+        "math",
+        SimpleNamespace(comb=lambda *_args, **_kwargs: pytest.fail("cardinality table built")),
+    )
+
+    page = space.enumerate_page(max_combinations=1, inspection_limit=1)
+
+    assert page.total_subsets == 1 << 1_000
+    assert page.inspected == 1 and page.next_index == 1
+    assert page.combinations[0].active_policy_ids == frozenset()
 
 
 @pytest.mark.parametrize(
@@ -254,6 +319,139 @@ def test_portfolio_profile_survives_bounded_checkpoint_read_and_legacy_remains_r
     old_page = read_portfolio_sweep_page(store, old_ref, limits=_portfolio_read_limits())
     assert old_page.search_profile_id is None
     assert old_page.search_profile_provenance == "not_established"
+
+
+def test_resolved_wide_portfolio_page_roundtrips_exact_counts_and_rejects_mutations(
+    tmp_path: Path,
+) -> None:
+    from polisyos.core.artifacts import FileSystemCAS, ProducerInfo, PutOptions, SchemaInfo
+    from polisyos.core.canon import CanonSpec
+    from polisyos.scientist.methods.search.portfolio import (
+        read_portfolio_sweep_page,
+        save_portfolio_sweep_page,
+    )
+    from polisyos.scientist.methods.search.portfolio_resolution import resolve_policy_portfolio
+
+    store = FileSystemCAS(tmp_path / "cas")
+    refs = tuple(
+        store.put_json(
+            PolicySpec(policy_id=f"p{i:03}").model_dump(mode="json"),
+            PutOptions(kind="ir.policy_spec", media_type="application/json"),
+            return_selected_profile=True,
+        )
+        for i in range(54)
+    )
+    source = PolicyPortfolio(
+        portfolio_id="wide_resolved_portfolio",
+        policy_refs=[str(ref.artifact_id) for ref in refs],
+    )
+    resolved = resolve_policy_portfolio(
+        store, source, selected_refs=refs, limits=_portfolio_read_limits()
+    )
+    sweep = PortfolioSweep(
+        PortfolioSweepConfig(
+            portfolio=resolved,
+            max_combinations=1,
+            enumeration_limit=1,
+            evaluation_basis="wide-policy-roster-v1",
+            evaluation_execution="caller_asserted_pure",
+        )
+    )
+    first_report = sweep.run(_sweep_evaluator)
+    assert first_report.total_subsets == 1 << 54
+    assert first_report.start_index == 0 and first_report.next_cursor is not None
+    assert first_report.next_cursor.next_index == 1
+    first_ref = save_portfolio_sweep_page(store, first_report)
+    payload = json.loads(store.get_bytes(first_ref))
+    assert payload["schema_version"] == "1.3.0"
+    assert payload["total_subsets"] == hex(1 << 54)
+    first_restored = read_portfolio_sweep_page(store, first_ref, limits=_portfolio_read_limits())
+    assert first_restored.total_subsets == 1 << 54
+    assert first_restored.start_index == 0
+    assert first_restored.next_cursor is not None and first_restored.next_cursor.next_index == 1
+
+    high_cursor = replace(first_report.next_cursor, next_index=1 << 53)
+    high_report = sweep.run(_sweep_evaluator, continuation=high_cursor)
+    assert high_report.start_index == 1 << 53
+    assert (
+        high_report.next_cursor is not None and high_report.next_cursor.next_index == (1 << 53) + 1
+    )
+    high_ref = save_portfolio_sweep_page(store, high_report)
+    high_payload = json.loads(store.get_bytes(high_ref))
+    assert high_payload["start_index"] == hex(1 << 53)
+    assert high_payload["next_index"] == hex((1 << 53) + 1)
+    high_restored = read_portfolio_sweep_page(store, high_ref, limits=_portfolio_read_limits())
+    assert high_restored.start_index == 1 << 53
+    assert high_restored.next_cursor is not None
+    assert high_restored.next_cursor.next_index == (1 << 53) + 1
+
+    def put_wide_page(value: dict[str, object]):
+        return store.put_json(
+            value,
+            PutOptions(
+                kind="search.portfolio.evaluation_page",
+                media_type="application/json",
+                schema=SchemaInfo(name="search.portfolio.evaluation_page", version="1.3.0"),
+                producer=ProducerInfo(
+                    component="polisyos.scientist.methods.search.portfolio", version="1.3.0"
+                ),
+            ),
+            canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+
+    wide_inspection = dict(payload)
+    wide_inspection["inspected_subsets"] = hex(1 << 53)
+    wide_inspection["next_index"] = hex(1 << 53)
+    # This wire-only control exercises the count decoder without claiming that
+    # this one-result test fixture actually inspected that many combinations.
+    inspected_page = read_portfolio_sweep_page(
+        store, put_wide_page(wide_inspection), limits=_portfolio_read_limits()
+    )
+    assert inspected_page.inspected_subsets == 1 << 53
+    assert inspected_page.next_cursor is not None
+    assert inspected_page.next_cursor.next_index == 1 << 53
+
+    aliased_count = dict(payload)
+    aliased_count["total_subsets"] = f"0x0{(1 << 54):x}"
+    with pytest.raises(ValueError, match="wide page count is not canonical"):
+        read_portfolio_sweep_page(
+            store, put_wide_page(aliased_count), limits=_portfolio_read_limits()
+        )
+
+    downgraded = dict(payload)
+    downgraded["schema_version"] = "1.2.0"
+    downgraded["results"] = []
+    with pytest.raises(ValueError, match="historical portfolio page counts"):
+        _StoredPortfolioPage.model_validate(downgraded)
+
+    # A durable page cannot lose the profile that binds its execution budget.
+    paid_without_profile = {
+        **payload,
+        "evaluation_execution": "durable_paid_owner",
+        "paid_owner_ref": refs[0].model_dump(mode="json"),
+        "results": [],
+    }
+    paid_without_profile.pop("search_profile")
+    with pytest.raises(ValueError, match="wide page execution schema relation mismatch"):
+        _StoredPortfolioPage.model_validate(paid_without_profile)
+
+    changed_total = dict(payload)
+    changed_total["total_subsets"] = hex((1 << 54) - 1)
+    changed_total_report = read_portfolio_sweep_page(
+        store, put_wide_page(changed_total), limits=_portfolio_read_limits()
+    )
+    with pytest.raises(ValueError, match="subset coverage mismatch"):
+        sweep.reconcile_pages([changed_total_report])
+
+    changed_offset = dict(payload)
+    changed_offset["start_index"] = 1
+    changed_offset["next_index"] = 2
+    changed_offset_report = read_portfolio_sweep_page(
+        store, put_wide_page(changed_offset), limits=_portfolio_read_limits()
+    )
+    with pytest.raises(ValueError, match="basis or sequence mismatch"):
+        sweep.reconcile_pages([changed_offset_report])
 
 
 @pytest.mark.parametrize("mutation", ["policy_roster", "required_policies", "excluded_pairs"])

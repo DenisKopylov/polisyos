@@ -6,7 +6,9 @@ import pandas as pd
 
 from polisyos.core.artifacts import ensure_ir_artifact_store as _ensure_ir_artifact_store
 from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.core.resources import decode_exact_count
 from polisyos.ir.analytics.fairness_audit_report import (
+    FairnessAuditReport,
     load_fairness_audit_report,
     persist_fairness_audit_report,
 )
@@ -21,6 +23,7 @@ from polisyos.scientist.validation.fairness_audit import (
     IntersectionalConfig,
     ProtectedAttributeConfig,
     StatisticalTestsConfig,
+    _build_attribute_frames,
     fairness_gate_response,
     predict_with_fairness_gate,
 )
@@ -484,6 +487,146 @@ def test_intersectional_combination_limit_reports_unchecked_groups() -> None:
     assert coverage["omitted_by_resource_budget"] == 2
     assert coverage["complete"] is False
     assert audit["status"] != "PASS"
+
+
+def test_intersectional_count_crosses_json_safe_integer_in_real_report_wire(tmp_path) -> None:
+    names = [f"protected_{index:02d}" for index in range(54)]
+    protected = pd.DataFrame({names[0]: [0], names[1]: [1]})
+    configured_combinations = len(names) * (len(names) - 1) // 2
+    expected_all_combinations = (1 << len(names)) - len(names) - 1
+    assert expected_all_combinations > 2**53 - 1
+
+    config = _config().model_copy(
+        update={
+            "protected_attributes": [ProtectedAttributeConfig(name=name) for name in names],
+            "intersectional": IntersectionalConfig(
+                enabled=True,
+                max_order=2,
+                max_combinations=2,
+                max_row_groupings=1,
+                min_group_n=1,
+            ),
+            "min_group_n": 1,
+            "min_effective_n": 1,
+            "statistical_tests": StatisticalTestsConfig(
+                bootstrap_resamples=0,
+                random_seed=7,
+                multiple_comparison_correction="none",
+            ),
+        }
+    )
+
+    result = FairnessAuditRunner(config).run(
+        y_true=[1],
+        y_pred=[1],
+        y_score=[0.8],
+        protected=protected,
+    )
+    coverage = result.report.input_summary["intersectional_coverage"]
+    assert isinstance(coverage, dict)
+    assert decode_exact_count(coverage["attribute_count"]) == len(names)
+    assert decode_exact_count(coverage["configured_max_order"]) == 2
+    assert decode_exact_count(coverage["maximum_combinations"]) == 2
+    assert decode_exact_count(coverage["maximum_row_groupings"]) == 1
+    assert decode_exact_count(coverage["all_possible_combinations"]) == expected_all_combinations
+    assert isinstance(coverage["all_possible_combinations"], str)
+    assert decode_exact_count(coverage["evaluated_combinations"]) == 1
+    assert type(coverage["evaluated_combinations"]) is int
+    assert decode_exact_count(coverage["row_groupings"]) == 1
+    assert type(coverage["row_groupings"]) is int
+    assert coverage["evaluated_by_order"] == {"2": 1}
+    assert decode_exact_count(coverage["unavailable_combinations"]) == 0
+    assert decode_exact_count(coverage["omitted_by_configured_order"]) == (
+        expected_all_combinations - configured_combinations
+    )
+    assert decode_exact_count(coverage["omitted_by_resource_budget"]) == (
+        configured_combinations - 1
+    )
+    assert decode_exact_count(coverage["omitted_by_disabled_check"]) == 0
+    assert coverage["complete"] is False
+    missing_attributes = [
+        diagnostic
+        for diagnostic in result.report.diagnostics
+        if diagnostic.get("code") == "PROTECTED_ATTRIBUTE_MISSING"
+    ]
+    assert len(missing_attributes) == len(names) - len(protected.columns)
+
+    store = _ensure_ir_artifact_store(FileSystemCAS(tmp_path))
+    ref = persist_fairness_audit_report(store, result.report)
+    loaded = load_fairness_audit_report(store, ref)
+    loaded_coverage = loaded.input_summary["intersectional_coverage"]
+    assert decode_exact_count(loaded_coverage["all_possible_combinations"]) == (
+        expected_all_combinations
+    )
+    assert decode_exact_count(loaded_coverage["omitted_by_configured_order"]) == (
+        expected_all_combinations - configured_combinations
+    )
+
+
+def test_intersectional_projection_handles_count_over_4300_decimal_digits(tmp_path) -> None:
+    names = [f"protected_{index:05d}" for index in range(14_286)]
+    protected = pd.DataFrame({names[0]: [0], names[1]: [1]})
+    configured_combinations = len(names) * (len(names) - 1) // 2
+    expected_all_combinations = (1 << len(names)) - len(names) - 1
+    assert expected_all_combinations > 10**4300
+    config = FairnessAuditConfig(
+        protected_attributes=[ProtectedAttributeConfig(name=name) for name in names],
+        intersectional=IntersectionalConfig(
+            enabled=True,
+            max_order=2,
+            max_combinations=2,
+            max_row_groupings=1,
+            min_group_n=1,
+        ),
+    )
+
+    frames, diagnostics, coverage = _build_attribute_frames(
+        protected,
+        config.protected_attributes,
+        config,
+    )
+    assert len(frames) == 3
+    missing_attributes = [
+        diagnostic
+        for diagnostic in diagnostics
+        if diagnostic.get("code") == "PROTECTED_ATTRIBUTE_MISSING"
+    ]
+    assert len(missing_attributes) == len(names) - len(protected.columns)
+    assert decode_exact_count(coverage["all_possible_combinations"]) == expected_all_combinations
+    assert decode_exact_count(coverage["evaluated_combinations"]) == 1
+    assert decode_exact_count(coverage["row_groupings"]) == 1
+    assert coverage["evaluated_by_order"] == {"2": 1}
+    assert decode_exact_count(coverage["unavailable_combinations"]) == 0
+    assert decode_exact_count(coverage["omitted_by_configured_order"]) == (
+        expected_all_combinations - configured_combinations
+    )
+    assert decode_exact_count(coverage["omitted_by_resource_budget"]) == (
+        configured_combinations - 1
+    )
+    assert decode_exact_count(coverage["omitted_by_disabled_check"]) == 0
+    assert coverage["stop_reasons"] == [
+        "configured_max_order_reached",
+        "maximum_row_groupings_reached",
+    ]
+    assert coverage["complete"] is False
+
+    report = FairnessAuditReport(
+        status="WARN",
+        deployable=False,
+        auto_decision_allowed=False,
+        audit_id="wide-intersection-coverage",
+        input_summary={"intersectional_coverage": coverage},
+    )
+    store = _ensure_ir_artifact_store(FileSystemCAS(tmp_path))
+    ref = persist_fairness_audit_report(store, report)
+    loaded = load_fairness_audit_report(store, ref)
+    loaded_coverage = loaded.input_summary["intersectional_coverage"]
+    assert decode_exact_count(loaded_coverage["all_possible_combinations"]) == (
+        expected_all_combinations
+    )
+    assert decode_exact_count(loaded_coverage["omitted_by_configured_order"]) == (
+        expected_all_combinations - configured_combinations
+    )
 
 
 def test_counterfactual_residual_scm_fallback_runs_from_features() -> None:

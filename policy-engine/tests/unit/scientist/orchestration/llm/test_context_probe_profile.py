@@ -122,3 +122,65 @@ def test_reconstructed_probe_rejects_tariff_schema_and_version_substitution() ->
     operation["context_probe"]["schema_version"] = "unknown"
     with pytest.raises(LLMSettlementOwnershipError, match="gateway_probe_schema_invalid"):
         _synthetic_request(config, budget)
+
+
+@pytest.mark.parametrize("tokens,padding", [(1537, 0), (3073, 37)])
+def test_connection_replays_only_selected_dimensions(tokens: int, padding: int) -> None:
+    """Actual dispatch and the grant reader must reconstruct one identical request."""
+    from polisyos.core.llm.context_schema import ConnectionProbeProfile
+    from polisyos.scientist.orchestration.llm.probe_admission import _connection_ceiling
+
+    config = GatewayLLMConfig(base_url="https://example.invalid/v1", api_key="")
+    selected = ConnectionProbeProfile(max_completion_tokens=tokens, padding_bytes=padding)
+    request = config.synthetic_chat_probe(
+        profile="parametric", spec=selected, max_request_bytes=4096
+    )
+    payload = {"connection_probe": selected.model_dump(), "note": "drop-operator-text"}
+
+    wire = None
+
+    class Source(BytesIO):
+        @property
+        def member_size_bytes(self) -> int:
+            return len(self.getvalue())
+
+    @contextmanager
+    def open_member(_ref: object, _name: object):
+        yield Source(wire if wire is not None else json.dumps(payload).encode())
+
+    binding = SimpleNamespace(
+        operation_ref=SimpleNamespace(kind="scientist.gateway.chat_probe"),
+        input_sha256=config.completion_input_sha256(model_name="m", request=request),
+    )
+    budget = SimpleNamespace(
+        cas=SimpleNamespace(open_member=open_member),
+        operation_binding=binding,
+        tariff=SimpleNamespace(
+            model="m",
+            provider_route=config.base_url,
+            max_completion_tokens=tokens,
+            max_request_bytes=4096,
+        ),
+    )
+    rebuilt = _synthetic_request(config, budget)
+    assert rebuilt == request and "drop-operator-text" not in json.dumps(rebuilt)
+    assert _connection_ceiling(budget, binding) == tokens
+    assert _probe_answer_failure(rebuilt, "11") is None
+    assert _probe_answer_failure(rebuilt, "11 cats") == "answer"
+    budget.tariff.max_request_bytes = len(config._completion_bytes("m", request)) - 1
+    with pytest.raises(LLMSettlementOwnershipError, match="synthetic_payload_required"):
+        _synthetic_request(config, budget)
+    budget.tariff.max_request_bytes = 4096
+    wire = ('{"connection_probe":null,' + json.dumps(payload)[1:]).encode()
+    with pytest.raises(ValueError, match="duplicate JSON object key"):
+        _connection_ceiling(budget, binding)
+    wire = None
+    for mismatch in (
+        {"padding_bytes": 1},
+        {"max_completion_tokens": tokens + 1},
+        {"schema_version": "v2"},
+        {"prompt": "user"},
+    ):
+        payload["connection_probe"] = {**selected.model_dump(), **mismatch}
+        with pytest.raises(ValueError):
+            _connection_ceiling(budget, binding)

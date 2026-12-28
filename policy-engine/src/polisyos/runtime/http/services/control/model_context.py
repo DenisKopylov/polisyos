@@ -24,19 +24,17 @@ from polisyos.core.artifacts import (
     artifact_manifest_profile_sha256,
 )
 from polisyos.core.contracts import SelectedArtifactRef
-from polisyos.core.llm import ContextCandidateOutput as _ModelOutput
 from polisyos.core.llm import (
+    CONTEXT_CITATIONS_PER_WINDOW,
+    ContextOutputProfile,
     LLMProducerOperationBinding,
     LLMSettlementOwnershipError,
     context_candidate_format,
+    explanation_limit,
     parse_llm_usage_quantity,
     producer_operation_binding_digest,
 )
-from polisyos.core.llm.context_schema import (
-    CONTEXT_CITATIONS_PER_WINDOW,
-    ContextOutputProfile,
-    explanation_limit,
-)
+from polisyos.core.llm import ContextCandidateOutput as _ModelOutput
 from polisyos.fabric import SourceAccessRefusal, SourceUseRequest
 from polisyos.fabric.docs import DocumentSpan, read_document_span
 from polisyos.ir.loading import FragmentLocator

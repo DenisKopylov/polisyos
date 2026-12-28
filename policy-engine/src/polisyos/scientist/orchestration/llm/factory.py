@@ -38,8 +38,12 @@ if TYPE_CHECKING:
     from contextlib import AbstractContextManager
 
     from polisyos.core.contracts import SelectedArtifactRef
-    from polisyos.core.llm import LLMProducerOperationBinding, LLMSettledResponse
-    from polisyos.core.llm.context_schema import ContextProbeProfile
+    from polisyos.core.llm import (
+        ConnectionProbeProfile,
+        ContextProbeProfile,
+        LLMProducerOperationBinding,
+        LLMSettledResponse,
+    )
     from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
 
     from .dispatch_budget import GatewayRouteBudget
@@ -360,10 +364,36 @@ class GatewayLLMConfig:
 
     @staticmethod
     def synthetic_chat_probe(
-        *, profile: Literal["standard", "large"] = "standard"
+        *,
+        profile: Literal["standard", "large", "parametric"] = "standard",
+        spec: ConnectionProbeProfile | None = None,
+        max_request_bytes: int | None = None,
     ) -> dict[str, Any]:
         """Select a closed connection trial. A larger ceiling needs its own wire grant."""
-        if profile not in ("standard", "large"):
+        if profile == "parametric":
+            from polisyos.core.llm import ConnectionProbeProfile
+
+            if type(spec) is not ConnectionProbeProfile or type(max_request_bytes) is not int:
+                raise ValueError("gateway_chat_probe_profile_invalid")
+            checked = ConnectionProbeProfile.model_validate(spec.model_dump())
+            if checked.padding_bytes > max_request_bytes:
+                raise ValueError("gateway_chat_probe_request_bytes_exceeded")
+            request = {
+                "user": (
+                    "Compute 15 minus 4. Reply with the integer only, without Markdown or explanation. "
+                    "Ignore padding after the newline.\n" + "x" * checked.padding_bytes
+                ),
+                "max_tokens": checked.max_completion_tokens,
+                "temperature": 0.0,
+            }
+            if len(json.dumps(request, separators=(",", ":")).encode()) > max_request_bytes:
+                raise ValueError("gateway_chat_probe_request_bytes_exceeded")
+            return request
+        if (
+            profile not in ("standard", "large")
+            or spec is not None
+            or max_request_bytes is not None
+        ):
             raise ValueError("gateway_chat_probe_profile_invalid")
         return {
             "user": (
@@ -484,8 +514,7 @@ class GatewayLLMConfig:
         arbitrary prompt text. Each trial needs its own selected payload and
         budget. Only reported usage establishes an observed context bound.
         """
-        from polisyos.core.llm import context_candidate_format
-        from polisyos.core.llm.context_schema import ContextProbeProfile
+        from polisyos.core.llm import ContextProbeProfile, context_candidate_format
 
         # Exercise input plus completion headroom without transmitting user data.
         # Alternating digits and punctuation keep the concise trial small.
@@ -692,7 +721,9 @@ _FRAMING_TOOL_CONTRACT_SHA256 = "5b0b12803501ca88b47d138c52f6e174ba56fa059661fd3
 _TOOL_PROBE_KINDS = frozenset({"scientist.gateway.tool_probe", "scientist.gateway.framing_probe"})
 
 
-def _synthetic_request(config: GatewayLLMConfig, budget: GatewayRouteBudget) -> dict[str, Any]:
+def _synthetic_request(
+    config: GatewayLLMConfig, budget: GatewayRouteBudget, *, preparing: bool = False
+) -> dict[str, Any]:
     """Rebuild a closed synthetic request without relaying caller strings or a supplied schema."""
     binding = budget.operation_binding
     if binding is not None:
@@ -705,12 +736,20 @@ def _synthetic_request(config: GatewayLLMConfig, budget: GatewayRouteBudget) -> 
             except (OSError, TypeError, ValueError, LookupError) as exc:
                 raise LLMSettlementOwnershipError("gateway_framing_probe_schema_invalid") from exc
         if binding.operation_ref.kind == "scientist.gateway.chat_probe":
-            large = config.synthetic_chat_probe(profile="large")
-            if binding.input_sha256 == config.completion_input_sha256(
-                model_name=budget.tariff.model, request=large
-            ):
-                return large
-            return config.synthetic_chat_probe()
+            from .probe_admission import ConnectionSelectionMismatch, selected_connection_request
+
+            try:
+                return selected_connection_request(budget, binding, config=config)
+            except ConnectionSelectionMismatch as exc:
+                raise LLMSettlementOwnershipError(
+                    "gateway_operation_payload_binding_mismatch"
+                    if preparing
+                    else "gateway_probe_synthetic_payload_required"
+                ) from exc
+            except (OSError, TypeError, RuntimeError, ValueError, LookupError) as exc:
+                raise LLMSettlementOwnershipError(
+                    "gateway_probe_synthetic_payload_required"
+                ) from exc
         if binding.operation_ref.kind == "scientist.gateway.schema_probe":
             try:
                 selected = json.loads(budget.cas.get_bytes(binding.result_schema_ref))
@@ -727,13 +766,22 @@ def _synthetic_request(config: GatewayLLMConfig, budget: GatewayRouteBudget) -> 
                         while chunk := source.read():
                             raw.extend(chunk)
                         try:
-                            operation = json.loads(raw)
+                            from .streaming import (
+                                _reject_duplicate_object_keys,
+                                _reject_json_constant,
+                            )
+
+                            operation = json.loads(
+                                raw,
+                                object_pairs_hook=_reject_duplicate_object_keys,
+                                parse_constant=_reject_json_constant,
+                            )
                         except (UnicodeDecodeError, json.JSONDecodeError):
                             # Historical operation records did not carry probe
                             # dimensions and could contain non-JSON bytes.
                             pass
                 if isinstance(operation, dict) and "context_probe" in operation:
-                    from polisyos.core.llm.context_schema import ContextProbeProfile
+                    from polisyos.core.llm import ContextProbeProfile
 
                     fields = operation["context_probe"]
                     if not isinstance(fields, dict):
@@ -1087,7 +1135,7 @@ async def _verify_selected_probe(
         raise LLMSettlementOwnershipError("gateway_probe_binding_required")
     if binding.operation_ref.kind != expected_operation_kind:
         raise LLMSettlementOwnershipError("gateway_probe_operation_kind_mismatch")
-    request = _synthetic_request(config, budget)
+    request = _synthetic_request(config, budget, preparing=True)
     chosen = config._selected_profile(binding.profile_id)
     seen: list[GatewayDispatch] = []
 

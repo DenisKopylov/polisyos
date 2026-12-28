@@ -1,7 +1,14 @@
 """Exports LLM pricing, retry, tracing, and response-normalization helpers."""
 
+from .context_schema import (
+    CONTEXT_CITATIONS_PER_WINDOW,
+    ConnectionProbeProfile,
+    ContextOutputProfile,
+    ContextProbeProfile,
+    context_candidate_format,
+    explanation_limit,
+)
 from .context_schema import _ModelOutput as ContextCandidateOutput
-from .context_schema import context_candidate_format
 from .cost import estimate_cost, estimate_cost_from_text, estimate_cost_from_tokens
 from .protocols import LLMClientProtocol
 from .response import LLMResponseData, extract_llm_response_data
@@ -23,9 +30,13 @@ from .sanitization import (
 from .traced_client import LLMAccountingError, PreparedLLMInput, TracedLLMClient
 
 __all__ = [
+    "CONTEXT_CITATIONS_PER_WINDOW",
     "SECRET_AND_PII_SCAN_SCOPES",
     "SECRET_PII_DETECTOR_VERSION",
+    "ConnectionProbeProfile",
     "ContextCandidateOutput",
+    "ContextOutputProfile",
+    "ContextProbeProfile",
     "LLMAccountingError",
     "LLMClientProtocol",
     "LLMResponseData",
@@ -41,6 +52,7 @@ __all__ = [
     "estimate_cost",
     "estimate_cost_from_text",
     "estimate_cost_from_tokens",
+    "explanation_limit",
     "extract_llm_response_data",
     "parse_llm_usage_quantity",
     "recorded_llm_usage_payload",

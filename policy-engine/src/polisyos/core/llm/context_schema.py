@@ -31,6 +31,15 @@ def explanation_limit(profile: ContextOutputProfile | Literal["concise"] | None)
 _Difference = Annotated[str, Field(pattern=r"^-?[0-9]{1,13}(\.[0-9]{1,6})?$")]
 
 
+class ConnectionProbeProfile(BaseModel):
+    """Dimensions for a closed connection check, without caller text."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    schema_version: Literal["policyos.connection_probe.v1"] = "policyos.connection_probe.v1"
+    max_completion_tokens: int = Field(gt=0)
+    padding_bytes: int = Field(ge=0)
+
+
 class ContextProbeProfile(BaseModel):
     """Versioned dimensions of one synthetic context and output-limit probe.
 

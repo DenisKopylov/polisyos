@@ -6,12 +6,13 @@ A grant found in the caller's CAS alone cannot authorize a request.
 
 from __future__ import annotations
 
+import json
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
@@ -25,6 +26,7 @@ if TYPE_CHECKING:
     from polisyos.core.llm import LLMProducerOperationBinding
 
     from .dispatch_budget import GatewayRouteBudget
+    from .factory import GatewayLLMConfig
     from .fallback_router import GatewayDispatch
 
 GRANT_KIND = "scientist.gateway.live_probe_grant.v1"
@@ -139,13 +141,57 @@ def _connection_ceiling(budget: GatewayRouteBudget, binding: LLMProducerOperatio
     from .factory import GatewayLLMConfig
 
     config = GatewayLLMConfig(base_url=budget.tariff.provider_route, api_key="")
+    return int(selected_connection_request(budget, binding, config=config)["max_tokens"])
+
+
+class ConnectionSelectionMismatch(ValueError):
+    """The selected digest cannot be rebuilt from the authorized dimensions."""
+
+
+def selected_connection_request(
+    budget: GatewayRouteBudget, binding: LLMProducerOperationBinding, *, config: GatewayLLMConfig
+) -> dict[str, Any]:
+    """Reconstruct the same closed chat request at admission and readback."""
+    from polisyos.core.llm import ConnectionProbeProfile
+
+    model = budget.tariff.model
     for profile in ("standard", "large"):
         request = config.synthetic_chat_probe(profile=profile)
         if binding.input_sha256 == config.completion_input_sha256(
-            model_name=budget.tariff.model, request=request
+            model_name=model, request=request
         ):
-            return int(request["max_tokens"])
-    raise ValueError("gateway_connection_probe_selection_mismatch")
+            return request
+    ceiling = budget.tariff.max_request_bytes
+    with budget.cas.open_member(binding.operation_ref, "blob") as source:
+        if source.member_size_bytes > ceiling:
+            raise ValueError("gateway_chat_probe_request_bytes_exceeded")
+        raw = bytearray()
+        while chunk := source.read():
+            if len(raw) + len(chunk) > ceiling:
+                raise ValueError("gateway_chat_probe_request_bytes_exceeded")
+            raw.extend(chunk)
+    from .streaming import _reject_duplicate_object_keys, _reject_json_constant
+
+    operation = json.loads(
+        raw, object_pairs_hook=_reject_duplicate_object_keys, parse_constant=_reject_json_constant
+    )
+    if not isinstance(operation, dict) or not isinstance(operation.get("connection_probe"), dict):
+        raise ConnectionSelectionMismatch("gateway_connection_probe_selection_mismatch")
+    fields = operation["connection_probe"]
+    checked = ConnectionProbeProfile.model_validate(fields)
+    if (
+        checked.model_dump(mode="json") != fields
+        or checked.max_completion_tokens > budget.tariff.max_completion_tokens
+    ):
+        raise ConnectionSelectionMismatch("gateway_connection_probe_selection_mismatch")
+    request = config.synthetic_chat_probe(
+        profile="parametric", spec=checked, max_request_bytes=ceiling
+    )
+    if len(config._completion_bytes(model, request)) > ceiling:
+        raise ValueError("gateway_chat_probe_request_bytes_exceeded")
+    if binding.input_sha256 != config.completion_input_sha256(model_name=model, request=request):
+        raise ConnectionSelectionMismatch("gateway_connection_probe_selection_mismatch")
+    return request
 
 
 def require_probe_grant(

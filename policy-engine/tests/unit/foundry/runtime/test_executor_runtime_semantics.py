@@ -634,19 +634,42 @@ def test_execute_api_loader_rejects_selected_program_version_drift(tmp_path) -> 
     from polisyos.foundry.execute.api import _load_model
 
     store = FileSystemCAS(tmp_path / "cas")
-    payload = ProgramGraph(ir_ref=_dummy_ir_ref()).model_dump(mode="json")
-    payload["schema_version"] = "0.3"
-    ref = store.put_json(
-        payload,
-        PutOptions(
-            kind=ProgramGraph.ARTIFACT_KIND,
-            media_type=ProgramGraph.ARTIFACT_MEDIA_TYPE,
-            schema=SchemaInfo(
-                name=ProgramGraph.ARTIFACT_SCHEMA_NAME,
-                version=ProgramGraph.ARTIFACT_SCHEMA_VERSION,
-            ),
-        ),
+    from polisyos.core.contracts.method_input import RegistrySlotInputPortSource
+
+    graph = ProgramGraph(
+        ir_ref=_dummy_ir_ref(),
+        schema_version="0.3",
+        nodes=[
+            ProgramNode(
+                node_id="measure",
+                node_kind="method",
+                method_fqn="example.measure",
+                inputs=["agents.income"],
+                input_ports={
+                    "income": RegistrySlotInputPortSource(
+                        source_kind="registry_slot", slot_id="agents.income"
+                    )
+                },
+            )
+        ],
     )
+
+    def persist(version: str) -> ArtifactRef:
+        return store.put_json(
+            graph.to_artifact_payload(),
+            PutOptions(
+                kind=ProgramGraph.ARTIFACT_KIND,
+                media_type=ProgramGraph.ARTIFACT_MEDIA_TYPE,
+                schema=SchemaInfo(name=ProgramGraph.ARTIFACT_SCHEMA_NAME, version=version),
+            ),
+            return_selected_profile=True,
+        )
+
+    selected = persist(graph.artifact_schema_version)
+    assert _load_model(store, selected, ProgramGraph) == graph
+    ref = persist(ProgramGraph.ARTIFACT_SCHEMA_VERSION)
+    assert ref.artifact_id == selected.artifact_id
+    assert ref.manifest_profile_sha256 != selected.manifest_profile_sha256
 
     with pytest.raises(
         CanonicalProfileRefusalError,
@@ -658,13 +681,17 @@ def test_execute_api_loader_rejects_selected_program_version_drift(tmp_path) -> 
 def test_execute_selected_basis_loads_trinity_through_ir_owner_reader(tmp_path) -> None:
     from polisyos.core.artifacts import ensure_ir_artifact_store, validate_core_model_json_artifact
     from polisyos.core.artifacts.manifest import InputRef
+    from polisyos.core.canon import CanonSpec
     from polisyos.core.contracts.foundry import FoundryExecutionInputBasis
     from polisyos.ir.governance.policy_spec import PolicySpec
     from polisyos.ir.governance.problem_frame import KPISpec, ProblemDomain, ProblemFrame
     from polisyos.ir.model_layer.model_spec import ModelSpec
     from polisyos.ir.model_layer.types import OptimizationDirection
     from polisyos.ir.trinity import TrinityBundle
-    from polisyos.ir.trinity.loaders import load_trinity_bundle_artifact
+    from polisyos.ir.trinity.loaders import (
+        load_trinity_bundle_artifact,
+        persist_trinity_bundle_artifact,
+    )
 
     store = FileSystemCAS(tmp_path / "cas")
     registry = build_default_registry_bundle(store, return_selected_profile=True)
@@ -729,20 +756,33 @@ def test_execute_selected_basis_loads_trinity_through_ir_owner_reader(tmp_path) 
         ),
     )
 
-    def _persist_plan(schema_version: str) -> ExecPlanRef:
-        trinity_ref = store.put_json(
-            trinity,
-            PutOptions(
-                kind=TrinityBundle.ARTIFACT_KIND,
-                media_type=TrinityBundle.ARTIFACT_MEDIA_TYPE,
-                schema=SchemaInfo(
-                    name=TrinityBundle.ARTIFACT_SCHEMA_NAME,
-                    version=schema_version,
+    trinity_inputs = [_input_ref(candidate_ref, "policy_candidate")]
+    owner_ref = ArtifactRef.model_validate(
+        persist_trinity_bundle_artifact(
+            ensure_ir_artifact_store(store), trinity, inputs=trinity_inputs
+        ).model_dump()
+    )
+
+    def _persist_plan(schema_version: str, *, wrong_profile: bool = False) -> ExecPlanRef:
+        if schema_version == TrinityBundle.ARTIFACT_SCHEMA_VERSION and not wrong_profile:
+            trinity_ref = owner_ref
+        else:
+            trinity_ref = store.put_json(
+                trinity.model_dump(mode="json"),
+                PutOptions(
+                    kind=TrinityBundle.ARTIFACT_KIND,
+                    media_type=TrinityBundle.ARTIFACT_MEDIA_TYPE,
+                    schema=SchemaInfo(
+                        name=TrinityBundle.ARTIFACT_SCHEMA_NAME,
+                        version=schema_version,
+                    ),
+                    inputs=trinity_inputs,
                 ),
-                inputs=[_input_ref(candidate_ref, "policy_candidate")],
-            ),
-            return_selected_profile=True,
-        )
+                canon_spec=CanonSpec(forbid_floats=wrong_profile),
+                return_selected_profile=True,
+            )
+            assert trinity_ref.artifact_id == owner_ref.artifact_id
+            assert trinity_ref.manifest_profile_sha256 != owner_ref.manifest_profile_sha256
         lowered_ir_ref = store.put_json(
             LoweredIR(ir_ref=trinity_ref),
             PutOptions(kind="foundry.lowered_ir", media_type="application/json"),
@@ -833,9 +873,21 @@ def test_execute_selected_basis_loads_trinity_through_ir_owner_reader(tmp_path) 
         FoundryExecutionInputBasis, store, simulation.execution_input_basis_ref
     )
     assert basis.trinity_bundle_ref.manifest_profile_sha256 is not None
+    assert basis.trinity_bundle_ref == owner_ref
     loaded = load_trinity_bundle_artifact(ensure_ir_artifact_store(store), basis.trinity_bundle_ref)
     assert loaded.problem_frame.kpis[0].direction is OptimizationDirection.MAXIMIZE
 
+    with pytest.raises(ValueError, match="profile does not match its IR owner"):
+        execute_foundry(
+            store,
+            request.model_copy(
+                update={
+                    "exec_plan_ref": _persist_plan(
+                        TrinityBundle.ARTIFACT_SCHEMA_VERSION, wrong_profile=True
+                    )
+                }
+            ),
+        )
     with pytest.raises(ValueError, match="manifest does not match its IR owner"):
         execute_foundry(
             store,

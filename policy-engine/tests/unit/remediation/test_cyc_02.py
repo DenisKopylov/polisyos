@@ -2675,18 +2675,20 @@ async def test_recursive_parent_without_store_refuses_before_n5_execution(
         artifact_store=source_store,
         repo_root=REPO_ROOT,
     )
-    source_store.close()
-    controller = _recursive_contract_testing_controller(tmp_path)
+    # The request's source CAS remains readable. It cannot substitute for the
+    # missing result store owned by the parent, even in the same process.
+    controller = _recursive_contract_testing_controller(tmp_path, artifact_store=None)
+    assert controller._artifact_store is None
 
-    class _N5ControllerSentinel:
+    class _N5ControllerSentinel(JointSimulationHorizonController):
         calls = 0
 
-        def run(self, _request: object) -> object:
+        def run(self, request: JointSimulationRequest, **_kwargs: Any) -> JointSimulationResult:
             self.calls += 1
             raise AssertionError("parent N5 controller ran without its runtime store")
 
     n5_sentinel = _N5ControllerSentinel()
-    controller._joint_simulation_controller = n5_sentinel  # type: ignore[assignment]
+    controller._joint_simulation_controller = n5_sentinel
     # The pinned public-parent selector fails before this seam at R2 currentness.
     # This narrow run keeps that validator out of the subject under test without
     # changing production validation or claiming a served whole-parent witness.

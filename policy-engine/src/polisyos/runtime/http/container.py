@@ -6,11 +6,14 @@ import asyncio
 import inspect
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from polisyos.common import (
     async_tools as common_async_tools,
 )
+from polisyos.core.artifacts import InventoryResourceProfile
+from polisyos.core.contracts import ResolvedLimit
 from polisyos.core.observability import get_metrics, get_tracer
 from polisyos.fabric import FastLaneResolutionPolicy
 from polisyos.runtime.http.access_audit import RuntimeDataAccessAuditTrail
@@ -24,6 +27,12 @@ from polisyos.runtime.http.errors import (
 )
 from polisyos.runtime.http.mutation_policy import build_runtime_mutation_services
 from polisyos.runtime.http.resilience import GuardedDependencyProxy, build_runtime_opa_async_guard
+from polisyos.runtime.http.resource_limits import (
+    constraint_store_capacity_profile as resolve_constraint_store_capacity_profile,
+)
+from polisyos.runtime.http.resource_limits import (
+    verify_runtime_constraint_store_capacity_profile,
+)
 from polisyos.runtime.http.services.acquisition_action_service import (
     AcquisitionActionService,
 )
@@ -60,6 +69,7 @@ from polisyos.scientist import (
     build_default_claim_ledger_owner,
     build_epoch_claim_lifecycle_bridge,
 )
+from polisyos.scientist.evidence.claims import RepositoryClaimLedgerOwner
 from polisyos.scientist.governance.continuous import (
     PublicVerificationRecordPopulationProvider,
 )
@@ -67,7 +77,6 @@ from polisyos.scientist.orchestration.engine import BudgetMiddleware, FileBudget
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
     from polisyos.core import contracts as core_contracts
     from polisyos.core.artifacts import FileSystemCAS
@@ -273,6 +282,10 @@ class RuntimeContainerConfig:
 
     cas_root: Path
     core_runs_root: Path
+    constraint_store_capacity_profile: ResolvedLimit = field(
+        default_factory=resolve_constraint_store_capacity_profile,
+        kw_only=True,
+    )
     max_preview_bytes: int = 64 * 1024
     lineage_max_depth: int = 64
     lineage_max_nodes: int = 2000
@@ -294,6 +307,9 @@ class RuntimeContainerConfig:
     process_worker_profile_revision: str | None = None
     catalog_run_profile: CatalogRunProfile | None = None
     catalog_source_selection: CatalogServingSourceSelection | None = None
+    inventory_resource_profile: InventoryResourceProfile | None = None
+    inventory_scratch_directory: Path | None = None
+    inventory_scratch_max_bytes: int | None = None
     installed_depth_owner: InstalledDepthOwnerInput | None = field(default=None, kw_only=True)
     fastlane_resolution_policy: FastLaneResolutionPolicy = field(
         default_factory=FastLaneResolutionPolicy
@@ -312,6 +328,35 @@ class RuntimeContainerConfig:
 
     def __post_init__(self) -> None:
         """Reject incomplete runtime profiles during composition."""
+        constraint_capacity = self.constraint_store_capacity_profile
+        if type(constraint_capacity) is not ResolvedLimit:
+            raise TypeError("runtime_constraint_store_capacity_profile_must_be_resolved_limit")
+        verify_runtime_constraint_store_capacity_profile(constraint_capacity)
+        profile = self.inventory_resource_profile
+        scratch_directory = self.inventory_scratch_directory
+        scratch_max_bytes = self.inventory_scratch_max_bytes
+        if (profile is None) != (scratch_directory is None):
+            raise ValueError("runtime_inventory_scan_configuration_incomplete")
+        if scratch_max_bytes is not None and profile is None:
+            raise ValueError("runtime_inventory_scan_configuration_incomplete")
+        if profile is not None:
+            if type(profile) is not InventoryResourceProfile:
+                raise TypeError("runtime_inventory_resource_profile_must_be_typed")
+            if not isinstance(scratch_directory, Path) or not scratch_directory.is_absolute():
+                raise ValueError("runtime_inventory_scratch_directory_invalid")
+            if scratch_max_bytes is not None and (
+                type(scratch_max_bytes) is not int
+                or scratch_max_bytes < 1
+                or scratch_max_bytes > profile.max_index_bytes
+            ):
+                raise ValueError("runtime_inventory_scratch_limit_invalid")
+            try:
+                resolved_scratch_directory = scratch_directory.resolve(strict=True)
+            except (OSError, RuntimeError) as exc:
+                raise ValueError("runtime_inventory_scratch_directory_invalid") from exc
+            if not resolved_scratch_directory.is_dir():
+                raise ValueError("runtime_inventory_scratch_directory_invalid")
+            object.__setattr__(self, "inventory_scratch_directory", resolved_scratch_directory)
         if type(self.fastlane_resolution_policy) is not FastLaneResolutionPolicy:
             raise TypeError("fastlane_resolution_policy_must_be_typed")
         if self.installed_depth_owner is not None:
@@ -325,8 +370,6 @@ class RuntimeContainerConfig:
         )
         object.__setattr__(self, "_resolved_process_worker_profile", profile)
         if self.repo_root is not None:
-            from pathlib import Path
-
             if not isinstance(self.repo_root, Path):
                 raise TypeError("runtime_source_repo_root_must_be_path")
             if not self.repo_root.is_absolute():
@@ -480,11 +523,22 @@ class RuntimeServiceContainer:
         ):
             raise ValueError("local_paid_methodjob_requires_runtime_owned_dev_profile")
         if producer_settlement_store is None:
+            from polisyos.runtime.http.services.control.rest_ingestion_budget import (
+                RESTIngestionHostProfile,
+                bootstrap_rest_ingestion_physical_attempt_store,
+            )
+
+            host_rest_profile = RESTIngestionHostProfile.from_environment()
+            producer_ledger_path = config.core_runs_root / ".runtime" / "llm-cost-ledger.json"
+            producer_ledger = FileBudgetLedger(producer_ledger_path)
+            indexed_attempt_store = bootstrap_rest_ingestion_physical_attempt_store(
+                producer_ledger_path,
+                backend=host_rest_profile.physical_attempt_backend,
+            )
             producer_settlement_store = BudgetMiddleware(
                 BudgetState(),
-                ledger=FileBudgetLedger(
-                    config.core_runs_root / ".runtime" / "llm-cost-ledger.json"
-                ),
+                ledger=producer_ledger,
+                indexed_physical_attempt_store=indexed_attempt_store,
             )
         if type(producer_settlement_store) is not BudgetMiddleware:
             raise TypeError("llm_producer_settlement_store_must_be_budget_middleware")
@@ -522,6 +576,9 @@ class RuntimeServiceContainer:
             max_preview_bytes=config.max_preview_bytes,
             lineage_max_depth=config.lineage_max_depth,
             lineage_max_nodes=config.lineage_max_nodes,
+            inventory_resource_profile=config.inventory_resource_profile,
+            inventory_scratch_directory=config.inventory_scratch_directory,
+            inventory_scratch_max_bytes=config.inventory_scratch_max_bytes,
             allow_unscoped_artifacts=config.allow_unscoped_artifacts,
             allow_candidate_run_predictive_calibration_surface=(
                 config.allow_candidate_run_predictive_calibration_surface
@@ -746,8 +803,32 @@ class RuntimeServiceContainer:
             if overrides.control_service is not None
             else None
         )
+        explicit_claim_owner = overrides.claim_ledger_owner
+        if config.inventory_resource_profile is not None and explicit_claim_owner is not None:
+            if type(explicit_claim_owner) is not RepositoryClaimLedgerOwner:
+                raise ValueError("runtime_claim_inventory_owner_not_configurable")
+            explicit_claim_owner = replace(
+                explicit_claim_owner,
+                inventory_resource_profile=config.inventory_resource_profile,
+                inventory_scratch_directory=config.inventory_scratch_directory,
+                inventory_scratch_max_bytes=config.inventory_scratch_max_bytes,
+            )
+        if (
+            config.inventory_resource_profile is not None
+            and inherited_claim_owner is not None
+            and (
+                type(inherited_claim_owner) is not RepositoryClaimLedgerOwner
+                or inherited_claim_owner.inventory_resource_profile
+                != config.inventory_resource_profile
+                or inherited_claim_owner.inventory_scratch_directory
+                != config.inventory_scratch_directory
+                or inherited_claim_owner.inventory_scratch_max_bytes
+                != config.inventory_scratch_max_bytes
+            )
+        ):
+            raise ValueError("runtime_claim_inventory_owner_not_configurable")
         claim_ledger_owner = (
-            overrides.claim_ledger_owner
+            explicit_claim_owner
             or inherited_claim_owner
             or build_default_claim_ledger_owner(store=runtime_api_context.store)
         )
@@ -934,6 +1015,9 @@ class RuntimeServiceContainer:
                 control_service = ControlPlaneService(
                     cas_root=self.config.cas_root,
                     core_runs_root=self.config.core_runs_root,
+                    constraint_store_capacity_profile=(
+                        self.config.constraint_store_capacity_profile
+                    ),
                     repo_root=self.config.repo_root,
                     metrics=self.runtime_metrics,
                     tracer=self.runtime_tracer,

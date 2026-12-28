@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
 from time import monotonic
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Never, Protocol, cast
 
 from pydantic import ValidationError
 
@@ -37,6 +37,7 @@ from polisyos.core.contracts.control import (
     ProductionApprovalResponse,
 )
 from polisyos.core.contracts.runtime import (
+    MODEL_INPUT_INVENTORY_PAGE_SIZE,
     AgentPipelineResponse,
     ArtifactLineageView,
     CompareCandidatesResponse,
@@ -126,6 +127,7 @@ from polisyos.runtime.http.container import (
 from polisyos.runtime.http.dependencies import (
     RuntimeApiContext,
     build_meta,
+    continuation_recipient_fingerprint,
     enforce_artifact_tenant_access,
     enforce_run_tenant_access,
     ensure_request_id,
@@ -229,6 +231,14 @@ from polisyos.runtime.http.services.run_design_workspace import (
     RunDesignWorkspaceProjection,
     read_run_design_workspace,
     read_run_design_workspace_executor,
+)
+from polisyos.runtime.http.services.run_index import (
+    COMPARE_DEFAULT_PAGE_SIZE,
+    COMPARE_MAX_PAGE_SIZE,
+    RUN_LIST_DEFAULT_PAGE_SIZE,
+    RUN_LIST_MAX_PAGE_SIZE,
+    RunIndexCursorError,
+    RunInventoryWindow,
 )
 from polisyos.runtime.http.services.run_paper_contracts import (
     AuthorityAbstainingRunPaperCase,
@@ -7756,6 +7766,7 @@ def _model_input_use_actions_for_indexed_run(
     *,
     store: Any,
     control_service: Any | None,
+    window: RunInventoryWindow = RunInventoryWindow(),
 ) -> RunModelInputUseActionsProjection | None:
     """Discover exact action jobs without selecting a current use or exposing results.
 
@@ -7824,16 +7835,24 @@ def _model_input_use_actions_for_indexed_run(
             != artifact_ref_identity_key(details.manifest_ref)
         ):
             return None
-        jobs = database.list_jobs_by_run_and_kind(
-            run_id=source_job.run_id, kind="acquisition", limit=129
+        jobs, page = window.select(
+            inventory="actions",
+            manifest=details.manifest_ref,
+            source_job_id=source_job_id,
+            run_id=source_job.run_id,
+            load=partial(
+                database.page_jobs_by_run_and_kind, run_id=source_job.run_id, kind="acquisition"
+            ),
         )
+        truncated = page is not None
+    except RunIndexCursorError:
+        raise
     except (KeyError, OSError, RuntimeError, TypeError, ValidationError, ValueError):
         return None
 
-    truncated = len(jobs) > 128
     binding_not_established = False
     selectors: list[RunModelInputUseActionSelector] = []
-    for job in jobs[:128]:
+    for job in jobs:
         try:
             if (
                 type(job) is not ControlJobRecord
@@ -7898,6 +7917,7 @@ def _model_input_use_actions_for_indexed_run(
         run_id=source_job.run_id,
         source_job_id=source_job_id,
         actions=tuple(sorted(selectors, key=lambda item: item.action_job_id)),
+        page=page,
         inventory_status="limited" if limitations else "complete",
         inventory_truncated=truncated,
         limitation_codes=tuple(limitations),
@@ -7909,6 +7929,7 @@ def _model_input_initial_observations_for_indexed_run(
     *,
     store: Any,
     control_service: Any | None,
+    window: RunInventoryWindow = RunInventoryWindow(),
 ) -> RunModelInputInitialObservationsProjection | None:
     """Read completed initial observations from exact immutable source frontiers.
 
@@ -7987,12 +8008,21 @@ def _model_input_initial_observations_for_indexed_run(
             != artifact_ref_identity_key(details.manifest_ref)
         ):
             return unavailable()
-        records, truncated = database.list_generic_model_input_initial_frontiers_by_source(
-            tenant_id=tenant_id,
-            cell_id=cell_id,
+        records, page = window.select(
+            inventory="observations",
+            manifest=details.manifest_ref,
             source_job_id=source_job_id,
-            limit=128,
+            run_id=source_job.run_id,
+            load=partial(
+                database.page_generic_model_input_initial_frontiers_by_source,
+                tenant_id=tenant_id,
+                cell_id=cell_id,
+                source_job_id=source_job_id,
+            ),
         )
+        truncated = page is not None
+    except RunIndexCursorError:
+        raise
     except (KeyError, OSError, RuntimeError, TypeError, ValueError):
         return unavailable()
 
@@ -8088,6 +8118,7 @@ def _model_input_initial_observations_for_indexed_run(
         core_run_id=details.run_id,
         actual_run_id=source_job.run_id,
         observations=tuple(sorted(rows, key=lambda item: item.frontier_ref)),
+        page=page,
         inventory_status="limited" if limitations else "complete",
         inventory_truncated=truncated,
         limitation_codes=tuple(sorted(limitations)),
@@ -8935,11 +8966,29 @@ def _resolve_compare_temporal_scope(
     return scope
 
 
+def _raise_run_cursor_error(exc: RunIndexCursorError) -> Never:
+    if exc.code == "snapshot_store_unavailable":
+        raise service_unavailable(
+            "The run-list continuation store is unavailable.",
+            code="run_list_cursor_store_unavailable",
+        ) from exc
+    if exc.code in {"snapshot_expired", "snapshot_stale"}:
+        raise conflict(
+            "The run-list snapshot is no longer available. Restart from the first page.",
+            code="run_list_cursor_expired",
+        ) from exc
+    raise bad_request(
+        "The run-list cursor is invalid or belongs to different filters.",
+        code="run_list_cursor_invalid",
+    ) from exc
+
+
 def _build_runs_live_payload(request: Request, ctx: RuntimeApiContext) -> RunsListSnapshot:
     scope = require_access_scope(request)
     runs, page = ctx.run_index.list_runs(
-        limit=50,
+        limit=RUN_LIST_DEFAULT_PAGE_SIZE,
         cursor=None,
+        recipient_ref=continuation_recipient_fingerprint(scope),
         status=None,
         from_ts=None,
         to_ts=None,
@@ -9417,7 +9466,7 @@ if router is not None:
     @router.get("", response_model=RunsListResponse, operation_id="list_runs")
     def list_runs(
         request: Request,
-        limit: int = Query(default=50, ge=1, le=200),
+        limit: int = Query(default=RUN_LIST_DEFAULT_PAGE_SIZE, ge=1, le=RUN_LIST_MAX_PAGE_SIZE),
         cursor: str | None = Query(default=None),
         q: str | None = Query(default=None),
         status: str | None = Query(default=None),
@@ -9431,16 +9480,20 @@ if router is not None:
             kind="runtime.run_list",
         )
         scope = require_access_scope(request)
-        runs, page = ctx.run_index.list_runs(
-            limit=limit,
-            cursor=cursor,
-            q=q,
-            status=status,
-            from_ts=from_ts,
-            to_ts=to_ts,
-            tenant_id=scope.tenant_id,
-            cell_id=require_access_cell_id(request, scope=scope),
-        )
+        try:
+            runs, page = ctx.run_index.list_runs(
+                limit=limit,
+                cursor=cursor,
+                recipient_ref=continuation_recipient_fingerprint(scope),
+                q=q,
+                status=status,
+                from_ts=from_ts,
+                to_ts=to_ts,
+                tenant_id=scope.tenant_id,
+                cell_id=require_access_cell_id(request, scope=scope),
+            )
+        except RunIndexCursorError as exc:
+            _raise_run_cursor_error(exc)
         source_kinds: list[SourceKind] = [_as_source_kind(run.source_kind) for run in runs]
         record_data_access_audit(
             request,
@@ -10268,12 +10321,23 @@ if router is not None:
         snapshot_id: str | None = Query(default=None),
         scenario_id: str | None = Query(default=None),
         include_retained_fabric_input_scope: bool = Query(default=False),
+        model_input_actions_cursor: str | None = Query(default=None),
+        model_input_observations_cursor: str | None = Query(default=None),
+        model_input_page_size: int = Query(
+            default=MODEL_INPUT_INVENTORY_PAGE_SIZE, ge=1, le=MODEL_INPUT_INVENTORY_PAGE_SIZE
+        ),
         method_selection_authorization: OptionalActionPermissionResult = Depends(
             _GET_RUN_METHOD_SELECTION_AUTHZ
         ),
         ctx: RuntimeApiContext = Depends(get_runtime_api_context),
     ) -> RunDetailsResponse:
-        if include_retained_fabric_input_scope:
+        model_input_use_actions = None
+        model_input_initial_observations = None
+        if (
+            include_retained_fabric_input_scope
+            or model_input_actions_cursor is not None
+            or model_input_observations_cursor is not None
+        ):
             response.headers["Cache-Control"] = "no-store"
         review_scope = require_access_scope(request)
         run = _resolve_method_execution_indexed_run(
@@ -10488,24 +10552,59 @@ if router is not None:
                 review_scope.tenant_id == run.details.tenant_id
                 and review_scope.cell_id == run.details.cell_id
             ):
-                model_input_use_actions = _model_input_use_actions_for_indexed_run(
-                    run, store=ctx.store, control_service=control_service
-                )
+                recipient_ref = continuation_recipient_fingerprint(review_scope)
+                try:
+                    model_input_use_actions = _model_input_use_actions_for_indexed_run(
+                        run,
+                        store=ctx.store,
+                        control_service=control_service,
+                        window=RunInventoryWindow(
+                            limit=model_input_page_size,
+                            cursor=model_input_actions_cursor,
+                            recipient_ref=recipient_ref,
+                        ),
+                    )
+                    model_input_initial_observations = (
+                        _model_input_initial_observations_for_indexed_run(
+                            run,
+                            store=ctx.store,
+                            control_service=control_service,
+                            window=RunInventoryWindow(
+                                limit=model_input_page_size,
+                                cursor=model_input_observations_cursor,
+                                recipient_ref=recipient_ref,
+                            ),
+                        )
+                    )
+                except RunIndexCursorError as exc:
+                    _raise_run_cursor_error(exc)
                 if model_input_use_actions is not None:
                     updates["model_input_use_actions"] = model_input_use_actions
-                model_input_initial_observations = (
-                    _model_input_initial_observations_for_indexed_run(
-                        run, store=ctx.store, control_service=control_service
-                    )
-                )
                 if model_input_initial_observations is not None:
                     updates["model_input_initial_observations"] = model_input_initial_observations
+                if (
+                    model_input_use_actions is not None and model_input_use_actions.page is not None
+                ) or (
+                    model_input_initial_observations is not None
+                    and model_input_initial_observations.page is not None
+                ):
+                    response.headers["Cache-Control"] = "no-store"
             if operator_diagnostic is not None:
                 updates["operator_diagnostic"] = operator_diagnostic
             if policy_design_case_projection is not None:
                 updates["policy_design_case_projection"] = policy_design_case_projection
             run_details = run_details.model_copy(update=updates)
 
+        for requested_cursor, inventory in (
+            (model_input_actions_cursor, model_input_use_actions),
+            (model_input_observations_cursor, model_input_initial_observations),
+        ):
+            if requested_cursor is not None and (
+                inventory is None
+                or inventory.page is None
+                or inventory.page.cursor != requested_cursor
+            ):
+                _raise_run_cursor_error(RunIndexCursorError("snapshot_stale"))
         return RunDetailsResponse(
             meta=build_meta(request, source_kinds=[run.source_kind]),
             temporal_scope=temporal_scope,
@@ -11415,7 +11514,8 @@ if router is not None:
         run_id: str,
         request: Request,
         response: Response,
-        limit: int = Query(default=20, ge=1, le=100),
+        limit: int = Query(default=COMPARE_DEFAULT_PAGE_SIZE, ge=1, le=COMPARE_MAX_PAGE_SIZE),
+        cursor: str | None = Query(default=None),
         valid_at: datetime | None = Query(default=None),
         tx_at: datetime | None = Query(default=None),
         t: datetime | None = Query(default=None, alias="t"),
@@ -11443,23 +11543,26 @@ if router is not None:
             tenant_id=run.details.tenant_id,
             kind="runtime.run_compare_candidates",
         )
-        summaries, _page = ctx.run_index.list_runs(
-            limit=100,
-            tenant_id=run.details.tenant_id,
-            cell_id=run.details.cell_id,
-        )
-        candidates = []
-        for summary in summaries:
-            if summary.run_id == run_id:
-                continue
-            candidate = ctx.run_index.get_run(summary.run_id)
-            candidates.append(
-                ctx.compare.candidate_for(
-                    run=run,
-                    candidate=candidate,
-                    temporal_scope=temporal_scope,
-                )
+        try:
+            records, page = ctx.run_index.comparison_page(
+                base=run,
+                recipient_ref=continuation_recipient_fingerprint(require_access_scope(request)),
+                temporal_ref=temporal_scope.model_dump_json()
+                if temporal_scope is not None
+                else None,
+                limit=limit,
+                cursor=cursor,
             )
+        except RunIndexCursorError as exc:
+            _raise_run_cursor_error(exc)
+        candidates = [
+            ctx.compare.candidate_for(
+                run=run,
+                candidate=candidate,
+                temporal_scope=temporal_scope,
+            )
+            for candidate in records
+        ]
         candidates.sort(
             key=lambda item: (
                 {"compatible": 0, "warning": 1, "blocked": 2}[item.comparability.status],
@@ -11467,18 +11570,23 @@ if router is not None:
                 item.run_id,
             )
         )
-        candidates = candidates[:limit]
         record_data_access_audit(
             request,
             resource_id=run_id,
             tenant_id=run.details.tenant_id,
-            metadata={"candidate_count": len(candidates)},
+            metadata={
+                "candidate_count": len(candidates),
+                "total": page.total,
+                "ranking_scope": "page",
+            },
         )
         add_run_link_relations(response, run_id=run_id)
         return CompareCandidatesResponse(
             meta=build_meta(request, source_kinds=[run.source_kind]),
             run_id=run_id,
             candidates=candidates,
+            page=page,
+            ranking_scope="page",
         )
 
     @router.get(

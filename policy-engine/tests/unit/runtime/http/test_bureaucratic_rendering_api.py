@@ -25,6 +25,7 @@ from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.core.artifacts.store import PutOptions
 from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts.runtime import ApiMeta, BureaucraticRenderRequest
+from polisyos.runtime.http.artifact_handoff import DECISION_GRADE_ROOT_KIND
 from polisyos.runtime.http.services import bureaucratic_rendering
 from polisyos.runtime.http.services.bureaucratic_docx import render_editable_policy_draft_docx
 
@@ -44,6 +45,7 @@ def test_bureaucratic_source_summaries_report_omitted_references(tmp_path) -> No
         packet.artifact_id,
         BureaucraticRenderRequest(
             genre="expert_vysnovok",
+            jurisdiction="ua",
             language="en",
             manifest_profile_sha256=packet.manifest_profile_sha256,
         ),
@@ -75,6 +77,7 @@ def test_bureaucratic_render_returns_draft_ast_with_watermark_and_quantities(
         json={
             "genre": "postanova_kmu",
             "jurisdiction": "ua",
+            "language": "uk",
             "template_version": "ua.kmu.postanova.v1",
             "temporal_scope": {"valid_at": valid_at, "tx_at": tx_at},
             "trust_view": True,
@@ -149,6 +152,8 @@ def test_editable_draft_refuses_unresolved_selection(
         f"/api/v1/artifacts/{packet_id}/render",
         json={
             "genre": "expert_vysnovok",
+            "jurisdiction": "ua",
+            "language": "uk",
             "manifest_profile_sha256": profile,
             "include_editable_docx": True,
         },
@@ -175,7 +180,10 @@ def test_preselected_manifest_cannot_relabel_the_rendered_decision(tmp_path) -> 
     assert selected.artifact_id == other_profile.artifact_id
     assert selected.manifest_profile_sha256 != other_profile.manifest_profile_sha256
     request = BureaucraticRenderRequest(
-        genre="expert_vysnovok", manifest_profile_sha256=selected.manifest_profile_sha256
+        genre="expert_vysnovok",
+        jurisdiction="ua",
+        language="uk",
+        manifest_profile_sha256=selected.manifest_profile_sha256,
     )
     meta = ApiMeta(request_id="test-local-draft")
     manifest = store.get_manifest(selected)
@@ -246,6 +254,8 @@ def test_bureaucratic_render_resolves_the_exact_selected_manifest_profile(
         f"/api/v1/artifacts/{packet_id}/render",
         json={
             "genre": "postanova_kmu",
+            "jurisdiction": "ua",
+            "language": "uk",
             "manifest_profile_sha256": original_profile,
         },
     )
@@ -262,6 +272,8 @@ def test_bureaucratic_render_resolves_the_exact_selected_manifest_profile(
         f"/api/v1/artifacts/{packet_id}/render",
         json={
             "genre": "postanova_kmu",
+            "jurisdiction": "ua",
+            "language": "uk",
             "manifest_profile_sha256": f"sha256:{'f' * 64}",
         },
     )
@@ -306,7 +318,10 @@ def test_citation_link_requires_one_exact_fragment_matching_the_quoted_bytes(tmp
         document = service.render_document(
             packet.artifact_id,
             BureaucraticRenderRequest(
-                genre="expert_vysnovok", manifest_profile_sha256=packet.manifest_profile_sha256
+                genre="expert_vysnovok",
+                jurisdiction="ua",
+                language="uk",
+                manifest_profile_sha256=packet.manifest_profile_sha256,
             ),
         )
         citation, different = (block for block in document.blocks if block.id.startswith("blocks_"))
@@ -336,6 +351,8 @@ def test_bureaucratic_render_projects_statuses_diagnostics_and_missing_dates(tmp
         packet.artifact_id,
         BureaucraticRenderRequest(
             genre="expert_vysnovok",
+            jurisdiction="ua",
+            language="uk",
             manifest_profile_sha256=packet.manifest_profile_sha256,
         ),
     )
@@ -419,6 +436,8 @@ def test_bureaucratic_html_and_docx_preserve_requested_time_scope(tmp_path) -> N
             packet.artifact_id,
             BureaucraticRenderRequest(
                 genre="expert_vysnovok",
+                jurisdiction="ua",
+                language="uk",
                 manifest_profile_sha256=packet.manifest_profile_sha256,
                 temporal_scope=temporal_scope,
             ),
@@ -506,6 +525,7 @@ def test_bureaucratic_quantity_localizes_display_without_changing_typed_value(tm
         packet.artifact_id,
         BureaucraticRenderRequest(
             genre="expert_vysnovok",
+            jurisdiction="ua",
             language="uk",
             manifest_profile_sha256=packet.manifest_profile_sha256,
         ),
@@ -514,6 +534,7 @@ def test_bureaucratic_quantity_localizes_display_without_changing_typed_value(tm
         packet.artifact_id,
         BureaucraticRenderRequest(
             genre="expert_vysnovok",
+            jurisdiction="ua",
             language="en",
             manifest_profile_sha256=packet.manifest_profile_sha256,
         ),
@@ -548,6 +569,8 @@ def test_bureaucratic_governance_verdicts_are_labeled_as_review_outcomes(tmp_pat
             packet.artifact_id,
             BureaucraticRenderRequest(
                 genre="expert_vysnovok",
+                jurisdiction="ua",
+                language="uk",
                 manifest_profile_sha256=packet.manifest_profile_sha256,
             ),
         )
@@ -575,7 +598,12 @@ def test_bureaucratic_render_supports_all_first_class_genres(runtime_api_env) ->
     }
 
     for genre, template_id in genres.items():
-        request_body = {"genre": genre, "jurisdiction": "ua", "trust_view": False}
+        request_body = {
+            "genre": genre,
+            "jurisdiction": "ua",
+            "language": "uk",
+            "trust_view": False,
+        }
         if genre == "zakonoproekt":
             request_body.update(
                 {
@@ -626,6 +654,8 @@ def test_bureaucratic_export_reuses_ast_and_includes_machine_watermark(runtime_a
         params={
             "format": "html",
             "genre": "expert_vysnovok",
+            "jurisdiction": "ua",
+            "language": "uk",
             "trust_view": True,
             "valid_at": "2026-02-11T12:00:00Z",
             "tx_at": "2026-02-11T12:05:00Z",
@@ -652,7 +682,12 @@ def test_bureaucratic_export_preserves_publication_authority_boundary(
     for export_format in ("html", "pdf", "docx"):
         response = runtime_api_env["client"].get(
             f"/api/v1/artifacts/{packet_id}/export",
-            params={"format": export_format, "genre": "expert_vysnovok"},
+            params={
+                "format": export_format,
+                "genre": "expert_vysnovok",
+                "jurisdiction": "ua",
+                "language": "uk",
+            },
         )
 
         assert response.status_code == 409, response.text
@@ -673,6 +708,8 @@ def test_bureaucratic_render_and_export_bind_shared_replay_contract(
     export_params = {
         "format": "html",
         "genre": "expert_vysnovok",
+        "jurisdiction": "ua",
+        "language": "uk",
         "trust_view": True,
         "valid_at": "2026-02-11T12:00:00Z",
         "tx_at": "2026-02-11T12:05:00Z",
@@ -682,6 +719,8 @@ def test_bureaucratic_render_and_export_bind_shared_replay_contract(
         render_path,
         json={
             "genre": "expert_vysnovok",
+            "jurisdiction": "ua",
+            "language": "uk",
             "temporal_scope": {
                 "valid_at": "2026-02-11T12:00:00Z",
                 "tx_at": "2026-02-11T12:05:00Z",
@@ -732,6 +771,8 @@ def test_bureaucratic_render_accepts_current_replay_pin_and_rejects_stale_pin(
     render_path = f"/api/v1/artifacts/{packet_id}/render"
     body = {
         "genre": "expert_vysnovok",
+        "jurisdiction": "ua",
+        "language": "uk",
         "temporal_scope": {"valid_at": "2026-02-11T12:00:00Z"},
     }
 
@@ -770,6 +811,8 @@ def test_bureaucratic_render_and_export_use_tx_at_when_valid_at_is_absent(
         render_path,
         json={
             "genre": "expert_vysnovok",
+            "jurisdiction": "ua",
+            "language": "uk",
             "temporal_scope": {"tx_at": tx_at},
         },
     )
@@ -778,6 +821,8 @@ def test_bureaucratic_render_and_export_use_tx_at_when_valid_at_is_absent(
         params={
             "format": "html",
             "genre": "expert_vysnovok",
+            "jurisdiction": "ua",
+            "language": "uk",
             "tx_at": tx_at,
         },
     )
@@ -796,7 +841,10 @@ def test_bureaucratic_export_reports_pdf_and_docx_unavailable_for_selected_sourc
     export_path = f"/api/v1/artifacts/{packet_id}/export"
     genre = "postanova_kmu"
 
-    html = client.get(export_path, params={"format": "html", "genre": genre})
+    html = client.get(
+        export_path,
+        params={"format": "html", "genre": genre, "jurisdiction": "ua", "language": "uk"},
+    )
     assert html.status_code == 200, html.text
     profile = html.json()["metadata"]["source_manifest_profile_sha256"]
 
@@ -806,6 +854,8 @@ def test_bureaucratic_export_reports_pdf_and_docx_unavailable_for_selected_sourc
             params={
                 "format": export_format,
                 "genre": genre,
+                "jurisdiction": "ua",
+                "language": "uk",
                 "manifest_profile_sha256": profile,
             },
         )
@@ -836,7 +886,12 @@ def test_bureaucratic_draft_is_content_addressed_reopenable_and_exported_from_sa
     source_profile = artifact_manifest_profile_sha256(source_manifest)
     render = client.post(
         f"/api/v1/artifacts/{packet_id}/render",
-        json={"genre": "expert_vysnovok", "manifest_profile_sha256": source_profile},
+        json={
+            "genre": "expert_vysnovok",
+            "jurisdiction": "ua",
+            "language": "uk",
+            "manifest_profile_sha256": source_profile,
+        },
     )
     assert render.status_code == 200, render.text
     render_body = render.json()
@@ -854,6 +909,7 @@ def test_bureaucratic_draft_is_content_addressed_reopenable_and_exported_from_sa
         f"/api/v1/artifacts/{packet_id}/render",
         json={
             "genre": "expert_vysnovok",
+            "jurisdiction": "ua",
             "manifest_profile_sha256": source_profile,
             "language": "en",
         },
@@ -879,6 +935,7 @@ def test_bureaucratic_draft_is_content_addressed_reopenable_and_exported_from_sa
         params={
             "format": "html",
             "genre": "expert_vysnovok",
+            "jurisdiction": "ua",
             "language": "en",
             "manifest_profile_sha256": source_profile,
         },
@@ -1062,7 +1119,12 @@ def test_bureaucratic_draft_is_content_addressed_reopenable_and_exported_from_sa
     refused_edit = client.post(save_path, json=child_request)
     assert refused_edit.status_code == 409
     assert refused_edit.json()["code"] == "bureaucratic_draft_decision_not_current"
-    render_args = {"genre": "expert_vysnovok", "manifest_profile_sha256": source_profile}
+    render_args = {
+        "genre": "expert_vysnovok",
+        "jurisdiction": "ua",
+        "language": "uk",
+        "manifest_profile_sha256": source_profile,
+    }
     preview = client.post(f"/api/v1/artifacts/{packet_id}/render", json=render_args)
     assert preview.status_code == 200 and preview.json()["editable_paths"] == []
     editable = client.post(
@@ -1129,3 +1191,70 @@ def test_bureaucratic_draft_is_content_addressed_reopenable_and_exported_from_sa
     )
     assert stale_export.status_code == 409
     assert stale_export.json()["code"] == "bureaucratic_draft_source_profile_stale"
+
+
+def test_draft_persistence_refuses_protection_added_after_payload_preparation(
+    runtime_api_env, monkeypatch
+) -> None:
+    client = runtime_api_env["client"]
+    packet_id = runtime_api_env["decision_packet_artifact_id"]
+    artifact_id = ArtifactID.model_validate(packet_id)
+    ctx = runtime_api_env["app"].state.runtime_api_ctx
+    source_manifest = _runtime_api_request(runtime_api_env, ctx.store.get_manifest, artifact_id)
+    source_profile = artifact_manifest_profile_sha256(source_manifest)
+    render = client.post(
+        f"/api/v1/artifacts/{packet_id}/render",
+        json={
+            "genre": "expert_vysnovok",
+            "jurisdiction": "ua",
+            "language": "uk",
+            "manifest_profile_sha256": source_profile,
+        },
+    )
+    assert render.status_code == 200, render.text
+    request_body = {
+        "genre": "expert_vysnovok",
+        "jurisdiction": "ua",
+        "template_version": "ua.expert_vysnovok.v1",
+        "manifest_profile_sha256": source_profile,
+        "language": "uk-UA",
+        "authored_at": "2026-12-15T10:15:00Z",
+        "edit": {
+            "block_id": "operator_note",
+            "field": "text",
+            "base_sha256": render.json()["editable_paths"][0]["base_sha256"],
+            "text": "Protect source before persistence.",
+            "language": "uk",
+        },
+    }
+    service = ctx.bureaucratic_rendering
+    original_prepare = service.prepare_draft_write
+    original_persist = service.persist_prepared_draft
+    source_bytes = _runtime_api_request(runtime_api_env, ctx.store.get_bytes, artifact_id)
+    prepared_writes = []
+    persist_calls = []
+
+    def prepare_then_protect(*args, **kwargs):
+        prepared = original_prepare(*args, **kwargs)
+        prepared_writes.append(prepared)
+        ctx.store.put_bytes(
+            source_bytes,
+            PutOptions(kind=DECISION_GRADE_ROOT_KIND, media_type="application/json"),
+            return_selected_profile=True,
+        )
+        return prepared
+
+    def track_persist(prepared):
+        persist_calls.append(prepared)
+        return original_persist(prepared)
+
+    monkeypatch.setattr(service, "prepare_draft_write", prepare_then_protect)
+    monkeypatch.setattr(service, "persist_prepared_draft", track_persist)
+    response = client.post(f"/api/v1/artifacts/{packet_id}/drafts", json=request_body)
+
+    assert response.status_code == 503, response.text
+    assert response.json()["code"] == "artifact_profile_census_unavailable"
+    assert len(prepared_writes) == 1
+    assert persist_calls == []
+    destination_id = ArtifactID.model_validate(prepared_writes[0].artifact_id)
+    assert not _runtime_api_request(runtime_api_env, ctx.store.has, destination_id)

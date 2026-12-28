@@ -1076,6 +1076,31 @@ claims on that resource before the decision. Check one combined overrun with
 individually feasible claims, independent resources, a missing claim and a
 permutation. An unknown cost cannot erase an established lower-bound breach.
 
+### P03/P35/P40 — Empty projections can conceal later eligible records
+
+**Diagnostic.** Does a reader advance by raw positions or by the number of
+visible projections? Can a late unique match be distinguished from a second
+match in another design under the same owner? A correct filtered count on
+one page cannot establish either exhaustion or uniqueness.
+
+**Repair.** Bind the cursor to its recipient, query and ordered source
+generation. Recheck eligibility on every read. Keep the raw span, visible
+count and full denominator distinct. Verify an empty visible first page with
+a later exception, then a source-only change and a changed recipient. For
+one exact lookup use the owner's complete scoped index and count matches
+before projecting them. A page of candidates cannot establish uniqueness.
+
+### P10/P29/P40 — A stable array position can acquire a different owner
+
+**Diagnostic.** Which identity owns each carried value and each incident
+relationship after reorder, departure or replacement in the same step?
+Matching dimensions and equal live counts can conceal a transfer.
+
+**Repair.** Bind the seed to the selected data and row order. Carry a value
+or edge only across a proven identity match. Exercise departure and immediate
+reuse of the same slot, inspect the surviving neighbors, and propagate a
+shock through the resulting graph to detect a stale edge.
+
 ### P02/P10/P37 — A selected source can leave the model inputs unchanged
 
 **Diagnostic.** Which observed field produced each numerical input? If one

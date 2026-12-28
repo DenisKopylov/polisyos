@@ -7,13 +7,18 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import hashlib
+import json
 import threading
 import time
+import uuid
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from polisyos.core.artifacts import (
     ArtifactID,
@@ -21,20 +26,35 @@ from polisyos.core.artifacts import (
     artifact_ref_identity_key,
     with_ambient_ownership_enforcement_if_supported,
 )
-from polisyos.core.contracts.runtime import CursorPage, RunDetails, RunSummary, SourceKind
+from polisyos.core.contracts.runtime import (
+    MODEL_INPUT_INVENTORY_PAGE_SIZE,
+    CursorPage,
+    RunDetails,
+    RunSummary,
+    SourceKind,
+)
 from polisyos.scientist.validation.decision_validity import (
     DecisionMonitoringCostAssessmentReader,
     DecisionValidityService,
     MonitoringConsentRecordReader,
 )
 
+from ._run_cursor_leases import RunCursorLeaseStore, RunCursorStoreError
 from .adapters.core_run import CoreRunAdapterResult, load_core_run
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Callable, Iterator, Mapping
     from pathlib import Path
 
+    from polisyos.core.artifacts import InventoryResourceProfile
     from polisyos.core.artifacts.protocol import ArtifactStore
+
+
+# Public v1 transport bounds limit a page, never the catalogue.
+RUN_LIST_DEFAULT_PAGE_SIZE = 50
+RUN_LIST_MAX_PAGE_SIZE = 200
+COMPARE_DEFAULT_PAGE_SIZE = 20
+COMPARE_MAX_PAGE_SIZE = 100
 
 
 @dataclass(frozen=True)
@@ -101,12 +121,91 @@ class _RunIndexSnapshot:
 
     entries_by_path: Mapping[Path, _RunIndexEntry]
     entries_by_id: Mapping[str, _RunIndexEntry]
+    ordered_entries: tuple[_RunIndexEntry, ...]
     artifact_tenants: Mapping[str, frozenset[str]]
     output_job_producers: Mapping[tuple[str, str, str, str | None], frozenset[_OutputJobProducer]]
     decoded_cache: OrderedDict[str, _CachedIndexedRun]
     decoded_cache_lock: Any
     built_at: float
     decision_validity_generation_ref: str | None
+    generation_ref: str
+
+
+class RunIndexCursorError(ValueError):
+    """A run-list cursor is invalid, stale, or bound to another query."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(frozen=True, slots=True)
+class RunInventoryWindow:
+    """Request-scoped continuation for a raw, ordered run-detail inventory.
+
+    A row may have no visible projection. Offsets and counts refer to source
+    positions before eligibility checks, so an empty page can still continue.
+    These tokens locate candidates only. Access and source bindings must be
+    established again on each read.
+    """
+
+    limit: int = MODEL_INPUT_INVENTORY_PAGE_SIZE
+    cursor: str | None = None
+    recipient_ref: str | None = None
+
+    def select[T](
+        self,
+        *,
+        inventory: Literal["actions", "observations"],
+        manifest: ArtifactRef,
+        source_job_id: str,
+        run_id: str,
+        load: Callable[..., tuple[tuple[T, ...], int, int, str]],
+    ) -> tuple[tuple[T, ...], CursorPage | None]:
+        """Load one page from a consistent source scan and check its generation."""
+        if type(self.limit) is not int or not 1 <= self.limit <= MODEL_INPUT_INVENTORY_PAGE_SIZE:
+            raise RunIndexCursorError("invalid")
+        identity = (
+            "run-model-input.v1",
+            inventory,
+            manifest.model_dump(mode="json"),
+            source_job_id,
+            run_id,
+            self.recipient_ref,
+        )
+        filter_ref = hashlib.sha256(
+            json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        offset = 0
+        expected = None
+        if self.cursor is not None:
+            token = _decode_list_cursor(self.cursor)
+            if token is None or token["filter_ref"] != filter_ref:
+                raise RunIndexCursorError("filter_mismatch")
+            expected = token["generation_ref"]
+            offset = token["offset"]
+        rows, scanned, total, generation = load(limit=self.limit, offset=offset)
+        if (
+            (expected is not None and expected != generation)
+            or (offset > 0 and offset >= total)
+            or scanned != min(self.limit, total - offset)
+            or not 0 <= len(rows) <= scanned
+        ):
+            raise RunIndexCursorError("snapshot_stale")
+        if offset == 0 and scanned == total:
+            return rows, None
+        end = offset + scanned
+        return rows, CursorPage(
+            limit=self.limit,
+            cursor=self.cursor,
+            count=scanned,
+            total=total,
+            next_cursor=_encode_list_cursor(
+                generation_ref=generation, filter_ref=filter_ref, offset=end
+            )
+            if end < total
+            else None,
+        )
 
 
 class RunIndexService:
@@ -126,20 +225,53 @@ class RunIndexService:
         core_runs_root: Path,
         refresh_ttl_seconds: float = 2.0,
         max_cached_runs: int = 10_000,
+        max_retained_cursor_snapshots: int = 2,
+        cursor_snapshot_ttl_seconds: float = 60.0,
+        cursor_database: Path | None = None,
         metrics: Any | None = None,
+        epoch_index_resource_profile: InventoryResourceProfile | None = None,
+        epoch_index_scratch_directory: Path | None = None,
+        epoch_index_scratch_max_bytes: int | None = None,
     ) -> None:
         self._store = store
         self._core_runs_root = core_runs_root
         self._refresh_ttl_seconds = max(refresh_ttl_seconds, 0.1)
         self._max_cached_decoded_records = max(int(max_cached_runs), 1)
-        self._metrics = metrics
-        self._decision_validity_service = DecisionValidityService(
-            with_ambient_ownership_enforcement_if_supported(store)
+        self._max_retained_cursor_snapshots = max(int(max_retained_cursor_snapshots), 2)
+        self._cursor_snapshot_ttl_seconds = max(float(cursor_snapshot_ttl_seconds), 0.1)
+        self._shared_cursors = (
+            RunCursorLeaseStore(
+                cursor_database,
+                namespace=str(core_runs_root.resolve()),
+                ttl_seconds=self._cursor_snapshot_ttl_seconds,
+                capacity=self._max_retained_cursor_snapshots,
+            )
+            if cursor_database is not None
+            else None
         )
+        self._cursor_snapshots_lock = threading.RLock()
+        self._cursor_snapshots: OrderedDict[str, tuple[float, _RunIndexSnapshot]] = OrderedDict()
+        self._metrics = metrics
+        if (epoch_index_resource_profile is None) != (epoch_index_scratch_directory is None):
+            raise ValueError("runtime_inventory_scan_configuration_incomplete")
+        if epoch_index_scratch_max_bytes is not None and epoch_index_resource_profile is None:
+            raise ValueError("runtime_inventory_scan_configuration_incomplete")
+        if epoch_index_resource_profile is None:
+            self._decision_validity_service = DecisionValidityService(
+                with_ambient_ownership_enforcement_if_supported(store)
+            )
+        else:
+            self._decision_validity_service = DecisionValidityService(
+                store,
+                epoch_index_resource_profile=epoch_index_resource_profile,
+                epoch_index_scratch_directory=epoch_index_scratch_directory,
+                epoch_index_scratch_max_bytes=epoch_index_scratch_max_bytes,
+            )
         self._refresh_lock = threading.Lock()
         self._snapshot = _RunIndexSnapshot(
             entries_by_path=MappingProxyType({}),
             entries_by_id=MappingProxyType({}),
+            ordered_entries=(),
             artifact_tenants=MappingProxyType({}),
             output_job_producers=MappingProxyType({}),
             decoded_cache=OrderedDict(),
@@ -148,6 +280,7 @@ class RunIndexService:
             decision_validity_generation_ref=(
                 self._decision_validity_service.current_projection_generation_ref()
             ),
+            generation_ref="empty",
         )
 
     def bind_monitoring_consent_authorities(
@@ -188,7 +321,17 @@ class RunIndexService:
             return
         started = time.perf_counter()
         next_snapshot = self._refresh_index_incremental()
-        self._snapshot = next_snapshot
+        # Publish only completed refreshes. Pinned generations share a single
+        # bounded detail LRU. Every hit must match the requested fingerprint.
+        with snapshot.decoded_cache_lock:
+            snapshot.decoded_cache.clear()
+            snapshot.decoded_cache.update(next_snapshot.decoded_cache)
+            next_snapshot = replace(
+                next_snapshot,
+                decoded_cache=snapshot.decoded_cache,
+                decoded_cache_lock=snapshot.decoded_cache_lock,
+            )
+            self._snapshot = next_snapshot
         self._record_cache_event(operation="refresh", outcome="incremental_rebuild")
         self._record_cache_rebuild(
             duration_seconds=time.perf_counter() - started,
@@ -198,7 +341,7 @@ class RunIndexService:
     def list_runs(
         self,
         *,
-        limit: int = 50,
+        limit: int = RUN_LIST_DEFAULT_PAGE_SIZE,
         cursor: str | None = None,
         q: str | None = None,
         status: str | None = None,
@@ -206,13 +349,14 @@ class RunIndexService:
         to_ts: datetime | None = None,
         tenant_id: str | None = None,
         cell_id: str | None = None,
+        recipient_ref: str | None = None,
     ) -> tuple[list[RunSummary], CursorPage]:
-        """Return one cursor page of run summaries after applying filters.
+        """Return one stable cursor page of run summaries after applying filters.
 
         Args:
             limit: Requested page size; clamped to the `[1, 200]` API range.
-            cursor: Integer offset encoded as a string, or `None` for the first
-                page.
+            cursor: Opaque, query-bound continuation cursor, or a legacy integer
+                offset accepted for compatibility.
             q: Optional case-insensitive substring search applied to run id,
                 status, and source kind before pagination.
             status: Optional case-insensitive run status filter.
@@ -221,26 +365,120 @@ class RunIndexService:
             tenant_id: Optional tenant filter; runs without a tenant are omitted
                 when this filter is set.
             cell_id: Optional exact cell filter applied before pagination.
+            recipient_ref: Fingerprint of the verified recipient and effective access scope.
 
         Returns:
-            A `(summaries, page)` tuple where `page.next_cursor` carries the next
-            integer offset when more runs are available.
+            A `(summaries, page)` tuple. The cursor pins the index generation and
+            normalized filters while a continuation remains available.
 
         Raises:
-            ValueError: If `cursor` is not a non-negative integer string.
+            RunIndexCursorError: If the cursor is malformed, stale, or belongs to
+                different filters.
         """
+        records, page = self._record_page(
+            limit=limit,
+            cursor=cursor,
+            q=q,
+            status=status,
+            from_ts=from_ts,
+            to_ts=to_ts,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            recipient_ref=recipient_ref,
+        )
+        return [item.summary for item in records], page
+
+    def comparison_page(
+        self,
+        *,
+        base: IndexedRunRecord,
+        recipient_ref: str,
+        temporal_ref: str | None,
+        limit: int = COMPARE_DEFAULT_PAGE_SIZE,
+        cursor: str | None = None,
+    ) -> tuple[list[IndexedRunRecord], CursorPage]:
+        """Page neighbours of an exact run, excluding the base before counting.
+
+        Only the returned records may be ranked together. Continuations bind
+        the comparison base, recipient and measurement time to the catalogue.
+        """
+        if not recipient_ref or not base.details.tenant_id or not base.details.cell_id:
+            raise RunIndexCursorError("comparison_scope_missing")
+        return self._record_page(
+            limit=min(limit, COMPARE_MAX_PAGE_SIZE),
+            cursor=cursor,
+            tenant_id=base.details.tenant_id,
+            cell_id=base.details.cell_id,
+            recipient_ref=recipient_ref,
+            comparison_base=base,
+            temporal_ref=temporal_ref,
+        )
+
+    def _record_page(
+        self,
+        *,
+        limit: int,
+        cursor: str | None,
+        tenant_id: str | None,
+        cell_id: str | None,
+        recipient_ref: str | None,
+        q: str | None = None,
+        status: str | None = None,
+        from_ts: datetime | None = None,
+        to_ts: datetime | None = None,
+        comparison_base: IndexedRunRecord | None = None,
+        temporal_ref: str | None = None,
+    ) -> tuple[list[IndexedRunRecord], CursorPage]:
         self.refresh()
         normalized_from = _as_utc(from_ts)
         normalized_to = _as_utc(to_ts)
         normalized_query = q.strip().lower() if isinstance(q, str) and q.strip() else None
         status_normalized = status.lower() if isinstance(status, str) else None
 
+        page_limit = min(max(int(limit), 1), RUN_LIST_MAX_PAGE_SIZE)
+        filter_ref = _run_filter_ref(
+            status=status_normalized,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            from_ts=normalized_from,
+            to_ts=normalized_to,
+            query=normalized_query,
+            recipient_ref=recipient_ref,
+            comparison_run_id=comparison_base.run_id if comparison_base is not None else None,
+            temporal_ref=temporal_ref,
+        )
+        cursor_state = None if cursor is None else _decode_list_cursor(cursor)
+        if cursor_state is not None:
+            if cursor_state["filter_ref"] != filter_ref:
+                raise RunIndexCursorError("filter_mismatch")
+            offset = cursor_state["offset"]
+            snapshot, ordered_entries = self._cursor_entries(cursor_state["generation_ref"])
+        else:
+            if comparison_base is not None and cursor is not None:
+                # The comparison API has never issued unbound integer offsets.
+                raise RunIndexCursorError("invalid")
+            offset = 0 if cursor is None else _parse_legacy_cursor(cursor)
+
         for _ in range(3):
-            snapshot = self._snapshot
-            entries = [
-                entry
-                for entry in snapshot.entries_by_id.values()
-                if _matches_run_filters(
+            if cursor_state is None:
+                snapshot = self._snapshot
+                ordered_entries = snapshot.ordered_entries
+            if comparison_base is not None:
+                base_entry = snapshot.entries_by_id.get(comparison_base.run_id)
+                if (
+                    base_entry is None
+                    or self.with_current_validity(
+                        self._record_for_entry(base_entry, snapshot, require_exact_snapshot=True)
+                    )
+                    != comparison_base
+                ):
+                    raise RunIndexCursorError("snapshot_stale")
+            page_entries: list[_RunIndexEntry] = []
+            total = 0
+            for entry in ordered_entries:
+                if comparison_base is not None and entry.run_id == comparison_base.run_id:
+                    continue
+                if not _matches_run_filters(
                     entry.summary,
                     status=status_normalized,
                     tenant_id=tenant_id,
@@ -248,36 +486,66 @@ class RunIndexService:
                     from_ts=normalized_from,
                     to_ts=normalized_to,
                     query=normalized_query,
-                )
-            ]
-            entries.sort(key=_entry_sort_key)
-
-            offset = _parse_cursor(cursor)
-            page_limit = min(max(int(limit), 1), 200)
-            page_entries = entries[offset : offset + page_limit]
+                ):
+                    continue
+                total += 1
+                if total > offset and len(page_entries) < page_limit:
+                    page_entries.append(entry)
             try:
                 page_items = [
-                    self.with_current_validity(self._record_for_entry(entry, snapshot))
+                    self.with_current_validity(
+                        self._record_for_entry(
+                            entry,
+                            snapshot,
+                            require_exact_snapshot=cursor_state is not None
+                            or comparison_base is not None,
+                        )
+                    )
                     for entry in page_entries
                 ]
+            except RunIndexCursorError:
+                raise
             except KeyError:
+                if cursor_state is not None:
+                    raise RunIndexCursorError("snapshot_stale") from None
                 if snapshot is self._snapshot:
                     raise
                 continue
-            if snapshot is not self._snapshot:
+            validity_generation_ref = (
+                self._decision_validity_service.current_projection_generation_ref()
+            )
+            if validity_generation_ref != snapshot.decision_validity_generation_ref:
+                if cursor_state is not None:
+                    raise RunIndexCursorError("snapshot_stale")
+                self.refresh(force=True)
                 continue
+            if cursor_state is None:
+                if snapshot is not self._snapshot:
+                    continue
+            else:
+                self._check_cursor_live(cursor_state["generation_ref"], snapshot)
 
             next_cursor = None
-            if offset + page_limit < len(entries):
-                next_cursor = str(offset + page_limit)
+            if offset + len(page_entries) < total:
+                next_cursor = _encode_list_cursor(
+                    generation_ref=(
+                        self._retain_cursor_snapshot(snapshot)
+                        if cursor_state is None
+                        else cursor_state["generation_ref"]
+                    ),
+                    filter_ref=filter_ref,
+                    offset=offset + len(page_entries),
+                )
             page = CursorPage(
                 limit=page_limit,
                 cursor=cursor,
                 next_cursor=next_cursor,
                 count=len(page_items),
-                total=len(entries),
+                total=total,
             )
-            return [item.summary for item in page_items], page
+            return page_items, page
+        if cursor_state is not None:
+            raise RunIndexCursorError("snapshot_expired")
         raise RuntimeError("run_index_generation_changed_during_list")
 
     def get_run(self, run_id: str) -> IndexedRunRecord:
@@ -515,6 +783,9 @@ class RunIndexService:
         return _RunIndexSnapshot(
             entries_by_path=MappingProxyType(entries_by_path),
             entries_by_id=MappingProxyType(entries_by_id),
+            ordered_entries=(
+                ordered_entries := tuple(sorted(entries_by_id.values(), key=_entry_sort_key))
+            ),
             artifact_tenants=MappingProxyType(
                 {
                     artifact_id: frozenset(tenant_ids)
@@ -531,8 +802,10 @@ class RunIndexService:
             decoded_cache_lock=threading.RLock(),
             built_at=time.monotonic(),
             decision_validity_generation_ref=(
-                self._decision_validity_service.current_projection_generation_ref()
+                validity_generation_ref
+                := self._decision_validity_service.current_projection_generation_ref()
             ),
+            generation_ref=_snapshot_generation_ref(ordered_entries, validity_generation_ref),
         )
 
     def _adapt_stable_run(
@@ -555,6 +828,8 @@ class RunIndexService:
         self,
         entry: _RunIndexEntry,
         snapshot: _RunIndexSnapshot,
+        *,
+        require_exact_snapshot: bool = False,
     ) -> IndexedRunRecord:
         """Load one full record from a complete generation and bounded detail cache."""
         for _ in range(3):
@@ -566,6 +841,11 @@ class RunIndexService:
                     and cached.run_dir == entry.run_dir
                     and cached.fingerprint == entry.fingerprint
                 ):
+                    if (
+                        require_exact_snapshot
+                        and _fingerprint_run_dir(entry.run_dir) != entry.fingerprint
+                    ):
+                        raise RunIndexCursorError("snapshot_stale")
                     snapshot.decoded_cache.move_to_end(entry.run_id)
                     return cached.record
 
@@ -592,6 +872,8 @@ class RunIndexService:
                     source_changed = True
 
             if source_changed:
+                if require_exact_snapshot:
+                    raise RunIndexCursorError("snapshot_stale")
                 self.refresh(force=True)
                 snapshot = self._snapshot
                 refreshed_entry = snapshot.entries_by_id.get(entry.run_id)
@@ -600,6 +882,91 @@ class RunIndexService:
                 entry = refreshed_entry
                 continue
         raise RuntimeError("run_index_source_changed_during_read")
+
+    def _retain_cursor_snapshot(self, snapshot: _RunIndexSnapshot) -> str:
+        """Issue a bounded continuation without renewing expired or live leases."""
+        if self._shared_cursors is not None:
+            try:
+                return self._shared_cursors.issue(
+                    snapshot.generation_ref, (entry.run_id for entry in snapshot.ordered_entries)
+                )
+            except RunCursorStoreError as error:
+                raise RunIndexCursorError("snapshot_store_unavailable") from error
+        with self._cursor_snapshots_lock:
+            self._prune_cursor_snapshots_locked()
+            for key, (_, retained) in reversed(self._cursor_snapshots.items()):
+                if retained.generation_ref == snapshot.generation_ref:
+                    return key
+            # A cached catalogue can outlive its cursor. A fresh lease for
+            # identical content must never revive an earlier continuation.
+            key = hashlib.sha256(
+                snapshot.generation_ref.encode("ascii") + uuid.uuid4().bytes
+            ).hexdigest()
+            expires_at = time.monotonic() + self._cursor_snapshot_ttl_seconds
+            self._cursor_snapshots[key] = (expires_at, snapshot)
+            while len(self._cursor_snapshots) > self._max_retained_cursor_snapshots:
+                self._cursor_snapshots.popitem(last=False)
+            return key
+
+    def _cursor_entries(self, key: str) -> tuple[_RunIndexSnapshot, tuple[_RunIndexEntry, ...]]:
+        """Rejoin another worker's exact order to locally verified catalogue rows."""
+        if self._shared_cursors is None:
+            snapshot = self._cursor_snapshot(key)
+            return snapshot, snapshot.ordered_entries
+        try:
+            saved = self._shared_cursors.read(key)
+        except RunCursorStoreError as error:
+            raise RunIndexCursorError("snapshot_store_unavailable") from error
+        if saved is None:
+            raise RunIndexCursorError("snapshot_expired")
+        expected_ref, run_ids = saved
+        # A sibling worker can still have the previous catalogue cached.
+        for attempt in range(2):
+            if attempt:
+                self.refresh(force=True)
+            snapshot = self._snapshot
+            try:
+                rows = tuple(snapshot.entries_by_id[run_id] for run_id in run_ids)
+            except KeyError:
+                continue
+            if (
+                _snapshot_generation_ref(rows, snapshot.decision_validity_generation_ref)
+                == expected_ref
+            ):
+                return snapshot, rows
+        raise RunIndexCursorError("snapshot_stale")
+
+    def _check_cursor_live(self, key: str, snapshot: _RunIndexSnapshot) -> None:
+        """Recheck expiration and eviction after a potentially lengthy page read."""
+        if self._shared_cursors is None:
+            live = self._cursor_snapshot(key) is snapshot
+        else:
+            try:
+                live = self._shared_cursors.is_live(key)
+            except RunCursorStoreError as error:
+                raise RunIndexCursorError("snapshot_store_unavailable") from error
+        if not live:
+            raise RunIndexCursorError("snapshot_expired")
+
+    def _cursor_snapshot(self, generation_ref: str) -> _RunIndexSnapshot:
+        """Resolve a cursor generation while rechecking its fixed retention window."""
+        with self._cursor_snapshots_lock:
+            self._prune_cursor_snapshots_locked()
+            retained = self._cursor_snapshots.get(generation_ref)
+            if retained is None:
+                raise RunIndexCursorError("snapshot_expired")
+            return retained[1]
+
+    def _prune_cursor_snapshots_locked(self) -> None:
+        """Drop expired cursor generations under `_cursor_snapshots_lock`."""
+        now = time.monotonic()
+        expired = [
+            generation_ref
+            for generation_ref, (expires_at, _snapshot) in self._cursor_snapshots.items()
+            if expires_at <= now
+        ]
+        for generation_ref in expired:
+            self._cursor_snapshots.pop(generation_ref, None)
 
     def _adapt_core_run(self, run_dir: Path) -> IndexedRunRecord | None:
         result = load_core_run(store=self._store, run_dir=run_dir, recover_pending=False)
@@ -693,16 +1060,116 @@ def _core_result_to_indexed(
     )
 
 
-def _parse_cursor(cursor: str | None) -> int:
-    if cursor is None:
-        return 0
+def _parse_legacy_cursor(cursor: str) -> int:
+    """Accept the pre-v1 integer cursor while clients migrate to opaque tokens."""
     try:
         value = int(cursor)
     except (TypeError, ValueError) as exc:
-        raise ValueError("cursor must be an integer offset") from exc
+        raise RunIndexCursorError("invalid") from exc
     if value < 0:
-        raise ValueError("cursor must be non-negative")
+        raise RunIndexCursorError("invalid")
     return value
+
+
+def _run_filter_ref(
+    *,
+    status: str | None,
+    tenant_id: str | None,
+    cell_id: str | None,
+    from_ts: datetime | None,
+    to_ts: datetime | None,
+    query: str | None,
+    recipient_ref: str | None,
+    comparison_run_id: str | None,
+    temporal_ref: str | None,
+) -> str:
+    """Bind a cursor to the exact normalized filter and ownership scope."""
+    payload = {
+        "status": status,
+        "tenant_id": tenant_id,
+        "cell_id": cell_id,
+        "from_ts": from_ts.isoformat() if from_ts is not None else None,
+        "to_ts": to_ts.isoformat() if to_ts is not None else None,
+        "query": query,
+        "recipient_ref": recipient_ref,
+        "comparison_run_id": comparison_run_id,
+        "temporal_ref": temporal_ref,
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _encode_list_cursor(*, generation_ref: str, filter_ref: str, offset: int) -> str:
+    payload = {
+        "v": 1,
+        "generation_ref": generation_ref,
+        "filter_ref": filter_ref,
+        "offset": offset,
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("ascii")
+    token = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    return f"v1.{token}"
+
+
+def _decode_list_cursor(cursor: str) -> dict[str, Any] | None:
+    """Decode a bounded opaque cursor or return `None` for legacy integer input."""
+    if not cursor or len(cursor) > 512:
+        raise RunIndexCursorError("invalid")
+    if not cursor.startswith("v1."):
+        if cursor.isdecimal():
+            return None
+        raise RunIndexCursorError("invalid")
+    token = cursor[3:]
+    if not token or not token.isascii():
+        raise RunIndexCursorError("invalid")
+    try:
+        raw = base64.b64decode(token + "=" * (-len(token) % 4), altchars=b"-_", validate=True)
+        payload = json.loads(raw)
+    except (binascii.Error, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RunIndexCursorError("invalid") from exc
+    if (
+        not isinstance(payload, dict)
+        or set(payload) != {"v", "generation_ref", "filter_ref", "offset"}
+        or type(payload["v"]) is not int
+        or payload["v"] != 1
+        or not isinstance(payload["generation_ref"], str)
+        or len(payload["generation_ref"]) != 64
+        or not isinstance(payload["filter_ref"], str)
+        or len(payload["filter_ref"]) != 64
+        or type(payload["offset"]) is not int
+        or not 0 < payload["offset"] <= 2**63 - 1
+    ):
+        raise RunIndexCursorError("invalid")
+    if any(c not in "0123456789abcdef" for c in payload["generation_ref"] + payload["filter_ref"]):
+        raise RunIndexCursorError("invalid")
+    return payload
+
+
+def _snapshot_generation_ref(
+    entries: tuple[_RunIndexEntry, ...], decision_validity_generation_ref: str | None
+) -> str:
+    """Fingerprint the exact immutable catalogue and validity projection generation."""
+    digest = hashlib.sha256(b"policyos.run-index-snapshot.v2\0")
+    digest.update((decision_validity_generation_ref or "").encode("utf-8"))
+    digest.update(b"\0")
+    for entry in entries:
+        fingerprint = entry.fingerprint
+        fields = (
+            entry.run_id,
+            fingerprint.trace_mtime_ns,
+            fingerprint.trace_size,
+            fingerprint.finalize_journal_mtime_ns,
+            fingerprint.finalize_journal_size,
+            entry.summary.status,
+            entry.summary.source_kind,
+            entry.summary.started_at.isoformat() if entry.summary.started_at is not None else None,
+            entry.summary.tenant_id,
+            entry.summary.cell_id,
+            entry.sort_mtime_ns,
+        )
+        digest.update(json.dumps(fields, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+        digest.update(b"\n")
+    return digest.hexdigest()
 
 
 def _iter_run_dirs(root: Path) -> Iterator[Path]:

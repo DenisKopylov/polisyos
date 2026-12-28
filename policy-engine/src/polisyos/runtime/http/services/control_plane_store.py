@@ -63,7 +63,7 @@ from polisyos.core.contracts import (
     ProtectedPromotionScope,
     validate_producer_call_observation,
 )
-from polisyos.core.contracts.runtime import ApiMeta
+from polisyos.core.contracts.runtime import ApiMeta, MODEL_INPUT_INVENTORY_PAGE_SIZE
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactStore
@@ -121,6 +121,7 @@ from polisyos.runtime.quality.evidence_spine_handoff import (
     append_evidence_spine_handoff,
     control_plane_handoff,
 )
+
 from polisyos.runtime.quality.promotion_permit import (
     N9PromotionAppointment,
     N9ProtectedPromotionPermit,
@@ -129,6 +130,8 @@ from polisyos.runtime.quality.promotion_permit import (
     read_promotion_selection,
 )
 
+
+_INVENTORY_SCAN_BATCH_SIZE = 32
 
 _NATIVE_CUSTODY_RECOVERY_EVENT = "native_acquisition_custody_recovery_requested"
 _NATIVE_DRAFT_RECOVERY_PURPOSE = "resume_native_from_settled_draft"
@@ -6729,6 +6732,380 @@ class ControlPlaneStore:
             (run_id, normalized_kind, limit),
         )
         return tuple(self._row_to_record(row) for row in rows)
+
+    def page_jobs_by_run_and_kind(
+        self,
+        *,
+        run_id: str,
+        kind: ControlJobKind,
+        limit: int,
+        offset: int,
+    ) -> tuple[tuple[ControlJobRecord, ...], int, int, str]:
+        """Read one page and bind it to the complete run/kind job inventory.
+
+        The returned count is the number of raw jobs in this page. The total
+        and generation cover every matching job, including its current
+        lifecycle and progress, so a caller can traverse pages without turning
+        a partial scan into a complete inventory.
+        """
+        self._validate_model_input_inventory_page(limit=limit, offset=offset)
+        if not isinstance(run_id, str) or not run_id.strip() or run_id != run_id.strip():
+            raise ValueError("control_job_inventory_run_invalid")
+        normalized_kind = _coerce_control_job_kind(kind)
+        columns = (
+            "job_id",
+            "job_kind",
+            "state",
+            "run_id",
+            "pipeline_id",
+            "requested_profile",
+            "effective_profile",
+            "policy_flags_json",
+            "capability_manifest_ref",
+            "payload_ref",
+            "submitted_by",
+            "created_at",
+            "started_at",
+            "finished_at",
+            "lease_owner",
+            "lease_expires_at",
+            "attempt",
+            "error_message",
+            "method_execution_selection_json",
+            "progress_json",
+        )
+        sql = """
+            SELECT
+                j.job_id,
+                j.job_kind,
+                j.state,
+                j.run_id,
+                j.pipeline_id,
+                j.requested_profile,
+                j.effective_profile,
+                j.policy_flags_json,
+                j.capability_manifest_ref,
+                j.payload_ref,
+                j.submitted_by,
+                j.created_at,
+                j.started_at,
+                j.finished_at,
+                j.lease_owner,
+                j.lease_expires_at,
+                j.attempt,
+                j.error_message,
+                j.method_execution_selection_json,
+                p.progress_json
+            FROM control_jobs j
+            LEFT JOIN control_job_progress p ON p.job_id = j.job_id
+            WHERE j.run_id = ? AND j.job_kind = ?
+            ORDER BY j.job_id
+        """
+        digest = self._inventory_digest_start(
+            "control-job-by-run-kind.v1", (run_id, normalized_kind)
+        )
+        with self._inventory_read_snapshot() as connection:
+            selected, raw_total = self._inventory_stream_page(
+                connection=connection,
+                sql=sql,
+                params=(run_id, normalized_kind),
+                columns=columns,
+                offset=offset,
+                limit=limit,
+                digest=digest,
+            )
+        self._inventory_digest_finish(digest, raw_total)
+        return (
+            tuple(self._row_to_record(row) for row in selected),
+            len(selected),
+            raw_total,
+            digest.hexdigest(),
+        )
+
+    def page_generic_model_input_initial_frontiers_by_source(
+        self,
+        *,
+        tenant_id: str,
+        cell_id: str,
+        source_job_id: str,
+        limit: int,
+        offset: int,
+    ) -> tuple[tuple[GenericModelInputEvaluationFrontierRecord, ...], int, int, str]:
+        """Read initial candidates within a page of the full raw frontier set.
+
+        ``raw_count_on_page`` and ``total_unfiltered`` count every revision-one
+        Generic program-graph frontier before filtering to initial observations.
+        Page offsets therefore advance over the complete source denominator.
+        """
+        from polisyos.runtime.quality.acquisition_evaluation import (
+            GenericModelInputInitialEvaluation,
+        )
+
+        self._validate_model_input_inventory_page(limit=limit, offset=offset)
+        if any(
+            type(value) is not str or not value or value != value.strip()
+            for value in (tenant_id, cell_id, source_job_id)
+        ):
+            raise ValueError("generic_initial_frontier_source_invalid")
+        all_columns = (
+            "tenant_id",
+            "cell_id",
+            "source_job_id",
+            "design_problem_ref",
+            "candidate_id",
+            "family",
+            "revision",
+            "frontier_ref",
+            "basis_ref_json",
+            "basis_content_hash",
+            "selected_evaluation_json",
+            "selected_evaluation_content_hash",
+            "selection_decision_ref_json",
+            "created_at",
+        )
+        sql = """
+            SELECT tenant_id, cell_id, source_job_id, design_problem_ref, candidate_id,
+                   family, revision, frontier_ref, basis_ref_json, basis_content_hash,
+                   selected_evaluation_json, selected_evaluation_content_hash,
+                   selection_decision_ref_json, created_at
+            FROM runtime_generic_model_input_evaluation_frontier_versions
+            WHERE tenant_id = ? AND cell_id = ? AND source_job_id = ?
+              AND family = 'generic_program_graph' AND revision = 1
+            ORDER BY design_problem_ref, candidate_id, family, frontier_ref
+        """
+        digest = self._inventory_digest_start(
+            "generic-initial-frontier-by-source.v1", (tenant_id, cell_id, source_job_id)
+        )
+        with self._inventory_read_snapshot() as connection:
+            selected, raw_total = self._inventory_stream_page(
+                connection=connection,
+                sql=sql,
+                params=(tenant_id, cell_id, source_job_id),
+                columns=all_columns,
+                offset=offset,
+                limit=limit,
+                digest=digest,
+            )
+        self._inventory_digest_finish(digest, raw_total)
+        records = tuple(self._row_to_generic_model_input_frontier(row) for row in selected)
+        initial = tuple(
+            record
+            for record in records
+            if type(record.selected_evaluation) is GenericModelInputInitialEvaluation
+        )
+        return initial, len(selected), raw_total, digest.hexdigest()
+
+    @staticmethod
+    def _validate_model_input_inventory_page(*, limit: int, offset: int) -> None:
+        if type(limit) is not int or not 1 <= limit <= MODEL_INPUT_INVENTORY_PAGE_SIZE:
+            raise ValueError("model_input_inventory_page_limit_invalid")
+        if type(offset) is not int or offset < 0:
+            raise ValueError("model_input_inventory_page_offset_invalid")
+
+    @contextmanager
+    def _inventory_read_snapshot(self) -> Iterator[Any]:
+        """Keep count, ordered rows and page content in one read snapshot."""
+        if self.backend == "sqlite":
+            with self._lock, self._sqlite_connection() as connection:
+                connection.execute("BEGIN")
+                try:
+                    yield connection
+                finally:
+                    if connection.in_transaction:
+                        connection.rollback()
+            return
+        if not self._postgres_dsn:
+            raise RuntimeError("PostgreSQL control-plane store requires a DSN")
+        psycopg = importlib.import_module("psycopg")
+        with psycopg.connect(self._postgres_dsn, autocommit=False) as connection:
+            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            yield connection
+
+    def read_generic_model_input_initial_frontiers_for_candidate(
+        self,
+        *,
+        tenant_id: str,
+        cell_id: str,
+        source_job_id: str,
+        candidate_id: str,
+    ) -> tuple[tuple[GenericModelInputEvaluationFrontierRecord, ...], int]:
+        """Read exact source matches for one candidate with a complete raw count.
+
+        The count includes every revision-one Generic frontier for the exact
+        tenant, cell, source job, and candidate across design problems. At most
+        two raw matches are decoded, which is enough to distinguish a unique
+        candidate from an ambiguous identity without materializing its history.
+        """
+        from polisyos.runtime.quality.acquisition_evaluation import (
+            GenericModelInputInitialEvaluation,
+        )
+
+        if any(
+            type(value) is not str or not value or value != value.strip()
+            for value in (tenant_id, cell_id, source_job_id, candidate_id)
+        ):
+            raise ValueError("generic_initial_frontier_candidate_invalid")
+        count_sql = """
+            SELECT COUNT(*) AS raw_count
+            FROM runtime_generic_model_input_evaluation_frontier_versions
+            WHERE tenant_id = ? AND cell_id = ? AND source_job_id = ?
+              AND family = 'generic_program_graph' AND revision = 1
+              AND candidate_id = ?
+        """
+        rows_sql = """
+            SELECT tenant_id, cell_id, source_job_id, design_problem_ref, candidate_id,
+                   family, revision, frontier_ref, basis_ref_json, basis_content_hash,
+                   selected_evaluation_json, selected_evaluation_content_hash,
+                   selection_decision_ref_json, created_at
+            FROM runtime_generic_model_input_evaluation_frontier_versions
+            WHERE tenant_id = ? AND cell_id = ? AND source_job_id = ?
+              AND family = 'generic_program_graph' AND revision = 1
+              AND candidate_id = ?
+            ORDER BY design_problem_ref, frontier_ref
+            LIMIT 2
+        """
+        params = (tenant_id, cell_id, source_job_id, candidate_id)
+        with self._inventory_read_snapshot() as connection:
+            count_row = self._inventory_fetch_one(connection, count_sql, params)
+            raw_count = int(count_row["raw_count"])
+            with self._inventory_cursor(connection, rows_sql, params) as cursor:
+                raw_rows = self._inventory_fetch_batch(
+                    cursor,
+                    (
+                        "tenant_id",
+                        "cell_id",
+                        "source_job_id",
+                        "design_problem_ref",
+                        "candidate_id",
+                        "family",
+                        "revision",
+                        "frontier_ref",
+                        "basis_ref_json",
+                        "basis_content_hash",
+                        "selected_evaluation_json",
+                        "selected_evaluation_content_hash",
+                        "selection_decision_ref_json",
+                        "created_at",
+                    ),
+                )
+        records = tuple(self._row_to_generic_model_input_frontier(row) for row in raw_rows)
+        initial = tuple(
+            record
+            for record in records
+            if type(record.selected_evaluation) is GenericModelInputInitialEvaluation
+        )
+        return initial, raw_count
+
+    @contextmanager
+    def _inventory_cursor(
+        self, connection: Any, sql: str, params: tuple[Any, ...]
+    ) -> Iterator[Any]:
+        """Open a bounded-memory cursor for one inventory scan."""
+        if self.backend == "sqlite":
+            cursor = connection.cursor()
+        else:
+            cursor = connection.cursor(name=f"polisyos_inventory_{uuid.uuid4().hex}")
+        try:
+            cursor.execute(sql if self.backend == "sqlite" else self._translate_sql(sql), params)
+            yield cursor
+        finally:
+            cursor.close()
+
+    def _inventory_stream_page(
+        self,
+        *,
+        connection: Any,
+        sql: str,
+        params: tuple[Any, ...],
+        columns: tuple[str, ...],
+        offset: int,
+        limit: int,
+        digest: Any,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Stream a complete source once while retaining only the requested page."""
+        selected: list[dict[str, Any]] = []
+        raw_total = 0
+        with self._inventory_cursor(connection, sql, params) as cursor:
+            while True:
+                batch = self._inventory_fetch_batch(cursor, columns)
+                if not batch:
+                    break
+                self._inventory_digest_rows(digest, batch, columns)
+                page_start = max(offset, raw_total)
+                page_end = min(offset + limit, raw_total + len(batch))
+                if page_start < page_end:
+                    selected.extend(batch[page_start - raw_total : page_end - raw_total])
+                raw_total += len(batch)
+                if len(batch) < _INVENTORY_SCAN_BATCH_SIZE:
+                    break
+        return selected, raw_total
+
+    @staticmethod
+    def _inventory_fetch_batch(cursor: Any, columns: tuple[str, ...]) -> list[dict[str, Any]]:
+        """Convert one fixed-size cursor batch without retaining prior rows."""
+        return [
+            dict(zip(columns, row, strict=True))
+            for row in cursor.fetchmany(_INVENTORY_SCAN_BATCH_SIZE)
+        ]
+
+    def _inventory_fetch_one(
+        self, connection: Any, sql: str, params: tuple[Any, ...]
+    ) -> dict[str, Any]:
+        """Read one scalar inventory value inside the active snapshot."""
+        if self.backend == "sqlite":
+            row = connection.execute(sql, params).fetchone()
+            if row is None:
+                raise RuntimeError("model_input_inventory_count_missing")
+            return {"raw_count": row[0]}
+        cursor = connection.execute(self._translate_sql(sql), params)
+        try:
+            row = cursor.fetchone()
+            if row is None:
+                raise RuntimeError("model_input_inventory_count_missing")
+            return {"raw_count": row[0]}
+        finally:
+            cursor.close()
+
+    @staticmethod
+    def _inventory_digest_start(domain: str, scope: tuple[str, ...]) -> Any:
+        digest = hashlib.sha256()
+        digest.update(b"policyos.control-plane.inventory.v1\0")
+        for value in (domain, *scope):
+            raw = value.encode("utf-8")
+            digest.update(len(raw).to_bytes(8, "big"))
+            digest.update(raw)
+        return digest
+
+    @staticmethod
+    def _inventory_digest_rows(
+        digest: Any, rows: list[dict[str, Any]], columns: tuple[str, ...]
+    ) -> None:
+        for row in rows:
+            digest.update(b"R")
+            for column in columns:
+                value = row[column]
+                if value is None:
+                    tag, raw = b"N", b""
+                elif type(value) is bytes:
+                    tag, raw = b"B", value
+                elif type(value) is bool:
+                    tag, raw = b"T", b"1" if value else b"0"
+                elif type(value) is int:
+                    tag, raw = b"I", str(value).encode("ascii")
+                elif type(value) is float:
+                    tag, raw = b"F", value.hex().encode("ascii")
+                elif isinstance(value, datetime):
+                    tag, raw = b"D", value.isoformat().encode("utf-8")
+                else:
+                    tag, raw = b"S", str(value).encode("utf-8")
+                digest.update(tag)
+                digest.update(len(raw).to_bytes(8, "big"))
+                digest.update(raw)
+
+    @staticmethod
+    def _inventory_digest_finish(digest: Any, raw_total: int) -> None:
+        digest.update(b"COUNT")
+        digest.update(raw_total.to_bytes(8, "big"))
 
     def get_unique_completed_job_by_run_and_kind(
         self,
@@ -15622,6 +15999,10 @@ class ControlPlaneStore:
                             candidate_id, family, revision
                         )
                     );
+                    CREATE INDEX IF NOT EXISTS idx_generic_model_input_frontier_candidate
+                        ON runtime_generic_model_input_evaluation_frontier_versions(
+                            tenant_id, cell_id, source_job_id, family, revision, candidate_id
+                        );
                     CREATE TABLE IF NOT EXISTS runtime_generic_model_input_evaluation_uses (
                         tenant_id TEXT NOT NULL,
                         cell_id TEXT NOT NULL,
@@ -15831,6 +16212,8 @@ class ControlPlaneStore:
                     );
                     CREATE INDEX IF NOT EXISTS idx_control_jobs_state_created_at
                         ON control_jobs(state, created_at);
+                    CREATE INDEX IF NOT EXISTS idx_control_jobs_run_kind_job
+                        ON control_jobs(run_id, job_kind, job_id);
                     CREATE INDEX IF NOT EXISTS idx_control_job_events_job_type_event_id
                         ON control_job_events(job_id, event_type, event_id);
                     CREATE INDEX IF NOT EXISTS idx_control_jobs_pipeline_id
@@ -16234,6 +16617,14 @@ class ControlPlaneStore:
             )
             cur.execute(
                 """
+                CREATE INDEX IF NOT EXISTS idx_generic_model_input_frontier_candidate
+                ON runtime_generic_model_input_evaluation_frontier_versions(
+                    tenant_id, cell_id, source_job_id, family, revision, candidate_id
+                )
+                """
+            )
+            cur.execute(
+                """
                 CREATE TABLE IF NOT EXISTS runtime_generic_model_input_evaluation_uses (
                     tenant_id TEXT NOT NULL,
                     cell_id TEXT NOT NULL,
@@ -16497,6 +16888,12 @@ class ControlPlaneStore:
                         tenant_id, governed_action_key, reservation_version
                     )
                 )
+                """
+            )
+            cur.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_control_jobs_run_kind_job
+                ON control_jobs(run_id, job_kind, job_id)
                 """
             )
             cur.execute(

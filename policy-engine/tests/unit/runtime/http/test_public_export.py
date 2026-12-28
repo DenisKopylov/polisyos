@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
     from fastapi import FastAPI
 
+    from polisyos.runtime.http.artifact_handoff import DecisionGradeSegmentBinding
     from polisyos.runtime.quality.public_counterexample import PublicCounterexampleOwner
     from polisyos.runtime.quality.substrate_registry import CatalogServingSourceSelection
 
@@ -101,11 +102,13 @@ class _PublicationCase:
         ) = None,
         opa_client=None,
         synthetic_root_custody: bool | None = None,
+        decision_segment_bindings: tuple[DecisionGradeSegmentBinding, ...] = (),
     ) -> FastAPI:
         app = create_runtime_api_app(
             cas_root=self.context.cas_root,
             core_runs_root=self.context.cas_root / "runs",
             catalog_source_selection=self.catalog_source,
+            decision_segment_bindings=decision_segment_bindings,
             enable_security_middlewares=True,
             identity_provider=self.provider,
             cell_registry=self.registry,
@@ -143,12 +146,14 @@ class _PublicationCase:
         opa_client=None,
         client_host: str = "127.0.0.1",
         synthetic_root_custody: bool | None = None,
+        decision_segment_bindings: tuple[DecisionGradeSegmentBinding, ...] = (),
     ) -> Iterator[TestClient]:
         app = self.make_app(
             appointed=appointed,
             counterexample_factory=counterexample_factory,
             opa_client=opa_client,
             synthetic_root_custody=synthetic_root_custody,
+            decision_segment_bindings=decision_segment_bindings,
         )
         try:
             with TestClient(app, client=(client_host, 50100)) as client:

@@ -112,7 +112,9 @@ def test_raw_and_manifest_artifact_surfaces_block_secret_pii(
 
 
 def test_composed_gate_blocks_declared_inconsistent_time_source_on_raw_and_export(
-    tmp_path, runtime_api_env, pytestconfig,
+    tmp_path,
+    runtime_api_env,
+    pytestconfig,
 ) -> None:
     base = datetime(2026, 6, 16, 12, 5, 11, tzinfo=UTC)
     projection = build_time_source_consistency_audit_projection(
@@ -512,9 +514,7 @@ def _app_with_surface_payload(
     return str(ref.artifact_id), app
 
 
-def test_lineage_routes_block_clean_no_authority(
-    tmp_path, runtime_api_env, pytestconfig
-) -> None:
+def test_lineage_routes_block_clean_no_authority(tmp_path, runtime_api_env, pytestconfig) -> None:
     # Regression: the composed gate must be the single chokepoint. A clean
     # no-authority artifact previously reached /api/v1/lineage/... at 200; it
     # must now fail closed (block) like the raw artifact routes.
@@ -638,7 +638,11 @@ def _artifact_route_request_cases(artifact_id: str, selected_profile: str | None
     root = "/api/v1/artifacts"
     base = f"{root}/{artifact_id}"
     params = {"manifest_profile_sha256": selected_profile} if selected_profile is not None else {}
-    render_body = {"genre": "analitichna_zapyska"}
+    render_body = {
+        "genre": "analitichna_zapyska",
+        "jurisdiction": "ua",
+        "language": "uk",
+    }
     if selected_profile is not None:
         render_body["manifest_profile_sha256"] = selected_profile
 

@@ -477,6 +477,13 @@ def test_compare_candidates_respects_tenant_and_reports_comparability(runtime_ap
     assert response.status_code == 200
     payload = response.json()
     candidate_ids = {item["run_id"] for item in payload["candidates"]}
+    assert payload["ranking_scope"] == "page"
+    assert run_id not in candidate_ids
+    assert payload["page"]["count"] == len(candidate_ids)
+    assert payload["page"]["total"] >= len(candidate_ids)
+    invalid = client.get(f"/api/v1/runs/{run_id}/compare-candidates", params={"cursor": "1"})
+    assert invalid.status_code == 400
+    assert invalid.json()["code"] == "run_list_cursor_invalid"
     assert runtime_api_env["core_run_id_secondary"] in candidate_ids
     assert runtime_api_env["cross_tenant_run_id"] not in candidate_ids
     assert all("comparability" in item for item in payload["candidates"])

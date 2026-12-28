@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.core.contracts.runtime import (
+    CursorPage,
     RunDetails,
     RunModelInputInitialObservation,
     RunModelInputInitialObservationsProjection,
@@ -283,6 +284,21 @@ def test_limited_empty_and_truncated_inventory_states_remain_explicit() -> None:
     assert unavailable.inventory_status == "limited"
     assert not unavailable.observations
     assert truncated.inventory_truncated
+    assert "page" not in truncated.model_dump(mode="json")
+
+    # All raw rows on this page may be ineligible for a visible projection.
+    first = CursorPage(count=2, limit=2, total=3, next_cursor="first")
+    body = truncated.model_dump()
+    paged = RunModelInputInitialObservationsProjection.model_validate(dict(body, page=first))
+    assert paged.page == first and not paged.observations
+    for invalid in (
+        CursorPage(count=0, limit=2, total=3, next_cursor="first"),
+        CursorPage(count=1, limit=2, total=3, next_cursor="first"),
+        CursorPage(count=2, limit=2, total=2, next_cursor="first"),
+        CursorPage(count=2, limit=2, total=3),
+    ):
+        with pytest.raises(ValidationError, match="model_input_inventory_window_mismatch"):
+            RunModelInputInitialObservationsProjection.model_validate(dict(body, page=invalid))
     assert truncated.limitation_codes == ("initial_observation_frontier_inventory_truncated",)
 
     with pytest.raises(ValidationError, match="model_input_initial_observation_inventory_mismatch"):

@@ -51,6 +51,7 @@ from polisyos.ir.analytics.causal import (
     persist_causal_effect_report,
 )
 from polisyos.pdc import AuthorityBoundary
+from polisyos.runtime.http.resource_limits import decision_grade_read_limits
 from polisyos.runtime.quality.authority import authority_surface_decision
 from polisyos.runtime.quality.evaluation_safety import (
     EvalSafetyAuthoritySurfacePacket,
@@ -156,6 +157,7 @@ def _put_controlled_authority_profile_view(
     tenant_id: str,
     cell_id: str,
     inputs: tuple[InputRef, ...] = (),
+    schema_version: str = "1",
 ) -> tuple[ArtifactRef, ArtifactRef]:
     """Persist one profile view with the existing scoped HTTP fixture producer."""
 
@@ -185,7 +187,7 @@ def _put_controlled_authority_profile_view(
             PutOptions(
                 kind=kind,
                 media_type="application/json",
-                schema=SchemaInfo(name=schema_name, version="1"),
+                schema=SchemaInfo(name=schema_name, version=schema_version),
                 producer=producer,
                 inputs=list(inputs),
                 authority=authority,
@@ -194,6 +196,15 @@ def _put_controlled_authority_profile_view(
         )
         assert str(ref.artifact_id) == payload_ref
         return profile_bound_ref(store, ref), envelope_ref
+
+
+def _publication_catalog_source(tmp_path: Path) -> Any:
+    """Build the isolated Catalog required by the publication HTTP fixture."""
+    from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
+
+    root = tmp_path / "publication-catalog"
+    root.mkdir()
+    return build_isolated_candidate_catalog(root)
 
 
 def test_decision_export_reopens_against_live_packet_and_claim_owners(
@@ -214,9 +225,10 @@ def test_decision_export_reopens_against_live_packet_and_claim_owners(
     from polisyos.scientist.methods.research_dag.persistence import persist_research_dag
     from polisyos.scientist.publishing import (
         OutputAudience,
+        apply_current_decision_grade_export,
         compile_decision_grade_export,
+        decision_grade_export_current_card_from_snapshot,
         decision_grade_export_inputs,
-        load_decision_grade_export,
         persist_decision_grade_export,
     )
     from tests.unit.runtime.http.test_public_export import (
@@ -225,7 +237,11 @@ def test_decision_export_reopens_against_live_packet_and_claim_owners(
     )
 
     case = _build_publication_case(
-        tmp_path, monkeypatch, selected_packet=True, selected_profile_evidence=True
+        tmp_path,
+        monkeypatch,
+        _publication_catalog_source(tmp_path),
+        selected_packet=True,
+        selected_profile_evidence=True,
     )
     packet = case.packet_ref
     assert packet.manifest_profile_sha256 is not None
@@ -269,6 +285,7 @@ def test_decision_export_reopens_against_live_packet_and_claim_owners(
             boundary_id="current-decision-card",
             kind=saved.kind,
             schema_name="polisyos.scientist.DecisionGradeExport",
+            schema_version="1.1",
             producer=ProducerInfo(component="test.compiler", version="1"),
             tenant_id=_TENANT,
             cell_id=case.cell_id,
@@ -316,13 +333,27 @@ def test_decision_export_reopens_against_live_packet_and_claim_owners(
                         ),
                     )
                     assert evaluation.status == expected
-                historical = load_decision_grade_export(store, ref)
-                assert historical.payload["continuous_governance"]["status"] == "valid"
-                projected = historical.current_card(
+                historical_status, projected = apply_current_decision_grade_export(
+                    store,
+                    ref,
+                    audience=OutputAudience.PUBLIC,
                     claim_owner=case.claim_owner,
-                    validity=case.decision_validity,
-                    can_read_packet=lambda target: target == str(packet.artifact_id),
+                    claim_owner_key=head.owner_key,
+                    read_limits=decision_grade_read_limits(),
+                    expected_packet_ref=packet,
+                    apply=lambda export, current_head, claim_export: (
+                        export.payload["continuous_governance"]["status"],
+                        decision_grade_export_current_card_from_snapshot(
+                            export,
+                            head=current_head,
+                            claim_export=claim_export,
+                            validity=case.decision_validity,
+                            selected_packet_ref=packet,
+                            can_read_packet=lambda target: target == str(packet.artifact_id),
+                        ),
+                    ),
                 )
+                assert historical_status == "valid"
                 markdown[stage] = projected.render_markdown()
                 assert projected.decision_status == stage, projected.to_dict()
                 assert stage in markdown[stage]
@@ -373,7 +404,6 @@ def test_decision_export_reopens_against_live_packet_and_claim_owners(
                 sibling_ref, source_ref = current.ledger.current_claims[0].evidence_refs
                 assert sibling_ref.artifact_id == source_ref.artifact_id
                 assert source_ref.manifest_profile_sha256 != sibling_ref.manifest_profile_sha256
-                damage_cards = {}
                 with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
                     blob, _ = store._paths(source_ref.artifact_id)
                     profile = store._manifest_path_for_ref(
@@ -393,15 +423,9 @@ def test_decision_export_reopens_against_live_packet_and_claim_owners(
                             headers=headers,
                             params={"manifest_profile_sha256": ref.manifest_profile_sha256},
                         )
-                        assert lost.status_code == 200, lost.text
-                        assert lost.headers["cache-control"] == "no-store"
-                        missing_card = lost.json()["artifact"]["preview"]["current_card"]
-                        damage_cards[damage] = missing_card
-                        assert missing_card["verdict"] == "REVIEW"
-                        assert missing_card["decision_status"] != "valid"
-                        assert missing_card["source_hash"] != card["source_hash"]
-                        assert missing_card["decision_can_authorize_action"] is False
-                        assert lost.headers["etag"] != response.headers["etag"]
+                        assert lost.status_code == 409, lost.text
+                        assert lost.json()["code"] == "decision_card_export_invalid"
+                        assert "artifact" not in lost.json()
                     finally:
                         saved_source.replace(member)
                     recovered = client.get(
@@ -454,9 +478,10 @@ def test_decision_export_replacement_withdrawal_never_revives_signed_predecessor
     from polisyos.scientist.methods.research_dag.persistence import persist_research_dag
     from polisyos.scientist.publishing import (
         OutputAudience,
+        apply_current_decision_grade_export,
         compile_decision_grade_export,
+        decision_grade_export_current_card_from_snapshot,
         decision_grade_export_inputs,
-        load_decision_grade_export,
         persist_decision_grade_export,
     )
     from tests.unit.runtime.http.test_public_export import (
@@ -469,7 +494,9 @@ def test_decision_export_replacement_withdrawal_never_revives_signed_predecessor
         _build_packet_bound_owner_case,
     )
 
-    case = _build_publication_case(tmp_path, monkeypatch, selected_packet=True)
+    case = _build_publication_case(
+        tmp_path, monkeypatch, _publication_catalog_source(tmp_path), selected_packet=True
+    )
     predecessor_packet = case.packet_ref
     assert predecessor_packet.manifest_profile_sha256 is not None
     with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
@@ -521,6 +548,7 @@ def test_decision_export_replacement_withdrawal_never_revives_signed_predecessor
                 boundary_id="current-decision-card",
                 kind=saved.kind,
                 schema_name="polisyos.scientist.DecisionGradeExport",
+                schema_version="1.1",
                 producer=ProducerInfo(component="test.compiler", version="1"),
                 tenant_id=_TENANT,
                 cell_id=case.cell_id,
@@ -666,6 +694,14 @@ def test_decision_export_replacement_withdrawal_never_revives_signed_predecessor
     case.packet_ref = replacement_packet
     case.claim_owner = replacement_owner
     with case.client() as client:
+        mismatched_owner = client.get(
+            f"/api/v1/artifacts/{predecessor_ref.artifact_id}/download",
+            headers={**headers, "Accept": "application/octet-stream"},
+            params={"manifest_profile_sha256": predecessor_ref.manifest_profile_sha256},
+        )
+        assert mismatched_owner.status_code == 403, mismatched_owner.text
+        assert mismatched_owner.json()["code"] == "decision_grade_delivery_not_current"
+        assert "payload" not in mismatched_owner.json()
         active, active_card = read_card(
             client,
             stage="replacement_active",
@@ -694,8 +730,19 @@ def test_decision_export_replacement_withdrawal_never_revives_signed_predecessor
                 ),
             )
             assert withdrawn.status == DecisionValidityStatus.WITHDRAWN
-            historical = load_decision_grade_export(case.context.store, replacement_ref)
-            assert historical.payload["continuous_governance"]["status"] == "valid"
+            historical_status = apply_current_decision_grade_export(
+                case.context.store,
+                replacement_ref,
+                audience=OutputAudience.PUBLIC,
+                claim_owner=case.claim_owner,
+                claim_owner_key=replacement_snapshot.current_head_projection.owner_key,
+                read_limits=decision_grade_read_limits(),
+                expected_packet_ref=replacement_packet,
+                apply=lambda export, _head, _claims: export.payload["continuous_governance"][
+                    "status"
+                ],
+            )
+            assert historical_status == "valid"
         read_card(
             client,
             stage="replacement_withdrawn",
@@ -745,27 +792,47 @@ def test_decision_export_replacement_withdrawal_never_revives_signed_predecessor
         assert repeated_prior.headers["etag"] == prior.headers["etag"]
         assert repeated_prior.json()["artifact"]["preview"]["current_card"] == prior_card
         with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
-            historical = load_decision_grade_export(case.context.store, predecessor_ref)
-            assert historical.payload["continuous_governance"]["status"] == "valid"
-            restricted = historical.current_card(
+
+            def verify_historical(export: Any, head: Any, claim_export: Any) -> bool:
+                assert export.payload["continuous_governance"]["status"] == "valid"
+                restricted = decision_grade_export_current_card_from_snapshot(
+                    export,
+                    head=head,
+                    claim_export=claim_export,
+                    validity=case.decision_validity,
+                    selected_packet_ref=predecessor_packet,
+                    can_read_packet=lambda target: target == str(predecessor_packet.artifact_id),
+                )
+                informed = decision_grade_export_current_card_from_snapshot(
+                    export,
+                    head=head,
+                    claim_export=claim_export,
+                    validity=case.decision_validity,
+                    selected_packet_ref=predecessor_packet,
+                    can_read_packet=lambda target: target
+                    in {str(predecessor_packet.artifact_id), str(replacement_packet.artifact_id)},
+                )
+                assert restricted.decision_status == informed.decision_status == "superseded"
+                assert restricted.decision_suitability == informed.decision_suitability == "blocked"
+                assert restricted.decision_version == informed.decision_version
+                replacement_notice = f"replacement={replacement_packet.artifact_id}"
+                assert replacement_notice in informed.decision_warnings
+                assert replacement_notice not in restricted.decision_warnings
+                assert str(replacement_packet.artifact_id) not in restricted.render_markdown()
+                assert restricted.source_hash != informed.source_hash
+                return True
+
+            verified = apply_current_decision_grade_export(
+                case.context.store,
+                predecessor_ref,
+                audience=OutputAudience.PUBLIC,
                 claim_owner=case.claim_owner,
-                validity=case.decision_validity,
-                can_read_packet=lambda target: target == str(predecessor_packet.artifact_id),
+                claim_owner_key=initial_snapshot.current_head_projection.owner_key,
+                read_limits=decision_grade_read_limits(),
+                expected_packet_ref=predecessor_packet,
+                apply=verify_historical,
             )
-            informed = historical.current_card(
-                claim_owner=case.claim_owner,
-                validity=case.decision_validity,
-                can_read_packet=lambda target: target
-                in {str(predecessor_packet.artifact_id), str(replacement_packet.artifact_id)},
-            )
-            assert restricted.decision_status == informed.decision_status == "superseded"
-            assert restricted.decision_suitability == informed.decision_suitability == "blocked"
-            assert restricted.decision_version == informed.decision_version
-            replacement_notice = f"replacement={replacement_packet.artifact_id}"
-            assert replacement_notice in informed.decision_warnings
-            assert replacement_notice not in restricted.decision_warnings
-            assert str(replacement_packet.artifact_id) not in restricted.render_markdown()
-            assert restricted.source_hash != informed.source_hash
+            assert verified is True
 
 
 def test_saved_decision_card_preview_preserves_the_exact_owner_label(runtime_api_env) -> None:
@@ -2241,10 +2308,19 @@ def test_selected_manifest_authority_controls_all_artifact_http_surfaces(
     ) -> dict[str, Any]:
         artifact_id = str(ref.artifact_id)
         query = {"manifest_profile_sha256": ref.manifest_profile_sha256} if selected else {}
-        render_body: dict[str, object] = {"genre": "expert_vysnovok"}
+        render_body: dict[str, object] = {
+            "genre": "expert_vysnovok",
+            "jurisdiction": "ua",
+            "language": "uk",
+        }
         if selected:
             render_body["manifest_profile_sha256"] = ref.manifest_profile_sha256
-        export_query: dict[str, object] = {"format": "html", "genre": "expert_vysnovok"}
+        export_query: dict[str, object] = {
+            "format": "html",
+            "genre": "expert_vysnovok",
+            "jurisdiction": "ua",
+            "language": "uk",
+        }
         export_query.update(query)
         base = f"/api/v1/artifacts/{artifact_id}"
         return {

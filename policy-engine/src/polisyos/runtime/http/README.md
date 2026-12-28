@@ -47,6 +47,130 @@ continue to apply their own authorization and owner checks.
 - `src/polisyos/runtime/http/fail_closed_middleware.py` and
   `src/polisyos/runtime/http/security.py` for perimeter enforcement.
 
+## Operational capacity
+
+`resource_limits.py` owns the following deployment settings. Set capacities
+to positive decimal integers. The minimum free-space setting also accepts zero.
+The NL edition selector accepts one exact version string. Missing settings use
+their documented defaults; approved v2 requires both explicit ceilings. A
+malformed setting fails closed. These are operating capacities and do not change source
+rights, publication authority, or scientific requirements.
+
+| Environment setting | Default | Used by |
+| --- | ---: | --- |
+| `POLISYOS_RUNTIME_CONSTRAINT_STORE_MAX_RECORDS` | 40 | Constraint records admitted to the workspace and policy design snapshot |
+| `POLISYOS_RUNTIME_AUTHZ_MAX_BODY_BYTES` | 1 MiB | Authorization middleware and resource binding for one request |
+| `POLISYOS_RUNTIME_MUTATION_WIRE_BYTES` | 8 MiB | Mutation response capture and replay on the wire |
+| `POLISYOS_RUNTIME_MUTATION_DECODED_BYTES` | 32 MiB | Decoded mutation response before JSON parsing |
+| `POLISYOS_RUNTIME_MUTATION_JSON_MAX_DEPTH` | 128 | JSON nesting before the captured result is parsed |
+| `POLISYOS_RUNTIME_MUTATION_JSON_MAX_ELEMENTS` | 1,000,000 | JSON lexical nodes before parsing |
+| `POLISYOS_RUNTIME_MUTATION_RECORD_BYTES` | 64 MiB | Durable replay record on write and subsequent read |
+| `POLISYOS_RUNTIME_MUTATION_RESERVATION_BYTES` | 1 MiB | Default physical space reserved for one keyed mutation receipt |
+| `POLISYOS_RUNTIME_MUTATION_MIN_FREE_BYTES` | 0 bytes | Volume space retained outside the receipt reservation |
+| `POLISYOS_RUNTIME_PREVIEW_MAX_BYTES` | 2,000,000 bytes | Artifact preview routes, inspector, and capability manifest |
+| `POLISYOS_RUNTIME_ARTIFACT_CENSUS_MANIFEST_BYTES` | 1 MiB | One protected artifact manifest in the egress profile census |
+| `POLISYOS_RUNTIME_ARTIFACT_CENSUS_TOTAL_BYTES` | 16 MiB | Combined manifest bytes in one protected artifact profile census |
+| `POLISYOS_RUNTIME_ARTIFACT_CENSUS_MAX_ENTRIES` | 100,000 | Scanned entries in one protected artifact profile census |
+| `POLISYOS_RUNTIME_ARTIFACT_HANDOFF_TIMEOUT_SECONDS` | 15 seconds | Maximum time for one guarded artifact handoff |
+| `POLISYOS_RUNTIME_NL_MAX_ITERATIONS` | 10 | Natural-language execution and capability manifest |
+| `POLISYOS_RUNTIME_NL_MAX_PARALLEL_MODELS` | 16 | Natural-language execution and capability manifest |
+| `POLISYOS_RUNTIME_NL_LIMIT_EDITION` | `policyos.nl.resource.v1` | Selects the NL resource edition |
+| `POLISYOS_RUNTIME_NL_APPROVED_MAX_ITERATIONS` | unset | Required finite iteration ceiling for the explicitly selected approved v2 edition |
+| `POLISYOS_RUNTIME_NL_APPROVED_MAX_PARALLEL_MODELS` | unset | Required finite parallel-model ceiling for the explicitly selected approved v2 edition |
+
+The following settings belong to the indicated producers. They are selected
+by the deployment owner and never from request fields.
+
+| Environment setting | Default | Used by |
+| --- | --- | --- |
+| `POLISYOS_RUN_CURSOR_DATABASE` | Process-local | A private absolute SQLite path shared by workers on one host. See [runtime deployment](../../../../docs/how-to/deploy-runtime.md). |
+| `POLISYOS_RUNTIME_KREF_INDEX_MEMORY_BYTES` | 16 MiB | Credal reference builder threshold for retaining serialized edges in memory. Zero selects immediate disk backing. This is a storage policy, not an edge count or a bound on total process memory. |
+| `POLICYOS_REST_INGESTION_PHYSICAL_ATTEMPT_BACKEND` | `file_json_v1` | REST attempt ledger. Select `sqlite_indexed_v1` for the indexed owner. |
+| `POLICYOS_REST_INGESTION_PHYSICAL_ATTEMPT_STORE_INITIALIZE` | `0` | Set to `1` only to bootstrap a fresh indexed owner. Unset it for subsequent starts. Existing histories and missing owner files require reconciliation. |
+
+The preview setting and the two `POLISYOS_RUNTIME_NL_MAX_*` settings may narrow
+their current ceilings, including the preview's 1,024-byte minimum. NL requests
+use positive JSON-safe integers on the wire, then the selected edition supplies
+the operational ceiling. The default `policyos.nl.resource.v1` edition keeps
+the existing 10-iteration and 16-model ceilings. To expand them, deployment
+configuration must explicitly select `policyos.nl.resource.approved.v2` and
+provide both finite `POLISYOS_RUNTIME_NL_APPROVED_MAX_*` values. Missing or
+invalid approvals refuse startup/runtime limit resolution, and approved values
+are rejected unless v2 is selected. Setting only an `NL_MAX_*` value cannot
+enable expansion. The capability response reports the
+selected edition and effective ceilings. Saved run profiles retain their
+edition and inputs for replay checks; legacy v1 receipts keep their existing
+`v1` profile shape, while approved v2 receipts record the selected edition.
+Current configuration separately governs new and resumed work. These limits do
+not grant execution authority. The body ceiling is
+captured when the authorization middleware starts; binding consumes that
+selected ceiling. Mutation response limits are selected before each managed
+mutation. Gzip decoding, JSON structure, stored records and replay are checked
+separately. A larger configured ceiling does not allocate that whole amount.
+
+For a generic mutation with `X-Idempotency-Key`, a durable dispatch guard is
+written before the handler runs. The operation also reserves a bounded file on
+the receipt volume and an estimated working-memory share before dispatch. The
+reserved file becomes the receipt. `X-PolicyOS-Record-Reservation-Bytes`
+can select a larger or smaller working size within the deployment's record
+ceiling. The selected amount is available to the route as
+`request.state.mutation_record_reservation_bytes`. Insufficient or unknown
+capacity produces `mutation_response_capacity_unavailable` before the
+handler runs. The memory share coordinates cooperating processes and remains
+an estimate when other applications use the host concurrently.
+
+A keyed request can narrow its own working profile through
+`X-PolicyOS-Response-Wire-Bytes`,
+`X-PolicyOS-Response-Decoded-Bytes`,
+`X-PolicyOS-Response-JSON-Depth` and
+`X-PolicyOS-Response-JSON-Elements`. Each is a positive integer no greater than
+its deployment ceiling. The same bounds apply on replay. A request with very
+large deployment ceilings can select a smaller working profile without
+changing those ceilings or allocating for their full size. The route can inspect
+the selected values in the matching `request.state.mutation_response_*`
+fields. A result exceeding its selected bounds remains unresolved after
+dispatch. Both the durable pre-dispatch guard and the completed receipt include
+the versioned selected bounds and working-memory estimate. Replay checks the
+stored dimensions and today's limits, and reserves estimated working capacity
+before reading the existing receipt. If a receipt grows after its size was
+selected, replay refuses it rather than enlarging the admitted read. The stored
+profile is an operational account, not independent evidence that the host
+reserved physical memory or granted policy authority.
+
+If response capture, decoding, audit, or
+receipt publication fails after dispatch, the response reports
+`mutation_response_unavailable`. A later request with the same key returns
+`idempotency_request_unresolved` until the operation's owner establishes its
+outcome. A retained result exceeding the current profile returns
+`idempotency_replay_limited` after a completed outcome has been read. A record
+that cannot be safely read reports `idempotency_record_unavailable` without
+claiming that the earlier outcome is known. A rollback marker fences a receipt whose
+directory sync did not complete. These controls do not establish the outcome
+of an external action and do not deduplicate an unkeyed request. Routes with
+typed, route-owned idempotency retain their separate owner. Abandoned temporary
+files are removed only when their private claim still matches their inode;
+unclaimed or substituted files are left for the owner to inspect. Receipt
+publication checks its open inode before and after replacement while retaining
+the rollback fence. These checks coordinate the owning processes; they do not
+provide isolation from a process with the same OS identity that can continue
+modifying the storage directory.
+
+Run launch, reissue and Lex trigger can represent deliberately new calculations.
+Without an intent key each invocation is a new, unprotected attempt, signalled
+by `X-PolicyOS-Idempotency: unprotected-new-attempt`; after an uncertain failure
+the response says that retrying can start another attempt. For a protected
+attempt, reuse one key for the same request; use a new key only for an intended
+new calculation. Reissue and Lex accept `Idempotency-Key` or the legacy
+`X-Idempotency-Key`; ordinary run launch retains its existing standard-key
+route owner and also accepts the scoped legacy key for supported generic paths.
+The scoped generic owner binds the key to the verified tenant, cell, principal
+and user issuer, plus the exact body, query and representation headers. A
+legacy unscoped record must be reconciled rather than silently reassigned to a
+principal. Do not operate old and new mutation-owner versions concurrently on
+the same request scope: their separate owners do not jointly fence a dispatch.
+Data ingestion requires one standard `Idempotency-Key` and the installed
+route-owned ingestion budget; a header alone is not evidence of that owner.
+
 ## Public entrypoints
 
 - Package exports from `src/polisyos/runtime/http/__init__.py`:
@@ -603,6 +727,21 @@ admission. The entry is not an HTTP mutation route, GET has no custody side
 effects, and recovered history retains candidate-only, currentness-not-established
 semantics rather than relabeling the original run as successful.
 
+
+## Run inventory and comparison continuations
+
+The run list and compare-candidate routes verify the caller, run scope and
+filters on every request. A comparison excludes its own baseline before
+counting eligible runs. Ranking is local to the returned page. Continue in
+the server's stable order to inspect later candidates.
+
+Run detail carries independent action and initial observation inventories.
+On a partial inventory, `page.count` and `page.total` measure source rows
+before projection. Some rows may have no visible action or observation.
+Continue using `page.next_cursor` even after an empty projection. Read the
+two cursor parameters separately and discard the old traversal after a
+scope or snapshot conflict. A final page can still represent only a slice.
+No page token conveys access or establishes an admissible action.
 
 ## Native Generic acquisition history
 

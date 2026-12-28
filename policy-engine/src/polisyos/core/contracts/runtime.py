@@ -1816,6 +1816,8 @@ class CompareCandidatesResponse(BaseModel):
     meta: ApiMeta
     run_id: str
     candidates: list[CompareCandidate] = Field(default_factory=list)
+    page: CursorPage
+    ranking_scope: Literal["page"]
 
 
 class ScenarioConstraint(BaseModel):
@@ -2369,6 +2371,9 @@ class CursorPage(BaseModel):
     next_cursor: str | None = None
     count: int = Field(default=0, ge=0)
     total: int | None = Field(default=None, ge=0)
+
+
+CompareCandidatesResponse.model_rebuild()
 
 
 class RunRecordV1(BaseModel):
@@ -9690,6 +9695,27 @@ class RunModelInputUseActionSelector(BaseModel):
     job_state: Literal["pending", "running", "completed", "failed", "cancelled"]
 
 
+# Maximum rows per transport page. The complete inventory spans any number of pages.
+MODEL_INPUT_INVENTORY_PAGE_SIZE = 128
+
+
+def _validate_model_input_window(
+    page: CursorPage | None, *, displayed: int, truncated: bool
+) -> None:
+    """Check raw scan progress without conflating it with visible results."""
+    if page is not None and (
+        not truncated
+        or page.total is None
+        or page.limit > MODEL_INPUT_INVENTORY_PAGE_SIZE
+        or not 0 < page.count <= page.limit
+        or page.count >= page.total
+        or displayed > page.count
+        or not (page.cursor or page.next_cursor)
+        or (page.next_cursor is not None and page.count != page.limit)
+    ):
+        raise ValueError("model_input_inventory_window_mismatch")
+
+
 class RunModelInputUseActionsProjection(BaseModel):
     """Bounded discovery of model-input actions under an owned Control source."""
 
@@ -9702,7 +9728,10 @@ class RunModelInputUseActionsProjection(BaseModel):
     )
     source_job_id: str = Field(min_length=1, max_length=128)
     scope: Literal["discovery_only"] = "discovery_only"
-    actions: tuple[RunModelInputUseActionSelector, ...] = Field(max_length=128)
+    actions: tuple[RunModelInputUseActionSelector, ...] = Field(
+        max_length=MODEL_INPUT_INVENTORY_PAGE_SIZE
+    )
+    page: CursorPage | None = Field(default=None, exclude_if=lambda value: value is None)
     inventory_status: Literal["complete", "limited"] = Field(
         description=(
             "Completeness of this bounded exact-run acquisition-job scan, without unverified "
@@ -9717,6 +9746,9 @@ class RunModelInputUseActionsProjection(BaseModel):
     @model_validator(mode="after")
     def validate_discovery_inventory(self) -> RunModelInputUseActionsProjection:
         """Keep scan limits explicit and selectors deterministic without ranking them."""
+        _validate_model_input_window(
+            self.page, displayed=len(self.actions), truncated=self.inventory_truncated
+        )
         job_ids = tuple(action.action_job_id for action in self.actions)
         if job_ids != tuple(sorted(set(job_ids))):
             raise ValueError("model_input_use_action_selector_order_invalid")
@@ -9856,7 +9888,10 @@ class RunModelInputInitialObservationsProjection(BaseModel):
     source_job_id: StrictStr = Field(min_length=1, max_length=128)
     core_run_id: StrictStr = Field(min_length=1, max_length=128)
     actual_run_id: StrictStr | None = Field(default=None, min_length=1, max_length=128)
-    observations: tuple[RunModelInputInitialObservation, ...] = Field(max_length=128)
+    observations: tuple[RunModelInputInitialObservation, ...] = Field(
+        max_length=MODEL_INPUT_INVENTORY_PAGE_SIZE
+    )
+    page: CursorPage | None = Field(default=None, exclude_if=lambda value: value is None)
     inventory_status: Literal["complete", "limited"]
     inventory_truncated: bool
     limitation_codes: tuple[
@@ -9872,6 +9907,9 @@ class RunModelInputInitialObservationsProjection(BaseModel):
         self,
     ) -> RunModelInputInitialObservationsProjection:
         """Expose scan limits and keep all rows in the displayed source run."""
+        _validate_model_input_window(
+            self.page, displayed=len(self.observations), truncated=self.inventory_truncated
+        )
         frontier_refs = tuple(item.frontier_ref for item in self.observations)
         expected_codes = set(self.limitation_codes)
         if (

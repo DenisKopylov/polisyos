@@ -157,7 +157,8 @@ def test_source_delivery_fences_native_gzip_before_outward_bytes() -> None:
     assert response.status_code == 200
     assert response.headers["content-encoding"] == "gzip"
     assert response.content == decoded_body
-    assert activity == ["admitted", "current"]
+    assert len(activity) >= 2 and len(activity) % 2 == 0
+    assert activity == ["admitted", "current"] * (len(activity) // 2)
 
 
 @pytest.mark.parametrize("managed", [False, True], ids=["l02-grant", "l03-organization"])
@@ -395,6 +396,9 @@ def test_exact_grant_and_revocation_fence_on_both_artifact_reads(
     journal.revoke("revoked", revoked_by="local-appointment-operator")
     expire_after_headers = Event()
     headers_sent = Event()
+    observe_chunks = Event()
+    first_chunk_sent = Event()
+    transmitted_chunks: list[bytes] = []
 
     class _EgressClock(datetime):
         @classmethod
@@ -407,6 +411,10 @@ def test_exact_grant_and_revocation_fence_on_both_artifact_reads(
             await send(message)
             if message["type"] == "http.response.start" and expire_after_headers.is_set():
                 headers_sent.set()
+            if observe_chunks.is_set() and message["type"] == "http.response.body":
+                if chunk := message.get("body", b""):
+                    transmitted_chunks.append(chunk)
+                    first_chunk_sent.set()
 
         await app(scope, receive, observe_send)
 
@@ -464,6 +472,9 @@ def test_exact_grant_and_revocation_fence_on_both_artifact_reads(
             response = read(surface, "active")
             assert response.status_code == 200, response.text
             assert response.content == expected_bytes
+            assert int(response.headers["X-PolicyOS-Bounded-Payload-Bytes-Read"]) >= len(
+                expected_bytes
+            )
             assert response.headers["Cache-Control"] == "no-store"
             assert "etag" not in response.headers
             reconcile_visible_bytes(response, surface)
@@ -487,6 +498,62 @@ def test_exact_grant_and_revocation_fence_on_both_artifact_reads(
                 independent.headers["X-PolicyOS-Delivery-Id"]
             )
             assert unreconciled[-1].phase == "possibly_started"
+
+        # A revocation between admitted chunks stops the exact raw download.
+        # A complete recipient receipt cannot be created from its visible prefix.
+        issue("revoked-between-chunks")
+        middleware = app.middleware_stack
+        while middleware is not None and not isinstance(
+            middleware, TemporaryArtifactEgressMiddleware
+        ):
+            middleware = getattr(middleware, "app", None)
+        assert middleware is not None
+        previous_chunk_bytes = middleware._chunk_bytes
+        assert len(expected_bytes) > 64
+        previous_admit = TemporaryArtifactRead.admit_egress
+        admissions_after_first_chunk = 0
+
+        def revoke_before_second_chunk(delivery: TemporaryArtifactRead, stack) -> None:
+            nonlocal admissions_after_first_chunk
+            # Admission also guards headers. Revoke only after the downstream ASGI
+            # receiver has actually accepted the first non-empty body fragment.
+            if delivery.grant.grant_id == "revoked-between-chunks" and first_chunk_sent.is_set():
+                admissions_after_first_chunk += 1
+                LocalArtifactGrantStore(journal.path).revoke(
+                    "revoked-between-chunks", revoked_by="local-appointment-operator"
+                )
+            previous_admit(delivery, stack)
+
+        middleware._chunk_bytes = 64
+        monkeypatch.setattr(TemporaryArtifactRead, "admit_egress", revoke_before_second_chunk)
+        try:
+            observe_chunks.set()
+            partial_response = read("download", "revoked-between-chunks")
+        finally:
+            observe_chunks.clear()
+            middleware._chunk_bytes = previous_chunk_bytes
+            monkeypatch.setattr(TemporaryArtifactRead, "admit_egress", previous_admit)
+        assert admissions_after_first_chunk == 1
+        assert transmitted_chunks == [expected_bytes[:64]]
+        assert partial_response.status_code == 200
+        assert partial_response.content == expected_bytes[:64]
+        assert partial_response.headers["X-PolicyOS-Transport-Bytes"] == str(len(expected_bytes))
+        partial_id = partial_response.headers["X-PolicyOS-Delivery-Id"]
+        binding, partial_events = journal.read_delivery_history(partial_id)
+        assert [event.phase for event in partial_events] == ["prepared", "possibly_started"]
+        assert binding.payload_sha256 == hashlib.sha256(expected_bytes).hexdigest()
+        partial_receipt = ArtifactDeliveryReceipt(
+            delivery_id=partial_id,
+            payload_sha256=hashlib.sha256(partial_response.content).hexdigest(),
+            observed_at=datetime.now(UTC),
+            signature_hex="0" * 128,
+        )
+        partial_receipt = partial_receipt.model_copy(
+            update={"signature_hex": receipt_key.sign(partial_receipt.signable_bytes()).hex()}
+        )
+        with pytest.raises(TemporaryArtifactGrantRefusedError):
+            journal.reconcile_receipt(partial_receipt)
+        assert journal.read_delivery_history(partial_id)[1] == partial_events
 
         # Same bytes and purpose. Revoking one recipient must leave the other intact.
         issue("second-recipient", actor=1)
@@ -608,6 +675,7 @@ def test_exact_grant_and_revocation_fence_on_both_artifact_reads(
         "independent-purpose",
         "active",
         "independent-purpose",
+        "revoked-between-chunks",
         "second-recipient",
         "active",
         "active",
@@ -617,4 +685,14 @@ def test_exact_grant_and_revocation_fence_on_both_artifact_reads(
         and row["issued_by"] == "local-appointment-operator"
         and row["manifest_profile_sha256"] == ref.manifest_profile_sha256
         for row in deliveries
+    )
+    partial_log = next(
+        row for row in deliveries if row["temporary_grant_id"] == "revoked-between-chunks"
+    )
+    assert partial_log["transport_bytes_handed_off"] == 64
+    assert partial_log["transport_result"] == "partial_or_unknown"
+    assert partial_log["delivery_state"] == "possibly_started"
+    assert (
+        next(entry["outcome"] for entry in audit.entries if entry.get("metadata") == partial_log)
+        == "partial"
     )

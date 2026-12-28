@@ -36,6 +36,30 @@ from tests._helpers.control_worker import (
 )
 
 
+@pytest.fixture
+def runtime_api_env_with_constraint_capacity(
+    tmp_path: Path,
+    pytestconfig: pytest.Config,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Build a live runtime using a deployment owned constraint capacity."""
+    from tests._helpers.runtime_http import (
+        build_runtime_api_env_with_fixture_catalog,
+        close_runtime_api_env,
+    )
+
+    monkeypatch.setenv("POLISYOS_RUNTIME_CONSTRAINT_STORE_MAX_RECORDS", "128")
+    env = build_runtime_api_env_with_fixture_catalog(
+        tmp_path,
+        app_kwargs={"repo_root": Path(pytestconfig.rootpath).resolve(strict=True)},
+        monkeypatch=monkeypatch,
+    )
+    try:
+        yield env
+    finally:
+        close_runtime_api_env(env)
+
+
 def _await_terminal_job(service: ControlPlaneService, job_id: str):
     deadline = time.monotonic() + 15.0
     response = service.get_job_status(job_id)
@@ -1289,7 +1313,11 @@ def test_http_control_route_persists_production_and_replay_proofs(
                 "slice0_fixture_id": "ua_msme_credit_worldbank_measurement",
             },
         },
-        headers={**headers, "X-Request-ID": "gy-l-http-route-proof"},
+        headers={
+            **headers,
+            "X-Request-ID": "gy-l-http-route-proof",
+            "Idempotency-Key": "workspace-loop-route-proof",
+        },
     )
     assert launch_response.status_code == 200, launch_response.text
     launch = launch_response.json()
@@ -1418,8 +1446,9 @@ def test_http_control_route_persists_production_and_replay_proofs(
 
 @pytest.mark.parametrize("structured_input", [True, False], ids=["object", "json_string"])
 def test_s2_design_search_real_http_worker_closes_run_bound_case(
-    runtime_api_env,
+    runtime_api_env_with_constraint_capacity,
     structured_input: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from polisyos.core.security.access_scope import AccessScope
     from polisyos.core.security.identity import PolicyOSRole
@@ -1436,8 +1465,24 @@ def test_s2_design_search_real_http_worker_closes_run_bound_case(
         _fixture_bearer,
     )
 
+    runtime_api_env = runtime_api_env_with_constraint_capacity
     service: ControlPlaneService = runtime_api_env["app"].state._control_service
     runtime_container = runtime_api_env["app"].state.runtime_container
+    assert service._constraint_store_capacity_profile.effective == 128  # noqa: SLF001
+    produced_runs: list[object] = []
+    from polisyos.runtime.quality.workspace import s2_design_search_operation
+
+    original_persist = s2_design_search_operation.persist_s2_design_search_run
+
+    def _capture_persisted_run(search_run, **kwargs):
+        produced_runs.append(search_run)
+        return original_persist(search_run, **kwargs)
+
+    monkeypatch.setattr(
+        s2_design_search_operation,
+        "persist_s2_design_search_run",
+        _capture_persisted_run,
+    )
     bearer = _fixture_bearer("r14-s2-admitted-scope-candidate")
     client, cell, provider = _build_secure_client(
         runtime_api_env,
@@ -1487,7 +1532,7 @@ def test_s2_design_search_real_http_worker_closes_run_bound_case(
                 "layer2_s2_design_search_input": submitted_input,
             },
         },
-        headers=headers,
+        headers={**headers, "Idempotency-Key": "workspace-loop-design-search"},
     )
     assert launch_response.status_code == 200, launch_response.text
     launch = launch_response.json()
@@ -1522,6 +1567,7 @@ def test_s2_design_search_real_http_worker_closes_run_bound_case(
         assert job["failure"]["code"] == "s2_design_search_failed_non_authority"
         assert job["progress"]["approval_projection"]["eligible"] is False
         assert after == before
+        assert not produced_runs
         client.close()
         return
 
@@ -1540,6 +1586,11 @@ def test_s2_design_search_real_http_worker_closes_run_bound_case(
     assert all(
         after["manifest_views"][kind] > before["manifest_views"][kind]
         for kind in before["typed_artifacts"]
+    )
+    assert len(produced_runs) == 1
+    assert (
+        produced_runs[0].constraint_store.capacity_profile.effective  # type: ignore[attr-defined]
+        == 128
     )
 
     paper_response = client.get(f"/api/v1/runs/{launch['run_id']}/paper", headers=headers)
@@ -1710,6 +1761,7 @@ def test_s2_design_search_real_http_worker_refuses_untrusted_registry_rows_befor
     before = _s2_artifact_census(Path(runtime_api_env["cas_root"]))
     launch_response = client.post(
         "/api/v1/control/runs",
+        headers={"Idempotency-Key": "workspace-loop-untrusted-producer"},
         json={
             "data_source": {"data_snapshot_ref": runtime_api_env["root_artifact_id"]},
             "params": {
@@ -1919,7 +1971,11 @@ def test_workflow_transition_uses_injected_catalog_and_persists_measurement_payl
     stop_embedded_control_worker(service)
     post = client.post(
         "/api/v1/control/runs",
-        headers={"Authorization": f"Bearer {bearer}", "X-Tenant-ID": tenant_id},
+        headers={
+            "Authorization": f"Bearer {bearer}",
+            "X-Tenant-ID": tenant_id,
+            "Idempotency-Key": "workspace-loop-production-case",
+        },
         json={
             "data_source": {"data_snapshot_ref": str(snapshot_ref.artifact_id)},
             "params": {"slice0_fixture_id": "ua_msme_credit_worldbank_measurement"},
@@ -1976,7 +2032,11 @@ def test_workflow_transition_uses_injected_catalog_and_persists_measurement_payl
 
     served = client.get(
         f"/api/v1/control/jobs/{launch['job_id']}",
-        headers={"Authorization": f"Bearer {bearer}", "X-Tenant-ID": tenant_id},
+        headers={
+            "Authorization": f"Bearer {bearer}",
+            "X-Tenant-ID": tenant_id,
+            "Idempotency-Key": "workspace-loop-production-case-params-only",
+        },
     )
     assert served.status_code == 200, served.text
     served_progress = served.json()["progress"]
@@ -2942,7 +3002,11 @@ def test_workspace_loop_actual_production_case_intake_runs_as_candidate_a_spec_g
     stop_embedded_control_worker(service)
     post = client.post(
         "/api/v1/control/runs",
-        headers={"Authorization": f"Bearer {bearer}", "X-Tenant-ID": tenant_id},
+        headers={
+            "Authorization": f"Bearer {bearer}",
+            "X-Tenant-ID": tenant_id,
+            "Idempotency-Key": "workspace-loop-production-case-params-only-retry",
+        },
         json={
             "data_source": {"data_snapshot_ref": str(snapshot_ref.artifact_id)},
             "production_case_intake_ref": intake_ref.model_dump(mode="json"),

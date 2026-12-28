@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import json
 import mimetypes
 import re
 from dataclasses import dataclass, replace
 from datetime import datetime
+from io import BytesIO
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from polisyos.common.canonical_profile import (
@@ -18,15 +20,23 @@ from polisyos.core.artifacts import (
     ArtifactID,
     ArtifactIntegrityError,
     ArtifactManifest,
+    ArtifactMemberReadBoundsError,
     ArtifactOwnershipError,
     ArtifactRef,
+    ArtifactUnavailableError,
     CoreJsonManifestBoundedRead,
     CoreJsonReadBoundsRefusalError,
+    CoreJsonReadLimits,
+    InputRef,
+    SegmentedArtifactProfile,
+    SelectedProfileVerificationReader,
     artifact_manifest_profile_sha256,
     artifact_ref_identity_key,
+    enforce_core_json_structure_bounds,
+    read_core_input_manifest_profile_bounded,
     read_core_manifest_profile_bounded,
 )
-from polisyos.core.contracts import DecisionValidityEvaluation
+from polisyos.core.contracts import ARTIFACT_PREVIEW_MAX_BYTES, DecisionValidityEvaluation
 from polisyos.core.contracts.runtime import (
     ArtifactBatchRequest,
     ArtifactBatchResponse,
@@ -49,6 +59,16 @@ from polisyos.core.contracts.runtime import (
     TemporalScope,
 )
 from polisyos.core.security import AccessScope, tenant_scope
+from polisyos.runtime.http.artifact_handoff import (
+    DECISION_GRADE_PROTECTED_KINDS,
+    DECISION_GRADE_ROOT_KIND,
+    DECISION_SEGMENT_ROOT_SCHEMA,
+    ArtifactHandoffClosedError,
+    DecisionGradeSegmentBinding,
+    decision_grade_export_digest,
+    mark_artifact_census,
+    mark_decision_grade_census,
+)
 from polisyos.runtime.http.authorization import (
     ResourceBindingSource,
     ResourceBindingSpec,
@@ -73,8 +93,17 @@ from polisyos.runtime.http.errors import (
     forbidden,
     not_acceptable,
     not_found,
+    service_unavailable,
 )
 from polisyos.runtime.http.permissions import RuntimePermission
+from polisyos.runtime.http.resilience import _apply_guarded_artifact_profile_census
+from polisyos.runtime.http.resource_limits import (
+    artifact_profile_census_limits,
+    decision_grade_read_limits,
+    preview_limit,
+    raw_json_structure_limits,
+    raw_semantic_limit,
+)
 from polisyos.runtime.http.response_policies import (
     add_artifact_link_relations,
     build_artifact_etag,
@@ -133,6 +162,12 @@ from polisyos.runtime.quality.technical_inspection_evidence import (
 )
 
 _CANDIDATE_DESCRIPTIVE_PROJECTION_SCAN_SCOPE = "dashboard/public/export packets"
+_CLOSED_DECISION_GRADE_SEGMENT_KINDS = frozenset(
+    {
+        "scientist.decision_grade_export.segment",
+        "scientist.decision_grade_export.segment_index",
+    }
+)
 
 _TEMPORARY_ARTIFACT_GRANT_PARAMETERS = {
     "parameters": [
@@ -356,6 +391,8 @@ def _canonical_profile_conflict(
 
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from fastapi import APIRouter, Depends, Query, Request, Response
 
     from polisyos.core.artifacts import ArtifactStore
@@ -419,6 +456,7 @@ def _prepare_artifact_inspector_delivery(
     *,
     purpose: str | None = None,
     review_audience: str | None = None,
+    recheck_recipient: bool = False,
 ) -> None:
     """Keep direct links to the unprojected policy basis in the expert view."""
     restricted = selected_ref.kind in {"scientist.policy_artifact_bundle", "scientist.policy_brief"}
@@ -436,7 +474,7 @@ def _prepare_artifact_inspector_delivery(
         request,
         selected_ref,
         purpose=purpose,
-        recheck_recipient=restricted or review_audience is not None,
+        recheck_recipient=restricted or review_audience is not None or recheck_recipient,
         review_audience=review_audience,
     )
 
@@ -683,7 +721,9 @@ if router is not None:
                 artifact_ref_or_route=route_ref,
             )
             manifest = manifest_read.manifest
-            prepare_source_delivery(request, _artifact_ref_for_manifest(manifest))
+            selected_ref = _artifact_ref_for_manifest(manifest)
+            mark_artifact_census(request, store=ctx.store, ref=selected_ref)
+            prepare_source_delivery(request, selected_ref)
             _require_json_artifact_profile(manifest, manifest_read.declaration)
             projection = ctx.artifacts.get_predictive_coverage_diagnostic(
                 parsed_id,
@@ -762,7 +802,7 @@ if router is not None:
         artifact_id: str,
         request: Request,
         response: Response,
-        max_bytes: int | None = Query(default=None, ge=1024, le=2_000_000),
+        max_bytes: int | None = Query(default=None, ge=1024, le=ARTIFACT_PREVIEW_MAX_BYTES),
         manifest_profile_sha256: str | None = Query(
             default=None,
             description=(
@@ -826,6 +866,7 @@ if router is not None:
                 parsed_id,
                 manifest_profile_sha256,
                 artifact_ref_or_route=route_ref,
+                allow_decision_grade_delivery=True,
             )
             manifest = manifest_read.manifest
             declaration = manifest_read.declaration
@@ -872,6 +913,7 @@ if router is not None:
             if not raw_representation:
                 _require_json_artifact_profile(manifest, declaration)
             selected_ref = _artifact_ref_for_manifest(manifest)
+            mark_artifact_census(request, store=ctx.store, ref=selected_ref)
             _prepare_artifact_inspector_delivery(
                 request,
                 selected_ref,
@@ -881,13 +923,14 @@ if router is not None:
                     if temporary_read is not None and temporary_read.grant.review is not None
                     else None
                 ),
+                recheck_recipient=manifest.kind == DECISION_GRADE_ROOT_KIND,
             )
+            if temporary_read is not None:
+                temporary_read.require_ref(selected_ref)
             if evidence_ref is not None:
                 prepare_source_delivery(request, evidence_ref)
             selected_profile = artifact_manifest_profile_sha256(manifest)
             if raw_representation:
-                if temporary_read is not None:
-                    temporary_read.require_ref(selected_ref)
                 etag = build_artifact_etag(
                     str(parsed_id),
                     manifest.integrity.sha256,
@@ -897,17 +940,32 @@ if router is not None:
                     f"media-type:{manifest.media_type}",
                     selected_profile or "unqualified",
                 )
-                payload = ctx.store.get_bytes(selected_ref)
+                try:
+                    raw_limit = raw_semantic_limit()
+                except ValueError as exc:
+                    raise service_unavailable(
+                        "The raw artifact admission capacity is misconfigured",
+                        code="artifact_raw_capacity_invalid",
+                    ) from exc
+                payload, initial_read_bytes = _bounded_raw_payload(
+                    ctx.store, manifest_read, limit=raw_limit
+                )
+                admission_store = _BoundedRawAdmissionStore(
+                    ctx.store, limit=raw_limit, initial_read_bytes=initial_read_bytes
+                )
                 _ensure_surface_admission_allowed(
                     payload,
                     artifact_ref_or_route=route_ref,
                     surface="artifact",
                     scope="raw artifact content/download routes",
-                    artifact_store=ctx.store,
+                    artifact_store=admission_store,
                     artifact_id=parsed_id,
                     artifact_ref=selected_ref,
                     require_cas_integrity=True,
                 )
+                if manifest.kind == DECISION_GRADE_ROOT_KIND:
+                    decision = _decision_grade_delivery_context(request, ctx, payload)
+                    _mark_decision_grade_delivery(request, decision, manifest, payload)
                 not_modified = (
                     build_not_modified_response(
                         request.headers,
@@ -927,6 +985,11 @@ if router is not None:
                     )
                     return not_modified
                 raw_response = Response(content=payload, media_type=manifest.media_type)
+                if manifest.kind == DECISION_GRADE_ROOT_KIND:
+                    raw_response.headers["Content-Encoding"] = "identity"
+                raw_response.headers["X-PolicyOS-Bounded-Payload-Bytes-Read"] = str(
+                    admission_store.observed_payload_bytes
+                )
                 if temporary_read is None and manifest.kind != "scientist.decision_grade_export":
                     set_artifact_view_headers(
                         raw_response,
@@ -957,7 +1020,11 @@ if router is not None:
                     request,
                     resource_id=str(parsed_id),
                     tenant_id=tenant_id,
-                    metadata={"max_bytes": max_bytes, "representation": "raw"},
+                    metadata={
+                        "max_bytes": max_bytes,
+                        "representation": "raw",
+                        "admission_payload_bytes_read": admission_store.observed_payload_bytes,
+                    },
                 )
                 return raw_response
 
@@ -1062,19 +1129,36 @@ if router is not None:
                     can_read_benchmark_accounting_source if benchmark_evaluation_selection else None
                 ),
             )
-            reads_current_export = manifest.kind == "scientist.decision_grade_export"
+            reads_current_export = manifest.kind == DECISION_GRADE_ROOT_KIND
             current_card_etag: tuple[str, ...] = ()
+            decision: _DecisionGradeDeliveryContext | None = None
+            verify_decision_projection: (
+                Callable[[object, object, object], Awaitable[None]] | None
+            ) = None
             if reads_current_export:
-                from polisyos.runtime.http.container import get_runtime_container
-                from polisyos.scientist.publishing import DecisionGradeExport
-
-                container = get_runtime_container(request)
-                validity = ctx.debug.bound_decision_validity_owner
-                if container is None or validity is None or evidence_ref is not None:
+                if evidence_ref is not None:
                     raise conflict(
                         "Current decision owners are required for the card preview",
                         code="decision_card_current_owners_unavailable",
                     )
+                segment = _selected_segment_export(request, ctx, selected_ref, manifest)
+                decision = _decision_grade_delivery_context(
+                    request, ctx, view.preview if segment is None else segment[0]
+                )
+                if segment is not None:
+                    binding = segment[1]
+                    if (
+                        decision.owner_key != binding.owner_key
+                        or decision.packet_ref != binding.packet_ref
+                        or decision.export.audience != binding.audience
+                    ):
+                        raise forbidden(
+                            "The selected decision binding changed",
+                            code="decision_grade_delivery_binding_changed",
+                        )
+                    decision = replace(decision, segments=binding)
+                    # Do not project the index, segment selectors or owner metadata.
+                    view = view.model_copy(update={"preview": {"storage": "segmented"}})
 
                 def can_read_packet(packet_id: str) -> bool:
                     try:
@@ -1083,13 +1167,12 @@ if router is not None:
                         return False
 
                 try:
-                    export = DecisionGradeExport.model_validate(view.preview)
-                    card = export.current_card(
-                        claim_owner=container.claim_ledger_owner,
-                        validity=validity,
+                    card = decision.export.current_card(
+                        claim_owner=decision.owner,
+                        validity=decision.validity,
                         can_read_packet=can_read_packet,
                     )
-                except (TypeError, ValueError) as exc:
+                except (TypeError, ValueError, OSError, RuntimeError) as exc:
                     raise conflict(
                         "The selected export cannot establish a decision card",
                         code="decision_card_export_invalid",
@@ -1097,6 +1180,40 @@ if router is not None:
                 # Raw downloads retain the original bytes. Only the bounded,
                 # redacted inspector view carries a live display projection.
                 current_card = replace(card, generated_at=manifest.created_at).to_dict()
+
+                async def verify_decision_projection(
+                    current_export: object, head: object, claim_export: object
+                ) -> None:
+                    from anyio import to_thread
+
+                    from polisyos.scientist.publishing import (
+                        decision_grade_export_current_card_from_snapshot,
+                    )
+
+                    def recompute() -> dict[str, Any]:
+                        if decision is None:
+                            raise ValueError("decision_delivery_binding_missing")
+                        if (
+                            getattr(decision.owner, "completed_batches", None)
+                            is not decision.validity
+                        ):
+                            raise ValueError("decision_validity_owner_changed")
+                        fresh = decision_grade_export_current_card_from_snapshot(
+                            current_export,
+                            head=head,
+                            claim_export=claim_export,
+                            validity=decision.validity,
+                            selected_packet_ref=decision.packet_ref,
+                            can_read_packet=can_read_packet,
+                        )
+                        return replace(fresh, generated_at=manifest.created_at).to_dict()
+
+                    if await to_thread.run_sync(recompute, abandon_on_cancel=True) != current_card:
+                        raise conflict(
+                            "The current decision projection changed before delivery",
+                            code="decision_grade_projection_changed",
+                        )
+
                 current_card_etag = (
                     "decision-card@1:"
                     + hashlib.sha256(
@@ -1324,7 +1441,29 @@ if router is not None:
                 ),
             },
         )
-        return ArtifactContentResponse(meta=build_meta(request), artifact=view)
+        result = ArtifactContentResponse(meta=build_meta(request), artifact=view)
+        if reads_current_export:
+            from fastapi.responses import JSONResponse
+
+            if decision is None:
+                raise service_unavailable(
+                    "Current decision owners are required for delivery",
+                    code="decision_grade_delivery_fence_unavailable",
+                )
+            serialized = JSONResponse(content=result.model_dump(mode="json"))
+            for key, value in response.headers.items():
+                if key.lower() not in {"content-length", "content-type"}:
+                    serialized.headers[key] = value
+            serialized.headers["Content-Encoding"] = "identity"
+            _mark_decision_grade_delivery(
+                request,
+                decision,
+                manifest,
+                serialized.body,
+                verify_projection=verify_decision_projection,
+            )
+            return serialized
+        return result
 
     @router.get(
         "/{artifact_id}/lineage",
@@ -1371,7 +1510,9 @@ if router is not None:
                 migration_metadata=True,
             )
             manifest = manifest_read.manifest
-            _prepare_artifact_inspector_delivery(request, _artifact_ref_for_manifest(manifest))
+            selected_ref = _artifact_ref_for_manifest(manifest)
+            mark_artifact_census(request, store=ctx.store, ref=selected_ref)
+            _prepare_artifact_inspector_delivery(request, selected_ref)
             _require_json_artifact_profile(manifest, manifest_read.declaration)
             lineage = ctx.artifacts.get_lineage_view(
                 parsed_id,
@@ -1513,7 +1654,9 @@ if router is not None:
                 artifact_ref_or_route=f"/api/v1/artifacts/{parsed_id}/schema",
             )
             manifest = manifest_read.manifest
-            _prepare_artifact_inspector_delivery(request, _artifact_ref_for_manifest(manifest))
+            selected_ref = _artifact_ref_for_manifest(manifest)
+            mark_artifact_census(request, store=ctx.store, ref=selected_ref)
+            _prepare_artifact_inspector_delivery(request, selected_ref)
             if evidence_ref is not None:
                 prepare_source_delivery(request, evidence_ref)
             declaration = manifest_read.declaration
@@ -1543,7 +1686,7 @@ if router is not None:
             SCHEMA_INSPECTION_POLICY_ID,
             CORE_TAG_POLICY_ID,
             INSPECTOR_BOUNDED_READ_POLICY_ID,
-            f"max-bytes:{min(max(ctx.max_preview_bytes, 1024), 2_000_000)}",
+            f"max-bytes:{preview_limit(max(ctx.max_preview_bytes, 1024))}",
             f"max-depth:{INSPECTOR_JSON_MAX_DEPTH}",
             f"max-elements:{INSPECTOR_JSON_MAX_ELEMENTS}",
             f"max-manifest-bytes:{INSPECTOR_MANIFEST_MAX_BYTES}",
@@ -1618,9 +1761,25 @@ if router is not None:
         "/{packet_id}/render",
         response_model=BureaucraticRenderResponse,
         operation_id="render_bureaucratic_artifact",
+        description=(
+            "The request must explicitly select genre, jurisdiction and language. The current "
+            "template catalog supports the UA jurisdiction only; omitted fields are rejected "
+            "even though the shared request DTO keeps legacy defaults for non-route callers."
+        ),
         responses={
             **_ARTIFACT_PROFILE_RESOLUTION_RESPONSES,
             200: {"headers": EXPORT_REPLAY_RESPONSE_HEADERS},
+            400: {
+                "description": (
+                    "Explicit genre, jurisdiction and language are required; the current "
+                    "bureaucratic template catalog supports the UA jurisdiction only."
+                ),
+                "content": {
+                    "application/problem+json": {
+                        "schema": {"$ref": "#/components/schemas/RuntimeApiProblem"}
+                    }
+                },
+            },
             406: {
                 "description": "The exact editable draft could not be produced.",
                 "content": {
@@ -1648,6 +1807,18 @@ if router is not None:
             kind="runtime.artifact_bureaucratic_render",
             artifact_id=str(parsed_id),
         )
+        if not {"genre", "jurisdiction", "language"}.issubset(body.model_fields_set):
+            raise bad_request(
+                "Explicit genre, jurisdiction and language are required for rendering",
+                code="bureaucratic_render_scope_required",
+            )
+        if body.jurisdiction.strip().casefold() != "ua":
+            raise bad_request(
+                "The requested jurisdiction has no supported bureaucratic render template",
+                code="bureaucratic_render_jurisdiction_unsupported",
+            )
+        if body.jurisdiction != "ua":
+            body = body.model_copy(update={"jurisdiction": "ua"})
         try:
             manifest_read = _resolve_selected_artifact_manifest(
                 ctx.store,
@@ -1658,6 +1829,7 @@ if router is not None:
             selected_manifest = manifest_read.manifest
             _require_json_artifact_profile(selected_manifest, manifest_read.declaration)
             selected_ref = _artifact_ref_for_manifest(selected_manifest)
+            mark_artifact_census(request, store=ctx.store, ref=selected_ref)
             if body.include_editable_docx:
                 _prepare_editable_draft_delivery(request, selected_ref)
                 _require_draft_source(
@@ -1735,6 +1907,8 @@ if router is not None:
             tenant_id=tenant_id,
             metadata={
                 "genre": body.genre,
+                "jurisdiction": body.jurisdiction,
+                "language": body.language,
                 "manifest_profile_sha256": body.manifest_profile_sha256,
                 "template_version": body.template_version,
                 "trust_view": body.trust_view,
@@ -1805,14 +1979,30 @@ if router is not None:
             source_ref = _artifact_ref_for_manifest(source_manifest)
             _prepare_editable_draft_delivery(request, source_ref)
             _require_draft_source(_draft_source_issue(ctx, source_ref, scope))
-            draft_ref, draft = ctx.bureaucratic_rendering.save_draft(
-                parsed_id,
-                body,
-                source_manifest=source_manifest,
-                actor_sub=scope.user_sub,
-                actor_role=actor_role,
-                tenant_id=scope.tenant_id,
-                cell_id=scope.cell_id,
+            parent = None
+            if body.parent_draft_ref is not None:
+                with tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id):
+                    parent = ctx.bureaucratic_rendering.read_draft(body.parent_draft_ref)
+            mark_artifact_census(request, store=ctx.store, ref=source_ref)
+            prepared = _run_with_artifact_profile_census(
+                ctx.store,
+                source_ref,
+                lambda: ctx.bureaucratic_rendering.prepare_draft_write(
+                    parsed_id,
+                    body,
+                    source_manifest=source_manifest,
+                    actor_sub=scope.user_sub,
+                    actor_role=actor_role,
+                    tenant_id=scope.tenant_id,
+                    cell_id=scope.cell_id,
+                    parent=parent,
+                ),
+            )
+            draft_ref, draft = _run_with_artifact_profile_census(
+                ctx.store,
+                source_ref,
+                lambda: ctx.bureaucratic_rendering.persist_prepared_draft(prepared),
+                destination_artifact_id=ArtifactID.model_validate(prepared.artifact_id),
             )
             with tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id):
                 draft_manifest = ctx.store.get_manifest(draft_ref)
@@ -2069,6 +2259,17 @@ if router is not None:
         responses={
             **_ARTIFACT_PROFILE_RESOLUTION_RESPONSES,
             200: {"headers": EXPORT_REPLAY_RESPONSE_HEADERS},
+            400: {
+                "description": (
+                    "Explicit genre, jurisdiction and language are required; the legacy "
+                    "bureaucratic templates currently support the UA jurisdiction only."
+                ),
+                "content": {
+                    "application/problem+json": {
+                        "schema": {"$ref": "#/components/schemas/RuntimeApiProblem"}
+                    }
+                },
+            },
             406: {
                 "description": (
                     "PDF and DOCX exports are unavailable. Select HTML for viewing or printing."
@@ -2089,10 +2290,18 @@ if router is not None:
             default="html",
             description="HTML provides a draft. PDF and DOCX return an availability problem.",
         ),
-        genre: BureaucraticGenre = Query(default="postanova_kmu"),
-        jurisdiction: str = Query(default="ua", min_length=1),
+        genre: BureaucraticGenre | None = Query(
+            default=None, description="Explicit legacy document genre required for export."
+        ),
+        jurisdiction: str | None = Query(
+            default=None,
+            min_length=1,
+            description="Explicit jurisdiction; currently only UA templates are available.",
+        ),
         template_version: str | None = Query(default=None),
-        language: Literal["en", "uk", "uk-UA"] = Query(default="uk"),
+        language: Literal["en", "uk", "uk-UA"] | None = Query(
+            default=None, description="Explicit document language required for export."
+        ),
         manifest_profile_sha256: str | None = Query(
             default=None,
             description=(
@@ -2124,15 +2333,6 @@ if router is not None:
         temporal_scope = None
         if valid_at is not None or tx_at is not None:
             temporal_scope = TemporalScope(valid_at=valid_at, tx_at=tx_at)
-        render_request = BureaucraticRenderRequest(
-            genre=genre,
-            jurisdiction=jurisdiction,
-            template_version=template_version,
-            manifest_profile_sha256=manifest_profile_sha256,
-            temporal_scope=temporal_scope,
-            trust_view=trust_view,
-            language=language,
-        )
         try:
             manifest_read = _resolve_selected_artifact_manifest(
                 ctx.store,
@@ -2148,23 +2348,59 @@ if router is not None:
                 _require_draft_source(
                     _decision_source_issue(ctx, selected_ref, require_access_scope(request))
                 )
-            payload = ctx.store.get_bytes(selected_ref)
+            try:
+                raw_limit = raw_semantic_limit()
+            except ValueError as exc:
+                raise service_unavailable(
+                    "The raw artifact admission capacity is misconfigured",
+                    code="artifact_raw_capacity_invalid",
+                ) from exc
+            payload, payload_read_bytes = _bounded_raw_payload(
+                ctx.store, manifest_read, limit=raw_limit
+            )
+            admission_store = _BoundedRawAdmissionStore(
+                ctx.store, limit=raw_limit, initial_read_bytes=payload_read_bytes
+            )
             _ensure_surface_admission_allowed(
                 payload,
                 artifact_ref_or_route=f"/api/v1/artifacts/{parsed_id}/export",
                 surface="export",
                 scope="raw artifact content/download routes",
-                artifact_store=ctx.store,
+                artifact_store=admission_store,
                 artifact_id=parsed_id,
                 artifact_ref=selected_ref,
                 require_cas_integrity=True,
             )
-            export = ctx.bureaucratic_rendering.export_document(
-                parsed_id,
-                render_request,
-                export_format=format,
-                meta=build_meta(request),
-                manifest=selected_manifest,
+            mark_artifact_census(request, store=ctx.store, ref=selected_ref)
+            if genre is None or jurisdiction is None or language is None:
+                raise bad_request(
+                    "Explicit genre, jurisdiction and language are required for export",
+                    code="bureaucratic_export_scope_required",
+                )
+            if jurisdiction.strip().casefold() != "ua":
+                raise bad_request(
+                    "The requested jurisdiction has no supported bureaucratic export template",
+                    code="bureaucratic_export_jurisdiction_unsupported",
+                )
+            render_request = BureaucraticRenderRequest(
+                genre=genre,
+                jurisdiction="ua",
+                template_version=template_version,
+                manifest_profile_sha256=manifest_profile_sha256,
+                temporal_scope=temporal_scope,
+                trust_view=trust_view,
+                language=language,
+            )
+            export = _run_with_artifact_profile_census(
+                ctx.store,
+                selected_ref,
+                lambda: ctx.bureaucratic_rendering.export_document(
+                    parsed_id,
+                    render_request,
+                    export_format=format,
+                    meta=build_meta(request),
+                    manifest=selected_manifest,
+                ),
             )
         except BureaucraticExportFormatUnavailableError as exc:
             raise not_acceptable(
@@ -2267,6 +2503,7 @@ if router is not None:
                 parsed_id,
                 manifest_profile_sha256,
                 artifact_ref_or_route=f"/api/v1/artifacts/{parsed_id}/download",
+                allow_decision_grade_delivery=True,
             )
             manifest = manifest_read.manifest
             if is_benchmark_evaluation_artifact_kind(manifest.kind):
@@ -2275,6 +2512,7 @@ if router is not None:
                     code="benchmark_evaluation_raw_unsupported",
                 )
             selected_ref = _artifact_ref_for_manifest(manifest)
+            mark_artifact_census(request, store=ctx.store, ref=selected_ref)
             _prepare_artifact_inspector_delivery(
                 request,
                 selected_ref,
@@ -2284,10 +2522,28 @@ if router is not None:
                     if temporary_read is not None and temporary_read.grant.review is not None
                     else None
                 ),
+                recheck_recipient=manifest.kind == DECISION_GRADE_ROOT_KIND,
             )
             if temporary_read is not None:
                 temporary_read.require_ref(selected_ref)
-            payload = ctx.store.get_bytes(selected_ref)
+            if not _accepts_raw_representation(request, media_type=manifest.media_type):
+                raise not_acceptable(
+                    "Requested Accept header does not support artifact raw download",
+                    code="artifact_representation_not_acceptable",
+                )
+            try:
+                raw_limit = raw_semantic_limit()
+            except ValueError as exc:
+                raise service_unavailable(
+                    "The raw artifact admission capacity is misconfigured",
+                    code="artifact_raw_capacity_invalid",
+                ) from exc
+            payload, initial_read_bytes = _bounded_raw_payload(
+                ctx.store, manifest_read, limit=raw_limit
+            )
+            admission_store = _BoundedRawAdmissionStore(
+                ctx.store, limit=raw_limit, initial_read_bytes=initial_read_bytes
+            )
         except CanonicalProfileRefusalError as exc:
             raise _canonical_profile_conflict(
                 exc,
@@ -2295,21 +2551,19 @@ if router is not None:
             ) from exc
         except FileNotFoundError as exc:
             raise not_found(str(exc), code="artifact_not_found") from exc
-        if not _accepts_raw_representation(request, media_type=manifest.media_type):
-            raise not_acceptable(
-                "Requested Accept header does not support artifact raw download",
-                code="artifact_representation_not_acceptable",
-            )
         _ensure_surface_admission_allowed(
             payload,
             artifact_ref_or_route=f"/api/v1/artifacts/{parsed_id}/download",
             surface="artifact",
             scope="raw artifact content/download routes",
-            artifact_store=ctx.store,
+            artifact_store=admission_store,
             artifact_id=parsed_id,
             artifact_ref=selected_ref,
             require_cas_integrity=True,
         )
+        if manifest.kind == DECISION_GRADE_ROOT_KIND:
+            decision = _decision_grade_delivery_context(request, ctx, payload)
+            _mark_decision_grade_delivery(request, decision, manifest, payload)
         resolved_profile = artifact_manifest_profile_sha256(manifest)
         etag = build_artifact_etag(
             str(parsed_id),
@@ -2335,6 +2589,11 @@ if router is not None:
             )
             return not_modified
         response = Response(content=payload, media_type=manifest.media_type)
+        if manifest.kind == DECISION_GRADE_ROOT_KIND:
+            response.headers["Content-Encoding"] = "identity"
+        response.headers["X-PolicyOS-Bounded-Payload-Bytes-Read"] = str(
+            admission_store.observed_payload_bytes
+        )
         if temporary_read is None and manifest.kind != "scientist.decision_grade_export":
             set_artifact_view_headers(
                 response,
@@ -2363,6 +2622,7 @@ if router is not None:
             metadata={
                 "representation": "download",
                 "manifest_profile_sha256": resolved_profile,
+                "admission_payload_bytes_read": admission_store.observed_payload_bytes,
             },
         )
         return response
@@ -2535,6 +2795,7 @@ def _resolve_selected_artifact_manifest(
     artifact_ref_or_route: str,
     read_budget: _ArtifactBatchManifestReadBudget | None = None,
     migration_metadata: bool = False,
+    allow_decision_grade_delivery: bool = False,
 ) -> CoreJsonManifestBoundedRead:
     """Resolve a default or exact view only through Core's owner-bound bounded reader."""
     try:
@@ -2557,6 +2818,10 @@ def _resolve_selected_artifact_manifest(
             artifact_ref_or_route=artifact_ref_or_route,
             read_budget=read_budget,
         )
+        if selected_read.manifest.kind in _CLOSED_DECISION_GRADE_SEGMENT_KINDS:
+            raise not_found("The selected artifact was not found", code="artifact_not_found")
+        if not allow_decision_grade_delivery:
+            _require_decision_grade_http_release(selected_read.manifest)
         if default_read is not None and selected_read.manifest != default_read.manifest:
             raise CanonicalProfileRefusalError("canon_profile_selected_manifest_changed")
         if migration_surface(selected_read.manifest) and (
@@ -2614,6 +2879,436 @@ def _parse_artifact_ids(values: list[str]) -> list[ArtifactID]:
             "artifact_ids must contain only sha256:<64-hex> references",
             code="invalid_artifact_id",
         ) from exc
+
+
+def _raw_capacity_refusal(limit: int, declared: int, observed: int | None) -> RuntimeHTTPError:
+    return RuntimeHTTPError(
+        status_code=413,
+        error="payload_too_large",
+        code="artifact_raw_admission_capacity_exceeded",
+        detail="The selected artifact exceeds the configured whole-object admission capacity",
+        extensions={
+            "limit_bytes": limit,
+            "declared_payload_bytes": declared,
+            "observed_payload_bytes": observed,
+        },
+    )
+
+
+def _run_with_artifact_profile_census[T](
+    store: object,
+    ref: ArtifactRef,
+    apply: Callable[[], T],
+    *,
+    destination_artifact_id: ArtifactID | None = None,
+) -> T:
+    """Run a derivative write only while the owner's protected-profile census holds."""
+    try:
+        max_manifest_bytes, max_total_manifest_bytes, max_scanned_entries = (
+            artifact_profile_census_limits()
+        )
+    except ValueError as exc:
+        raise service_unavailable(
+            "The artifact profile census capacity is misconfigured",
+            code="artifact_profile_census_capacity_invalid",
+        ) from exc
+    try:
+        return _apply_guarded_artifact_profile_census(
+            store,
+            ref,
+            protected_kinds=DECISION_GRADE_PROTECTED_KINDS,
+            allowed_protected_ref=None,
+            allowed_same_kind_schema=None,
+            max_manifest_bytes=max_manifest_bytes,
+            max_total_manifest_bytes=max_total_manifest_bytes,
+            max_scanned_entries=max_scanned_entries,
+            stop_probe=lambda: None,
+            apply=apply,
+            destination_artifact_id=destination_artifact_id,
+        )
+    except ArtifactUnavailableError as exc:
+        raise service_unavailable(
+            "The current artifact profile census is unavailable",
+            code="artifact_profile_census_unavailable",
+        ) from exc
+
+
+def _require_decision_grade_http_release(manifest: ArtifactManifest) -> None:
+    """Withhold generic artifact views until the owner fence spans HTTP handoff."""
+    if manifest.kind == "scientist.decision_grade_export":
+        raise service_unavailable(
+            "Decision-grade delivery requires a current Claim and source-rights fence",
+            code="decision_grade_delivery_fence_unavailable",
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _DecisionGradeDeliveryContext:
+    export: Any
+    owner: Any
+    owner_key: Any
+    packet_ref: ArtifactRef
+    validity: Any
+    segments: DecisionGradeSegmentBinding | None = None
+
+
+def _selected_segment_export(
+    request: Request,
+    ctx: RuntimeApiContext,
+    ref: ArtifactRef,
+    manifest: ArtifactManifest,
+) -> tuple[object, DecisionGradeSegmentBinding] | None:
+    """Resolve a segmented decision from an independent owner, never its index."""
+    schema = manifest.artifact_schema
+    if schema is None or schema.name != DECISION_SEGMENT_ROOT_SCHEMA:
+        return None
+    from collections.abc import Mapping
+
+    from polisyos.runtime.http.container import get_runtime_container
+    from polisyos.scientist.evidence.claims import ClaimLedgerOwnerKey
+    from polisyos.scientist.publishing import (
+        DecisionGradeExport,
+        OutputAudience,
+        apply_current_decision_grade_export,
+    )
+
+    bindings = getattr(request.app.state, "runtime_decision_segment_bindings", None)
+    key = (str(ref.artifact_id), ref.manifest_profile_sha256)
+    selected = bindings.get(key) if isinstance(bindings, Mapping) else None
+    container = get_runtime_container(request)
+    if (
+        container is None
+        or schema.version != "1"
+        or manifest.kind != DECISION_GRADE_ROOT_KIND
+        or type(selected) is not DecisionGradeSegmentBinding
+        or selected.ref != ref
+        or ref.manifest_profile_sha256 is None
+        or type(selected.owner_key) is not ClaimLedgerOwnerKey
+        or type(selected.audience) is not OutputAudience
+        or type(selected.packet_ref) is not ArtifactRef
+        or selected.packet_ref.manifest_profile_sha256 is None
+        or type(selected.read_limits) is not CoreJsonReadLimits
+        or type(selected.segmented_profile) is not SegmentedArtifactProfile
+    ):
+        raise service_unavailable(
+            "The selected decision segment owner is unavailable",
+            code="decision_grade_segment_binding_unavailable",
+        )
+    enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=selected.packet_ref.artifact_id)
+    try:
+        recipient = policy_bundle_audience(require_access_scope(request))
+    except PolicyBundleViewRefusedError as exc:
+        raise forbidden(
+            "The recipient has no admitted decision audience",
+            code="decision_grade_audience_forbidden",
+        ) from exc
+    if (
+        selected.audience is not OutputAudience.PUBLIC
+        and selected.audience.value != recipient.value
+    ):
+        raise forbidden(
+            "The selected decision audience is not admitted for this recipient",
+            code="decision_grade_audience_forbidden",
+        )
+    try:
+        limits = decision_grade_read_limits()
+        requested = selected.read_limits
+        effective = CoreJsonReadLimits(
+            max_bytes=min(limits.max_bytes, requested.max_bytes),
+            max_manifest_bytes=min(limits.max_manifest_bytes, requested.max_manifest_bytes),
+            max_depth=min(limits.max_depth, requested.max_depth),
+            max_elements=min(limits.max_elements, requested.max_elements),
+        )
+        export = apply_current_decision_grade_export(
+            ctx.store,
+            ref,
+            audience=selected.audience,
+            claim_owner=container.claim_ledger_owner,
+            claim_owner_key=selected.owner_key,
+            expected_packet_ref=selected.packet_ref,
+            segmented_profile=selected.segmented_profile,
+            read_limits=effective,
+            apply=lambda value, _head, _claims: value,
+        )
+        if type(export) is not DecisionGradeExport:
+            raise ValueError("decision_grade_export_non_receipt")
+    except (LookupError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        raise forbidden(
+            "The selected decision generation cannot be admitted",
+            code="decision_grade_delivery_not_current",
+        ) from exc
+    return export.model_dump(mode="json"), replace(selected, read_limits=effective)
+
+
+def _decision_grade_delivery_context(
+    request: Request, ctx: RuntimeApiContext, payload: object
+) -> _DecisionGradeDeliveryContext:
+    """Resolve the candidate binding; the publisher re-verifies it at handoff."""
+    from polisyos.runtime.http.container import get_runtime_container
+    from polisyos.scientist.evidence.claims import ClaimLedgerOwnerKey
+    from polisyos.scientist.publishing import DecisionGradeExport, OutputAudience
+
+    container = get_runtime_container(request)
+    validity = ctx.debug.bound_decision_validity_owner
+    if container is None or validity is None:
+        raise service_unavailable(
+            "Current decision owners are required for delivery",
+            code="decision_grade_delivery_fence_unavailable",
+        )
+    try:
+        export = (
+            DecisionGradeExport.model_validate_json(payload)
+            if isinstance(payload, bytes)
+            else DecisionGradeExport.model_validate(payload)
+        )
+        head = export.payload["claim_current_head"]
+        report = export.payload["continuous_governance"]
+        if not isinstance(head, dict) or not isinstance(report, dict):
+            raise ValueError("decision_grade_binding_missing")
+        owner_key = ClaimLedgerOwnerKey.model_validate(head["owner_key"])
+        supplied_packet = report["decision_packet_ref"]
+        if isinstance(supplied_packet, str) and export.audience is OutputAudience.PUBLIC:
+            # The public report deliberately redacts the manifest selector.
+            # Resolve it only from the registered owner, then require the same
+            # selected view under the Claim fence for each delivery.
+            packet_ref = validity.read_registered_packet_ref(supplied_packet)
+            if (
+                type(packet_ref) is not ArtifactRef
+                or str(packet_ref.artifact_id) != supplied_packet
+            ):
+                raise ValueError("decision_grade_packet_not_registered")
+        else:
+            packet_ref = ArtifactRef.model_validate(supplied_packet)
+        if packet_ref.manifest_profile_sha256 is None:
+            raise ValueError("decision_grade_packet_profile_missing")
+    except (KeyError, TypeError, ValueError) as exc:
+        raise conflict(
+            "The selected export cannot establish its current decision binding",
+            code="decision_grade_delivery_binding_invalid",
+        ) from exc
+    try:
+        audience = policy_bundle_audience(require_access_scope(request))
+    except PolicyBundleViewRefusedError as exc:
+        raise forbidden(
+            "The recipient has no admitted decision audience",
+            code="decision_grade_audience_forbidden",
+        ) from exc
+    if export.audience is not OutputAudience.PUBLIC and export.audience.value != audience.value:
+        raise forbidden(
+            "The selected decision audience is not admitted for this recipient",
+            code="decision_grade_audience_forbidden",
+        )
+    enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=packet_ref.artifact_id)
+    return _DecisionGradeDeliveryContext(
+        export=export,
+        owner=container.claim_ledger_owner,
+        owner_key=owner_key,
+        packet_ref=packet_ref,
+        validity=validity,
+    )
+
+
+def _mark_decision_grade_delivery(
+    request: Request,
+    decision: _DecisionGradeDeliveryContext,
+    manifest: ArtifactManifest,
+    body: bytes,
+    *,
+    verify_projection: Callable[[object, object, object], Awaitable[None]] | None = None,
+) -> None:
+    try:
+        mark_decision_grade_census(
+            request,
+            claim_owner=decision.owner,
+            owner_key=decision.owner_key,
+            audience=decision.export.audience,
+            packet_ref=decision.packet_ref,
+            schema=manifest.artifact_schema,
+            export_digest=decision_grade_export_digest(decision.export),
+            body_digest=hashlib.sha256(body).hexdigest(),
+            segmented_profile=(
+                decision.segments.segmented_profile if decision.segments is not None else None
+            ),
+            read_limits=decision.segments.read_limits if decision.segments is not None else None,
+            verify_projection=verify_projection,
+        )
+    except (ArtifactHandoffClosedError, TypeError, ValueError) as exc:
+        raise conflict(
+            "The selected decision delivery binding is unavailable",
+            code="decision_grade_delivery_binding_invalid",
+        ) from exc
+
+
+def _check_raw_json_structure(payload: bytes) -> None:
+    """Check possible JSON before any whole-object semantic parser sees it."""
+    decoder = codecs.getincrementaldecoder(json.detect_encoding(payload))(errors="surrogatepass")
+    try:
+        for offset in range(0, len(payload), 16_384):
+            part = payload[offset : offset + 16_384]
+            text = decoder.decode(part, final=offset + len(part) == len(payload))
+            first = next((char for char in text if char not in " \t\r\n"), "")
+            if first:
+                if first not in '{["-0123456789tfn':
+                    return
+                break
+        else:
+            return
+    except UnicodeDecodeError:
+        # Opaque bytes still pass through the independent surface admission gate.
+        return
+    try:
+        depth, elements = raw_json_structure_limits()
+    except ValueError as exc:
+        raise service_unavailable(
+            "The raw JSON structure capacity is misconfigured",
+            code="artifact_raw_structure_capacity_invalid",
+        ) from exc
+    try:
+        enforce_core_json_structure_bounds(
+            payload,
+            limits=CoreJsonReadLimits(
+                max_bytes=max(len(payload), 1),
+                max_depth=depth,
+                max_elements=elements,
+                max_manifest_bytes=1,
+            ),
+        )
+    except UnicodeDecodeError:
+        return
+    except CoreJsonReadBoundsRefusalError as exc:
+        raise RuntimeHTTPError(
+            status_code=413,
+            error="payload_too_large",
+            code="artifact_raw_structure_capacity_exceeded",
+            detail="The selected artifact exceeds the configured JSON structure capacity",
+            extensions={
+                "max_depth": depth,
+                "max_elements": elements,
+                "observed_payload_bytes": len(payload),
+            },
+        ) from exc
+
+
+def _bounded_raw_payload(
+    store: object, manifest_read: CoreJsonManifestBoundedRead, *, limit: int
+) -> tuple[bytes, int]:
+    """Read one exact view through the owner-enforced bounded member contract."""
+    manifest = manifest_read.manifest
+    selected_ref = manifest_read.effective_ref
+    if manifest.byte_size > limit:
+        raise _raw_capacity_refusal(limit, manifest.byte_size, 0)
+    open_member = getattr(store, "open_member_bounded", None)
+    if not callable(open_member):
+        raise service_unavailable(
+            "The selected storage owner cannot provide a bounded exact artifact read",
+            code="artifact_bounded_raw_reader_unavailable",
+        )
+    try:
+        attempt = open_member(
+            selected_ref,
+            "blob",
+            max_manifest_bytes=manifest_read.max_manifest_bytes,
+            expected_manifest_sha256=hashlib.sha256(manifest_read.raw_manifest_bytes).hexdigest(),
+            max_member_bytes=limit,
+        )
+        payload = BytesIO()
+        with attempt as source:
+            while True:
+                remaining = limit - payload.tell()
+                chunk = source.read(min(64 * 1024, remaining + 1))
+                if type(chunk) is not bytes:
+                    raise ArtifactIntegrityError("bounded artifact stream is not bytes")
+                if len(chunk) > remaining:
+                    raise _raw_capacity_refusal(
+                        limit, manifest.byte_size, payload.tell() + len(chunk)
+                    )
+                if not chunk:
+                    break
+                payload.write(chunk)
+            if (
+                source.payload_integrity_verified is not True
+                or source.receipt.byte_size != payload.tell()
+                or source.receipt.byte_size != manifest.byte_size
+                or source.member_size_bytes != manifest.byte_size
+                or source.receipt.sha256 != manifest.integrity.sha256
+                or source.observed_payload_bytes != payload.tell()
+                or hashlib.sha256(payload.getbuffer()).hexdigest() != manifest.integrity.sha256
+            ):
+                raise ArtifactIntegrityError("bounded artifact receipt mismatch")
+    except ArtifactMemberReadBoundsError as exc:
+        raise _raw_capacity_refusal(limit, manifest.byte_size, exc.observed_payload_bytes) from exc
+    except (AttributeError, NotImplementedError, TypeError) as exc:
+        raise service_unavailable(
+            "The selected storage owner cannot provide a bounded exact artifact read",
+            code="artifact_bounded_raw_reader_unavailable",
+        ) from exc
+    except ArtifactIntegrityError as exc:
+        raise conflict(
+            "The selected artifact could not be verified before raw delivery",
+            code="artifact_raw_integrity_unverified",
+        ) from exc
+    result = payload.getvalue()
+    payload.close()
+    _check_raw_json_structure(result)
+    return result, len(result)
+
+
+class _BoundedRawAdmissionStore:
+    """Keep raw surface admission and its dependent reads within one profile."""
+
+    def __init__(self, store: object, *, limit: int, initial_read_bytes: int) -> None:
+        self._store = store
+        self._limit = limit
+        self.observed_payload_bytes = initial_read_bytes
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._store, name)
+
+    def _manifest_read(
+        self, selector: ArtifactID | ArtifactRef | InputRef | str, profile: str | None = None
+    ) -> CoreJsonManifestBoundedRead:
+        if isinstance(selector, InputRef):
+            if profile is not None and profile != selector.manifest_profile_sha256:
+                raise CanonicalProfileRefusalError("canon_profile_selected_manifest_changed")
+            return read_core_input_manifest_profile_bounded(
+                self._store,
+                selector,
+                max_manifest_bytes=INSPECTOR_MANIFEST_MAX_BYTES,
+            )
+        if isinstance(selector, str):
+            selector = ArtifactID.model_validate(selector)
+        return read_core_manifest_profile_bounded(
+            self._store,
+            selector,
+            max_manifest_bytes=INSPECTOR_MANIFEST_MAX_BYTES,
+            manifest_profile_sha256=profile,
+            allow_profile_absent=True,
+        )
+
+    def get_raw_manifest_bytes(
+        self,
+        selector: ArtifactID | ArtifactRef | InputRef | str,
+        *,
+        manifest_profile_sha256: str | None = None,
+    ) -> bytes:
+        return self._manifest_read(selector, manifest_profile_sha256).raw_manifest_bytes
+
+    def get_manifest(self, selector: ArtifactID | ArtifactRef | InputRef | str) -> ArtifactManifest:
+        return self._manifest_read(selector).manifest
+
+    def get_manifest_by_profile(
+        self, artifact_id: ArtifactID | str, profile: str
+    ) -> ArtifactManifest:
+        return self._manifest_read(artifact_id, profile).manifest
+
+    def get_bytes(self, selector: ArtifactID | ArtifactRef | InputRef | str) -> bytes:
+        manifest_read = self._manifest_read(selector)
+        payload, observed = _bounded_raw_payload(self._store, manifest_read, limit=self._limit)
+        self.observed_payload_bytes += observed
+        return payload
+
+    def verify(self, selector: ArtifactID | ArtifactRef | str) -> object:
+        return SelectedProfileVerificationReader(self).verify(selector)
 
 
 def _accepts_raw_representation(request: Request, *, media_type: str) -> bool:

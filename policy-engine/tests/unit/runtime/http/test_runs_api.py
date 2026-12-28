@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -34,6 +35,7 @@ from polisyos.core.trace.record import TraceRecord, TraceRefs
 from polisyos.core.trace.sink import JsonlTraceSink
 from polisyos.runtime.http.dependencies import get_runtime_api_context
 from polisyos.runtime.http.routes import runs as runs_routes
+from polisyos.runtime.http.services import run_index as run_index_module
 from polisyos.runtime.http.services.channel_contracts import RunDetailSnapshot
 from polisyos.runtime.http.services.predictive_calibration import (
     PredictiveCalibrationAssociation,
@@ -2052,7 +2054,13 @@ def test_finalize_isolates_optional_audit_emit_and_close_failures(runtime_api_en
     assert finalized[0].run_terminality is RunTerminality.TERMINAL
 
 
-def test_recovery_rebinds_unlinked_terminal_event_to_its_manifest(runtime_api_env) -> None:
+@pytest.mark.parametrize(
+    "terminal_error",
+    [None, "run_finalize_trace_owner_scope_mismatch", "run_finalize_trace_manifest_ref_invalid"],
+)
+def test_recovery_requires_an_unambiguous_owned_terminal_fact(
+    runtime_api_env, terminal_error: str | None
+) -> None:
     ctx = runtime_api_env["app"].state.runtime_api_ctx
     run_id = "R_terminality_recovery_binding"
     registry_ref = _with_runtime_api_owner(
@@ -2073,16 +2081,20 @@ def test_recovery_rebinds_unlinked_terminal_event_to_its_manifest(runtime_api_en
         cell_id=runtime_api_env["cell_a"],
     )
     trace_path = run_dir / "trace.jsonl"
-    with trace_path.open("a", encoding="utf-8") as handle:
-        handle.write(
-            TraceRecord(
-                run_id=run_id,
-                phase="core",
-                event="RUN_FINALIZED",
-                run_terminality=RunTerminality.TERMINAL,
-            ).model_dump_json(exclude_none=True)
-            + "\n"
-        )
+    if terminal_error is not None:
+        scoped = terminal_error == "run_finalize_trace_manifest_ref_invalid"
+        with trace_path.open("a", encoding="utf-8") as handle:
+            handle.write(
+                TraceRecord(
+                    run_id=run_id,
+                    tenant_id=runtime_api_env["tenant_a"] if scoped else None,
+                    cell_id=runtime_api_env["cell_a"] if scoped else None,
+                    phase="core",
+                    event="RUN_FINALIZED",
+                    run_terminality=RunTerminality.TERMINAL,
+                ).model_dump_json(exclude_none=True)
+                + "\n"
+            )
     pending_manifest = run.run_manifest.model_copy(deep=True)
     pending_manifest.status = "completed"
     pending_manifest.finished_at = datetime.now(UTC).replace(microsecond=0)
@@ -2097,8 +2109,26 @@ def test_recovery_rebinds_unlinked_terminal_event_to_its_manifest(runtime_api_en
         encoding="utf-8",
     )
 
+    journal_before = journal_path.read_bytes()
+    trace_before = trace_path.read_bytes()
     _with_runtime_api_owner(runtime_api_env, ctx.run_index.refresh, force=True)
+    assert journal_path.read_bytes() == journal_before
+    assert trace_path.read_bytes() == trace_before
 
+    # Appending a second terminal event to "repair" an unlinked first one
+    # would leave two contradictory closure facts. Preserve it for review.
+    if terminal_error is not None:
+        with pytest.raises(run_context_module._FinalizeRecoveryError, match=f"^{terminal_error}$"):
+            _with_runtime_api_owner(
+                runtime_api_env, run_context_module.recover_pending_run_finalize, ctx.store, run_dir
+            )
+        assert journal_path.read_bytes() == journal_before
+        assert trace_path.read_bytes() == trace_before
+        return
+
+    _with_runtime_api_owner(
+        runtime_api_env, run_context_module.recover_pending_run_finalize, ctx.store, run_dir
+    )
     assert journal_path.exists() is False
     finalized = [
         record
@@ -2108,10 +2138,9 @@ def test_recovery_rebinds_unlinked_terminal_event_to_its_manifest(runtime_api_en
         )
         if record.phase == "core" and record.event == "RUN_FINALIZED"
     ]
-    assert len(finalized) == 2
-    assert finalized[0].refs.outputs == []
-    assert len(finalized[1].refs.outputs) == 1
-    assert finalized[1].refs.outputs[0].kind == "core.run_manifest"
+    assert len(finalized) == 1
+    assert len(finalized[0].refs.outputs) == 1
+    assert finalized[0].refs.outputs[0].kind == "core.run_manifest"
 
 
 def test_get_run_details_returns_normalized_payload(runtime_api_env) -> None:
@@ -2125,6 +2154,14 @@ def test_get_run_details_returns_normalized_payload(runtime_api_env) -> None:
     assert core_payload["tenant_id"] == runtime_api_env["tenant_a"]
     assert core_payload["execution_profile"] == "governed"
     assert core_payload["control_job_id"] == "job_ctrl_fixture_001"
+    for inventory in ("actions", "observations"):
+        stale = client.get(
+            f"/api/v1/runs/{runtime_api_env['core_run_id']}",
+            params={f"model_input_{inventory}_cursor": "not-a-current-listing"},
+        )
+        assert stale.status_code == 409, stale.text
+        assert stale.json()["code"] == "run_list_cursor_expired"
+        assert "run" not in stale.json()
     assert (
         core_payload["capability_manifest_ref"]["artifact_id"]
         == runtime_api_env["capability_manifest_artifact_id"]
@@ -2521,19 +2558,104 @@ def test_get_run_predictive_calibration_exposes_only_the_typed_limited_attachmen
     assert len(observed_calls) == 1
 
 
-def test_list_runs_cursor_pagination(runtime_api_env) -> None:
+def test_list_runs_cursor_pagination(runtime_api_env, monkeypatch) -> None:
     client = runtime_api_env["client"]
     first_page = client.get("/api/v1/runs?limit=1")
     assert first_page.status_code == 200
     first_payload = first_page.json()
     assert first_payload["page"]["count"] == 1
     next_cursor = first_payload["page"]["next_cursor"]
-    assert isinstance(next_cursor, str)
+    assert isinstance(next_cursor, str) and next_cursor.startswith("v1.")
 
+    changed_filters = client.get(
+        f"/api/v1/runs?limit=1&cursor={next_cursor}&q=not-the-original-query"
+    )
+    assert changed_filters.status_code == 400
+    assert changed_filters.json()["code"] == "run_list_cursor_invalid"
+
+    resolve = runs_routes.require_access_scope
+    with monkeypatch.context() as scoped:
+
+        def changed_roles(request):
+            scope = resolve(request)
+            return replace(scope, roles=scope.roles ^ frozenset({PolicyOSRole.VIEWER}))
+
+        scoped.setattr(runs_routes, "require_access_scope", changed_roles)
+        wrong_role = client.get("/api/v1/runs", params={"limit": 1, "cursor": next_cursor})
+        assert wrong_role.status_code == 400
+        assert wrong_role.json()["code"] == "run_list_cursor_invalid"
+
+    monkeypatch.setattr(
+        runs_routes,
+        "require_access_scope",
+        lambda request: replace(resolve(request), jwt_jti="refreshed-only"),
+    )
     second_page = client.get(f"/api/v1/runs?limit=1&cursor={next_cursor}")
+    if second_page.status_code == 409:
+        assert second_page.json()["code"] == "run_list_cursor_expired"
+        restarted_first_page = client.get("/api/v1/runs?limit=1")
+        assert restarted_first_page.status_code == 200
+        restarted_cursor = restarted_first_page.json()["page"]["next_cursor"]
+        assert isinstance(restarted_cursor, str) and restarted_cursor.startswith("v1.")
+        second_page = client.get(f"/api/v1/runs?limit=1&cursor={restarted_cursor}")
     assert second_page.status_code == 200
     second_payload = second_page.json()
     assert second_payload["page"]["count"] == 1
+
+
+def test_list_runs_returns_conflict_when_cursor_snapshot_expires(
+    runtime_api_env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = runtime_api_env["client"]
+    first_page = client.get("/api/v1/runs?limit=1")
+    assert first_page.status_code == 200
+    cursor = first_page.json()["page"]["next_cursor"]
+    assert isinstance(cursor, str) and cursor.startswith("v1.")
+
+    run_index = runtime_api_env["app"].state.runtime_api_ctx.run_index
+    monkeypatch.setattr(run_index, "refresh", lambda *, force=False: None)
+    run_index._cursor_snapshots.clear()
+    response = client.get(f"/api/v1/runs?limit=1&cursor={cursor}")
+    assert response.status_code == 409
+    assert response.json()["code"] == "run_list_cursor_expired"
+
+
+def test_list_runs_refuses_to_mix_when_cursor_record_disappears(runtime_api_env) -> None:
+    client = runtime_api_env["client"]
+    first_response = client.get("/api/v1/runs?limit=1")
+    assert first_response.status_code == 200
+    first_payload = first_response.json()
+    cursor = first_payload["page"]["next_cursor"]
+    assert isinstance(cursor, str) and cursor.startswith("v1.")
+
+    run_index = runtime_api_env["app"].state.runtime_api_ctx.run_index
+    cursor_state = run_index_module._decode_list_cursor(cursor)
+    assert cursor_state is not None
+    cursor_snapshot = run_index._cursor_snapshots[cursor_state["generation_ref"]][1]
+    visible_entries = [
+        entry
+        for entry in cursor_snapshot.ordered_entries
+        if entry.summary.tenant_id == runtime_api_env["tenant_a"]
+        and entry.summary.cell_id == runtime_api_env["cell_a"]
+    ]
+    assert len(visible_entries) > 1
+    assert first_payload["runs"][0]["run_id"] == visible_entries[0].run_id
+    missing_entry = visible_entries[1]
+    with cursor_snapshot.decoded_cache_lock:
+        cursor_snapshot.decoded_cache.pop(missing_entry.run_id, None)
+    shutil.rmtree(missing_entry.run_dir)
+    run_index.refresh(force=True)
+    assert missing_entry.run_id not in run_index._snapshot.entries_by_id
+
+    continuation = client.get(f"/api/v1/runs?limit=1&cursor={cursor}")
+    assert continuation.status_code == 409
+    assert continuation.json()["code"] == "run_list_cursor_expired"
+
+
+def test_list_runs_rejects_malformed_cursor_as_bad_request(runtime_api_env) -> None:
+    response = runtime_api_env["client"].get("/api/v1/runs?cursor=invalid-cursor")
+    assert response.status_code == 400
+    assert response.json()["code"] == "run_list_cursor_invalid"
 
 
 def test_list_runs_applies_server_side_query_filter_before_pagination(runtime_api_env) -> None:
@@ -2655,6 +2777,7 @@ def test_reissue_endpoint_fails_closed_without_source_execution_profile(
             headers={
                 "Authorization": f"Bearer {bearer}",
                 "X-Tenant-ID": runtime_api_env["tenant_a"],
+                "Idempotency-Key": "reissue-governed-source-check-1",
                 "X-PolicyOS-Step-Up": _install_bound_test_step_up(client),
             },
         )
@@ -2733,6 +2856,7 @@ def test_reissue_endpoint_requires_durable_control_plane_for_governed_source(
             headers={
                 "Authorization": f"Bearer {bearer}",
                 "X-Tenant-ID": runtime_api_env["tenant_a"],
+                "Idempotency-Key": "reissue-governed-source-check-2",
                 "X-PolicyOS-Step-Up": _install_bound_test_step_up(client),
             },
         )

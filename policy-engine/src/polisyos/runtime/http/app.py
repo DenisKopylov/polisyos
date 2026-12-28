@@ -16,6 +16,10 @@ from polisyos.runtime.http.access_audit import (
     RuntimeAuthorizationOutcome,
     emit_runtime_authorization_audit_async,
 )
+from polisyos.runtime.http.artifact_handoff import (
+    DecisionGradeSegmentBinding,
+    index_decision_segment_bindings,
+)
 from polisyos.runtime.http.authorization import (
     assert_mutating_route_authorization_contract,
     install_route_authorization_openapi_contract,
@@ -52,7 +56,10 @@ from polisyos.runtime.http.fail_closed_middleware import FailClosedAccessScopeMi
 from polisyos.runtime.http.jwt_auth_middleware import JWTAuthMiddleware
 from polisyos.runtime.http.mutation_policy import MutationProtectionMiddleware
 from polisyos.runtime.http.openapi_contract import install_runtime_openapi_contract
-from polisyos.runtime.http.resource_limits import runtime_constraints
+from polisyos.runtime.http.resource_limits import (
+    constraint_store_capacity_profile,
+    runtime_constraints,
+)
 from polisyos.runtime.http.response_policies import set_versioning_headers
 from polisyos.runtime.http.routes.acquisitions import router as acquisitions_router
 from polisyos.runtime.http.routes.analysis import router as analysis_router
@@ -108,6 +115,7 @@ from polisyos.runtime.quality.design_axes.value_choice_provenance import Normati
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
 
+    from polisyos.core.artifacts import InventoryResourceProfile
     from polisyos.core.contracts import CatalogRunProfile
     from polisyos.fabric import HolderComputeReceiver, PrivateSourceService
     from polisyos.runtime.http.services.organization_authority import (
@@ -178,6 +186,12 @@ def create_runtime_api_app(
     process_worker_profile_revision: str | None = None,
     catalog_run_profile: CatalogRunProfile | None = None,
     catalog_source_selection: CatalogServingSourceSelection | None = None,
+    # Inventory scans remain on the legacy owner-lock path when these are absent.
+    # Deployments opt into bounded scans by supplying the exact typed resource
+    # profile and a pre-provisioned scratch directory together.
+    inventory_resource_profile: InventoryResourceProfile | None = None,
+    inventory_scratch_directory: Path | None = None,
+    inventory_scratch_max_bytes: int | None = None,
     installed_depth_owner: InstalledDepthOwnerInput | None = None,
     fastlane_resolution_policy: FastLaneResolutionPolicy | None = None,
     repo_root: Path | None = None,
@@ -193,6 +207,7 @@ def create_runtime_api_app(
     source_search: SourceSearchProfile | None = None,
     context_candidates: ContextCandidateProfile | None = None,
     source_claims: SourceClaimReadProfile | None = None,
+    decision_segment_bindings: tuple[DecisionGradeSegmentBinding, ...] = (),
 ) -> Any:
     """Create the runtime API app with optional candidate runtime profiles.
 
@@ -219,6 +234,12 @@ def create_runtime_api_app(
     composition setting for candidate-list bounds; requests cannot override it.
     ``installed_depth_owner`` pins the wheel and data manifests for a deployed
     Depth-N reader. It does not change request authorization.
+    ``inventory_resource_profile`` and ``inventory_scratch_directory`` select
+    bounded runtime inventory scans only as a complete pair; omitting both keeps
+    the existing owner-lock scan. The optional byte ceiling can only narrow the
+    selected profile. Each entry in ``decision_segment_bindings`` associates
+    a segmented decision with its exact packet, owner, audience and limits.
+    Reading it still requires current authorization and owner verification.
 
     Organization authority, onboarding, private sources, source search, model context and
     source claim review are explicit local development inputs. They require enforced
@@ -229,8 +250,13 @@ def create_runtime_api_app(
 
     try:
         runtime_constraints()
+        constraint_capacity_profile = constraint_store_capacity_profile()
     except ValueError as exc:
         raise RuntimeBootstrapError("Invalid runtime capacity profile") from exc
+    try:
+        decision_segments = index_decision_segment_bindings(decision_segment_bindings)
+    except ValueError as exc:
+        raise RuntimeBootstrapError("Invalid segmented decision selection") from exc
     normalized_cas_root = Path(cas_root)
     normalized_core_runs_root = (
         Path(core_runs_root)
@@ -342,6 +368,17 @@ def create_runtime_api_app(
     security_middlewares_enabled = (
         enable_security_middlewares or deployment_policy.security_required
     )
+    if decision_segments and (
+        not security_middlewares_enabled
+        or not security_chain_available
+        or not authz_enforce
+        or authz_shadow_mode
+        or fixture_identity_enabled
+        or allow_unscoped_artifacts
+    ):
+        raise RuntimeBootstrapError(
+            "Segmented decision delivery requires enforced security and scoped artifacts."
+        )
     if any(
         owner is not None
         for owner in (
@@ -531,6 +568,7 @@ def create_runtime_api_app(
         config=RuntimeContainerConfig(
             cas_root=normalized_cas_root,
             core_runs_root=normalized_core_runs_root,
+            constraint_store_capacity_profile=constraint_capacity_profile,
             max_preview_bytes=max_preview_bytes,
             lineage_max_depth=lineage_max_depth,
             lineage_max_nodes=lineage_max_nodes,
@@ -552,6 +590,9 @@ def create_runtime_api_app(
             candidate_simulation_model_declarations=(candidate_simulation_model_declarations),
             generic_cycle_simulation_profiles=generic_cycle_simulation_profiles,
             generic_cycle_simulation_root_profile_id=(generic_cycle_simulation_root_profile_id),
+            inventory_resource_profile=inventory_resource_profile,
+            inventory_scratch_directory=inventory_scratch_directory,
+            inventory_scratch_max_bytes=inventory_scratch_max_bytes,
             enable_contract_testing_credal_source_attempts=(
                 enable_contract_testing_credal_source_attempts
             ),
@@ -620,6 +661,7 @@ def create_runtime_api_app(
     app.state.runtime_source_search = source_search
     app.state.runtime_context_candidates = context_candidates
     app.state.runtime_source_claim_read_profile = source_claims
+    app.state.runtime_decision_segment_bindings = decision_segments
     runtime_container.install(app)
     if deployment_security is not None:
         register_deployment_security_installation(

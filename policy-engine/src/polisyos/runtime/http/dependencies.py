@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
+import os
 import time
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from polisyos.core.artifacts.backends.config import (
@@ -45,11 +49,10 @@ RuntimeAccessScope = AccessScope
 _LOGGER = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from fastapi import Request
     from starlette.requests import HTTPConnection
 
+    from polisyos.core.artifacts import InventoryResourceProfile
     from polisyos.core.artifacts.protocol import (
         ArtifactStore,
         AsyncArtifactStore,
@@ -113,6 +116,9 @@ def build_runtime_api_context(
     metrics: MetricsRegistry | None = None,
     tracer: PolicyOSTracer | None = None,
     producer_settlement_store: BudgetMiddleware | None = None,
+    inventory_resource_profile: InventoryResourceProfile | None = None,
+    inventory_scratch_directory: Path | None = None,
+    inventory_scratch_max_bytes: int | None = None,
 ) -> RuntimeApiContext:
     """Create the service graph used by read-only runtime routes and artifact inspection."""
     store_config = ArtifactStoreConfig.from_env().model_copy(update={"root": str(cas_root)})
@@ -125,10 +131,8 @@ def build_runtime_api_context(
     signature_verifier = build_guarded_signature_verifier(
         backend=store_config.backend, guarded_store=store
     )
-    index_store = cast(
-        "ArtifactStore",
-        guard_runtime_cas(base_store),
-    )
+    index_backend = ambient_store if inventory_resource_profile is not None else base_store
+    index_store = cast("ArtifactStore", guard_runtime_cas(index_backend))
     async_store = build_async_artifact_store(
         store_config,
         metrics=metrics,
@@ -136,10 +140,17 @@ def build_runtime_api_context(
         sync_store=ambient_store,
     )
     timeline = TimelineService(metrics=metrics)
+    cursor_path = os.getenv("POLISYOS_RUN_CURSOR_DATABASE")
+    if cursor_path is not None and not Path(cursor_path).is_absolute():
+        raise ValueError("run_cursor_database_requires_absolute_path")
     run_index = RunIndexService(
         store=index_store,
+        cursor_database=Path(cursor_path) if cursor_path is not None else None,
         core_runs_root=core_runs_root,
         metrics=metrics,
+        epoch_index_resource_profile=inventory_resource_profile,
+        epoch_index_scratch_directory=inventory_scratch_directory,
+        epoch_index_scratch_max_bytes=inventory_scratch_max_bytes,
     )
     lineage = LineageService(
         store=store,
@@ -374,6 +385,14 @@ def record_data_access_audit(
     record_audit_metric = getattr(metrics, "record_audit_entry", None)
     if callable(record_audit_metric):
         record_audit_metric(chain_id="runtime.data_access", event_type="read")
+
+
+def continuation_recipient_fingerprint(scope: AccessScope) -> str:
+    """Bind continuations to the principal, roles and delegation across token refreshes."""
+    identity = scope.to_dict()
+    identity.pop("jwt_jti", None)
+    data = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(data).hexdigest()
 
 
 def get_access_scope(request: HTTPConnection) -> AccessScope | None:  # pragma: no cover

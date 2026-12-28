@@ -614,6 +614,8 @@ def test_authorized_editable_draft_preserves_exact_editions_and_material_cells(
     for ref in (first, second):
         render_request = {
             "genre": "expert_vysnovok",
+            "jurisdiction": "ua",
+            "language": "uk",
             "manifest_profile_sha256": ref.manifest_profile_sha256,
             "temporal_scope": _SCOPE,
             "include_editable_docx": True,
@@ -647,6 +649,8 @@ def test_authorized_editable_draft_preserves_exact_editions_and_material_cells(
         path = f"/api/v1/artifacts/{ref.artifact_id}/render"
         request = {
             "genre": "expert_vysnovok",
+            "jurisdiction": "ua",
+            "language": "uk",
             "manifest_profile_sha256": ref.manifest_profile_sha256,
             "temporal_scope": _SCOPE,
             "include_editable_docx": True,

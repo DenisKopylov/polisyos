@@ -4124,6 +4124,66 @@ def _require_generic_initial_reconciliation_emission(
         raise ValueError("generic_initial_reconciliation_emission_scope_invalid")
 
 
+def _find_generic_initial_frontier_for_execution(
+    database: object,
+    *,
+    tenant_id: str,
+    cell_id: str,
+    source_job_id: str,
+    candidate_id: str,
+    execution_ref: ArtifactRef,
+) -> object | None:
+    """Find the candidate across the full design-problem scope in one read.
+
+    N5 executions carry the candidate ID but not the design-problem key. The
+    owner lookup therefore scopes by tenant, cell, source job, candidate,
+    family, and revision across every design problem. Its single snapshot
+    returns an exact raw match count plus at most two typed initial records,
+    which is sufficient to distinguish absent, unique, and ambiguous identity
+    without walking or hashing an unbounded source inventory.
+    """
+
+    if type(candidate_id) is not str or not candidate_id or candidate_id != candidate_id.strip():
+        raise ValueError("generic_initial_reconciliation_candidate_invalid")
+    result = database.read_generic_model_input_initial_frontiers_for_candidate(
+        tenant_id=tenant_id,
+        cell_id=cell_id,
+        source_job_id=source_job_id,
+        candidate_id=candidate_id,
+    )
+    if type(result) is not tuple or len(result) != 2:
+        raise ValueError("generic_initial_reconciliation_selector_lookup_invalid")
+    rows, raw_match_count = result
+    if (
+        type(rows) is not tuple
+        or type(raw_match_count) is not int
+        or raw_match_count < 0
+        or len(rows) > min(raw_match_count, 2)
+    ):
+        raise ValueError("generic_initial_reconciliation_selector_lookup_invalid")
+    if raw_match_count > 1:
+        raise ValueError("generic_initial_reconciliation_selector_ambiguous")
+    if raw_match_count == 0 or not rows:
+        return None
+    if len(rows) != 1:
+        raise ValueError("generic_initial_reconciliation_selector_lookup_invalid")
+    frontier = rows[0]
+    key = getattr(frontier, "key", None)
+    if (
+        getattr(key, "tenant_id", None) != tenant_id
+        or getattr(key, "cell_id", None) != cell_id
+        or getattr(key, "source_job_id", None) != source_job_id
+        or getattr(key, "candidate_id", None) != candidate_id
+        or getattr(frontier, "revision", None) != 1
+        or type(getattr(frontier, "selected_evaluation", None))
+        is not GenericModelInputInitialEvaluation
+    ):
+        raise ValueError("generic_initial_reconciliation_selector_lookup_invalid")
+    if not _candidate_ref_same(frontier.selected_evaluation.execution_ref, execution_ref):
+        raise ValueError("generic_initial_reconciliation_selector_conflict")
+    return frontier
+
+
 def _reconcile_completed_generic_initial_observation(
     service: object,
     *,
@@ -4177,18 +4237,15 @@ def _reconcile_completed_generic_initial_observation(
     located = parse_generic_cycle_simulation_n5_execution(
         load_core_json_artifact(store, execution_ref)
     )
-    records, truncated = database.list_generic_model_input_initial_frontiers_by_source(
+    frontier = _find_generic_initial_frontier_for_execution(
+        database,
         tenant_id=tenant_id,
         cell_id=cell_id,
         source_job_id=source_job_id,
+        candidate_id=located.candidate_id,
+        execution_ref=execution_ref,
     )
-    if truncated:
-        raise ValueError("generic_initial_reconciliation_inventory_truncated")
-    for frontier in records:
-        if frontier.key.candidate_id != located.candidate_id:
-            continue
-        if not _candidate_ref_same(frontier.selected_evaluation.execution_ref, execution_ref):
-            raise ValueError("generic_initial_reconciliation_selector_conflict")
+    if frontier is not None:
         _, _, prior_receipt_ref, _ = (
             _read_generic_model_input_initial_evaluation_history_with_origin(
                 store=store,

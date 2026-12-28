@@ -473,6 +473,33 @@ def test_discovery_reports_real_bounded_query_truncation_even_without_a_matching
     assert projection.inventory_status == "limited"
     assert projection.inventory_truncated
     assert projection.limitation_codes == ("action_inventory_truncated",)
+    assert projection.page is not None
+    assert projection.page.count == 128 and projection.page.total == 129
+    cursor = projection.page.next_cursor
+    assert cursor is not None
+
+    def continue_inventory(window: runs.RunInventoryWindow) -> Any:
+        return runs._model_input_use_actions_for_indexed_run(
+            case.run, store=case.store, control_service=case.control, window=window
+        )
+
+    with pytest.raises(runs.RunIndexCursorError, match="filter_mismatch"):
+        continue_inventory(runs.RunInventoryWindow(cursor=cursor, recipient_ref="other-user"))
+    last = continue_inventory(runs.RunInventoryWindow(cursor=cursor, limit=1))
+    assert last.inventory_status == "limited" and last.inventory_truncated
+    assert last.page.cursor == cursor and last.page.next_cursor is None
+    assert last.page.count == 1 and last.page.total == 129
+    assert [item.action_job_id for item in (*projection.actions, *last.actions)] == [action_job_id]
+
+    _job(
+        case,
+        job_id="early-insertion",
+        kind="acquisition",
+        run_id="logical-run",
+        payload_ref=str(other_payload.artifact_id),
+    )
+    with pytest.raises(runs.RunIndexCursorError, match="snapshot_stale"):
+        continue_inventory(runs.RunInventoryWindow(cursor=cursor))
 
 
 def test_unavailable_or_unowned_source_keeps_existing_wire_absence(
@@ -579,7 +606,9 @@ def test_direct_model_input_request_does_not_dispatch_to_native_result_reader(
     )
 
     assert projection.result_status == "not_established"
-    assert projection.limitation_code == "model_input_use_action_terminal_checkpoint_not_established"
+    assert (
+        projection.limitation_code == "model_input_use_action_terminal_checkpoint_not_established"
+    )
 
 
 def test_native_result_without_exact_action_owner_is_limited_without_history_fallback(

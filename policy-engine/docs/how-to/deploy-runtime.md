@@ -258,6 +258,20 @@ Current workspace routes:
 ## 5. Production considerations
 
 - Use a proper ASGI setup, such as `gunicorn` with `uvicorn` workers.
+- Run-list continuation is local to one process by default. For multiple
+  workers on the same host, set `POLISYOS_RUN_CURSOR_DATABASE` to the same
+  absolute path on a private, writable local filesystem. Use the same run
+  catalogue and owner settings for all workers. The SQLite file contains
+  ordered run identifiers and expiring leases. Protect it like the catalogue.
+  Each worker rechecks membership, validity and request scope on read. An
+  expired or stale continuation returns 409 (start a new listing). Unavailable
+  storage returns 503. Across hosts route a listing to its originating host.
+  Without a shared database, route the whole listing to its originating worker.
+- Keep page sizes separate from inventory totals. Run detail accepts
+  `model_input_actions_cursor` and `model_input_observations_cursor` independently.
+  Follow each returned `page.next_cursor` even if that page has no visible rows.
+  A 400 indicates an invalid continuation or changed scope. A 409 requires a
+  fresh first page. Comparison ranking applies to the current page only.
 - If you enable policy-based authorization, run OPA alongside the runtime as a
   sidecar or neighboring service.
 - If you enable service identity, use SPIFFE or an equivalent mTLS identity

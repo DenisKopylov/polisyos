@@ -26,7 +26,10 @@ from polisyos.runtime.http.authorization import (
     ResourceBindingSpec,
     require_action_permission,
 )
-from polisyos.runtime.http.dependencies import require_access_scope
+from polisyos.runtime.http.dependencies import (
+    continuation_recipient_fingerprint,
+    require_access_scope,
+)
 from polisyos.runtime.http.errors import (
     bad_request,
     conflict,
@@ -691,14 +694,6 @@ async def read_evidence_context_candidate(
     return reading
 
 
-def _window_recipient_fingerprint(scope: AccessScope) -> str:
-    """Bind an audience and its effective roles without binding a refreshable JWT."""
-    identity = scope.to_dict()
-    identity.pop("jwt_jti", None)
-    data = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
-    return sha256(data).hexdigest()
-
-
 def _window_snapshot_fingerprint(reading: ContextWindowSetReading, rights_fingerprint: str) -> str:
     """Bind coverage, current grant revisions and observed costs across pages."""
     digest = sha256(b"polisyos.context-window-snapshot.v1\0")
@@ -870,7 +865,7 @@ async def read_evidence_context_windows(
             "The requested page exceeds this runtime's configured item capacity.",
             code="context_windows_page_limit",
         )
-    recipient = _window_recipient_fingerprint(scope)
+    recipient = continuation_recipient_fingerprint(scope)
     continuation = profile._window_cursors.read(cursor) if cursor is not None else None
     if cursor is not None and (
         continuation is None

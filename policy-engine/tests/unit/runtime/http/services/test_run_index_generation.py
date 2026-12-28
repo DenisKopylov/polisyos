@@ -170,6 +170,313 @@ def test_catalogue_and_owner_lookup_extend_beyond_decoded_cache_limit(tmp_path: 
     assert reduced_page.total == page.total - 1
 
 
+def test_shared_cursor_rejoins_only_the_issued_run_order_on_another_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Interleaved workers recheck scope, membership and current source bindings."""
+    store, root, registry_ref = _store_and_registry(tmp_path)
+    ids = [
+        _persist_owned_run(store, root, registry_ref, marker=marker)[0]
+        for marker in ("pair-b", "pair-c", "pair-d")
+    ]
+    monkeypatch.setattr(run_index, "_entry_sort_key", lambda entry: (0.0, entry.run_id))
+
+    def worker() -> RunIndexService:
+        return RunIndexService(
+            store=store,
+            core_runs_root=root,
+            cursor_database=tmp_path / "continuations.sqlite",
+            refresh_ttl_seconds=600,
+        )
+
+    a = worker()
+    first, page = a.list_runs(limit=1, tenant_id=TENANT_ID, cell_id=CELL_ID)
+    assert first[0].run_id == ids[0] and page.next_cursor
+    _persist_owned_run(store, root, registry_ref, marker="pair-a")
+    b = worker()
+    with pytest.raises(run_index.RunIndexCursorError, match="filter_mismatch"):
+        b.list_runs(cursor=page.next_cursor, tenant_id=TENANT_ID, cell_id="another-cell")
+    second, more = b.list_runs(
+        limit=1, cursor=page.next_cursor, tenant_id=TENANT_ID, cell_id=CELL_ID
+    )
+    assert second[0].run_id == ids[1]
+    assert more.total == 3 and more.next_cursor
+    last, done = a.list_runs(limit=1, cursor=more.next_cursor, tenant_id=TENANT_ID, cell_id=CELL_ID)
+    assert last[0].run_id == ids[2]
+    assert done.next_cursor is None and done.total == 3
+    assert ids[1] in b._snapshot.decoded_cache
+    missing = b._snapshot.entries_by_id[ids[1]].run_dir
+    missing.rename(tmp_path / "withdrawn")
+    with pytest.raises(run_index.RunIndexCursorError, match="snapshot_stale"):
+        b.list_runs(limit=1, cursor=page.next_cursor, tenant_id=TENANT_ID, cell_id=CELL_ID)
+    with pytest.raises(run_index.RunIndexCursorError, match="snapshot_stale"):
+        worker().list_runs(limit=1, cursor=page.next_cursor, tenant_id=TENANT_ID, cell_id=CELL_ID)
+
+
+def test_shared_cursor_rejects_reordered_membership_and_unavailable_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A broken lease cannot silently fall back to a fresh listing."""
+    store, root, registry_ref = _store_and_registry(tmp_path)
+    for marker in ("binding-a", "binding-b"):
+        _persist_owned_run(store, root, registry_ref, marker=marker)
+    index = RunIndexService(
+        store=store, core_runs_root=root, cursor_database=tmp_path / "leases.sqlite"
+    )
+    _, page = index.list_runs(limit=1, tenant_id=TENANT_ID)
+    assert page.next_cursor is not None and index._shared_cursors is not None
+    source = index._shared_cursors.read
+
+    def reordered(key: str) -> tuple[str, tuple[str, ...]]:
+        row = source(key)
+        assert row is not None
+        generation, ids = row
+        return generation, tuple(reversed(ids))
+
+    monkeypatch.setattr(index._shared_cursors, "read", reordered)
+    with pytest.raises(run_index.RunIndexCursorError, match="snapshot_stale"):
+        index.list_runs(limit=1, tenant_id=TENANT_ID, cursor=page.next_cursor)
+
+    def unavailable(key: str) -> None:
+        raise run_index.RunCursorStoreError(key)
+
+    monkeypatch.setattr(index._shared_cursors, "read", unavailable)
+    with pytest.raises(run_index.RunIndexCursorError, match="snapshot_store_unavailable"):
+        index.list_runs(limit=1, tenant_id=TENANT_ID, cursor=page.next_cursor)
+
+
+def test_run_cursor_keeps_catalogue_generation_when_a_new_run_is_inserted(
+    tmp_path: Path, monkeypatch
+) -> None:
+    store, core_runs_root, registry_ref = _store_and_registry(tmp_path)
+    run_ids = [
+        _persist_owned_run(store, core_runs_root, registry_ref, marker=marker)[0]
+        for marker in ("cursor-a", "cursor-b", "cursor-c")
+    ]
+    monkeypatch.setattr(run_index, "_entry_sort_key", lambda entry: (0.0, entry.run_id))
+    index = RunIndexService(
+        store=store,
+        core_runs_root=core_runs_root,
+        refresh_ttl_seconds=60,
+        max_cached_runs=1,
+    )
+
+    first, first_page = index.list_runs(limit=1, tenant_id=TENANT_ID, cell_id=CELL_ID)
+    assert first[0].run_id == sorted(run_ids)[0]
+    assert first_page.next_cursor is not None
+    generation_ref = run_index._decode_list_cursor(first_page.next_cursor)["generation_ref"]
+
+    inserted_run_id, _ = _persist_owned_run(
+        store,
+        core_runs_root,
+        registry_ref,
+        marker="cursor-0",
+    )
+    assert inserted_run_id not in run_ids
+    index.refresh(force=True)
+
+    observed = [first[0].run_id]
+    cursor = first_page.next_cursor
+    while cursor is not None:
+        page_items, page = index.list_runs(
+            limit=1,
+            cursor=cursor,
+            tenant_id=TENANT_ID,
+            cell_id=CELL_ID,
+        )
+        assert page.total == len(run_ids)
+        if page_items:
+            observed.append(page_items[0].run_id)
+        cursor = page.next_cursor
+    assert observed == sorted(run_ids)
+    assert inserted_run_id not in observed
+    assert generation_ref in index._cursor_snapshots
+    pinned = index._cursor_snapshots[generation_ref][1]
+    assert pinned is not index._snapshot
+    assert pinned.decoded_cache is index._snapshot.decoded_cache
+    assert len(pinned.decoded_cache) <= 1
+
+
+def test_run_cursor_continues_beyond_128_and_keeps_last_exception_visible(
+    tmp_path: Path, monkeypatch
+) -> None:
+    store, core_runs_root, registry_ref = _store_and_registry(tmp_path)
+    run_ids = [
+        _persist_owned_run(store, core_runs_root, registry_ref, marker=f"bulk-{position:03}")[0]
+        for position in range(128)
+    ]
+    exception_run_id, _ = _persist_owned_run(
+        store,
+        core_runs_root,
+        registry_ref,
+        marker="zzz-exception",
+    )
+    run_ids.append(exception_run_id)
+    monkeypatch.setattr(run_index, "_entry_sort_key", lambda entry: (0.0, entry.run_id))
+    index = RunIndexService(
+        store=store,
+        core_runs_root=core_runs_root,
+        max_cached_runs=1,
+        refresh_ttl_seconds=60,
+    )
+
+    first_page_items, first_page = index.list_runs(limit=128, tenant_id=TENANT_ID, cell_id=CELL_ID)
+    assert first_page.count == 128
+    assert first_page.total == 129
+    assert first_page.next_cursor is not None
+    assert exception_run_id not in {item.run_id for item in first_page_items}
+
+    final_page_items, final_page = index.list_runs(
+        limit=128,
+        cursor=first_page.next_cursor,
+        tenant_id=TENANT_ID,
+        cell_id=CELL_ID,
+    )
+    assert [item.run_id for item in final_page_items] == [exception_run_id]
+    assert final_page.total == 129
+    assert final_page.next_cursor is None
+
+    # A comparison used to inspect only the first hundred catalogue entries.
+    base = index.get_run(run_ids[0])
+    arguments = {"base": base, "recipient_ref": "reviewer", "temporal_ref": "edition-a"}
+    head, page = index.comparison_page(**arguments, limit=100)
+    assert page.next_cursor and page.count == 100 and page.total == 128
+    assert exception_run_id not in {entry.run_id for entry in head}
+    for change in (
+        {"base": index.get_run(run_ids[1])},
+        {"recipient_ref": "another-reviewer"},
+        {"temporal_ref": "edition-b"},
+    ):
+        with pytest.raises(run_index.RunIndexCursorError, match="filter_mismatch"):
+            index.comparison_page(**(arguments | change), cursor=page.next_cursor)
+    with pytest.raises(run_index.RunIndexCursorError, match="invalid"):
+        index.comparison_page(**arguments, cursor="100")
+    with pytest.raises(run_index.RunIndexCursorError, match="filter_mismatch"):
+        index.comparison_page(**arguments, cursor=first_page.next_cursor)
+    tail, remaining = index.comparison_page(**arguments, limit=52, cursor=page.next_cursor)
+    assert remaining.count == 28 and remaining.total == 128
+    assert remaining.next_cursor is None
+    assert [entry.run_id for entry in head + tail] == run_ids[1:]
+
+
+def test_run_cursor_binds_filter_and_rejects_changed_generation_rows(tmp_path: Path) -> None:
+    store, core_runs_root, registry_ref = _store_and_registry(tmp_path)
+    run_ids = [
+        _persist_owned_run(store, core_runs_root, registry_ref, marker=f"cursor-stale-{n}")[0]
+        for n in range(3)
+    ]
+    index = RunIndexService(
+        store=store,
+        core_runs_root=core_runs_root,
+        refresh_ttl_seconds=60,
+        max_cached_runs=1,
+    )
+    _, first_page = index.list_runs(limit=1, tenant_id=TENANT_ID, cell_id=CELL_ID)
+    assert first_page.next_cursor is not None
+
+    with pytest.raises(run_index.RunIndexCursorError, match="filter_mismatch"):
+        index.list_runs(
+            limit=1,
+            cursor=first_page.next_cursor,
+            tenant_id=TENANT_ID,
+            cell_id="different-cell",
+        )
+
+    stale_run_id = index._snapshot.ordered_entries[1].run_id
+    assert stale_run_id not in index._snapshot.decoded_cache
+    shutil.rmtree(index._snapshot.entries_by_id[stale_run_id].run_dir)
+    index.refresh(force=True)
+    with pytest.raises(run_index.RunIndexCursorError, match="snapshot_stale"):
+        index.list_runs(
+            limit=1,
+            cursor=first_page.next_cursor,
+            tenant_id=TENANT_ID,
+            cell_id=CELL_ID,
+        )
+
+
+def test_run_cursor_expiry_is_explicit_and_integer_cursor_remains_compatible(
+    tmp_path: Path,
+) -> None:
+    store, core_runs_root, registry_ref = _store_and_registry(tmp_path)
+    for marker in ("cursor-legacy-a", "cursor-legacy-b", "cursor-legacy-c"):
+        _persist_owned_run(store, core_runs_root, registry_ref, marker=marker)
+    index = RunIndexService(
+        store=store,
+        core_runs_root=core_runs_root,
+        refresh_ttl_seconds=60,
+        cursor_snapshot_ttl_seconds=0.1,
+    )
+
+    page_items, first_page = index.list_runs(limit=1, tenant_id=TENANT_ID)
+    assert page_items and first_page.next_cursor is not None
+    legacy_items, legacy_page = index.list_runs(limit=1, cursor="1", tenant_id=TENANT_ID)
+    assert legacy_page.cursor == "1" and legacy_items
+
+    time.sleep(0.12)
+    with pytest.raises(run_index.RunIndexCursorError, match="snapshot_expired"):
+        index.list_runs(limit=1, cursor=first_page.next_cursor, tenant_id=TENANT_ID)
+
+
+def test_expired_run_cursor_cannot_revive_or_prevent_a_new_first_page(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Separate the snapshot cache lifetime from each cursor retention window."""
+    store, root, registry_ref = _store_and_registry(tmp_path)
+    for marker in ("renew-a", "renew-b", "renew-c"):
+        _persist_owned_run(store, root, registry_ref, marker=marker)
+    now = 1000.0
+    monkeypatch.setattr(
+        run_index,
+        "time",
+        SimpleNamespace(monotonic=lambda: now, perf_counter=time.perf_counter),
+    )
+    index = RunIndexService(
+        store=store, core_runs_root=root, refresh_ttl_seconds=60, cursor_snapshot_ttl_seconds=5
+    )
+    _, first = index.list_runs(limit=1, tenant_id=TENANT_ID)
+    old_cursor = first.next_cursor
+    assert old_cursor is not None
+    now += 4
+    index.refresh(force=True)
+    _, continuation = index.list_runs(limit=1, cursor=old_cursor, tenant_id=TENANT_ID)
+    assert continuation.next_cursor is not None
+    now += 2
+    for expired in (old_cursor, continuation.next_cursor):
+        with pytest.raises(run_index.RunIndexCursorError, match="snapshot_expired"):
+            index.list_runs(limit=1, cursor=expired, tenant_id=TENANT_ID)
+    _, fresh = index.list_runs(limit=1, tenant_id=TENANT_ID)
+    assert fresh.next_cursor is not None and fresh.next_cursor != old_cursor
+    _, final = index.list_runs(limit=2, tenant_id=TENANT_ID, cursor=fresh.next_cursor)
+    assert final.count == 2 and final.next_cursor is None
+    with pytest.raises(run_index.RunIndexCursorError, match="snapshot_expired"):
+        index.list_runs(limit=1, tenant_id=TENANT_ID, cursor=old_cursor)
+
+
+def test_run_cursor_rejects_changed_decision_validity_generation(
+    tmp_path: Path, monkeypatch
+) -> None:
+    store, core_runs_root, registry_ref = _store_and_registry(tmp_path)
+    for marker in ("cursor-validity-a", "cursor-validity-b", "cursor-validity-c"):
+        _persist_owned_run(store, core_runs_root, registry_ref, marker=marker)
+    index = RunIndexService(store=store, core_runs_root=core_runs_root, refresh_ttl_seconds=60)
+    _, first_page = index.list_runs(limit=1, tenant_id=TENANT_ID, cell_id=CELL_ID)
+    assert first_page.next_cursor is not None
+
+    monkeypatch.setattr(
+        index._decision_validity_service,
+        "current_projection_generation_ref",
+        lambda: "changed-validity-generation",
+    )
+    with pytest.raises(run_index.RunIndexCursorError, match="snapshot_stale"):
+        index.list_runs(
+            limit=1,
+            cursor=first_page.next_cursor,
+            tenant_id=TENANT_ID,
+            cell_id=CELL_ID,
+        )
+
+
 def test_incremental_refresh_preserves_lru_for_hot_unchanged_runs(tmp_path: Path) -> None:
     store, core_runs_root, registry_ref = _store_and_registry(tmp_path)
     for marker in ("a", "b", "c"):

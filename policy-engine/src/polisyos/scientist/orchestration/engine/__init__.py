@@ -83,6 +83,7 @@ __all__ = [
     "FanOutNode",
     "FanOutResult",
     "FileBudgetLedger",
+    "IndexedPhysicalAttemptStore",
     "MergeConflictPolicy",
     "MetricsExporterHealth",
     "MissingDependencyError",
@@ -527,6 +528,10 @@ _EXPORTS = {
     "FileBudgetLedger": (
         "polisyos.scientist.orchestration.engine.budget_ledger",
         "FileBudgetLedger",
+    ),
+    "IndexedPhysicalAttemptStore": (
+        "polisyos.scientist.orchestration.engine.physical_attempt_store",
+        "IndexedPhysicalAttemptStore",
     ),
     "CircuitBreaker": (
         "polisyos.scientist.orchestration.engine.circuit_breaker",

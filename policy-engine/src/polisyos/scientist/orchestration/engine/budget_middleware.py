@@ -33,6 +33,9 @@ from polisyos.scientist.orchestration.engine.budget_ledger import (
     BudgetLedgerSpendReceipt,
     FileBudgetLedger,
 )
+from polisyos.scientist.orchestration.engine.physical_attempt_store import (
+    IndexedPhysicalAttemptStore,
+)
 
 __all__ = ["BudgetMiddleware"]
 
@@ -60,6 +63,7 @@ class BudgetMiddleware:
         continuation_resource_identity: tuple[int, int, str, int, int] | None = None,
         continuation_snapshot_anchor: tuple[int, str] | None = None,
         invocation_settlement_profile: Literal["single_owner_local_v1"] | None = None,
+        indexed_physical_attempt_store: IndexedPhysicalAttemptStore | None = None,
     ) -> None:
         if invocation_settlement_profile not in (None, "single_owner_local_v1"):
             raise ValueError("budget_invocation_settlement_profile_invalid")
@@ -72,6 +76,20 @@ class BudgetMiddleware:
         ):
             raise ValueError("budget_ledger_continuation_binding_incomplete")
         self._ledger = ledger
+        if (
+            indexed_physical_attempt_store is not None
+            and type(indexed_physical_attempt_store) is not IndexedPhysicalAttemptStore
+        ):
+            raise TypeError("indexed_physical_attempt_store_untyped")
+        if indexed_physical_attempt_store is not None and type(ledger) is not FileBudgetLedger:
+            raise ValueError("indexed_physical_attempt_store_requires_file_ledger")
+        if (
+            indexed_physical_attempt_store is not None
+            and indexed_physical_attempt_store.path
+            != IndexedPhysicalAttemptStore.path_for_ledger(ledger._path)
+        ):
+            raise ValueError("indexed_physical_attempt_store_path_mismatch")
+        self._indexed_physical_attempt_store = indexed_physical_attempt_store
         self._invocation_settlement_profile = invocation_settlement_profile
         if continuation_owner_identity is None and (
             continuation_resource_identity is not None or continuation_snapshot_anchor is not None
@@ -150,9 +168,33 @@ class BudgetMiddleware:
                 return False
             try:
                 self._ledger.continuation_binding()
+                store = self._indexed_physical_store_if_present()
+                if store is not None:
+                    store.verify_ready()
             except (OSError, RuntimeError, TypeError, ValueError):
                 return False
             return True
+
+    @property
+    def indexed_physical_attempt_store(self) -> IndexedPhysicalAttemptStore | None:
+        """Return the explicitly configured or discovered REST sidecar store."""
+        with self._lock:
+            return self._indexed_physical_store_if_present()
+
+    def _indexed_physical_store_if_present(self) -> IndexedPhysicalAttemptStore | None:
+        """Find a prior opt-in sidecar so a scope cannot silently switch backends."""
+        if self._indexed_physical_attempt_store is not None:
+            return self._indexed_physical_attempt_store
+        if type(self._ledger) is not FileBudgetLedger:
+            return None
+        sidecar = IndexedPhysicalAttemptStore.path_for_ledger(self._ledger._path)
+        anchor = IndexedPhysicalAttemptStore.anchor_path_for_ledger(self._ledger._path)
+        if not sidecar.exists():
+            if anchor.exists():
+                raise ValueError("physical_attempt_store_missing_after_selection")
+            return None
+        self._indexed_physical_attempt_store = IndexedPhysicalAttemptStore(sidecar, create=False)
+        return self._indexed_physical_attempt_store
 
     def open_physical_scope(
         self, policy: BudgetLedgerPhysicalAttemptPolicy
@@ -168,7 +210,11 @@ class BudgetMiddleware:
         with self._lock:
             if type(self._ledger) is not FileBudgetLedger:
                 raise RuntimeError("physical_scope_durable_ledger_required")
-            return self._ledger.open_physical_scope(policy)
+            with IndexedPhysicalAttemptStore.owner_lock(self._ledger._path):
+                store = self._indexed_physical_store_if_present()
+                if store is not None and store.get_physical_scope(policy.scope_id) is not None:
+                    raise ValueError("physical_attempt_scope_backend_conflict")
+                return self._ledger.open_physical_scope(policy)
 
     def get_physical_scope(self, scope_id: str) -> BudgetLedgerPhysicalAttemptPolicy | None:
         """Read a selected physical scope from the durable ledger.
@@ -182,7 +228,39 @@ class BudgetMiddleware:
         with self._lock:
             if type(self._ledger) is not FileBudgetLedger:
                 raise RuntimeError("physical_scope_durable_ledger_required")
-            return self._ledger.get_physical_scope(scope_id)
+            with IndexedPhysicalAttemptStore.owner_lock(self._ledger._path):
+                store = self._indexed_physical_store_if_present()
+                if store is not None and store.get_physical_scope(scope_id) is not None:
+                    raise ValueError("physical_attempt_scope_backend_conflict")
+                return self._ledger.get_physical_scope(scope_id)
+
+    def open_indexed_physical_scope(
+        self, policy: BudgetLedgerPhysicalAttemptPolicy
+    ) -> BudgetLedgerPhysicalAttemptPolicy:
+        """Select an immutable scope in the dedicated SQLite attempt store."""
+        with self._lock:
+            if type(self._ledger) is not FileBudgetLedger:
+                raise RuntimeError("physical_scope_durable_ledger_required")
+            with IndexedPhysicalAttemptStore.owner_lock(self._ledger._path):
+                store = self._indexed_physical_store_if_present()
+                if store is None:
+                    raise RuntimeError("indexed_physical_attempt_store_required")
+                if self._ledger.get_physical_scope(policy.scope_id) is not None:
+                    raise ValueError("physical_attempt_scope_backend_conflict")
+                return store.open_physical_scope(policy)
+
+    def get_indexed_physical_scope(self, scope_id: str) -> BudgetLedgerPhysicalAttemptPolicy | None:
+        """Read a policy only when its immutable backend is the SQLite sidecar."""
+        with self._lock:
+            if type(self._ledger) is not FileBudgetLedger:
+                raise RuntimeError("physical_scope_durable_ledger_required")
+            with IndexedPhysicalAttemptStore.owner_lock(self._ledger._path):
+                store = self._indexed_physical_store_if_present()
+                if store is None:
+                    raise RuntimeError("indexed_physical_attempt_store_required")
+                if self._ledger.get_physical_scope(scope_id) is not None:
+                    raise ValueError("physical_attempt_scope_backend_conflict")
+                return store.get_physical_scope(scope_id)
 
     def physical_attempt_authorizer(
         self, policy: BudgetLedgerPhysicalAttemptPolicy
@@ -215,6 +293,62 @@ class BudgetMiddleware:
             if type(self._ledger) is not FileBudgetLedger:
                 raise RuntimeError("physical_scope_durable_ledger_required")
             return self._ledger.physical_health_attempt_authorizer(policy)
+
+    def indexed_physical_attempt_authorizer(
+        self, policy: BudgetLedgerPhysicalAttemptPolicy
+    ) -> BudgetLedgerPhysicalAttemptAuthorizer:
+        """Bind a SQLite data-scope admission callback with the ledger contract."""
+        return self._indexed_physical_attempt_authorizer(policy, purpose="data")
+
+    def indexed_physical_health_attempt_authorizer(
+        self, policy: BudgetLedgerPhysicalAttemptPolicy
+    ) -> BudgetLedgerPhysicalAttemptAuthorizer:
+        """Bind a SQLite health-scope callback sharing the data attempt ceiling."""
+        return self._indexed_physical_attempt_authorizer(policy, purpose="health")
+
+    def _indexed_physical_attempt_authorizer(
+        self,
+        policy: BudgetLedgerPhysicalAttemptPolicy,
+        *,
+        purpose: Literal["data", "health"],
+    ) -> BudgetLedgerPhysicalAttemptAuthorizer:
+        if type(policy) is not BudgetLedgerPhysicalAttemptPolicy:
+            raise TypeError("physical_attempt_policy_untyped")
+        with self._lock:
+            if type(self._ledger) is not FileBudgetLedger:
+                raise RuntimeError("physical_scope_durable_ledger_required")
+            with IndexedPhysicalAttemptStore.owner_lock(self._ledger._path):
+                store = self._indexed_physical_store_if_present()
+                if store is None:
+                    raise RuntimeError("indexed_physical_attempt_store_required")
+                if store.get_physical_scope(policy.scope_id) != policy:
+                    raise ValueError("physical_attempt_scope_conflict")
+                if self._ledger.get_physical_scope(policy.scope_id) is not None:
+                    raise ValueError("physical_attempt_scope_backend_conflict")
+
+        async def authorize(
+            attempt_id: str,
+            request_digest: str,
+            retryable: bool,
+            logical_request_id: str,
+            operation_binding_digest: str | None = None,
+        ) -> None:
+            import asyncio
+
+            _, created = await asyncio.to_thread(
+                store.reserve_physical_attempt_once,
+                attempt_id,
+                request_digest,
+                policy=policy,
+                logical_request_id=logical_request_id,
+                retryable=retryable,
+                purpose=purpose if policy.scope_binding_sha256 is not None else None,
+                operation_binding_digest=operation_binding_digest,
+            )
+            if not created:
+                raise ValueError("physical_attempt_already_admitted")
+
+        return authorize
 
     def continuation_binding(
         self,

@@ -619,6 +619,9 @@ export type ContextCandidateReading =
 export type ContextCitation =
   RuntimeApiComponents["schemas"]["ContextCitation"];
 
+export type ContextCompletionReading =
+  RuntimeApiComponents["schemas"]["ContextCompletionReading"];
+
 export type ContextLossReading =
   RuntimeApiComponents["schemas"]["ContextLossReading"];
 
@@ -632,6 +635,15 @@ export type ContextSourceClaimCandidateRequest =
 
 export type ContextSourceClaimCandidateResponse =
   RuntimeApiComponents["schemas"]["ContextSourceClaimCandidateResponse"];
+
+export type ContextWindowCitation =
+  RuntimeApiComponents["schemas"]["ContextWindowCitation"];
+
+export type ContextWindowPageResponse =
+  RuntimeApiComponents["schemas"]["ContextWindowPageResponse"];
+
+export type ContextWindowReading =
+  RuntimeApiComponents["schemas"]["ContextWindowReading"];
 
 export type ContinuationBranchInput =
   RuntimeApiComponents["schemas"]["ContinuationBranch-Input"];
@@ -3190,10 +3202,11 @@ export class RuntimeApiClient {
       | "postanova_kmu"
       | "zakonoproekt"
       | "expert_vysnovok"
-      | "analitichna_zapyska";
-    jurisdiction?: string;
+      | "analitichna_zapyska"
+      | null;
+    jurisdiction?: string | null;
     template_version?: string | null;
-    language?: "en" | "uk" | "uk-UA";
+    language?: "en" | "uk" | "uk-UA" | null;
     manifest_profile_sha256?: string | null;
     trust_view?: boolean;
     valid_at?: string | null;
@@ -3922,6 +3935,25 @@ export class RuntimeApiClient {
     const path = `/api/v1/evidence/context-candidates/${encodeURIComponent(String(this.readWireParam(params, "case_id", true)))}/policy-target`;
     const query = undefined;
     return this.request<PolicyTargetContextLocalReading>(
+      "GET",
+      path,
+      query,
+      undefined,
+      undefined,
+    );
+  }
+
+  async readEvidenceContextWindows(params: {
+    case_id: string;
+    cursor?: string | null;
+    limit?: number | null;
+  }): Promise<ContextWindowPageResponse> {
+    const path = `/api/v1/evidence/context-candidates/${encodeURIComponent(String(this.readWireParam(params, "case_id", true)))}/windows`;
+    const query = this.buildQuery({
+      ["cursor"]: this.readWireParam(params, "cursor"),
+      ["limit"]: this.readWireParam(params, "limit"),
+    });
+    return this.request<ContextWindowPageResponse>(
       "GET",
       path,
       query,

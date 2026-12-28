@@ -624,6 +624,15 @@ export class RuntimeApiClient {
     return this.request("GET", path, query, undefined, undefined);
   }
 
+  async readEvidenceContextWindows(params) {
+    const path = `/api/v1/evidence/context-candidates/${encodeURIComponent(String(this.readWireParam(params, "case_id", true)))}/windows`;
+    const query = this.buildQuery({
+      ["cursor"]: this.readWireParam(params, "cursor"),
+      ["limit"]: this.readWireParam(params, "limit"),
+    });
+    return this.request("GET", path, query, undefined, undefined);
+  }
+
   async listSelectedSourceClaims() {
     const path = `/api/v1/evidence/source-claims`;
     const query = undefined;

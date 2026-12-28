@@ -342,7 +342,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** Render Bureaucratic Artifact */
+    /**
+     * Render Bureaucratic Artifact
+     * @description The request must explicitly select genre, jurisdiction and language. The current template catalog supports the UA jurisdiction only; omitted fields are rejected even though the shared request DTO keeps legacy defaults for non-route callers.
+     */
     post: operations["render_bureaucratic_artifact"];
     delete?: never;
     options?: never;
@@ -1638,6 +1641,29 @@ export interface paths {
      * @description Persist one user-entered typed assertion against its current exact citation.
      */
     post: operations["materialize_evidence_source_claim_candidate"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/evidence/context-candidates/{case_id}/windows": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Read Evidence Context Windows
+     * @description Read a bounded page, reopening the exact case and current source rights.
+     *
+     *     Unresolved keys are case-declared fragment identifiers, not source contents.
+     *     Their complete ordered list is available only to this configured case reader.
+     */
+    get: operations["read_evidence_context_windows"];
+    put?: never;
+    post?: never;
     delete?: never;
     options?: never;
     head?: never;
@@ -5146,6 +5172,11 @@ export interface components {
       auth_session_revision?: string | null;
       /** Cell Id */
       cell_id?: string | null;
+      /**
+       * Control Actor Ref
+       * @description Opaque stable reference to this verified control-plane actor.
+       */
+      control_actor_ref?: string | null;
       /** Display Name */
       display_name: string;
       /** Feature Overrides */
@@ -9196,6 +9227,7 @@ export interface components {
        * @default []
        */
       citations: components["schemas"]["ContextCitation"][];
+      completion?: components["schemas"]["ContextCompletionReading"] | null;
       /** Context Sha256 */
       context_sha256?: string | null;
       /** Explanation */
@@ -9238,6 +9270,26 @@ export interface components {
       source_id: string;
       /** Source Type */
       source_type: string | null;
+    };
+    /**
+     * ContextCompletionReading
+     * @description Provider termination and a separate comparison to the reopened request limit.
+     */
+    ContextCompletionReading: {
+      /**
+       * Ceiling
+       * @enum {string}
+       */
+      ceiling: "at" | "below" | "above" | "unknown";
+      /** Empty */
+      empty: boolean;
+      /**
+       * Finish Reason
+       * @enum {string}
+       */
+      finish_reason: "stop" | "length" | "other" | "missing";
+      /** Max Completion Tokens */
+      max_completion_tokens: number;
     };
     /**
      * ContextLossReading
@@ -9354,6 +9406,95 @@ export interface components {
        * @constant
        */
       status: "candidate_unverified";
+    };
+    /**
+     * ContextWindowCitation
+     * @description A local citation mapped to the declared case fragment and requirement.
+     */
+    ContextWindowCitation: {
+      citation: components["schemas"]["ContextCitation"];
+      /** Requirement Id */
+      requirement_id: string;
+      /**
+       * Role
+       * @enum {string}
+       */
+      role: "assertion" | "exception" | "objection";
+      /** Source Key */
+      source_key: string;
+    };
+    /**
+     * ContextWindowPageResponse
+     * @description Scoped page of candidate windows or unresolved case fragment keys.
+     */
+    ContextWindowPageResponse: {
+      /**
+       * Authoritative For
+       * @default []
+       */
+      authoritative_for: unknown[];
+      /**
+       * Coverage Scope
+       * @default declared_fragments_only
+       * @constant
+       */
+      coverage_scope: "declared_fragments_only";
+      /** Covered Fragments */
+      covered_fragments: number;
+      /** Expected Fragments */
+      expected_fragments: number;
+      /** Maximum Reserved Usd */
+      maximum_reserved_usd: string | null;
+      /** Next Cursor */
+      next_cursor?: string | null;
+      /** Page Byte Limit */
+      page_byte_limit: number;
+      /**
+       * Page Kind
+       * @enum {string}
+       */
+      page_kind: "windows" | "unresolved";
+      /** Page Limit */
+      page_limit: number;
+      /** Page Start */
+      page_start: number;
+      /** Reason */
+      reason?: string | null;
+      /**
+       * Status
+       * @enum {string}
+       */
+      status: "candidate_unverified" | "blocked";
+      /** Total Windows */
+      total_windows: number;
+      /** Unresolved Count */
+      unresolved_count: number;
+      /**
+       * Unresolved Source Keys
+       * @default []
+       */
+      unresolved_source_keys: string[];
+      /** Verified Billed Usd */
+      verified_billed_usd?: string | null;
+      /**
+       * Windows
+       * @default []
+       */
+      windows: components["schemas"]["ContextWindowReading"][];
+    };
+    /**
+     * ContextWindowReading
+     * @description One separately produced candidate and its independently reopened citations.
+     */
+    ContextWindowReading: {
+      audit: components["schemas"]["ContextModelAudit"];
+      /** Citations */
+      citations: components["schemas"]["ContextWindowCitation"][];
+      completion?: components["schemas"]["ContextCompletionReading"] | null;
+      /** Explanation */
+      explanation: string;
+      /** Window Index */
+      window_index: number;
     };
     /**
      * ContinuationBranch
@@ -18005,6 +18146,11 @@ export interface components {
       record_mode?: boolean;
       replay_selected_ref?: components["schemas"]["ArtifactRef-Input"] | null;
       /**
+       * Rest Page Json Bytes
+       * @description Optional decoded JSON byte limit per REST page. The runtime may lower this value to its selected host profile and never accepts a request above that ceiling.
+       */
+      rest_page_json_bytes?: number | null;
+      /**
        * Source
        * @default dashboard
        */
@@ -18530,11 +18676,20 @@ export interface components {
         | "approved"
         | "stopped_budget"
         | "stopped_no_delta"
+        | "stopped_iteration_limit"
+        | "stopped_cancelled"
         | "stopped_guardrail";
       state_ref?: components["schemas"]["ArtifactRef-Output"] | null;
       /** Stop Reason */
       stop_reason?:
-        | ("approved" | "budget_exhausted" | "no_delta" | "guardrail_violation")
+        | (
+            | "approved"
+            | "budget_exhausted"
+            | "no_delta"
+            | "iteration_limit"
+            | "cancelled"
+            | "guardrail_violation"
+          )
         | null;
     };
     JsonValue: unknown;
@@ -18893,11 +19048,8 @@ export interface components {
        * @default
        */
       hallucination_flags_json: string;
-      /**
-       * Jurisdiction
-       * @default UA
-       */
-      jurisdiction: string;
+      /** Jurisdiction */
+      jurisdiction?: string | null;
       /**
        * Legal Unit Subtype
        * @default
@@ -35439,14 +35591,20 @@ export interface operations {
       query?: {
         /** @description HTML provides a draft. PDF and DOCX return an availability problem. */
         format?: "html" | "pdf" | "docx";
+        /** @description Explicit legacy document genre required for export. */
         genre?:
-          | "postanova_kmu"
-          | "zakonoproekt"
-          | "expert_vysnovok"
-          | "analitichna_zapyska";
-        jurisdiction?: string;
+          | (
+              | "postanova_kmu"
+              | "zakonoproekt"
+              | "expert_vysnovok"
+              | "analitichna_zapyska"
+            )
+          | null;
+        /** @description Explicit jurisdiction; currently only UA templates are available. */
+        jurisdiction?: string | null;
         template_version?: string | null;
-        language?: "en" | "uk" | "uk-UA";
+        /** @description Explicit document language required for export. */
+        language?: ("en" | "uk" | "uk-UA") | null;
         /** @description Optional exact manifest profile. Supply at most once; repeated values are ambiguous and rejected. */
         manifest_profile_sha256?: string | null;
         trust_view?: boolean;
@@ -35481,7 +35639,7 @@ export interface operations {
           "application/json": components["schemas"]["BureaucraticExportResponse"];
         };
       };
-      /** @description Malformed request payload or parameters. */
+      /** @description Explicit genre, jurisdiction and language are required; the legacy bureaucratic templates currently support the UA jurisdiction only. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -35592,7 +35750,7 @@ export interface operations {
           "application/json": components["schemas"]["BureaucraticRenderResponse"];
         };
       };
-      /** @description Malformed request payload or parameters. */
+      /** @description Explicit genre, jurisdiction and language are required; the current bureaucratic template catalog supports the UA jurisdiction only. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -38468,7 +38626,10 @@ export interface operations {
   trigger_lex_pipeline: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description One durable operation intent key is required for this Lex trigger. The legacy X-Idempotency-Key remains accepted for compatibility. */
+        "Idempotency-Key"?: string | null;
+      };
       path?: never;
       cookie?: never;
     };
@@ -40419,7 +40580,7 @@ export interface operations {
     parameters: {
       query?: never;
       header?: {
-        /** @description Optional durable intent key for a new ordinary data-snapshot workflow. */
+        /** @description One durable intent key is required for every workflow launch, including stress and ordinary data-snapshot runs. Prefer Idempotency-Key; the legacy X-Idempotency-Key remains accepted by the compatibility middleware. */
         "Idempotency-Key"?: string | null;
       };
       path?: never;
@@ -42654,6 +42815,119 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["ContextSourceClaimCandidateResponse"];
+        };
+      };
+      /** @description Malformed request payload or parameters. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authentication is required for this route. */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Authenticated principal cannot access this resource. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested resource does not exist. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Requested representation is not supported for this resource. */
+      406: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["HTTPValidationError"];
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+      /** @description Unexpected runtime API failure. */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+        };
+      };
+    };
+  };
+  read_evidence_context_windows: {
+    parameters: {
+      query?: {
+        cursor?: string | null;
+        limit?: number | null;
+      };
+      header?: never;
+      path: {
+        case_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "authoritative_for": [],
+           *       "coverage_scope": "declared_fragments_only",
+           *       "covered_fragments": 0,
+           *       "expected_fragments": 13,
+           *       "maximum_reserved_usd": "0.02",
+           *       "next_cursor": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+           *       "page_byte_limit": 1048576,
+           *       "page_kind": "unresolved",
+           *       "page_limit": 3,
+           *       "page_start": 0,
+           *       "reason": "context_windows_incomplete_or_stale",
+           *       "status": "blocked",
+           *       "total_windows": 2,
+           *       "unresolved_count": 13,
+           *       "unresolved_source_keys": [
+           *         "fragment-0",
+           *         "fragment-1",
+           *         "fragment-2"
+           *       ],
+           *       "windows": []
+           *     }
+           */
+          "application/json": components["schemas"]["ContextWindowPageResponse"];
         };
       };
       /** @description Malformed request payload or parameters. */

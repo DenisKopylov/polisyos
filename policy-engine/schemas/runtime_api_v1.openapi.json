@@ -4614,6 +4614,19 @@
             ],
             "title": "Cell Id"
           },
+          "control_actor_ref": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque stable reference to this verified control-plane actor.",
+            "title": "Control Actor Ref"
+          },
           "display_name": {
             "title": "Display Name",
             "type": "string"
@@ -13914,6 +13927,16 @@
             "title": "Citations",
             "type": "array"
           },
+          "completion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextCompletionReading"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "context_sha256": {
             "anyOf": [
               {
@@ -14057,6 +14080,49 @@
           "grant_event_sha256"
         ],
         "title": "ContextCitation",
+        "type": "object"
+      },
+      "ContextCompletionReading": {
+        "additionalProperties": false,
+        "description": "Provider termination and a separate comparison to the reopened request limit.",
+        "properties": {
+          "ceiling": {
+            "enum": [
+              "at",
+              "below",
+              "above",
+              "unknown"
+            ],
+            "title": "Ceiling",
+            "type": "string"
+          },
+          "empty": {
+            "title": "Empty",
+            "type": "boolean"
+          },
+          "finish_reason": {
+            "enum": [
+              "stop",
+              "length",
+              "other",
+              "missing"
+            ],
+            "title": "Finish Reason",
+            "type": "string"
+          },
+          "max_completion_tokens": {
+            "exclusiveMinimum": 0.0,
+            "title": "Max Completion Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "finish_reason",
+          "empty",
+          "max_completion_tokens",
+          "ceiling"
+        ],
+        "title": "ContextCompletionReading",
         "type": "object"
       },
       "ContextLossReading": {
@@ -14386,6 +14452,219 @@
           "candidate_ref"
         ],
         "title": "ContextSourceClaimCandidateResponse",
+        "type": "object"
+      },
+      "ContextWindowCitation": {
+        "additionalProperties": false,
+        "description": "A local citation mapped to the declared case fragment and requirement.",
+        "properties": {
+          "citation": {
+            "$ref": "#/components/schemas/ContextCitation"
+          },
+          "requirement_id": {
+            "title": "Requirement Id",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "assertion",
+              "exception",
+              "objection"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "source_key": {
+            "title": "Source Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_key",
+          "requirement_id",
+          "role",
+          "citation"
+        ],
+        "title": "ContextWindowCitation",
+        "type": "object"
+      },
+      "ContextWindowPageResponse": {
+        "additionalProperties": false,
+        "description": "Scoped page of candidate windows or unresolved case fragment keys.",
+        "properties": {
+          "authoritative_for": {
+            "default": [],
+            "maxItems": 0,
+            "minItems": 0,
+            "title": "Authoritative For",
+            "type": "array"
+          },
+          "coverage_scope": {
+            "const": "declared_fragments_only",
+            "default": "declared_fragments_only",
+            "title": "Coverage Scope",
+            "type": "string"
+          },
+          "covered_fragments": {
+            "title": "Covered Fragments",
+            "type": "integer"
+          },
+          "expected_fragments": {
+            "title": "Expected Fragments",
+            "type": "integer"
+          },
+          "maximum_reserved_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maximum Reserved Usd"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "page_byte_limit": {
+            "title": "Page Byte Limit",
+            "type": "integer"
+          },
+          "page_kind": {
+            "enum": [
+              "windows",
+              "unresolved"
+            ],
+            "title": "Page Kind",
+            "type": "string"
+          },
+          "page_limit": {
+            "title": "Page Limit",
+            "type": "integer"
+          },
+          "page_start": {
+            "title": "Page Start",
+            "type": "integer"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "status": {
+            "enum": [
+              "candidate_unverified",
+              "blocked"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "total_windows": {
+            "title": "Total Windows",
+            "type": "integer"
+          },
+          "unresolved_count": {
+            "title": "Unresolved Count",
+            "type": "integer"
+          },
+          "unresolved_source_keys": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Unresolved Source Keys",
+            "type": "array"
+          },
+          "verified_billed_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verified Billed Usd"
+          },
+          "windows": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ContextWindowReading"
+            },
+            "title": "Windows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "status",
+          "expected_fragments",
+          "covered_fragments",
+          "unresolved_count",
+          "total_windows",
+          "page_kind",
+          "page_start",
+          "page_limit",
+          "page_byte_limit",
+          "maximum_reserved_usd"
+        ],
+        "title": "ContextWindowPageResponse",
+        "type": "object"
+      },
+      "ContextWindowReading": {
+        "additionalProperties": false,
+        "description": "One separately produced candidate and its independently reopened citations.",
+        "properties": {
+          "audit": {
+            "$ref": "#/components/schemas/ContextModelAudit"
+          },
+          "citations": {
+            "items": {
+              "$ref": "#/components/schemas/ContextWindowCitation"
+            },
+            "title": "Citations",
+            "type": "array"
+          },
+          "completion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextCompletionReading"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "explanation": {
+            "title": "Explanation",
+            "type": "string"
+          },
+          "window_index": {
+            "title": "Window Index",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "window_index",
+          "explanation",
+          "citations",
+          "audit"
+        ],
+        "title": "ContextWindowReading",
         "type": "object"
       },
       "ContinuationBranch-Input": {
@@ -35033,6 +35312,19 @@
               }
             ]
           },
+          "rest_page_json_bytes": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional decoded JSON byte limit per REST page. The runtime may lower this value to its selected host profile and never accepts a request above that ceiling.",
+            "title": "Rest Page Json Bytes"
+          },
           "source": {
             "default": "dashboard",
             "title": "Source",
@@ -36103,6 +36395,8 @@
               "approved",
               "stopped_budget",
               "stopped_no_delta",
+              "stopped_iteration_limit",
+              "stopped_cancelled",
               "stopped_guardrail"
             ],
             "title": "State",
@@ -36125,6 +36419,8 @@
                   "approved",
                   "budget_exhausted",
                   "no_delta",
+                  "iteration_limit",
+                  "cancelled",
                   "guardrail_violation"
                 ],
                 "type": "string"
@@ -36794,9 +37090,15 @@
             "type": "string"
           },
           "jurisdiction": {
-            "default": "UA",
-            "title": "Jurisdiction",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Jurisdiction"
           },
           "legal_unit_subtype": {
             "default": "",
@@ -41570,14 +41872,14 @@
           },
           "max_iterations": {
             "default": 3,
-            "maximum": 10.0,
+            "maximum": 9007199254740991.0,
             "minimum": 1.0,
             "title": "Max Iterations",
             "type": "integer"
           },
           "max_parallel_models": {
             "default": 1,
-            "maximum": 16.0,
+            "maximum": 9007199254740991.0,
             "minimum": 1.0,
             "title": "Max Parallel Models",
             "type": "integer"
@@ -77022,30 +77324,46 @@
             }
           },
           {
+            "description": "Explicit legacy document genre required for export.",
             "in": "query",
             "name": "genre",
             "required": false,
             "schema": {
-              "default": "postanova_kmu",
-              "enum": [
-                "postanova_kmu",
-                "zakonoproekt",
-                "expert_vysnovok",
-                "analitichna_zapyska"
+              "anyOf": [
+                {
+                  "enum": [
+                    "postanova_kmu",
+                    "zakonoproekt",
+                    "expert_vysnovok",
+                    "analitichna_zapyska"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
               ],
-              "title": "Genre",
-              "type": "string"
+              "description": "Explicit legacy document genre required for export.",
+              "title": "Genre"
             }
           },
           {
+            "description": "Explicit jurisdiction; currently only UA templates are available.",
             "in": "query",
             "name": "jurisdiction",
             "required": false,
             "schema": {
-              "default": "ua",
-              "minLength": 1,
-              "title": "Jurisdiction",
-              "type": "string"
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Explicit jurisdiction; currently only UA templates are available.",
+              "title": "Jurisdiction"
             }
           },
           {
@@ -77065,18 +77383,26 @@
             }
           },
           {
+            "description": "Explicit document language required for export.",
             "in": "query",
             "name": "language",
             "required": false,
             "schema": {
-              "default": "uk",
-              "enum": [
-                "en",
-                "uk",
-                "uk-UA"
+              "anyOf": [
+                {
+                  "enum": [
+                    "en",
+                    "uk",
+                    "uk-UA"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
               ],
-              "title": "Language",
-              "type": "string"
+              "description": "Explicit document language required for export.",
+              "title": "Language"
             }
           },
           {
@@ -77254,7 +77580,7 @@
                 }
               }
             },
-            "description": "Malformed request payload or parameters."
+            "description": "Explicit genre, jurisdiction and language are required; the legacy bureaucratic templates currently support the UA jurisdiction only."
           },
           "401": {
             "content": {
@@ -77452,6 +77778,7 @@
     },
     "/api/v1/artifacts/{packet_id}/render": {
       "post": {
+        "description": "The request must explicitly select genre, jurisdiction and language. The current template catalog supports the UA jurisdiction only; omitted fields are rejected even though the shared request DTO keeps legacy defaults for non-route callers.",
         "operationId": "render_bureaucratic_artifact",
         "parameters": [
           {
@@ -77612,7 +77939,7 @@
                 }
               }
             },
-            "description": "Malformed request payload or parameters."
+            "description": "Explicit genre, jurisdiction and language are required; the current bureaucratic template catalog supports the UA jurisdiction only."
           },
           "401": {
             "content": {
@@ -78988,6 +79315,7 @@
                         "default_locale": "en",
                         "max_nl_iterations": 10,
                         "max_parallel_models": 16,
+                        "nl_resource_edition": "policyos.nl.resource.v1",
                         "supported_locales": [
                           "en",
                           "uk"
@@ -87368,6 +87696,28 @@
     "/api/v1/control/lex/trigger": {
       "post": {
         "operationId": "trigger_lex_pipeline",
+        "parameters": [
+          {
+            "description": "One durable operation intent key is required for this Lex trigger. The legacy X-Idempotency-Key remains accepted for compatibility.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "One durable operation intent key is required for this Lex trigger. The legacy X-Idempotency-Key remains accepted for compatibility.",
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -91849,20 +92199,22 @@
         "operationId": "launch_run",
         "parameters": [
           {
-            "description": "Optional durable intent key for a new ordinary data-snapshot workflow.",
+            "description": "One durable intent key is required for every workflow launch, including stress and ordinary data-snapshot runs. Prefer Idempotency-Key; the legacy X-Idempotency-Key remains accepted by the compatibility middleware.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
             "schema": {
               "anyOf": [
                 {
+                  "maxLength": 128,
+                  "minLength": 1,
                   "type": "string"
                 },
                 {
                   "type": "null"
                 }
               ],
-              "description": "Optional durable intent key for a new ordinary data-snapshot workflow.",
+              "description": "One durable intent key is required for every workflow launch, including stress and ordinary data-snapshot runs. Prefer Idempotency-Key; the legacy X-Idempotency-Key remains accepted by the compatibility middleware.",
               "title": "Idempotency-Key"
             }
           }
@@ -99892,6 +100244,289 @@
         "x-polisyos-resource-binding": {
           "allow_empty_body": true,
           "resource_kind": "runtime.evidence.context_candidate.create",
+          "source": "tenant_collection"
+        }
+      }
+    },
+    "/api/v1/evidence/context-candidates/{case_id}/windows": {
+      "get": {
+        "description": "Read a bounded page, reopening the exact case and current source rights.\n\nUnresolved keys are case-declared fragment identifiers, not source contents.\nTheir complete ordered list is available only to this configured case reader.",
+        "operationId": "read_evidence_context_windows",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[A-Za-z0-9_-]{43}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "authoritative_for": [],
+                  "coverage_scope": "declared_fragments_only",
+                  "covered_fragments": 0,
+                  "expected_fragments": 13,
+                  "maximum_reserved_usd": "0.02",
+                  "next_cursor": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                  "page_byte_limit": 1048576,
+                  "page_kind": "unresolved",
+                  "page_limit": 3,
+                  "page_start": 0,
+                  "reason": "context_windows_incomplete_or_stale",
+                  "status": "blocked",
+                  "total_windows": 2,
+                  "unresolved_count": 13,
+                  "unresolved_source_keys": [
+                    "fragment-0",
+                    "fragment-1",
+                    "fragment-2"
+                  ],
+                  "windows": []
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ContextWindowPageResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Malformed request payload or parameters.",
+                    "value": {
+                      "code": "bad_request",
+                      "detail": "bad_request while processing request.",
+                      "error": "bad_request",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/windows",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 400,
+                      "status_code": 400,
+                      "title": "Bad request",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Malformed request payload or parameters."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authentication is required for this route.",
+                    "value": {
+                      "code": "unauthorized",
+                      "detail": "unauthorized while processing request.",
+                      "error": "unauthorized",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/windows",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 401,
+                      "status_code": 401,
+                      "title": "Unauthorized",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authentication is required for this route."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authenticated principal cannot access this resource.",
+                    "value": {
+                      "code": "forbidden",
+                      "detail": "forbidden while processing request.",
+                      "error": "forbidden",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/windows",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 403,
+                      "status_code": 403,
+                      "title": "Forbidden",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authenticated principal cannot access this resource."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested resource does not exist.",
+                    "value": {
+                      "code": "not_found",
+                      "detail": "not_found while processing request.",
+                      "error": "not_found",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/windows",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 404,
+                      "status_code": 404,
+                      "title": "Not found",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested resource does not exist."
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested representation is not supported for this resource.",
+                    "value": {
+                      "code": "not_acceptable",
+                      "detail": "not_acceptable while processing request.",
+                      "error": "not_acceptable",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/windows",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 406,
+                      "status_code": 406,
+                      "title": "Not acceptable",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested representation is not supported for this resource."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              },
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Request validation failed.",
+                    "value": {
+                      "code": "request_validation_failed",
+                      "detail": "request_validation_failed while processing request.",
+                      "error": "request_validation_failed",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/windows",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 422,
+                      "status_code": 422,
+                      "title": "Request validation failed",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Unexpected runtime API failure.",
+                    "value": {
+                      "code": "internal_error",
+                      "detail": "internal_error while processing request.",
+                      "error": "internal_error",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/windows",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 500,
+                      "status_code": 500,
+                      "title": "Internal error",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Unexpected runtime API failure."
+          }
+        },
+        "summary": "Read Evidence Context Windows",
+        "tags": [
+          "runtime-evidence"
+        ],
+        "x-polisyos-action-permission": "runs.review",
+        "x-polisyos-resource-binding": {
+          "allow_empty_body": true,
+          "resource_kind": "runtime.evidence.context_candidate.read",
           "source": "tenant_collection"
         }
       }

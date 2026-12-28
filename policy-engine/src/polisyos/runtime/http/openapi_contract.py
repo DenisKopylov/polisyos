@@ -20,6 +20,7 @@ from polisyos.core.contracts import (
     ARTIFACT_PREVIEW_MAX_BYTES,
     MAX_NL_ITERATIONS,
     MAX_PARALLEL_MODELS,
+    NL_RESOURCE_EDITION_V1,
     CapabilityDiscoveryResponse,
     DecisionValidityStatus,
     EpochValidityBatchReceipt,
@@ -6130,6 +6131,7 @@ _SUCCESS_EXAMPLES_BY_OPERATION: dict[
         "workspaces": [],
         "features": [],
         "constraints": {
+            "nl_resource_edition": NL_RESOURCE_EDITION_V1,
             "max_parallel_models": MAX_PARALLEL_MODELS,
             "max_nl_iterations": MAX_NL_ITERATIONS,
             "artifact_preview_max_bytes": ARTIFACT_PREVIEW_MAX_BYTES,

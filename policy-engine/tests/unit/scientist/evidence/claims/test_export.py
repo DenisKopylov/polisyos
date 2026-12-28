@@ -7,12 +7,18 @@ import pytest
 from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.scientist.evidence.claims.export import (
     ClaimExportAudience,
+    ClaimLedgerExport,
     _blocked_claim_summary,
     _claim_ledger_summary,
+    _claim_publication_ready,
     _format_resolved_claim_ledger,
     _legacy_claim_ledger_export_status,
 )
-from polisyos.scientist.evidence.claims.head_index import ClaimBridgePendingProjection
+from polisyos.scientist.evidence.claims.head_index import (
+    ClaimBridgePendingProjection,
+    ClaimBridgePendingStatement,
+    PersistedClaimBridgePending,
+)
 from polisyos.scientist.evidence.claims.lifecycle import (
     AppendOnlyClaimLedger,
     ClaimLifecycleAction,
@@ -62,6 +68,120 @@ def _claim(
         evidence_refs=[_ref("1")],
         blocked_reasons=["blocked"] if publishability is ClaimPublishability.BLOCKED else [],
     )
+
+
+@pytest.mark.parametrize("audience", list(ClaimExportAudience))
+@pytest.mark.parametrize(
+    ("epoch_ids", "batch_refs", "expected_pending"),
+    [
+        ((), (), False),
+        (("epoch-batch-a",), (), True),
+        (("epoch-batch-a",), (_ref("2"),), True),
+        ((), (_ref("2"),), True),
+    ],
+)
+def test_epoch_pending_is_exported_and_keeps_publication_limited(
+    audience: ClaimExportAudience,
+    epoch_ids: tuple[str, ...],
+    batch_refs: tuple[ArtifactRef, ...],
+    expected_pending: bool,
+) -> None:
+    ledger = AppendOnlyClaimLedger(
+        run_id="run_export",
+        current_claims=[_claim("claim_public", publishability=ClaimPublishability.PUBLISHABLE)],
+    )
+    projection = ClaimBridgePendingProjection(
+        unmaterialized_batch_receipt_refs=batch_refs,
+        epoch_pending_batch_ids=epoch_ids,
+        unresolved_mapping=expected_pending,
+        completed_batch_denominator_established=True,
+    )
+
+    report = _format_resolved_claim_ledger(ledger, audience=audience, pending_projection=projection)
+    # The consumer sees the same limited/current decision after serialization.
+    report = ClaimLedgerExport.model_validate_json(report.model_dump_json())
+
+    assert report.metadata.get("epoch_pending_batch_ids", []) == list(epoch_ids)
+    assert ("epoch_pending_batch_ids" in report.metadata) is bool(epoch_ids)
+    assert report.metadata["pending_batch_receipt_refs"] == [
+        str(ref.artifact_id) for ref in batch_refs
+    ]
+    assert report.metadata["pending_receipt_refs"] == []
+    assert report.metadata["claim_bridge_pending"] is expected_pending
+    assert report.metadata["claim_currentness"] == (
+        "not_established" if expected_pending else "current"
+    )
+    assert report.metadata["pending_mapping_unresolved"] is expected_pending
+    assert report.claims[0].visible is not (
+        audience is ClaimExportAudience.PUBLIC and expected_pending
+    )
+    assert report.omitted_claim_ids == (
+        ["claim_public"] if audience is ClaimExportAudience.PUBLIC and expected_pending else []
+    )
+    assert _claim_publication_ready(
+        {ClaimPublishability.PUBLISHABLE.value: 1},
+        claim_currentness=report.metadata["claim_currentness"],
+        claim_bridge_pending=report.metadata["claim_bridge_pending"],
+        require_current_head=True,
+    ) is (not expected_pending)
+
+
+def test_epoch_pending_composes_with_existing_bridge_pending_and_blocked_claims() -> None:
+    ledger = AppendOnlyClaimLedger(
+        run_id="run_export",
+        current_claims=[
+            _claim("claim_public", publishability=ClaimPublishability.PUBLISHABLE),
+            _claim("claim_blocked", publishability=ClaimPublishability.BLOCKED),
+        ],
+    )
+    pending_ref, receipt_ref, packet_ref, mapping_ref, other_receipt = (
+        _ref("1"),
+        _ref("2"),
+        _ref("3"),
+        _ref("4"),
+        _ref("5"),
+    )
+    pending = PersistedClaimBridgePending(
+        pending_ref=pending_ref,
+        pending_content_hash=str(pending_ref.artifact_id),
+        statement=ClaimBridgePendingStatement(
+            batch_receipt_ref=receipt_ref,
+            batch_receipt_content_hash=str(receipt_ref.artifact_id),
+            decision_packet_ref=packet_ref,
+            decision_packet_content_hash=str(packet_ref.artifact_id),
+            requested_query_context_ref=str(_ref("6").artifact_id),
+            target_mapping_ref=mapping_ref,
+            target_mapping_content_hash=str(mapping_ref.artifact_id),
+            ordered_affected_claim_ids=("claim_public",),
+            expected_head_ref=_ref("7"),
+            mapping_status="resolved",
+            limitation_code=None,
+        ),
+    )
+    projection = ClaimBridgePendingProjection(
+        active_pendings=(pending,),
+        unmaterialized_batch_receipt_refs=(other_receipt,),
+        epoch_pending_batch_ids=("epoch-batch-a",),
+        ordered_affected_claim_ids=("claim_public",),
+        unresolved_mapping=True,
+        completed_batch_denominator_established=True,
+    )
+
+    report = _format_resolved_claim_ledger(
+        ledger, audience=ClaimExportAudience.PUBLIC, pending_projection=projection
+    )
+
+    assert report.metadata["pending_receipt_refs"] == [str(pending_ref.artifact_id)]
+    assert report.metadata["pending_batch_receipt_refs"] == [
+        str(receipt_ref.artifact_id),
+        str(other_receipt.artifact_id),
+    ]
+    assert report.metadata["epoch_pending_batch_ids"] == ["epoch-batch-a"]
+    assert report.metadata["claim_bridge_pending"] is True
+    assert report.metadata["claim_currentness"] == "not_established"
+    assert report.blocked_claim_ids == ["claim_blocked"]
+    assert report.omitted_claim_ids == ["claim_public", "claim_blocked"]
+    assert all(not claim.visible for claim in report.claims)
 
 
 def test_reviewer_and_machine_exports_keep_blocked_and_superseded_claims_visible() -> None:

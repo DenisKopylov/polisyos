@@ -255,6 +255,47 @@ def test_unappointed_owner_fails_closed_without_persisting_authority(tmp_path: P
     assert store.iter_artifact_ids() == []
 
 
+def test_unappointed_candidate_producer_returns_selected_manifest_without_root_authority(
+    tmp_path: Path,
+) -> None:
+    from polisyos.scientist.evidence.claims.ledger import _load_claim_ledger
+
+    store = FileSystemCAS(tmp_path / "cas")
+    ledger = _claim_ledger()
+    owner = UnappointedClaimLedgerOwner(store=store)
+
+    ref = owner.persist_candidate_ledger(ledger=ledger)
+    current = owner.resolve_current(owner_key=_owner_key("8"))
+
+    assert ref.manifest_profile_sha256 is not None
+    assert _load_claim_ledger(store, ref) == ledger
+    assert isinstance(current, ClaimLedgerHeadResolutionNonReceipt)
+    assert current.status == "not_established"
+
+
+def test_repository_owner_candidate_and_initial_ledger_refs_are_profile_selected(
+    packet_bound_owner_case,
+) -> None:
+    from polisyos.scientist.evidence.claims.ledger import _load_claim_ledger
+
+    store, owner, _, _, _ = packet_bound_owner_case
+    ledger = _claim_ledger()
+
+    candidate_ref = owner.persist_candidate_ledger(ledger=ledger)
+    preparation = owner.prepare_initial_ledger(
+        base_claims_ref=candidate_ref,
+        source_artifact_refs=(),
+    )
+
+    assert candidate_ref.manifest_profile_sha256 is not None
+    assert _load_claim_ledger(store, candidate_ref) == ledger
+    assert isinstance(preparation, PreparedClaimLedgerInitialization)
+    assert preparation.initial_ledger_ref.manifest_profile_sha256 is not None
+    assert _load_append_only_claim_ledger(
+        store, preparation.initial_ledger_ref
+    ).base_ledger_ref == (candidate_ref)
+
+
 def test_profiled_helper_calls_use_only_registered_record_literals() -> None:
     source_path = Path(head_index_module.__file__)
     tree = ast.parse(source_path.read_text(encoding="utf-8"))
@@ -1721,7 +1762,8 @@ class _FixtureIssuanceVerifier:
                 or "sha256:" + hashlib.sha256(packet_raw).hexdigest()
                 != basis.decision_packet_content_hash
                 or not isinstance(packet, dict)
-                or packet.get("claim_ledger_v2_ref") != str(basis.initial_ledger_ref.artifact_id)
+                or ArtifactRef.model_validate(packet.get("claim_ledger_v2_ref"))
+                != basis.initial_ledger_ref
                 or "sha256:" + hashlib.sha256(initial_raw).hexdigest()
                 != basis.initial_ledger_content_hash
                 or c4_semantic_digest("claim_ledger_root_denominator", denominator)
@@ -1874,7 +1916,7 @@ def test_well_shaped_fake_root_issuance_cannot_be_registered_or_exported(
     packet_ref = store.put_json(
         {
             "schema_version": "fixture.decision-packet.v1",
-            "claim_ledger_v2_ref": str(prepared.initial_ledger_ref.artifact_id),
+            "claim_ledger_v2_ref": prepared.initial_ledger_ref.model_dump(mode="json"),
         },
         ArtifactWriteOptions(
             kind="scientist.decision_packet",
@@ -1934,7 +1976,7 @@ def test_root_inventory_omission_fails_against_independent_owner_snapshot(
     store.put_json(
         {
             "schema_version": "fixture.decision-packet.v1",
-            "claims_ref": str(ledger_ref.artifact_id),
+            "claims_ref": ledger_ref.model_dump(mode="json"),
         },
         ArtifactWriteOptions(
             kind="scientist.decision_packet",
@@ -2027,7 +2069,7 @@ def _initialize_owner_from_ledger(
     packet_ref = store.put_json(
         {
             "schema_version": "fixture.decision-packet.v1",
-            "claim_ledger_v2_ref": str(prepared.initial_ledger_ref.artifact_id),
+            "claim_ledger_v2_ref": prepared.initial_ledger_ref.model_dump(mode="json"),
         },
         ArtifactWriteOptions(
             kind="scientist.decision_packet",
@@ -2044,14 +2086,16 @@ def _initialize_owner_from_ledger(
     return prepared, packet_ref, advanced
 
 
-@dataclass(frozen=True, slots=True)
-class _StaticCompletedBatches:
-    rows: tuple[PersistedEpochValidityBatchEvidence, ...]
+def _static_completed_batches(
+    store: FileSystemCAS,
+    rows: tuple[PersistedEpochValidityBatchEvidence, ...],
+):
+    """Use the real epoch owner's lock with fixed synthetic test evidence."""
+    from polisyos.scientist.validation import DecisionValidityService
 
-    def enumerate_completed_epoch_batch_evidence(
-        self,
-    ) -> tuple[PersistedEpochValidityBatchEvidence, ...]:
-        return self.rows
+    service = DecisionValidityService(store)
+    service._enumerate_completed_epoch_batch_evidence_locked = lambda: rows
+    return service
 
 
 def _verified_batch_for_packet(
@@ -2170,7 +2214,7 @@ def test_fixture_authority_finalizes_generation_zero_and_exports_current(
     packet_ref = store.put_json(
         {
             "schema_version": "fixture.decision-packet.v1",
-            "claim_ledger_v2_ref": str(prepared.initial_ledger_ref.artifact_id),
+            "claim_ledger_v2_ref": prepared.initial_ledger_ref.model_dump(mode="json"),
         },
         ArtifactWriteOptions(
             kind="scientist.decision_packet",
@@ -2319,7 +2363,7 @@ def _unfinalized_packet_owner_case(
     packet_ref = store.put_json(
         {
             "schema_version": "fixture.decision-packet.v1",
-            "claim_ledger_v2_ref": str(prepared.initial_ledger_ref.artifact_id),
+            "claim_ledger_v2_ref": prepared.initial_ledger_ref.model_dump(mode="json"),
         },
         ArtifactWriteOptions(
             kind="scientist.decision_packet",
@@ -2482,7 +2526,7 @@ def test_scoped_initial_root_ignores_packets_outside_tenant_and_cell_scope(
     store_a_other_cell = shared_store.for_tenant("tenant-a", "cell-other")
     foreign_payload = {
         "schema_version": "fixture.decision-packet.v1",
-        "claim_ledger_v2_ref": str(prepared.initial_ledger_ref.artifact_id),
+        "claim_ledger_v2_ref": prepared.initial_ledger_ref.model_dump(mode="json"),
     }
     foreign_b_ref = store_b.put_json(
         {**foreign_payload, "owner": "tenant-b"},
@@ -2622,7 +2666,7 @@ def test_scoped_packet_walk_refuses_ownerless_packet_manifest(
     ownerless_ref = unscoped_store.put_json(
         {
             "schema_version": "fixture.decision-packet.v1",
-            "claim_ledger_v2_ref": str(prepared.initial_ledger_ref.artifact_id),
+            "claim_ledger_v2_ref": prepared.initial_ledger_ref.model_dump(mode="json"),
             "owner": "unscoped-writer",
         },
         ArtifactWriteOptions(
@@ -2729,8 +2773,8 @@ def test_stock_packet_producer_issues_the_exact_claim_root(tmp_path: Path) -> No
     assert (
         snapshot.decision_packet_content_hash == "sha256:" + hashlib.sha256(raw_packet).hexdigest()
     )
-    assert packet["claim_ledger_v2_ref"] == str(
-        snapshot.head.statement.ledger_artifact_ref.artifact_id
+    assert ArtifactRef.model_validate(packet["claim_ledger_v2_ref"]) == (
+        snapshot.head.statement.ledger_artifact_ref
     )
     assert snapshot.ledger.current_claims
     assert isinstance(historical, ClaimLedgerHeadResolutionNonReceipt), historical
@@ -2801,7 +2845,7 @@ def test_selected_packet_view_without_default_packet_refuses_root_issuance(
     secondary_packet_raw = to_canonical_bytes(
         {
             "schema_version": "fixture.decision-packet.v1",
-            "claim_ledger_v2_ref": str(prepared.initial_ledger_ref.artifact_id),
+            "claim_ledger_v2_ref": prepared.initial_ledger_ref.model_dump(mode="json"),
             "view_probe": "selected-packet-view-only",
         },
         CHRONOLOGY_CANON_SPEC,
@@ -3501,7 +3545,7 @@ def test_crash_after_dv_completion_keeps_claim_bridge_pending_public_freeze(
     )
     owner_with_completed = replace(
         owner,
-        completed_batches=_StaticCompletedBatches((evidence,)),
+        completed_batches=_static_completed_batches(store, (evidence,)),
     )
 
     public_b = owner_with_completed.export_current(
@@ -3564,10 +3608,12 @@ def test_verified_epoch_batch_advances_one_closed_head_with_stale_event(
     base_ref = owner.persist_candidate_ledger(ledger=base_ledger)
     prepared = owner.prepare_initial_ledger(base_claims_ref=base_ref, source_artifact_refs=())
     assert isinstance(prepared, PreparedClaimLedgerInitialization)
+    assert base_ref.manifest_profile_sha256 is not None
+    assert prepared.initial_ledger_ref.manifest_profile_sha256 is not None
     packet_ref = store.put_json(
         {
             "schema_version": "fixture.decision-packet.v1",
-            "claim_ledger_v2_ref": str(prepared.initial_ledger_ref.artifact_id),
+            "claim_ledger_v2_ref": prepared.initial_ledger_ref.model_dump(mode="json"),
         },
         ArtifactWriteOptions(
             kind="scientist.decision_packet",
@@ -3680,6 +3726,10 @@ def test_verified_epoch_batch_advances_one_closed_head_with_stale_event(
     assert isinstance(advanced, ClaimLifecycleBridgeAdvanced)
     assert advanced.head_advance.prior_head_ref == initial.new_head.head_ref
     assert advanced.head_advance.new_head.statement.generation == 1
+    assert (
+        advanced.head_advance.new_head.statement.ledger_artifact_ref.manifest_profile_sha256
+        is not None
+    )
     assert advanced.bridge_result.statement.pending_ref.kind == ("scientist.claims.bridge_pending")
     assert denominator.batch_dependency_denominator_ref == receipt.dependency_denominator_ref
     assert denominator.batch_dependency_denominator_ref == "sha256:" + "6" * 64
@@ -4084,7 +4134,7 @@ def test_empty_store_first_batch_requires_verified_initial_head(tmp_path: Path) 
     packet_ref = store.put_json(
         {
             "schema_version": "fixture.decision-packet.v1",
-            "claim_ledger_v2_ref": str(prepared.initial_ledger_ref.artifact_id),
+            "claim_ledger_v2_ref": prepared.initial_ledger_ref.model_dump(mode="json"),
         },
         ArtifactWriteOptions(
             kind="scientist.decision_packet",
@@ -4168,7 +4218,7 @@ def test_crash_after_cas_write_before_head_advance_keeps_old_head_current(
         batch_seed="2",
         targets=((str(dependency.artifact_id), "stale", "crash before pointer CAS"),),
     )
-    owner = replace(owner, completed_batches=_StaticCompletedBatches((batch.evidence,)))
+    owner = replace(owner, completed_batches=_static_completed_batches(store, (batch.evidence,)))
     before_ids = {str(artifact_id) for artifact_id in store.iter_artifact_ids()}
 
     def _conflict_after_candidate_bytes(
@@ -4220,3 +4270,590 @@ def test_crash_after_cas_write_before_head_advance_keeps_old_head_current(
     assert public.metadata["claim_bridge_pending"] is True
     assert public.omitted_claim_ids == ["claim-cas-crash"]
     assert public.claims[0].omission_reason == "claim_bridge_pending"
+
+
+def test_pending_batch_reconciles_new_generation_and_releases_old_freeze(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An intervening owner advance cannot leave a new generation exposed."""
+    store = FileSystemCAS(tmp_path / "cas")
+    dep_a = store.put_bytes(
+        b"shared upstream evidence",
+        ArtifactWriteOptions(
+            kind="fixture.epoch-dependency", media_type="application/octet-stream"
+        ),
+    )
+    dep_b = store.put_bytes(
+        b"other upstream evidence",
+        ArtifactWriteOptions(
+            kind="fixture.epoch-dependency", media_type="application/octet-stream"
+        ),
+    )
+    dep_c = store.put_bytes(
+        b"independent retained evidence",
+        ArtifactWriteOptions(
+            kind="fixture.epoch-dependency", media_type="application/octet-stream"
+        ),
+    )
+    dep_d = store.put_bytes(
+        b"second independent retained evidence",
+        ArtifactWriteOptions(
+            kind="fixture.epoch-dependency", media_type="application/octet-stream"
+        ),
+    )
+    policy = _fixture_policy(store)
+    owner = _RepositoryClaimLedgerOwner(
+        store=store,
+        policy_resolver=_FixturePolicyResolver(policy),
+        root_issuer=_FixtureRootIssuer(store),
+        issuance_verifier=_FixtureIssuanceVerifier(store),
+        head_index_root=tmp_path / "heads",
+        decision_packets=ArtifactStoreDecisionPacketRootRepository(
+            store=store, verifier_provenance_ref=policy.verifier_provenance_ref
+        ),
+        independent_walk=FilesystemArtifactStoreClaimRootWalk(
+            store=store, artifact_root=store.root
+        ),
+    )
+    claims = [
+        ClaimRecord(
+            claim_id=claim_id,
+            run_id="run-generation-race",
+            claim_type=ClaimType.FACTUAL,
+            text=f"Claim {claim_id}",
+            support_status=ClaimSupportStatus.SUPPORTED,
+            publishability=ClaimPublishability.PUBLISHABLE,
+            readiness_level=DecisionReadiness.RESEARCH_ARTIFACT,
+            evidence_refs=refs,
+        )
+        for claim_id, refs in (
+            ("claim-a", [dep_a]),
+            ("claim-b", [dep_a]),
+            ("claim-c", [dep_b]),
+            ("claim-unrelated", [dep_c]),
+            ("claim-still-unrelated", [dep_d]),
+        )
+    ]
+    prepared, packet_ref, initial = _initialize_owner_from_ledger(
+        owner=owner, store=store, ledger=ClaimLedger(run_id="run-generation-race", claims=claims)
+    )
+    batch_a = _verified_batch_for_packet(
+        store=store,
+        ledger_ref=prepared.initial_ledger_ref,
+        packet_ref=packet_ref,
+        batch_seed="a",
+        targets=((str(dep_a.artifact_id), "revoked", "source revoked"),),
+    )
+    batch_b = _verified_batch_for_packet(
+        store=store,
+        ledger_ref=prepared.initial_ledger_ref,
+        packet_ref=packet_ref,
+        batch_seed="b",
+        targets=((str(dep_b.artifact_id), "stale", "unrelated source changed"),),
+    )
+    owner = replace(
+        owner,
+        completed_batches=_static_completed_batches(store, (batch_a.evidence, batch_b.evidence)),
+    )
+    original_freeze = _LockedClaimLedgerHeadCAS.freeze_pending
+    captured: list[ClaimLedgerExport] = []
+    raced = False
+
+    def _freeze_then_advance_other(self, *, owner_key, permit, persist_pending):
+        nonlocal raced
+        frozen = original_freeze(
+            self, owner_key=owner_key, permit=permit, persist_pending=persist_pending
+        )
+        if not raced:
+            raced = True
+            assert isinstance(frozen, tuple)
+            advanced = owner.advance_verified_batch(
+                verified_batch=batch_b, decision_packet_ref=packet_ref
+            )
+            assert isinstance(advanced, ClaimLifecycleBridgeAdvanced)
+            interim = owner.export_current(
+                owner_key=prepared.owner_key, audience=ClaimExportAudience.PUBLIC
+            )
+            assert isinstance(interim, ClaimLedgerExport)
+            captured.append(interim)
+        return frozen
+
+    monkeypatch.setattr(_LockedClaimLedgerHeadCAS, "freeze_pending", _freeze_then_advance_other)
+    conflict = owner.advance_verified_batch(verified_batch=batch_a, decision_packet_ref=packet_ref)
+    assert isinstance(conflict, ClaimLifecycleBridgeNonReceipt)
+    assert conflict.code == "claim_head_conflict"
+    assert conflict.pending is not None
+    assert captured[0].metadata["pending_mapping_unresolved"] is True
+    assert set(captured[0].omitted_claim_ids) == {claim.claim_id for claim in claims}
+    assert all(not claim.visible for claim in captured[0].claims)
+
+    resolver = ClaimDependencyDenominatorResolver.resolve
+
+    def _missing_mapping(self, **kwargs):
+        del self, kwargs
+        return ClaimLifecycleBridgeNonReceipt(code="claim_target_denominator_unresolved")
+
+    monkeypatch.setattr(ClaimDependencyDenominatorResolver, "resolve", _missing_mapping)
+    incomplete = owner.advance_verified_batch(
+        verified_batch=batch_a, decision_packet_ref=packet_ref
+    )
+    assert isinstance(incomplete, ClaimLifecycleBridgeNonReceipt)
+    assert incomplete.code == "claim_target_denominator_unresolved"
+    assert incomplete.pending is not None
+    assert incomplete.pending.statement.mapping_status == "unresolved"
+    limited = owner.export_current(
+        owner_key=prepared.owner_key, audience=ClaimExportAudience.PUBLIC
+    )
+    assert isinstance(limited, ClaimLedgerExport)
+    assert limited.metadata["pending_mapping_unresolved"] is True
+    assert all(not claim.visible for claim in limited.claims)
+    monkeypatch.setattr(ClaimDependencyDenominatorResolver, "resolve", resolver)
+
+    assert batch_a.dependency_denominator is not None
+    foreign_registry = replace(
+        batch_a,
+        dependency_denominator=batch_a.dependency_denominator.model_copy(
+            update={"registry_content_hash": "sha256:" + "0" * 64}
+        ),
+    )
+    refused_registry = owner.advance_verified_batch(
+        verified_batch=foreign_registry, decision_packet_ref=packet_ref
+    )
+    assert isinstance(refused_registry, ClaimLifecycleBridgeNonReceipt)
+    assert refused_registry.code == "claim_target_denominator_unresolved"
+    assert refused_registry.pending is not None
+    assert refused_registry.pending.statement.mapping_status == "unresolved"
+
+    retried = owner.advance_verified_batch(verified_batch=batch_a, decision_packet_ref=packet_ref)
+    assert isinstance(retried, ClaimLifecycleBridgeAdvanced)
+    assert retried.head_advance.prior_head_ref != initial.new_head.head_ref
+    assert retried.bridge_result.statement.ordered_affected_claim_ids == ("claim-a", "claim-b")
+    assert retried.bridge_result.statement.prior_ledger_ref != prepared.initial_ledger_ref
+    public = owner.export_current(owner_key=prepared.owner_key, audience=ClaimExportAudience.PUBLIC)
+    assert isinstance(public, ClaimLedgerExport)
+    assert public.metadata["claim_bridge_pending"] is False
+    assert public.metadata["claim_currentness"] == "current"
+    visible = {claim.claim_id: claim.visible for claim in public.claims}
+    assert visible == {
+        "claim-a": False,
+        "claim-b": False,
+        "claim-c": False,
+        "claim-unrelated": True,
+        "claim-still-unrelated": True,
+    }
+    ledger = _load_append_only_claim_ledger(store, retried.bridge_result.statement.next_ledger_ref)
+    changed = [
+        event.claim_id
+        for event in ledger.events
+        if event.action is not ClaimLifecycleAction.CREATED
+    ]
+    assert changed.count("claim-a") == 1
+    assert changed.count("claim-b") == 1
+    assert changed.count("claim-c") == 1
+    assert "claim-unrelated" not in changed
+
+    owner_scratch = tmp_path / "owner-scratch"
+    owner_scratch.mkdir()
+    small_owner = replace(
+        owner, inventory_scratch_directory=owner_scratch, inventory_scratch_max_bytes=0
+    )
+    unavailable = small_owner.export_current(
+        owner_key=prepared.owner_key, audience=ClaimExportAudience.PUBLIC
+    )
+    assert isinstance(unavailable, ClaimLedgerHeadResolutionNonReceipt)
+    assert list(owner_scratch.iterdir()) == []
+    larger_owner = replace(
+        owner, inventory_scratch_directory=owner_scratch, inventory_scratch_max_bytes=8_388_608
+    )
+    resumed = larger_owner.export_current(
+        owner_key=prepared.owner_key, audience=ClaimExportAudience.PUBLIC
+    )
+    assert isinstance(resumed, ClaimLedgerExport)
+    assert resumed.metadata["claim_currentness"] == "current"
+    assert list(owner_scratch.iterdir()) == []
+
+    # Exercise the production service as a separate reader after two advances.
+    # Its lookup must target the current ledger rather than the packet genesis.
+    from polisyos.scientist.governance.continuous.lifecycle_bridge import (
+        EpochClaimLifecycleBridgeService,
+    )
+
+    batch_c = _verified_batch_for_packet(
+        store=store,
+        ledger_ref=prepared.initial_ledger_ref,
+        packet_ref=packet_ref,
+        batch_seed="c",
+        targets=((str(dep_c.artifact_id), "stale", "later source changed"),),
+    )
+
+    @dataclass(frozen=True)
+    class _OneBatch:
+        def resolve_completed_epoch_batch_evidence(self, *, batch_receipt_ref):
+            assert batch_receipt_ref == batch_c.evidence.batch_receipt_ref
+            return batch_c.evidence
+
+    owner = replace(
+        owner,
+        completed_batches=_static_completed_batches(
+            store, (batch_a.evidence, batch_b.evidence, batch_c.evidence)
+        ),
+    )
+    assert batch_c.dependency_denominator is not None
+    _persist_claim_bridge_pending(
+        store=store,
+        statement=ClaimBridgePendingStatement(
+            batch_receipt_ref=batch_c.evidence.batch_receipt_ref,
+            batch_receipt_content_hash=batch_c.evidence.batch_receipt_content_hash,
+            decision_packet_ref=packet_ref,
+            decision_packet_content_hash=str(packet_ref.artifact_id),
+            requested_query_context_ref=batch_c.evidence.receipt.requested_query_context_ref,
+            target_mapping_ref=batch_c.target_mapping_ref,
+            target_mapping_content_hash=batch_c.target_mapping_content_hash,
+            ordered_affected_claim_ids=batch_c.dependency_denominator.ordered_affected_claim_ids,
+            expected_head_ref=retried.head_advance.new_head.head_ref,
+            mapping_status="resolved",
+            limitation_code=None,
+        ),
+    )
+    legacy_pending = owner.export_current(
+        owner_key=prepared.owner_key, audience=ClaimExportAudience.PUBLIC
+    )
+    assert isinstance(legacy_pending, ClaimLedgerExport)
+    assert legacy_pending.metadata["pending_mapping_unresolved"] is True
+    assert all(not claim.visible for claim in legacy_pending.claims)
+    observed_sources: list[ArtifactRef] = []
+
+    def _record_resolution(self, **kwargs):
+        if kwargs["requested_dependency_keys"] == (str(dep_c.artifact_id),):
+            observed_sources.append(kwargs["ledger_artifact_ref"])
+        return resolver(self, **kwargs)
+
+    monkeypatch.setattr(ClaimDependencyDenominatorResolver, "resolve", _record_resolution)
+    service = EpochClaimLifecycleBridgeService(
+        completed_batches=_OneBatch(),
+        claim_owner=owner,
+        artifacts=store,
+        dependency_registry_path=Path(
+            "architecture/policy_design_case/layer3_gy_claim_dependency_field_registry.json"
+        ),
+    )
+    service_result = service.bridge_completed_batch(
+        batch_receipt_ref=batch_c.evidence.batch_receipt_ref,
+        decision_packet_ref=packet_ref,
+        requested_query_context_ref=batch_c.evidence.receipt.requested_query_context_ref,
+    )
+    assert isinstance(service_result, ClaimLifecycleBridgeAdvanced)
+    assert observed_sources
+    assert all(
+        ref == retried.head_advance.new_head.statement.ledger_artifact_ref
+        for ref in observed_sources
+    )
+    assert service_result.bridge_result.statement.ordered_affected_claim_ids == ("claim-unrelated",)
+    after_service = owner.export_current(
+        owner_key=prepared.owner_key, audience=ClaimExportAudience.PUBLIC
+    )
+    assert isinstance(after_service, ClaimLedgerExport)
+    assert after_service.metadata["claim_bridge_pending"] is False
+    assert {claim.claim_id: claim.visible for claim in after_service.claims} == {
+        "claim-a": False,
+        "claim-b": False,
+        "claim-c": False,
+        "claim-unrelated": False,
+        "claim-still-unrelated": True,
+    }
+
+    # An earlier execution of the same batch cannot settle a newly created
+    # pending against a later head: the intervening generation may introduce
+    # further dependencies and must be re-evaluated.
+    later_pending = _persist_claim_bridge_pending(
+        store=store,
+        statement=ClaimBridgePendingStatement(
+            batch_receipt_ref=batch_a.evidence.batch_receipt_ref,
+            batch_receipt_content_hash=batch_a.evidence.batch_receipt_content_hash,
+            decision_packet_ref=packet_ref,
+            decision_packet_content_hash=str(packet_ref.artifact_id),
+            requested_query_context_ref=batch_a.evidence.receipt.requested_query_context_ref,
+            target_mapping_ref=batch_a.target_mapping_ref,
+            target_mapping_content_hash=batch_a.target_mapping_content_hash,
+            ordered_affected_claim_ids=(),
+            expected_head_ref=service_result.head_advance.new_head.head_ref,
+            mapping_status="unresolved",
+            limitation_code="claim_target_denominator_unresolved",
+        ),
+    )
+    refrozen = owner.export_current(
+        owner_key=prepared.owner_key, audience=ClaimExportAudience.PUBLIC
+    )
+    assert isinstance(refrozen, ClaimLedgerExport)
+    assert refrozen.metadata["pending_mapping_unresolved"] is True
+    assert str(later_pending.pending_ref.artifact_id) in refrozen.metadata["pending_receipt_refs"]
+    assert all(not claim.visible for claim in refrozen.claims)
+
+
+def test_claim_inventory_cursor_retains_integrity_and_custom_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Use bounded stock inventory and preserve explicitly overridden stores."""
+    from polisyos.core.artifacts import ArtifactIntegrityError
+
+    store = FileSystemCAS(tmp_path / "cas")
+    refs = [
+        store.put_bytes(
+            f"claim dependency {i}".encode(),
+            ArtifactWriteOptions(kind="fixture.claim-dependency", media_type="text/plain"),
+        )
+        for i in range(3)
+    ]
+    assert (
+        list(head_index_module._iter_complete_claim_store_ids(store)) == store.iter_artifact_ids()
+    )
+    scratch = tmp_path / "bounded-scratch"
+    scratch.mkdir()
+    assert (
+        list(
+            head_index_module._iter_complete_claim_store_ids(
+                store, scratch_directory=scratch, scratch_max_bytes=1_048_576
+            )
+        )
+        == store.iter_artifact_ids()
+    )
+    assert list(scratch.iterdir()) == []
+    with pytest.raises(ArtifactIntegrityError):
+        next(
+            head_index_module._iter_complete_claim_store_ids(
+                store, scratch_directory=scratch, scratch_max_bytes=0
+            )
+        )
+    assert list(scratch.iterdir()) == []
+    original = store.iter_artifact_ids
+    calls: list[str] = []
+
+    def overridden_ids():
+        calls.append("legacy")
+        return original()
+
+    def forbidden_cursor(**kwargs):
+        del kwargs
+        raise AssertionError("custom inventory must keep its own dispatch")
+
+    with monkeypatch.context() as custom:
+        custom.setattr(store, "iter_artifact_ids", overridden_ids)
+        custom.setattr(store, "_iter_verified_artifact_ids", forbidden_cursor)
+        assert list(head_index_module._iter_complete_claim_store_ids(store)) == original()
+        with pytest.raises(ValueError, match="claim_inventory_scratch_policy_not_supported"):
+            list(head_index_module._iter_complete_claim_store_ids(store, scratch_max_bytes=4096))
+    assert calls == ["legacy"]
+
+    blob_path = store._member_path(refs[-1].artifact_id, "blob", None)
+    blob_path.write_bytes(b"corrupted blob")
+    cursor = head_index_module._iter_complete_claim_store_ids(store)
+    with pytest.raises(ArtifactIntegrityError):
+        next(cursor)
+
+
+def test_claim_current_head_reads_stock_inventory_through_registered_runtime_guard(
+    packet_bound_owner_case, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Resolve the live packet head through the runtime's registered stock CAS binding."""
+    from polisyos.runtime.http.resilience import (
+        GuardedDependencyProxy,
+        build_runtime_cas_guard,
+        guard_runtime_cas,
+    )
+
+    store, owner, prepared, packet_ref, _ = packet_bound_owner_case
+    guarded_store = guard_runtime_cas(store)
+    guarded_owner = replace(owner, store=guarded_store)
+    resolved_owner_key = guarded_owner._resolve_owner_key_for_packet(decision_packet_ref=packet_ref)
+    assert resolved_owner_key == prepared.owner_key
+    current = owner.resolve_current(owner_key=prepared.owner_key)
+    assert isinstance(current, PersistedClaimLedgerHead)
+    projection = head_index_module._resolve_claim_pending_projection(
+        store=guarded_store,
+        current=current,
+        observed_batches=None,
+    )
+    assert projection.active_pendings == ()
+    assert projection.unresolved_mapping is True
+
+    # If the backend changes after the first provisional item, the runtime
+    # cursor must refuse exhaustion and the Claim consumer must publish no head.
+    original_consume = GuardedDependencyProxy.consume_verified_inventory_cursor
+
+    def mutate_during_consumption(proxy, request):
+        first = True
+
+        def consume_then_mutate(artifact_id):
+            nonlocal first
+            request.consume_artifact_id(artifact_id)
+            if first:
+                first = False
+                store.put_bytes(
+                    b"concurrent inventory mutation",
+                    ArtifactWriteOptions(
+                        kind="fixture.concurrent-claim-inventory", media_type="text/plain"
+                    ),
+                )
+
+        return original_consume(
+            proxy,
+            replace(request, consume_artifact_id=consume_then_mutate),
+        )
+
+    monkeypatch.setattr(
+        GuardedDependencyProxy, "consume_verified_inventory_cursor", mutate_during_consumption
+    )
+    incomplete = guarded_owner._resolve_owner_key_for_packet(decision_packet_ref=packet_ref)
+    assert isinstance(incomplete, ClaimLedgerHeadResolutionNonReceipt)
+    assert incomplete.status == "rejected"
+    monkeypatch.setattr(
+        GuardedDependencyProxy, "consume_verified_inventory_cursor", original_consume
+    )
+
+    # A merely guarded proxy is insufficient. It must be the proxy registered
+    # against this exact stock FileSystemCAS and guard by runtime composition.
+    unregistered = GuardedDependencyProxy(target=store, guard=build_runtime_cas_guard())
+    unregistered_owner = replace(owner, store=unregistered)
+    refused = unregistered_owner._resolve_owner_key_for_packet(decision_packet_ref=packet_ref)
+    assert isinstance(refused, ClaimLedgerHeadResolutionNonReceipt)
+    assert refused.status == "rejected"
+
+
+def test_claim_root_censuses_honor_verified_inventory_budget(
+    packet_bound_owner_case, tmp_path: Path
+) -> None:
+    """All three root scans use the complete cursor and fail closed on scratch exhaustion."""
+    from polisyos.core.artifacts import ArtifactIntegrityError
+
+    store, owner, prepared, packet_ref, initial = packet_bound_owner_case
+    repository = owner.decision_packets
+    independent = owner.independent_walk
+    assert isinstance(repository, ArtifactStoreDecisionPacketRootRepository)
+    assert independent is not None
+    scratch = tmp_path / "root-inventory-scratch"
+    scratch.mkdir()
+    small_repository = replace(
+        repository, inventory_scratch_directory=scratch, inventory_scratch_max_bytes=0
+    )
+    with pytest.raises(ArtifactIntegrityError):
+        small_repository.resolve_owner_snapshot()
+
+    root = _read_profiled_statement(
+        store=store,
+        record="claim_ledger_root",
+        ref=initial.new_head.statement.root_receipt_ref,
+        model=ClaimLedgerRootStatement,
+    )
+    assert isinstance(root, ClaimLedgerRootStatement)
+    rows = repository.resolve_owner_snapshot().statement.ordered_rows
+    row = next(row for row in rows if row.ledger_artifact_ref == prepared.initial_ledger_ref)
+    inventory = RepositoryClaimLedgerRootInventory(
+        store=store,
+        decision_packets=repository,
+        independent_walk=independent,
+        issuance_evidence=_RetainedRootEvidenceIndex(
+            prepared.initial_ledger_ref, root.issuance_evidence_ref
+        ),
+        inventory_scratch_directory=scratch,
+        inventory_scratch_max_bytes=0,
+    )
+    with pytest.raises(ArtifactIntegrityError):
+        inventory._assessment_for(row)
+
+    small_owner = replace(owner, inventory_scratch_directory=scratch, inventory_scratch_max_bytes=0)
+    refused = small_owner.resolve_current_for_packet(decision_packet_ref=packet_ref)
+    assert isinstance(refused, ClaimLedgerHeadResolutionNonReceipt)
+    large_owner = replace(small_owner, inventory_scratch_max_bytes=8_388_608)
+    snapshot = large_owner.resolve_current_for_packet(decision_packet_ref=packet_ref)
+    assert isinstance(snapshot, PacketBoundClaimLedgerSnapshot)
+    assert list(scratch.iterdir()) == []
+
+
+def test_claim_pending_checkpoint_rechecks_restored_consumer_state(
+    packet_bound_owner_case, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from polisyos.scientist.evidence.claims._pending_checkpoint import ClaimPendingCheckpointStore
+
+    store, owner, prepared, packet_ref, initial = packet_bound_owner_case
+    ledger = _load_append_only_claim_ledger(store, prepared.initial_ledger_ref)
+    dependency = ledger.current_claims[0].evidence_refs[0]
+    batch = _verified_batch_for_packet(
+        store=store,
+        ledger_ref=prepared.initial_ledger_ref,
+        packet_ref=packet_ref,
+        batch_seed="d",
+        targets=((str(dependency.artifact_id), "stale", "checkpoint source changed"),),
+    )
+    assert batch.dependency_denominator is not None
+    _persist_claim_bridge_pending(
+        store=store,
+        statement=ClaimBridgePendingStatement(
+            batch_receipt_ref=batch.evidence.batch_receipt_ref,
+            batch_receipt_content_hash=batch.evidence.batch_receipt_content_hash,
+            decision_packet_ref=packet_ref,
+            decision_packet_content_hash=str(packet_ref.artifact_id),
+            requested_query_context_ref=batch.evidence.receipt.requested_query_context_ref,
+            target_mapping_ref=batch.target_mapping_ref,
+            target_mapping_content_hash=batch.target_mapping_content_hash,
+            ordered_affected_claim_ids=batch.dependency_denominator.ordered_affected_claim_ids,
+            expected_head_ref=initial.new_head.head_ref,
+            mapping_status="resolved",
+            limitation_code=None,
+        ),
+    )
+    owner = replace(owner, completed_batches=_static_completed_batches(store, (batch.evidence,)))
+    baseline = owner.export_current(
+        owner_key=prepared.owner_key, audience=ClaimExportAudience.PUBLIC
+    )
+    assert isinstance(baseline, ClaimLedgerExport)
+    directory = tmp_path / "pending-checkpoints"
+    directory.mkdir(mode=0o700)
+    checkpoint_owner = replace(
+        owner,
+        inventory_scratch_directory=directory,
+        inventory_scratch_max_bytes=8_388_608,
+        pending_checkpoint_policy=head_index_module.ClaimPendingCheckpointPolicy(
+            directory=directory,
+            max_bytes=1_048_576,
+            minimum_free_bytes=3 * 1024**3,
+            checkpoint_interval=1,
+        ),
+    )
+    original_commit = ClaimPendingCheckpointStore.commit
+
+    def crash_after_saved_pending(self, *args, **kwargs):
+        state = original_commit(self, *args, **kwargs)
+        if state.pending_count:
+            raise RuntimeError("injected checkpoint crash")
+        return state
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ClaimPendingCheckpointStore, "commit", crash_after_saved_pending)
+        interrupted = checkpoint_owner.export_current(
+            owner_key=prepared.owner_key, audience=ClaimExportAudience.PUBLIC
+        )
+    assert isinstance(interrupted, ClaimLedgerHeadResolutionNonReceipt)
+    resumed = checkpoint_owner.export_current(
+        owner_key=prepared.owner_key, audience=ClaimExportAudience.PUBLIC
+    )
+    assert resumed == baseline
+
+    slot = "claim-" + hashlib.sha256(prepared.owner_key.model_dump_json().encode()).hexdigest()
+    database = directory / slot / "checkpoint.sqlite3"
+    import sqlite3
+
+    with sqlite3.connect(database) as db:
+        removed = db.execute(
+            "SELECT artifact_id, payload_bytes FROM pending_entries ORDER BY artifact_id LIMIT 1"
+        ).fetchone()
+        assert removed is not None
+        db.execute("DELETE FROM pending_entries WHERE artifact_id = ?", (removed[0],))
+        db.execute(
+            "UPDATE checkpoint_state SET pending_count = pending_count - 1, "
+            "pending_payload_bytes = pending_payload_bytes - ?",
+            (removed[1],),
+        )
+    corrupt = checkpoint_owner.export_current(
+        owner_key=prepared.owner_key, audience=ClaimExportAudience.PUBLIC
+    )
+    assert isinstance(corrupt, ClaimLedgerHeadResolutionNonReceipt)

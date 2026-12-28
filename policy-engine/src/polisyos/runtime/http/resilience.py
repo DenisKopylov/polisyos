@@ -24,6 +24,7 @@ from concurrent.futures import (
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from functools import wraps
+from pathlib import Path
 from types import FunctionType, MethodType
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 from weakref import WeakKeyDictionary
@@ -38,6 +39,7 @@ if TYPE_CHECKING:
         ArtifactRef,
         ArtifactStore,
         Ed25519Verifier,
+        SchemaInfo,
         SignatureVerificationResult,
         SignatureVerifyingArtifactStore,
     )
@@ -45,6 +47,11 @@ if TYPE_CHECKING:
 
 from polisyos.common import logger as common_logger
 from polisyos.common.async_tools import get_shared_executor
+from polisyos.core.artifacts import (
+    ArtifactUnavailableError,
+    FileSystemCAS,
+    InventoryResourceProfile,
+)
 from polisyos.fabric.connectors.resilience.circuit_breaker import (
     CircuitAttemptLease,
     CircuitBreaker,
@@ -59,6 +66,11 @@ T = TypeVar("T")
 _RuntimeCasGuardFailureKind = Literal["timeout", "os_error", "dependency_unavailable"]
 _MIN_BLOCKING_TIMEOUT_SECONDS = 0.1
 logger = common_logger.get_logger(__name__)
+_STOCK_ARTIFACT_PROFILE_CENSUS = FileSystemCAS.apply_if_unprotected_artifact
+_STOCK_ARTIFACT_PROFILE_CENSUS_WITH_DECLARED_DESTINATION = (
+    FileSystemCAS._apply_if_unprotected_artifact_with_declared_destination
+)
+_STOCK_VERIFIED_INVENTORY_CURSOR = FileSystemCAS._iter_verified_artifact_ids
 _CAS_OPERATION_METHOD_LABELS = {
     "get_bytes": "cas_get_bytes",
     "get_manifest": "cas_get_manifest",
@@ -828,6 +840,14 @@ class GuardedDependencyProxy:
 
         return _run_guarded_dependency(self._guard, operation)
 
+    def consume_verified_inventory_cursor(self, request: object) -> int:
+        """Consume a bounded stock inventory through this registered CAS guard."""
+        return _consume_guarded_verified_inventory_cursor(self, request)
+
+    def scan_epoch_owner_index(self, request: object) -> object:
+        """Run a provisional epoch-index scan through this registered CAS guard."""
+        return _scan_guarded_epoch_owner_index(self, request)
+
     def seal_for_shutdown(self) -> tuple[Future[Any], ...]:
         """Stop this guard accepting calls and return the operations already admitted."""
         return self._guard._seal_for_shutdown()
@@ -1132,6 +1152,178 @@ def _require_runtime_filesystem_guard(
     ):
         raise ValueError("registered_sql_guard_binding_changed")
     return binding
+
+
+def _apply_guarded_artifact_profile_census[T](
+    guarded_store: object,
+    ref: ArtifactRef,
+    *,
+    protected_kinds: frozenset[str],
+    allowed_protected_ref: ArtifactRef | None,
+    allowed_same_kind_schema: SchemaInfo | None,
+    max_manifest_bytes: int,
+    max_total_manifest_bytes: int,
+    max_scanned_entries: int,
+    stop_probe: Callable[[], None],
+    apply: Callable[[], T],
+    destination_artifact_id: object | None = None,
+) -> T:
+    """Invoke the registered stock CAS census under its bound dependency guard.
+
+    The owner itself holds the selected artifact lease until ``apply`` returns.
+    A caller which performs an external effect must independently cancel and
+    join that effect if the dependency guard returns before its worker exits.
+    """
+    try:
+        binding = _require_runtime_filesystem_guard(guarded_store)
+    except ValueError as exc:
+        raise ArtifactUnavailableError("artifact_unavailable") from exc
+    census = _STOCK_ARTIFACT_PROFILE_CENSUS
+    census_kwargs: dict[str, object] = {}
+    if destination_artifact_id is not None:
+        from polisyos.core.artifacts import ArtifactID
+
+        if (
+            type(binding.backend) is not FileSystemCAS
+            or type(destination_artifact_id) is not ArtifactID
+            or FileSystemCAS._apply_if_unprotected_artifact_with_declared_destination
+            is not _STOCK_ARTIFACT_PROFILE_CENSUS_WITH_DECLARED_DESTINATION
+            or "_apply_if_unprotected_artifact_with_declared_destination" in vars(binding.backend)
+        ):
+            raise ArtifactUnavailableError("artifact_unavailable")
+        census = _STOCK_ARTIFACT_PROFILE_CENSUS_WITH_DECLARED_DESTINATION
+        census_kwargs["destination_artifact_id"] = destination_artifact_id
+    if (
+        type(binding.backend) is not FileSystemCAS
+        or FileSystemCAS.apply_if_unprotected_artifact is not _STOCK_ARTIFACT_PROFILE_CENSUS
+        or "apply_if_unprotected_artifact" in vars(binding.backend)
+    ):
+        raise ArtifactUnavailableError("artifact_unavailable")
+    return _run_blocking_snapshot(
+        binding.guard,
+        binding.snapshot,
+        census,
+        binding.backend,
+        ref,
+        **census_kwargs,
+        protected_kinds=protected_kinds,
+        allowed_protected_ref=allowed_protected_ref,
+        allowed_same_kind_schema=allowed_same_kind_schema,
+        max_manifest_bytes=max_manifest_bytes,
+        max_total_manifest_bytes=max_total_manifest_bytes,
+        max_scanned_entries=max_scanned_entries,
+        stop_probe=stop_probe,
+        apply=apply,
+    )
+
+
+def _consume_guarded_verified_inventory_cursor(
+    guarded_store: object,
+    request: object,
+) -> int:
+    """Consume a typed Claim scan only through the registered stock inventory owner.
+
+    The cursor and every per-ID staging callback run on the bound guard worker.
+    The callback must keep its state provisional; this function returns only
+    after cursor exhaustion verifies the complete inventory snapshot.
+    """
+    from polisyos.scientist.evidence.claims import GuardedClaimInventoryScanRequest
+
+    if type(request) is not GuardedClaimInventoryScanRequest:
+        raise ArtifactUnavailableError("artifact_unavailable")
+    try:
+        binding = _require_runtime_filesystem_guard(guarded_store)
+    except ValueError as exc:
+        raise ArtifactUnavailableError("artifact_unavailable") from exc
+    if (
+        type(binding.backend) is not FileSystemCAS
+        or FileSystemCAS._iter_verified_artifact_ids is not _STOCK_VERIFIED_INVENTORY_CURSOR
+        or "_iter_verified_artifact_ids" in vars(binding.backend)
+        or not isinstance(request.scratch_directory, Path | type(None))
+        or (
+            request.scratch_max_bytes is not None
+            and (type(request.scratch_max_bytes) is not int or request.scratch_max_bytes < 1)
+        )
+        or type(request.scratch_slot_id) is not str
+        or not request.scratch_slot_id
+        or (
+            request.max_manifest_bytes is not None
+            and (type(request.max_manifest_bytes) is not int or request.max_manifest_bytes < 1)
+        )
+        or (
+            request.resource_profile is not None
+            and type(request.resource_profile) is not InventoryResourceProfile
+        )
+        or (request.stop_probe is not None and not callable(request.stop_probe))
+        or not callable(request.consume_artifact_id)
+    ):
+        raise ArtifactUnavailableError("artifact_unavailable")
+
+    def consume() -> int:
+        cursor = _STOCK_VERIFIED_INVENTORY_CURSOR(
+            binding.backend,
+            stop_probe=request.stop_probe,
+            scratch_directory=request.scratch_directory,
+            scratch_max_bytes=request.scratch_max_bytes,
+            scratch_slot_id=request.scratch_slot_id,
+            max_manifest_bytes=request.max_manifest_bytes,
+            resource_profile=request.resource_profile,
+        )
+        count = 0
+        for artifact_id in cursor:
+            request.consume_artifact_id(artifact_id)
+            count += 1
+        return count
+
+    return _run_blocking_snapshot(binding.guard, binding.snapshot, consume)
+
+
+def _scan_guarded_epoch_owner_index(guarded_store: object, request: object) -> object:
+    """Run the typed epoch scan against only the stock backend bound to this guard."""
+    from polisyos.scientist import (
+        EpochIndexScanRequest,
+        scan_epoch_owner_index,
+    )
+
+    if type(request) is not EpochIndexScanRequest:
+        raise ArtifactUnavailableError("artifact_unavailable")
+    try:
+        binding = _require_runtime_filesystem_guard(guarded_store)
+    except ValueError as exc:
+        raise ArtifactUnavailableError("artifact_unavailable") from exc
+    if (
+        type(binding.backend) is not FileSystemCAS
+        or not isinstance(request.owner_root, Path)
+        or not isinstance(request.scratch_directory, Path)
+        or type(request.scratch_slot_id) is not str
+        or not request.scratch_slot_id
+        or (
+            request.scratch_max_bytes is not None
+            and (type(request.scratch_max_bytes) is not int or request.scratch_max_bytes < 1)
+        )
+        or type(request.resource_profile) is not InventoryResourceProfile
+        or type(request.max_record_bytes) is not int
+        or request.max_record_bytes < 1
+        or not callable(request.capture_owner_token)
+        or not callable(request.process_record)
+        or (request.stop_probe is not None and not callable(request.stop_probe))
+    ):
+        raise ArtifactUnavailableError("artifact_unavailable")
+    return _run_blocking_snapshot(
+        binding.guard,
+        binding.snapshot,
+        scan_epoch_owner_index,
+        owner_root=request.owner_root,
+        scratch_owner=binding.backend,
+        scratch_directory=request.scratch_directory,
+        scratch_slot_id=request.scratch_slot_id,
+        scratch_max_bytes=request.scratch_max_bytes,
+        resource_profile=request.resource_profile,
+        max_record_bytes=request.max_record_bytes,
+        capture_owner_token=request.capture_owner_token,
+        process_record=request.process_record,
+        stop_probe=request.stop_probe,
+    )
 
 
 def _read_guarded_selected_core_json_snapshot(

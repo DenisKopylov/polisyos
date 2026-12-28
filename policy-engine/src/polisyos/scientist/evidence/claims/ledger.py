@@ -46,6 +46,7 @@ def _persist_claim_ledger(
     ledger: ClaimLedger,
     *,
     inputs: list[InputRef] | None = None,
+    return_selected_profile: bool = False,
 ) -> ArtifactRef:
     """Persist a ClaimLedger as a first-class Scientist CAS artifact."""
 
@@ -69,6 +70,7 @@ def _persist_claim_ledger(
             inputs=manifest_inputs or None,
         ),
         canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=return_selected_profile,
     )
 
 

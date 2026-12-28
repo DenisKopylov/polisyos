@@ -201,7 +201,7 @@ def persist_causal_validity_bundle(
             ledger=claim_ledger,
             inputs=tuple(bundle_inputs),
         )
-        payload["claims_ref"] = str(claims_ref.artifact_id)
+        payload["claims_ref"] = claims_ref.model_dump(mode="json")
         payload["claim_ledger_status"] = "candidate"
     else:
         payload["claim_ledger_status"] = "not_established"

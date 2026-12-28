@@ -114,3 +114,14 @@ def test_claim_ledger_loader_rejects_removed_selected_manifest_view(tmp_path) ->
     missing_view = selected_ref.model_copy(update={"manifest_profile_sha256": absent_profile})
     with pytest.raises((KeyError, OSError, ValueError)):
         _load_claim_ledger(store, missing_view)
+
+
+def test_claim_ledger_producer_can_return_exact_selected_manifest_ref(tmp_path) -> None:
+    store = FileSystemCAS(tmp_path)
+    ledger = ClaimLedger(run_id="run_selected_profile", claims=[], created_by_node_id="test")
+
+    ref = _persist_claim_ledger(store, ledger, return_selected_profile=True)
+
+    assert ref.manifest_profile_sha256 is not None
+    assert store.has_manifest_view(ref.artifact_id, ref.manifest_profile_sha256)
+    assert _load_claim_ledger(store, ref) == ledger

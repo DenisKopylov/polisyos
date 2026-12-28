@@ -12,10 +12,15 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import math
 import os
+import sqlite3
 import tempfile
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+import time
+from collections.abc import Awaitable, Callable, Iterator, Mapping
+from concurrent.futures import CancelledError as FutureCancelledError
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from importlib.resources import files
 from importlib.resources.abc import Traversable
@@ -38,11 +43,18 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.core import artifacts, canon
 from polisyos.core import contracts as core_contracts
+from polisyos.core.artifacts import (
+    FileSystemCAS,
+    InventoryResourceProfile,
+    _has_stock_verified_inventory_cursor,
+)
+from polisyos.core.security import assert_not_owner_delivery_reentry, bind_owner_delivery
 from polisyos.scientist.evidence.claims.export import ClaimExportAudience, ClaimLedgerExport
 from polisyos.scientist.evidence.claims.lifecycle import AppendOnlyClaimLedger
 
 if TYPE_CHECKING:
-    from polisyos.scientist.evidence.claims.models import ClaimLedger
+    from polisyos.fabric.ingestion import SourceRightsJournal
+    from polisyos.scientist.evidence.claims.models import ClaimLedger, ClaimRecord
     from polisyos.scientist.evidence.claims.owner_events import (
         ClaimObjectionAuthority,
         ClaimSupersessionAuthority,
@@ -58,6 +70,7 @@ EpochValidityCompletedBatchEvidenceDenominator = (
     core_contracts.EpochValidityCompletedBatchEvidenceDenominator
 )
 PersistedEpochValidityBatchEvidence = core_contracts.PersistedEpochValidityBatchEvidence
+EpochValidityOwnerSnapshot = core_contracts.EpochValidityOwnerSnapshot
 c4_canonical_bytes = core_contracts.c4_canonical_bytes
 c4_profile = core_contracts.c4_profile
 c4_profile_manifest_is_exact = core_contracts.c4_profile_manifest_is_exact
@@ -101,7 +114,7 @@ def _read_exact_artifact(
 
 
 def _unresolved_claim_sources(
-    store: ArtifactStore, ledger: AppendOnlyClaimLedger
+    store: ArtifactStore, ledger: AppendOnlyClaimLedger, *, withheld: frozenset[str] = frozenset()
 ) -> frozenset[str]:
     """Check exact current evidence views without rewriting historical claims.
 
@@ -126,6 +139,8 @@ def _unresolved_claim_sources(
 
     limited = set()
     for claim in ledger.current_claims:
+        if claim.claim_id in withheld:
+            continue
         refs = (
             *claim.evidence_refs,
             *claim.counterevidence_refs,
@@ -141,6 +156,306 @@ def _unresolved_claim_sources(
         if missing_required_evidence or any(not available(ref) for ref in refs if ref is not None):
             limited.add(claim.claim_id)
     return frozenset(limited)
+
+
+@dataclass(frozen=True, slots=True)
+class _ClaimSourceCut:
+    expires_at: datetime | None = None
+    withheld: frozenset[str] = frozenset()
+
+
+def _withdrawn_claim_paths(
+    ledger: AppendOnlyClaimLedger,
+    claims: tuple[ClaimRecord, ...],
+    withdrawn: set[str],
+    active_evidence: set[tuple[str, str, str | None]],
+    store: FileSystemCAS,
+) -> frozenset[str]:
+    """Follow attributed grants and checked lifecycle descendants without reading revoked bytes."""
+    from polisyos.scientist.evidence.claims.owner_events import _read_claim_successor
+
+    def unavailable(claim_id: str, ref: ArtifactRef | None) -> bool:
+        return (
+            ref is not None
+            and str(ref.artifact_id) in withdrawn
+            and (claim_id, str(ref.artifact_id), ref.manifest_profile_sha256) not in active_evidence
+        )
+
+    current = {claim.claim_id for claim in ledger.current_claims}
+    limited: set[str] = set()
+    for claim in claims:
+        if any(
+            unavailable(claim.claim_id, ref)
+            for ref in (
+                claim.provenance_ref,
+                *claim.evidence_refs,
+                *claim.counterevidence_refs,
+                *claim.reviewer_refs,
+                claim.uncertainty_profile_ref,
+            )
+        ):
+            limited.add(claim.claim_id)
+
+    successors: dict[str, set[str]] = {}
+    for event in ledger.events:
+        if any(
+            unavailable(event.claim_id, ref)
+            for ref in (
+                event.previous_claim_ref,
+                event.next_claim_ref,
+                *event.evidence_refs,
+                *event.reviewer_refs,
+            )
+        ):
+            limited.add(event.claim_id)
+        if event.action.value in {"merged", "split"}:
+            parents = set(event.metadata["source_claim_ids"])
+            children = set(event.metadata["target_claim_ids"])
+            if (
+                event.claim_id not in parents
+                or not parents <= current
+                or not children <= current
+                or len(parents) != len(event.metadata["source_claim_ids"])
+                or len(children) != len(event.metadata["target_claim_ids"])
+                or event.next_claim_ref is not None
+            ):
+                raise _ClaimSourceRightsUnavailable("claim_source_rights_unavailable")
+            for parent in parents:
+                successors.setdefault(parent, set()).update(children)
+        if event.action.value == "superseded":
+            target = event.metadata.get("superseded_by_claim_id")
+            if event.next_claim_ref is not None:
+                try:
+                    successor = _read_claim_successor(store, event.next_claim_ref)
+                except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
+                    raise _ClaimSourceRightsUnavailable("claim_source_rights_unavailable") from exc
+                if successor.run_id != ledger.run_id or (
+                    target is not None and target != successor.claim_id
+                ):
+                    raise _ClaimSourceRightsUnavailable("claim_source_rights_unavailable")
+                target = successor.claim_id
+            elif not isinstance(target, str) or target not in current:
+                raise _ClaimSourceRightsUnavailable("claim_source_rights_unavailable")
+            successors.setdefault(event.claim_id, set()).add(target)
+    pending = list(limited)
+    while pending:
+        for target in successors.get(pending.pop(), ()):
+            if target not in limited:
+                limited.add(target)
+                pending.append(target)
+    if not current - limited or not current & limited:
+        raise _ClaimSourceRightsUnavailable("claim_source_rights_unavailable")
+    return frozenset(current & limited)
+
+
+@contextmanager
+def _hold_current_claim_source_rights(
+    *,
+    store: ArtifactStore,
+    ledger: AppendOnlyClaimLedger,
+    rights: SourceRightsJournal | None,
+    audience: ClaimExportAudience,
+    public_projection: bool = False,
+) -> Iterator[_ClaimSourceCut]:
+    """Hold the exact source grants for the duration of a live ledger read."""
+
+    # The original ledger retains source refs even when a subsequent claim is
+    # contested or superseded. A candidate may also appear as counterevidence
+    # or in a lifecycle event, not only as the current claim's provenance.
+    from polisyos.scientist.evidence.claims.ledger import _load_claim_ledger
+
+    base = (
+        _load_claim_ledger(store, ledger.base_ledger_ref)
+        if ledger.base_ledger_ref is not None
+        else None
+    )
+    claims = tuple(ledger.current_claims) + (tuple(base.claims) if base is not None else ())
+    refs: dict[tuple[str, str, str, str | None], ArtifactRef] = {}
+    primary: dict[tuple[str, str, str, str | None], list[ClaimRecord]] = {}
+
+    def add(ref: ArtifactRef | None, claim: ClaimRecord | None = None) -> None:
+        if ref is None or ref.kind != "scientist.source_claim_candidate":
+            return
+        key = artifacts.artifact_ref_identity_key(ref)
+        refs[key] = ref
+        if claim is not None:
+            primary.setdefault(key, []).append(claim)
+
+    for claim in claims:
+        if "source_rights_event_sha256" in claim.metadata and (
+            claim.provenance_ref is None
+            or claim.provenance_ref.kind != "scientist.source_claim_candidate"
+        ):
+            raise _ClaimSourceRightsUnavailable("claim_source_rights_unavailable")
+        add(claim.provenance_ref, claim)
+        for ref in (
+            *claim.evidence_refs,
+            *claim.counterevidence_refs,
+            *claim.reviewer_refs,
+            claim.uncertainty_profile_ref,
+        ):
+            add(ref)
+    for event in ledger.events:
+        for ref in (
+            event.previous_claim_ref,
+            event.next_claim_ref,
+            *event.evidence_refs,
+            *event.reviewer_refs,
+        ):
+            add(ref)
+    if base is not None:
+        for ref in base.source_artifact_refs:
+            add(ref)
+    if not refs:
+        yield _ClaimSourceCut()
+        return
+
+    from polisyos.core.security import get_current_access_scope_or_none
+    from polisyos.fabric import SourceAccessRefusal, SourceUseRequest
+    from polisyos.fabric.ingestion import SourceRightsJournal
+    from polisyos.scientist.evidence.claims.source_semantics import (
+        _CANDIDATE,
+        SourceClaimCandidate,
+        _load_selected,
+    )
+
+    scope = get_current_access_scope_or_none()
+    if (
+        type(rights) is not SourceRightsJournal
+        or scope is None
+        or not isinstance(store, FileSystemCAS)
+    ):
+        raise _ClaimSourceRightsUnavailable("claim_source_rights_unavailable")
+    try:
+        requests = []
+        bindings = []
+        primary_groups = []
+        selected_refs = []
+        for key, ref in sorted(refs.items(), key=lambda item: (*item[0][:3], item[0][3] or "")):
+            binding = rights.source_binding_for_ref(ref)
+            if binding is None:
+                raise _ClaimSourceRightsUnavailable("claim_source_rights_unavailable")
+            head = rights.current_head(binding.grant_id)
+            request = SourceUseRequest.model_validate(
+                {field: getattr(head.grant, field) for field in SourceUseRequest.model_fields}
+            )
+            if request.audience != audience.value or (
+                binding.grant_id,
+                binding.source_id,
+                binding.source_sha256,
+            ) != (request.grant_id, request.source_id, request.source_sha256):
+                raise _ClaimSourceRightsUnavailable("claim_source_rights_unavailable")
+            requests.append(request)
+            bindings.append(binding)
+            selected_refs.append(ref)
+            primary_groups.append(primary.get(key, []))
+    except _ClaimSourceRightsUnavailable:
+        raise
+    except (KeyError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error) as error:
+        raise _ClaimSourceRightsUnavailable("claim_source_rights_unavailable") from error
+
+    try:
+        with ExitStack() as stack:
+            try:
+                withdrawn: set[str] = set()
+                active_evidence: set[tuple[str, str, str | None]] = set()
+                if public_projection and audience is ClaimExportAudience.PUBLIC:
+                    heads = stack.enter_context(
+                        rights.hold_release_projection(
+                            scope,
+                            tuple(requests),
+                            grant_events=tuple(b.grant_event_sha256 for b in bindings),
+                        )
+                    )
+                else:
+                    heads = stack.enter_context(
+                        rights.admit_many(scope, tuple(requests), ("read", "release"))
+                    )
+                for ref, request, owners, binding, head in zip(
+                    selected_refs, requests, primary_groups, bindings, heads, strict=True
+                ):
+                    if head is None:
+                        # Only an attributed withdrawal can be isolated. Do not
+                        # read revoked bytes to infer missing associations.
+                        source_edges = [
+                            edge
+                            for edge in store.get_manifest(ref).inputs
+                            if edge.role == "source_representation"
+                        ]
+                        if (
+                            not owners
+                            or ref.manifest_profile_sha256 is None
+                            or len(source_edges) != 1
+                            or any(
+                                claim.metadata.get("source_rights_event_sha256")
+                                != binding.grant_event_sha256
+                                or not any(
+                                    edge.artifact_id == source_edges[0].artifact_id
+                                    and edge.manifest_profile_sha256
+                                    == source_edges[0].manifest_profile_sha256
+                                    for edge in claim.evidence_refs
+                                )
+                                for claim in owners
+                            )
+                        ):
+                            raise _ClaimSourceRightsUnavailable("claim_source_rights_unavailable")
+                        withdrawn.update((str(ref.artifact_id), str(source_edges[0].artifact_id)))
+                        continue
+                    # Read the selected source candidate only after the journal
+                    # has admitted and locked the corresponding signed grant.
+                    candidate = _load_selected(store, ref, _CANDIDATE, SourceClaimCandidate)
+                    if (
+                        candidate.source_request != request
+                        or binding.grant_event_sha256 != head.grant_event_sha256
+                        or any(
+                            candidate.claim_id != claim.claim_id
+                            or candidate.run_id != claim.run_id
+                            or (
+                                claim.publishability.value == "publishable"
+                                and candidate.representation_ref not in claim.evidence_refs
+                            )
+                            or (
+                                claim.metadata.get("source_rights_event_sha256") is not None
+                                and claim.metadata["source_rights_event_sha256"]
+                                != head.grant_event_sha256
+                            )
+                            or (
+                                claim.publishability.value == "publishable"
+                                and claim.metadata.get("source_rights_event_sha256") is None
+                            )
+                            for claim in owners
+                        )
+                    ):
+                        raise _ClaimSourceRightsUnavailable("claim_source_rights_unavailable")
+                    # An independently issued, current grant may cover the same
+                    # representation. Its scope applies only to that primary claim.
+                    representation = candidate.representation_ref
+                    active_evidence.update(
+                        (
+                            claim.claim_id,
+                            str(representation.artifact_id),
+                            representation.manifest_profile_sha256,
+                        )
+                        for claim in owners
+                        if claim.metadata.get("source_rights_event_sha256")
+                        == head.grant_event_sha256
+                    )
+            except _ClaimSourceRightsUnavailable:
+                raise
+            except (KeyError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error) as error:
+                raise _ClaimSourceRightsUnavailable("claim_source_rights_unavailable") from error
+            yield _ClaimSourceCut(
+                expires_at=min(
+                    (head.grant.expires_at for head in heads if head is not None), default=None
+                ),
+                withheld=_withdrawn_claim_paths(ledger, claims, withdrawn, active_evidence, store)
+                if withdrawn
+                else frozenset(),
+            )
+    except (SourceAccessRefusal, sqlite3.Error) as error:
+        # Exit rechecks expiry under the same journal transaction before any
+        # result is returned. Surface that refusal exactly as initial denial.
+        raise _ClaimSourceRightsUnavailable("claim_source_rights_unavailable") from error
 
 
 def _persist_profiled_statement(
@@ -240,6 +555,56 @@ class _ClaimBatchAlreadyApplied(Exception):
         self.result = result
 
 
+class _ClaimSourceRightsUnavailable(ValueError):
+    """A live source-dependent read could not be admitted."""
+
+
+class _ClaimEpochSnapshotUnavailable(ValueError):
+    """The completed-batch owner could not hold the observed denominator."""
+
+
+class _ClaimExportConsumerError(Exception):
+    """Keep a consumer's failure distinct from an owner verification failure."""
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__(str(error))
+        self.error = error
+
+
+class ClaimDeliveryLease:
+    """Cooperative deadline for one fenced async delivery effect.
+
+    Call ``await checkpoint()`` immediately before each send. The lease
+    becomes invalid when the owning callback ends.
+    """
+
+    def __init__(self, *, deadline: float, source_expiry: datetime | None) -> None:
+        self._deadline = deadline
+        self._source_expiry = source_expiry
+        self._active = True
+
+    def __call__(self) -> float:
+        """Return remaining seconds, or refuse an expired or closed lease."""
+        if not self._active:
+            raise RuntimeError("claim_export_lease_closed")
+        remaining = self._deadline - time.monotonic()
+        if self._source_expiry is not None:
+            remaining = min(remaining, (self._source_expiry - datetime.now(UTC)).total_seconds())
+        if remaining <= 0:
+            raise TimeoutError("claim_export_deadline_elapsed")
+        return remaining
+
+    async def checkpoint(self) -> float:
+        """Refuse caller cancellation as well as expiry before a send."""
+        import anyio
+
+        await anyio.lowlevel.checkpoint_if_cancelled()
+        return self()
+
+    def _close(self) -> None:
+        self._active = False
+
+
 class ClaimLedgerOwnerKeyDerivationInput(_StrictFrozenModel):
     """Content-bound inputs from which an owner scope is recomputed."""
 
@@ -311,6 +676,8 @@ class ClaimLedgerHeadResolutionNonReceipt(_StrictFrozenModel):
         "claim_objection_decision_currentness_not_established",
         "claim_objection_decision_packet_not_current",
         "claim_historical_transition_profile_unsupported",
+        "claim_source_rights_unavailable",
+        "claim_epoch_snapshot_unavailable",
     ]
 
 
@@ -490,9 +857,10 @@ class ClaimLedgerLifecycleLimitation(_StrictFrozenModel):
 class ClaimLedgerCurrentHeadProjection(_StrictFrozenModel):
     """Exact consumer view derived from one verified head and owner export."""
 
-    schema_version: Literal["polisyos.claim-ledger.current-head-projection.v1"] = (
-        "polisyos.claim-ledger.current-head-projection.v1"
-    )
+    schema_version: Literal[
+        "polisyos.claim-ledger.current-head-projection.v1",
+        "polisyos.claim-ledger.current-head-projection.v2",
+    ] = "polisyos.claim-ledger.current-head-projection.v1"
     run_id: str = Field(min_length=1)
     owner_key: ClaimLedgerOwnerKey
     root_identity: Digest
@@ -510,6 +878,7 @@ class ClaimLedgerCurrentHeadProjection(_StrictFrozenModel):
     completed_batch_denominator_established: bool
     pending_receipt_refs: tuple[Digest, ...] = ()
     pending_batch_receipt_refs: tuple[Digest, ...] = ()
+    epoch_pending_batch_ids: tuple[str, ...] = Field(default=(), exclude_if=lambda rows: not rows)
     pending_affected_claim_ids: tuple[str, ...] = ()
     pending_mapping_unresolved: bool = False
     lifecycle_limitations: tuple[ClaimLedgerLifecycleLimitation, ...] = ()
@@ -519,12 +888,15 @@ class ClaimLedgerCurrentHeadProjection(_StrictFrozenModel):
     def _owner_view_is_total_and_canonical(self) -> ClaimLedgerCurrentHeadProjection:
         if self.owner_key.authority_purpose != CLAIM_LEDGER_AUTHORITY_PURPOSE:
             raise ValueError("claim_current_head_authority_purpose_mismatch")
+        if bool(self.epoch_pending_batch_ids) != self.schema_version.endswith(".v2"):
+            raise ValueError("claim_current_head_schema_epoch_pending_mismatch")
         for values, code in (
             (self.pending_receipt_refs, "claim_current_head_pending_refs_not_canonical"),
             (
                 self.pending_batch_receipt_refs,
                 "claim_current_head_pending_batches_not_canonical",
             ),
+            (self.epoch_pending_batch_ids, "claim_current_head_epoch_batches_not_canonical"),
             (
                 self.pending_affected_claim_ids,
                 "claim_current_head_pending_claims_not_canonical",
@@ -535,8 +907,14 @@ class ClaimLedgerCurrentHeadProjection(_StrictFrozenModel):
         limitations = tuple((row.claim_id, row.action) for row in self.lifecycle_limitations)
         if limitations != tuple(sorted(set(limitations))):
             raise ValueError("claim_current_head_lifecycle_not_canonical")
-        expected_pending = bool(self.pending_receipt_refs or self.pending_batch_receipt_refs)
+        expected_pending = bool(
+            self.pending_receipt_refs
+            or self.pending_batch_receipt_refs
+            or self.epoch_pending_batch_ids
+        )
         if self.claim_bridge_pending != expected_pending:
+            raise ValueError("claim_owner_pending_projection_invalid")
+        if self.epoch_pending_batch_ids and not self.pending_mapping_unresolved:
             raise ValueError("claim_owner_pending_projection_invalid")
         expected_currentness = (
             "current"
@@ -566,6 +944,7 @@ def project_claim_ledger_current_head(
     currentness = metadata.get("claim_currentness")
     pending_refs = metadata.get("pending_receipt_refs")
     batch_refs = metadata.get("pending_batch_receipt_refs")
+    epoch_pending_ids = metadata.get("epoch_pending_batch_ids", [])
     affected = metadata.get("pending_affected_claim_ids")
     unresolved = metadata.get("pending_mapping_unresolved")
     denominator_established = metadata.get("completed_batch_denominator_established")
@@ -575,11 +954,15 @@ def project_claim_ledger_current_head(
         or currentness not in {"current", "not_established"}
         or not isinstance(pending_refs, list)
         or not isinstance(batch_refs, list)
+        or not isinstance(epoch_pending_ids, list)
         or not isinstance(affected, list)
         or not isinstance(unresolved, bool)
         or not isinstance(denominator_established, bool)
         or not isinstance(lifecycle, Mapping)
-        or any(not isinstance(value, str) for value in (*pending_refs, *batch_refs, *affected))
+        or any(
+            not isinstance(value, str)
+            for value in (*pending_refs, *batch_refs, *epoch_pending_ids, *affected)
+        )
         or any(
             not isinstance(claim_id, str) or not isinstance(action, str)
             for claim_id, action in lifecycle.items()
@@ -587,6 +970,11 @@ def project_claim_ledger_current_head(
     ):
         raise ValueError("claim_owner_pending_projection_invalid")
     projection = ClaimLedgerCurrentHeadProjection(
+        schema_version=(
+            "polisyos.claim-ledger.current-head-projection.v2"
+            if epoch_pending_ids
+            else "polisyos.claim-ledger.current-head-projection.v1"
+        ),
         run_id=claim_export.run_id,
         owner_key=head.statement.owner_key,
         root_identity=head.statement.root_identity,
@@ -606,6 +994,7 @@ def project_claim_ledger_current_head(
         completed_batch_denominator_established=denominator_established,
         pending_receipt_refs=tuple(pending_refs),
         pending_batch_receipt_refs=tuple(batch_refs),
+        epoch_pending_batch_ids=tuple(epoch_pending_ids),
         pending_affected_claim_ids=tuple(affected),
         pending_mapping_unresolved=unresolved,
         lifecycle_limitations=tuple(
@@ -1110,6 +1499,7 @@ class ClaimBridgePendingProjection(_StrictFrozenModel):
 
     active_pendings: tuple[PersistedClaimBridgePending, ...] = ()
     unmaterialized_batch_receipt_refs: tuple[ArtifactRef, ...] = ()
+    epoch_pending_batch_ids: tuple[str, ...] = ()
     ordered_affected_claim_ids: tuple[str, ...] = ()
     unresolved_mapping: bool = False
     completed_batch_denominator_established: bool
@@ -1122,6 +1512,10 @@ class ClaimBridgePendingProjection(_StrictFrozenModel):
             raise ValueError("claim_pending_projection_refs_not_canonical_unique")
         if batch_ids != tuple(sorted(set(batch_ids))):
             raise ValueError("claim_pending_projection_batches_not_canonical_unique")
+        if self.epoch_pending_batch_ids != tuple(sorted(set(self.epoch_pending_batch_ids))):
+            raise ValueError("claim_pending_projection_epoch_batches_not_canonical_unique")
+        if self.epoch_pending_batch_ids and not self.unresolved_mapping:
+            raise ValueError("claim_pending_projection_epoch_batches_not_limited")
         if self.ordered_affected_claim_ids != tuple(sorted(set(self.ordered_affected_claim_ids))):
             raise ValueError("claim_pending_projection_claim_ids_not_canonical_unique")
         if not self.completed_batch_denominator_established and not self.unresolved_mapping:
@@ -1220,6 +1614,8 @@ class ClaimLifecycleBridgeNonReceipt(_StrictFrozenModel):
         "claim_head_absent",
         "claim_head_conflict",
         "claim_batch_evidence_rejected",
+        "claim_source_rights_unavailable",
+        "claim_epoch_snapshot_unavailable",
     ]
     pending: PersistedClaimBridgePending | None = None
     decisive_evidence_refs: tuple[ArtifactRef, ...] = ()
@@ -1638,6 +2034,7 @@ class _LockedClaimLedgerHeadCAS:
         *,
         owner_key: ClaimLedgerOwnerKey,
         formatter: Callable[[PersistedClaimLedgerHead], Export],
+        blocking: bool = True,
     ) -> Export | ClaimLedgerHeadResolutionNonReceipt:
         """Format one head/pending snapshot under the same lock as pending writes."""
 
@@ -1647,8 +2044,15 @@ class _LockedClaimLedgerHeadCAS:
             os.O_CREAT | os.O_RDWR | os.O_CLOEXEC,
             0o600,
         )
+        locked = False
         try:
-            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+            except BlockingIOError:
+                return ClaimLedgerHeadResolutionNonReceipt(
+                    status="not_established", code="claim_head_conflict"
+                )
+            locked = True
             current = self._read_pointer(owner_key=owner_key)
             if not isinstance(current, PersistedClaimLedgerHead):
                 return current
@@ -1656,13 +2060,24 @@ class _LockedClaimLedgerHeadCAS:
             if closure_failure is not None:
                 return closure_failure
             return formatter(current)
+        except _ClaimSourceRightsUnavailable:
+            return ClaimLedgerHeadResolutionNonReceipt(
+                status="not_established",
+                code="claim_source_rights_unavailable",
+            )
+        except _ClaimEpochSnapshotUnavailable:
+            return ClaimLedgerHeadResolutionNonReceipt(
+                status="not_established",
+                code="claim_epoch_snapshot_unavailable",
+            )
         except (KeyError, OSError, RuntimeError, TypeError, ValueError):
             return ClaimLedgerHeadResolutionNonReceipt(
                 status="rejected",
                 code="claim_head_content_mismatch",
             )
         finally:
-            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            if locked:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
             os.close(lock_fd)
 
     def advance(
@@ -2277,6 +2692,9 @@ class ArtifactStoreDecisionPacketRootRepository:
 
     store: ArtifactStore
     verifier_provenance_ref: ArtifactRef
+    inventory_scratch_directory: Path | None = None
+    inventory_scratch_max_bytes: int | None = None
+    inventory_resource_profile: InventoryResourceProfile | None = None
 
     def resolve_owner_snapshot(
         self,
@@ -2288,16 +2706,32 @@ class ArtifactStoreDecisionPacketRootRepository:
         if isinstance(self.store, artifacts.FileSystemCAS):
             _packet_census_is_scoped(self.store)
         rows: list[DecisionPacketRootRow] = []
-        for artifact_id in sorted(self.store.iter_artifact_ids(), key=str):
+
+        def inspect_packet(artifact_id: artifacts.ArtifactID) -> None:
             manifest = self.store.get_manifest(artifact_id)
             if manifest.kind != "scientist.decision_packet":
-                continue
+                return
             row = _packet_root_row(
                 store=self.store,
                 packet_ref=_root_census_packet_ref(manifest, selected_packet_ref),
             )
             if row is not None:
                 rows.append(row)
+
+        _consume_complete_claim_store_ids(
+            self.store,
+            inspect_packet,
+            scratch_directory=self.inventory_scratch_directory,
+            scratch_max_bytes=self.inventory_scratch_max_bytes,
+            resource_profile=self.inventory_resource_profile,
+            scratch_slot_id=(
+                "claim-packet-root-"
+                + hashlib.sha256(
+                    self.verifier_provenance_ref.model_dump_json().encode()
+                ).hexdigest()
+            ),
+            ordered=True,
+        )
         ordered = tuple(
             sorted(
                 rows,
@@ -2519,6 +2953,9 @@ class RepositoryClaimLedgerRootInventory:
     issuance_evidence: ClaimLedgerIssuanceEvidenceIndex = field(
         default_factory=NoClaimLedgerIssuanceEvidenceIndex
     )
+    inventory_scratch_directory: Path | None = None
+    inventory_scratch_max_bytes: int | None = None
+    inventory_resource_profile: InventoryResourceProfile | None = None
 
     def _basis_matches_censused_packet(
         self,
@@ -2561,14 +2998,17 @@ class RepositoryClaimLedgerRootInventory:
                 failure_code="claim_root_issuance_evidence_not_established",
             )
 
-        matches: list[
-            tuple[ArtifactRef, ClaimLedgerRootStatement, ClaimLedgerRootBasisStatement]
-        ] = []
+        match: (
+            tuple[ArtifactRef, ClaimLedgerRootStatement, ClaimLedgerRootBasisStatement] | None
+        ) = None
+        match_count = 0
         profile = c4_profile("claim_ledger_root")
-        for artifact_id in sorted(self.store.iter_artifact_ids(), key=str):
+
+        def inspect_root(artifact_id: artifacts.ArtifactID) -> None:
+            nonlocal match, match_count
             manifest = self.store.get_manifest(artifact_id)
             if manifest.kind != profile.kind or manifest.media_type != profile.media_type:
-                continue
+                return
             root_ref = ArtifactRef(
                 artifact_id=artifact_id,
                 kind=manifest.kind,
@@ -2581,7 +3021,7 @@ class RepositoryClaimLedgerRootInventory:
                 model=ClaimLedgerRootStatement,
             )
             if not isinstance(root, ClaimLedgerRootStatement):
-                continue
+                return
             basis = _read_profiled_statement(
                 store=self.store,
                 record="claim_ledger_root_basis",
@@ -2600,8 +3040,27 @@ class RepositoryClaimLedgerRootInventory:
                 and root.root_identity == root.basis_content_hash
                 and root.basis_content_hash == c4_semantic_digest("claim_ledger_root_basis", basis)
             ):
-                matches.append((root_ref, root, basis))
-        if len(matches) != 1:
+                match_count += 1
+                if match is None:
+                    match = (root_ref, root, basis)
+
+        _consume_complete_claim_store_ids(
+            self.store,
+            inspect_root,
+            scratch_directory=self.inventory_scratch_directory,
+            scratch_max_bytes=self.inventory_scratch_max_bytes,
+            resource_profile=self.inventory_resource_profile,
+            scratch_slot_id=(
+                "claim-root-assessment-"
+                + hashlib.sha256(
+                    (
+                        str(row.ledger_artifact_ref.artifact_id) + str(evidence_ref.artifact_id)
+                    ).encode()
+                ).hexdigest()
+            ),
+            ordered=True,
+        )
+        if match_count != 1 or match is None:
             return ClaimLedgerRootAssessment(
                 decision_packet_ref=row.decision_packet_ref,
                 ledger_artifact_ref=row.ledger_artifact_ref,
@@ -2614,11 +3073,11 @@ class RepositoryClaimLedgerRootInventory:
                 disposition="not_established",
                 failure_code=(
                     "claim_root_issuance_evidence_ambiguous"
-                    if matches
+                    if match_count
                     else "claim_root_issuance_evidence_mismatch"
                 ),
             )
-        root_ref, root, basis = matches[0]
+        root_ref, root, basis = match
         return ClaimLedgerRootAssessment(
             decision_packet_ref=row.decision_packet_ref,
             ledger_artifact_ref=row.ledger_artifact_ref,
@@ -2642,6 +3101,19 @@ class RepositoryClaimLedgerRootInventory:
         # Alternate providers retain their existing read port. Their verified
         # rows still need to match the other walk and the exact requested ref.
         decision_packets = self.decision_packets
+        if (
+            self.inventory_scratch_directory is not None
+            or self.inventory_scratch_max_bytes is not None
+            or self.inventory_resource_profile is not None
+        ):
+            if type(decision_packets) is not ArtifactStoreDecisionPacketRootRepository:
+                raise ValueError("claim_inventory_scratch_policy_not_supported")
+            decision_packets = replace(
+                decision_packets,
+                inventory_scratch_directory=self.inventory_scratch_directory,
+                inventory_scratch_max_bytes=self.inventory_scratch_max_bytes,
+                inventory_resource_profile=self.inventory_resource_profile,
+            )
         snapshot = (
             decision_packets.resolve_owner_snapshot(selected_packet_ref=selected_packet_ref)
             if selected_packet_ref is not None
@@ -2805,6 +3277,31 @@ class ClaimLedgerOwnerPort(Protocol):
         """Export only a root-verified current head."""
         ...
 
+    def apply_current_export[Result](
+        self,
+        *,
+        owner_key: ClaimLedgerOwnerKey,
+        audience: ClaimExportAudience,
+        expected_packet_ref: ArtifactRef | None = None,
+        apply: Callable[[PersistedClaimLedgerHead, ClaimLedgerExport], Result],
+    ) -> Result | ClaimLedgerHeadResolutionNonReceipt:
+        """Apply one consumer effect while the exact owner projection is held."""
+        ...
+
+    async def apply_current_export_async[Result](
+        self,
+        *,
+        owner_key: ClaimLedgerOwnerKey,
+        audience: ClaimExportAudience,
+        expected_packet_ref: ArtifactRef | None = None,
+        timeout_seconds: float,
+        apply: Callable[
+            [PersistedClaimLedgerHead, ClaimLedgerExport, ClaimDeliveryLease], Awaitable[Result]
+        ],
+    ) -> Result | ClaimLedgerHeadResolutionNonReceipt:
+        """Await one bounded delivery while the exact owner projection is held."""
+        ...
+
     def migrate_legacy_roots(
         self,
     ) -> tuple[ClaimLedgerHeadAdvanceReceipt | ClaimLedgerHeadResolutionNonReceipt, ...]:
@@ -2874,11 +3371,229 @@ class ClaimLedgerExportService:
         return result
 
 
+def _recompute_claim_batch_mapping(
+    *,
+    store: ArtifactStore,
+    batch_ref: ArtifactRef,
+    batch_content_hash: Digest,
+    packet_ref: ArtifactRef,
+    query_context_ref: Digest,
+    ledger_ref: ArtifactRef,
+) -> tuple[ClaimDependencyDenominatorReceipt, ArtifactRef, Digest] | None:
+    """Rebuild one complete mapping from stored batch and current ledger bytes."""
+    try:
+        raw = _read_exact_artifact(
+            store=store,
+            ref=batch_ref,
+            expected_kind="scientist.decision_validity_epoch_batch_receipt",
+            expected_media_type="application/json",
+        )
+        if _raw_content_hash(raw) != batch_content_hash:
+            return None
+        receipt = core_contracts.EpochValidityBatchReceipt.model_validate(from_canonical_bytes(raw))
+        packet_id = str(packet_ref.artifact_id)
+        keys = tuple(
+            dict.fromkeys(
+                target.dependency_key
+                for target in receipt.targets
+                if target.packet_ref == packet_id
+            )
+        )
+        if (
+            not keys
+            or packet_id not in receipt.affected_packet_refs
+            or receipt.requested_query_context_ref != query_context_ref
+        ):
+            return None
+        result = ClaimDependencyDenominatorResolver(
+            store=store,
+            registry_path=_default_dependency_registry_path(),
+            expected_registry_content_hash=_DEFAULT_DEPENDENCY_REGISTRY_CONTENT_HASH,
+        ).resolve(
+            ledger_artifact_ref=ledger_ref,
+            batch_dependency_denominator_ref=receipt.dependency_denominator_ref,
+            requested_dependency_keys=keys,
+        )
+        return result if isinstance(result, tuple) else None
+    except (KeyError, OSError, RuntimeError, TypeError, ValueError):
+        return None
+
+
+def _independently_reconcile_bridge_mapping(
+    *, store: ArtifactStore, bridge: ClaimLifecycleBridgeResultStatement
+) -> bool:
+    """Rebuild a settled batch's mapping before releasing an older freeze."""
+
+    result = _recompute_claim_batch_mapping(
+        store=store,
+        batch_ref=bridge.batch_receipt_ref,
+        batch_content_hash=bridge.batch_receipt_content_hash,
+        packet_ref=bridge.decision_packet_ref,
+        query_context_ref=bridge.requested_query_context_ref,
+        ledger_ref=bridge.prior_ledger_ref,
+    )
+    if result is None:
+        return False
+    denominator, ref, content_hash = result
+    return (
+        ref == bridge.dependency_denominator_ref
+        and content_hash == bridge.dependency_denominator_content_hash
+        and denominator.ledger_raw_cas_hash == bridge.prior_ledger_content_hash
+        and denominator.ordered_affected_claim_ids == bridge.ordered_affected_claim_ids
+        and not denominator.unresolved_requested_dependency_keys()
+    )
+
+
+def _pending_mapping_matches_current_head(
+    *, store: ArtifactStore, pending: ClaimBridgePendingStatement, current: PersistedClaimLedgerHead
+) -> bool:
+    """Verify the complete dependency map against the head it would restrict."""
+
+    if pending.mapping_status != "resolved" or pending.expected_head_ref != current.head_ref:
+        return False
+    result = _recompute_claim_batch_mapping(
+        store=store,
+        batch_ref=pending.batch_receipt_ref,
+        batch_content_hash=pending.batch_receipt_content_hash,
+        packet_ref=pending.decision_packet_ref,
+        query_context_ref=pending.requested_query_context_ref,
+        ledger_ref=current.statement.ledger_artifact_ref,
+    )
+    if result is None:
+        return False
+    denominator, ref, content_hash = result
+    return (
+        ref == pending.target_mapping_ref
+        and content_hash == pending.target_mapping_content_hash
+        and denominator.ledger_raw_cas_hash == current.statement.ledger_raw_cas_hash
+        and denominator.ordered_affected_claim_ids == pending.ordered_affected_claim_ids
+        and not denominator.unresolved_requested_dependency_keys()
+    )
+
+
+def _iter_complete_claim_store_ids(
+    store: ArtifactStore,
+    *,
+    scratch_directory: Path | None = None,
+    scratch_max_bytes: int | None = None,
+    resource_profile: InventoryResourceProfile | None = None,
+    ordered: bool = False,
+) -> Iterator[artifacts.ArtifactID]:
+    """Preserve full inventory verification while bounding the stock CAS scan."""
+
+    if type(store) is FileSystemCAS and _has_stock_verified_inventory_cursor(store):
+        yield from FileSystemCAS._iter_verified_artifact_ids(
+            store,
+            scratch_directory=scratch_directory,
+            scratch_max_bytes=scratch_max_bytes,
+            resource_profile=resource_profile,
+        )
+    else:
+        # Custom backends and overridden inventory implementations retain
+        # their own complete-inventory contracts and failure semantics.
+        if scratch_directory is not None or scratch_max_bytes is not None or resource_profile:
+            raise ValueError("claim_inventory_scratch_policy_not_supported")
+        artifact_ids = store.iter_artifact_ids()
+        yield from sorted(artifact_ids, key=str) if ordered else artifact_ids
+
+
+@dataclass(frozen=True, slots=True)
+class _GuardedClaimInventoryScanRequest:
+    """Typed instructions for one provisional Claim inventory consumer."""
+
+    scratch_directory: Path | None
+    scratch_max_bytes: int | None
+    scratch_slot_id: str
+    max_manifest_bytes: int | None
+    resource_profile: InventoryResourceProfile | None
+    stop_probe: Callable[[], None] | None
+    consume_artifact_id: Callable[[artifacts.ArtifactID], None]
+
+
+GuardedClaimInventoryScanRequest = _GuardedClaimInventoryScanRequest
+
+
+def _consume_complete_claim_store_ids(
+    store: ArtifactStore,
+    consume_artifact_id: Callable[[artifacts.ArtifactID], None],
+    *,
+    scratch_directory: Path | None,
+    scratch_max_bytes: int | None,
+    resource_profile: InventoryResourceProfile | None,
+    scratch_slot_id: str,
+    max_manifest_bytes: int | None = None,
+    stop_probe: Callable[[], None] | None = None,
+    ordered: bool = False,
+) -> int:
+    """Consume a complete stock or custom inventory before returning its count."""
+
+    if type(store) is FileSystemCAS and _has_stock_verified_inventory_cursor(store):
+        cursor = FileSystemCAS._iter_verified_artifact_ids(
+            store,
+            stop_probe=stop_probe,
+            scratch_directory=scratch_directory,
+            scratch_max_bytes=scratch_max_bytes,
+            scratch_slot_id=scratch_slot_id,
+            max_manifest_bytes=max_manifest_bytes,
+            resource_profile=resource_profile,
+        )
+        count = 0
+        for artifact_id in cursor:
+            consume_artifact_id(artifact_id)
+            count += 1
+        return count
+
+    guarded_consumer = getattr(store, "consume_verified_inventory_cursor", None)
+    if (
+        type(store).__name__ == "GuardedDependencyProxy"
+        and type(store).__module__ == "polisyos.runtime.http.resilience"
+        and "consume_verified_inventory_cursor" not in vars(store)
+        and callable(vars(type(store)).get("consume_verified_inventory_cursor"))
+        and callable(guarded_consumer)
+    ):
+        request = _GuardedClaimInventoryScanRequest(
+            scratch_directory=scratch_directory,
+            scratch_max_bytes=scratch_max_bytes,
+            scratch_slot_id=scratch_slot_id,
+            max_manifest_bytes=max_manifest_bytes,
+            resource_profile=resource_profile,
+            stop_probe=stop_probe,
+            consume_artifact_id=consume_artifact_id,
+        )
+        return guarded_consumer(request)
+
+    # Custom backends retain their complete-inventory contract and semantics.
+    if scratch_directory is not None or scratch_max_bytes is not None or resource_profile:
+        raise ValueError("claim_inventory_scratch_policy_not_supported")
+    artifact_ids = store.iter_artifact_ids()
+    if ordered:
+        artifact_ids = sorted(artifact_ids, key=str)
+    count = 0
+    for artifact_id in artifact_ids:
+        consume_artifact_id(artifact_id)
+        count += 1
+    return count
+
+
+@dataclass(frozen=True, slots=True)
+class ClaimPendingCheckpointPolicy:
+    """Owner-selected storage and interval for restartable pending scans."""
+
+    directory: Path
+    max_bytes: int
+    minimum_free_bytes: int
+    checkpoint_interval: int
+
+
 def _resolve_claim_pending_projection(
     *,
     store: ArtifactStore,
     current: PersistedClaimLedgerHead,
-    completed_batches: EpochValidityCompletedBatchEvidenceDenominator | None,
+    observed_batches: EpochValidityOwnerSnapshot | None,
+    scratch_directory: Path | None = None,
+    scratch_max_bytes: int | None = None,
+    resource_profile: InventoryResourceProfile | None = None,
+    checkpoint_policy: ClaimPendingCheckpointPolicy | None = None,
 ) -> ClaimBridgePendingProjection:
     """Reconcile pending receipts against the exact verified current head."""
 
@@ -2903,8 +3618,15 @@ def _resolve_claim_pending_projection(
     current_packet_ref = basis.decision_packet_ref
     current_packet_id = str(current_packet_ref.artifact_id)
     resolved_pending_ids: set[str] = set()
+    resolved_batches: dict[
+        tuple[str, str, str, str], tuple[ClaimLifecycleBridgeResultStatement, int]
+    ] = {}
     materialized_batch_packets: set[tuple[str, str]] = set()
-    for bridge_ref in current.statement.bridge_result_refs:
+    # The independently verified head has exactly one ordered bridge per
+    # generation, so this index is the generation on which a bridge operated.
+    if len(current.statement.bridge_result_refs) != current.statement.generation:
+        raise ValueError("claim_pending_generation_bridge_count_mismatch")
+    for prior_generation, bridge_ref in enumerate(current.statement.bridge_result_refs):
         if bridge_ref.kind == OWNER_EVENT_BRIDGE_KIND:
             # The owner's complete head verifier has already replayed this profile.
             continue
@@ -2922,6 +3644,14 @@ def _resolve_claim_pending_projection(
         ):
             raise ValueError("claim_bridge_result_packet_mismatch")
         resolved_pending_ids.add(str(bridge.pending_ref.artifact_id))
+        resolved_batches[
+            (
+                str(bridge.batch_receipt_ref.artifact_id),
+                current_packet_id,
+                bridge.batch_receipt_content_hash,
+                bridge.requested_query_context_ref,
+            )
+        ] = (bridge, prior_generation)
         materialized_batch_packets.add(
             (
                 str(bridge.batch_receipt_ref.artifact_id),
@@ -2929,7 +3659,9 @@ def _resolve_claim_pending_projection(
             )
         )
 
-    eligible_expected_heads: set[str] = {str(current.head_ref.artifact_id)}
+    eligible_expected_heads: dict[str, int] = {
+        str(current.head_ref.artifact_id): current.statement.generation
+    }
     cursor = current
     while cursor.statement.predecessor_head_ref is not None:
         predecessor_ref = cursor.statement.predecessor_head_ref
@@ -2947,7 +3679,7 @@ def _resolve_claim_pending_projection(
             or predecessor_statement.generation + 1 != cursor.statement.generation
         ):
             raise ValueError("claim_pending_predecessor_chain_mismatch")
-        eligible_expected_heads.add(str(predecessor_ref.artifact_id))
+        eligible_expected_heads[str(predecessor_ref.artifact_id)] = predecessor_statement.generation
         cursor = PersistedClaimLedgerHead(
             head_ref=predecessor_ref,
             head_content_hash=c4_semantic_digest(
@@ -2959,14 +3691,14 @@ def _resolve_claim_pending_projection(
 
     pending_profile = c4_profile("claim_bridge_pending")
     active: list[PersistedClaimBridgePending] = []
-    for artifact_id in sorted(store.iter_artifact_ids(), key=str):
-        manifest = store.get_manifest(artifact_id)
+
+    def evaluate_manifest(artifact_id: artifacts.ArtifactID, manifest: Any) -> bytes | None:
         if (
             manifest.kind != pending_profile.kind
             or manifest.media_type != pending_profile.media_type
             or str(artifact_id) in resolved_pending_ids
         ):
-            continue
+            return None
         pending_ref = ArtifactRef(
             artifact_id=artifact_id,
             kind=manifest.kind,
@@ -2978,54 +3710,168 @@ def _resolve_claim_pending_projection(
             ref=pending_ref,
             model=ClaimBridgePendingStatement,
         )
-        if (
+        if not (
             isinstance(statement, ClaimBridgePendingStatement)
             and statement.decision_packet_ref == current_packet_ref
             and statement.decision_packet_content_hash == basis.decision_packet_content_hash
             and statement.expected_head_ref is not None
             and str(statement.expected_head_ref.artifact_id) in eligible_expected_heads
         ):
-            materialized_batch_packets.add(
-                (
-                    str(statement.batch_receipt_ref.artifact_id),
-                    current_packet_id,
-                )
-            )
-            active.append(
-                PersistedClaimBridgePending(
-                    pending_ref=pending_ref,
-                    pending_content_hash=c4_semantic_digest(
-                        "claim_bridge_pending",
-                        statement,
-                    ),
-                    statement=statement,
-                )
-            )
+            return None
+        return c4_canonical_bytes("claim_bridge_pending", statement)
 
+    def evaluate_pending(artifact_id: artifacts.ArtifactID, kind: str) -> bytes | None:
+        if kind != pending_profile.kind or str(artifact_id) in resolved_pending_ids:
+            return None
+        return evaluate_manifest(artifact_id, store.get_manifest(artifact_id))
+
+    def accept_pending(artifact_id: artifacts.ArtifactID, payload: bytes) -> None:
+        statement = ClaimBridgePendingStatement.model_validate(from_canonical_bytes(payload))
+        pending_ref = ArtifactRef(
+            artifact_id=artifact_id,
+            kind=pending_profile.kind,
+            media_type=pending_profile.media_type,
+        )
+        materialized_batch_packets.add(
+            (
+                str(statement.batch_receipt_ref.artifact_id),
+                current_packet_id,
+            )
+        )
+        active.append(
+            PersistedClaimBridgePending(
+                pending_ref=pending_ref,
+                pending_content_hash=c4_semantic_digest("claim_bridge_pending", statement),
+                statement=statement,
+            )
+        )
+
+    if checkpoint_policy is None:
+        # Exhaust the complete verified inventory before using this projection.
+        def accept_inventory_member(artifact_id: artifacts.ArtifactID) -> None:
+            payload = evaluate_manifest(artifact_id, store.get_manifest(artifact_id))
+            if payload is not None:
+                accept_pending(artifact_id, payload)
+
+        _consume_complete_claim_store_ids(
+            store,
+            accept_inventory_member,
+            scratch_directory=scratch_directory,
+            scratch_max_bytes=scratch_max_bytes,
+            resource_profile=resource_profile,
+            scratch_slot_id=(
+                "claim-pending-"
+                + hashlib.sha256(current.statement.owner_key.model_dump_json().encode()).hexdigest()
+            ),
+        )
+    else:
+        if type(store) is not FileSystemCAS or not _has_stock_verified_inventory_cursor(store):
+            raise ValueError("claim_pending_checkpoint_backend_not_supported")
+        if (
+            resource_profile is not None
+            and checkpoint_policy.minimum_free_bytes < resource_profile.minimum_free_bytes
+        ):
+            raise ValueError("claim_pending_checkpoint_reserve_below_inventory_profile")
+        from polisyos.scientist.evidence.claims._pending_checkpoint_scan import (
+            scan_claim_pending_with_checkpoint,
+        )
+
+        slot = (
+            "claim-"
+            + hashlib.sha256(current.statement.owner_key.model_dump_json().encode()).hexdigest()
+        )
+        epoch_digest = hashlib.sha256()
+        if observed_batches is not None:
+            for row in observed_batches.completed:
+                epoch_digest.update(row.batch_receipt_ref.model_dump_json().encode())
+                epoch_digest.update(row.batch_receipt_content_hash.encode())
+                epoch_digest.update(b"\n")
+            for row in observed_batches.pending:
+                epoch_digest.update(row.model_dump_json().encode())
+                epoch_digest.update(b"\n")
+        checkpoint_context = to_canonical_bytes(
+            {
+                "schema_version": "polisyos.claim-pending.checkpoint-context.v1",
+                "owner_key": current.statement.owner_key.model_dump(mode="json"),
+                "head_ref": current.head_ref.model_dump(mode="json"),
+                "head_content_hash": current.head_content_hash,
+                "packet_ref": current_packet_ref.model_dump(mode="json"),
+                "registry_hash": _DEFAULT_DEPENDENCY_REGISTRY_CONTENT_HASH,
+                "epoch_denominator_established": observed_batches is not None,
+                "epoch_snapshot_sha256": epoch_digest.hexdigest(),
+            }
+        )
+        scan_claim_pending_with_checkpoint(
+            store=store,
+            checkpoint_directory=checkpoint_policy.directory,
+            checkpoint_slot=slot,
+            checkpoint_max_bytes=checkpoint_policy.max_bytes,
+            disk_reserve_bytes=checkpoint_policy.minimum_free_bytes,
+            checkpoint_every=checkpoint_policy.checkpoint_interval,
+            context=checkpoint_context,
+            scratch_directory=scratch_directory,
+            scratch_max_bytes=scratch_max_bytes,
+            resource_profile=resource_profile,
+            evaluate=evaluate_pending,
+            accept=accept_pending,
+        )
+
+    # Finish consuming the complete inventory before rebuilding mappings.
+    # Rebuilding can persist derived records and must not alter the snapshot
+    # while an inventory cursor is still observing it.
+    unsettled: list[PersistedClaimBridgePending] = []
+    reconciled_batches: dict[tuple[str, str, str, str], bool] = {}
+    for row in active:
+        statement = row.statement
+        batch_key = (
+            str(statement.batch_receipt_ref.artifact_id),
+            current_packet_id,
+            statement.batch_receipt_content_hash,
+            statement.requested_query_context_ref,
+        )
+        prior_result = resolved_batches.get(batch_key)
+        if statement.expected_head_ref is None:
+            raise ValueError("claim_pending_expected_head_missing")
+        expected_generation = eligible_expected_heads[str(statement.expected_head_ref.artifact_id)]
+        if prior_result is not None and expected_generation <= prior_result[1]:
+            bridge, _ = prior_result
+            if batch_key not in reconciled_batches:
+                reconciled_batches[batch_key] = _independently_reconcile_bridge_mapping(
+                    store=store, bridge=bridge
+                )
+            if reconciled_batches[batch_key]:
+                # Only a newly reconstructed mapping for the applied generation
+                # can settle retries frozen against older generations.
+                continue
+        unsettled.append(row)
+    active = unsettled
     active.sort(key=lambda row: str(row.pending_ref.artifact_id))
     unmaterialized: tuple[ArtifactRef, ...] = ()
-    denominator_established = completed_batches is not None
-    if completed_batches is not None:
-        first = completed_batches.enumerate_completed_epoch_batch_evidence()
-        second = completed_batches.enumerate_completed_epoch_batch_evidence()
-        if first != second:
-            denominator_established = False
-        else:
-            unmaterialized = tuple(
-                sorted(
-                    (
-                        row.batch_receipt_ref
-                        for row in first
-                        if current_packet_id in row.receipt.affected_packet_refs
-                        and (
-                            str(row.batch_receipt_ref.artifact_id),
-                            current_packet_id,
-                        )
-                        not in materialized_batch_packets
-                    ),
-                    key=lambda ref: str(ref.artifact_id),
-                )
+    epoch_pending_ids: tuple[str, ...] = ()
+    denominator_established = observed_batches is not None
+    if observed_batches is not None:
+        epoch_pending_ids = tuple(
+            sorted(
+                batch.batch_id
+                for batch in observed_batches.pending
+                if any(target.packet_ref == current_packet_id for target in batch.targets)
             )
+        )
+        unmaterialized = tuple(
+            sorted(
+                (
+                    row.batch_receipt_ref
+                    for row in observed_batches.completed
+                    if current_packet_id in row.receipt.affected_packet_refs
+                    and (
+                        str(row.batch_receipt_ref.artifact_id),
+                        current_packet_id,
+                    )
+                    not in materialized_batch_packets
+                ),
+                key=lambda ref: str(ref.artifact_id),
+            )
+        )
     affected = tuple(
         sorted(
             {claim_id for row in active for claim_id in row.statement.ordered_affected_claim_ids}
@@ -3034,14 +3880,76 @@ def _resolve_claim_pending_projection(
     return ClaimBridgePendingProjection(
         active_pendings=tuple(active),
         unmaterialized_batch_receipt_refs=unmaterialized,
+        epoch_pending_batch_ids=epoch_pending_ids,
         ordered_affected_claim_ids=affected,
         unresolved_mapping=(
             not denominator_established
             or bool(unmaterialized)
+            or bool(epoch_pending_ids)
             or any(row.statement.mapping_status == "unresolved" for row in active)
+            or any(row.statement.expected_head_ref != current.head_ref for row in active)
+            or any(
+                not _pending_mapping_matches_current_head(
+                    store=store, pending=row.statement, current=current
+                )
+                for row in active
+                if row.statement.mapping_status == "resolved"
+            )
         ),
         completed_batch_denominator_established=denominator_established,
     )
+
+
+def _snapshot_completed_epoch_batches(
+    owner: EpochValidityCompletedBatchEvidenceDenominator | None,
+    *,
+    store: ArtifactStore,
+) -> EpochValidityOwnerSnapshot | None:
+    """Capture a producer-owned snapshot without waiting under a Claim lock.
+
+    This profile admits only the canonical validity owner on the same store.
+    Other backends need an independently verified equivalent before use.
+    """
+
+    if owner is None:
+        return None
+    from polisyos.scientist.validation import DecisionValidityService
+
+    if type(owner) is not DecisionValidityService or owner.store is not store:
+        raise _ClaimEpochSnapshotUnavailable("claim_epoch_snapshot_unavailable")
+    try:
+        with DecisionValidityService.hold_completed_epoch_snapshot(owner) as held:
+            return held
+    except BlockingIOError as error:
+        raise _ClaimEpochSnapshotUnavailable("claim_epoch_snapshot_unavailable") from error
+
+
+@contextmanager
+def _hold_reconciled_epoch_snapshot(
+    *,
+    owner: EpochValidityCompletedBatchEvidenceDenominator | None,
+    observed: EpochValidityOwnerSnapshot | None,
+    store: ArtifactStore,
+) -> Iterator[None]:
+    """Pin and recheck the producer's denominator through one visible result."""
+
+    if owner is None or observed is None:
+        # The pending projection already declares the denominator unknown.
+        yield
+        return
+    from polisyos.scientist.validation import DecisionValidityService
+
+    if type(owner) is not DecisionValidityService or owner.store is not store:
+        raise _ClaimEpochSnapshotUnavailable("claim_epoch_snapshot_unavailable")
+    try:
+        with DecisionValidityService.hold_completed_epoch_snapshot(owner) as held:
+            if held != observed:
+                raise _ClaimEpochSnapshotUnavailable("claim_epoch_snapshot_unavailable")
+            yield
+    except BlockingIOError as error:
+        # A nonblocking attempt preserves lock order: an epoch writer may be
+        # waiting for the Claim lock already held by this reader.
+        raise _ClaimEpochSnapshotUnavailable("claim_epoch_snapshot_unavailable") from error
 
 
 @dataclass(frozen=True, slots=True)
@@ -3064,6 +3972,7 @@ class UnappointedClaimLedgerOwner:
             self.store,
             ledger,
             inputs=list(inputs) if inputs else None,
+            return_selected_profile=True,
         )
 
     def project_candidate_ledger(
@@ -3270,6 +4179,37 @@ class UnappointedClaimLedgerOwner:
             code="claim_head_absent",
         )
 
+    def apply_current_export[Result](
+        self,
+        *,
+        owner_key: ClaimLedgerOwnerKey,
+        audience: ClaimExportAudience,
+        expected_packet_ref: ArtifactRef | None = None,
+        apply: Callable[[PersistedClaimLedgerHead, ClaimLedgerExport], Result],
+    ) -> ClaimLedgerHeadResolutionNonReceipt:
+        """Refuse consumer effects while the Claim authority is unappointed."""
+        del owner_key, audience, expected_packet_ref, apply
+        return ClaimLedgerHeadResolutionNonReceipt(
+            status="not_established", code="claim_head_absent"
+        )
+
+    async def apply_current_export_async[Result](
+        self,
+        *,
+        owner_key: ClaimLedgerOwnerKey,
+        audience: ClaimExportAudience,
+        expected_packet_ref: ArtifactRef | None = None,
+        timeout_seconds: float,
+        apply: Callable[
+            [PersistedClaimLedgerHead, ClaimLedgerExport, ClaimDeliveryLease], Awaitable[Result]
+        ],
+    ) -> ClaimLedgerHeadResolutionNonReceipt:
+        """Refuse async delivery without an appointed Claim authority."""
+        del owner_key, audience, expected_packet_ref, timeout_seconds, apply
+        return ClaimLedgerHeadResolutionNonReceipt(
+            status="not_established", code="claim_head_absent"
+        )
+
     def migrate_legacy_roots(
         self,
     ) -> tuple[ClaimLedgerHeadResolutionNonReceipt, ...]:
@@ -3299,10 +4239,16 @@ class _RepositoryClaimLedgerOwner:
     owner_event_authority: ClaimSupersessionAuthority | None = None
     claim_objection_authority: ClaimObjectionAuthority | None = None
     decision_packet_currentness_reader: CurrentDecisionPacketHeadReader | None = None
+    inventory_scratch_directory: Path | None = None
+    inventory_scratch_max_bytes: int | None = None
+    inventory_resource_profile: InventoryResourceProfile | None = None
+    pending_checkpoint_policy: ClaimPendingCheckpointPolicy | None = None
+    source_rights: SourceRightsJournal | None = None
 
     def _head_cas(self) -> _LockedClaimLedgerHeadCAS:
         """Build the sole pointer mutator with the owner's closure verifier."""
 
+        assert_not_owner_delivery_reentry()
         if self.head_index_root is None:
             raise RuntimeError("claim_head_index_root_not_established")
         return _LockedClaimLedgerHeadCAS(
@@ -3684,16 +4630,16 @@ class _RepositoryClaimLedgerOwner:
     ) -> ClaimLedgerOwnerKey | ClaimLedgerHeadResolutionNonReceipt:
         """Resolve exactly one profiled root basis for the durable packet."""
 
-        matches: list[ClaimLedgerOwnerKey] = []
+        match: ClaimLedgerOwnerKey | None = None
+        match_count = 0
         profile = c4_profile("claim_ledger_root_basis")
         try:
-            for artifact_id in sorted(
-                self.store.iter_artifact_ids(),
-                key=str,
-            ):
+
+            def inspect_basis(artifact_id: artifacts.ArtifactID) -> None:
+                nonlocal match, match_count
                 manifest = self.store.get_manifest(artifact_id)
                 if manifest.kind != profile.kind or manifest.media_type != profile.media_type:
-                    continue
+                    return
                 basis = _read_profiled_statement(
                     store=self.store,
                     record="claim_ledger_root_basis",
@@ -3708,18 +4654,33 @@ class _RepositoryClaimLedgerOwner:
                     isinstance(basis, ClaimLedgerRootBasisStatement)
                     and basis.decision_packet_ref == decision_packet_ref
                 ):
-                    matches.append(basis.owner_key)
+                    match_count += 1
+                    if match is None:
+                        match = basis.owner_key
+
+            _consume_complete_claim_store_ids(
+                self.store,
+                inspect_basis,
+                scratch_directory=self.inventory_scratch_directory,
+                scratch_max_bytes=self.inventory_scratch_max_bytes,
+                resource_profile=self.inventory_resource_profile,
+                scratch_slot_id=(
+                    "claim-owner-key-"
+                    + hashlib.sha256(str(decision_packet_ref.artifact_id).encode()).hexdigest()
+                ),
+                ordered=True,
+            )
         except (KeyError, OSError, RuntimeError, TypeError, ValueError):
             return ClaimLedgerHeadResolutionNonReceipt(
                 status="rejected",
                 code="claim_head_content_mismatch",
             )
-        if len(matches) != 1:
+        if match_count != 1 or match is None:
             return ClaimLedgerHeadResolutionNonReceipt(
                 status="not_established",
                 code="claim_head_absent",
             )
-        return matches[0]
+        return match
 
     def persist_candidate_ledger(
         self,
@@ -3735,6 +4696,7 @@ class _RepositoryClaimLedgerOwner:
             self.store,
             ledger,
             inputs=list(inputs) if inputs else None,
+            return_selected_profile=True,
         )
 
     def project_candidate_ledger(
@@ -3856,6 +4818,7 @@ class _RepositoryClaimLedgerOwner:
                 base_ledger_ref=base_claims_ref,
                 source_artifact_refs=source_artifact_refs,
             ),
+            return_selected_profile=True,
         )
         initial_ledger_raw_hash: Digest = str(initial_ledger_ref.artifact_id)
         statement = ClaimLedgerPreparationStatement(
@@ -3970,6 +4933,9 @@ class _RepositoryClaimLedgerOwner:
                 decision_packets=self.decision_packets,
                 independent_walk=self.independent_walk,
                 issuance_evidence=self.issuance_evidence,
+                inventory_scratch_directory=self.inventory_scratch_directory,
+                inventory_scratch_max_bytes=self.inventory_scratch_max_bytes,
+                inventory_resource_profile=self.inventory_resource_profile,
             )
             denominator, denominator_ref, denominator_content_hash = (
                 inventory.resolve_complete_roots(
@@ -4175,25 +5141,49 @@ class _RepositoryClaimLedgerOwner:
             ledger = _load_append_only_claim_ledger(
                 self.store, current.statement.ledger_artifact_ref
             )
+            # Inventory reconciliation can be lengthy. Do it before taking
+            # the source journal's write lock so a holder's withdrawal can
+            # take effect while we prepare the protected projection.
+            observed_batches = _snapshot_completed_epoch_batches(
+                self.completed_batches, store=self.store
+            )
             pending = _resolve_claim_pending_projection(
-                store=self.store, current=current, completed_batches=self.completed_batches
+                store=self.store,
+                current=current,
+                observed_batches=observed_batches,
+                scratch_directory=self.inventory_scratch_directory,
+                scratch_max_bytes=self.inventory_scratch_max_bytes,
+                resource_profile=self.inventory_resource_profile,
+                checkpoint_policy=self.pending_checkpoint_policy,
             )
-            public_export = _format_resolved_claim_ledger(
-                ledger,
-                unresolved_sources=_unresolved_claim_sources(self.store, ledger),
-                audience=ClaimExportAudience.PUBLIC,
-                pending_projection=pending,
-            )
-            return PacketBoundClaimLedgerSnapshot(
-                decision_packet_ref=decision_packet_ref,
-                decision_packet_content_hash=basis.decision_packet_content_hash,
-                head=current,
-                ledger=ledger,
-                public_export=public_export,
-                current_head_projection=project_claim_ledger_current_head(
-                    head=current, claim_export=public_export
+            unresolved_sources = _unresolved_claim_sources(self.store, ledger)
+            with (
+                _hold_reconciled_epoch_snapshot(
+                    owner=self.completed_batches, observed=observed_batches, store=self.store
                 ),
-            )
+                _hold_current_claim_source_rights(
+                    store=self.store,
+                    ledger=ledger,
+                    rights=self.source_rights,
+                    audience=ClaimExportAudience.PUBLIC,
+                ),
+            ):
+                public_export = _format_resolved_claim_ledger(
+                    ledger,
+                    unresolved_sources=unresolved_sources,
+                    audience=ClaimExportAudience.PUBLIC,
+                    pending_projection=pending,
+                )
+                return PacketBoundClaimLedgerSnapshot(
+                    decision_packet_ref=decision_packet_ref,
+                    decision_packet_content_hash=basis.decision_packet_content_hash,
+                    head=current,
+                    ledger=ledger,
+                    public_export=public_export,
+                    current_head_projection=project_claim_ledger_current_head(
+                        head=current, claim_export=public_export
+                    ),
+                )
 
         return self._head_cas().export_locked(owner_key=owner_key, formatter=snapshot_locked)
 
@@ -4271,27 +5261,40 @@ class _RepositoryClaimLedgerOwner:
             # The neutral pending input is a counterfactual evaluation context,
             # not evidence of historical absence. Its currentness metadata is
             # deliberately discarded; only the native verified ledger leaves.
-            # Live source availability governs today's release, not this replay.
-            intrinsic = _format_resolved_claim_ledger(
-                ledger,
+            # The historic rule replay remains distinct from permission to
+            # read source-bound material today.
+            with _hold_current_claim_source_rights(
+                store=self.store,
+                ledger=ledger,
+                rights=self.source_rights,
                 audience=ClaimExportAudience.PUBLIC,
-                pending_projection=ClaimBridgePendingProjection(
-                    completed_batch_denominator_established=True,
-                ),
-            )
-            if selected_public_claim_ids is None:
-                visible = bool(ledger.current_claims) and not intrinsic.omitted_claim_ids
-            else:
-                selected = set(selected_public_claim_ids)
-                intrinsic_visible = {claim.claim_id for claim in intrinsic.claims if claim.visible}
-                visible = (
-                    bool(selected)
-                    and len(selected) == len(selected_public_claim_ids)
-                    and selected <= intrinsic_visible
+            ):
+                intrinsic = _format_resolved_claim_ledger(
+                    ledger,
+                    audience=ClaimExportAudience.PUBLIC,
+                    pending_projection=ClaimBridgePendingProjection(
+                        completed_batch_denominator_established=True,
+                    ),
                 )
-            if not visible:
-                raise ValueError("claim_historical_intrinsic_visibility_rejected")
-            return ledger
+                if selected_public_claim_ids is None:
+                    visible = bool(ledger.current_claims) and not intrinsic.omitted_claim_ids
+                else:
+                    selected = set(selected_public_claim_ids)
+                    intrinsic_visible = {
+                        claim.claim_id for claim in intrinsic.claims if claim.visible
+                    }
+                    visible = (
+                        bool(selected)
+                        and len(selected) == len(selected_public_claim_ids)
+                        and selected <= intrinsic_visible
+                    )
+                if not visible:
+                    raise ValueError("claim_historical_intrinsic_visibility_rejected")
+                return ledger
+        except _ClaimSourceRightsUnavailable:
+            return ClaimLedgerHeadResolutionNonReceipt(
+                status="not_established", code="claim_source_rights_unavailable"
+            )
         except (KeyError, OSError, RuntimeError, TypeError, ValueError):
             return ClaimLedgerHeadResolutionNonReceipt(
                 status="rejected",
@@ -4331,10 +5334,27 @@ class _RepositoryClaimLedgerOwner:
                 or verified_batch.targets != expected_targets
             ):
                 raise ValueError("claim_batch_packet_target_binding_mismatch")
+            raw_receipt = _read_exact_artifact(
+                store=self.store,
+                ref=verified_batch.evidence.batch_receipt_ref,
+                expected_kind="scientist.decision_validity_epoch_batch_receipt",
+                expected_media_type="application/json",
+            )
+            if (
+                raw_receipt != verified_batch.evidence.receipt_bytes
+                or _raw_content_hash(raw_receipt)
+                != verified_batch.evidence.batch_receipt_content_hash
+                or core_contracts.EpochValidityBatchReceipt.model_validate(
+                    from_canonical_bytes(raw_receipt)
+                )
+                != receipt
+            ):
+                raise ValueError("claim_batch_evidence_binding_mismatch")
 
             def persist_pending(
                 current: PersistedClaimLedgerHead,
             ) -> PersistedClaimBridgePending:
+                nonlocal verified_batch
                 existing = self._find_applied_batch(
                     current=current,
                     verified_batch=verified_batch,
@@ -4342,6 +5362,45 @@ class _RepositoryClaimLedgerOwner:
                 )
                 if existing is not None:
                     raise _ClaimBatchAlreadyApplied(existing)
+                if verified_batch.mapping_status == "resolved":
+                    # Caller-selected mappings can race a head advance and can
+                    # be incomplete even if their DTO is well formed. Derive
+                    # this generation's complete mapping under the owner lock.
+                    # A registry selected by another authority is not silently
+                    # replaced with this owner's default. Keep it unresolved.
+                    supplied = verified_batch.dependency_denominator
+                    mapping = None
+                    if (
+                        supplied is not None
+                        and supplied.registry_content_hash
+                        == _DEFAULT_DEPENDENCY_REGISTRY_CONTENT_HASH
+                    ):
+                        mapping = _recompute_claim_batch_mapping(
+                            store=self.store,
+                            batch_ref=verified_batch.evidence.batch_receipt_ref,
+                            batch_content_hash=verified_batch.evidence.batch_receipt_content_hash,
+                            packet_ref=decision_packet_ref,
+                            query_context_ref=receipt.requested_query_context_ref,
+                            ledger_ref=current.statement.ledger_artifact_ref,
+                        )
+                    if isinstance(mapping, tuple):
+                        denominator, mapping_ref, mapping_hash = mapping
+                        status: Literal["resolved", "unresolved"] = (
+                            "unresolved"
+                            if denominator.unresolved_requested_dependency_keys()
+                            else "resolved"
+                        )
+                        verified_batch = replace(
+                            verified_batch,
+                            dependency_denominator=denominator,
+                            target_mapping_ref=mapping_ref,
+                            target_mapping_content_hash=mapping_hash,
+                            mapping_status=status,
+                        )
+                    else:
+                        verified_batch = replace(
+                            verified_batch, dependency_denominator=None, mapping_status="unresolved"
+                        )
                 denominator = verified_batch.dependency_denominator
                 affected_claim_ids = (
                     denominator.ordered_affected_claim_ids
@@ -4452,6 +5511,7 @@ class _RepositoryClaimLedgerOwner:
                         verified_batch.target_mapping_ref,
                     ),
                 ),
+                return_selected_profile=True,
             )
             lifecycle_result_ref = persist_lifecycle_bridge_result(
                 self.store,
@@ -4750,6 +5810,7 @@ class _RepositoryClaimLedgerOwner:
                     base_ledger_ref=current.statement.ledger_artifact_ref,
                     source_artifact_refs=(owner_event_ref, event.successor_claim_ref),
                 ),
+                return_selected_profile=True,
             )
             bridge_ref, _ = _persist_profiled_statement(
                 store=self.store,
@@ -4905,6 +5966,7 @@ class _RepositoryClaimLedgerOwner:
                         event.review_decision_ref,
                     ),
                 ),
+                return_selected_profile=True,
             )
             bridge_ref, _ = _persist_profiled_statement(
                 store=self.store,
@@ -4982,30 +6044,190 @@ class _RepositoryClaimLedgerOwner:
         owner_key: ClaimLedgerOwnerKey,
         audience: ClaimExportAudience,
     ) -> ClaimLedgerExport | ClaimLedgerHeadResolutionNonReceipt:
+        return self._apply_current_export(
+            owner_key=owner_key,
+            audience=audience,
+            expected_packet_ref=None,
+            apply=lambda _head, export, _expiry: export,
+            blocking=True,
+            public_projection=audience is ClaimExportAudience.PUBLIC,
+        )
+
+    def apply_current_export[Result](
+        self,
+        *,
+        owner_key: ClaimLedgerOwnerKey,
+        audience: ClaimExportAudience,
+        expected_packet_ref: ArtifactRef | None = None,
+        apply: Callable[[PersistedClaimLedgerHead, ClaimLedgerExport], Result],
+    ) -> Result | ClaimLedgerHeadResolutionNonReceipt:
+        """Apply an effect while the verified Claim, epoch and source cuts are held."""
+        return self._apply_current_export(
+            owner_key=owner_key,
+            audience=audience,
+            expected_packet_ref=expected_packet_ref,
+            apply=lambda head, export, _expiry: apply(head, export),
+            blocking=True,
+        )
+
+    async def apply_current_export_async[Result](
+        self,
+        *,
+        owner_key: ClaimLedgerOwnerKey,
+        audience: ClaimExportAudience,
+        expected_packet_ref: ArtifactRef | None = None,
+        timeout_seconds: float,
+        apply: Callable[
+            [PersistedClaimLedgerHead, ClaimLedgerExport, ClaimDeliveryLease], Awaitable[Result]
+        ],
+    ) -> Result | ClaimLedgerHeadResolutionNonReceipt:
+        """Await delivery under the owner fences, with a cooperative deadline.
+
+        Locks and journal transactions stay on one worker until the async
+        callback finishes or acknowledges cancellation. It must await the
+        lease's checkpoint before each send and must not re-enter the Claim or
+        source-rights owner. A partial send cannot be recalled; the caller must
+        report that outcome separately.
+        """
+        import anyio
+
+        if (
+            isinstance(timeout_seconds, bool)
+            or not isinstance(timeout_seconds, (int, float))
+            or not math.isfinite(timeout_seconds)
+            or timeout_seconds <= 0
+        ):
+            raise ValueError("claim_export_timeout_invalid")
+        deadline = time.monotonic() + timeout_seconds
+
+        async def deliver(
+            head: PersistedClaimLedgerHead,
+            export: ClaimLedgerExport,
+            source_expiry: datetime | None,
+        ) -> Result:
+            # A caller may have cancelled while the worker was preparing the
+            # snapshot. Reach a cancellation point before any delivery effect.
+            await anyio.lowlevel.checkpoint()
+
+            lease = ClaimDeliveryLease(deadline=deadline, source_expiry=source_expiry)
+            try:
+                with bind_owner_delivery():
+                    with anyio.fail_after(await lease.checkpoint()):
+                        result = await apply(head, export, lease)
+                        await lease.checkpoint()
+                        return result
+            finally:
+                lease._close()
+
+        def worker() -> Result | ClaimLedgerHeadResolutionNonReceipt:
+            def call_on_event_loop(
+                head: PersistedClaimLedgerHead,
+                export: ClaimLedgerExport,
+                expiry: datetime | None,
+            ) -> Result:
+                anyio.from_thread.check_cancelled()
+                try:
+                    return anyio.from_thread.run(deliver, head, export, expiry)
+                except FutureCancelledError:
+                    # Preserve the caller's native cancellation rather than
+                    # leaking a cross-thread Future exception to the ASGI task.
+                    anyio.from_thread.check_cancelled()
+                    raise
+
+            return self._apply_current_export(
+                owner_key=owner_key,
+                audience=audience,
+                expected_packet_ref=expected_packet_ref,
+                apply=call_on_event_loop,
+                blocking=False,
+            )
+
+        return await anyio.to_thread.run_sync(worker, abandon_on_cancel=False)
+
+    def _apply_current_export[Result](
+        self,
+        *,
+        owner_key: ClaimLedgerOwnerKey,
+        audience: ClaimExportAudience,
+        expected_packet_ref: ArtifactRef | None,
+        apply: Callable[[PersistedClaimLedgerHead, ClaimLedgerExport, datetime | None], Result],
+        blocking: bool,
+        public_projection: bool = False,
+    ) -> Result | ClaimLedgerHeadResolutionNonReceipt:
         from polisyos.scientist.evidence.claims.audit import _load_append_only_claim_ledger
         from polisyos.scientist.evidence.claims.export import _format_resolved_claim_ledger
 
-        def format_locked(current: PersistedClaimLedgerHead) -> ClaimLedgerExport:
+        def format_locked(current: PersistedClaimLedgerHead) -> Result:
+            if expected_packet_ref is not None:
+                root = _read_profiled_statement(
+                    store=self.store,
+                    record="claim_ledger_root",
+                    ref=current.statement.root_receipt_ref,
+                    model=ClaimLedgerRootStatement,
+                )
+                if not isinstance(root, ClaimLedgerRootStatement):
+                    raise ValueError("claim_packet_binding_not_established")
+                basis = _read_profiled_statement(
+                    store=self.store,
+                    record="claim_ledger_root_basis",
+                    ref=root.basis_ref,
+                    model=ClaimLedgerRootBasisStatement,
+                )
+                if (
+                    not isinstance(basis, ClaimLedgerRootBasisStatement)
+                    or basis.owner_key != owner_key
+                    or basis.decision_packet_ref != expected_packet_ref
+                ):
+                    raise ValueError("claim_packet_binding_not_established")
             ledger = _load_append_only_claim_ledger(
                 self.store,
                 current.statement.ledger_artifact_ref,
             )
+            observed_batches = _snapshot_completed_epoch_batches(
+                self.completed_batches, store=self.store
+            )
             pending_projection = _resolve_claim_pending_projection(
                 store=self.store,
                 current=current,
-                completed_batches=self.completed_batches,
+                observed_batches=observed_batches,
+                scratch_directory=self.inventory_scratch_directory,
+                scratch_max_bytes=self.inventory_scratch_max_bytes,
+                resource_profile=self.inventory_resource_profile,
+                checkpoint_policy=self.pending_checkpoint_policy,
             )
-            return _format_resolved_claim_ledger(
-                ledger,
-                unresolved_sources=_unresolved_claim_sources(self.store, ledger),
-                audience=audience,
-                pending_projection=pending_projection,
-            )
+            with (
+                _hold_reconciled_epoch_snapshot(
+                    owner=self.completed_batches, observed=observed_batches, store=self.store
+                ),
+                _hold_current_claim_source_rights(
+                    store=self.store,
+                    ledger=ledger,
+                    rights=self.source_rights,
+                    audience=audience,
+                    public_projection=public_projection,
+                ) as cut,
+            ):
+                export = _format_resolved_claim_ledger(
+                    ledger,
+                    unresolved_sources=_unresolved_claim_sources(
+                        self.store, ledger, withheld=cut.withheld
+                    ),
+                    withheld_source_claims=cut.withheld,
+                    audience=audience,
+                    pending_projection=pending_projection,
+                )
+                with bind_owner_delivery():
+                    try:
+                        return apply(current, export, cut.expires_at)
+                    except Exception as error:
+                        raise _ClaimExportConsumerError(error) from error
 
-        return self._head_cas().export_locked(
-            owner_key=owner_key,
-            formatter=format_locked,
-        )
+        try:
+            return self._head_cas().export_locked(
+                owner_key=owner_key, formatter=format_locked, blocking=blocking
+            )
+        except _ClaimExportConsumerError as error:
+            raise error.error from error
 
     def migrate_legacy_roots(
         self,
@@ -5029,6 +6251,9 @@ class _RepositoryClaimLedgerOwner:
                 decision_packets=self.decision_packets,
                 independent_walk=self.independent_walk,
                 issuance_evidence=self.issuance_evidence,
+                inventory_scratch_directory=self.inventory_scratch_directory,
+                inventory_scratch_max_bytes=self.inventory_scratch_max_bytes,
+                inventory_resource_profile=self.inventory_resource_profile,
             )
             denominator, _, _ = inventory.resolve_complete_roots()
         except (KeyError, OSError, RuntimeError, TypeError, ValueError):
@@ -5153,8 +6378,14 @@ def build_default_claim_ledger_owner(*, store: ArtifactStore) -> ClaimLedgerOwne
     return UnappointedClaimLedgerOwner(store=store)
 
 
+RepositoryClaimLedgerOwner = _RepositoryClaimLedgerOwner
+
+
 __all__ = [
     "CLAIM_LEDGER_AUTHORITY_PURPOSE",
+    "GuardedClaimInventoryScanRequest",
+    "RepositoryClaimLedgerOwner",
+    "ClaimDeliveryLease",
     "ClaimBridgePendingStatement",
     "ClaimDependencyDenominatorReceipt",
     "ClaimDependencyDenominatorRow",

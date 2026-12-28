@@ -136,6 +136,8 @@ __all__ = [
     "PersistedEpochCertificateIssuancePreparation",
     "require_canonical_decision_packet_execution",
     "DecisionValidityService",
+    "EpochIndexScanRequest",
+    "scan_epoch_owner_index",
     "GOVERNANCE_MONITOR_EVENT_KIND",
     "resolve_governance_monitor_event",
     "BlueprintHTEProfile",
@@ -304,6 +306,14 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "require_canonical_decision_packet_execution": (
         "polisyos.scientist.validation.epoch_certificate_issuance",
         "require_canonical_decision_packet_execution",
+    ),
+    "EpochIndexScanRequest": (
+        "polisyos.scientist.validation._epoch_index_scan",
+        "EpochIndexScanRequest",
+    ),
+    "scan_epoch_owner_index": (
+        "polisyos.scientist.validation._epoch_index_scan",
+        "scan_epoch_owner_index",
     ),
     "DecisionValidityService": (
         "polisyos.scientist.validation.decision_validity",

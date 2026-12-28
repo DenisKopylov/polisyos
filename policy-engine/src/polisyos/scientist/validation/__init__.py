@@ -10,6 +10,7 @@ __all__ = [
     "CorrectionMethod",
     "CounterfactualFairnessEstimator",
     "DecisionValidityService",
+    "EpochIndexScanRequest",
     "FairnessAuditConfig",
     "FairnessAuditEstimator",
     "FairnessAuditEstimatorFamily",
@@ -97,6 +98,7 @@ __all__ = [
     "recover_source_gaps",
     "review_source_gaps",
     "run_metric_validation_type_i_bench",
+    "scan_epoch_owner_index",
     "run_phase5_artifact_preflight",
     "verify_ic_implementation_conformance",
     "verify_incentive_compatibility",
@@ -104,6 +106,14 @@ __all__ = [
 ]
 
 _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    "EpochIndexScanRequest": (
+        "polisyos.scientist.validation._epoch_index_scan",
+        "EpochIndexScanRequest",
+    ),
+    "scan_epoch_owner_index": (
+        "polisyos.scientist.validation._epoch_index_scan",
+        "scan_epoch_owner_index",
+    ),
     "DecisionValidityService": (
         "polisyos.scientist.validation.decision_validity",
         "DecisionValidityService",

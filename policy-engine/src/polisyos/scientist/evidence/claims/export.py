@@ -120,6 +120,17 @@ class ClaimLedgerExport(BaseModel):
             for claim in self.claims
         ):
             raise ValueError("claim_export_hidden_claim_leaks_content")
+        if any(
+            claim.omission_reason == "claim_source_rights_unavailable"
+            and (
+                claim.visible
+                or claim.evidence_ref_count
+                or claim.counterevidence_ref_count
+                or claim.reviewer_ref_count
+            )
+            for claim in self.claims
+        ):
+            raise ValueError("claim_export_withdrawn_claim_leaks_content")
 
         lifecycle = self.metadata.get("lifecycle_limitation_by_claim", {})
         if not isinstance(lifecycle, Mapping) or any(
@@ -301,7 +312,7 @@ def _format_resolved_claim_ledger(
     for claim in _claims_for_release(ledger):
         unavailable = claim.claim_id in unresolved_sources
         source_rights_withheld = claim.claim_id in withheld_source_claims
-        if unavailable:
+        if unavailable or source_rights_withheld:
             # This projection can only narrow the original release. Lifecycle
             # and pending freezes below retain their own, stronger explanations.
             publishability = (
@@ -369,7 +380,8 @@ def _format_resolved_claim_ledger(
             *(str(ref.artifact_id) for ref in pending_projection.unmaterialized_batch_receipt_refs),
         }
     )
-    pending = bool(active_pending_refs or pending_batch_refs)
+    epoch_pending_batch_ids = list(pending_projection.epoch_pending_batch_ids)
+    pending = bool(active_pending_refs or pending_batch_refs or epoch_pending_batch_ids)
     denominator_established = pending_projection.completed_batch_denominator_established
     lifecycle_event_exported = (
         isinstance(ledger, AppendOnlyClaimLedger)
@@ -391,7 +403,9 @@ def _format_resolved_claim_ledger(
         "comparison_record_count": len(_comparison_records(ledger)),
         "claim_bridge_pending": pending,
         "claim_currentness": (
-            "current" if not pending and denominator_established else "not_established"
+            "current"
+            if not pending and denominator_established and not withheld_source_claims
+            else "not_established"
         ),
         "completed_batch_denominator_established": denominator_established,
         "pending_receipt_refs": active_pending_refs,
@@ -411,6 +425,8 @@ def _format_resolved_claim_ledger(
             "complete": lifecycle_event_exported,
         },
     }
+    if epoch_pending_batch_ids:
+        metadata["epoch_pending_batch_ids"] = epoch_pending_batch_ids
     if isinstance(ledger, AppendOnlyClaimLedger):
         metadata["retention_window"] = (
             _retention_window_for_export(ledger)
@@ -514,6 +530,7 @@ def _export_claim(
     visible: bool,
     omission_reason: str | None,
 ) -> ClaimLedgerExportClaim:
+    withhold_counts = omission_reason == "claim_source_rights_unavailable"
     return ClaimLedgerExportClaim(
         claim_id=claim.claim_id,
         text=claim.text if visible else "",
@@ -541,9 +558,9 @@ def _export_claim(
         evidence_refs=list(claim.evidence_refs) if visible else [],
         counterevidence_refs=list(claim.counterevidence_refs) if visible else [],
         reviewer_refs=list(claim.reviewer_refs) if visible else [],
-        evidence_ref_count=len(claim.evidence_refs),
-        counterevidence_ref_count=len(claim.counterevidence_refs),
-        reviewer_ref_count=len(claim.reviewer_refs),
+        evidence_ref_count=0 if withhold_counts else len(claim.evidence_refs),
+        counterevidence_ref_count=0 if withhold_counts else len(claim.counterevidence_refs),
+        reviewer_ref_count=0 if withhold_counts else len(claim.reviewer_refs),
         source_attribution=list(claim.source_attribution) if visible else [],
     )
 

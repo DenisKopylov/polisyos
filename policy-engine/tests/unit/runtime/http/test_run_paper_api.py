@@ -873,7 +873,10 @@ def test_run_paper_http_readback_and_audit_bind_exact_current_basis(
         DecisionTriggerRecord,
         DecisionTriggerType,
     )
-    from polisyos.scientist.evidence.claims.head_index import ClaimLifecycleBridgeAdvanced
+    from polisyos.scientist.evidence.claims.head_index import (
+        ClaimLifecycleBridgeAdvanced,
+        PacketBoundClaimLedgerSnapshot,
+    )
     from tests.unit.scientist.evidence.claims.test_head_index import (
         _build_packet_bound_owner_case,
         _verified_batch_for_packet,
@@ -886,12 +889,15 @@ def test_run_paper_http_readback_and_audit_bind_exact_current_basis(
     run_id = "packet-snapshot"
     claim_store = context.store.for_tenant(tenant_id, cell_id)
     decision_validity = container.decision_validity_service
+    from polisyos.scientist.validation.decision_validity import DecisionValidityService
+
+    claim_denominator_owner = DecisionValidityService(claim_store)
 
     with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
         claim_owner, _prepared, decision_packet_ref, initial = _build_packet_bound_owner_case(
             store=claim_store,
             head_index_root=tmp_path / "heads",
-            completed_batches=decision_validity,
+            completed_batches=claim_denominator_owner,
             selected_packet=True,
         )
         envelope = DecisionValidityEnvelope(
@@ -917,6 +923,12 @@ def test_run_paper_http_readback_and_audit_bind_exact_current_basis(
             core_runs_root=context.core_runs_root,
         )
     context.run_index.refresh(force=True)
+
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        owner_snapshot = claim_owner.resolve_current_for_packet(
+            decision_packet_ref=decision_packet_ref
+        )
+    assert isinstance(owner_snapshot, PacketBoundClaimLedgerSnapshot), owner_snapshot
 
     audit = container.runtime_access_audit
     before_default = len(audit.scan_read_only().entries)
@@ -949,8 +961,7 @@ def test_run_paper_http_readback_and_audit_bind_exact_current_basis(
     assert packet.basis_binding is not None
     assert packet.basis_binding.binding_status == "current", packet.basis_binding.issues
     assert packet.basis_binding.predicate_class == "recomputed"
-    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
-        snapshot = claim_owner.resolve_current_for_packet(decision_packet_ref=decision_packet_ref)
+    snapshot = owner_snapshot
     assert packet.basis_binding.decision_packet_ref == decision_packet_ref
     assert packet.basis_binding.decision_packet_content_hash == str(decision_packet_ref.artifact_id)
     assert packet.basis_binding.claim_head_ref == snapshot.head.head_ref
@@ -990,6 +1001,8 @@ def test_run_paper_http_readback_and_audit_bind_exact_current_basis(
     resource = f"/api/v1/artifacts/{source.artifact_id}"
     render_input = {
         "genre": "expert_vysnovok",
+        "jurisdiction": "ua",
+        "language": "uk",
         "manifest_profile_sha256": source.manifest_profile_sha256,
     }
     preview = runtime_api_env["client"].post(f"{resource}/render", json=render_input)

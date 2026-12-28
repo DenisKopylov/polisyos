@@ -8,7 +8,7 @@ import json
 import os
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -21,6 +21,8 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationErro
 from polisyos.common.timestamps import to_iso_utc, utc_now
 from polisyos.core.artifacts import (
     ArtifactOwnershipError,
+    FileSystemCAS,
+    InventoryResourceProfile,
     artifact_ref_for_manifest,
     read_core_json_artifact,
 )
@@ -64,6 +66,7 @@ from polisyos.core.contracts.decision_validity import (
     EpochValidityBatchCompletionStatement,
     EpochValidityBatchReceipt,
     EpochValidityBatchTarget,
+    EpochValidityOwnerSnapshot,
     EpochValidityPendingBatch,
     PersistedDecisionValidityEpochImpactSnapshot,
     PersistedEpochTransitionDenominatorReconciliation,
@@ -76,6 +79,7 @@ from polisyos.core.contracts.decision_validity import (
 )
 from polisyos.core.contracts.feedback import DecisionMonitoringContract
 from polisyos.core.security import (
+    assert_not_owner_delivery_reentry,
     get_current_access_scope_or_none,
     get_current_cell_id,
     get_current_tenant_id_or_none,
@@ -977,7 +981,7 @@ class _DecisionValidityStateStore:
             raise RuntimeError("decision_validity_owner_state_corrupt") from exc
 
     @contextmanager
-    def owner_transaction(self):
+    def owner_transaction(self, *, blocking: bool = True):
         """Serialize every mutation that can change an owner denominator.
 
         The process-local lock makes the critical section thread-safe.  The
@@ -986,12 +990,20 @@ class _DecisionValidityStateStore:
         service calls reuse the outer transaction instead of re-locking it.
         """
 
-        with self._owner_process_lock:
+        assert_not_owner_delivery_reentry()
+        if not self._owner_process_lock.acquire(blocking=blocking):
+            raise BlockingIOError("decision_validity_owner_busy")
+        try:
             depth = int(getattr(self._owner_transaction_state, "depth", 0))
             descriptor: int | None = None
             if depth == 0:
                 descriptor = os.open(self._epoch_lock_path, os.O_CREAT | os.O_RDWR, 0o600)
-                fcntl.flock(descriptor, fcntl.LOCK_EX)
+                try:
+                    flags = fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB)
+                    fcntl.flock(descriptor, flags)
+                except BaseException:
+                    os.close(descriptor)
+                    raise
                 self._owner_transaction_state.descriptor = descriptor
             self._owner_transaction_state.depth = depth + 1
             try:
@@ -1004,6 +1016,8 @@ class _DecisionValidityStateStore:
                     fcntl.flock(outer_descriptor, fcntl.LOCK_UN)
                     os.close(outer_descriptor)
                     del self._owner_transaction_state.descriptor
+        finally:
+            self._owner_process_lock.release()
 
     epoch_batch_transaction = owner_transaction
 
@@ -1175,6 +1189,7 @@ def _owner_transactional[**P, R](
 
     @wraps(method)
     def wrapped(self: Any, *args: P.args, **kwargs: P.kwargs) -> R:
+        assert_not_owner_delivery_reentry()
         with hold_action_commit(), self._state.owner_transaction():
             return method(self, *args, **kwargs)
 
@@ -1189,6 +1204,9 @@ class DecisionValidityService:
         store: ArtifactStore,
         *,
         reevaluate_ttl_seconds: int = 300,
+        epoch_index_resource_profile: InventoryResourceProfile | None = None,
+        epoch_index_scratch_directory: Path | None = None,
+        epoch_index_scratch_max_bytes: int | None = None,
         epoch_transition_verifier: EpochTransitionVerifier | None = None,
         epoch_denominator_reconciliation_reader: EpochTransitionDenominatorReconciliationReader
         | None = None,
@@ -1196,8 +1214,55 @@ class DecisionValidityService:
         monitoring_cost_assessment_reader: DecisionMonitoringCostAssessmentReader | None = None,
         institutional_event_intake_reader: InstitutionalEventIntakeReader | None = None,
     ) -> None:
+        """Initialize one Decision Validity owner.
+
+        Args:
+            store: Artifact store used for owner evidence.
+            reevaluate_ttl_seconds: Cache lifetime for derived evaluations.
+            epoch_index_resource_profile: Optional bounded scan profile for the
+                owner receipt and pending indexes. When omitted, the existing
+                complete owner-lock scan remains active.
+            epoch_index_scratch_directory: Filesystem selected for the scan's
+                reserved SQLite index when a profile is configured.
+            epoch_index_scratch_max_bytes: Optional ceiling that narrows the
+                profile's index allocation.
+            epoch_transition_verifier: Independent producer of epoch transition
+                verification evidence.
+            epoch_denominator_reconciliation_reader: Reader for exact denominator
+                reconciliation evidence.
+            monitoring_consent_record_reader: Reader for monitoring consent.
+            monitoring_cost_assessment_reader: Reader for monitoring cost.
+            institutional_event_intake_reader: Reader for institutionally signed
+                event intake.
+
+        Raises:
+            ValueError: The optional epoch index scan settings are incomplete or
+                malformed.
+        """
         self._store = store
         self._state = _DecisionValidityStateStore(store)
+        if (
+            (epoch_index_resource_profile is None) != (epoch_index_scratch_directory is None)
+            or (epoch_index_resource_profile is None and epoch_index_scratch_max_bytes is not None)
+            or (
+                epoch_index_resource_profile is not None
+                and (
+                    type(epoch_index_resource_profile) is not InventoryResourceProfile
+                    or not isinstance(epoch_index_scratch_directory, Path)
+                    or (
+                        epoch_index_scratch_max_bytes is not None
+                        and (
+                            type(epoch_index_scratch_max_bytes) is not int
+                            or epoch_index_scratch_max_bytes < 1
+                        )
+                    )
+                )
+            )
+        ):
+            raise ValueError("decision_validity_epoch_index_profile_invalid")
+        self._epoch_index_resource_profile = epoch_index_resource_profile
+        self._epoch_index_scratch_directory = epoch_index_scratch_directory
+        self._epoch_index_scratch_max_bytes = epoch_index_scratch_max_bytes
         self._source_admission = _RegisteredSourceAdmissionOwner(
             store, self._state._base, self._state.owner_transaction
         )
@@ -1213,6 +1278,11 @@ class DecisionValidityService:
             self._epoch_denominator_reconciliation_reader = (
                 UnconfiguredEpochDenominatorReconciliationReader()
             )
+
+    @property
+    def store(self) -> ArtifactStore:
+        """Return the exact artifact store bound to this validity owner."""
+        return self._store
 
     def bind_monitoring_consent_authorities(
         self,
@@ -1874,30 +1944,17 @@ class DecisionValidityService:
             raise RuntimeError("decision_validity_epoch_receipt_unresolved")
         return parsed
 
+    @_owner_transactional
     def resolve_completed_epoch_batch_evidence(
         self,
         *,
         batch_receipt_ref: ArtifactRef,
     ) -> PersistedEpochValidityBatchEvidence:
-        """Resolve exact completed bytes by ref for the Claim owner bridge."""
+        """Resolve exact completed bytes by ref under the current owner index."""
 
-        for item in sorted(self._state._epoch_receipts.glob("*.json")):
-            state = self._state._load_model_strict(
-                item,
-                _PersistedEpochBatchReceiptState,
-            )
-            if state is None or state.receipt_artifact_ref != batch_receipt_ref:
-                continue
-            parsed = self._load_completed_epoch_receipt(state.receipt.batch_id)
-            if parsed is None:
-                break
-            raw = self._store.get_bytes(batch_receipt_ref)
-            return PersistedEpochValidityBatchEvidence(
-                batch_receipt_ref=batch_receipt_ref,
-                batch_receipt_content_hash=state.receipt_content_hash,
-                receipt_bytes=raw,
-                receipt=parsed,
-            )
+        for evidence in self._enumerate_completed_epoch_batch_evidence_locked():
+            if evidence.batch_receipt_ref == batch_receipt_ref:
+                return evidence
         raise ValueError("decision_validity_epoch_receipt_unresolved")
 
     def resolve_completed_epoch_batch_evidence_by_id(
@@ -1920,6 +1977,21 @@ class DecisionValidityService:
     ) -> tuple[PersistedEpochValidityBatchEvidence, ...]:
         """Walk the complete owner receipt index under its transaction lock."""
 
+        return self._enumerate_completed_epoch_batch_evidence_locked()
+
+    def _enumerate_completed_epoch_batch_evidence_locked(
+        self,
+    ) -> tuple[PersistedEpochValidityBatchEvidence, ...]:
+        """Read the denominator while the caller already holds the owner lock."""
+
+        return self._enumerate_epoch_owner_snapshot_locked().completed
+
+    def _enumerate_epoch_owner_snapshot_locked(self) -> EpochValidityOwnerSnapshot:
+        """Read both epoch phases from one owner-locked index snapshot."""
+
+        if self._epoch_index_resource_profile is not None:
+            return self._scan_epoch_owner_index_locked()
+
         evidence: list[PersistedEpochValidityBatchEvidence] = []
         for item in sorted(self._state._epoch_receipts.glob("*.json")):
             state = self._state._load_model_strict(
@@ -1940,7 +2012,114 @@ class DecisionValidityService:
                     receipt=parsed,
                 )
             )
-        return tuple(evidence)
+        return EpochValidityOwnerSnapshot(
+            completed=tuple(evidence),
+            pending=self._state.list_epoch_pending(),
+        )
+
+    def _scan_epoch_owner_index_locked(self) -> EpochValidityOwnerSnapshot:
+        """Use the bounded scanner under the canonical owner transaction lock."""
+
+        profile = self._epoch_index_resource_profile
+        scratch_directory = self._epoch_index_scratch_directory
+        if profile is None or scratch_directory is None:
+            raise ValueError("decision_validity_epoch_index_owner_not_established")
+
+        from polisyos.scientist.validation._epoch_index_scan import (
+            EpochIndexOwnerToken,
+            EpochIndexRecordBytes,
+            EpochIndexScanRequest,
+            scan_epoch_owner_index,
+        )
+
+        completed: list[PersistedEpochValidityBatchEvidence] = []
+        pending: list[EpochValidityPendingBatch] = []
+        owner_identity = os.path.abspath(self._state._base)
+
+        def capture_owner_token() -> EpochIndexOwnerToken:
+            # This method is called only inside owner_transaction. The count is
+            # a generation hint, not an authority receipt; the scanner separately
+            # checks every member name and byte in both epoch indexes.
+            return EpochIndexOwnerToken(
+                owner_identity=owner_identity,
+                generation=str(self.state_generation()),
+            )
+
+        def process_record(record: EpochIndexRecordBytes) -> None:
+            try:
+                payload = json.loads(record.raw_bytes)
+                if record.phase == "pending":
+                    batch = EpochValidityPendingBatch.model_validate(payload)
+                    if self._state.make_key(batch.batch_id) + ".json" != record.name:
+                        raise ValueError("decision_validity_epoch_pending_address_mismatch")
+                    pending.append(batch)
+                    return
+
+                state = _PersistedEpochBatchReceiptState.model_validate(payload)
+                if self._state.make_key(state.receipt.batch_id) + ".json" != record.name:
+                    raise ValueError("decision_validity_epoch_receipt_address_mismatch")
+                parsed = self._load_completed_epoch_receipt(state.receipt.batch_id)
+                if parsed is None or parsed != state.receipt:
+                    raise ValueError("decision_validity_epoch_receipt_index_unresolved")
+                raw = self._store.get_bytes(state.receipt_artifact_ref)
+                completed.append(
+                    PersistedEpochValidityBatchEvidence(
+                        batch_receipt_ref=state.receipt_artifact_ref,
+                        batch_receipt_content_hash=state.receipt_content_hash,
+                        receipt_bytes=raw,
+                        receipt=parsed,
+                    )
+                )
+            except _DECISION_VALIDITY_JSON_LOAD_ERRORS + _DECISION_VALIDITY_MODEL_ERRORS as error:
+                raise ValueError("decision_validity_epoch_index_record_unresolved") from error
+
+        request = EpochIndexScanRequest(
+            owner_root=self._state._base,
+            scratch_directory=scratch_directory,
+            scratch_slot_id=(
+                "decision-validity-epoch-"
+                + hashlib.sha256(owner_identity.encode("utf-8")).hexdigest()
+            ),
+            scratch_max_bytes=self._epoch_index_scratch_max_bytes,
+            resource_profile=profile,
+            max_record_bytes=profile.max_manifest_bytes,
+            capture_owner_token=capture_owner_token,
+            process_record=process_record,
+        )
+        if type(self._store) is FileSystemCAS:
+            scan_epoch_owner_index(
+                owner_root=request.owner_root,
+                scratch_owner=self._store,
+                scratch_directory=request.scratch_directory,
+                scratch_slot_id=request.scratch_slot_id,
+                scratch_max_bytes=request.scratch_max_bytes,
+                resource_profile=request.resource_profile,
+                max_record_bytes=request.max_record_bytes,
+                capture_owner_token=request.capture_owner_token,
+                process_record=request.process_record,
+                stop_probe=request.stop_probe,
+            )
+        else:
+            guarded_scan = getattr(self._store, "scan_epoch_owner_index", None)
+            if (
+                type(self._store).__name__ != "GuardedDependencyProxy"
+                or type(self._store).__module__ != "polisyos.runtime.http.resilience"
+                or "scan_epoch_owner_index" in vars(self._store)
+                or not callable(vars(type(self._store)).get("scan_epoch_owner_index"))
+                or not callable(guarded_scan)
+            ):
+                raise ValueError("decision_validity_epoch_index_owner_not_established")
+            guarded_scan(request)
+        return EpochValidityOwnerSnapshot(completed=tuple(completed), pending=tuple(pending))
+
+    @contextmanager
+    def hold_completed_epoch_snapshot(
+        self,
+    ) -> Iterator[EpochValidityOwnerSnapshot]:
+        """Pin both durable batch phases without waiting under a Claim lock."""
+
+        with self._state.owner_transaction(blocking=False):
+            yield self._enumerate_epoch_owner_snapshot_locked()
 
     def _validate_epoch_transition_receipt(
         self,

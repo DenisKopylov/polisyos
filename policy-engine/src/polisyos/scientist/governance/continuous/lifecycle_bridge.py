@@ -18,10 +18,12 @@ from polisyos.scientist.evidence.claims.head_index import (
     _DEFAULT_DEPENDENCY_REGISTRY_CONTENT_HASH,
     ClaimDependencyDenominatorResolver,
     ClaimLedgerHeadAdvanceReceipt,
+    ClaimLedgerHeadResolutionNonReceipt,
     ClaimLedgerOwnerPort,
     ClaimLifecycleBridgeAuthorityResult,
     ClaimLifecycleBridgeNonReceipt,
     Digest,
+    PacketBoundClaimLedgerSnapshot,
     _default_dependency_registry_path,
     _resolve_decision_packet_claim_ledger,
     _VerifiedCompletedEpochValidityBatch,
@@ -250,6 +252,25 @@ class EpochClaimLifecycleBridgeService:
                 store=self.artifacts,
                 packet_ref=decision_packet_ref,
             )
+            snapshot = self.claim_owner.resolve_current_for_packet(
+                decision_packet_ref=decision_packet_ref,
+            )
+            if isinstance(snapshot, ClaimLedgerHeadResolutionNonReceipt) and snapshot.code in {
+                "claim_source_rights_unavailable",
+                "claim_epoch_snapshot_unavailable",
+            }:
+                return ClaimLifecycleBridgeNonReceipt(
+                    code=snapshot.code,
+                    decisive_evidence_refs=(batch_receipt_ref, decision_packet_ref),
+                )
+            # Unappointed owners can still emit a non-authoritative pending
+            # candidate. An appointed owner maps the current generation; it
+            # independently rebuilds the mapping again under its write lock.
+            ledger_ref = (
+                snapshot.head.statement.ledger_artifact_ref
+                if isinstance(snapshot, PacketBoundClaimLedgerSnapshot)
+                else packet_row.ledger_artifact_ref
+            )
             dependency_keys = tuple(dict.fromkeys(row.dependency_key for row in targets))
             denominator_resolver = ClaimDependencyDenominatorResolver(
                 store=self.artifacts,
@@ -258,7 +279,7 @@ class EpochClaimLifecycleBridgeService:
             )
             registry_ref, registry_content_hash = denominator_resolver.persist_registry()
             mapping = denominator_resolver.resolve(
-                ledger_artifact_ref=packet_row.ledger_artifact_ref,
+                ledger_artifact_ref=ledger_ref,
                 batch_dependency_denominator_ref=receipt.dependency_denominator_ref,
                 requested_dependency_keys=dependency_keys,
             )

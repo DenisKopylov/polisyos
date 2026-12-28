@@ -115,6 +115,79 @@ def test_causal_validity_bundle_records_ownerless_claim_limitation(
     assert "claims_ref" not in payload
 
 
+def test_causal_validity_bundle_preserves_selected_candidate_manifest_ref(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    from polisyos.scientist.orchestration.engine.context import ClaimCapableExecutionContext
+
+    store = FileSystemCAS(tmp_path)
+    registry_bundle = build_default_registry_bundle(store).bundle_ref
+    run = RunContext.start(
+        store=store,
+        registry_bundle=registry_bundle,
+        run_id="R_causal_validity_selected_claim_ref",
+    )
+    selected_ref = store.put_json(
+        {"candidate": "fixture"},
+        PutOptions(kind="scientist.claim_ledger", media_type="application/json"),
+        return_selected_profile=True,
+    )
+
+    class _CandidateOwner:
+        def persist_candidate_ledger(self, *, ledger, inputs=()):
+            del ledger, inputs
+            return selected_ref
+
+    context = ClaimCapableExecutionContext(
+        store=store,
+        run=run,
+        logger=logging.getLogger("test.causal.validity.selected_claim_ref"),
+        claim_ledger_owner=_CandidateOwner(),
+    )
+    state = ExperimentState(run_id="R_causal_validity_selected_claim_ref")
+
+    monkeypatch.setattr(validity_module, "_coerce_graph_validity_data", lambda **_: None)
+    monkeypatch.setattr(validity_module, "_build_confidence_surface", lambda **_: {})
+    for helper in (
+        "_build_sensitivity_check",
+        "_build_spatial_interference_check",
+        "_run_icp_check",
+        "_run_proximal_check",
+        "_run_recoverability_check",
+        "_run_pag_refinement_check",
+    ):
+        monkeypatch.setattr(validity_module, helper, lambda **_: {"status": "not_applicable"})
+    monkeypatch.setattr(validity_module, "_collect_bundle_warnings", lambda _: [])
+    monkeypatch.setattr(validity_module, "_build_capability_matrix", lambda **_: {})
+    monkeypatch.setattr(
+        validity_module,
+        "project_causal_validity_bundle_claims",
+        lambda *_, **__: object(),
+    )
+
+    bundle_ref = persist_causal_validity_bundle(
+        ctx=context,
+        state=state,
+        report=SimpleNamespace(
+            method=SimpleNamespace(value="synthetic_control"),
+            status=SimpleNamespace(value="success"),
+        ),
+        method_fqn="causal.inference.synthetic_control@1.0.0",
+        method_params={},
+        observational_data=SimpleNamespace(metadata={}),
+        seed=7,
+        sensitivity_ref=None,
+        sensitivity_auto={},
+        inputs=(),
+    )
+
+    assert bundle_ref is not None
+    payload = from_canonical_bytes(store.get_bytes(bundle_ref.artifact_id))
+    assert payload["claim_ledger_status"] == "candidate"
+    assert payload["claims_ref"] == selected_ref.model_dump(mode="json")
+
+
 def test_pag_refinement_preserves_selected_graph_profile_in_output_lineage(
     monkeypatch,
     tmp_path,

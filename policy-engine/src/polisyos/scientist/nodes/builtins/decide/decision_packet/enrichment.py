@@ -228,10 +228,10 @@ def _attach_claim_ledger_to_packet(
             for index, ref in enumerate(source_refs)
         ),
     )
-    packet_payload["claims_ref"] = str(claims_ref.artifact_id)
+    packet_payload["claims_ref"] = claims_ref.model_dump(mode="json")
     artifacts = packet_payload.get("artifacts")
     if isinstance(artifacts, dict):
-        artifacts[ARTIFACT_CLAIMS_REF] = str(claims_ref.artifact_id)
+        artifacts[ARTIFACT_CLAIMS_REF] = claims_ref.model_dump(mode="json")
     candidate_projection = claim_owner.project_candidate_ledger(ledger=ledger)
     packet_payload["claim_readiness_summary"] = summarize_ledger_readiness(ledger)
     packet_payload["claim_ledger_summary"] = candidate_projection.ledger_summary
@@ -260,10 +260,10 @@ def _attach_claim_ledger_to_packet(
     if not isinstance(prepared, PreparedClaimLedgerInitialization):
         raise ValueError("claim_root_preparation_result_invalid")
     claim_ledger_v2_ref = prepared.initial_ledger_ref
-    packet_payload["claim_ledger_v2_ref"] = str(claim_ledger_v2_ref.artifact_id)
+    packet_payload["claim_ledger_v2_ref"] = claim_ledger_v2_ref.model_dump(mode="json")
     packet_payload["claim_ledger_status"] = "prepared_not_current"
     if isinstance(artifacts, dict) and claim_ledger_v2_ref is not None:
-        artifacts[ARTIFACT_CLAIM_LEDGER_V2_REF] = str(claim_ledger_v2_ref.artifact_id)
+        artifacts[ARTIFACT_CLAIM_LEDGER_V2_REF] = claim_ledger_v2_ref.model_dump(mode="json")
     return _ClaimLedgerAttachment(
         claims_ref=claims_ref,
         claim_ledger_v2_ref=claim_ledger_v2_ref,

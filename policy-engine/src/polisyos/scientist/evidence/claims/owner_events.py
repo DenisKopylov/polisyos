@@ -249,6 +249,13 @@ def _read(store: FileSystemCAS, ref: ArtifactRef, *, kind: str, schema: SchemaIn
     return core_artifacts.read_core_json_artifact_bytes(store, ref, raw_payload_bytes=raw)
 
 
+def _read_claim_successor(store: FileSystemCAS, ref: ArtifactRef) -> ClaimRecord:
+    """Resolve a proposed replacement from the selected typed publication."""
+    return ClaimRecord.model_validate(
+        from_canonical_bytes(_read(store, ref, kind=_SUCCESSOR_KIND, schema=_SUCCESSOR_SCHEMA))
+    )
+
+
 def persist_claim_supersession_successor(
     *, store: FileSystemCAS, claim: ClaimRecord
 ) -> ArtifactRef:
@@ -348,11 +355,7 @@ def produce_claim_supersession_owner_event(
     monitor = resolve_governance_monitor_event(store, monitor_event_ref).event
     if not isinstance(monitor.perturbation, LegalChangePerturbation):
         raise ValueError("claim_supersession_legal_basis_missing")
-    successor = ClaimRecord.model_validate(
-        from_canonical_bytes(
-            _read(store, successor_claim_ref, kind=_SUCCESSOR_KIND, schema=_SUCCESSOR_SCHEMA)
-        )
-    )
+    successor = _read_claim_successor(store, successor_claim_ref)
     legal_ref = monitor.perturbation.legal_change_evidence_ref
     if not store.verify(legal_ref).ok:
         raise ValueError("claim_supersession_legal_basis_unresolved")
@@ -392,11 +395,7 @@ def _validate_candidate_content(
 
     monitor = resolve_governance_monitor_event(store, event.monitor_event_ref).event
     ledger = _load_append_only_claim_ledger(store, event.prior_ledger_ref)
-    successor = ClaimRecord.model_validate(
-        from_canonical_bytes(
-            _read(store, event.successor_claim_ref, kind=_SUCCESSOR_KIND, schema=_SUCCESSOR_SCHEMA)
-        )
-    )
+    successor = _read_claim_successor(store, event.successor_claim_ref)
     prior_ids = {claim.claim_id for claim in ledger.current_claims}
     legal_manifest = store.get_manifest(event.legal_evidence_ref)
     if (

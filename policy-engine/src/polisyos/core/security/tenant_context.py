@@ -32,6 +32,25 @@ _current_access_scope: contextvars.ContextVar[AccessScope | None] = contextvars.
 _action_commit: contextvars.ContextVar[Callable[[], AbstractContextManager[None]] | None] = (
     contextvars.ContextVar("action_commit", default=None)
 )
+_owner_delivery_active: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "owner_delivery_active", default=False
+)
+
+
+@contextmanager
+def bind_owner_delivery() -> Iterator[None]:
+    """Mark a fenced delivery callback so owner locks cannot be re-entered."""
+    token = _owner_delivery_active.set(True)
+    try:
+        yield
+    finally:
+        _owner_delivery_active.reset(token)
+
+
+def assert_not_owner_delivery_reentry() -> None:
+    """Refuse nested owner transactions that could deadlock a delivery."""
+    if _owner_delivery_active.get():
+        raise RuntimeError("owner_delivery_reentry_forbidden")
 
 
 @contextmanager

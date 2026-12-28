@@ -571,7 +571,7 @@ def test_canonical_epoch_origin_reaches_registered_http_batch_intake(
             packet_ref = store.put_json(
                 {
                     "schema_version": "3.4",
-                    "claim_ledger_v2_ref": str(prepared.initial_ledger_ref.artifact_id),
+                    "claim_ledger_v2_ref": prepared.initial_ledger_ref.model_dump(mode="json"),
                     "decision_validity_envelope": envelope.model_dump(mode="json"),
                     "decision_validity_baseline": baseline.model_dump(mode="json"),
                 },

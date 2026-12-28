@@ -225,7 +225,12 @@ _EXPORTS: Mapping[str, tuple[str, str]] = MappingProxyType(
         ),
         "TenantContext": ("polisyos.core.security.tenant_context", "TenantContext"),
         "action_commit_bound": ("polisyos.core.security.tenant_context", "action_commit_bound"),
+        "assert_not_owner_delivery_reentry": (
+            "polisyos.core.security.tenant_context",
+            "assert_not_owner_delivery_reentry",
+        ),
         "bind_action_commit": ("polisyos.core.security.tenant_context", "bind_action_commit"),
+        "bind_owner_delivery": ("polisyos.core.security.tenant_context", "bind_owner_delivery"),
         "hold_action_commit": ("polisyos.core.security.tenant_context", "hold_action_commit"),
         "clear_tenant_context": (
             "polisyos.core.security.tenant_context",
@@ -438,7 +443,9 @@ if TYPE_CHECKING:
     from polisyos.core.security.tenant_context import (
         TenantContext,
         action_commit_bound,
+        assert_not_owner_delivery_reentry,
         bind_action_commit,
+        bind_owner_delivery,
         clear_tenant_context,
         get_current_access_scope_or_none,
         get_current_cell_id,
@@ -539,7 +546,9 @@ __all__ = [
     "VulnerabilityRecord",
     "VulnerabilitySeverity",
     "action_commit_bound",
+    "assert_not_owner_delivery_reentry",
     "bind_action_commit",
+    "bind_owner_delivery",
     "build_default_audit_backends_from_env",
     "build_full_prefix_bundle",
     "build_retention_package",

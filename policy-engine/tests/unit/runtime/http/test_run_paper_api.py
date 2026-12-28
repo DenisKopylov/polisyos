@@ -774,6 +774,10 @@ def test_run_paper_missing_decision_packet_basis_stays_not_established(
 def test_run_paper_basis_binding_uses_exact_current_readbacks_and_detects_change(
     tmp_path: Path,
 ) -> None:
+    from polisyos.scientist.evidence.claims.head_index import (
+        ClaimLedgerHeadResolutionNonReceipt,
+        PacketBoundClaimLedgerSnapshot,
+    )
     from tests.unit.scientist.evidence.claims.test_head_index import (
         _build_packet_bound_owner_case,
     )
@@ -783,7 +787,7 @@ def test_run_paper_basis_binding_uses_exact_current_readbacks_and_detects_change
     cell_id = "cell-bound"
     store = FileSystemCAS(tmp_path / "cas").for_tenant(tenant_id, cell_id)
     with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
-        decision_validity = DecisionValidityService(store.for_tenant(tenant_id, cell_id))
+        decision_validity = DecisionValidityService(store)
         claim_owner, _prepared, decision_packet_ref, _initial = _build_packet_bound_owner_case(
             store=store,
             head_index_root=tmp_path / "heads",
@@ -828,6 +832,7 @@ def test_run_paper_basis_binding_uses_exact_current_readbacks_and_detects_change
     assert packet.basis_binding.decision_packet_content_hash == str(decision_packet_ref.artifact_id)
     with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
         snapshot = claim_owner.resolve_current_for_packet(decision_packet_ref=decision_packet_ref)
+    assert isinstance(snapshot, PacketBoundClaimLedgerSnapshot), snapshot
     assert packet.basis_binding.claim_head_ref == snapshot.head.head_ref
     assert packet.basis_binding.claim_head_content_hash == snapshot.head.head_content_hash
     assert packet.basis_binding.claim_ledger_ref == snapshot.head.statement.ledger_artifact_ref
@@ -847,6 +852,27 @@ def test_run_paper_basis_binding_uses_exact_current_readbacks_and_detects_change
     missing_basis["basis_binding"] = None
     with pytest.raises(ValidationError, match="projection_hash"):
         RunPaperPacket.model_validate(missing_basis)
+
+    # The same folder and tenant do not establish the same owner's snapshot lock.
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        alternate = DecisionValidityService(store.for_tenant(tenant_id, cell_id))
+        assert alternate.store is not store
+        mismatched = replace(claim_owner, completed_batches=alternate)
+        refused = mismatched.resolve_current_for_packet(decision_packet_ref=decision_packet_ref)
+        assert isinstance(refused, ClaimLedgerHeadResolutionNonReceipt), refused
+        assert refused.code == "claim_epoch_snapshot_unavailable"
+        mismatched_service = RunPaperProjectionService(
+            store=store,
+            core_runs_root=core_runs_root,
+            tenant_id=tenant_id,
+            decision_validity_reader=decision_validity,
+            claim_ledger_owner=mismatched,
+        )
+        limited = mismatched_service.get(run_id).basis_binding
+        assert limited is not None
+        assert limited.binding_status == "limited"
+        assert limited.issues == ("claim_head_not_established",)
+        assert limited.may_authorize is False
 
     unappointed_service = RunPaperProjectionService(
         store=store,
@@ -889,8 +915,6 @@ def test_run_paper_http_readback_and_audit_bind_exact_current_basis(
     run_id = "packet-snapshot"
     claim_store = context.store.for_tenant(tenant_id, cell_id)
     decision_validity = container.decision_validity_service
-    from polisyos.scientist.validation.decision_validity import DecisionValidityService
-
     claim_denominator_owner = DecisionValidityService(claim_store)
 
     with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
@@ -1124,7 +1148,10 @@ def test_run_paper_withholds_when_current_binding_changes_before_egress(
         DecisionTriggerRecord,
         DecisionTriggerType,
     )
-    from polisyos.scientist.evidence.claims.head_index import ClaimLifecycleBridgeAdvanced
+    from polisyos.scientist.evidence.claims.head_index import (
+        ClaimLifecycleBridgeAdvanced,
+        PacketBoundClaimLedgerSnapshot,
+    )
     from tests.unit.scientist.evidence.claims.test_head_index import (
         _build_packet_bound_owner_case,
         _verified_batch_for_packet,
@@ -1147,7 +1174,7 @@ def test_run_paper_withholds_when_current_binding_changes_before_egress(
         claim_owner, _prepared, decision_packet_ref, _initial = _build_packet_bound_owner_case(
             store=claim_store,
             head_index_root=tmp_path / "heads",
-            completed_batches=decision_validity,
+            completed_batches=DecisionValidityService(claim_store),
             selected_packet=True,
         )
         envelope = DecisionValidityEnvelope(
@@ -1181,6 +1208,7 @@ def test_run_paper_withholds_when_current_binding_changes_before_egress(
             snapshot = claim_owner.resolve_current_for_packet(
                 decision_packet_ref=decision_packet_ref
             )
+            assert isinstance(snapshot, PacketBoundClaimLedgerSnapshot), snapshot
             dependency_ref = snapshot.ledger.current_claims[0].evidence_refs[0]
             verified_batch = _verified_batch_for_packet(
                 store=claim_store,

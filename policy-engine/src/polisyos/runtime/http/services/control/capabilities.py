@@ -8,6 +8,7 @@ from polisyos.core.contracts.control import CapabilityManifestResponse, PolicyFl
 from polisyos.foundry.methods.catalog.causal.capabilities import (
     build_causal_capability_contract,
 )
+from polisyos.runtime.http.resource_limits import runtime_constraints
 from polisyos.runtime.http.services.control.production_data import (
     production_data_evidence_context,
 )
@@ -58,9 +59,7 @@ class CapabilityManifestMixin:
             workspaces=[],
             features=[],
             constraints={
-                "max_parallel_models": 16,
-                "max_nl_iterations": 10,
-                "artifact_preview_max_bytes": 2_000_000,
+                **runtime_constraints(),
                 "task_runner": "durable_control_worker",
                 "default_locale": "en",
                 "supported_locales": ["en", "uk"],

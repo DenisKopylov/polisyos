@@ -52,6 +52,7 @@ from polisyos.runtime.http.fail_closed_middleware import FailClosedAccessScopeMi
 from polisyos.runtime.http.jwt_auth_middleware import JWTAuthMiddleware
 from polisyos.runtime.http.mutation_policy import MutationProtectionMiddleware
 from polisyos.runtime.http.openapi_contract import install_runtime_openapi_contract
+from polisyos.runtime.http.resource_limits import runtime_constraints
 from polisyos.runtime.http.response_policies import set_versioning_headers
 from polisyos.runtime.http.routes.acquisitions import router as acquisitions_router
 from polisyos.runtime.http.routes.analysis import router as analysis_router
@@ -226,6 +227,10 @@ def create_runtime_api_app(
     if FastAPI is None:
         raise RuntimeError("Runtime HTTP API requires fastapi/starlette dependencies")
 
+    try:
+        runtime_constraints()
+    except ValueError as exc:
+        raise RuntimeBootstrapError("Invalid runtime capacity profile") from exc
     normalized_cas_root = Path(cas_root)
     normalized_core_runs_root = (
         Path(core_runs_root)

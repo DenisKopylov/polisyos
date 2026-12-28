@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Mu
 from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
+from io import BytesIO
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, Never, cast
 
@@ -75,6 +76,7 @@ from polisyos.runtime.http.resource_binding import (
     _reconcile_bound_policy_targets,
     bind_authorization_resource,
 )
+from polisyos.runtime.http.resource_limits import authorization_body_limit
 from polisyos.runtime.http.route_contexts import iter_runtime_route_contexts
 from polisyos.runtime.http.security import (
     AUTHORIZATION_STATE_FIELDS,
@@ -427,7 +429,6 @@ _SENSITIVE_POLICY_HEADERS = frozenset(
         "x-policyos-step-up",
     }
 )
-_DEFAULT_BODY_CEILING = 1024 * 1024
 _SEALED_AUTHORIZATION_STATE_FIELDS = frozenset(AUTHORIZATION_STATE_FIELDS) | {
     "runtime_authorization_audit_emitted",
     "runtime_authorization_audit_terminal",
@@ -675,7 +676,7 @@ class AuthzMiddleware:
             float(os.getenv("POLISYOS_RUNTIME_OPA_TIMEOUT_SECONDS", "1.5")),
             0.1,
         )
-        self._body_ceiling = _configured_body_ceiling()
+        self._body_ceiling = authorization_body_limit()
         self._opa_breaker = CircuitBreaker(
             circuit_id="runtime.opa",
             config=CircuitBreakerConfig(
@@ -2565,7 +2566,7 @@ async def _capture_and_replay_body(
                 code="authorization_body_too_large",
             )
 
-    chunks: list[bytes] = []
+    buffer = BytesIO()
     size = 0
     while True:
         message = await receive()
@@ -2589,10 +2590,10 @@ async def _capture_and_replay_body(
                 detail="Request body exceeds the authorization boundary limit",
                 code="authorization_body_too_large",
             )
-        chunks.append(chunk)
+        buffer.write(chunk)
         if not message.get("more_body", False):
             break
-    body = b"".join(chunks)
+    body = buffer.getvalue()
     if expected_length is not None and len(body) != expected_length:
         raise bad_request(
             "Content-Length does not match the received authorization body",
@@ -2609,19 +2610,6 @@ async def _capture_and_replay_body(
         return {"type": "http.request", "body": b"", "more_body": False}
 
     return body, _replay
-
-
-def _configured_body_ceiling() -> int:
-    raw = os.getenv("POLISYOS_RUNTIME_AUTHZ_MAX_BODY_BYTES")
-    if raw is None:
-        return _DEFAULT_BODY_CEILING
-    try:
-        ceiling = int(raw)
-    except ValueError as exc:
-        raise ValueError("POLISYOS_RUNTIME_AUTHZ_MAX_BODY_BYTES must be an integer") from exc
-    if ceiling <= 0:
-        raise ValueError("POLISYOS_RUNTIME_AUTHZ_MAX_BODY_BYTES must be positive")
-    return ceiling
 
 
 def _failure_for_runtime_error(

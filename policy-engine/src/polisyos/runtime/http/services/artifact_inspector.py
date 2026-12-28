@@ -59,6 +59,7 @@ from polisyos.core.contracts.runtime import (
     PredictiveCoverageScenarioPreview,
     PreviewMode,
 )
+from polisyos.runtime.http.resource_limits import preview_limit as resolve_preview_limit
 from polisyos.runtime.http.services.citation_language import citation_source_language
 from polisyos.runtime.http.services.migration_inspection import (
     MigrationInspectionRefusedError,
@@ -1141,7 +1142,9 @@ class ArtifactInspectorService:
     ) -> None:
         self._store = store
         self._lineage_service = lineage_service
-        self._default_max_preview_bytes = min(max(default_max_preview_bytes, 1024), 2_000_000)
+        self._default_max_preview_bytes = resolve_preview_limit(
+            max(default_max_preview_bytes, 1024)
+        )
         self._redaction_hooks = dict(redaction_hooks or {})
 
     def get_manifest_view(
@@ -1853,8 +1856,8 @@ class ArtifactInspectorService:
 
 def _normalize_preview_limit(max_bytes: int | None, *, default_value: int) -> int:
     if max_bytes is None:
-        return default_value
-    return min(max(int(max_bytes), 1024), 2_000_000)
+        return resolve_preview_limit(default_value)
+    return resolve_preview_limit(max(int(max_bytes), 1024))
 
 
 def _decode_text(payload: bytes) -> str | None:

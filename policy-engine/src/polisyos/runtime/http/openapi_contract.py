@@ -23,6 +23,11 @@ from polisyos.core.contracts import (
     EpochValidityBatchResponse,
     EpochValidityBatchTarget,
 )
+from polisyos.core.contracts.resource_policy import (
+    ARTIFACT_PREVIEW_MAX_BYTES,
+    MAX_NL_ITERATIONS,
+    MAX_PARALLEL_MODELS,
+)
 from polisyos.core.contracts.runtime import (
     EngineeringCapabilityAbsenceView,
     EpochOpenWorldRiskView,
@@ -6127,9 +6132,9 @@ _SUCCESS_EXAMPLES_BY_OPERATION: dict[
         "workspaces": [],
         "features": [],
         "constraints": {
-            "max_parallel_models": 16,
-            "max_nl_iterations": 10,
-            "artifact_preview_max_bytes": 2000000,
+            "max_parallel_models": MAX_PARALLEL_MODELS,
+            "max_nl_iterations": MAX_NL_ITERATIONS,
+            "artifact_preview_max_bytes": ARTIFACT_PREVIEW_MAX_BYTES,
             "task_runner": "durable_control_worker",
             "default_locale": "en",
             "supported_locales": ["en", "uk"],

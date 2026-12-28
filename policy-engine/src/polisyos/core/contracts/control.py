@@ -34,6 +34,7 @@ from .decision_validity import (
 from .fabric import DataSnapshotRef, DataViewRequestRef, EvidenceBundleRef
 from .foundry import FoundryInputBindingsRef
 from .policy_design_case_projection import PolicyDesignCaseProjection
+from .resource_policy import MAX_NL_ITERATIONS, MAX_PARALLEL_MODELS
 from .runtime import ApiMeta, TemporalScope
 from .variable_binding import (
     ModelInputScope,
@@ -1075,7 +1076,7 @@ class NaturalLanguageRunRequest(BaseModel):
         max_length=128,
         pattern=r"^[a-z][a-z0-9._-]*$",
     )
-    max_iterations: int = Field(default=3, ge=1, le=10)
+    max_iterations: int = Field(default=3, ge=1, le=MAX_NL_ITERATIONS)
     llm_model: str | None = None
     llm_models: list[str] | None = None
     llm_profile_ids: (
@@ -1101,7 +1102,7 @@ class NaturalLanguageRunRequest(BaseModel):
             "multimodel_nl support and are refused before dispatch when unavailable."
         ),
     )
-    max_parallel_models: int = Field(default=1, ge=1, le=16)
+    max_parallel_models: int = Field(default=1, ge=1, le=MAX_PARALLEL_MODELS)
     run_budget_usd: float | None = Field(default=None, ge=0.0)
     run_budget_scope: RunBudgetScope | None = Field(
         default=None,

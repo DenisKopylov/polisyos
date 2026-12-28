@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -48,6 +47,7 @@ from polisyos.runtime.http.production_approval_binding import (
     production_approval_context_kind,
     resolve_production_approval_scorecard,
 )
+from polisyos.runtime.http.resource_limits import authorization_body_limit
 from polisyos.runtime.http.security import is_fixture_identity_claims
 from polisyos.runtime.http.services.scenarios import (
     resolve_scenario_target_id,
@@ -69,7 +69,6 @@ else:
         Request = cast("Any", object)
 
 
-_DEFAULT_MAX_BODY_BYTES = 1024 * 1024
 _MAX_BATCH_ITEMS = 100
 _ABSENT_SELECTOR = '{"present":false}'
 _RESOLVED_CONTEXT_CANON = canon.CanonSpec(forbid_floats=False)
@@ -3488,26 +3487,15 @@ def _validate_identifier(value: str, *, field_name: str) -> None:
 
 
 def _resolve_body_ceiling(configured: int | None) -> int:
-    if configured is not None:
-        if configured <= 0:
-            raise ValueError("max_body_bytes must be positive")
-        return configured
-    raw = os.getenv("POLISYOS_RUNTIME_AUTHZ_MAX_BODY_BYTES")
-    if raw is None:
-        return _DEFAULT_MAX_BODY_BYTES
     try:
-        parsed = int(raw)
+        return authorization_body_limit(configured)
     except ValueError as exc:
+        if configured is not None:
+            raise
         raise service_unavailable(
             "Authorization body limit is misconfigured",
             code="authorization_binding_configuration_invalid",
         ) from exc
-    if parsed <= 0:
-        raise service_unavailable(
-            "Authorization body limit is misconfigured",
-            code="authorization_binding_configuration_invalid",
-        )
-    return parsed
 
 
 __all__ = [

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -15,6 +16,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from polisyos.common.canonical_profile import CanonicalProfileRefusalError
 from polisyos.common.logger import get_logger
+from polisyos.core.artifacts import artifact_manifest_profile_sha256
 from polisyos.core.artifacts.graph import resolve_dependency_graph
 from polisyos.core.artifacts.signing import (
     DetachedSignature,
@@ -243,59 +245,164 @@ class AuditPackageAssembler:
     # ------------------------------------------------------------------
 
     def _resolve_root_artifacts(self, manifest: RunManifest, run_dir: Path) -> list[ArtifactID]:
-        roots: list[ArtifactID] = []
+        roots: dict[str, ArtifactID] = {}
         decision = [ref for ref in manifest.outputs if ref.kind == "scientist.decision_packet"]
         candidates = decision if decision else list(manifest.outputs)
         for ref in candidates:
-            roots.append(ref.artifact_id)
+            roots[ref.artifact_id.hex] = ref.artifact_id
         if not roots and manifest.trace_ref is not None:
-            roots.append(manifest.trace_ref.artifact_id)
+            roots[manifest.trace_ref.artifact_id.hex] = manifest.trace_ref.artifact_id
 
         # Fallback for runs where outputs were not captured in manifest.
         if not roots:
             trace_path = run_dir / "trace.jsonl"
             if trace_path.exists():
-                for line in trace_path.read_text("utf-8").splitlines():
-                    try:
-                        rec = TraceRecord.model_validate_json(line)
-                    except (TypeError, ValueError):
-                        continue
-                    if rec.event in {"NODE_OK", "RUN_FINALIZED", "RUN_OUTPUT_ADDED"}:
-                        for ref in rec.refs.outputs:
-                            roots.append(ref.artifact_id)
-        dedup: dict[str, ArtifactID] = {item.hex: item for item in roots}
-        return [dedup[key] for key in sorted(dedup)]
+                try:
+                    with trace_path.open(encoding="utf-8") as trace:
+                        for line_number, line in enumerate(trace, start=1):
+                            try:
+                                rec = TraceRecord.model_validate_json(line)
+                            except (TypeError, ValueError) as exc:
+                                raise IncompleteAuditError(
+                                    f"Invalid run trace record at line {line_number}"
+                                ) from exc
+                            if rec.run_id != manifest.run_id:
+                                raise IncompleteAuditError(
+                                    f"Run trace owner mismatch at line {line_number}"
+                                )
+                            if rec.event in {"NODE_OK", "RUN_FINALIZED", "RUN_OUTPUT_ADDED"}:
+                                for ref in rec.refs.outputs:
+                                    roots[ref.artifact_id.hex] = ref.artifact_id
+                except UnicodeDecodeError as exc:
+                    raise IncompleteAuditError("Run trace is not valid UTF-8") from exc
+        return [roots[key] for key in sorted(roots)]
 
     def _resolve_transitive_closure(
         self,
         roots: list[ArtifactID],
     ) -> tuple[list[ArtifactID], dict[str, ArtifactManifest], list[str]]:
-        all_ids: dict[str, ArtifactID] = {}
-        manifests: dict[str, ArtifactManifest] = {}
-        warnings: list[str] = []
-        for root in roots:
-            graph = resolve_dependency_graph(
-                self._cas,
-                root,
-                max_depth=self._options.max_depth,
-                max_nodes=self._options.max_nodes,
-                verify_integrity=True,
+        if type(self._options.max_nodes) is not int or self._options.max_nodes < 1:
+            raise IncompleteAuditError("Invalid dependency closure node budget")
+        if not roots:
+            raise IncompleteAuditError("No root artifacts supplied for dependency closure")
+        if len(roots) > self._options.max_nodes:
+            raise IncompleteAuditError(
+                f"Dependency closure root count exceeded max_nodes={self._options.max_nodes}"
             )
-            if not graph.is_complete:
-                missing = ", ".join(node.artifact_id.hex for node in graph.missing_nodes[:10])
-                raise IncompleteAuditError(f"Missing/corrupted artifacts in closure: {missing}")
-            for item in graph.all_artifact_ids():
-                all_ids[item.hex] = item
 
-        filtered: dict[str, ArtifactID] = {}
-        for hex_id, artifact_id in all_ids.items():
-            manifest = self._cas.get_manifest(artifact_id)
-            manifests[hex_id] = manifest
-            if manifest.kind in self._options.exclude_kinds and artifact_id not in roots:
+        warnings: list[str] = []
+        manifests: dict[str, ArtifactManifest] = {}
+        artifact_ids: list[ArtifactID] = []
+
+        # Keep the cross-root deduplication index bounded by the same declared
+        # closure budget. A per-root graph is still resolved by the canonical
+        # graph implementation; this index prevents many individually small
+        # roots from growing the audit closure without limit.
+        with sqlite3.connect(":memory:") as work_index:
+            work_index.execute(
+                "CREATE TABLE closure ("
+                "artifact TEXT PRIMARY KEY, "
+                "manifest_profile_sha256 TEXT NOT NULL, "
+                "inventory_seen INTEGER NOT NULL DEFAULT 0"
+                ") WITHOUT ROWID"
+            )
+            closure_count = 0
+            for root in roots:
+                try:
+                    graph = resolve_dependency_graph(
+                        self._cas,
+                        root,
+                        max_depth=self._options.max_depth,
+                        max_nodes=self._options.max_nodes,
+                        verify_integrity=True,
+                    )
+                except (OSError, RuntimeError, TypeError, ValueError) as exc:
+                    if isinstance(exc, ValueError) and "exceeded max_nodes=" in str(exc):
+                        raise IncompleteAuditError(str(exc)) from exc
+                    raise IncompleteAuditError(
+                        f"Dependency closure could not be verified for root {root}"
+                    ) from exc
+                if not graph.is_complete:
+                    missing = ", ".join(node.artifact_id.hex for node in graph.missing_nodes[:10])
+                    raise IncompleteAuditError(f"Missing/corrupted artifacts in closure: {missing}")
+
+                for node in graph.nodes.values():
+                    if not node.is_present or node.manifest is None:
+                        raise IncompleteAuditError(
+                            f"Dependency closure has unresolved manifest: {node.artifact_id}"
+                        )
+                    manifest_profile = artifact_manifest_profile_sha256(node.manifest)
+                    row = work_index.execute(
+                        "SELECT manifest_profile_sha256 FROM closure WHERE artifact = ?",
+                        (node.artifact_id.hex,),
+                    ).fetchone()
+                    if row is None:
+                        if closure_count >= self._options.max_nodes:
+                            raise IncompleteAuditError(
+                                f"Dependency closure exceeded max_nodes={self._options.max_nodes}"
+                            )
+                        work_index.execute(
+                            "INSERT INTO closure (artifact, manifest_profile_sha256) VALUES (?, ?)",
+                            (node.artifact_id.hex, manifest_profile),
+                        )
+                        closure_count += 1
+                    elif row[0] != manifest_profile:
+                        raise IncompleteAuditError(
+                            f"Dependency manifest changed during closure: {node.artifact_id}"
+                        )
+
+            try:
+                if not self._cas._can_use_verified_inventory_cursor():
+                    raise IncompleteAuditError(
+                        "Verified CAS inventory cursor is unavailable; closure is not established"
+                    )
+                for artifact_id in self._cas._iter_verified_artifact_ids():
+                    row = work_index.execute(
+                        "SELECT manifest_profile_sha256, inventory_seen "
+                        "FROM closure WHERE artifact = ?",
+                        (artifact_id.hex,),
+                    ).fetchone()
+                    if row is None:
+                        continue
+                    if row[1] != 0:
+                        raise IncompleteAuditError(
+                            f"Verified CAS inventory repeated closure member: {artifact_id}"
+                        )
+                    manifest = self._cas.get_manifest(artifact_id)
+                    if artifact_manifest_profile_sha256(manifest) != row[0]:
+                        raise IncompleteAuditError(
+                            f"Dependency manifest changed during inventory read: {artifact_id}"
+                        )
+                    work_index.execute(
+                        "UPDATE closure SET inventory_seen = 1 WHERE artifact = ?",
+                        (artifact_id.hex,),
+                    )
+                    artifact_ids.append(artifact_id)
+                    manifests[artifact_id.hex] = manifest
+            except IncompleteAuditError:
+                raise
+            except Exception as exc:
+                raise IncompleteAuditError(
+                    "Verified CAS inventory failed or changed; closure is not established"
+                ) from exc
+
+            missing_inventory_rows = work_index.execute(
+                "SELECT COUNT(*) FROM closure WHERE inventory_seen = 0"
+            ).fetchone()
+            if missing_inventory_rows is None or missing_inventory_rows[0] != 0:
+                raise IncompleteAuditError(
+                    "Verified CAS inventory omitted dependency closure members"
+                )
+
+        filtered: list[ArtifactID] = []
+        root_ids = {root.hex for root in roots}
+        for artifact_id in artifact_ids:
+            manifest = manifests[artifact_id.hex]
+            if manifest.kind in self._options.exclude_kinds and artifact_id.hex not in root_ids:
                 warnings.append(f"Excluded artifact by kind: {artifact_id} ({manifest.kind})")
                 continue
-            filtered[hex_id] = artifact_id
-        return [filtered[key] for key in sorted(filtered)], manifests, warnings
+            filtered.append(artifact_id)
+        return filtered, manifests, warnings
 
     # ------------------------------------------------------------------
     # Tree assembly

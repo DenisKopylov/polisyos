@@ -34,6 +34,12 @@ from polisyos.core.artifacts.manifest import (
     input_ref_from_artifact_ref,
 )
 from polisyos.core.canon import CanonSpec
+from polisyos.core.contracts import (
+    CONSTRAINT_STORE_CAPACITY_PROFILE_VERSION,
+    ResolvedLimit,
+    resolve_constraint_store_capacity,
+    verify_constraint_store_capacity,
+)
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.run.context import RunContext, new_run_id
 from polisyos.core.security import (
@@ -160,7 +166,7 @@ from polisyos.scientist.orchestration.workflows.builder import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
 
     from polisyos.pdc import Layer2S2DesignSearchInput
     from polisyos.runtime.http.services.run_design_workspace import PreparedDesignWorkspaceLaunch
@@ -1610,6 +1616,10 @@ class WorkspaceLoop:
         eval_safety_execution_context: EvaluationExecutionContext | None = None,
         eval_safety_verifier: EvalSafetyVerifierPort | None = None,
         execution_scope_binding: MeasurementRootExecutionBinding | None = None,
+        constraint_capacity_constraints: Mapping[str, int | None] | None = None,
+        constraint_requested_capacity: int | None = None,
+        constraint_capacity_profile_version: str = CONSTRAINT_STORE_CAPACITY_PROFILE_VERSION,
+        constraint_capacity_profile: ResolvedLimit | None = None,
     ) -> None:
         if artifact_store is not None and not _is_artifact_store(artifact_store):
             raise TypeError("workspace_artifact_store_invalid")
@@ -1618,7 +1628,34 @@ class WorkspaceLoop:
             and type(execution_scope_binding) is not MeasurementRootExecutionBinding
         ):
             raise TypeError("measurement_root_execution_binding_invalid")
+        if constraint_capacity_profile is not None and (
+            constraint_capacity_constraints is not None
+            or constraint_requested_capacity is not None
+            or constraint_capacity_profile_version != CONSTRAINT_STORE_CAPACITY_PROFILE_VERSION
+        ):
+            raise ValueError("workspace_constraint_capacity_profile_input_conflict")
+        if constraint_capacity_profile is None:
+            selected_constraint_capacity = resolve_constraint_store_capacity(
+                constraints=constraint_capacity_constraints,
+                requested=constraint_requested_capacity,
+                profile_version=constraint_capacity_profile_version,
+            )
+        else:
+            if type(constraint_capacity_profile) is not ResolvedLimit:
+                raise TypeError("workspace_constraint_capacity_profile_must_be_resolved_limit")
+            selected_constraint_capacity = verify_constraint_store_capacity(
+                constraint_capacity_profile,
+                constraints=dict(constraint_capacity_profile.constraints),
+                requested=constraint_capacity_profile.requested,
+                profile_version=constraint_capacity_profile.profile_version,
+            )
+        if (
+            selected_constraint_capacity.effective is None
+            or selected_constraint_capacity.effective < 1
+        ):
+            raise ValueError("workspace_constraint_capacity_not_established")
         self._execution_scope_binding = execution_scope_binding
+        self._constraint_capacity_profile = selected_constraint_capacity
         self._producer_profile_witnesses: list[MeasurementRootProfileWitness] = []
         self._staged_foundry_inputs = staged_foundry_inputs
         self._eval_safety_execution_context = eval_safety_execution_context
@@ -1697,6 +1734,7 @@ class WorkspaceLoop:
             core_runs_root=core_runs_root,
             run_id=run_id,
             workspace_launch=workspace_launch,
+            constraint_capacity_profile=self._constraint_capacity_profile,
         )
 
     def decompose_fixture(
@@ -2203,7 +2241,10 @@ class WorkspaceLoop:
         workspace_slug = _slug(str(projected_intent.get("policy_question") or "intent"))
         workspace_id = f"ws-phase2-{workspace_slug}"
         constraint_store = self._phase2_store()
-        constraint_owner = ConstraintStoreIngestor(store=constraint_store)
+        constraint_owner = ConstraintStoreIngestor(
+            store=constraint_store,
+            capacity_profile=self._constraint_capacity_profile,
+        )
         constraint_admission = constraint_owner.produce(
             workspace_id=workspace_id,
             design_problem=intent,

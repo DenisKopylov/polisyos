@@ -18,6 +18,7 @@ from polisyos.runtime.http.services.adapters.core_run import derive_core_run_dir
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from polisyos.core.contracts import ResolvedLimit
     from polisyos.runtime.http.services.run_design_workspace import PreparedDesignWorkspaceLaunch
 
 S2_DESIGN_SEARCH_OPERATION_ID = "phase2.refine.layer2_s2_design_search"
@@ -45,6 +46,7 @@ def execute_s2_design_search_operation(
     core_runs_root: Path,
     run_id: str,
     workspace_launch: PreparedDesignWorkspaceLaunch | None = None,
+    constraint_capacity_profile: ResolvedLimit | None = None,
 ) -> S2DesignSearchOperationResult:
     """Execute the exact governed S2 operation under verified ambient ownership."""
 
@@ -70,7 +72,10 @@ def execute_s2_design_search_operation(
         tenant_id=tenant_id,
         cell_id=cell_id,
     )
-    search_run = run_s2_shadow_design_loop(search_input)
+    search_run = run_s2_shadow_design_loop(
+        search_input,
+        constraint_capacity_profile=constraint_capacity_profile,
+    )
     persisted = persist_s2_design_search_run(
         search_run,
         store=store,

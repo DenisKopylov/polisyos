@@ -1104,6 +1104,77 @@ def test_constraint_store_snapshot_requires_admitted_capacity_profile() -> None:
         )
 
 
+def test_s2_constraint_snapshot_uses_shared_capacity_policy_without_changing_records() -> None:
+    from polisyos.core.contracts import (
+        CONSTRAINT_STORE_CAPACITY_PROFILE_VERSION,
+        resolve_constraint_store_capacity,
+    )
+    from polisyos.core.contracts.resource_policy import resolve_limit
+
+    posture = _s6_blind_spot_posture()
+    default_run = run_s2_shadow_design_loop(_input(), blind_spot_posture=posture)
+    configured_capacity = resolve_constraint_store_capacity(
+        constraints={"workspace_owner": 128, "runtime_capacity": 150},
+        requested=96,
+    )
+    configured_run = run_s2_shadow_design_loop(
+        _input(),
+        blind_spot_posture=posture,
+        constraint_capacity_profile=configured_capacity,
+    )
+    selected = configured_run.constraint_store.capacity_profile
+
+    assert selected == configured_capacity
+    assert selected.profile_version == CONSTRAINT_STORE_CAPACITY_PROFILE_VERSION
+    assert selected.effective == 96 and selected.limiting_sources == ("request",)
+    assert configured_run.constraint_store.constraint_records == (
+        default_run.constraint_store.constraint_records
+    )
+    assert configured_run.candidates == default_run.candidates
+
+    legacy = resolve_limit(
+        operation="constraint_store_snapshot",
+        unit="constraint_records",
+        constraints={"layer2_snapshot_owner": 40},
+        profile_version="layer2.snapshot.v1",
+    )
+    assert legacy.profile_version == "layer2.snapshot.v1"
+
+
+def test_s2_posture_updates_follow_resolved_capacity_without_dropping_records() -> None:
+    from polisyos.core.contracts import resolve_constraint_store_capacity
+
+    source_posture = _s6_blind_spot_posture()
+    source_update = source_posture.constraint_store_updates[0]
+    updates = [
+        {
+            **source_update,
+            "constraint_id": f"layer2.s6.scale.{index:02d}",
+            "reason": f"{source_update['reason']} ({index})",
+        }
+        for index in range(41)
+    ]
+    posture_payload = source_posture.model_dump(mode="json")
+    posture_payload["constraint_store_updates"] = updates
+    posture = Layer2S6BlindSpotPostureInput.model_validate(posture_payload)
+
+    assert len(posture.constraint_store_updates) == 41
+    with pytest.raises(ValueError, match="constraint_store_capacity_profile_exceeded"):
+        run_s2_shadow_design_loop(_input(), blind_spot_posture=posture)
+
+    profile = resolve_constraint_store_capacity(constraints={"workspace_owner": 128})
+    run = run_s2_shadow_design_loop(
+        _input(),
+        blind_spot_posture=posture,
+        constraint_capacity_profile=profile,
+    )
+
+    assert run.constraint_store.capacity_profile == profile
+    assert [record.constraint_id for record in run.constraint_store.constraint_records] == [
+        item["constraint_id"] for item in updates
+    ]
+
+
 def test_constraint_store_snapshot_rejects_extra_constraint_fields() -> None:
     with pytest.raises(ValueError, match="Extra inputs are not permitted"):
         ConstraintStoreEntry(

@@ -7,12 +7,19 @@ import itertools
 import json
 import math
 import re
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Literal, cast
 
 from pydantic import AwareDatetime, Field, model_validator
 
 from polisyos.core import artifacts, canon
-from polisyos.core.contracts import ResolvedLimit, resolve_limit
+from polisyos.core.contracts import (
+    CONSTRAINT_STORE_CAPACITY_OPERATION,
+    CONSTRAINT_STORE_CAPACITY_UNIT,
+    ResolvedLimit,
+    resolve_constraint_store_capacity,
+    verify_constraint_store_capacity,
+)
 
 from .gy_waist import (
     PromotionFailClosedReason,
@@ -355,7 +362,12 @@ class Layer2S6BlindSpotPostureInput(Layer2ReadinessModel):
     strategic_response_record_ref: str
     cluster_authority_dimension_refs: list[str] = Field(default_factory=list, max_length=40)
     bridge_consumer_rows: list[dict[str, object]] = Field(default_factory=list, max_length=40)
-    constraint_store_updates: list[dict[str, object]] = Field(default_factory=list, max_length=40)
+    constraint_store_updates: list[dict[str, object]] = Field(
+        default_factory=list,
+        description=(
+            "Complete S6 updates admitted against the resolved S2 constraint-store capacity."
+        ),
+    )
     c3_authority_dimension_rows: list[dict[str, object]] = Field(
         default_factory=list,
         max_length=10,
@@ -404,7 +416,12 @@ class Layer2S7DelegationPostureInput(Layer2ReadinessModel):
     need_reasons: list[str] = Field(default_factory=list, max_length=20)
     authority_boundary: AuthorityBoundary
     governed_pilot_eligible: bool
-    constraint_store_updates: list[dict[str, object]] = Field(default_factory=list, max_length=40)
+    constraint_store_updates: list[dict[str, object]] = Field(
+        default_factory=list,
+        description=(
+            "Complete S7 updates admitted against the resolved S2 constraint-store capacity."
+        ),
+    )
     handoff_rows: list[dict[str, object]] = Field(default_factory=list, max_length=40)
     limitation_summary: str = Field(..., min_length=1, max_length=500)
 
@@ -441,7 +458,12 @@ class Layer2S8ValuePostureInput(Layer2ReadinessModel):
     social_weight_provenance_refs: list[str] = Field(default_factory=list, max_length=40)
     delegation_refs: list[str] = Field(default_factory=list, max_length=40)
     value_authorization_decision_refs: list[str] = Field(default_factory=list, max_length=40)
-    constraint_store_updates: list[dict[str, object]] = Field(default_factory=list, max_length=40)
+    constraint_store_updates: list[dict[str, object]] = Field(
+        default_factory=list,
+        description=(
+            "Complete S8 updates admitted against the resolved S2 constraint-store capacity."
+        ),
+    )
     handoff_rows: list[dict[str, object]] = Field(default_factory=list, max_length=40)
     limitation_summary: str = Field(..., min_length=1, max_length=500)
     authority_boundary: AuthorityBoundary
@@ -759,8 +781,8 @@ class ConstraintStoreSnapshot(Layer2ReadinessModel):
     @model_validator(mode="after")
     def _validate_capacity_profile(self) -> ConstraintStoreSnapshot:
         if (
-            self.capacity_profile.operation != "constraint_store_snapshot"
-            or self.capacity_profile.unit != "constraint_records"
+            self.capacity_profile.operation != CONSTRAINT_STORE_CAPACITY_OPERATION
+            or self.capacity_profile.unit != CONSTRAINT_STORE_CAPACITY_UNIT
             or self.capacity_profile.effective is None
         ):
             raise ValueError("constraint_store_capacity_profile_invalid")
@@ -1170,6 +1192,9 @@ def run_s2_shadow_design_loop(
     predictive_posture: Layer2S11PredictivePostureInput | None = None,
     resource_posture: Layer2S12ResourceEconomicsPostureInput | None = None,
     accountability_posture: Layer2S13PostDeployAccountabilityPostureInput | None = None,
+    constraint_capacity_constraints: Mapping[str, int | None] | None = None,
+    constraint_requested_capacity: int | None = None,
+    constraint_capacity_profile: ResolvedLimit | None = None,
 ) -> Layer2S2DesignSearchRun:
     """Run the deterministic S2 one-case shadow design-search loop."""
 
@@ -1180,6 +1205,23 @@ def run_s2_shadow_design_loop(
     boundary = _shadow_boundary(input)
     run_id = f"layer2.s2.{_slug(input.case_id)}"
     expansion = _grammar_expansion(input, boundary=boundary)
+    constraint_store = _constraint_store(
+        input,
+        expansion=expansion,
+        ranked_value_choice_attempted=_attempts_ranked_value_choice(
+            design_strategy=design_strategy,
+            counterexample_class=input.forced_counterexample_class,
+        ),
+        blind_spot_posture=blind_spot_posture,
+        delegation_posture=delegation_posture,
+        value_posture=value_posture,
+        predictive_posture=predictive_posture,
+        resource_posture=resource_posture,
+        accountability_posture=accountability_posture,
+        capacity_constraints=constraint_capacity_constraints,
+        requested_capacity=constraint_requested_capacity,
+        capacity_profile=constraint_capacity_profile,
+    )
     generated_variants, _search_space_size = _candidate_generation_variants(input)
     candidates = [
         _candidate_from_expansion(
@@ -1197,20 +1239,6 @@ def run_s2_shadow_design_loop(
         for instrument_family, parameterization in generated_variants
     ]
     candidate = candidates[0]
-    constraint_store = _constraint_store(
-        input,
-        expansion=expansion,
-        ranked_value_choice_attempted=_attempts_ranked_value_choice(
-            design_strategy=design_strategy,
-            counterexample_class=input.forced_counterexample_class,
-        ),
-        blind_spot_posture=blind_spot_posture,
-        delegation_posture=delegation_posture,
-        value_posture=value_posture,
-        predictive_posture=predictive_posture,
-        resource_posture=resource_posture,
-        accountability_posture=accountability_posture,
-    )
     counterexample = _counterexample(input, candidate=candidate)
     decision = _refinement_decision(
         input,
@@ -2151,8 +2179,38 @@ def _constraint_store(
     predictive_posture: Layer2S11PredictivePostureInput | None = None,
     resource_posture: Layer2S12ResourceEconomicsPostureInput | None = None,
     accountability_posture: Layer2S13PostDeployAccountabilityPostureInput | None = None,
+    capacity_constraints: Mapping[str, int | None] | None = None,
+    requested_capacity: int | None = None,
+    capacity_profile: ResolvedLimit | None = None,
 ) -> ConstraintStoreSnapshot:
     slug = _slug(input.case_id)
+    if capacity_profile is not None:
+        if capacity_constraints is not None or requested_capacity is not None:
+            raise ValueError("constraint_capacity_profile_input_conflict")
+        if type(capacity_profile) is not ResolvedLimit:
+            raise TypeError("constraint_capacity_profile_must_be_resolved_limit")
+        selected_capacity = verify_constraint_store_capacity(
+            capacity_profile,
+            constraints=dict(capacity_profile.constraints),
+            requested=capacity_profile.requested,
+            profile_version=capacity_profile.profile_version,
+        )
+    else:
+        selected_capacity = resolve_constraint_store_capacity(
+            constraints=capacity_constraints,
+            requested=requested_capacity,
+        )
+
+    if selected_capacity.effective is None:
+        raise ValueError("constraint_store_capacity_unknown")
+    posture_update_count = sum(
+        len(posture.constraint_store_updates)
+        for posture in (blind_spot_posture, delegation_posture, value_posture)
+        if posture is not None
+    )
+    if posture_update_count > selected_capacity.effective:
+        raise ValueError("constraint_store_capacity_profile_exceeded")
+
     s6_constraints = _s6_constraint_entries(blind_spot_posture)
     s7_constraints = _s7_constraint_entries(delegation_posture)
     s8_constraints = _s8_constraint_entries(
@@ -2184,12 +2242,7 @@ def _constraint_store(
         *s13_constraints,
     ]
     return ConstraintStoreSnapshot(
-        capacity_profile=resolve_limit(
-            operation="constraint_store_snapshot",
-            unit="constraint_records",
-            constraints={"layer2_snapshot_owner": 40},
-            profile_version="layer2.snapshot.v1",
-        ),
+        capacity_profile=selected_capacity,
         snapshot_id=f"layer2.s2.constraints.{slug}",
         snapshot_ref=f"pdc://layer2/s2/{slug}/constraint-store",
         grammar_expansion_ref=expansion.expansion_ref,

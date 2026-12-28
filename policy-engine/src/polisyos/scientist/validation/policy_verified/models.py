@@ -5,7 +5,15 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from polisyos.core.artifacts import (
     CoreArtifactOwnerProfile,
@@ -31,10 +39,21 @@ class PolicyRequestFrame(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: str = Field("1.0", pattern=r"^\d+\.\d+$")
+    schema_version: Literal["1.0", "1.1"] = "1.1"
     request_id: str
     policy_question: str
-    jurisdiction: str = "UA"
+    jurisdiction: str | None = None
+    jurisdiction_origin: (
+        Literal[
+            "policy_request_jurisdiction",
+            "jurisdiction",
+            "research_intent",
+            "legacy_schema_default",
+            "legacy_unattributed",
+            "direct_frame_unattributed",
+        ]
+        | None
+    ) = None
     as_of: str | None = None
     policy_domain: str | None = None
     target_context: dict[str, Any] = Field(default_factory=dict)
@@ -42,6 +61,51 @@ class PolicyRequestFrame(BaseModel):
     goals: list[str] = Field(default_factory=list)
     constraints: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
+    _legacy_jurisdiction_was_omitted: bool = PrivateAttr(default=False)
+    _legacy_wire_fields: frozenset[str] | None = PrivateAttr(default=None)
+
+    @field_validator("jurisdiction", mode="before")
+    @classmethod
+    def _normalize_missing_jurisdiction(cls, value: Any) -> Any:
+        """Represent absent and blank jurisdiction input as unknown."""
+        if isinstance(value, str):
+            return value.strip() or None
+        return value
+
+    @model_validator(mode="after")
+    def _require_origin_for_selected_jurisdiction(self) -> PolicyRequestFrame:
+        """Retain legacy meaning without changing the v1.0 serialized record."""
+        if self.schema_version == "1.0":
+            self._legacy_jurisdiction_was_omitted = "jurisdiction" not in self.model_fields_set
+            if self._legacy_jurisdiction_was_omitted:
+                # This is only a replay projection of the old reader's default.
+                # The versioned serializer below omits it again, so loading and
+                # persisting a historical frame keeps its exact content identity.
+                self.jurisdiction = "UA"
+                self.jurisdiction_origin = "legacy_schema_default"
+            elif self.jurisdiction is not None and self.jurisdiction_origin is None:
+                self.jurisdiction_origin = "legacy_unattributed"
+        if self.jurisdiction is None and self.jurisdiction_origin is not None:
+            raise ValueError("jurisdiction_origin_without_jurisdiction")
+        if self.jurisdiction is not None and self.jurisdiction_origin is None:
+            self.jurisdiction_origin = "direct_frame_unattributed"
+        return self
+
+    @model_serializer(mode="wrap")
+    def _serialize_by_schema_version(self, handler: Any) -> dict[str, Any]:
+        """Keep v1.0 wire bytes stable while allowing v1.1 provenance fields."""
+        payload = handler(self)
+        if self.schema_version == "1.0":
+            payload.pop("jurisdiction_origin", None)
+            if self._legacy_wire_fields is not None:
+                payload = {
+                    field_name: payload.get(field_name, getattr(self, field_name))
+                    for field_name in self._legacy_wire_fields
+                    if field_name != "jurisdiction_origin"
+                }
+            elif self._legacy_jurisdiction_was_omitted:
+                payload.pop("jurisdiction", None)
+        return payload
 
 
 class LegalRetrievalStatus(BaseModel):
@@ -399,7 +463,11 @@ def load_policy_request_frame(
     """Load policy request frame."""
     from polisyos.core.artifacts import load_core_json_artifact
 
-    return PolicyRequestFrame.model_validate(load_core_json_artifact(store, ref))
+    payload = load_core_json_artifact(store, ref)
+    frame = PolicyRequestFrame.model_validate(payload)
+    if frame.schema_version == "1.0" and isinstance(payload, dict):
+        frame._legacy_wire_fields = frozenset(payload)
+    return frame
 
 
 def persist_legal_candidate_pack(

@@ -6,8 +6,9 @@ import hashlib
 import json
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import UTC, datetime
-from typing import Any
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from typing import Any, Literal, Protocol
 
 from polisyos.core.canon import CanonSpec, fingerprint
 from polisyos.core.contracts.control import policy_authority_profile_mapping
@@ -304,6 +305,43 @@ class PolicyDesignCaseAuthorityError(ValueError):
         super().__init__(f"{code}: {message or code}")
 
 
+@dataclass(frozen=True)
+class JurisdictionCompetenceReview:
+    """One external owner's competence review for an exact action and time."""
+
+    status: Literal["verified", "rejected", "review_required"]
+    action_id: str
+    jurisdiction_id: str
+    as_of: str
+    authority_level: str
+    competence_scope: str
+    valid_from: str
+    valid_to: str | None
+    hierarchy_parent_jurisdiction_ids: tuple[str, ...]
+    hierarchy_verified: bool
+    source_norm_refs: tuple[str, ...]
+    independent_verifier_ref: str
+    evidence_refs: tuple[str, ...]
+
+
+class JurisdictionCompetenceVerifier(Protocol):
+    """External owner interface for checking jurisdiction competence evidence."""
+
+    def verify_competence(
+        self,
+        *,
+        action_id: str,
+        jurisdiction_id: str,
+        as_of: str,
+        source_norm_refs: tuple[str, ...],
+        source_authority: str | None,
+        competence_scope: str | None,
+        authority_level: str | None,
+        hierarchy_parent_jurisdiction_ids: tuple[str, ...],
+        temporal_validity: Mapping[str, Any],
+    ) -> JurisdictionCompetenceReview | None: ...
+
+
 def build_policy_intent_envelope(
     *,
     intent_id: str,
@@ -432,6 +470,7 @@ def build_policy_design_case_profile(
     jurisdiction_spine: Mapping[str, Any] | None = None,
     case_registry_entry: Mapping[str, Any] | None = None,
     nodes: Iterable[Mapping[str, Any]] | None = None,
+    competence_verifier: JurisdictionCompetenceVerifier | None = None,
     generated_at: datetime | None = None,
 ) -> dict[str, Any]:
     """Build the Policy Design Case as a runtime-quality assurance profile."""
@@ -473,7 +512,10 @@ def build_policy_design_case_profile(
         "jurisdiction_spine": jurisdiction_spine,
         "nodes": _policy_design_case_nodes(nodes or ()),
     }
-    return validate_policy_design_case_profile(case)
+    return validate_policy_design_case_profile(
+        case,
+        competence_verifier=competence_verifier,
+    )
 
 
 _CONCEPT_ORIGINAL = "2026.05.17+phase8.1.concept_spine"
@@ -1131,6 +1173,8 @@ def policy_design_concept_spine_json_schema() -> dict[str, Any]:
             "job_id",
             "tenant_id",
             "policy_intent_ref",
+            "protected_action_id",
+            "as_of",
             "runtime_authority_envelope",
             "source_projection",
             "canonical_concept_ids",
@@ -1152,6 +1196,8 @@ def policy_design_concept_spine_json_schema() -> dict[str, Any]:
             "job_id": {"type": "string", "minLength": 1},
             "tenant_id": {"type": "string", "minLength": 1},
             "policy_intent_ref": {"type": "string", "minLength": 1},
+            "protected_action_id": {"type": ["string", "null"]},
+            "as_of": {"type": ["string", "null"], "format": "date"},
             "runtime_authority_envelope": {"type": "object"},
             "source_projection": {"type": "object"},
             "canonical_concept_ids": {"type": "array", "items": {"type": "string"}},
@@ -1527,7 +1573,11 @@ def validate_capability_selection_ledger(
     )
 
 
-def validate_policy_design_case_profile(case: Mapping[str, Any]) -> dict[str, Any]:
+def validate_policy_design_case_profile(
+    case: Mapping[str, Any],
+    *,
+    competence_verifier: JurisdictionCompetenceVerifier | None = None,
+) -> dict[str, Any]:
     """Validate that a Policy Design Case remains inside runtime-quality authority."""
 
     if not isinstance(case, Mapping):
@@ -1611,7 +1661,10 @@ def validate_policy_design_case_profile(case: Mapping[str, Any]) -> dict[str, An
     )
     jurisdiction_spine = case.get("jurisdiction_spine")
     validated_jurisdiction_spine = (
-        validate_policy_design_jurisdiction_spine(jurisdiction_spine)
+        validate_policy_design_jurisdiction_spine(
+            jurisdiction_spine,
+            competence_verifier=competence_verifier,
+        )
         if jurisdiction_spine is not None
         else None
     )
@@ -5062,6 +5115,7 @@ def build_policy_design_jurisdiction_spine(
     runtime_authority: Mapping[str, Any],
     normative_arbitration_result: Mapping[str, Any] | None = None,
     cross_graph_conflicts: Iterable[Mapping[str, Any]] | None = None,
+    competence_verifier: JurisdictionCompetenceVerifier | None = None,
     generated_at: datetime | None = None,
 ) -> dict[str, Any]:
     """Project a per-run jurisdiction spine from Lex, IR, and cross-graph surfaces."""
@@ -5087,7 +5141,6 @@ def build_policy_design_jurisdiction_spine(
     jurisdiction_rows = _policy_design_jurisdiction_rows_from_lex(
         lex_report,
         default_jurisdiction=_policy_design_text(target_context.get("jurisdiction")),
-        default_as_of=as_of,
     )
     jurisdiction_rows = _policy_design_attach_jurisdiction_children(jurisdiction_rows)
     conflict_surfaces = [
@@ -5120,6 +5173,8 @@ def build_policy_design_jurisdiction_spine(
             policy_intent_ref,
             "policy_design_jurisdiction_policy_intent_ref_missing",
         ),
+        "protected_action_id": _policy_design_text(target_context.get("protected_action_id")),
+        "as_of": as_of,
         "generated_at": generated.isoformat(),
         "runtime_authority_envelope": authority,
         "authority_level_taxonomy": list(POLICY_DESIGN_JURISDICTION_AUTHORITY_LEVELS),
@@ -5137,11 +5192,16 @@ def build_policy_design_jurisdiction_spine(
             cross_graph_conflicts=cross_graph_conflict_rows,
         ),
     }
-    return validate_policy_design_jurisdiction_spine(payload)
+    return validate_policy_design_jurisdiction_spine(
+        payload,
+        competence_verifier=competence_verifier,
+    )
 
 
 def validate_policy_design_jurisdiction_spine(
     spine: Mapping[str, Any],
+    *,
+    competence_verifier: JurisdictionCompetenceVerifier | None = None,
 ) -> dict[str, Any]:
     """Validate the runtime jurisdiction spine and materialize typed blockers."""
 
@@ -5196,6 +5256,19 @@ def validate_policy_design_jurisdiction_spine(
     jurisdictions = [
         _policy_design_validate_jurisdiction_row(row, taxonomy=taxonomy) for row in raw_rows
     ]
+    protected_action_id = _policy_design_text(spine.get("protected_action_id"))
+    as_of = _policy_design_text(spine.get("as_of"))
+    for row in jurisdictions:
+        review = _policy_design_verified_competence_review(
+            row,
+            protected_action_id=protected_action_id,
+            as_of=as_of,
+            verifier=competence_verifier,
+        )
+        if review is not None:
+            row["competence"]["status"] = "resolved"
+            row["hierarchy"]["status"] = "resolved"
+            row["competence_verification"] = _policy_design_competence_review_projection(review)
     conflict_surfaces = [
         _policy_design_validate_jurisdiction_conflict_surface(conflict)
         for conflict in _policy_design_list(spine.get("conflict_surfaces"))
@@ -5215,6 +5288,50 @@ def validate_policy_design_jurisdiction_spine(
         for blocker in _policy_design_list(spine.get("blockers"))
     ]
     for row in jurisdictions:
+        if row["authority_level"] is None:
+            unresolved_conflicts.append(
+                {
+                    "conflict_id": f"jurisdiction_authority_level:{row['jurisdiction_id']}",
+                    "code": "policy_design_jurisdiction_authority_level_not_established",
+                    "severity": "blocker",
+                    "blocking": True,
+                    "surface": "lex.normative_applicability",
+                    "jurisdiction_id": row["jurisdiction_id"],
+                    "message": (
+                        f"Jurisdiction {row['jurisdiction_id']} has no explicit authority level."
+                    ),
+                }
+            )
+        if row["hierarchy"]["status"] != "resolved":
+            unresolved_conflicts.append(
+                {
+                    "conflict_id": f"jurisdiction_hierarchy:{row['jurisdiction_id']}",
+                    "code": "policy_design_jurisdiction_hierarchy_not_established",
+                    "severity": "blocker",
+                    "blocking": True,
+                    "surface": "lex.normative_applicability",
+                    "jurisdiction_id": row["jurisdiction_id"],
+                    "message": (
+                        "Jurisdiction "
+                        f"{row['jurisdiction_id']} has no independently verified parent relation."
+                    ),
+                }
+            )
+        if row["temporal_validity"]["valid_from"] is None:
+            unresolved_conflicts.append(
+                {
+                    "conflict_id": f"jurisdiction_validity_start:{row['jurisdiction_id']}",
+                    "code": "policy_design_jurisdiction_effective_start_not_established",
+                    "severity": "blocker",
+                    "blocking": True,
+                    "surface": "lex.normative_applicability",
+                    "jurisdiction_id": row["jurisdiction_id"],
+                    "message": (
+                        f"Jurisdiction {row['jurisdiction_id']} has no verified "
+                        "effective start date."
+                    ),
+                }
+            )
         competence = row["competence"]
         if competence["status"] in {"unresolved", "conflicting", "out_of_scope"}:
             blockers.append(_policy_design_unresolved_competence_blocker(row))
@@ -5253,6 +5370,8 @@ def validate_policy_design_jurisdiction_spine(
             ),
             "runtime_authority_envelope": normalized_authority,
             "authority_level_taxonomy": list(taxonomy),
+            "protected_action_id": protected_action_id,
+            "as_of": as_of,
             "jurisdictions": jurisdictions,
             "conflict_surfaces": conflict_surfaces,
             "unresolved_conflicts": unresolved_conflicts,
@@ -5317,6 +5436,58 @@ def policy_design_jurisdiction_spine_json_schema() -> dict[str, Any]:
                         "delegation",
                         "pre_emption",
                     ],
+                    "properties": {
+                        "competence_verification": {
+                            "type": "object",
+                            "required": [
+                                "status",
+                                "action_id",
+                                "jurisdiction_id",
+                                "as_of",
+                                "authority_level",
+                                "competence_scope",
+                                "valid_from",
+                                "valid_to",
+                                "hierarchy_parent_jurisdiction_ids",
+                                "hierarchy_verified",
+                                "source_norm_refs",
+                                "independent_verifier_ref",
+                                "evidence_refs",
+                            ],
+                            "properties": {
+                                "status": {"const": "verified"},
+                                "action_id": {"type": "string", "minLength": 1},
+                                "jurisdiction_id": {"type": "string", "minLength": 1},
+                                "as_of": {"type": "string", "format": "date"},
+                                "authority_level": {
+                                    "enum": list(POLICY_DESIGN_JURISDICTION_AUTHORITY_LEVELS)
+                                },
+                                "competence_scope": {"type": "string", "minLength": 1},
+                                "valid_from": {"type": "string", "format": "date"},
+                                "valid_to": {"type": ["string", "null"], "format": "date"},
+                                "hierarchy_parent_jurisdiction_ids": {
+                                    "type": "array",
+                                    "items": {"type": "string", "minLength": 1},
+                                },
+                                "hierarchy_verified": {"const": True},
+                                "source_norm_refs": {
+                                    "type": "array",
+                                    "items": {"type": "string", "minLength": 1},
+                                    "minItems": 1,
+                                },
+                                "independent_verifier_ref": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                },
+                                "evidence_refs": {
+                                    "type": "array",
+                                    "items": {"type": "string", "minLength": 1},
+                                    "minItems": 1,
+                                },
+                            },
+                            "additionalProperties": False,
+                        }
+                    },
                 },
                 "minItems": 1,
             },
@@ -5417,14 +5588,12 @@ def _policy_design_jurisdiction_rows_from_lex(
     lex_report: Mapping[str, Any],
     *,
     default_jurisdiction: str | None,
-    default_as_of: str | None,
 ) -> list[dict[str, Any]]:
     rows_by_id: dict[str, dict[str, Any]] = {}
     for norm in _policy_design_lex_norms(lex_report):
         row = _policy_design_jurisdiction_row_from_norm(
             norm,
             default_jurisdiction=default_jurisdiction,
-            default_as_of=default_as_of,
         )
         existing = rows_by_id.get(str(row["jurisdiction_id"]))
         if existing is None:
@@ -5436,9 +5605,8 @@ def _policy_design_jurisdiction_rows_from_lex(
             )
     if not rows_by_id and default_jurisdiction is not None:
         row = _policy_design_jurisdiction_row_from_norm(
-            {"jurisdiction": default_jurisdiction, "effective_from": default_as_of},
+            {"jurisdiction": default_jurisdiction},
             default_jurisdiction=default_jurisdiction,
-            default_as_of=default_as_of,
         )
         rows_by_id[str(row["jurisdiction_id"])] = row
     return list(rows_by_id.values())
@@ -5457,7 +5625,6 @@ def _policy_design_jurisdiction_row_from_norm(
     norm: Mapping[str, Any],
     *,
     default_jurisdiction: str | None,
-    default_as_of: str | None,
 ) -> dict[str, Any]:
     jurisdiction_id = _policy_design_required_text(
         norm.get("jurisdiction") or norm.get("jurisdiction_norm") or default_jurisdiction,
@@ -5466,13 +5633,10 @@ def _policy_design_jurisdiction_row_from_norm(
     authority_level = _policy_design_jurisdiction_authority_level(
         norm.get("jurisdiction_authority_level")
         or norm.get("authority_level")
-        or norm.get("source_authority_level"),
-        jurisdiction_id=jurisdiction_id,
+        or norm.get("source_authority_level")
     )
     norm_ref = _policy_design_text(norm.get("norm_id") or norm.get("id") or norm.get("artifact_id"))
-    effective_from = _policy_design_text(
-        norm.get("effective_from") or norm.get("valid_from") or norm.get("as_of") or default_as_of
-    )
+    effective_from = _policy_design_text(norm.get("effective_from") or norm.get("valid_from"))
     effective_to = _policy_design_text(norm.get("effective_to") or norm.get("valid_to"))
     competence_scope = _policy_design_text(
         norm.get("competence")
@@ -5486,16 +5650,25 @@ def _policy_design_jurisdiction_row_from_norm(
         or norm.get("authority")
         or norm.get("publisher")
     )
-    parent_ids = _policy_design_text_list(
-        norm.get("hierarchy_parent_jurisdiction_ids")
-        or norm.get("parent_jurisdiction_ids")
-        or norm.get("parent_jurisdictions")
+    parent_field = next(
+        (
+            field
+            for field in (
+                "hierarchy_parent_jurisdiction_ids",
+                "parent_jurisdiction_ids",
+                "parent_jurisdictions",
+            )
+            if field in norm and norm[field] is not None
+        ),
+        None,
     )
-    if not parent_ids:
-        parent_ids = _policy_design_inferred_parent_jurisdictions(
-            jurisdiction_id,
-            authority_level=authority_level,
-        )
+    parent_value = norm.get(parent_field) if parent_field is not None else None
+    parent_ids = _policy_design_text_list(parent_value)
+    parent_relation_explicit = (
+        isinstance(parent_value, list | tuple)
+        and all(_policy_design_text(item) is not None for item in parent_value)
+    ) or _policy_design_text(parent_value) is not None
+    parent_relation_source_status = "present" if parent_relation_explicit else "missing"
     delegated_from = _policy_design_text_list(norm.get("delegated_from"))
     delegated_to = _policy_design_text_list(norm.get("delegated_to"))
     preempts = _policy_design_text_list(norm.get("preempts") or norm.get("preempts_jurisdictions"))
@@ -5510,11 +5683,15 @@ def _policy_design_jurisdiction_row_from_norm(
             "valid_to": effective_to,
         },
         "competence": {
-            "status": "resolved" if competence_scope or competent_authority else "unresolved",
+            # Lex fields are source assertions, not independent evidence that an
+            # institution has the stated power over this action and time period.
+            "status": "unresolved",
             "authority": competent_authority,
             "scope": competence_scope,
         },
         "hierarchy": {
+            "status": "unresolved",
+            "source_declared_status": parent_relation_source_status,
             "parent_jurisdiction_ids": parent_ids,
             "child_jurisdiction_ids": _policy_design_text_list(
                 norm.get("child_jurisdiction_ids") or norm.get("child_jurisdictions")
@@ -5537,9 +5714,7 @@ def _policy_design_jurisdiction_row_from_norm(
 
 def _policy_design_jurisdiction_authority_level(
     value: object,
-    *,
-    jurisdiction_id: str,
-) -> str:
+) -> str | None:
     text = _policy_design_text(value)
     normalized = text.casefold().replace("-", "_") if text is not None else ""
     aliases = {
@@ -5554,28 +5729,7 @@ def _policy_design_jurisdiction_authority_level(
     candidate = aliases.get(normalized, normalized)
     if candidate in POLICY_DESIGN_JURISDICTION_AUTHORITY_LEVELS:
         return candidate
-    upper = jurisdiction_id.upper()
-    if upper in {"EU", "UN", "OECD", "COE", "COUNCIL_OF_EUROPE"}:
-        return "supranational"
-    parts = [part for part in upper.replace("_", "-").split("-") if part]
-    if len(parts) >= 3:
-        return "local"
-    if len(parts) == 2:
-        return "regional"
-    return "national"
-
-
-def _policy_design_inferred_parent_jurisdictions(
-    jurisdiction_id: str,
-    *,
-    authority_level: str,
-) -> list[str]:
-    if authority_level in {"national", "supranational"}:
-        return []
-    parts = [part for part in jurisdiction_id.replace("_", "-").split("-") if part]
-    if len(parts) <= 1:
-        return []
-    return ["-".join(parts[:-1])]
+    return None
 
 
 def _policy_design_merge_jurisdiction_rows(
@@ -5755,11 +5909,8 @@ def _policy_design_validate_jurisdiction_row(
         row.get("jurisdiction_id") or row.get("jurisdiction"),
         "policy_design_jurisdiction_id_missing",
     )
-    authority_level = _policy_design_required_text(
-        row.get("authority_level"),
-        "policy_design_jurisdiction_authority_level_missing",
-    )
-    if authority_level not in taxonomy:
+    authority_level = _policy_design_text(row.get("authority_level"))
+    if authority_level is not None and authority_level not in taxonomy:
         raise PolicyDesignCaseAuthorityError(
             "policy_design_jurisdiction_authority_level_invalid",
             "Jurisdiction row authority_level must be in the Phase 8.2 taxonomy.",
@@ -5776,8 +5927,10 @@ def _policy_design_validate_jurisdiction_row(
             "policy_design_jurisdiction_competence_missing",
             "Jurisdiction row must record competence.",
         )
-    competence_status = (_policy_design_text(competence.get("status")) or "unresolved").casefold()
-    if competence_status not in {
+    declared_competence_status = (
+        _policy_design_text(competence.get("status")) or "unresolved"
+    ).casefold()
+    if declared_competence_status not in {
         "resolved",
         "delegated",
         "not_applicable",
@@ -5789,8 +5942,23 @@ def _policy_design_validate_jurisdiction_row(
             "policy_design_jurisdiction_competence_status_invalid",
             "Competence status must be resolved, delegated, not_applicable, or blocker-shaped.",
         )
+    # Validation can preserve the producer's assertion, but this record has no
+    # bound independent competence review artifact to establish it. Never let a
+    # caller-authored status promote the jurisdiction spine.
+    competence_status = "unresolved"
+    hierarchy_payload = row.get("hierarchy")
+    if not isinstance(hierarchy_payload, Mapping):
+        raise PolicyDesignCaseAuthorityError(
+            "policy_design_jurisdiction_hierarchy_missing",
+            "Jurisdiction spine row is missing a required relation block.",
+        )
+    declared_hierarchy_status = (
+        _policy_design_text(hierarchy_payload.get("source_declared_status")) or "not_established"
+    ).casefold()
+    if declared_hierarchy_status not in {"present", "missing", "not_established"}:
+        declared_hierarchy_status = "not_established"
     return {
-        **dict(row),
+        **{key: value for key, value in row.items() if key != "competence_verification"},
         "jurisdiction_id": jurisdiction_id,
         "authority_level": authority_level,
         "temporal_validity": {
@@ -5799,14 +5967,19 @@ def _policy_design_validate_jurisdiction_row(
         },
         "competence": {
             "status": competence_status,
+            "source_declared_status": declared_competence_status,
             "authority": _policy_design_text(competence.get("authority")),
             "scope": _policy_design_text(competence.get("scope")),
         },
-        "hierarchy": _policy_design_jurisdiction_relation(
-            row.get("hierarchy"),
-            fields=("parent_jurisdiction_ids", "child_jurisdiction_ids"),
-            code="policy_design_jurisdiction_hierarchy_missing",
-        ),
+        "hierarchy": {
+            "status": "unresolved",
+            "source_declared_status": declared_hierarchy_status,
+            **_policy_design_jurisdiction_relation(
+                hierarchy_payload,
+                fields=("parent_jurisdiction_ids", "child_jurisdiction_ids"),
+                code="policy_design_jurisdiction_hierarchy_missing",
+            ),
+        },
         "delegation": _policy_design_jurisdiction_relation(
             row.get("delegation"),
             fields=("delegated_from", "delegated_to", "delegation_refs"),
@@ -5818,6 +5991,100 @@ def _policy_design_validate_jurisdiction_row(
             code="policy_design_jurisdiction_preemption_missing",
         ),
         "source_norm_refs": _policy_design_text_list(row.get("source_norm_refs")),
+    }
+
+
+def _policy_design_verified_competence_review(
+    row: Mapping[str, Any],
+    *,
+    protected_action_id: str | None,
+    as_of: str | None,
+    verifier: JurisdictionCompetenceVerifier | None,
+) -> JurisdictionCompetenceReview | None:
+    """Ask a configured external verifier and bind its result to the exact row."""
+    if verifier is None or protected_action_id is None or as_of is None:
+        return None
+    competence = row.get("competence")
+    hierarchy = row.get("hierarchy")
+    temporal = row.get("temporal_validity")
+    if not isinstance(competence, Mapping) or not isinstance(hierarchy, Mapping):
+        return None
+    if not isinstance(temporal, Mapping):
+        return None
+    source_norm_refs = tuple(_policy_design_text_list(row.get("source_norm_refs")))
+    parent_ids = tuple(_policy_design_text_list(hierarchy.get("parent_jurisdiction_ids")))
+    source_authority = _policy_design_text(competence.get("authority"))
+    competence_scope = _policy_design_text(competence.get("scope"))
+    authority_level = _policy_design_text(row.get("authority_level"))
+    if not source_norm_refs or not source_authority or not competence_scope or not authority_level:
+        return None
+    try:
+        review = verifier.verify_competence(
+            action_id=protected_action_id,
+            jurisdiction_id=str(row.get("jurisdiction_id") or ""),
+            as_of=as_of,
+            source_norm_refs=source_norm_refs,
+            source_authority=source_authority,
+            competence_scope=competence_scope,
+            authority_level=authority_level,
+            hierarchy_parent_jurisdiction_ids=parent_ids,
+            temporal_validity=temporal,
+        )
+    except Exception:
+        return None
+    if not isinstance(review, JurisdictionCompetenceReview) or review.status != "verified":
+        return None
+    if (
+        review.action_id != protected_action_id
+        or review.jurisdiction_id != row.get("jurisdiction_id")
+        or review.as_of != as_of
+        or review.authority_level != authority_level
+        or review.competence_scope != competence_scope
+        or review.source_norm_refs != source_norm_refs
+        or review.hierarchy_parent_jurisdiction_ids != parent_ids
+        or not review.hierarchy_verified
+        or review.valid_from != temporal.get("valid_from")
+        or review.valid_to != temporal.get("valid_to")
+        or not isinstance(review.independent_verifier_ref, str)
+        or not review.independent_verifier_ref.strip()
+        or review.independent_verifier_ref.casefold() == source_authority.casefold()
+        or not review.evidence_refs
+        or not all(
+            isinstance(reference, str) and reference.strip() for reference in review.evidence_refs
+        )
+    ):
+        return None
+    try:
+        effective_from = date.fromisoformat(review.valid_from)
+        effective_to = date.fromisoformat(review.valid_to) if review.valid_to else None
+        requested_date = date.fromisoformat(as_of)
+    except (TypeError, ValueError):
+        return None
+    if effective_from > requested_date or (
+        effective_to is not None and requested_date > effective_to
+    ):
+        return None
+    return review
+
+
+def _policy_design_competence_review_projection(
+    review: JurisdictionCompetenceReview,
+) -> dict[str, Any]:
+    """Project the external check's scope and provenance into the runtime spine."""
+    return {
+        "status": review.status,
+        "action_id": review.action_id,
+        "jurisdiction_id": review.jurisdiction_id,
+        "as_of": review.as_of,
+        "authority_level": review.authority_level,
+        "competence_scope": review.competence_scope,
+        "valid_from": review.valid_from,
+        "valid_to": review.valid_to,
+        "hierarchy_parent_jurisdiction_ids": list(review.hierarchy_parent_jurisdiction_ids),
+        "hierarchy_verified": review.hierarchy_verified,
+        "source_norm_refs": list(review.source_norm_refs),
+        "independent_verifier_ref": review.independent_verifier_ref,
+        "evidence_refs": list(review.evidence_refs),
     }
 
 

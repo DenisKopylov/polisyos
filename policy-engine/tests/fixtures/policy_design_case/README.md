@@ -22,7 +22,7 @@ and `producer_authority`. Rejected fixtures intentionally include a
 | `intent_capability_authority_profile_static_inventory_rejected` | ADR-0157 | `policy_design_case.intent_capability_authority_profile.v1` | `intent_authoring_and_capture_risk.v1`, `capability_mode_and_fallback_selection.v1` | rejected |
 | `concept_jurisdiction_spine_pass` | ADR-0158 | `policy_design_case.concept_jurisdiction_spine.v1` | `concept_and_jurisdiction_spine.v1` | pass |
 | `concept_jurisdiction_spine_static_inventory_rejected` | ADR-0158 | `policy_design_case.concept_jurisdiction_spine.v1` | `concept_and_jurisdiction_spine.v1` | rejected |
-| `jurisdiction_spine_multi_jurisdiction_pass` | ADR-0158 | `policy_design_case.concept_jurisdiction_spine.v1` | `concept_and_jurisdiction_spine.v1` | pass |
+| `jurisdiction_spine_multi_jurisdiction_unverified_rejected` | ADR-0158 | `policy_design_case.concept_jurisdiction_spine.v1` | `concept_and_jurisdiction_spine.v1` | rejected |
 | `jurisdiction_spine_unresolved_competence_rejected` | ADR-0158 | `policy_design_case.concept_jurisdiction_spine.v1` | `concept_and_jurisdiction_spine.v1` | rejected |
 | `producer_evidence_contracts_pass` | ADR-0159 | `policy_design_case.producer_evidence_contracts.v1` | `legal_authority_and_competence.v1`, `data_source_semantic_lineage.v1`, `scholar_academic_evidence.v1` | pass |
 | `producer_evidence_contracts_static_inventory_rejected` | ADR-0159 | `policy_design_case.producer_evidence_contracts.v1` | `legal_authority_and_competence.v1`, `data_source_semantic_lineage.v1`, `scholar_academic_evidence.v1` | rejected |

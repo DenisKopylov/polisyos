@@ -74,7 +74,98 @@
           "hierarchy",
           "delegation",
           "pre_emption"
-        ]
+        ],
+        "properties": {
+          "competence_verification": {
+            "type": "object",
+            "required": [
+              "status",
+              "action_id",
+              "jurisdiction_id",
+              "as_of",
+              "authority_level",
+              "competence_scope",
+              "valid_from",
+              "valid_to",
+              "hierarchy_parent_jurisdiction_ids",
+              "hierarchy_verified",
+              "source_norm_refs",
+              "independent_verifier_ref",
+              "evidence_refs"
+            ],
+            "properties": {
+              "status": {
+                "const": "verified"
+              },
+              "action_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "jurisdiction_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "as_of": {
+                "type": "string",
+                "format": "date"
+              },
+              "authority_level": {
+                "enum": [
+                  "supranational",
+                  "national",
+                  "regional",
+                  "local"
+                ]
+              },
+              "competence_scope": {
+                "type": "string",
+                "minLength": 1
+              },
+              "valid_from": {
+                "type": "string",
+                "format": "date"
+              },
+              "valid_to": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date"
+              },
+              "hierarchy_parent_jurisdiction_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "hierarchy_verified": {
+                "const": true
+              },
+              "source_norm_refs": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 1
+              },
+              "independent_verifier_ref": {
+                "type": "string",
+                "minLength": 1
+              },
+              "evidence_refs": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "minItems": 1
+              }
+            },
+            "additionalProperties": false
+          }
+        }
       },
       "minItems": 1
     },

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
+from polisyos.core.artifacts import ArtifactReader
 from polisyos.core.artifacts.manifest import ArtifactRef, artifact_ref_identity_key
 from polisyos.core.contracts.scientist import VerifiedPolicyReportRef
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
@@ -45,6 +47,34 @@ class VerifiedPolicyReportAdmission:
     def is_current(self) -> bool:
         """Return whether the report has an exact current producer receipt."""
         return self.status == "current" and self.report is not None
+
+
+def artifact_manifest_inputs_match(
+    store: ArtifactReader,
+    artifact_ref: ArtifactRef,
+    expected_inputs: Mapping[str, ArtifactRef],
+) -> bool:
+    """Check exact producer input edges for one selected artifact view.
+
+    Each expected role must occur once and bind the same artifact ID and
+    selected manifest profile. Unrelated roles are allowed for producers that
+    also read optional context artifacts.
+    """
+    try:
+        manifest = store.get_manifest(artifact_ref)
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return False
+    for role, expected_ref in expected_inputs.items():
+        matching_edges = [edge for edge in manifest.inputs if edge.role == role]
+        if len(matching_edges) != 1:
+            return False
+        edge = matching_edges[0]
+        if (
+            str(edge.artifact_id) != str(expected_ref.artifact_id)
+            or edge.manifest_profile_sha256 != expected_ref.manifest_profile_sha256
+        ):
+            return False
+    return True
 
 
 def _has_unproven_positive_projection(report: VerifiedPolicyReport) -> bool:
@@ -146,5 +176,6 @@ __all__ = [
     "VERIFIED_POLICY_REPORT_SOURCE_READ_PATHS",
     "VerifiedPolicyReportAdmission",
     "VerifiedPolicyReportCurrentness",
+    "artifact_manifest_inputs_match",
     "resolve_current_verified_policy_report",
 ]

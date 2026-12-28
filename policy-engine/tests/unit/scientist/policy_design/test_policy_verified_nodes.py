@@ -7,15 +7,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from polisyos.core.artifacts.manifest import SchemaInfo
+from polisyos.core.artifacts.manifest import InputRef, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
+from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts.fabric import (
     DataSnapshotOwnerBound,
     DataSnapshotRef,
     DataViewRequestRef,
 )
-from polisyos.core.contracts.scientist import GovernanceReportRef
+from polisyos.core.contracts.scientist import GovernanceReportRef, PolicyRequestFrameRef
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.run.context import RunContext
 from polisyos.ir.analytics.cross_graph import (
@@ -43,7 +44,17 @@ from polisyos.scientist.nodes.builtins.decide.decision_packet.builder import (
     __build_packet_payload__,
     _build_decision_packet_request,
 )
+from polisyos.scientist.nodes.builtins.planning.assemble_legal_candidate_pack import (
+    AssembleLegalCandidatePackNode,
+)
+from polisyos.scientist.nodes.builtins.planning.expand_legal_source_pack import (
+    ExpandLegalSourcePackNode,
+)
+from polisyos.scientist.nodes.builtins.planning.plan_policy_request import PlanPolicyRequestNode
 from polisyos.scientist.nodes.builtins.planning.run_source_gap_review import RunSourceGapReviewNode
+from polisyos.scientist.nodes.builtins.planning.run_source_verification import (
+    RunSourceVerificationNode,
+)
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_CROSS_GRAPH_EVIDENCE_PROFILE_REF,
     ARTIFACT_LEGAL_CANDIDATE_PACK_REF,
@@ -58,6 +69,7 @@ from polisyos.scientist.nodes.builtins.state_keys import (
 )
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.state import ExperimentState
+from polisyos.scientist.orchestration.workflows.builder import run_policy_verified_workflow
 from polisyos.scientist.validation.policy_verified import (
     LegalCandidatePack,
     LegalRetrievalStatus,
@@ -71,6 +83,8 @@ from polisyos.scientist.validation.policy_verified import (
     VerifiedLegalClaim,
     VerifiedPolicyReport,
     load_legal_candidate_pack,
+    load_legal_source_pack,
+    load_policy_request_frame,
     load_source_verification_report,
     persist_legal_candidate_pack,
     persist_legal_source_pack,
@@ -86,8 +100,11 @@ from polisyos.scientist.validation.policy_verified.service import (
     _maybe_verify_with_llm,
     _parse_json_object,
     assemble_legal_candidate_pack,
+    build_policy_request_frame,
     build_verified_policy_report,
     draft_policy_option_set,
+    expand_legal_source_pack,
+    recover_source_gaps,
     verify_source_pack,
 )
 
@@ -193,6 +210,7 @@ def test_run_source_gap_review_keeps_recovered_fact_unresolved_without_semantic_
         request_id="req-1",
         policy_question="Як змінити ліцензування перевізників?",
         jurisdiction="UA",
+        jurisdiction_origin="jurisdiction",
         policy_domain="transport",
     )
     frame_ref = persist_policy_request_frame(store, frame)
@@ -703,6 +721,7 @@ def test_maybe_verify_with_llm_assertion_is_not_swallowed(monkeypatch: pytest.Mo
                 request_id="req-assert",
                 policy_question="Чи потрібна ліцензія?",
                 jurisdiction="UA",
+                jurisdiction_origin="jurisdiction",
             ),
             source_pack=source_pack,
         )
@@ -714,6 +733,7 @@ def test_assemble_legal_candidate_pack_surfaces_typed_degraded_legal_status(tmp_
         request_id="req-degraded",
         policy_question="Як змінити ліцензування перевізників?",
         jurisdiction="UA",
+        jurisdiction_origin="jurisdiction",
         policy_domain="transport",
     )
     state = ExperimentState(
@@ -733,6 +753,534 @@ def test_assemble_legal_candidate_pack_surfaces_typed_degraded_legal_status(tmp_
     assert "legal_graph_unavailable:missing_config" in pack.notes
 
 
+def test_missing_jurisdiction_is_preserved_and_blocks_legal_lookup(monkeypatch, tmp_path) -> None:
+    _, ctx, registry_bundle = _make_ctx(tmp_path, "R_policy_verified_missing_jurisdiction")
+    state = ExperimentState(
+        run_id="R_policy_verified_missing_jurisdiction",
+        inputs={INPUT_REGISTRY_BUNDLE_REF: registry_bundle},
+        params={"policy_question": "Can a municipality set this eligibility rule?"},
+    )
+
+    frame = build_policy_request_frame(ctx, state)
+    assert frame.jurisdiction is None
+    assert frame.jurisdiction_origin is None
+    assert frame.schema_version == "1.1"
+
+    def unexpected_toolkit(*args, **kwargs):
+        raise AssertionError("legal lookup must not run without a jurisdiction")
+
+    def unexpected_verifier(**kwargs):
+        raise AssertionError("legal verification must not run without a jurisdiction")
+
+    monkeypatch.setattr(
+        "polisyos.scientist.validation.policy_verified.service._build_legal_toolkit",
+        unexpected_toolkit,
+    )
+    candidate = assemble_legal_candidate_pack(ctx, state, frame)
+    assert candidate.fact_hits == []
+    assert candidate.provision_hits == []
+    assert candidate.legal_retrieval_status[0].limitation_code == (
+        "policy_request_jurisdiction_missing"
+    )
+    monkeypatch.setattr(
+        "polisyos.scientist.validation.policy_verified.service._maybe_verify_with_llm",
+        unexpected_verifier,
+    )
+    source_pack = expand_legal_source_pack(ctx, state, candidate, frame)
+    assert source_pack.source_bundles == []
+    assert source_pack.unresolved_anchor_hints == ["policy_request_jurisdiction_missing"]
+    report = verify_source_pack(ctx, state, frame, candidate, source_pack)
+    assert report.unresolved_critical_gaps[0].category == "policy_request_jurisdiction_missing"
+    _, _, recovered_report = recover_source_gaps(
+        ctx,
+        state,
+        frame,
+        candidate,
+        source_pack,
+        report,
+    )
+    assert "recovery_skipped_jurisdiction_missing" in recovered_report.notes
+    assert recovered_report.needs_expert_review
+
+
+def test_legacy_default_jurisdiction_cannot_authorize_new_legal_work(monkeypatch, tmp_path) -> None:
+    _, ctx, _ = _make_ctx(tmp_path, "R_policy_verified_legacy_jurisdiction")
+    frame = PolicyRequestFrame.model_validate(
+        {
+            "schema_version": "1.0",
+            "request_id": "req-legacy-default",
+            "policy_question": "Can a municipality set this eligibility rule?",
+        }
+    )
+    state = ExperimentState(run_id="R_policy_verified_legacy_jurisdiction")
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("legacy jurisdiction provenance must stop legal processing")
+
+    monkeypatch.setattr(
+        "polisyos.scientist.validation.policy_verified.service._build_legal_toolkit",
+        unexpected,
+    )
+    monkeypatch.setattr(
+        "polisyos.scientist.validation.policy_verified.service._baseline_verified_claims",
+        unexpected,
+    )
+    monkeypatch.setattr(
+        "polisyos.scientist.validation.policy_verified.service._maybe_verify_with_llm",
+        unexpected,
+    )
+
+    candidate = assemble_legal_candidate_pack(ctx, state, frame)
+    source = expand_legal_source_pack(ctx, state, candidate, frame)
+    report = verify_source_pack(ctx, state, frame, candidate, source)
+
+    assert frame.jurisdiction == "UA"
+    assert frame.jurisdiction_origin == "legacy_schema_default"
+    assert candidate.legal_retrieval_status[0].limitation_code == (
+        "policy_request_jurisdiction_origin_not_established"
+    )
+    assert source.unresolved_anchor_hints == ["policy_request_jurisdiction_origin_not_established"]
+    assert report.unresolved_critical_gaps[0].category == (
+        "policy_request_jurisdiction_origin_not_established"
+    )
+    assert "baseline_not_run" in report.notes
+
+
+def test_missing_jurisdiction_blocks_persisted_policy_source_chain(monkeypatch, tmp_path) -> None:
+    store, ctx, registry_bundle = _make_ctx(
+        tmp_path, "R_policy_verified_missing_jurisdiction_chain"
+    )
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("unknown jurisdiction must stop legal source processing")
+
+    monkeypatch.setattr(
+        "polisyos.scientist.validation.policy_verified.service._build_legal_toolkit",
+        unexpected,
+    )
+    monkeypatch.setattr(
+        "polisyos.scientist.validation.policy_verified.service._maybe_verify_with_llm",
+        unexpected,
+    )
+    state = ExperimentState(
+        run_id="R_policy_verified_missing_jurisdiction_chain",
+        inputs={INPUT_REGISTRY_BUNDLE_REF: registry_bundle},
+        params={"policy_question": "Can a municipality set this eligibility rule?"},
+    )
+
+    planned = PlanPolicyRequestNode().execute(ctx, state)
+    assembled = AssembleLegalCandidatePackNode().execute(ctx, planned.state)
+    expanded = ExpandLegalSourcePackNode().execute(ctx, assembled.state)
+    verified = RunSourceVerificationNode().execute(ctx, expanded.state)
+
+    assert verified.state.policy_request_ref is not None
+    assert verified.state.legal_candidate_pack_ref is not None
+    assert verified.state.legal_source_pack_ref is not None
+    assert verified.state.source_verification_report_ref is not None
+    source_pack = load_legal_source_pack(ctx.store, verified.state.legal_source_pack_ref)
+    report = load_source_verification_report(
+        ctx.store, verified.state.source_verification_report_ref
+    )
+    assert source_pack.source_bundles == []
+    assert "policy_request_jurisdiction_missing" in source_pack.notes
+    assert report.unresolved_critical_gaps[0].category == "policy_request_jurisdiction_missing"
+    assert report.needs_expert_review
+
+    source_manifest = store.get_manifest(verified.state.legal_source_pack_ref)
+    assert any(
+        edge.role == "policy_request_frame"
+        and edge.artifact_id == verified.state.policy_request_ref.artifact_id
+        for edge in source_manifest.inputs
+    )
+
+
+def test_live_verified_workflow_does_not_infer_ua_from_missing_scope(monkeypatch, tmp_path) -> None:
+    store = FileSystemCAS(tmp_path)
+    registry_bundle = build_default_registry_bundle(store, return_selected_profile=True).bundle_ref
+    trinity_ref = store.put_json(
+        {"problem_frame": {}, "policy_spec": {}, "model_spec": {}},
+        PutOptions(
+            kind="ir.trinity_bundle",
+            media_type="application/json",
+            schema=SchemaInfo(name="polisyos.ir.TrinityBundle", version="1.0"),
+        ),
+        return_selected_profile=True,
+    )
+    data_snapshot_ref = _persist_test_data_snapshot(
+        store, "req_policy_verified_live_missing_jurisdiction"
+    )
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("unknown jurisdiction must stop legal retrieval and verification")
+
+    monkeypatch.setattr(
+        "polisyos.scientist.validation.policy_verified.service._build_legal_toolkit",
+        unexpected,
+    )
+    monkeypatch.setattr(
+        "polisyos.scientist.validation.policy_verified.service._maybe_verify_with_llm",
+        unexpected,
+    )
+
+    def execute_legal_entrypoint(executor, workflow, state):
+        del workflow
+        assert "policy_request_jurisdiction" not in state.params
+        planned = PlanPolicyRequestNode().execute(executor._ctx, state)
+        assembled = AssembleLegalCandidatePackNode().execute(executor._ctx, planned.state)
+        expanded = ExpandLegalSourcePackNode().execute(executor._ctx, assembled.state)
+        verified = RunSourceVerificationNode().execute(executor._ctx, expanded.state)
+        return SimpleNamespace(state=verified.state)
+
+    monkeypatch.setattr(
+        "polisyos.scientist.orchestration.engine.executor.WorkflowExecutor.execute",
+        execute_legal_entrypoint,
+    )
+    monkeypatch.setattr(
+        "polisyos.scientist.orchestration.workflows.builder._attach_foundry_method_report_if_required",
+        lambda result, *, store: result,
+    )
+
+    result = run_policy_verified_workflow(
+        ExperimentState(
+            run_id="R_policy_verified_live_missing_jurisdiction",
+            inputs={
+                INPUT_REGISTRY_BUNDLE_REF: registry_bundle,
+                INPUT_TRINITY_BUNDLE_REF: trinity_ref,
+                INPUT_DATA_SNAPSHOT_REF: data_snapshot_ref,
+            },
+            params={"policy_question": "Can this authority issue the requested permit?"},
+        ),
+        store=store,
+    )
+
+    assert "policy_request_jurisdiction" not in result.state.params
+    frame = load_policy_request_frame(store, result.state.policy_request_ref)
+    report = load_source_verification_report(store, result.state.source_verification_report_ref)
+    assert frame.jurisdiction is None
+    assert frame.jurisdiction_origin is None
+    assert report.unresolved_critical_gaps[0].category == "policy_request_jurisdiction_missing"
+    assert report.verification_cycles_completed == 0
+    assert "baseline_not_run" in report.notes
+    assert "llm_verification_not_run" in report.notes
+
+
+def test_stale_source_pack_is_rebuilt_and_stale_candidate_blocks_before_verification(
+    monkeypatch, tmp_path
+) -> None:
+    store, ctx, registry_bundle = _make_ctx(tmp_path, "R_policy_verified_stale_scope")
+    frame_a = PolicyRequestFrame(
+        request_id="req-ua",
+        policy_question="Can this authority issue a local permit?",
+        jurisdiction="UA",
+        jurisdiction_origin="jurisdiction",
+    )
+    frame_a_ref = persist_policy_request_frame(store, frame_a)
+    candidate_pack = LegalCandidatePack(request_id=frame_a.request_id)
+    candidate_ref = persist_legal_candidate_pack(
+        store,
+        candidate_pack,
+        inputs=[
+            InputRef(
+                artifact_id=frame_a_ref.artifact_id,
+                manifest_profile_sha256=frame_a_ref.manifest_profile_sha256,
+                role="policy_request_frame",
+            )
+        ],
+    )
+    source_ref = persist_legal_source_pack(
+        store,
+        LegalSourcePack(request_id=frame_a.request_id),
+        inputs=[
+            InputRef(
+                artifact_id=candidate_ref.artifact_id,
+                manifest_profile_sha256=candidate_ref.manifest_profile_sha256,
+                role="legal_candidate_pack",
+            ),
+            InputRef(
+                artifact_id=frame_a_ref.artifact_id,
+                manifest_profile_sha256=frame_a_ref.manifest_profile_sha256,
+                role="policy_request_frame",
+            ),
+        ],
+    )
+    frame_b_ref = persist_policy_request_frame(
+        store,
+        PolicyRequestFrame(
+            request_id="req-de",
+            policy_question="Can this authority issue a local permit?",
+            jurisdiction="DE",
+            jurisdiction_origin="jurisdiction",
+        ),
+    )
+    state = ExperimentState(
+        run_id="R_policy_verified_stale_scope",
+        inputs={INPUT_REGISTRY_BUNDLE_REF: registry_bundle},
+        policy_request_ref=frame_b_ref,
+        legal_candidate_pack_ref=candidate_ref,
+        legal_source_pack_ref=source_ref,
+        artifacts_index={
+            ARTIFACT_POLICY_REQUEST_FRAME_REF: frame_b_ref,
+            ARTIFACT_LEGAL_CANDIDATE_PACK_REF: candidate_ref,
+            ARTIFACT_LEGAL_SOURCE_PACK_REF: source_ref,
+        },
+    )
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("stale source inputs must stop before verification")
+
+    monkeypatch.setattr(
+        "polisyos.scientist.validation.policy_verified.service._baseline_verified_claims",
+        unexpected,
+    )
+    monkeypatch.setattr(
+        "polisyos.scientist.validation.policy_verified.service._maybe_verify_with_llm",
+        unexpected,
+    )
+    monkeypatch.setattr(
+        "polisyos.scientist.validation.policy_verified.service._build_legal_toolkit",
+        lambda _ctx, _state: None,
+    )
+
+    assembled = AssembleLegalCandidatePackNode().execute(ctx, state)
+    assert assembled.state.legal_candidate_pack_ref is not None
+    assert assembled.state.legal_candidate_pack_ref.artifact_id != candidate_ref.artifact_id
+    assert store.get_manifest(assembled.state.legal_candidate_pack_ref).inputs[0].artifact_id == (
+        frame_b_ref.artifact_id
+    )
+
+    expanded = ExpandLegalSourcePackNode().execute(ctx, state)
+    assert expanded.state.legal_source_pack_ref is not None
+    assert expanded.state.legal_source_pack_ref.artifact_id != source_ref.artifact_id
+    rebuilt_source = load_legal_source_pack(store, expanded.state.legal_source_pack_ref)
+    assert "policy_request_frame_mismatch" in rebuilt_source.notes
+    rebuilt_manifest = store.get_manifest(expanded.state.legal_source_pack_ref)
+    assert any(
+        edge.role == "policy_request_frame" and edge.artifact_id == frame_b_ref.artifact_id
+        for edge in rebuilt_manifest.inputs
+    )
+
+    verified = RunSourceVerificationNode().execute(ctx, expanded.state)
+    report = load_source_verification_report(store, verified.state.source_verification_report_ref)
+    assert report.unresolved_critical_gaps[0].category == "legal_candidate_pack_input_mismatch"
+    assert "baseline_not_run" in report.notes
+    assert "llm_verification_not_run" in report.notes
+
+
+def test_explicit_jurisdiction_is_preserved_in_policy_request_frame(tmp_path) -> None:
+    _, ctx, registry_bundle = _make_ctx(tmp_path, "R_policy_verified_explicit_jurisdiction")
+    state = ExperimentState(
+        run_id="R_policy_verified_explicit_jurisdiction",
+        inputs={INPUT_REGISTRY_BUNDLE_REF: registry_bundle},
+        params={
+            "policy_question": "Can a municipality set this eligibility rule?",
+            "jurisdiction": "DE",
+        },
+    )
+
+    frame = build_policy_request_frame(ctx, state)
+
+    assert frame.jurisdiction == "DE"
+    assert frame.jurisdiction_origin == "jurisdiction"
+
+    explicit_ua = state.model_copy(
+        update={"params": {**state.params, "policy_request_jurisdiction": "UA"}}
+    )
+    ua_frame = build_policy_request_frame(ctx, explicit_ua)
+    assert ua_frame.jurisdiction == "UA"
+    assert ua_frame.jurisdiction_origin == "policy_request_jurisdiction"
+
+
+def test_policy_request_frame_preserves_legacy_jurisdiction_replay(tmp_path) -> None:
+    old_implicit = PolicyRequestFrame.model_validate(
+        {"schema_version": "1.0", "request_id": "old-implicit", "policy_question": "Q"}
+    )
+    old_unknown = PolicyRequestFrame.model_validate(
+        {
+            "schema_version": "1.0",
+            "request_id": "old-unknown",
+            "policy_question": "Q",
+            "jurisdiction": None,
+        }
+    )
+    old_explicit = PolicyRequestFrame.model_validate(
+        {
+            "schema_version": "1.0",
+            "request_id": "old-explicit",
+            "policy_question": "Q",
+            "jurisdiction": "DE",
+        }
+    )
+    direct_frame = PolicyRequestFrame(
+        request_id="direct-frame",
+        policy_question="Q",
+        jurisdiction="DE",
+    )
+
+    assert old_implicit.jurisdiction == "UA"
+    assert old_implicit.jurisdiction_origin == "legacy_schema_default"
+    assert old_unknown.jurisdiction is None
+    assert old_unknown.jurisdiction_origin is None
+    assert old_explicit.jurisdiction_origin == "legacy_unattributed"
+    assert direct_frame.jurisdiction_origin == "direct_frame_unattributed"
+
+    store = FileSystemCAS(tmp_path)
+    legacy_wire = {
+        "schema_version": "1.0",
+        "request_id": "old-implicit",
+        "policy_question": "Q",
+        "jurisdiction": "UA",
+        "as_of": None,
+        "policy_domain": None,
+        "target_context": {},
+        "evaluation_criteria": [],
+        "goals": [],
+        "constraints": [],
+        "notes": [],
+    }
+    legacy_ref = store.put_json(
+        legacy_wire,
+        PutOptions(
+            kind="scientist.policy_request_frame",
+            media_type="application/json",
+            schema=SchemaInfo(name="polisyos.scientist.PolicyRequestFrame", version="1.0"),
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+    )
+    legacy_frame = load_policy_request_frame(
+        store,
+        PolicyRequestFrameRef.model_validate(legacy_ref.model_dump(mode="python")),
+    )
+    rewritten_ref = persist_policy_request_frame(store, legacy_frame)
+
+    legacy_bytes = store.get_bytes(legacy_ref)
+    rewritten_bytes = store.get_bytes(rewritten_ref)
+    assert rewritten_bytes == legacy_bytes, (
+        json.loads(legacy_bytes),
+        json.loads(rewritten_bytes),
+    )
+    assert rewritten_ref.artifact_id == legacy_ref.artifact_id
+
+    legacy_implicit_wire = dict(legacy_wire)
+    legacy_implicit_wire.pop("jurisdiction")
+    implicit_ref = store.put_json(
+        legacy_implicit_wire,
+        PutOptions(
+            kind="scientist.policy_request_frame",
+            media_type="application/json",
+            schema=SchemaInfo(name="polisyos.scientist.PolicyRequestFrame", version="1.0"),
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+    )
+    implicit_frame = load_policy_request_frame(
+        store,
+        PolicyRequestFrameRef.model_validate(implicit_ref.model_dump(mode="python")),
+    )
+    rewritten_implicit_ref = persist_policy_request_frame(store, implicit_frame)
+
+    implicit_bytes = store.get_bytes(implicit_ref)
+    rewritten_implicit_bytes = store.get_bytes(rewritten_implicit_ref)
+    assert rewritten_implicit_bytes == implicit_bytes, (
+        json.loads(implicit_bytes),
+        json.loads(rewritten_implicit_bytes),
+    )
+    assert rewritten_implicit_ref.artifact_id == implicit_ref.artifact_id
+
+    with pytest.raises(ValueError, match="jurisdiction_origin_without_jurisdiction"):
+        PolicyRequestFrame(
+            schema_version="1.1",
+            request_id="unknown-with-origin",
+            policy_question="Q",
+            jurisdiction_origin="jurisdiction",
+        )
+
+
+@pytest.mark.parametrize(
+    ("frame_id", "candidate_id", "source_id", "expected_code"),
+    [
+        ("different-frame", "req-bound", "req-bound", "policy_request_frame_mismatch"),
+        ("req-bound", "different-candidate", "req-bound", "policy_request_frame_mismatch"),
+        ("req-bound", "req-bound", "different-source", "legal_source_pack_request_mismatch"),
+    ],
+    ids=["frame-candidate-mismatch", "candidate-frame-mismatch", "source-candidate-mismatch"],
+)
+def test_verify_source_pack_refuses_mismatched_request_ids_before_baseline_or_llm(
+    monkeypatch: pytest.MonkeyPatch,
+    frame_id: str,
+    candidate_id: str,
+    source_id: str,
+    expected_code: str,
+) -> None:
+    def unexpected(*args, **kwargs):
+        raise AssertionError("request binding mismatch must stop before verification")
+
+    monkeypatch.setattr(
+        "polisyos.scientist.validation.policy_verified.service._baseline_verified_claims",
+        unexpected,
+    )
+    monkeypatch.setattr(
+        "polisyos.scientist.validation.policy_verified.service._maybe_verify_with_llm",
+        unexpected,
+    )
+    candidate_pack, source_pack, _quote = _policy_verified_candidate_fixture()
+    candidate_pack = candidate_pack.model_copy(update={"request_id": candidate_id})
+    source_pack = source_pack.model_copy(update={"request_id": source_id})
+    frame = PolicyRequestFrame(
+        request_id=frame_id,
+        policy_question="Чи потрібна ліцензія?",
+        jurisdiction="UA",
+        jurisdiction_origin="jurisdiction",
+    )
+
+    report = verify_source_pack(
+        None,
+        ExperimentState(run_id="R_policy_verified_request_binding_red"),
+        frame,
+        candidate_pack,
+        source_pack,
+    )
+
+    assert report.verification_cycles_completed == 0
+    assert report.needs_expert_review
+    assert report.unresolved_critical_gaps[0].category == expected_code
+    assert "baseline_not_run" in report.notes
+    assert "llm_verification_not_run" in report.notes
+
+
+def test_verify_source_pack_rejects_source_jurisdiction_mismatch_before_baseline_or_llm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def unexpected(*args, **kwargs):
+        raise AssertionError("source jurisdiction mismatch must stop verification")
+
+    monkeypatch.setattr(
+        "polisyos.scientist.validation.policy_verified.service._baseline_verified_claims",
+        unexpected,
+    )
+    monkeypatch.setattr(
+        "polisyos.scientist.validation.policy_verified.service._maybe_verify_with_llm",
+        unexpected,
+    )
+    candidate_pack, source_pack, _quote = _policy_verified_candidate_fixture()
+    frame = PolicyRequestFrame(
+        request_id="req-bound",
+        policy_question="Чи потрібна ліцензія?",
+        jurisdiction="DE",
+        jurisdiction_origin="jurisdiction",
+    )
+
+    report = verify_source_pack(
+        None,
+        ExperimentState(run_id="R_policy_verified_source_scope_red"),
+        frame,
+        candidate_pack,
+        source_pack,
+    )
+
+    assert report.unresolved_critical_gaps[0].category == "legal_source_jurisdiction_mismatch"
+    assert report.verification_cycles_completed == 0
+    assert "baseline_not_run" in report.notes
+
+
 def test_assemble_legal_candidate_pack_preserves_mixed_query_statuses(
     monkeypatch, tmp_path
 ) -> None:
@@ -741,6 +1289,7 @@ def test_assemble_legal_candidate_pack_preserves_mixed_query_statuses(
         request_id="req-mixed-retrieval",
         policy_question="first retrieval query",
         jurisdiction="UA",
+        jurisdiction_origin="jurisdiction",
         goals=["second retrieval query"],
     )
     state = ExperimentState(
@@ -819,6 +1368,7 @@ def _policy_verified_candidate_fixture(
         doc_reestr_code="123",
         provision_anchor="art:1",
         provision_citation="стаття 1",
+        jurisdiction="UA",
         similarity=1.0,
     )
     if fact_updates:
@@ -867,6 +1417,7 @@ def test_exact_quote_binding_remains_unresolved_without_semantic_proof(
             request_id="req-bound",
             policy_question="Чи потрібна ліцензія?",
             jurisdiction="UA",
+            jurisdiction_origin="jurisdiction",
         ),
         candidate_pack,
         source_pack,
@@ -919,6 +1470,7 @@ def test_baseline_source_binding_mismatches_stay_unresolved(
             request_id="req-bound",
             policy_question="Чи потрібна ліцензія?",
             jurisdiction="UA",
+            jurisdiction_origin="jurisdiction",
         ),
         candidate_pack,
         source_pack,
@@ -973,6 +1525,7 @@ def test_llm_claims_remain_candidate_gaps_and_preserve_unresolved_gaps_and_calls
             request_id="req-bound",
             policy_question="Чи потрібна ліцензія?",
             jurisdiction="UA",
+            jurisdiction_origin="jurisdiction",
         ),
         candidate_pack,
         source_pack,
@@ -1005,6 +1558,7 @@ def test_llm_claims_remain_candidate_gaps_and_preserve_unresolved_gaps_and_calls
         request_id="req-bound",
         policy_question="Чи потрібна ліцензія?",
         jurisdiction="UA",
+        jurisdiction_origin="jurisdiction",
     )
     option_set = draft_policy_option_set(
         ExperimentState(run_id="R_policy_verified_llm_candidate_options"),
@@ -1033,6 +1587,7 @@ def test_unverified_report_drafts_only_hypothesis_option() -> None:
         request_id="req-hypothesis",
         policy_question="Should licensing rules change?",
         jurisdiction="UA",
+        jurisdiction_origin="jurisdiction",
     )
     gap = SourceCoverageGap(
         gap_id="gap-semantic-proof",
@@ -1116,6 +1671,7 @@ def test_verified_policy_report_projects_named_limits_and_full_basis() -> None:
             request_id="req-projection",
             policy_question="How should licensing change?",
             jurisdiction="UA",
+            jurisdiction_origin="jurisdiction",
         ),
         report,
         option_set,
@@ -1175,7 +1731,10 @@ def test_historical_quote_and_matching_link_cannot_count_as_current_support() ->
     )
     state = ExperimentState(run_id="R_historical_option")
     frame = PolicyRequestFrame(
-        request_id=report.request_id, policy_question="Licensing", jurisdiction="UA"
+        request_id=report.request_id,
+        policy_question="Licensing",
+        jurisdiction="UA",
+        jurisdiction_origin="jurisdiction",
     )
     options = PolicyOptionSet(request_id=report.request_id, verified_options=[option])
     projected = build_verified_policy_report(state, frame, report, options)

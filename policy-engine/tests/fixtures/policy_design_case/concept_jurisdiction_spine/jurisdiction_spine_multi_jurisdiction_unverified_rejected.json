@@ -1,23 +1,23 @@
 {
-  "fixture_id": "jurisdiction_spine_multi_jurisdiction_pass",
+  "fixture_id": "jurisdiction_spine_multi_jurisdiction_unverified_rejected",
   "adr": "ADR-0158",
   "contract_name": "policy_design_case.concept_jurisdiction_spine.v1",
-  "expected_status": "pass",
-  "expected_failure_code": null,
+  "expected_status": "rejected",
+  "expected_failure_code": "policy_design_jurisdiction_unresolved_competence_blocker",
   "sdd_record_families": [
     "concept_and_jurisdiction_spine.v1"
   ],
-  "description": "Jurisdiction spine records supranational, national, regional, and local authority with temporal validity, competence, hierarchy, delegation, pre-emption, and conflict surfaces.",
+  "description": "Source-declared jurisdiction and competence fields do not establish a positive authority claim without independently bound review evidence.",
   "runtime_authority_envelope": {
     "envelope_id": "pdc_env_adr0158_jurisdiction_pass",
     "artifact_ref": "cas://sha256/8888888888888888888888888888888888888888888888888888888888888888",
     "cas_ref": "cas://sha256/8888888888888888888888888888888888888888888888888888888888888888",
-    "authority_role": "producer_authority",
-    "provenance_kind": "runtime_emitted",
+    "authority_role": "runtime_blocker",
+    "provenance_kind": "runtime_blocker",
     "producer_component": "polisyos.runtime.quality.assurance_case.jurisdiction_spine_projector",
     "producer_version": "2026.05.17+pdc-phase8.2",
     "owner": "team-policy-semantics",
-    "runtime_event_ref": "event://policy_design_case/adr0158/jurisdiction_spine/pass",
+    "runtime_event_ref": "event://policy_design_case/adr0158/jurisdiction_spine/blocked",
     "schema_name": "policy_design_case.jurisdiction_spine",
     "schema_version": "1.0.0",
     "reader_contract": "policy_design_case.concept_jurisdiction_spine.v1",
@@ -38,8 +38,11 @@
       ],
       "closure_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
     },
-    "validation_status": "pass",
-    "blocking_status": "non_blocking"
+    "validation_status": "blocked",
+    "blocking_status": "blocking",
+    "rejection": {
+      "failure_code": "policy_design_jurisdiction_unresolved_competence_blocker"
+    }
   },
   "payload": {
     "schema_version": "policyos.runtime.policy_design_case.jurisdiction_spine.v1",
@@ -223,6 +226,13 @@
       }
     ],
     "unresolved_conflicts": [],
-    "blockers": []
+    "blockers": [
+      {
+        "code": "policy_design_jurisdiction_unresolved_competence_blocker",
+        "surface": "lex.normative_applicability",
+        "message": "Source-declared competence is not independently reviewed."
+      }
+    ],
+    "status": "blocked"
   }
 }

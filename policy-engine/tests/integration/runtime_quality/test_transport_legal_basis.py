@@ -12,6 +12,7 @@ import pytest
 from polisyos.core.artifacts import (
     ArtifactRef,
     FileSystemCAS,
+    InputRef,
     PutOptions,
     SchemaInfo,
     ensure_ir_artifact_store,
@@ -193,9 +194,22 @@ def test_current_local_action_basis_is_bound_to_exact_candidate_run(
             _source_report(),
             return_selected_profile=True,
         )
+        source_graph = _source_graph()
+        source_graph_ref = persist_causal_graph_model(
+            ir_store,
+            source_graph,
+            return_selected_profile=True,
+        )
         graph_ref = persist_causal_graph_model(
             ir_store,
-            _source_graph(),
+            source_graph,
+            inputs=[
+                InputRef(
+                    artifact_id=source_graph_ref.artifact_id,
+                    manifest_profile_sha256=source_graph_ref.manifest_profile_sha256,
+                    role="data_graph",
+                )
+            ],
             return_selected_profile=True,
         )
 
@@ -236,7 +250,12 @@ def test_current_local_action_basis_is_bound_to_exact_candidate_run(
         legal_policy_ref=target.policy_ref,
         legal_norm_pack_ref=norm_pack_ref,
     )
-    assert result_ref is not None and result is not None
+    node_errors = [
+        record.error.model_dump(mode="json")
+        for record in execution.report.nodes
+        if record.error is not None
+    ]
+    assert result_ref is not None and result is not None, node_errors or execution.report.nodes
     assert execution.run_ref is not None
     assert execution.state.reports_index.get(REPORT_LEGAL_REPORT_REF) is not None
     finalizations = [

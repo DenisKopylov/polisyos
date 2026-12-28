@@ -86,8 +86,11 @@ def test_jurisdiction_spine_projects_lex_ir_and_cross_graph_surfaces() -> None:
         "ir.normative_arbitration",
         "scientist.cross_graph.conflict",
     }
-    assert spine["status"] == "pass"
-    assert spine["blockers"] == []
+    assert spine["status"] == "blocked"
+    assert {blocker["code"] for blocker in spine["blockers"]} == {
+        "policy_design_jurisdiction_hierarchy_not_established",
+        "policy_design_jurisdiction_unresolved_competence_blocker",
+    }
 
 
 def test_jurisdiction_spine_unresolved_competence_blocks_serious_scorecard() -> None:
@@ -144,7 +147,9 @@ def test_jurisdiction_spine_arbitration_violation_emits_typed_blocker() -> None:
         "policy_design_jurisdiction_unresolved_conflict_blocker"
     )
     assert {blocker["code"] for blocker in spine["blockers"]} == {
-        "policy_design_jurisdiction_unresolved_conflict_blocker"
+        "policy_design_jurisdiction_unresolved_conflict_blocker",
+        "policy_design_jurisdiction_hierarchy_not_established",
+        "policy_design_jurisdiction_unresolved_competence_blocker",
     }
     boundary = build_policy_design_jurisdiction_spine_boundary_record(spine)
     assert boundary["status"] == "blocked"
@@ -153,7 +158,9 @@ def test_jurisdiction_spine_arbitration_violation_emits_typed_blocker() -> None:
     assert boundary["record_family"] == "concept_and_jurisdiction_spine.v1"
     assert boundary["runtime_authority_envelope"]["provenance_kind"] == "runtime_blocker"
     assert {blocker["code"] for blocker in boundary["blockers"]} == {
-        "policy_design_jurisdiction_unresolved_conflict_blocker"
+        "policy_design_jurisdiction_unresolved_conflict_blocker",
+        "policy_design_jurisdiction_hierarchy_not_established",
+        "policy_design_jurisdiction_unresolved_competence_blocker",
     }
 
     hidden_blocker = deepcopy(spine)
@@ -185,12 +192,263 @@ def test_jurisdiction_spine_rejects_static_inventory_as_authority() -> None:
         ac.validate_policy_design_jurisdiction_spine(spine)
 
 
+def test_jurisdiction_spine_cannot_promote_source_declared_competence() -> None:
+    spine = _valid_spine()
+    spine["blockers"] = []
+    spine["unresolved_conflicts"] = []
+    spine["jurisdictions"][0]["competence"]["status"] = "resolved"
+
+    validated = ac.validate_policy_design_jurisdiction_spine(spine)
+
+    assert validated["status"] == "blocked"
+    assert validated["jurisdictions"][0]["competence"]["status"] == "unresolved"
+    assert validated["jurisdictions"][0]["competence"]["source_declared_status"] == "resolved"
+    assert "policy_design_jurisdiction_unresolved_competence_blocker" in {
+        blocker["code"] for blocker in validated["blockers"]
+    }
+
+
+def test_jurisdiction_level_and_parent_are_not_inferred_from_identifier() -> None:
+    missing_level = ac._policy_design_jurisdiction_row_from_norm(
+        {"jurisdiction": "EU-REGION-LOCAL", "hierarchy_parent_jurisdiction_ids": []},
+        default_jurisdiction=None,
+    )
+    missing_parent = ac._policy_design_jurisdiction_row_from_norm(
+        {"jurisdiction": "EU-REGION-LOCAL", "authority_level": "local"},
+        default_jurisdiction=None,
+    )
+
+    assert missing_level["authority_level"] is None
+    assert missing_level["hierarchy"]["status"] == "unresolved"
+    assert missing_level["hierarchy"]["parent_jurisdiction_ids"] == []
+    assert missing_parent["authority_level"] == "local"
+    assert missing_parent["hierarchy"]["status"] == "unresolved"
+    assert missing_parent["hierarchy"]["parent_jurisdiction_ids"] == []
+
+
+def test_jurisdiction_projection_uses_explicit_level_and_parent_relations() -> None:
+    first = ac._policy_design_jurisdiction_row_from_norm(
+        {
+            "jurisdiction": "DE-REGION-LOCAL",
+            "authority_level": "local",
+            "hierarchy_parent_jurisdiction_ids": ["DE-REGION"],
+            "source_authority": "Shared Office A",
+            "competent_authority": "Shared Office A",
+            "competence": "eligibility intake",
+            "delegated_from": ["DE-REGION"],
+            "delegation_refs": ["delegation-v1"],
+            "as_of": "2026-01-01",
+        },
+        default_jurisdiction=None,
+    )
+    changed_identifier_and_organ = ac._policy_design_jurisdiction_row_from_norm(
+        {
+            "jurisdiction": "district:west:office",
+            "authority_level": "local",
+            "hierarchy_parent_jurisdiction_ids": ["DE-REGION"],
+            "source_authority": "Shared Office B",
+            "competent_authority": "Shared Office B",
+            "competence": "eligibility intake",
+            "delegated_from": ["DE-REGION"],
+            "delegation_refs": ["delegation-v1"],
+            "as_of": "2026-01-01",
+        },
+        default_jurisdiction=None,
+    )
+
+    assert first["authority_level"] == changed_identifier_and_organ["authority_level"] == "local"
+    assert first["hierarchy"] == changed_identifier_and_organ["hierarchy"]
+    assert first["delegation"] == changed_identifier_and_organ["delegation"]
+    assert first["competence"]["status"] == "unresolved"
+    assert changed_identifier_and_organ["competence"]["status"] == "unresolved"
+    assert first["temporal_validity"] == {"valid_from": None, "valid_to": None}
+    assert changed_identifier_and_organ["temporal_validity"] == {
+        "valid_from": None,
+        "valid_to": None,
+    }
+
+
+def test_external_competence_verifier_can_close_only_its_exact_test_scope() -> None:
+    class _TestLocalCompetenceVerifier:
+        def verify_competence(self, **request):
+            return ac.JurisdictionCompetenceReview(
+                status="verified",
+                action_id="test.local.issue_permit",
+                jurisdiction_id="TEST-LOCAL-01",
+                as_of="2026-05-17",
+                authority_level="local",
+                competence_scope="issue_test_permit",
+                valid_from="2026-01-01",
+                valid_to="2026-12-31",
+                hierarchy_parent_jurisdiction_ids=(),
+                hierarchy_verified=True,
+                source_norm_refs=("norm.test.local.permit",),
+                independent_verifier_ref="test-verifier://local-competence-1",
+                evidence_refs=("test-evidence://local-permit-appointment-1",),
+            )
+
+    verifier = _TestLocalCompetenceVerifier()
+    report = {
+        "schema_version": "policyos.lex.normative_applicability_report.v1",
+        "target_context": {
+            "jurisdiction": "TEST-LOCAL-01",
+            "protected_action_id": "test.local.issue_permit",
+            "as_of": "2026-05-17",
+        },
+        "applied_norms": [
+            {
+                "norm_id": "norm.test.local.permit",
+                "jurisdiction": "TEST-LOCAL-01",
+                "authority_level": "local",
+                "source_authority": "Test Local Permit Office",
+                "competent_authority": "Test Local Permit Office",
+                "competence": "issue_test_permit",
+                "effective_from": "2026-01-01",
+                "effective_to": "2026-12-31",
+                "hierarchy_parent_jurisdiction_ids": [],
+            }
+        ],
+    }
+
+    spine = ac.build_policy_design_jurisdiction_spine(
+        spine_id="jurisdiction-spine-test-local-positive",
+        jurisdiction_spine_ref=sha("c"),
+        run_id="R_test_local_positive",
+        job_id="job-test-local-positive",
+        tenant_id="tenant-test-local",
+        policy_intent_ref=sha("0"),
+        lex_normative_report=report,
+        runtime_authority=_runtime_authority(ref_char="c"),
+        competence_verifier=verifier,
+    )
+
+    assert spine["status"] == "pass"
+    row = spine["jurisdictions"][0]
+    assert row["competence"]["status"] == "resolved"
+    assert row["hierarchy"]["status"] == "resolved"
+    assert row["competence_verification"]["action_id"] == "test.local.issue_permit"
+    assert row["competence_verification"]["jurisdiction_id"] == "TEST-LOCAL-01"
+    assert row["competence_verification"]["as_of"] == "2026-05-17"
+    # The serialized review is not authority. A later consumer must obtain a
+    # fresh result from the verifier owner for the same exact scope.
+    assert ac.validate_policy_design_jurisdiction_spine(spine)["status"] == "blocked"
+
+
+@pytest.mark.parametrize(
+    ("action_id", "jurisdiction", "as_of"),
+    [
+        ("test.local.issue_permit", "TEST-LOCAL-02", "2026-05-17"),
+        ("test.local.issue_another_permit", "TEST-LOCAL-01", "2026-05-17"),
+        ("test.local.issue_permit", "TEST-LOCAL-01", "2027-05-17"),
+    ],
+    ids=["wrong-jurisdiction", "wrong-action", "wrong-time"],
+)
+def test_external_competence_review_does_not_transfer_across_scope(
+    action_id: str,
+    jurisdiction: str,
+    as_of: str,
+) -> None:
+    class _FixedTestVerifier:
+        def verify_competence(self, **request):
+            return ac.JurisdictionCompetenceReview(
+                status="verified",
+                action_id="test.local.issue_permit",
+                jurisdiction_id="TEST-LOCAL-01",
+                as_of="2026-05-17",
+                authority_level="local",
+                competence_scope="issue_test_permit",
+                valid_from="2026-01-01",
+                valid_to="2026-12-31",
+                hierarchy_parent_jurisdiction_ids=(),
+                hierarchy_verified=True,
+                source_norm_refs=("norm.test.local.permit",),
+                independent_verifier_ref="test-verifier://local-competence-1",
+                evidence_refs=("test-evidence://local-permit-appointment-1",),
+            )
+
+    report = {
+        "schema_version": "policyos.lex.normative_applicability_report.v1",
+        "target_context": {
+            "jurisdiction": jurisdiction,
+            "protected_action_id": action_id,
+            "as_of": as_of,
+        },
+        "applied_norms": [
+            {
+                "norm_id": "norm.test.local.permit",
+                "jurisdiction": jurisdiction,
+                "authority_level": "local",
+                "source_authority": "Test Local Permit Office",
+                "competent_authority": "Test Local Permit Office",
+                "competence": "issue_test_permit",
+                "effective_from": "2026-01-01",
+                "effective_to": "2026-12-31",
+                "hierarchy_parent_jurisdiction_ids": [],
+            }
+        ],
+    }
+
+    spine = ac.build_policy_design_jurisdiction_spine(
+        spine_id="jurisdiction-spine-test-local-scope-red",
+        jurisdiction_spine_ref=sha("d"),
+        run_id="R_test_local_scope_red",
+        job_id="job-test-local-scope-red",
+        tenant_id="tenant-test-local",
+        policy_intent_ref=sha("0"),
+        lex_normative_report=report,
+        runtime_authority=_runtime_authority(ref_char="d"),
+        competence_verifier=_FixedTestVerifier(),
+    )
+
+    assert spine["status"] == "blocked"
+    assert spine["jurisdictions"][0]["competence"]["status"] == "unresolved"
+    assert "policy_design_jurisdiction_unresolved_competence_blocker" in {
+        blocker["code"] for blocker in spine["blockers"]
+    }
+
+
+def test_unresolved_authority_level_and_hierarchy_emit_typed_blockers() -> None:
+    spine = ac.build_policy_design_jurisdiction_spine(
+        spine_id="jurisdiction-spine-R_unresolved_structure",
+        jurisdiction_spine_ref=sha("9"),
+        run_id="R_unresolved_structure",
+        job_id="job-unresolved-structure",
+        tenant_id="tenant-1",
+        policy_intent_ref=sha("0"),
+        lex_normative_report={
+            "schema_version": "policyos.lex.normative_applicability_report.v1",
+            "target_context": {
+                "jurisdiction": "TEST-LOCAL-01",
+                "as_of": "2026-05-17",
+            },
+            "applied_norms": [{"norm_id": "norm.opaque", "jurisdiction": "opaque:identifier"}],
+        },
+        runtime_authority=_runtime_authority(ref_char="9"),
+    )
+
+    assert spine["status"] == "blocked"
+    assert spine["jurisdictions"][0]["authority_level"] is None
+    assert spine["jurisdictions"][0]["hierarchy"]["status"] == "unresolved"
+    assert spine["jurisdictions"][0]["temporal_validity"] == {
+        "valid_from": None,
+        "valid_to": None,
+    }
+    assert {blocker["code"] for blocker in spine["blockers"]} >= {
+        "policy_design_jurisdiction_authority_level_not_established",
+        "policy_design_jurisdiction_effective_start_not_established",
+        "policy_design_jurisdiction_hierarchy_not_established",
+        "policy_design_jurisdiction_unresolved_competence_blocker",
+    }
+
+
 def test_jurisdiction_spine_fixtures_include_multijurisdiction_and_blocker_examples() -> None:
     fixture_dir = (
         REPO_ROOT / "tests" / "fixtures" / "policy_design_case" / "concept_jurisdiction_spine"
     )
 
-    assert (fixture_dir / "jurisdiction_spine_multi_jurisdiction_pass.json").is_file()
+    assert (
+        fixture_dir / "jurisdiction_spine_multi_jurisdiction_unverified_rejected.json"
+    ).is_file()
     assert (fixture_dir / "jurisdiction_spine_unresolved_competence_rejected.json").is_file()
 
 
@@ -256,6 +514,7 @@ def _multi_jurisdiction_lex_report() -> dict[str, object]:
                 "competence": "national_wartime_economic_support",
                 "competent_authority": "Ministry of Economy",
                 "effective_from": "2024-02-01",
+                "hierarchy_parent_jurisdiction_ids": [],
                 "delegated_to": ["UA-30"],
             },
             {

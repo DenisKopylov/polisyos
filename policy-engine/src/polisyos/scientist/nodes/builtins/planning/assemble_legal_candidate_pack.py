@@ -20,6 +20,9 @@ from polisyos.scientist.validation.policy_verified import (
     load_policy_request_frame,
     persist_legal_candidate_pack,
 )
+from polisyos.scientist.validation.policy_verified.currentness import (
+    artifact_manifest_inputs_match,
+)
 from polisyos.scientist.validation.policy_verified.service import assemble_legal_candidate_pack
 
 _METADATA = ComponentMetadata(
@@ -63,16 +66,10 @@ class AssembleLegalCandidatePackNode:
         return _SPEC
 
     def execute(self, ctx: ExecutionContext, state: ExperimentState) -> NodeOutcome:
-        if (
-            state.legal_candidate_pack_ref is not None
-            and ARTIFACT_LEGAL_CANDIDATE_PACK_REF in state.artifacts_index
-        ):
-            return NodeOutcome(status="ok", state=state)
-
-        raw_ref = state.policy_request_ref or state.artifacts_index.get(
+        raw_frame_ref = state.policy_request_ref or state.artifacts_index.get(
             ARTIFACT_POLICY_REQUEST_FRAME_REF
         )
-        if raw_ref is None:
+        if raw_frame_ref is None:
             return NodeOutcome(
                 status="skip",
                 state=state,
@@ -84,10 +81,26 @@ class AssembleLegalCandidatePackNode:
                 ],
             )
         frame = load_policy_request_frame(
-            ctx.store, PolicyRequestFrameRef.model_validate(raw_ref.model_dump())
+            ctx.store, PolicyRequestFrameRef.model_validate(raw_frame_ref.model_dump())
         )
+        frame_ref = PolicyRequestFrameRef.model_validate(raw_frame_ref.model_dump())
+        raw_candidate_ref = state.legal_candidate_pack_ref or state.artifacts_index.get(
+            ARTIFACT_LEGAL_CANDIDATE_PACK_REF
+        )
+        if raw_candidate_ref is not None and artifact_manifest_inputs_match(
+            ctx.store,
+            raw_candidate_ref,
+            {"policy_request_frame": frame_ref},
+        ):
+            return NodeOutcome(status="ok", state=state)
         pack = assemble_legal_candidate_pack(ctx, state, frame)
-        inputs = [InputRef(artifact_id=raw_ref.artifact_id, role="policy_request_frame")]
+        inputs = [
+            InputRef(
+                artifact_id=frame_ref.artifact_id,
+                manifest_profile_sha256=frame_ref.manifest_profile_sha256,
+                role="policy_request_frame",
+            )
+        ]
         profile_ref = state.artifacts_index.get(ARTIFACT_CROSS_GRAPH_EVIDENCE_PROFILE_REF)
         if profile_ref is not None:
             inputs.append(

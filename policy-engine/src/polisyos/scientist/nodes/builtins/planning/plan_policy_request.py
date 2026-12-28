@@ -4,9 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from polisyos.core.artifacts import InputRef
 from polisyos.core.components import Capability, ComponentId, ComponentKind, ComponentMetadata
 from polisyos.scientist.methods.research_dag.projections import RESEARCH_DAG_FEATURE_FLAG
-from polisyos.scientist.nodes.builtins.state_keys import ARTIFACT_POLICY_REQUEST_FRAME_REF
+from polisyos.scientist.nodes.builtins.state_keys import (
+    ARTIFACT_POLICY_REQUEST_FRAME_REF,
+    INPUT_RESEARCH_INTENT_REF,
+)
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.protocol import NodeEvent, NodeOutcome, NodeSpec
 from polisyos.scientist.orchestration.engine.state import ExperimentState
@@ -72,7 +76,19 @@ class PlanPolicyRequestNode:
             return NodeOutcome(status="ok", state=state)
 
         frame = build_policy_request_frame(ctx, state)
-        frame_ref = persist_policy_request_frame(ctx.store, frame)
+        research_intent_ref = state.inputs.get(INPUT_RESEARCH_INTENT_REF)
+        frame_inputs = (
+            [
+                InputRef(
+                    artifact_id=research_intent_ref.artifact_id,
+                    manifest_profile_sha256=research_intent_ref.manifest_profile_sha256,
+                    role="research_intent",
+                )
+            ]
+            if research_intent_ref is not None
+            else None
+        )
+        frame_ref = persist_policy_request_frame(ctx.store, frame, inputs=frame_inputs)
         new_state = branch_state(state, write_paths=_SPEC.state_writes).state
         new_state.policy_request_ref = frame_ref
         new_state.artifacts_index[ARTIFACT_POLICY_REQUEST_FRAME_REF] = frame_ref
@@ -87,7 +103,8 @@ class PlanPolicyRequestNode:
                     level="info",
                     message="Policy request frame created.",
                     attrs={
-                        "jurisdiction": frame.jurisdiction,
+                        "jurisdiction": frame.jurisdiction or "not_established",
+                        "jurisdiction_origin": frame.jurisdiction_origin or "not_established",
                         "request_id": frame.request_id,
                         "research_dag_sidecar": bool(
                             state.params.get("research_dag_enabled")

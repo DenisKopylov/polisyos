@@ -7,7 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import ValidationError
 
@@ -75,6 +75,9 @@ _POLICY_VERIFIED_ASYNC_RUN_ERRORS = (RuntimeError, TypeError, ValueError)
 POLICY_VERIFIED_HARDCODED_FORMALIZER_STRANGLED = "policy_verified_hardcoded_formalizer_strangled"
 _VERIFIED_FINDINGS_LIMIT = 30
 _CONSTRAINTS_AND_TIMING_LIMIT = 20
+_SUPPORTED_POLICY_REQUEST_JURISDICTION_ORIGINS = frozenset(
+    {"policy_request_jurisdiction", "jurisdiction", "research_intent"}
+)
 
 
 def build_policy_request_frame(ctx: ExecutionContext, state: ExperimentState) -> PolicyRequestFrame:
@@ -89,12 +92,17 @@ def build_policy_request_frame(ctx: ExecutionContext, state: ExperimentState) ->
         or str(getattr(intent, "topic", "") or "").strip()
         or "Design a policy option set grounded in applicable legal sources."
     )
-    jurisdiction = (
-        str(params.get("policy_request_jurisdiction") or "").strip()
-        or str(params.get("jurisdiction") or "").strip()
-        or str(getattr(intent, "jurisdiction", "") or "").strip()
-        or "UA"
-    )
+    jurisdiction = str(params.get("policy_request_jurisdiction") or "").strip()
+    jurisdiction_origin: (
+        Literal["policy_request_jurisdiction", "jurisdiction", "research_intent"] | None
+    ) = "policy_request_jurisdiction" if jurisdiction else None
+    if not jurisdiction:
+        jurisdiction = str(params.get("jurisdiction") or "").strip()
+        jurisdiction_origin = "jurisdiction" if jurisdiction else None
+    if not jurisdiction:
+        jurisdiction = str(getattr(intent, "jurisdiction", "") or "").strip()
+        jurisdiction_origin = "research_intent" if jurisdiction else None
+    jurisdiction = jurisdiction or None
     as_of = (
         str(params.get("policy_request_as_of") or "").strip()
         or str(params.get("as_of") or "").strip()
@@ -116,11 +124,19 @@ def build_policy_request_frame(ctx: ExecutionContext, state: ExperimentState) ->
     notes = _string_list(params.get("notes"))
     if intent is not None:
         notes.extend(list(getattr(intent, "notes", []) or []))
-    request_id = _stable_id("policy_request", raw_question, jurisdiction, as_of or "", domain or "")
+    request_id = _stable_id(
+        "policy_request",
+        raw_question,
+        jurisdiction,
+        jurisdiction_origin or "",
+        as_of or "",
+        domain or "",
+    )
     return PolicyRequestFrame(
         request_id=request_id,
         policy_question=raw_question,
         jurisdiction=jurisdiction,
+        jurisdiction_origin=jurisdiction_origin,
         as_of=as_of,
         policy_domain=domain,
         target_context=dict(params.get("target_context") or {})
@@ -139,6 +155,20 @@ def assemble_legal_candidate_pack(
     frame: PolicyRequestFrame,
 ) -> LegalCandidatePack:
     """Build candidate legal recall hits for a policy request frame."""
+    jurisdiction_limitation = _policy_request_jurisdiction_limitation(frame)
+    if jurisdiction_limitation is not None:
+        return LegalCandidatePack(
+            request_id=frame.request_id,
+            queries=[frame.policy_question],
+            legal_retrieval_status=[
+                LegalRetrievalStatus(
+                    query=frame.policy_question,
+                    route="hybrid_facts",
+                    limitation_code=jurisdiction_limitation,
+                )
+            ],
+            notes=[jurisdiction_limitation],
+        )
     toolkit = _build_legal_toolkit(ctx, state)
     legal_status = _resolve_legal_source_status(ctx, state, toolkit=toolkit)
     if toolkit is None:
@@ -197,8 +227,28 @@ def expand_legal_source_pack(
     ctx: ExecutionContext,
     state: ExperimentState,
     candidate_pack: LegalCandidatePack,
+    frame: PolicyRequestFrame | None,
 ) -> LegalSourcePack:
     """Resolve candidate hits into legal source bundles and anchor coverage."""
+    if frame is None:
+        return LegalSourcePack(
+            request_id=candidate_pack.request_id,
+            unresolved_anchor_hints=["policy_request_frame_not_established"],
+            notes=["policy_request_frame_not_established"],
+        )
+    if candidate_pack.request_id != frame.request_id:
+        return LegalSourcePack(
+            request_id=candidate_pack.request_id,
+            unresolved_anchor_hints=["policy_request_frame_mismatch"],
+            notes=["policy_request_frame_mismatch"],
+        )
+    jurisdiction_limitation = _policy_request_jurisdiction_limitation(frame)
+    if jurisdiction_limitation is not None:
+        return LegalSourcePack(
+            request_id=candidate_pack.request_id,
+            unresolved_anchor_hints=[jurisdiction_limitation],
+            notes=[jurisdiction_limitation],
+        )
     toolkit = _build_legal_toolkit(ctx, state)
     legal_status = _resolve_legal_source_status(ctx, state, toolkit=toolkit)
     if toolkit is None:
@@ -238,6 +288,40 @@ def verify_source_pack(
     source_pack: LegalSourcePack,
 ) -> SourceVerificationReport:
     """Record source bindings and unresolved legal claim-verification limits."""
+    if frame.request_id != candidate_pack.request_id:
+        return _source_verification_refusal(
+            frame,
+            code="policy_request_frame_mismatch",
+            description="The legal candidate pack belongs to a different policy request frame.",
+        )
+    if candidate_pack.request_id != source_pack.request_id:
+        return _source_verification_refusal(
+            frame,
+            code="legal_source_pack_request_mismatch",
+            description="The legal source pack belongs to a different candidate request.",
+        )
+    jurisdiction_limitation = _policy_request_jurisdiction_limitation(frame)
+    if jurisdiction_limitation is not None:
+        return _source_verification_refusal(
+            frame,
+            code=jurisdiction_limitation,
+            description=(
+                "Legal source review needs a jurisdiction selected with an attributable "
+                "policy-request origin."
+            ),
+        )
+    source_scope_limitation = _source_pack_jurisdiction_limitation(
+        frame, candidate_pack, source_pack
+    )
+    if source_scope_limitation is not None:
+        return _source_verification_refusal(
+            frame,
+            code=source_scope_limitation,
+            description=(
+                "The selected source pack does not establish that each source bundle belongs "
+                "to the policy request jurisdiction."
+            ),
+        )
     baseline_claims = _baseline_verified_claims(candidate_pack, source_pack)
     gaps = _initial_gaps(candidate_pack, source_pack, baseline_claims)
     report = SourceVerificationReport(
@@ -331,6 +415,20 @@ def recover_source_gaps(
 ) -> tuple[LegalCandidatePack, LegalSourcePack, SourceVerificationReport]:
     """Run one bounded recovery cycle for unresolved legal source gaps."""
     reviewed_report = review_source_gaps(state, frame, source_pack, report)
+    if _policy_request_jurisdiction_limitation(frame) is not None:
+        return (
+            candidate_pack,
+            source_pack,
+            reviewed_report.model_copy(
+                update={
+                    "notes": [
+                        *reviewed_report.notes,
+                        "recovery_skipped_jurisdiction_missing",
+                    ],
+                    "needs_expert_review": True,
+                }
+            ),
+        )
     if not reviewed_report.unresolved_critical_gaps:
         return candidate_pack, source_pack, reviewed_report
 
@@ -807,6 +905,68 @@ def _baseline_verified_claims(
     """
     del candidate_pack, source_pack
     return []
+
+
+def _policy_request_jurisdiction_limitation(frame: PolicyRequestFrame) -> str | None:
+    """Return why the request's jurisdiction cannot authorize a new legal lookup."""
+    if frame.jurisdiction is None:
+        return "policy_request_jurisdiction_missing"
+    if frame.jurisdiction_origin not in _SUPPORTED_POLICY_REQUEST_JURISDICTION_ORIGINS:
+        return "policy_request_jurisdiction_origin_not_established"
+    return None
+
+
+def _source_verification_refusal(
+    frame: PolicyRequestFrame,
+    *,
+    code: str,
+    description: str,
+) -> SourceVerificationReport:
+    """Create a critical refusal before baseline or LLM verification can run."""
+    return SourceVerificationReport(
+        request_id=frame.request_id,
+        unresolved_critical_gaps=[
+            SourceCoverageGap(
+                gap_id=_stable_id("gap", frame.request_id, code),
+                category=code,
+                description=description,
+                severity="critical",
+            )
+        ],
+        verification_cycles_completed=0,
+        needs_expert_review=True,
+        notes=[code, "baseline_not_run", "llm_verification_not_run"],
+    )
+
+
+def _source_pack_jurisdiction_limitation(
+    frame: PolicyRequestFrame,
+    candidate_pack: LegalCandidatePack,
+    source_pack: LegalSourcePack,
+) -> str | None:
+    """Require each selected bundle to retain a candidate with matching scope."""
+    facts_by_id = {fact.fact_id: fact for fact in candidate_pack.fact_hits}
+    provisions_by_id = {item.provision_id: item for item in candidate_pack.provision_hits}
+    if not source_pack.source_bundles:
+        return None
+    for bundle in source_pack.source_bundles:
+        scoped_candidates = [
+            facts_by_id[fact_id] for fact_id in bundle.candidate_fact_ids if fact_id in facts_by_id
+        ]
+        scoped_candidates.extend(
+            provisions_by_id[provision_id]
+            for provision_id in bundle.candidate_provision_ids
+            if provision_id in provisions_by_id
+        )
+        if not scoped_candidates:
+            return "legal_source_jurisdiction_not_established"
+        for candidate in scoped_candidates:
+            declared_jurisdiction = str(getattr(candidate, "jurisdiction", "") or "").strip()
+            if not declared_jurisdiction:
+                return "legal_source_jurisdiction_not_established"
+            if declared_jurisdiction.casefold() != str(frame.jurisdiction).casefold():
+                return "legal_source_jurisdiction_mismatch"
+    return None
 
 
 def _initial_gaps(

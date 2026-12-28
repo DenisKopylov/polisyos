@@ -37,6 +37,7 @@ from polisyos.ir.analytics.cross_graph import (
     SCMFragment,
     load_composition_certificate,
     load_interface_mapping,
+    persist_composition_certificate,
     persist_interface_mapping,
     persist_scm_fragment,
 )
@@ -60,7 +61,11 @@ from polisyos.ir.analytics.negative_certificate import (
     load_negative_certificate,
 )
 from polisyos.ir.model_layer.canon import CanonSpec
-from polisyos.ir.registry.refs import LatentBridgeHypothesisRef, NegativeCertificateRef
+from polisyos.ir.registry.refs import (
+    CausalGraphModelRef,
+    LatentBridgeHypothesisRef,
+    NegativeCertificateRef,
+)
 from polisyos.scientist.methods.search.lessons import lesson_from_failure_card
 from polisyos.scientist.nodes.builtins.causal.reconcile_causal_graph import (
     ReconcileCausalGraphNode,
@@ -74,6 +79,7 @@ from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF,
 )
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
+from polisyos.scientist.orchestration.engine.protocol import NodeOutcome
 from polisyos.scientist.orchestration.engine.state import ExperimentState
 
 
@@ -163,15 +169,31 @@ def test_reconcile_causal_graph_node_persists_graph_and_params(tmp_path) -> None
     assert graph.metadata["needs_expert_review"] is True
     reopened_store = FileSystemCAS(ctx.store.root)
     graph_manifest = reopened_store.get_manifest(graph_ref)
+    data_graph_inputs = [item for item in graph_manifest.inputs if item.role == "data_graph"]
+    assert len(data_graph_inputs) == 1
+    data_graph_input = data_graph_inputs[0]
+    selected_data_graph_ref = CausalGraphModelRef(
+        artifact_id=data_graph_input.artifact_id,
+        manifest_profile_sha256=data_graph_input.manifest_profile_sha256,
+    )
+    assert (
+        load_causal_graph_model(_ensure_ir_artifact_store(ctx.store), selected_data_graph_ref)
+        == data_graph
+    )
     assert [
         (str(item.artifact_id), item.role, item.manifest_profile_sha256)
         for item in graph_manifest.inputs
     ] == [
         (
+            str(selected_data_graph_ref.artifact_id),
+            "data_graph",
+            selected_data_graph_ref.manifest_profile_sha256,
+        ),
+        (
             str(prior_ref.artifact_id),
             "literature_prior",
             prior_ref.manifest_profile_sha256,
-        )
+        ),
     ]
 
 
@@ -224,8 +246,8 @@ def test_reconcile_causal_graph_node_skips_without_data_graph(tmp_path) -> None:
     assert outcome.status == "skip"
 
 
-def test_reconcile_causal_graph_node_composes_fragments_and_persists_artifacts(tmp_path) -> None:
-    ctx = _build_ctx(tmp_path)
+def _compose_labor_graph(ctx) -> NodeOutcome:
+    """Run the real persisted-fragment composition path used by source checks."""
     graph_a = CausalGraphModel(
         graph_type=GraphType.DAG,
         nodes=["employment_rate", "tax"],
@@ -290,6 +312,12 @@ def test_reconcile_causal_graph_node_composes_fragments_and_persists_artifacts(t
     )
 
     outcome = ReconcileCausalGraphNode().execute(ctx, state)
+    return outcome
+
+
+def test_reconcile_causal_graph_node_composes_fragments_and_persists_artifacts(tmp_path) -> None:
+    ctx = _build_ctx(tmp_path)
+    outcome = _compose_labor_graph(ctx)
 
     assert outcome.status == "ok"
     assert ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF in outcome.state.artifacts_index
@@ -319,6 +347,55 @@ def test_reconcile_causal_graph_node_composes_fragments_and_persists_artifacts(t
     assert outcome.state.params["needs_expert_review"] is False
     assert outcome.state.params["reconciliation_diagnostics"]["structure_status"] == "valid"
     assert outcome.state.params["reconciliation_diagnostics"]["review_status"] == "clear"
+
+
+def test_selected_graph_source_matches_replays_exact_composition_inputs(tmp_path) -> None:
+    ctx = _build_ctx(tmp_path)
+    outcome = _compose_labor_graph(ctx)
+    graph_ref = outcome.state.artifacts_index[ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF]
+    graph = load_causal_graph_model(_ensure_ir_artifact_store(ctx.store), graph_ref)
+
+    assert reconcile_module.selected_graph_source_matches(ctx, outcome.state, graph_ref, graph)
+
+    changed_graph = graph.model_copy(update={"nodes": [*graph.nodes, "unbound::variable"]})
+    assert not reconcile_module.selected_graph_source_matches(
+        ctx, outcome.state, graph_ref, changed_graph
+    )
+
+    missing_certificate = outcome.state.model_copy(deep=True)
+    del missing_certificate.artifacts_index[ARTIFACT_COMPOSITION_CERTIFICATE_REF]
+    assert not reconcile_module.selected_graph_source_matches(
+        ctx, missing_certificate, graph_ref, graph
+    )
+
+    wrong_mapping = outcome.state.model_copy(deep=True)
+    wrong_mapping.artifacts_index[ARTIFACT_INTERFACE_MAPPING_REF] = graph_ref
+    assert not reconcile_module.selected_graph_source_matches(ctx, wrong_mapping, graph_ref, graph)
+
+    wrong_alignment = outcome.state.model_copy(deep=True)
+    del wrong_alignment.artifacts_index[ARTIFACT_ALIGNMENT_REPORT_REF]
+    assert not reconcile_module.selected_graph_source_matches(
+        ctx, wrong_alignment, graph_ref, graph
+    )
+
+
+def test_selected_graph_source_matches_does_not_accept_reviewed_composition(tmp_path) -> None:
+    ctx = _build_ctx(tmp_path)
+    outcome = _compose_labor_graph(ctx)
+    graph_ref = outcome.state.artifacts_index[ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF]
+    graph = load_causal_graph_model(_ensure_ir_artifact_store(ctx.store), graph_ref)
+    certificate_ref = outcome.state.artifacts_index[ARTIFACT_COMPOSITION_CERTIFICATE_REF]
+    certificate = load_composition_certificate(
+        _ensure_ir_artifact_store(ctx.store), certificate_ref
+    )
+    review_required_ref = persist_composition_certificate(
+        _ensure_ir_artifact_store(ctx.store),
+        certificate.model_copy(update={"status": "deferred", "review_status": "pending_review"}),
+    )
+    state = outcome.state.model_copy(deep=True)
+    state.artifacts_index[ARTIFACT_COMPOSITION_CERTIFICATE_REF] = review_required_ref
+
+    assert not reconcile_module.selected_graph_source_matches(ctx, state, graph_ref, graph)
 
 
 def test_reconcile_causal_graph_node_recomputes_content_mismatched_precomputed_alignment(

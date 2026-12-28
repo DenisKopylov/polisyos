@@ -12,7 +12,6 @@ import pytest
 from polisyos.core.artifacts import (
     ArtifactRef,
     FileSystemCAS,
-    InputRef,
     PutOptions,
     SchemaInfo,
     ensure_ir_artifact_store,
@@ -21,7 +20,6 @@ from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.ir import NormPack, NormRef, NormRule, RuleType
 from polisyos.ir.analytics.causal import persist_causal_effect_report
-from polisyos.ir.analytics.causal_graph import persist_causal_graph_model
 from polisyos.ir.analytics.context import ContextProfile, IncomeLevel
 from polisyos.ir.analytics.transportability import TransportabilityCandidateRequestV1
 from polisyos.ir.governance import InterventionSpec
@@ -49,6 +47,9 @@ from polisyos.scientist.orchestration.engine import REPORT_LEGAL_REPORT_REF
 from tests._helpers.candidate_mechanism_registry import (
     district_funding_action,
     district_funding_policy,
+)
+from tests._helpers.causal_graph_sources import (
+    persist_identity_reconciliation as _persist_identity_reconciliation,
 )
 from tests._helpers.legal_action_applicability import (
     LEGAL_SCOPE,
@@ -194,24 +195,7 @@ def test_current_local_action_basis_is_bound_to_exact_candidate_run(
             _source_report(),
             return_selected_profile=True,
         )
-        source_graph = _source_graph()
-        source_graph_ref = persist_causal_graph_model(
-            ir_store,
-            source_graph,
-            return_selected_profile=True,
-        )
-        graph_ref = persist_causal_graph_model(
-            ir_store,
-            source_graph,
-            inputs=[
-                InputRef(
-                    artifact_id=source_graph_ref.artifact_id,
-                    manifest_profile_sha256=source_graph_ref.manifest_profile_sha256,
-                    role="data_graph",
-                )
-            ],
-            return_selected_profile=True,
-        )
+        graph_ref = _persist_identity_reconciliation(ir_store, _source_graph())
 
     candidate_request = TransportabilityCandidateRequestV1(
         schema_version="1.0",

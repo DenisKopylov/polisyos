@@ -5,7 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from collections.abc import Mapping
+import os
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -23,17 +24,19 @@ from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.manifest import ArtifactRef, InputRef
 from polisyos.core.artifacts.protocol import RootedArtifactStore, matches_runtime_protocol
 from polisyos.core.components import Capability, ComponentId, ComponentKind, ComponentMetadata
+from polisyos.core.contracts import ResolvedLimit, resolve_limit
 from polisyos.foundry.methods import validate_source_bound_gcm_spec
 from polisyos.foundry.methods.catalog import (
     ensure_all_methods_registered as ensure_causal_methods_registered,
 )
 from polisyos.foundry.methods.catalog.causal.protocols import SCMQueryData
 from polisyos.ir import CausalQuery, CausalQueryResult, CausalResultKind
-from polisyos.ir.analytics import causal_graph_reconciliation_source_matches
 from polisyos.ir.analytics.causal_discovery import load_causal_discovery_report
 from polisyos.ir.analytics.causal_ensemble import (
     CausalModelEnsemble,
     EnsembleMember,
+    causal_model_ensemble_schema_version_for_member_count,
+    load_causal_model_ensemble,
     persist_causal_model_ensemble,
 )
 from polisyos.ir.analytics.causal_graph import (
@@ -54,19 +57,29 @@ from polisyos.ir.analytics.uncertainty import persist_uncertainty_envelope
 from polisyos.ir.registry.refs import (
     CausalDiscoveryReportRef,
     CausalGraphModelRef,
+    CausalModelEnsembleRef,
     CausalQueryResultRef,
     StructuralCausalModelSpecRef,
 )
 from polisyos.scientist.compute.job_spec import JobSpec
 from polisyos.scientist.compute.runner import run_job
 from polisyos.scientist.nodes.builtins import errors as node_errors
-from polisyos.scientist.nodes.builtins.causal.run_causal_queries import _load_bound_query_result
+from polisyos.scientist.nodes.builtins.causal.reconcile_causal_graph import (
+    selected_graph_source_matches,
+)
+from polisyos.scientist.nodes.builtins.causal.run_causal_queries import (
+    _load_bound_query_result,
+    _read_query_source,
+    _validated_query_result,
+)
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_CAUSAL_ENSEMBLE_ENVELOPE_REF,
     ARTIFACT_CAUSAL_ENSEMBLE_REF,
     ARTIFACT_CAUSAL_ENVELOPE_REF,
     ARTIFACT_CAUSAL_QUERY_RESULT_REF,
+    ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF,
     ARTIFACT_STRUCTURAL_CAUSAL_MODEL_SPEC_REF,
+    COMPOSITION_SOURCE_STATE_READS,
 )
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.protocol import (
@@ -79,7 +92,8 @@ from polisyos.scientist.orchestration.engine.state import ExperimentState
 from polisyos.scientist.orchestration.engine.state_branching import branch_state
 
 _METHOD_FQN = "causal.structural.gcm_query@1.0.0"
-_MAX_MEMBERS = 10
+_MEMBER_BUDGET_ENV = "POLISYOS_SCIENTIST_CAUSAL_ENSEMBLE_MAX_MEMBERS"
+_DEFAULT_MEMBER_BUDGET = 10
 _CONSENSUS_THRESHOLD = 0.5
 _MIN_MEMBER_WEIGHT = 1.0e-6
 
@@ -99,6 +113,8 @@ _METADATA = ComponentMetadata(
 _SPEC = NodeSpec(
     metadata=_METADATA,
     state_reads=[
+        *COMPOSITION_SOURCE_STATE_READS,
+        f"artifacts_index.{ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF}",
         "run_id",
         "params.random_seed",
         "params.causal_query",
@@ -109,6 +125,7 @@ _SPEC = NodeSpec(
     ],
     state_writes=[
         "params.causal_ensemble_member_count",
+        "params.causal_ensemble_member_limit",
         "params.causal_ensemble_methods",
         "params.causal_ensemble_warning",
         f"artifacts_index.{ARTIFACT_CAUSAL_ENSEMBLE_REF}",
@@ -388,10 +405,22 @@ def _has_directed_cycle(nodes: list[str], edges: list[CausalEdge]) -> bool:
     return visited != len(indegree)
 
 
-def _member_sort_key(candidate: _MemberCandidate) -> tuple[int, float, int]:
-    if candidate.explicit_weight is None:
-        return (1, 0.0, candidate.order)
-    return (0, -float(candidate.explicit_weight), candidate.order)
+def _member_capacity(state: ExperimentState) -> ResolvedLimit:
+    """Admit the entire requested comparison before opening any member artifacts."""
+    raw = state.params.get("causal_ensemble_members")
+    if "causal_ensemble_members" in state.params and (not isinstance(raw, list) or not raw):
+        raise ValueError("explicit causal ensemble members must be a nonempty list")
+    # The legacy fallback evaluates the one current SCM when no members are supplied.
+    requested = len(raw) if raw else 1
+    configured = os.getenv(_MEMBER_BUDGET_ENV, str(_DEFAULT_MEMBER_BUDGET))
+    if not configured.isascii() or not configured.isdecimal():
+        raise ValueError(f"invalid operator setting {_MEMBER_BUDGET_ENV}")
+    return resolve_limit(
+        operation="scientist.causal_ensemble",
+        unit="members",
+        constraints={"operator": int(configured)},
+        requested=requested,
+    )
 
 
 def _resolve_members(state: ExperimentState) -> tuple[list[_MemberCandidate], list[str]]:
@@ -467,13 +496,6 @@ def _resolve_members(state: ExperimentState) -> tuple[list[_MemberCandidate], li
                     bootstrap_stability=None,
                 )
             )
-
-    if len(candidates) > _MAX_MEMBERS:
-        capped = sorted(candidates, key=_member_sort_key)[:_MAX_MEMBERS]
-        warnings.append(
-            f"causal ensemble candidate count exceeded {_MAX_MEMBERS}; deterministic cap applied."
-        )
-        return capped, warnings
 
     return candidates, warnings
 
@@ -600,9 +622,289 @@ def _run_member_query(
     return query_result
 
 
+@dataclass(frozen=True)
+class _ConsensusInput:
+    """The complete structural input for one vote, without any query draws."""
+
+    member: EnsembleMember
+    graph: CausalGraphModel
+
+
+def _edge_frequencies(members: list[_ConsensusInput]) -> dict[str, float]:
+    frequencies: dict[str, float] = {}
+    for item in members:
+        for key in {_edge_key(edge) for edge in item.graph.edges}:
+            frequencies[key] = frequencies.get(key, 0.0) + item.member.weight
+    return {key: max(0.0, min(1.0, value)) for key, value in frequencies.items()}
+
+
+def _member_vote(
+    ctx: ExecutionContext,
+    candidate: _MemberCandidate,
+    graph: CausalGraphModel,
+    scm_spec: StructuralCausalModelSpec,
+) -> tuple[float, float, str]:
+    """Resolve the same voting inputs at issuance and structural readback."""
+    stability = (
+        float(candidate.bootstrap_stability)
+        if candidate.bootstrap_stability is not None
+        else _mean_bootstrap_stability(ctx, candidate.discovery_report_ref)
+    )
+    if not math.isfinite(stability):
+        stability = 0.0
+    stability = max(0.0, min(1.0, stability))
+
+    raw_weight = (
+        float(candidate.explicit_weight)
+        if candidate.explicit_weight is not None
+        else max(stability, _MIN_MEMBER_WEIGHT)
+    )
+    if raw_weight < 0.0 or not math.isfinite(raw_weight):
+        raw_weight = _MIN_MEMBER_WEIGHT
+
+    discovery_method = (
+        candidate.discovery_method or graph.discovery_method or scm_spec.fit_method or "unknown"
+    )
+    return stability, raw_weight, str(discovery_method)
+
+
+def _member_graph_matches(
+    ctx: ExecutionContext,
+    state: ExperimentState,
+    ref: ArtifactRef,
+    graph: CausalGraphModel,
+    scm: StructuralCausalModelSpec,
+) -> bool:
+    """Refuse an unrelated graph even when it has its own valid lineage."""
+    if graph.reconciliation_is_limited() or graph not in (scm.graph, scm.source_graph):
+        return False
+    manifest = ctx.store.get_manifest(ref)
+    if any(edge.unsupported_by_evidence for edge in graph.edges):
+        return False
+    needs_replay = graph.discovery_method in {
+        "reconciled_prior_graph",
+        "scm_fragment_composition",
+        "ensemble_consensus",
+    } or any(item.role == "data_graph" for item in manifest.inputs)
+    if not needs_replay:
+        return True
+    return selected_graph_source_matches(
+        ctx, state, CausalGraphModelRef.model_validate(ref.model_dump(mode="json")), graph
+    )
+
+
+def _selected_edges(inputs: Sequence[InputRef], roles: set[str]) -> dict[str, InputRef]:
+    edges = {edge.role: edge for edge in inputs}
+    if (
+        set(edges) != roles
+        or len(edges) != len(inputs)
+        or any(not edge.manifest_profile_sha256 for edge in inputs)
+    ):
+        raise ValueError("causal_ensemble_source_edges_not_exact")
+    return edges
+
+
+def _edge_identity(edge: InputRef | ArtifactRef | CausalGraphModelRef) -> tuple[str, str | None]:
+    return str(edge.artifact_id), edge.manifest_profile_sha256
+
+
+def _member_query_source_matches(
+    ctx: ExecutionContext,
+    inputs: dict[str, InputRef],
+    index: int,
+    scm_ref: ArtifactRef,
+    query: CausalQuery | None,
+    candidate: _MemberCandidate,
+) -> bool:
+    """Bind each claimed execution to its selected model, without rerunning its draws."""
+    from polisyos.core.artifacts import load_core_json_artifact
+
+    if query is None:
+        if candidate.query_result_ref is None:
+            return False
+        selected = profile_bound_ref(ctx.store, candidate.query_result_ref)
+        if _edge_identity(selected) != _edge_identity(inputs[f"member_{index}.query_result"]):
+            return False
+        _selected_precomputed_result(ctx, selected, scm_ref)
+        return True
+
+    def selected_input(role: str, kind: str) -> ArtifactRef:
+        edge = inputs[f"member_{index}.{role}"]
+        return ArtifactRef(
+            artifact_id=edge.artifact_id,
+            manifest_profile_sha256=edge.manifest_profile_sha256,
+            kind=kind,
+            media_type="application/json",
+        )
+
+    result = selected_input("method_result", "scientist.method_result.causal.structural")
+    payload, _ = _read_query_source(ctx, result, scm_ref)
+    _validated_query_result(payload, query)
+    evidence = selected_input("method_evidence", "scientist.method_evidence")
+    manifest = ctx.store.get_manifest(evidence)
+    schema = manifest.artifact_schema
+    parents = [item for item in manifest.inputs if item.role == "method_result"]
+    if (
+        manifest.kind != evidence.kind
+        or manifest.media_type != evidence.media_type
+        or schema is None
+        or schema.name != "polisyos.scientist.MethodExecutionEvidence"
+        or schema.version != "0.1.0"
+        or not ctx.store.verify(evidence).ok
+        or len(parents) != 1
+        or _edge_identity(parents[0]) != _edge_identity(result)
+    ):
+        return False
+    record = load_core_json_artifact(ctx.store, evidence)
+    return (
+        isinstance(record, dict)
+        and record.get("authority_purpose") == "method_execution"
+        and record.get("method_fqn") == _METHOD_FQN
+        and ArtifactRef.model_validate(record.get("method_result_ref")) == result
+    )
+
+
+def _selected_precomputed_result(
+    ctx: ExecutionContext, selected: ArtifactRef, scm_ref: ArtifactRef
+) -> CausalQueryResult:
+    """Require exactly the same selected structural input on both read paths."""
+    typed = CausalQueryResultRef.model_validate(selected.model_dump(mode="json"))
+    result = load_causal_query_result(_ensure_ir_artifact_store(ctx.store), typed)
+    parents = [
+        item
+        for item in ctx.store.get_manifest(selected).inputs
+        if item.role == "structural_causal_model_spec"
+    ]
+    if len(parents) != 1 or _edge_identity(parents[0]) != _edge_identity(scm_ref):
+        raise ValueError("causal ensemble result lacks its selected SCM binding")
+    return result
+
+
+def selected_consensus_matches(
+    ctx: ExecutionContext,
+    state: ExperimentState,
+    graph_ref: CausalGraphModelRef,
+    graph: CausalGraphModel,
+) -> bool:
+    """Replay the selected ensemble's structural vote, without inferring legal applicability.
+
+    A vote is conditional on the stored model weights. This check does not
+    identify an effect or certify how the weights were estimated.
+    """
+    try:
+        selected = state.artifacts_index[ARTIFACT_CAUSAL_ENSEMBLE_REF]
+        ensemble_ref = CausalModelEnsembleRef.model_validate(selected.model_dump(mode="json"))
+        if not ensemble_ref.manifest_profile_sha256 or not graph_ref.manifest_profile_sha256:
+            return False
+        ir = _ensure_ir_artifact_store(ctx.store)
+        ensemble = load_causal_model_ensemble(ir, ensemble_ref)
+        count = len(ensemble.members)
+        if ensemble.consensus_graph_ref != str(graph_ref.artifact_id):
+            return False
+        capacity = _member_capacity(state)
+        if capacity.requested != count or capacity.effective != count:
+            return False
+        candidates, _ = _resolve_members(state)
+        if len(candidates) != count:
+            return False
+        if not math.isclose(math.fsum(m.weight for m in ensemble.members), 1.0, rel_tol=1e-12):
+            return False
+        manifest = ctx.store.get_manifest(ensemble_ref)
+        raw_query = state.params.get("causal_query")
+        query = CausalQuery.model_validate(raw_query) if raw_query is not None else None
+        required = ("scm_ref", "graph_ref") + (
+            ("method_result", "method_evidence") if query is not None else ("query_result",)
+        )
+        roles = {"consensus_graph_ref"} | {
+            f"member_{i}.{kind}" for i in range(count) for kind in required
+        }
+        inputs = _selected_edges(manifest.inputs, roles)
+        if _edge_identity(inputs["consensus_graph_ref"]) != _edge_identity(graph_ref):
+            return False
+        parents = _selected_edges(
+            ctx.store.get_manifest(graph_ref).inputs,
+            {f"member_{i}.graph" for i in range(count)},
+        )
+        if graph.reconciliation_is_limited() or load_causal_graph_model(ir, graph_ref) != graph:
+            return False
+        votes: list[_ConsensusInput] = []
+        weights: list[float] = []
+        for i, member in enumerate(ensemble.members):
+            candidate = candidates[i]
+            edge = inputs[f"member_{i}.graph_ref"]
+            scm_edge = inputs[f"member_{i}.scm_ref"]
+            if member.graph_ref != str(edge.artifact_id) or (
+                _edge_identity(edge) != _edge_identity(parents[f"member_{i}.graph"])
+            ):
+                return False
+            ref = CausalGraphModelRef(
+                artifact_id=edge.artifact_id, manifest_profile_sha256=edge.manifest_profile_sha256
+            )
+            scm_ref = StructuralCausalModelSpecRef(
+                artifact_id=scm_edge.artifact_id,
+                manifest_profile_sha256=scm_edge.manifest_profile_sha256,
+            )
+            model = load_structural_causal_model_spec(ir, scm_ref)
+            member_graph = load_causal_graph_model(ir, ref)
+            if candidate.scm_inline is not None:
+                if candidate.scm_inline != model or ctx.store.get_manifest(scm_ref).inputs:
+                    return False
+            elif candidate.scm_ref is None or _edge_identity(
+                profile_bound_ref(ctx.store, candidate.scm_ref)
+            ) != _edge_identity(scm_edge):
+                return False
+            if candidate.graph_ref is not None:
+                if _edge_identity(
+                    profile_bound_ref(ctx.store, candidate.graph_ref)
+                ) != _edge_identity(edge):
+                    return False
+            else:
+                scm_role = f"member_{i}.scm"
+                found = _selected_edges(ctx.store.get_manifest(ref).inputs, {scm_role})
+                if member_graph != model.graph or _edge_identity(found[scm_role]) != _edge_identity(
+                    scm_edge
+                ):
+                    return False
+            if not _member_query_source_matches(
+                ctx,
+                inputs,
+                i,
+                ArtifactRef.model_validate(scm_ref.model_dump(mode="json")),
+                query,
+                candidate,
+            ):
+                return False
+            stability, weight, method = _member_vote(ctx, candidate, member_graph, model)
+            if member.bootstrap_stability != stability or member.discovery_method != method:
+                return False
+            weights.append(weight)
+            if not _member_graph_matches(
+                ctx,
+                state,
+                ArtifactRef.model_validate(ref.model_dump(mode="json")),
+                member_graph,
+                model,
+            ):
+                return False
+            votes.append(_ConsensusInput(member, member_graph))
+        total = sum(weights)
+        if total <= 0.0 or any(
+            vote.member.weight != weight / total
+            for vote, weight in zip(votes, weights, strict=True)
+        ):
+            return False
+        frequencies = _edge_frequencies(votes)
+        if frequencies != ensemble.edge_inclusion_frequency:
+            return False
+        expected, dropped = _build_consensus_graph(resolved_members=votes, frequencies=frequencies)
+        return not dropped and expected == graph
+    except (KeyError, OSError, RuntimeError, TypeError, ValueError):
+        return False
+
+
 def _build_consensus_graph(
     *,
-    resolved_members: list[_ResolvedMember],
+    resolved_members: list[_ConsensusInput],
     frequencies: dict[str, float],
 ) -> tuple[CausalGraphModel | None, list[str]]:
     if not resolved_members:
@@ -704,6 +1006,17 @@ class RunCausalEnsembleNode:
             )
 
         try:
+            capacity = _member_capacity(state)
+            if capacity.effective != capacity.requested:
+                return NodeOutcome(
+                    status="fail",
+                    state=state,
+                    error=NodeError(
+                        code=node_errors.ERROR_INVALID_STATE,
+                        message="Causal ensemble exceeds operator capacity; no subset was evaluated.",
+                        details={"member_limit": capacity.model_dump(mode="json")},
+                    ),
+                )
             candidates, warnings = _resolve_members(state)
         except _CAUSAL_ENSEMBLE_VALIDATION_ERRORS as exc:
             return NodeOutcome(
@@ -729,6 +1042,16 @@ class RunCausalEnsembleNode:
                         message="No structural candidates for causal ensemble; skipped.",
                     )
                 ],
+            )
+
+        if all(candidate.explicit_weight == 0.0 for candidate in candidates):
+            return NodeOutcome(
+                status="fail",
+                state=state,
+                error=NodeError(
+                    code=node_errors.ERROR_INVALID_STATE,
+                    message="Causal ensemble requires positive total weight.",
+                ),
             )
 
         query_payload = state.params.get("causal_query")
@@ -815,21 +1138,12 @@ class RunCausalEnsembleNode:
                 scm_spec=scm_spec,
                 member_index=idx,
             )
-            graph_manifest_has_data_source = False
             try:
-                graph_manifest = ctx.store.get_manifest(graph_ref)
-                graph_manifest_has_data_source = any(
-                    item.role == "data_graph" for item in graph_manifest.inputs
+                source_verification_failed = not _member_graph_matches(
+                    ctx, state, graph_ref, graph, scm_spec
                 )
             except (KeyError, OSError, RuntimeError, TypeError, ValueError):
-                graph_manifest_has_data_source = graph.discovery_method == "reconciled_prior_graph"
-            source_verification_failed = (
-                graph_manifest_has_data_source or graph.discovery_method == "reconciled_prior_graph"
-            ) and not causal_graph_reconciliation_source_matches(
-                _ensure_ir_artifact_store(ctx.store),
-                CausalGraphModelRef.model_validate(graph_ref.model_dump(mode="json")),
-                graph,
-            )
+                source_verification_failed = True
             if graph.reconciliation_is_limited() or source_verification_failed:
                 return NodeOutcome(
                     status="fail",
@@ -884,26 +1198,8 @@ class RunCausalEnsembleNode:
             else:
                 assert candidate.query_result_ref is not None
                 try:
-                    query_result_ref = CausalQueryResultRef.model_validate(
-                        candidate.query_result_ref.model_dump(mode="json")
-                    )
-                    query_result = load_causal_query_result(
-                        _ensure_ir_artifact_store(ctx.store), query_result_ref
-                    )
-                    result_manifest = ctx.store.get_manifest(
-                        ArtifactRef.model_validate(query_result_ref.model_dump(mode="json"))
-                    )
-                    source_inputs = [
-                        item
-                        for item in result_manifest.inputs
-                        if item.role == "structural_causal_model_spec"
-                    ]
-                    if len(source_inputs) != 1 or (
-                        source_inputs[0].artifact_id != scm_ref.artifact_id
-                        or source_inputs[0].manifest_profile_sha256
-                        != scm_ref.manifest_profile_sha256
-                    ):
-                        raise ValueError("causal ensemble result lacks its selected SCM binding")
+                    query_result_ref = profile_bound_ref(ctx.store, candidate.query_result_ref)
+                    query_result = _selected_precomputed_result(ctx, query_result_ref, scm_ref)
                     if (
                         scm_spec.source_graph is not None
                         and "temporal_observation_binding" in scm_spec.source_graph.metadata
@@ -949,29 +1245,7 @@ class RunCausalEnsembleNode:
                     ),
                 )
 
-            stability = (
-                float(candidate.bootstrap_stability)
-                if candidate.bootstrap_stability is not None
-                else _mean_bootstrap_stability(ctx, candidate.discovery_report_ref)
-            )
-            if not math.isfinite(stability):
-                stability = 0.0
-            stability = max(0.0, min(1.0, stability))
-
-            raw_weight = (
-                float(candidate.explicit_weight)
-                if candidate.explicit_weight is not None
-                else max(stability, _MIN_MEMBER_WEIGHT)
-            )
-            if raw_weight < 0.0 or not math.isfinite(raw_weight):
-                raw_weight = _MIN_MEMBER_WEIGHT
-
-            discovery_method = (
-                candidate.discovery_method
-                or graph.discovery_method
-                or scm_spec.fit_method
-                or "unknown"
-            )
+            stability, raw_weight, discovery_method = _member_vote(ctx, candidate, graph, scm_spec)
 
             distribution = query_result.result_distribution or [float(query_result.result_mean)]
             query_results_for_envelope[f"member_{idx}:{graph_ref.artifact_id}"] = [
@@ -1004,7 +1278,14 @@ class RunCausalEnsembleNode:
 
         total_raw_weight = sum(item.raw_weight for item in resolved_members)
         if total_raw_weight <= 0.0:
-            total_raw_weight = float(len(resolved_members))
+            return NodeOutcome(
+                status="fail",
+                state=state,
+                error=NodeError(
+                    code=node_errors.ERROR_INVALID_STATE,
+                    message="Resolved causal ensemble has no positive weight.",
+                ),
+            )
 
         normalized_members: list[_ResolvedMember] = []
         for item in resolved_members:
@@ -1016,19 +1297,10 @@ class RunCausalEnsembleNode:
                 )
             )
 
-        edge_frequencies: dict[str, float] = {}
-        for item in normalized_members:
-            present_edges = {_edge_key(edge) for edge in item.graph.edges}
-            for edge_key in present_edges:
-                edge_frequencies[edge_key] = float(
-                    edge_frequencies.get(edge_key, 0.0) + item.member.weight
-                )
-        edge_frequencies = {
-            key: max(0.0, min(1.0, value)) for key, value in edge_frequencies.items()
-        }
-
+        votes = [_ConsensusInput(item.member, item.graph) for item in normalized_members]
+        edge_frequencies = _edge_frequencies(votes)
         consensus_graph, removed_cycle_edges = _build_consensus_graph(
-            resolved_members=normalized_members,
+            resolved_members=votes,
             frequencies=edge_frequencies,
         )
         consensus_graph_ref: ArtifactRef | None = None
@@ -1052,7 +1324,9 @@ class RunCausalEnsembleNode:
             )
 
         ensemble = CausalModelEnsemble(
-            schema_version=CausalModelEnsemble.SCHEMA_VERSION,
+            schema_version=causal_model_ensemble_schema_version_for_member_count(
+                len(normalized_members)
+            ),
             members=[item.member for item in normalized_members],
             consensus_graph_ref=(
                 str(consensus_graph_ref.artifact_id) if consensus_graph_ref is not None else None
@@ -1075,6 +1349,7 @@ class RunCausalEnsembleNode:
             else query_results_for_envelope
         )
         envelope_metadata = dict(envelope.metadata)
+        envelope_metadata["member_limit"] = capacity.model_dump(mode="json")
         if comparison is not None:
             envelope_metadata["conditional_model_comparison"] = comparison.model_dump(mode="json")
         if canonical_arms is not None:
@@ -1132,6 +1407,7 @@ class RunCausalEnsembleNode:
             envelope_ref.model_dump(mode="json")
         )
         new_state.params["causal_ensemble_member_count"] = len(normalized_members)
+        new_state.params["causal_ensemble_member_limit"] = capacity.model_dump(mode="json")
         new_state.params["causal_ensemble_methods"] = sorted(
             {method for method in methods if method}
         )

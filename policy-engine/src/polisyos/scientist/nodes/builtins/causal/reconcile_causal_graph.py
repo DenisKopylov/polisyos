@@ -47,6 +47,7 @@ from polisyos.ir.analytics.alignment_certification import (
 )
 from polisyos.ir.analytics.causal_graph import (
     CausalGraphModel,
+    causal_graph_reconciliation_source_matches,
     load_causal_graph_model,
     persist_causal_graph_model,
 )
@@ -495,6 +496,220 @@ def _composition_source_basis(certificate: CompositionCertificate) -> dict[str, 
     )
 
 
+@dataclass(frozen=True)
+class _ReplayedSelectedComposition:
+    """Actual composition result and its selected, recomputed input closure."""
+
+    graph_ref: ArtifactRef
+    graph: CausalGraphModel
+    certificate: CompositionCertificate
+    fragments: list[SCMFragment]
+    fragment_graphs: dict[str, CausalGraphModel]
+    interface_mapping: InterfaceMapping
+    result: dict[str, Any]
+
+
+def _replay_selected_composition(
+    ctx: ExecutionContext,
+    state: ExperimentState,
+    graph_ref_payload: Any,
+    *,
+    expected_graph: CausalGraphModel | None = None,
+) -> _ReplayedSelectedComposition:
+    """Resolve and recompute the exact selected multi-fragment composition."""
+
+    graph_ref = _selected_ref(graph_ref_payload, kind="ir.causal_graph_model")
+    if graph_ref.manifest_profile_sha256 is None:
+        raise ValueError("Selected composition graph profile is required")
+    graph_manifest = ctx.store.get_manifest(graph_ref)
+    if graph_manifest.kind != "ir.causal_graph_model":
+        raise ValueError("Selected composition graph has an incompatible actual manifest")
+    if any(item.role == "data_graph" for item in graph_manifest.inputs):
+        raise ValueError("A selected data_graph lineage must use the data-graph verifier")
+    composed_graph = _resolve_graph_ref(ctx, graph_ref)
+    if expected_graph is not None and composed_graph != expected_graph:
+        raise ValueError("Supplied graph differs from the exact selected graph artifact")
+
+    certificate_ref_payload = state.artifacts_index.get(ARTIFACT_COMPOSITION_CERTIFICATE_REF)
+    mapping_ref_payload = state.artifacts_index.get(ARTIFACT_INTERFACE_MAPPING_REF)
+    alignment_ref_payload = state.artifacts_index.get(ARTIFACT_ALIGNMENT_REPORT_REF)
+    if (
+        certificate_ref_payload is None
+        or mapping_ref_payload is None
+        or alignment_ref_payload is None
+    ):
+        raise ValueError("Selected composition certificate, mapping, and alignment are required")
+    certificate_ref = _selected_ref(certificate_ref_payload, kind="ir.composition_certificate")
+    mapping_ref = _selected_ref(mapping_ref_payload, kind="ir.interface_mapping")
+    alignment_ref = _selected_ref(alignment_ref_payload, kind="ir.alignment_report")
+    if any(
+        ref.manifest_profile_sha256 is None for ref in (certificate_ref, mapping_ref, alignment_ref)
+    ):
+        raise ValueError("Selected composition input profiles are required")
+
+    certificate = _resolve_typed_source(
+        ctx,
+        certificate_ref,
+        kind="ir.composition_certificate",
+        model=CompositionCertificate,
+    )
+    interface_mapping = _resolve_typed_source(
+        ctx,
+        mapping_ref,
+        kind="ir.interface_mapping",
+        model=InterfaceMapping,
+    )
+    alignment = _resolve_typed_source(
+        ctx,
+        alignment_ref,
+        kind="ir.alignment_report",
+        model=AlignmentReport,
+    )
+    if (
+        certificate.composed_graph_ref != str(graph_ref.artifact_id)
+        or certificate.interface_mapping_ref != str(mapping_ref.artifact_id)
+        or certificate.alignment_report_ref != str(alignment_ref.artifact_id)
+    ):
+        raise ValueError("Selected composition refs differ from the certificate bindings")
+    if not certificate.source_fragment_refs:
+        raise ValueError("Current composition source provenance is required for graph reuse")
+
+    fragments = []
+    for fragment_id, artifact_id in sorted(certificate.source_fragment_refs.items()):
+        fragment = _resolve_typed_source(
+            ctx,
+            artifact_id,
+            kind="ir.scm_fragment",
+            model=SCMFragment,
+        )
+        if fragment.fragment_id != fragment_id:
+            raise ValueError("Composition source fragment identity differs from its CAS body")
+        fragments.append(fragment)
+    actual_graph_refs = {fragment.fragment_id: str(fragment.graph_ref) for fragment in fragments}
+    if actual_graph_refs != certificate.source_fragment_graph_refs:
+        raise ValueError("Composition graph sources differ from actual fragment CAS content")
+    fragment_graphs = _load_fragment_graphs(ctx, fragments)
+    result = ComposeSCMFragments.pure_step(
+        FragmentCompositionData(
+            fragments=fragments,
+            fragment_graphs=fragment_graphs,
+            alignment_report=alignment,
+            interface_mapping=interface_mapping,
+            source_fragment_refs=dict(certificate.source_fragment_refs),
+            source_fragment_graph_refs=actual_graph_refs,
+            metadata={
+                "alignment_report_ref": str(alignment_ref.artifact_id),
+                "interface_mapping_ref": str(mapping_ref.artifact_id),
+            },
+            direct_stitch_pairs=_parse_direct_stitch_pairs(state.params.get("direct_stitch_pairs")),
+        ),
+        params={},
+    )
+    if result.get("composed_graph") != composed_graph:
+        raise ValueError("Cached graph differs from actual composition source content")
+    expected_certificate = result["composition_certificate"].model_copy(
+        update={"composed_graph_ref": str(graph_ref.artifact_id)}
+    )
+    # Failure-card refs are persistence outputs: compare their complete bodies.
+    cards = result.get("failure_cards", [])
+    if cards or certificate.failure_card_bundle_ref is not None:
+        if certificate.failure_card_bundle_ref is None:
+            raise ValueError("Actual composition failure-card bundle is missing")
+        bundle = _resolve_typed_source(
+            ctx,
+            certificate.failure_card_bundle_ref,
+            kind="ir.composition_failure_card_bundle",
+            model=CompositionFailureCardBundle,
+        )
+        expected_bundle = CompositionFailureCardBundle(
+            cards=cards,
+            metadata={
+                "composition_status": expected_certificate.status,
+                "structure_status": expected_certificate.structure_status,
+                "review_status": expected_certificate.review_status,
+                "source_fragment_ids": sorted(fragment.fragment_id for fragment in fragments),
+            },
+        )
+        if bundle != expected_bundle:
+            raise ValueError("Cached failure cards differ from actual composition result")
+    # Query caches and the validated persistence pointer are operational. The
+    # producer semantics, source refs, and metadata must agree exactly.
+    if _composition_source_basis(certificate) != _composition_source_basis(expected_certificate):
+        raise ValueError("Cached certificate differs from actual composition result")
+    if expected_certificate.status == "broken":
+        raise ValueError("Actual composition result refuses graph admission")
+    certificate = expected_certificate.model_copy(
+        update={"failure_card_bundle_ref": certificate.failure_card_bundle_ref}
+    )
+    _validate_reconciliation_profile(composed_graph)
+    return _ReplayedSelectedComposition(
+        graph_ref=graph_ref,
+        graph=composed_graph,
+        certificate=certificate,
+        fragments=fragments,
+        fragment_graphs=fragment_graphs,
+        interface_mapping=interface_mapping,
+        result=result,
+    )
+
+
+def selected_graph_source_matches(
+    ctx: ExecutionContext,
+    state: ExperimentState,
+    graph_ref: CausalGraphModelRef,
+    graph: CausalGraphModel,
+) -> bool:
+    """Verify selected data lineage or replay a selected multi-fragment composition.
+
+    A graph manifest with a ``data_graph`` input always follows the existing
+    source-edge verifier. A composition route is selected only when the exact
+    selected composition certificate names this graph and its complete replay
+    reproduces the selected graph from resolved fragment, alignment, and mapping
+    artifacts. The mutable ``discovery_method`` label is never a dispatch key.
+    """
+
+    try:
+        selected_ref = _selected_ref(graph_ref, kind="ir.causal_graph_model")
+        manifest = ctx.store.get_manifest(selected_ref)
+        if any(item.role == "data_graph" for item in manifest.inputs):
+            return causal_graph_reconciliation_source_matches(
+                _ensure_ir_artifact_store(ctx.store),
+                CausalGraphModelRef.model_validate(selected_ref.model_dump(mode="json")),
+                graph,
+            )
+
+        certificate_ref_payload = state.artifacts_index.get(ARTIFACT_COMPOSITION_CERTIFICATE_REF)
+        if certificate_ref_payload is not None:
+            certificate = _resolve_typed_source(
+                ctx,
+                certificate_ref_payload,
+                kind="ir.composition_certificate",
+                model=CompositionCertificate,
+            )
+            if certificate.composed_graph_ref == str(selected_ref.artifact_id):
+                replay = _replay_selected_composition(
+                    ctx,
+                    state,
+                    selected_ref,
+                    expected_graph=graph,
+                )
+                return (
+                    replay.certificate.status == "preserved"
+                    and replay.certificate.structure_status == "valid"
+                    and replay.certificate.review_status == "clear"
+                    and not replay.graph.reconciliation_is_limited()
+                    and not any(edge.unsupported_by_evidence for edge in replay.graph.edges)
+                )
+
+        return causal_graph_reconciliation_source_matches(
+            _ensure_ir_artifact_store(ctx.store),
+            CausalGraphModelRef.model_validate(selected_ref.model_dump(mode="json")),
+            graph,
+        )
+    except _RECONCILE_LOAD_ERRORS:
+        return False
+
+
 def _apply_query_preservation_hook(
     ctx: ExecutionContext,
     state: ExperimentState,
@@ -507,115 +722,13 @@ def _apply_query_preservation_hook(
         return None
 
     try:
-        composed_graph = _resolve_graph_ref(ctx, graph_ref_payload)
-        certificate = _resolve_typed_source(
-            ctx,
-            certificate_ref_payload,
-            kind="ir.composition_certificate",
-            model=CompositionCertificate,
-        )
-        interface_mapping = _resolve_typed_source(
-            ctx,
-            mapping_ref_payload,
-            kind="ir.interface_mapping",
-            model=InterfaceMapping,
-        )
-        if not certificate.source_fragment_refs:
-            raise ValueError("Current composition source provenance is required for graph reuse")
-        fragments = []
-        for fragment_id, artifact_id in sorted(certificate.source_fragment_refs.items()):
-            fragment = _resolve_typed_source(
-                ctx,
-                artifact_id,
-                kind="ir.scm_fragment",
-                model=SCMFragment,
-            )
-            if fragment.fragment_id != fragment_id:
-                raise ValueError("Composition source fragment identity differs from its CAS body")
-            fragments.append(fragment)
-        actual_graph_refs = {
-            fragment.fragment_id: str(fragment.graph_ref) for fragment in fragments
-        }
-        if actual_graph_refs != certificate.source_fragment_graph_refs:
-            raise ValueError("Composition graph sources differ from actual fragment CAS content")
-        fragment_graphs = _load_fragment_graphs(ctx, fragments)
-        alignment_ref = state.artifacts_index.get(ARTIFACT_ALIGNMENT_REPORT_REF)
-        if alignment_ref is None:
-            raise ValueError("Actual alignment report is required for graph reuse")
-        alignment = _resolve_typed_source(
-            ctx,
-            alignment_ref,
-            kind="ir.alignment_report",
-            model=AlignmentReport,
-        )
-        reproduced = ComposeSCMFragments.pure_step(
-            FragmentCompositionData(
-                fragments=fragments,
-                fragment_graphs=fragment_graphs,
-                alignment_report=alignment,
-                interface_mapping=interface_mapping,
-                source_fragment_refs=dict(certificate.source_fragment_refs),
-                source_fragment_graph_refs=actual_graph_refs,
-                metadata={
-                    "alignment_report_ref": str(
-                        _selected_ref(alignment_ref, kind="ir.alignment_report").artifact_id
-                    ),
-                    "interface_mapping_ref": str(
-                        _selected_ref(mapping_ref_payload, kind="ir.interface_mapping").artifact_id
-                    ),
-                },
-                direct_stitch_pairs=_parse_direct_stitch_pairs(
-                    state.params.get("direct_stitch_pairs")
-                ),
-            ),
-            params={},
-        )
-        if reproduced.get("composed_graph") != composed_graph:
-            raise ValueError("Cached graph differs from actual composition source content")
-        expected_certificate = reproduced["composition_certificate"].model_copy(
-            update={
-                "composed_graph_ref": str(
-                    _selected_ref(graph_ref_payload, kind="ir.causal_graph_model").artifact_id
-                )
-            }
-        )
-        # Failure-card refs are persistence outputs: compare their complete bodies.
-        cards = reproduced.get("failure_cards", [])
-        if cards or certificate.failure_card_bundle_ref is not None:
-            if certificate.failure_card_bundle_ref is None:
-                raise ValueError("Actual composition failure-card bundle is missing")
-            bundle = _resolve_typed_source(
-                ctx,
-                certificate.failure_card_bundle_ref,
-                kind="ir.composition_failure_card_bundle",
-                model=CompositionFailureCardBundle,
-            )
-            expected_bundle = CompositionFailureCardBundle(
-                cards=cards,
-                metadata={
-                    "composition_status": expected_certificate.status,
-                    "structure_status": expected_certificate.structure_status,
-                    "review_status": expected_certificate.review_status,
-                    "source_fragment_ids": sorted(fragment.fragment_id for fragment in fragments),
-                },
-            )
-            if bundle != expected_bundle:
-                raise ValueError("Cached failure cards differ from actual composition result")
-        # Only query caches and the separately validated persistence pointer are
-        # operational. All producer semantics, source refs and metadata must agree.
-        if _composition_source_basis(certificate) != _composition_source_basis(
-            expected_certificate
-        ):
-            raise ValueError("Cached certificate differs from actual composition result")
-        if expected_certificate.status == "broken":
-            raise ValueError("Actual composition result refuses graph admission")
-        # Evaluate fresh: an old operational query cache is not source authority.
-        certificate = expected_certificate.model_copy(
-            update={
-                "failure_card_bundle_ref": certificate.failure_card_bundle_ref,
-            }
-        )
-        _validate_reconciliation_profile(composed_graph)
+        replay = _replay_selected_composition(ctx, state, graph_ref_payload)
+        composed_graph = replay.graph
+        certificate = replay.certificate
+        fragments = replay.fragments
+        fragment_graphs = replay.fragment_graphs
+        interface_mapping = replay.interface_mapping
+        reproduced = replay.result
     except _RECONCILE_LOAD_ERRORS as exc:
         return NodeOutcome(
             status="fail",
@@ -1261,4 +1374,4 @@ def _phase2_missing_input_blocker(
     )
 
 
-__all__ = ["ReconcileCausalGraphNode"]
+__all__ = ["ReconcileCausalGraphNode", "selected_graph_source_matches"]

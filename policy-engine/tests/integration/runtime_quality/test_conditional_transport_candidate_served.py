@@ -35,7 +35,6 @@ from polisyos.ir.analytics.causal_graph import (
     CausalGraphModel,
     EdgeMark,
     GraphType,
-    persist_causal_graph_model,
 )
 from polisyos.ir.analytics.context import ContextProfile, IncomeLevel
 from polisyos.ir.analytics.transportability import (
@@ -63,6 +62,9 @@ from polisyos.scientist.orchestration.engine.registry import NodeRegistry
 from polisyos.scientist.orchestration.engine.state import ExperimentState
 from polisyos.scientist.orchestration.engine.workflow_spec import NodeInvocation, WorkflowSpec
 from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
+from tests._helpers.causal_graph_sources import (
+    persist_identity_reconciliation as _persist_identity_reconciliation,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -379,11 +381,7 @@ def test_real_transport_candidate_is_freshly_served_only_for_verified_review_sco
             _source_report(),
             return_selected_profile=True,
         )
-        graph_ref = persist_causal_graph_model(
-            ir_store,
-            _source_graph(),
-            return_selected_profile=True,
-        )
+        graph_ref = _persist_identity_reconciliation(ir_store, _source_graph())
 
     analyst_token = uuid.uuid4().hex
     viewer_token = uuid.uuid4().hex
@@ -1379,11 +1377,7 @@ def test_real_transport_candidate_is_freshly_served_only_for_verified_review_sco
             .model_dump(mode="json")
         )
         with tenant_scope(None, tenant_id=tenant_id, cell_id=cell.cell_id):
-            alternate_graph_ref = persist_causal_graph_model(
-                ir_store,
-                alternate_graph,
-                return_selected_profile=True,
-            )
+            alternate_graph_ref = _persist_identity_reconciliation(ir_store, alternate_graph)
         alternate_input_state_ref = _persist_input_state_variant(
             selected_input_state,
             input_state_manifest,

@@ -68,7 +68,6 @@ from polisyos.foundry.methods.catalog.causal.transport_engine import (
 from polisyos.foundry.methods.causal import (
     Y0_SURROGATE_DATA_PROFILE_ABSENT,
 )
-from polisyos.ir.analytics import causal_graph_reconciliation_source_matches
 from polisyos.ir.analytics.causal import (
     CausalEffectReport,
     load_causal_effect_report,
@@ -127,9 +126,12 @@ from polisyos.scientist.nodes.builtins import errors as node_errors
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_CAUSAL_CAPABILITY_CONTRACT_REF,
     ARTIFACT_CAUSAL_ENSEMBLE_REF,
+    ARTIFACT_CAUSAL_QUERY_RESULT_REF,
     ARTIFACT_CAUSAL_REPORT_REF,
     ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF,
+    ARTIFACT_STRUCTURAL_CAUSAL_MODEL_SPEC_REF,
     ARTIFACT_TRANSPORTABILITY_RESULT_REF,
+    COMPOSITION_SOURCE_STATE_READS,
 )
 
 if TYPE_CHECKING:
@@ -2494,8 +2496,13 @@ _SPEC = NodeSpec(
         "params.skg_index_dir",
         f"artifacts_index.{ARTIFACT_CAUSAL_REPORT_REF}",
         f"artifacts_index.{ARTIFACT_CAUSAL_CAPABILITY_CONTRACT_REF}",
+        "params.causal_ensemble_members",
+        "params.causal_query",
+        f"artifacts_index.{ARTIFACT_STRUCTURAL_CAUSAL_MODEL_SPEC_REF}",
+        f"artifacts_index.{ARTIFACT_CAUSAL_QUERY_RESULT_REF}",
         f"artifacts_index.{ARTIFACT_CAUSAL_ENSEMBLE_REF}",
         f"artifacts_index.{ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF}",
+        *COMPOSITION_SOURCE_STATE_READS,
     ],
     state_writes=[
         "causal_capability_contract_ref",
@@ -3200,18 +3207,6 @@ class RunTransportabilityNode:
                 ],
             )
 
-        graph_ref = graph_source[0] if graph_source is not None else None
-        if graph_ref is None or not causal_graph_reconciliation_source_matches(
-            _ensure_ir_artifact_store(ctx.store), graph_ref, graph
-        ):
-            return _invalid_transport_input_outcome(
-                state,
-                InvalidTransportInput(
-                    "selected causal graph cycle reconciliation source comparison failed; "
-                    "transport inference is not established"
-                ),
-            )
-
         try:
             resolved_inputs = _resolve_transport_execution_inputs(
                 state,
@@ -3221,6 +3216,53 @@ class RunTransportabilityNode:
             )
         except InvalidTransportInput as exc:
             return _invalid_transport_input_outcome(state, exc)
+
+        graph_ref = graph_source[0] if graph_source is not None else None
+        graph_source_matches = False
+        if graph_ref is not None:
+            if graph.discovery_method == "ensemble_consensus":
+                from polisyos.scientist.nodes.builtins.causal.run_causal_ensemble import (
+                    selected_consensus_matches,
+                )
+
+                graph_source_matches = selected_consensus_matches(ctx, state, graph_ref, graph)
+            else:
+                from polisyos.scientist.nodes.builtins.causal.reconcile_causal_graph import (
+                    selected_graph_source_matches,
+                )
+
+                graph_source_matches = selected_graph_source_matches(ctx, state, graph_ref, graph)
+        if graph_ref is None or not graph_source_matches:
+            # A declared reconciliation whose parent cannot reproduce it is invalid
+            # input. A missing independent grounding is instead a scoped refusal.
+            if graph.reconciliation_is_limited() or (
+                graph_ref is not None
+                and any(
+                    edge.role == "data_graph" for edge in ctx.store.get_manifest(graph_ref).inputs
+                )
+            ):
+                return _invalid_transport_input_outcome(
+                    state,
+                    InvalidTransportInput(
+                        "selected causal graph cycle reconciliation source comparison failed; "
+                        "transport inference is not established"
+                    ),
+                )
+            if candidate_request is not None:
+                return _candidate_missing_input_outcome(
+                    state,
+                    "selected causal graph with verified source provenance",
+                )
+            return _unverified_graph_source_outcome(
+                ctx=ctx,
+                state=state,
+                report_ref=report_ref,
+                causal_report=causal_report,
+                graph_ref=graph_ref,
+                source_context=source_context,
+                target_context=target_context,
+            )
+
         treatment = resolved_inputs.query_treatment
         outcome = resolved_inputs.query_outcome
         policy_spec = resolved_inputs.policy_spec
@@ -3510,6 +3552,130 @@ class RunTransportabilityNode:
         )
 
 
+def _unverified_graph_source_outcome(
+    *,
+    ctx: ExecutionContext,
+    state: ExperimentState,
+    report_ref: CausalEffectReportRef,
+    causal_report: CausalEffectReport,
+    graph_ref: CausalGraphModelRef | None,
+    source_context: ContextProfile,
+    target_context: ContextProfile,
+) -> NodeOutcome:
+    """Persist an honest refusal without calculating from an unverified graph."""
+    graph_reason = "selected_causal_graph_source_comparison_failed"
+    graph_message = (
+        "Selected graph lineage is not established; transport calculations were not run."
+    )
+    graph_refusal: dict[str, str | None] = {
+        "code": graph_reason,
+        "status": "verification_missing",
+        "artifact_id": str(graph_ref.artifact_id) if graph_ref is not None else None,
+        "manifest_profile_sha256": (
+            graph_ref.manifest_profile_sha256 if graph_ref is not None else None
+        ),
+    }
+    graph_inputs = (
+        [
+            InputRef(
+                artifact_id=graph_ref.artifact_id,
+                role="unverified_selected_causal_graph",
+                manifest_profile_sha256=graph_ref.manifest_profile_sha256,
+            )
+        ]
+        if graph_ref is not None
+        else []
+    )
+    candidate = state.params.get("policy_spec")
+    if candidate is not None and not isinstance(candidate, Mapping):
+        return _invalid_transport_input_outcome(
+            state,
+            InvalidTransportInput("params.policy_spec must be an object when supplied"),
+        )
+    policy_spec = dict(candidate) if isinstance(candidate, Mapping) else {}
+    try:
+        legal_kg_db_path = _coerce_path(
+            state.params.get("legal_kg_db_path"),
+            field="params.legal_kg_db_path",
+        )
+        evaluate_transport_constraints(
+            jurisdiction=target_context.context_id,
+            policy_domain=str(policy_spec.get("domain", "")),
+            policy_spec=policy_spec,
+            legal_kg_db_path=legal_kg_db_path,
+        )
+    except LegalSourceRelationVerificationMissingError as exc:
+        refusal = exc.refusal
+        message = (
+            "Transport remains unsupported: legal source relation verification is missing, "
+            "and the selected causal graph source is also unverified. No transport calculation ran."
+        )
+        base_result = _build_blocking_transportability_result(
+            state=state,
+            reason=refusal.code,
+            message=message,
+            causal_report=causal_report,
+            source_context=source_context,
+            target_context=target_context,
+        )
+        transport_result = base_result.model_copy(
+            update={
+                "identification_engine": "legal_source_relation_gate",
+                "identification_trace": [
+                    "legal_source_relation:verification_missing",
+                    "selected_causal_graph_source:verification_missing",
+                ],
+                "unsupported_cases": [refusal.code, graph_reason],
+                "expert_review_reasons": [refusal.code, graph_reason],
+                "warnings": [
+                    "Legal transport authority is unavailable until the complete "
+                    "claim-to-source relation is independently verified.",
+                    graph_message,
+                ],
+                "metadata": {
+                    **base_result.metadata,
+                    "legal_source_relation_refusal": refusal.to_payload(),
+                    "graph_source_provenance_refusal": graph_refusal,
+                },
+                "notes": [
+                    "Legal relation verification is not established.",
+                    graph_message,
+                ],
+            }
+        )
+        return _persist_blocking_transportability_result(
+            ctx=ctx,
+            state=state,
+            reason=refusal.code,
+            message=message,
+            causal_report=causal_report,
+            report_ref=report_ref,
+            source_context=source_context,
+            target_context=target_context,
+            result_override=transport_result,
+            additional_input_refs=graph_inputs,
+        )
+    except InvalidTransportInput as exc:
+        return _invalid_transport_input_outcome(state, exc)
+    except (OSError, RuntimeError, TypeError, ValueError) as exc:
+        return _invalid_transport_input_outcome(
+            state,
+            InvalidTransportInput(f"could not independently establish legal refusal: {exc}"),
+        )
+
+    return _persist_blocking_transportability_result(
+        ctx=ctx,
+        state=state,
+        reason=graph_reason,
+        message=graph_message,
+        causal_report=causal_report,
+        report_ref=report_ref,
+        source_context=source_context,
+        target_context=target_context,
+        additional_input_refs=graph_inputs,
+    )
+
+
 def _persist_blocking_transportability_result(
     *,
     ctx: ExecutionContext,
@@ -3520,6 +3686,8 @@ def _persist_blocking_transportability_result(
     report_ref: CausalEffectReportRef | None = None,
     source_context: ContextProfile | None = None,
     target_context: ContextProfile | None = None,
+    result_override: TransportabilityResult | None = None,
+    additional_input_refs: list[InputRef] | None = None,
 ) -> NodeOutcome:
     capability_contract, capability_ref = _resolve_or_build_capability_contract(ctx, state)
     input_refs: list[InputRef] = []
@@ -3531,14 +3699,19 @@ def _persist_blocking_transportability_result(
                 manifest_profile_sha256=report_ref.manifest_profile_sha256,
             )
         )
+    input_refs.extend(additional_input_refs or [])
 
-    transport_result = _build_blocking_transportability_result(
-        state=state,
-        reason=reason,
-        message=message,
-        causal_report=causal_report,
-        source_context=source_context,
-        target_context=target_context,
+    transport_result = (
+        result_override
+        if result_override is not None
+        else _build_blocking_transportability_result(
+            state=state,
+            reason=reason,
+            message=message,
+            causal_report=causal_report,
+            source_context=source_context,
+            target_context=target_context,
+        )
     ).model_copy(update={"schema_version": "2.2"})
     transport_ref = persist_transportability_result(
         _ensure_ir_artifact_store(ctx.store),

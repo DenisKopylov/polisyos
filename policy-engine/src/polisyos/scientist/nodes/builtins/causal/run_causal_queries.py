@@ -148,16 +148,12 @@ def _append_input_ref(
     refs.append(input_ref_from_artifact_ref(artifact_ref, role=role))
 
 
-def _load_bound_query_result(
-    ctx: ExecutionContext,
-    result: Any,
-    query: CausalQuery,
-    scm_ref: ArtifactRef,
-) -> CausalQueryResult:
-    """Reconcile the complete job projection and requested query against actual CAS."""
+def _read_query_source(
+    ctx: ExecutionContext, ref: ArtifactRef, scm_ref: ArtifactRef
+) -> tuple[dict[str, Any], bytes]:
+    """Reopen a method result under its exact schema and selected structural input."""
     from polisyos.core.artifacts import load_core_json_artifact
 
-    ref = result.method_result_ref
     if not isinstance(ref, ArtifactRef):
         raise ValueError("causal query method_result_ref is required")
     manifest = ctx.store.get_manifest(ref)
@@ -181,16 +177,13 @@ def _load_bound_query_result(
         raise ValueError("causal query method result lacks original SCM input binding")
     source_bytes = ctx.store.get_bytes(ref)
     payload = load_core_json_artifact(ctx.store, ref, raw_payload_bytes=source_bytes)
-    if not isinstance(payload, dict) or not isinstance(result.final_state, dict):
+    if not isinstance(payload, dict):
         raise ValueError("causal query method result must be an object")
-    # Use the same complete runtime-to-JSON projection as the canonical job writer.
-    # This includes draws, both aliases, metadata, envelopes and ancillary outputs.
-    peer_bytes = canon.to_canonical_bytes(
-        serialization.to_python_data(result.final_state, sort_keys=True),
-        canon.CanonSpec(forbid_floats=False),
-    )
-    if peer_bytes != source_bytes:
-        raise ValueError("causal query peer output differs from canonical method-result payload")
+    return payload, source_bytes
+
+
+def _validated_query_result(payload: dict[str, Any], query: CausalQuery) -> CausalQueryResult:
+    """Require both result aliases to represent the requested causal query."""
     if "causal_query_result" not in payload or "query_result" not in payload:
         raise ValueError("causal query output requires canonical and historical result aliases")
     canonical = CausalQueryResult.model_validate(payload["causal_query_result"])
@@ -200,6 +193,27 @@ def _load_bound_query_result(
     if canonical.query.model_dump(mode="json") != query.model_dump(mode="json"):
         raise ValueError("causal query result does not match original requested query")
     return canonical
+
+
+def _load_bound_query_result(
+    ctx: ExecutionContext,
+    result: Any,
+    query: CausalQuery,
+    scm_ref: ArtifactRef,
+) -> CausalQueryResult:
+    """Reconcile the complete job projection and requested query against actual CAS."""
+    payload, source_bytes = _read_query_source(ctx, result.method_result_ref, scm_ref)
+    if not isinstance(result.final_state, dict):
+        raise ValueError("causal query method result must be an object")
+    # Use the same complete runtime-to-JSON projection as the canonical job writer.
+    # This includes draws, both aliases, metadata, envelopes and ancillary outputs.
+    peer_bytes = canon.to_canonical_bytes(
+        serialization.to_python_data(result.final_state, sort_keys=True),
+        canon.CanonSpec(forbid_floats=False),
+    )
+    if peer_bytes != source_bytes:
+        raise ValueError("causal query peer output differs from canonical method-result payload")
+    return _validated_query_result(payload, query)
 
 
 @dataclass(frozen=True)

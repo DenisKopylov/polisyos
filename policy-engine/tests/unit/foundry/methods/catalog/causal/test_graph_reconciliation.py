@@ -62,6 +62,10 @@ from polisyos.ir.analytics.literature import (
     persist_literature_causal_prior,
 )
 from polisyos.ir.analytics.mgraph import MissingnessKind, build_mgraph
+from polisyos.ir.analytics.structural_causal_model import (
+    StructuralCausalModelSpec,
+    persist_structural_causal_model_spec,
+)
 from polisyos.ir.artifacts import ArtifactID, InputRef
 from polisyos.ir.registry.refs import CausalGraphModelRef, LatentBridgeHypothesisRef
 from polisyos.scientist.cross_graph.compiler import (
@@ -468,6 +472,97 @@ def test_source_reconciliation_match_survives_serialization_and_detects_removed_
 
     assert loaded_complete.metadata == {}
     assert causal_graph_reconciliation_source_matches(store, complete_ref, loaded_complete)
+
+
+def test_source_reconciliation_requires_exact_selected_scm_parent_for_embedded_graph(
+    tmp_path,
+) -> None:
+    store = _ensure_ir_artifact_store(FileSystemCAS(tmp_path))
+    source_graph = _graph(["A", "B"], [], graph_type=GraphType.DAG).model_copy(
+        update={"discovery_method": "pc"}
+    )
+    scm_ref = persist_structural_causal_model_spec(
+        store,
+        StructuralCausalModelSpec(
+            graph=source_graph,
+            fit_method="manual",
+        ),
+    )
+    scm_input = input_ref_from_artifact_ref(
+        ArtifactRef.model_validate(scm_ref.model_dump(mode="json")),
+        role="member_0.scm",
+    )
+
+    exact_graph = CausalGraphModel.model_validate(source_graph.model_dump(mode="json"))
+    exact_ref = persist_causal_graph_model(
+        store,
+        exact_graph,
+        inputs=[scm_input],
+        return_selected_profile=True,
+    )
+    assert causal_graph_reconciliation_source_matches(store, exact_ref, exact_graph)
+
+    unbound_ref = persist_causal_graph_model(
+        store,
+        exact_graph,
+        return_selected_profile=True,
+    )
+    assert not causal_graph_reconciliation_source_matches(store, unbound_ref, exact_graph)
+
+    unselected_scm_input = InputRef(artifact_id=scm_ref.artifact_id, role="member_0.scm")
+    unselected_ref = persist_causal_graph_model(
+        store,
+        exact_graph,
+        inputs=[unselected_scm_input],
+        return_selected_profile=True,
+    )
+    assert not causal_graph_reconciliation_source_matches(store, unselected_ref, exact_graph)
+
+    changed_profile_input = InputRef(
+        artifact_id=scm_ref.artifact_id,
+        role="member_0.scm",
+        manifest_profile_sha256=f"sha256:{'0' * 64}",
+    )
+    changed_profile_graph_ref = persist_causal_graph_model(
+        store,
+        exact_graph,
+        inputs=[changed_profile_input],
+        return_selected_profile=True,
+    )
+    assert not causal_graph_reconciliation_source_matches(
+        store, changed_profile_graph_ref, exact_graph
+    )
+
+    substituted_graph = _graph(
+        ["A", "B"],
+        [CausalEdge(src="B", dst="A")],
+        graph_type=GraphType.DAG,
+    )
+    substituted_ref = persist_causal_graph_model(
+        store,
+        substituted_graph,
+        inputs=[scm_input],
+        return_selected_profile=True,
+    )
+    assert not causal_graph_reconciliation_source_matches(store, substituted_ref, substituted_graph)
+
+    generated_scm = StructuralCausalModelSpec(
+        graph=source_graph.model_copy(update={"discovery_method": "ensemble_consensus"}),
+        fit_method="manual",
+    )
+    generated_scm_ref = persist_structural_causal_model_spec(store, generated_scm)
+    generated_input = input_ref_from_artifact_ref(
+        ArtifactRef.model_validate(generated_scm_ref.model_dump(mode="json")),
+        role="member_0.scm",
+    )
+    generated_graph = CausalGraphModel.model_validate(generated_scm.graph.model_dump(mode="json"))
+    generated_ref = persist_causal_graph_model(
+        store,
+        generated_graph,
+        inputs=[generated_input],
+        return_selected_profile=True,
+    )
+    assert not causal_graph_reconciliation_source_matches(store, generated_ref, generated_graph)
 
 
 def test_source_reconciliation_canonicalizes_endpoint_marks_without_reversing_meaning(

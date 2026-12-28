@@ -45,6 +45,9 @@ from polisyos.scientist.nodes.builtins.state_keys import (
 )
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.state import ExperimentState
+from tests._helpers.causal_graph_sources import (
+    persist_identity_reconciliation as _persist_source_bound_graph,
+)
 
 
 def _build_ctx(tmp_path, *, run_id: str) -> ExecutionContext:
@@ -72,21 +75,6 @@ def _graph() -> CausalGraphModel:
             CausalEdge(src="C", dst="C_star"),
             CausalEdge(src="X", dst="Y"),
         ],
-    )
-
-
-def _persist_source_bound_graph(store, graph: CausalGraphModel) -> CausalGraphModelRef:
-    source_ref = persist_causal_graph_model(store, graph, return_selected_profile=True)
-    return persist_causal_graph_model(
-        store,
-        CausalGraphModel.model_validate(graph.model_dump(mode="json")),
-        inputs=[
-            input_ref_from_artifact_ref(
-                ArtifactRef.model_validate(source_ref.model_dump(mode="json")),
-                role="data_graph",
-            )
-        ],
-        return_selected_profile=True,
     )
 
 

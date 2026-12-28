@@ -87,6 +87,7 @@ from polisyos.scientist.nodes.builtins.state_keys import (
 )
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.state import ExperimentState
+from tests._helpers.causal_graph_sources import persist_identity_reconciliation
 from tests._helpers.legal_corpus_review import LegalCorpusSourceFixture
 
 _Y0_INSTALLED = importlib.util.find_spec("y0") is not None
@@ -265,7 +266,9 @@ def test_run_transportability_rejects_degraded_transport_outside_dev(
 ) -> None:
     ctx = _build_ctx(tmp_path, run_id=f"R_transport_strict_{execution_profile}")
     report_ref = persist_causal_effect_report(_ensure_ir_artifact_store(ctx.store), _base_report())
-    graph_ref = persist_causal_graph_model(_ensure_ir_artifact_store(ctx.store), _mediator_graph())
+    graph_ref = persist_identity_reconciliation(
+        _ensure_ir_artifact_store(ctx.store), _mediator_graph()
+    )
     profile = {"context_id": "DE", "income_level": "high", "institutional_quality": 0.8}
     state = ExperimentState(
         run_id=f"R_transport_strict_{execution_profile}",
@@ -544,6 +547,16 @@ def test_run_transportability_node_updates_causal_report(tmp_path) -> None:
         "code": "legal_source_relation_verification_not_established",
         "status": "verification_missing",
     }
+    assert persisted_transport.metadata["graph_source_provenance_refusal"]["code"] == (
+        "selected_causal_graph_source_comparison_failed"
+    )
+    assert persisted_transport.unsupported_cases == [
+        "legal_source_relation_verification_not_established",
+        "selected_causal_graph_source_comparison_failed",
+    ]
+    assert persisted_transport.id_confidence_under_pag is None
+    assert persisted_transport.final_confidence == 0.0
+    assert persisted_transport.feasible is False
     updated_ref = outcome.state.artifacts_index[ARTIFACT_CAUSAL_REPORT_REF]
     updated = load_causal_effect_report(_ensure_ir_artifact_store(ctx.store), updated_ref)
     assert updated.transport_result is not None
@@ -557,7 +570,9 @@ def test_run_transportability_node_updates_causal_report(tmp_path) -> None:
 def test_run_transportability_node_applies_store_backed_blocked_privacy_gate(tmp_path) -> None:
     ctx = _build_ctx(tmp_path, run_id="R_transport_privacy_blocked")
     report_ref = persist_causal_effect_report(_ensure_ir_artifact_store(ctx.store), _base_report())
-    graph_ref = persist_causal_graph_model(_ensure_ir_artifact_store(ctx.store), _mediator_graph())
+    graph_ref = persist_identity_reconciliation(
+        _ensure_ir_artifact_store(ctx.store), _mediator_graph()
+    )
 
     profile = {"context_id": "DE", "income_level": "high", "institutional_quality": 0.8}
     state = ExperimentState(
@@ -986,7 +1001,9 @@ def test_node_forwards_solver_inputs_after_explicit_test_only_legal_boundary(
     )
     ctx = _build_ctx(tmp_path, run_id=f"R_transport_solver_mode_{solver_mode}")
     report_ref = persist_causal_effect_report(_ensure_ir_artifact_store(ctx.store), _base_report())
-    graph_ref = persist_causal_graph_model(_ensure_ir_artifact_store(ctx.store), _mediator_graph())
+    graph_ref = persist_identity_reconciliation(
+        _ensure_ir_artifact_store(ctx.store), _mediator_graph()
+    )
 
     profile = {"context_id": "DE", "income_level": "high", "institutional_quality": 0.8}
     state = ExperimentState(

@@ -118,6 +118,15 @@ ARTIFACT_ALIGNMENT_REPORT_REF = "alignment_report_ref"
 ARTIFACT_INTERFACE_MAPPING_REF = "interface_mapping_ref"
 ARTIFACT_COMPOSITION_CERTIFICATE_REF = "composition_certificate_ref"
 ARTIFACT_COMPOSITION_FAILURE_CARD_BUNDLE_REF = "composition_failure_card_bundle_ref"
+
+# A composed graph is reusable only with the exact source basis of the composition.
+COMPOSITION_SOURCE_STATE_READS = (
+    f"artifacts_index.{ARTIFACT_ALIGNMENT_REPORT_REF}",
+    f"artifacts_index.{ARTIFACT_INTERFACE_MAPPING_REF}",
+    f"artifacts_index.{ARTIFACT_COMPOSITION_CERTIFICATE_REF}",
+    "params.direct_stitch_pairs",
+)
+
 ARTIFACT_CONTEXT_ADAPTIVE_PARAMETER_BUNDLE_REF = "context_adaptive_parameter_bundle_ref"
 ARTIFACT_CROSS_GRAPH_EVIDENCE_PROFILE_REF = "cross_graph_evidence_profile_ref"
 ARTIFACT_ABM_ALIGNMENT_REPORT_REF = "abm_alignment_report_ref"
@@ -194,6 +203,7 @@ __all__ = [
     "ARTIFACT_CLAIMS_REF",
     "ARTIFACT_COMPOSITION_CERTIFICATE_REF",
     "ARTIFACT_COMPOSITION_FAILURE_CARD_BUNDLE_REF",
+    "COMPOSITION_SOURCE_STATE_READS",
     "ARTIFACT_CONSTRAINT_REPORT_REF",
     "ARTIFACT_CONSTRAINT_SATISFACTION_REPORT_REF",
     "ARTIFACT_CONTINUOUS_GOVERNANCE_REPORT_REF",

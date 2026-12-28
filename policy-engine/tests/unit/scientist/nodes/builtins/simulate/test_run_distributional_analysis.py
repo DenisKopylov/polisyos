@@ -40,7 +40,6 @@ from polisyos.ir.analytics.causal_graph import (
     CausalGraphModel,
     EdgeMark,
     GraphType,
-    persist_causal_graph_model,
 )
 from polisyos.ir.analytics.distributional import (
     CohortDimension,
@@ -87,6 +86,7 @@ from polisyos.scientist.orchestration.engine.protocol import NodeOutcome
 from polisyos.scientist.orchestration.engine.registry import NodeRegistry
 from polisyos.scientist.orchestration.engine.state import ExperimentState
 from polisyos.scientist.orchestration.engine.workflow_spec import NodeInvocation, WorkflowSpec
+from tests._helpers.causal_graph_sources import persist_identity_reconciliation
 from tests._helpers.program_graph_tax_subsidy_input import (
     prepare_program_graph_tax_subsidy_input_case,
 )
@@ -890,7 +890,7 @@ def test_uses_proof_kernel_for_distribution_law_when_graph_and_treatment_availab
         simulated_ref=simulated_ref,
         artifact_ref_factory=artifact_ref_factory,
     )
-    graph_ref = persist_causal_graph_model(
+    graph_ref = persist_identity_reconciliation(
         _ensure_ir_artifact_store(cas_store),
         CausalGraphModel(
             graph_type=GraphType.DAG,

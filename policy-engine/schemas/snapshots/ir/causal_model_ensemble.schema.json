@@ -68,7 +68,10 @@
     },
     "schema_version": {
       "default": "1.0",
-      "pattern": "^\\d+\\.\\d+$",
+      "enum": [
+        "1.0",
+        "2.0"
+      ],
       "title": "Schema Version",
       "type": "string"
     }

@@ -252,7 +252,13 @@ def test_run_causal_ensemble_node_persists_ensemble_and_dual_writes_envelope(tmp
     ).nodes == ["X", "Y"]
 
 
-def test_run_causal_ensemble_node_applies_budget_cap_10(tmp_path) -> None:
+def test_ensemble_refuses_incomplete_comparison_then_reopens_all_members(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from polisyos.ir.analytics.uncertainty import load_uncertainty_envelope
+
+    setting = "POLISYOS_SCIENTIST_CAUSAL_ENSEMBLE_MAX_MEMBERS"
+    monkeypatch.delenv(setting, raising=False)
     ctx = _build_ctx(tmp_path, run_id="R_ensemble_cap")
     base_graph = CausalGraphModel(
         graph_type=GraphType.DAG,
@@ -288,15 +294,54 @@ def test_run_causal_ensemble_node_applies_budget_cap_10(tmp_path) -> None:
         },
     )
 
+    # A request cannot raise the operator's capacity, even by supplying a large hint.
+    state.params["causal_ensemble_member_limit"] = {"effective": 99}
+    refused = RunCausalEnsembleNode().execute(ctx, state)
+    assert refused.status == "fail"
+    assert refused.error is not None
+    assert refused.error.details["member_limit"]["requested"] == len(members)
+    assert refused.error.details["member_limit"]["effective"] == 10
+    assert not refused.artifacts
+    assert ARTIFACT_CAUSAL_ENSEMBLE_REF not in refused.state.artifacts_index
+    monkeypatch.setenv(setting, "not-a-number")
+    invalid = RunCausalEnsembleNode().execute(ctx, state)
+    assert invalid.status == "fail" and not invalid.artifacts
+    monkeypatch.setenv(setting, "12")
+    zero = state.model_copy(deep=True)
+    for member in zero.params["causal_ensemble_members"]:
+        member["explicit_weight"] = 0.0
+    invalid_vote = RunCausalEnsembleNode().execute(ctx, zero)
+    assert invalid_vote.status == "fail" and not invalid_vote.artifacts
+    assert invalid_vote.error is not None and "positive total" in invalid_vote.error.message
     outcome = RunCausalEnsembleNode().execute(ctx, state)
     assert outcome.status == "ok", outcome.error
     ensemble = load_causal_model_ensemble(
         _ensure_ir_artifact_store(ctx.store),
         outcome.state.artifacts_index[ARTIFACT_CAUSAL_ENSEMBLE_REF],
     )
-    assert len(ensemble.members) == 10
-    assert "deterministic cap applied" in str(
-        outcome.state.params.get("causal_ensemble_warning", "")
+    assert len(ensemble.members) == len(members)
+    assert ensemble.schema_version == "2.0"
+    assert [m.discovery_method for m in ensemble.members] == [f"m{i}" for i in range(12)]
+    assert outcome.state.params["causal_ensemble_member_count"] == 12
+    receipt = outcome.state.params["causal_ensemble_member_limit"]
+    assert receipt["requested"] == receipt["effective"] == 12
+    envelope = load_uncertainty_envelope(
+        _ensure_ir_artifact_store(ctx.store),
+        outcome.state.artifacts_index[ARTIFACT_CAUSAL_ENSEMBLE_ENVELOPE_REF],
+    )
+    assert envelope.metadata["member_limit"] == receipt
+    assert len(envelope.metadata["member_semantics"]) == 12
+    assert (
+        len(
+            [
+                item
+                for item in ctx.store.get_manifest(
+                    outcome.state.artifacts_index[ARTIFACT_CAUSAL_ENSEMBLE_REF]
+                ).inputs
+                if item.role.endswith(".graph_ref")
+            ]
+        )
+        == 12
     )
 
 
@@ -379,3 +424,61 @@ def test_run_causal_ensemble_node_builds_consensus_graph_from_three_members(tmp_
     consensus_graph = load_causal_graph_model(_ensure_ir_artifact_store(ctx.store), consensus_ref)
     consensus_edges = {(edge.src, edge.dst) for edge in consensus_graph.edges}
     assert consensus_edges == {("X", "M"), ("M", "Y"), ("X", "Y")}
+
+    from polisyos.ir.analytics.causal_ensemble import persist_causal_model_ensemble
+    from polisyos.scientist.nodes.builtins.causal.run_causal_ensemble import (
+        selected_consensus_matches,
+    )
+
+    selected_ensemble = outcome.state.artifacts_index[ARTIFACT_CAUSAL_ENSEMBLE_REF]
+    inputs = ctx.store.get_manifest(selected_ensemble).inputs
+    (consensus_edge,) = (edge for edge in inputs if edge.role == "consensus_graph_ref")
+    selected_graph = consensus_ref.model_copy(
+        update={"manifest_profile_sha256": consensus_edge.manifest_profile_sha256}
+    )
+    assert selected_consensus_matches(ctx, outcome.state, selected_graph, consensus_graph)
+    requested = outcome.state.params["causal_ensemble_members"]
+    for changed_request in (
+        [],
+        requested[::-1],
+        [requested[1], *requested[1:]],
+        [dict(requested[0], explicit_weight=0.1), *requested[1:]],
+    ):
+        stale = outcome.state.model_copy(deep=True)
+        stale.params["causal_ensemble_members"] = changed_request
+        assert not selected_consensus_matches(ctx, stale, selected_graph, consensus_graph)
+    assert (
+        RunCausalEnsembleNode()
+        .execute(
+            ctx,
+            state.model_copy(update={"params": {**state.params, "causal_ensemble_members": []}}),
+        )
+        .status
+        == "fail"
+    )
+    assert not selected_consensus_matches(ctx, outcome.state, consensus_ref, consensus_graph)
+    changed = consensus_graph.model_copy(update={"edges": consensus_graph.edges[:-1]})
+    assert not selected_consensus_matches(ctx, outcome.state, selected_graph, changed)
+
+    # Same ensemble bytes and same majority topology, but a different selected parent.
+    for suffix in ("scm_ref", "method_result", "method_evidence"):
+        (other,) = (edge for edge in inputs if edge.role == f"member_0.{suffix}")
+        swapped = [
+            other.model_copy(update={"role": edge.role})
+            if edge.role == f"member_1.{suffix}"
+            else edge
+            for edge in inputs
+        ]
+        mismatch = persist_causal_model_ensemble(
+            _ensure_ir_artifact_store(ctx.store), ensemble, inputs=swapped
+        )
+        assert str(mismatch.artifact_id) == str(selected_ensemble.artifact_id)
+        assert mismatch.manifest_profile_sha256 != selected_ensemble.manifest_profile_sha256
+        rebound = outcome.state.model_copy(deep=True)
+        rebound.artifacts_index[ARTIFACT_CAUSAL_ENSEMBLE_REF] = ArtifactRef.model_validate(
+            mismatch.model_dump(mode="json")
+        )
+        assert not selected_consensus_matches(ctx, rebound, selected_graph, consensus_graph)
+    changed_query = outcome.state.model_copy(deep=True)
+    changed_query.params["causal_query"]["treatment_value"] = 2.0
+    assert not selected_consensus_matches(ctx, changed_query, selected_graph, consensus_graph)

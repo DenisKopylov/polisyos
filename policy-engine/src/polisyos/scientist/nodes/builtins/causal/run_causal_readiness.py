@@ -23,7 +23,6 @@ from polisyos.core.artifacts import (
 )
 from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.core.components import Capability, ComponentId, ComponentKind, ComponentMetadata
-from polisyos.ir.analytics import causal_graph_reconciliation_source_matches
 from polisyos.ir.analytics.causal_graph import load_causal_graph_model
 from polisyos.ir.observation.bundles import (
     CounterfactualCheckBundle,
@@ -50,12 +49,16 @@ from polisyos.scientist.methods.causal.readiness import (
     build_interference_readiness_entries,
 )
 from polisyos.scientist.nodes.builtins import errors as node_errors
+from polisyos.scientist.nodes.builtins.causal.reconcile_causal_graph import (
+    selected_graph_source_matches,
+)
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_CAUSAL_READINESS_BUNDLE_REF,
     ARTIFACT_CAUSAL_REPORT_REF,
     ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF,
     ARTIFACT_STRATEGIC_RESPONSE_BUNDLE_REF,
     ARTIFACT_TRANSPORTABILITY_RESULT_REF,
+    COMPOSITION_SOURCE_STATE_READS,
 )
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.protocol import (
@@ -83,6 +86,7 @@ _METADATA = ComponentMetadata(
 _SPEC = NodeSpec(
     metadata=_METADATA,
     state_reads=[
+        *COMPOSITION_SOURCE_STATE_READS,
         "run_id",
         "params.proxy_identification_bundle",
         "params.transportability_check_bundle",
@@ -226,7 +230,7 @@ class RunCausalReadinessNode:
                 CausalGraphModelRef.model_validate(graph_ref_payload.model_dump(mode="json")),
             )
             graph = load_causal_graph_model(store, graph_ref)
-            if not causal_graph_reconciliation_source_matches(store, graph_ref, graph):
+            if not selected_graph_source_matches(ctx, state, graph_ref, graph):
                 return NodeOutcome(
                     status="fail",
                     state=state,

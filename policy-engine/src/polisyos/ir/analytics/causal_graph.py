@@ -20,6 +20,7 @@ from typing import (
     NoReturn,
     Protocol,
     Self,
+    cast,
     runtime_checkable,
 )
 
@@ -52,6 +53,13 @@ class _KuzuParameterConnection(Protocol):
     """Parameter-execution subset required by the graph persistence adapter."""
 
     def execute(self, statement: str, parameters: Mapping[str, object], /) -> object: ...
+
+
+class _GraphSourceManifest(Protocol):
+    """Expose exact manifest fields needed by graph source admission."""
+
+    kind: str
+    inputs: Sequence[InputRefLike]
 
 
 @runtime_checkable
@@ -1240,11 +1248,12 @@ def causal_graph_reconciliation_source_matches(
 ) -> bool:
     """Check that a selected graph preserves the edge topology of its data source.
 
-    This verifies reconciliation lineage and source-edge preservation only. It
-    does not prove that the source graph or any causal claim is true. Additional
-    edges require a selected literature-prior input and evidence references;
-    missing lineage, transformed or removed source edges, or an upstream limited
-    result fail closed.
+    This verifies selected source lineage and edge preservation only. A graph
+    embedded in a selected SCM is admitted only when the exact SCM owner artifact
+    reopens and contains the same graph. It does not prove that the source graph
+    or any causal claim is true. Additional edges require a selected literature-
+    prior input and evidence references; missing lineage, transformed or removed
+    source edges, or an upstream limited result fail closed.
 
     Args:
         store: Artifact store used to resolve selected graph profiles and lineage.
@@ -1276,6 +1285,45 @@ def causal_graph_reconciliation_source_matches(
                 mark_src, mark_dst = mark_dst, mark_src
         return src, dst, mark_src.value, mark_dst.value, int(edge.lag or 0)
 
+    def has_exact_scm_parent(
+        selected_manifest: _GraphSourceManifest,
+        selected_graph: CausalGraphModel,
+    ) -> bool:
+        if selected_graph.discovery_method in generated_graph_methods:
+            return False
+        from polisyos.ir.analytics.structural_causal_model import (
+            load_structural_causal_model_spec,
+        )
+        from polisyos.ir.registry.refs import StructuralCausalModelSpecRef
+
+        scm_roles = {
+            "scm_spec",
+            "structural_causal_model_spec",
+        }
+        scm_inputs = [
+            item
+            for item in selected_manifest.inputs
+            if item.role in scm_roles
+            or item.role.endswith(".scm")
+            or item.role.endswith(".scm_ref")
+            or item.role.endswith("_structural_causal_model_spec")
+        ]
+        if len(scm_inputs) != 1 or scm_inputs[0].manifest_profile_sha256 is None:
+            return False
+        scm_input = scm_inputs[0]
+        scm_ref = StructuralCausalModelSpecRef(
+            artifact_id=scm_input.artifact_id,
+            manifest_profile_sha256=scm_input.manifest_profile_sha256,
+        )
+        if store.get_manifest(scm_ref).kind != "ir.structural_causal_model_spec":
+            return False
+        scm = load_structural_causal_model_spec(store, scm_ref)
+        return any(
+            graph_content_sha256(parent_graph) == graph_content_sha256(selected_graph)
+            for parent_graph in (scm.graph, scm.source_graph)
+            if parent_graph is not None
+        )
+
     selected_ref = graph_ref
     selected_graph = graph
     is_root = True
@@ -1301,6 +1349,8 @@ def causal_graph_reconciliation_source_matches(
                 return False
             source_inputs = [item for item in manifest.inputs if item.role == "data_graph"]
             if not source_inputs:
+                if has_exact_scm_parent(cast("_GraphSourceManifest", manifest), selected_graph):
+                    return True
                 return (
                     not is_root and selected_graph.discovery_method not in generated_graph_methods
                 )

@@ -409,10 +409,6 @@ def test_run_causal_ensemble_uses_branch_state_for_success_outputs(
             return_value=None,
         ),
         patch(
-            "polisyos.scientist.nodes.builtins.causal.run_causal_ensemble.load_structural_causal_model_spec",
-            return_value=SimpleNamespace(fit_method="pc"),
-        ),
-        patch(
             "polisyos.scientist.nodes.builtins.causal.run_causal_ensemble._load_graph_for_candidate",
             side_effect=lambda *_args, **_kwargs: (
                 graph_load_result["graph"],
@@ -476,6 +472,7 @@ def test_run_causal_ensemble_uses_branch_state_for_success_outputs(
     assert outcome.status == "ok"
     assert observed["write_paths"] == (
         "params.causal_ensemble_member_count",
+        "params.causal_ensemble_member_limit",
         "params.causal_ensemble_methods",
         "params.causal_ensemble_warning",
         "artifacts_index.causal_ensemble_ref",

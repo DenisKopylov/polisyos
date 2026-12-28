@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Literal
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -31,6 +31,33 @@ from polisyos.ir.model_layer.canon import CanonSpec
 from polisyos.ir.registry.refs import CausalModelEnsembleRef
 
 _CAUSAL_MODEL_ENSEMBLE_SCHEMA_VERSION = "1.0"
+_CAUSAL_MODEL_ENSEMBLE_SCALABLE_SCHEMA_VERSION = "2.0"
+_CAUSAL_MODEL_ENSEMBLE_V1_MEMBER_LIMIT = 10
+CausalModelEnsembleSchemaVersion = Literal["1.0", "2.0"]
+
+
+def causal_model_ensemble_schema_version_for_member_count(
+    member_count: int,
+) -> CausalModelEnsembleSchemaVersion:
+    """Select the smallest supported exact schema for an ensemble size.
+
+    The original 1.0 representation remains canonical through ten members.
+    Larger ensembles use 2.0, whose member count is not capped by the schema.
+
+    Args:
+        member_count: Exact positive native integer member count.
+
+    Returns:
+        The version that must be bound to the ensemble payload and artifact.
+
+    Raises:
+        ValueError: If ``member_count`` is not an exact positive integer.
+    """
+    if type(member_count) is not int or member_count < 1:
+        raise ValueError("member_count must be an exact positive integer")
+    if member_count <= _CAUSAL_MODEL_ENSEMBLE_V1_MEMBER_LIMIT:
+        return _CAUSAL_MODEL_ENSEMBLE_SCHEMA_VERSION
+    return _CAUSAL_MODEL_ENSEMBLE_SCALABLE_SCHEMA_VERSION
 
 
 class EnsembleMember(BaseModel):
@@ -50,7 +77,8 @@ class CausalModelEnsemble(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     SCHEMA_VERSION: ClassVar[str] = _CAUSAL_MODEL_ENSEMBLE_SCHEMA_VERSION
-    schema_version: str = Field(_CAUSAL_MODEL_ENSEMBLE_SCHEMA_VERSION, pattern=r"^\d+\.\d+$")
+    SCALABLE_SCHEMA_VERSION: ClassVar[str] = _CAUSAL_MODEL_ENSEMBLE_SCALABLE_SCHEMA_VERSION
+    schema_version: CausalModelEnsembleSchemaVersion = _CAUSAL_MODEL_ENSEMBLE_SCHEMA_VERSION
     members: list[EnsembleMember]
     consensus_graph_ref: str | None = None
     edge_inclusion_frequency: dict[str, float] = Field(default_factory=dict)
@@ -60,8 +88,12 @@ class CausalModelEnsemble(BaseModel):
         n_members = len(self.members)
         if n_members < 1:
             raise ValueError("CausalModelEnsemble must contain at least one member")
-        if n_members > 10:
-            raise ValueError("CausalModelEnsemble supports at most 10 members")
+        expected_schema_version = causal_model_ensemble_schema_version_for_member_count(n_members)
+        if self.schema_version != expected_schema_version:
+            raise ValueError(
+                "schema_version must match the canonical version for this member count "
+                f"({expected_schema_version} for {n_members} members)"
+            )
 
         total_weight = sum(float(member.weight) for member in self.members)
         if not math.isfinite(total_weight):
@@ -199,27 +231,31 @@ _ENSEMBLE_OWNER = ArtifactOwnerDeclaration(
 
 
 def _register_ensemble_owner() -> None:
-    """Register the current typed ensemble row as its only default writer."""
-    version = CausalModelEnsemble.SCHEMA_VERSION
-    register_schema_version(
-        "causal_model_ensemble",
-        version,
-        compatibility=CompatibilityMode.NONE,
-        notes=("CausalModelEnsemble current owner JSON representation.",),
+    """Register exact v1 legacy and v2 scalable typed ensemble rows."""
+    versions = (
+        (CausalModelEnsemble.SCHEMA_VERSION, False, False),
+        (CausalModelEnsemble.SCALABLE_SCHEMA_VERSION, True, True),
     )
-    register_ir_representation(
-        registry_key="causal_model_ensemble",
-        owner_ref=_ENSEMBLE_OWNER.contract_id,
-        dto_abi=_ENSEMBLE_OWNER.dto_fqn,
-        wire_policy_ref=_ENSEMBLE_OWNER_POLICY[0],
-        wire_policy_revision=_ENSEMBLE_OWNER_POLICY[1],
-        schema_name="ir.causal_model_ensemble",
-        schema_version=version,
-        payload_version=version,
-        writable=True,
-        current=True,
-        default_write=True,
-    )
+    for version, current, default_write in versions:
+        register_schema_version(
+            "causal_model_ensemble",
+            version,
+            compatibility=CompatibilityMode.NONE,
+            notes=("CausalModelEnsemble exact owner JSON representation.",),
+        )
+        register_ir_representation(
+            registry_key="causal_model_ensemble",
+            owner_ref=_ENSEMBLE_OWNER.contract_id,
+            dto_abi=_ENSEMBLE_OWNER.dto_fqn,
+            wire_policy_ref=_ENSEMBLE_OWNER_POLICY[0],
+            wire_policy_revision=_ENSEMBLE_OWNER_POLICY[1],
+            schema_name="ir.causal_model_ensemble",
+            schema_version=version,
+            payload_version=version,
+            writable=True,
+            current=current,
+            default_write=default_write,
+        )
 
 
 _register_ensemble_owner()
@@ -231,15 +267,20 @@ def persist_causal_model_ensemble(
     *,
     inputs: Sequence[InputRefLike] | None = None,
     schema_name: str = "ir.causal_model_ensemble",
-    schema_version: str = CausalModelEnsemble.SCHEMA_VERSION,
+    schema_version: CausalModelEnsembleSchemaVersion | None = None,
 ) -> CausalModelEnsembleRef:
-    """Persist the ensemble through its exact owner-registered tuple."""
+    """Persist through the ensemble's exact owner-registered schema tuple.
+
+    Small version-1 payloads preserve their historic bytes and registration.
+    Larger version-2 payloads are selected by the model's bound schema version.
+    """
+    selected_schema_version = ensemble.schema_version if schema_version is None else schema_version
     ref = _put_owned_json_artifact(
         store,
         ensemble.model_dump(mode="json"),
         owner=_ENSEMBLE_OWNER,
         schema_name=schema_name,
-        schema_version=schema_version,
+        schema_version=selected_schema_version,
         inputs=inputs,
         canon_spec=CanonSpec(forbid_floats=False),
     )
@@ -256,7 +297,9 @@ def load_causal_model_ensemble(
 
 __all__ = [
     "CausalModelEnsemble",
+    "CausalModelEnsembleSchemaVersion",
     "EnsembleMember",
+    "causal_model_ensemble_schema_version_for_member_count",
     "load_causal_model_ensemble",
     "persist_causal_model_ensemble",
 ]

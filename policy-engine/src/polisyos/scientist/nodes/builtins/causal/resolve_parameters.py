@@ -31,7 +31,6 @@ from polisyos.data_forge.read_api.academic import (
 )
 from polisyos.foundry.methods.catalog.causal.parameter_transfer import ParameterTransfer
 from polisyos.foundry.methods.catalog.causal.protocols import ParameterTransferData
-from polisyos.ir.analytics import causal_graph_reconciliation_source_matches
 from polisyos.ir.analytics.causal_graph import load_causal_graph_model
 from polisyos.ir.analytics.context import ContextProfile
 from polisyos.ir.analytics.cross_graph import (
@@ -48,10 +47,14 @@ from polisyos.ir.analytics.parameters import (
 )
 from polisyos.ir.registry.refs import CausalGraphModelRef, CrossGraphEvidenceProfileRef
 from polisyos.scientist.nodes.builtins import errors as node_errors
+from polisyos.scientist.nodes.builtins.causal.reconcile_causal_graph import (
+    selected_graph_source_matches,
+)
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_CONTEXT_ADAPTIVE_PARAMETER_BUNDLE_REF,
     ARTIFACT_CROSS_GRAPH_EVIDENCE_PROFILE_REF,
     ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF,
+    COMPOSITION_SOURCE_STATE_READS,
 )
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.protocol import (
@@ -87,6 +90,7 @@ _METADATA = ComponentMetadata(
 _SPEC = NodeSpec(
     metadata=_METADATA,
     state_reads=[
+        *COMPOSITION_SOURCE_STATE_READS,
         "params.target_context",
         "params.required_parameters",
         "params.domain",
@@ -284,7 +288,7 @@ class ResolveParametersNode:
                 state,
                 "Failed to load causal graph artifact; parameter resolution skipped.",
             )
-        if not causal_graph_reconciliation_source_matches(graph_store, graph_ref, causal_graph):
+        if not selected_graph_source_matches(ctx, state, graph_ref, causal_graph):
             causal_graph = causal_graph.model_copy(
                 update={
                     "metadata": {

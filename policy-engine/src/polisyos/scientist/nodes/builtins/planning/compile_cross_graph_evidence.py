@@ -30,7 +30,6 @@ from polisyos.core.components import (
 )
 from polisyos.data_forge.read_api.academic import SKGQuery
 from polisyos.ir import CausalGraphModelRef
-from polisyos.ir.analytics import causal_graph_reconciliation_source_matches
 from polisyos.ir.analytics.causal_graph import (
     load_causal_graph_model,
 )
@@ -68,10 +67,14 @@ from polisyos.scientist.evidence.sources import (
     update_source_status,
 )
 from polisyos.scientist.nodes.builtins import errors as node_errors
+from polisyos.scientist.nodes.builtins.causal.reconcile_causal_graph import (
+    selected_graph_source_matches,
+)
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_CROSS_GRAPH_EVIDENCE_PROFILE_REF,
     ARTIFACT_LITERATURE_PRIOR_REF,
     ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF,
+    COMPOSITION_SOURCE_STATE_READS,
     INPUT_GRAPH_PRIOR_BUNDLE_REF,
     INPUT_TRINITY_BUNDLE_REF,
 )
@@ -102,6 +105,7 @@ _METADATA = ComponentMetadata(
 _SPEC = NodeSpec(
     metadata=_METADATA,
     state_reads=[
+        *COMPOSITION_SOURCE_STATE_READS,
         f"inputs.{INPUT_TRINITY_BUNDLE_REF}",
         f"inputs.{INPUT_GRAPH_PRIOR_BUNDLE_REF}",
         f"artifacts_index.{ARTIFACT_LITERATURE_PRIOR_REF}",
@@ -329,9 +333,7 @@ class CompileCrossGraphEvidenceNode:
         causal_graph_not_established = (
             causal_graph is not None
             and causal_graph_ref is not None
-            and not causal_graph_reconciliation_source_matches(
-                _ensure_ir_artifact_store(ctx.store), causal_graph_ref, causal_graph
-            )
+            and not selected_graph_source_matches(ctx, state, causal_graph_ref, causal_graph)
         )
 
         try:

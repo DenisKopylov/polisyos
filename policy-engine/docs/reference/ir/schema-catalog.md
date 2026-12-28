@@ -3516,7 +3516,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `consensus_graph_ref` | `str \| NoneType` | `no` | `—` | — |
 | `edge_inclusion_frequency` | `dict[str, float]` | `no` | `—` | — |
 | `members` | `list[polisyos.ir.analytics.causal_ensemble.EnsembleMember]` | `yes` | `—` | `polisyos.ir.analytics.causal_ensemble.EnsembleMember` |
-| `schema_version` | `str` | `no` | `'1.0'` | — |
+| `schema_version` | `Literal[1.0, 2.0]` | `no` | `'1.0'` | — |
 
 ### `polisyos.ir.analytics.causal_ensemble.EnsembleMember` { #polisyos-ir-analytics-causal-ensemble-ensemblemember }
 

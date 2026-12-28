@@ -283,6 +283,23 @@ def test_phase14_causal_ensemble_full_e2e_acceptance(tmp_path, policy_pair: bool
         precomputed.params["causal_ensemble_members"].pop()
         single_scope = RunCausalEnsembleNode().execute(ctx, precomputed)
         assert single_scope.status == "ok", single_scope.error
+        from polisyos.scientist.nodes.builtins.causal.run_causal_ensemble import (
+            selected_consensus_matches,
+        )
+        from polisyos.scientist.nodes.builtins.causal.transport_resolution_inputs import (
+            resolve_causal_graph_source,
+        )
+
+        saved_vote = resolve_causal_graph_source(reader_store, single_scope.state)
+        assert saved_vote is not None
+        assert selected_consensus_matches(ctx, single_scope.state, *saved_vote)
+        other_query = single_scope.state.model_copy(deep=True)
+        other_query.params["causal_ensemble_members"][0]["causal_query_result_ref"] = (
+            wrong_outcome_run.state.artifacts_index[ARTIFACT_CAUSAL_QUERY_RESULT_REF].model_dump(
+                mode="json"
+            )
+        )
+        assert not selected_consensus_matches(ctx, other_query, *saved_vote)
         one_model = load_uncertainty_envelope(
             _ensure_ir_artifact_store(reader_store),
             single_scope.state.artifacts_index[ARTIFACT_CAUSAL_ENVELOPE_REF],
@@ -340,8 +357,58 @@ def test_phase14_causal_ensemble_full_e2e_acceptance(tmp_path, policy_pair: bool
     updated_report = load_causal_effect_report(
         _ensure_ir_artifact_store(ctx.store), updated_report_ref
     )
-    assert updated_report.transport_result is not None
-    assert updated_report.transport_result.id_confidence_under_pag is not None
+    transport = updated_report.transport_result
+    assert transport is not None
+    assert transport.status.value == "unsupported" and not transport.feasible
+    assert transport.unsupported_reason == "legal_source_relation_verification_not_established"
+    assert "graph_source_provenance_refusal" not in transport.metadata
+    assert transport.id_confidence_under_pag is None
+    assert transport.final_confidence == 0.0
+    assert "transportability_id_confidence_under_pag" not in transport_outcome.state.params
+
+    # The real solver also has a separate partial-graph boundary. Exercise it
+    # on the selected consensus independently of the jurisdictional refusal.
+    from polisyos.foundry.methods.catalog.causal.transport_engine import solve_transportability
+    from polisyos.ir.analytics.context import ContextProfile
+    from polisyos.ir.analytics.transportability import SelectionDiagram
+    from polisyos.scientist.nodes.builtins.causal.transport_resolution_inputs import (
+        resolve_causal_graph_source,
+    )
+
+    selected = resolve_causal_graph_source(reader_store, transport_state)
+    assert selected is not None and str(selected[0].artifact_id) == ensemble.consensus_graph_ref
+    assert selected[1].graph_type is GraphType.PAG
+    mathematical = solve_transportability(
+        selection_diagram=SelectionDiagram(
+            base_graph=selected[1],
+            s_nodes=[],
+            source_context=ContextProfile.model_validate(transport_state.params["source_context"]),
+            target_context=ContextProfile.model_validate(transport_state.params["target_context"]),
+            context_distance=0.0,
+        ),
+        query_treatment="X",
+        query_outcome="Y",
+        pag_identification_policy="probabilistic",
+    )
+    assert mathematical.status.value == "unsupported"
+    assert mathematical.unsupported_reason == "partial_graph_completion_semantics_not_established"
+    assert mathematical.id_confidence_under_pag is None
+    assert mathematical.pag_dag_sample_size is None
+
+    replaced = transport_state.model_copy(deep=True)
+    replaced.params["causal_ensemble_members"].reverse()
+    stale = RunTransportabilityNode().execute(ctx, replaced)
+    assert stale.status == "ok" and stale.error is None
+    invalidated = load_causal_effect_report(
+        _ensure_ir_artifact_store(reader_store),
+        stale.state.artifacts_index[ARTIFACT_CAUSAL_REPORT_REF],
+    ).transport_result
+    assert invalidated is not None and not invalidated.feasible
+    assert invalidated.unsupported_reason == transport.unsupported_reason
+    assert (
+        invalidated.metadata["graph_source_provenance_refusal"]["status"] == "verification_missing"
+    )
+    assert invalidated.id_confidence_under_pag is None
 
 
 def test_transportability_without_verified_source_relation_persists_exact_refusal(
@@ -408,6 +475,93 @@ def test_transportability_without_verified_source_relation_persists_exact_refusa
     assert transport.id_confidence_under_pag is None
     assert transport.final_confidence == 0.0
     assert transport.feasible is False
+
+
+def test_transportability_refuses_substituted_graph_against_selected_scm_parent(tmp_path) -> None:
+    """A graph that differs from its selected SCM parent cannot drive transport math."""
+    from polisyos.core.artifacts.manifest import ArtifactRef, input_ref_from_artifact_ref
+    from polisyos.ir.analytics.causal_graph import persist_causal_graph_model
+    from polisyos.ir.analytics.transportability import load_transportability_result
+    from polisyos.scientist.nodes.builtins.state_keys import (
+        ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF,
+        ARTIFACT_TRANSPORTABILITY_RESULT_REF,
+    )
+
+    run_id = "R_phase14_substituted_graph_refusal"
+    ctx = _build_ctx(tmp_path, run_id=run_id)
+    ir_store = _ensure_ir_artifact_store(ctx.store)
+    source_graph = _diamond_graph("pc")
+    scm_ref = persist_structural_causal_model_spec(
+        ir_store,
+        _scm_for_graph(source_graph, coef=1.0),
+    )
+    scm_input = input_ref_from_artifact_ref(
+        ArtifactRef.model_validate(scm_ref.model_dump(mode="json")),
+        role="member_0.scm",
+    )
+    substituted_graph = _diamond_graph("ges")
+    graph_ref = persist_causal_graph_model(
+        ir_store,
+        substituted_graph,
+        inputs=[scm_input],
+        return_selected_profile=True,
+    )
+    report_ref = persist_causal_effect_report(
+        ir_store,
+        CausalEffectReport(
+            method=CausalMethod.DOWHY_BACKDOOR,
+            status=EstimationStatus.SUCCESS,
+            estimand="ATE",
+            point_estimate=1.0,
+            confidence_interval=(0.9, 1.1),
+            inference_method="backdoor.linear_regression",
+            sample_size=120,
+            n_treated=60,
+            n_control=60,
+            pre_periods=0,
+            post_periods=0,
+            method_params={"treatment": "X", "outcome": "Y"},
+        ),
+    )
+    transport_state = ExperimentState(
+        run_id=run_id,
+        artifacts_index={
+            ARTIFACT_CAUSAL_REPORT_REF: report_ref,
+            ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF: graph_ref,
+        },
+        params={
+            "source_context": {"context_id": "DE", "income_level": "high"},
+            "target_context": {"context_id": "UA", "income_level": "lower_middle"},
+            "pag_identification_policy": "probabilistic",
+            "transportability_id_confidence_under_pag": 0.91,
+        },
+    )
+
+    outcome = RunTransportabilityNode().execute(ctx, transport_state)
+
+    assert outcome.status == "ok", outcome.error
+    assert "transportability_id_confidence_under_pag" not in outcome.state.params
+    transport_ref = outcome.state.artifacts_index[ARTIFACT_TRANSPORTABILITY_RESULT_REF]
+    transport = load_transportability_result(ir_store, transport_ref)
+    assert transport.status.value == "unsupported"
+    assert transport.transport_mode.value == "none"
+    assert transport.id_confidence_under_pag is None
+    assert transport.final_confidence == 0.0
+    assert transport.feasible is False
+    assert transport.unsupported_reason == "legal_source_relation_verification_not_established"
+    assert transport.unsupported_cases == [
+        "legal_source_relation_verification_not_established",
+        "selected_causal_graph_source_comparison_failed",
+    ]
+    assert transport.metadata["graph_source_provenance_refusal"]["status"] == (
+        "verification_missing"
+    )
+    persisted = ctx.store.get_manifest(transport_ref)
+    assert any(
+        item.role == "unverified_selected_causal_graph"
+        and str(item.artifact_id) == str(graph_ref.artifact_id)
+        for item in persisted.inputs
+    )
 
 
 def test_phase14_declared_dag_transport_candidate_distinguishes_selection_coverage(

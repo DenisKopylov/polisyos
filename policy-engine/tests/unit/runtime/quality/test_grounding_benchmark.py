@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
+
+import pytest
 
 from polisyos.runtime.quality import grounding_benchmark as gb
 from polisyos.runtime.quality.grounding_benchmark import (
@@ -20,6 +23,46 @@ def test_contract_fixture_reference_keeps_legacy_profileless_schema() -> None:
 
     assert reference.schema_version == gb.CREDAL_REFERENCE_LEGACY_SCHEMA_VERSION
     assert reference.data_forge_catalog_source_profile is None
+
+
+def test_owner_backed_novel_fallback_uses_sorted_spill_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.runtime.quality import credal_reference as kref
+
+    reference = gb._reference_from_edges(
+        (
+            gb._world_slot("z.slot", unit="ratio", slot_role="state"),
+            gb._world_slot("a.slot", unit="ratio", slot_role="state"),
+            gb._causal_edge("unbound.claim", "missing.source", "missing.outcome"),
+        ),
+        versions_suffix="sorted-spill-fallback",
+    )
+    expected = gb._owner_backed_novel_from_reference(reference)
+    assert expected is not None
+    assert expected.expected_target == "a.slot"
+    assert expected.label_derivation.owner_refs == (
+        "WMR_WORLD_SLOT::a.slot",
+        "L2_CAUSAL_CLAIM::unbound.claim",
+    )
+
+    monkeypatch.setenv("POLISYOS_RUNTIME_KREF_INDEX_MEMORY_BYTES", "0")
+    builder = kref._CredalReferenceEdgeIndexBuilder(
+        kref.resolve_credal_reference_index_storage_policy()
+    )
+    try:
+        for edge in reference.essential_edges.values():
+            builder.add(edge)
+        disk_index = builder.seal()
+    finally:
+        builder.close()
+    try:
+        disk_reference = replace(reference, essential_edges=disk_index)
+        actual = gb._owner_backed_novel_from_reference(disk_reference)
+        assert type(disk_reference.essential_edges) is kref._DiskCredalReferenceEdgeMapping
+        assert actual == expected
+    finally:
+        disk_index.close()
 
 
 def test_benchmark_drops_underivable_labels_instead_of_authoring_truth() -> None:

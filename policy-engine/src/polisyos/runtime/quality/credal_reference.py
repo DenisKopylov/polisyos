@@ -13,9 +13,13 @@ import importlib
 import importlib.metadata
 import json
 import math
+import os
+import sqlite3
+import stat
 import sys
+import tempfile
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, ItemsView, Iterable, Iterator, Mapping, Sequence, ValuesView
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
@@ -83,6 +87,66 @@ _SUPPORTED_CREDAL_REFERENCE_SCHEMA_VERSIONS = frozenset(
 )
 
 
+@dataclass(frozen=True)
+class CredalReferenceIndexStoragePolicy:
+    """Resolved process-owned spill strategy for the retained K_ref edge index.
+
+    The byte value bounds the serialized payload retained by the in-memory
+    build prefix. It never rejects or truncates an edge. A zero value selects
+    the temporary disk-backed mapping immediately.
+    """
+
+    memory_payload_bytes: core_contracts.ResolvedLimit
+
+    def __post_init__(self) -> None:
+        limit = self.memory_payload_bytes
+        if (
+            type(limit) is not core_contracts.ResolvedLimit
+            or limit.operation != "credal_reference.edge_index"
+            or limit.unit != "serialized_payload_bytes"
+            or limit.profile_version != _CREDAL_REFERENCE_INDEX_MEMORY_PROFILE_VERSION
+            or limit.effective is None
+        ):
+            raise ValueError("credal_reference_index_storage_policy_invalid")
+
+    @property
+    def in_memory_payload_bytes(self) -> int:
+        """Return the resolved byte trigger used to select the retained mapping."""
+
+        value = self.memory_payload_bytes.effective
+        if value is None:
+            raise ValueError("credal_reference_index_storage_policy_unknown")
+        return value
+
+
+def resolve_credal_reference_index_storage_policy() -> CredalReferenceIndexStoragePolicy:
+    """Resolve the deployment-owned K_ref spill threshold.
+
+    ``POLISYOS_RUNTIME_KREF_INDEX_MEMORY_BYTES`` can lower or raise the default
+    payload-byte threshold. Zero is valid and selects disk backing immediately.
+    This setting controls only storage strategy; it does not change the complete
+    edge denominator or the K_ref semantic hash.
+    """
+
+    raw_value = os.environ.get(_CREDAL_REFERENCE_INDEX_MEMORY_SETTING)
+    try:
+        memory_payload_bytes = (
+            _CREDAL_REFERENCE_INDEX_MEMORY_DEFAULT_BYTES if raw_value is None else int(raw_value)
+        )
+    except ValueError as exc:
+        raise ValueError("credal_reference_index_memory_limit_invalid") from exc
+    if memory_payload_bytes < 0:
+        raise ValueError("credal_reference_index_memory_limit_invalid")
+    return CredalReferenceIndexStoragePolicy(
+        memory_payload_bytes=core_contracts.resolve_limit(
+            operation="credal_reference.edge_index",
+            unit="serialized_payload_bytes",
+            constraints={"deployment": memory_payload_bytes},
+            profile_version=_CREDAL_REFERENCE_INDEX_MEMORY_PROFILE_VERSION,
+        )
+    )
+
+
 def _credal_reference_schema_admission_error(schema_version: object) -> str | None:
     """Return an admission error for unsupported K_ref schema versions."""
 
@@ -99,6 +163,9 @@ DEFAULT_REFERENCE_AS_OF = "2026-06-29"
 DEFAULT_DATA_FORGE_CATALOG_PATH = (
     "production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb"
 )
+_CREDAL_REFERENCE_INDEX_MEMORY_SETTING = "POLISYOS_RUNTIME_KREF_INDEX_MEMORY_BYTES"
+_CREDAL_REFERENCE_INDEX_MEMORY_DEFAULT_BYTES = 16 * 1024 * 1024
+_CREDAL_REFERENCE_INDEX_MEMORY_PROFILE_VERSION = "policyos.runtime.credal_reference.index_memory.v1"
 NUMERIC_SCALING = "basis_points"
 ESSENTIAL_EDGE_SCOPE_CRITERION = (
     "An owner edge class is grounding-essential iff a JTCG hard constraint "
@@ -793,34 +860,38 @@ def credal_reference_l2_source_profile(
     """
 
     expected_hash = reference.component_versions.get("L2_SOURCE_PROFILE")
-    edges = tuple(reference.essential_edges.values())
-    l2_edges = tuple(edge for edge in edges if edge.modality.startswith("L2_"))
-    selected_source_edges = tuple(edge for edge in l2_edges if edge.provenance.get("owner") == "L2")
-    profile_edges = tuple(
-        edge for edge in edges if edge.provenance.get("selected_source_profile") is not None
-    )
     if expected_hash is None:
-        if profile_edges:
-            raise ValueError("credal_reference_skg_source_profile_component_missing")
+        for edge in reference.essential_edges.values():
+            if edge.provenance.get("selected_source_profile") is not None:
+                raise ValueError("credal_reference_skg_source_profile_component_missing")
         return None
+    selected_source_count = 0
+    profile_count = 0
+    resolved_profile: CredalReferenceSourceProfile | None = None
+    for edge in reference.essential_edges.values():
+        selected_source_edge = edge.modality.startswith("L2_") and (
+            edge.provenance.get("owner") == "L2"
+        )
+        raw_profile = edge.provenance.get("selected_source_profile")
+        if raw_profile is None:
+            if selected_source_edge:
+                raise ValueError("credal_reference_skg_source_profile_denominator_mismatch")
+            continue
+        profile_count += 1
+        if not selected_source_edge:
+            raise ValueError("credal_reference_skg_source_profile_denominator_mismatch")
+        selected_source_count += 1
+        profile = CredalReferenceSourceProfile.model_validate(_json_ready(raw_profile))
+        if profile.content_hash != expected_hash:
+            raise ValueError("credal_reference_skg_source_profile_denominator_mismatch")
+        resolved_profile = profile
     if (
-        not selected_source_edges
-        or len(profile_edges) != len(selected_source_edges)
-        or {edge.key for edge in profile_edges} != {edge.key for edge in selected_source_edges}
+        selected_source_count == 0
+        or profile_count != selected_source_count
+        or resolved_profile is None
     ):
         raise ValueError("credal_reference_skg_source_profile_denominator_mismatch")
-    profiles = tuple(
-        CredalReferenceSourceProfile.model_validate(
-            _json_ready(edge.provenance["selected_source_profile"])
-        )
-        for edge in selected_source_edges
-    )
-    if any(profile.content_hash != expected_hash for profile in profiles):
-        raise ValueError("credal_reference_skg_source_profile_denominator_mismatch")
-    unique_profiles = {profile.content_hash: profile for profile in profiles}
-    if len(unique_profiles) != 1:
-        raise ValueError("credal_reference_skg_source_profile_denominator_mismatch")
-    return unique_profiles[expected_hash]
+    return resolved_profile
 
 
 def credal_reference_data_forge_catalog_source_profile(
@@ -835,30 +906,30 @@ def credal_reference_data_forge_catalog_source_profile(
 
     expected_hash = reference.component_versions.get("DATA_FORGE_CATALOG_SOURCE_PROFILE")
     profile = reference.data_forge_catalog_source_profile
-    data_forge_edges = tuple(
-        edge
-        for edge in reference.essential_edges.values()
-        if edge.modality == "L2_DATA_FORGE_VARIABLE_ALIGNMENT"
-    )
-    edge_profile_hashes = tuple(
-        edge.provenance.get("selected_catalog_source_profile_hash") for edge in data_forge_edges
-    )
     if expected_hash is None:
         if profile is not None or any(
-            "selected_catalog_source_profile_hash" in edge.provenance for edge in data_forge_edges
+            edge.modality == "L2_DATA_FORGE_VARIABLE_ALIGNMENT"
+            and "selected_catalog_source_profile_hash" in edge.provenance
+            for edge in reference.essential_edges.values()
         ):
             raise ValueError("credal_reference_catalog_source_profile_component_missing")
         return None
     if profile is None:
         raise ValueError("credal_reference_catalog_source_profile_missing")
     validated = CredalReferenceCatalogSourceProfile.model_validate(profile.model_dump(mode="json"))
+    data_forge_edge_count = 0
+    for edge in reference.essential_edges.values():
+        if edge.modality != "L2_DATA_FORGE_VARIABLE_ALIGNMENT":
+            continue
+        data_forge_edge_count += 1
+        if (
+            edge.provenance.get("selected_catalog_source_profile_hash") != expected_hash
+            or edge.provenance.get("version") != validated.source_version
+        ):
+            raise ValueError("credal_reference_catalog_source_profile_denominator_mismatch")
     if (
         validated.content_hash != expected_hash
-        or validated.alignment_row_count != len(data_forge_edges)
-        or any(value != expected_hash for value in edge_profile_hashes)
-        or any(
-            edge.provenance.get("version") != validated.source_version for edge in data_forge_edges
-        )
+        or validated.alignment_row_count != data_forge_edge_count
     ):
         raise ValueError("credal_reference_catalog_source_profile_denominator_mismatch")
     return validated
@@ -1033,6 +1104,690 @@ class CredalReferenceEdge:
         }
 
 
+class _CredalReferenceIndexUnavailableError(RuntimeError):
+    """A sealed ephemeral edge index is missing, changed, or unreadable."""
+
+
+class _ImmutableCredalReferenceEdgeMapping(Mapping[EdgeKey, CredalReferenceEdge]):
+    """Privately created immutable Mapping implementations used by K_ref."""
+
+    def __eq__(self, other: object) -> bool:
+        if self is other:
+            return True
+        if not isinstance(other, Mapping) or len(self) != len(other):
+            return False
+        missing = object()
+        return all(other.get(key, missing) == edge for key, edge in self.items())
+
+    def __repr__(self) -> str:
+        return f"<{type(self).__name__} edge_count={len(self)}>"
+
+
+class _MemoryCredalReferenceEdgeMapping(_ImmutableCredalReferenceEdgeMapping):
+    """Small sealed K_ref mapping backed by one privately owned read-only dict."""
+
+    __slots__ = ("_edges",)
+
+    def __init__(self, edges: dict[EdgeKey, CredalReferenceEdge]) -> None:
+        self._edges: Mapping[EdgeKey, CredalReferenceEdge] = MappingProxyType(edges)
+
+    def __getitem__(self, key: EdgeKey) -> CredalReferenceEdge:
+        return self._edges[key]
+
+    def __iter__(self) -> Iterator[EdgeKey]:
+        return iter(self._edges)
+
+    def __len__(self) -> int:
+        return len(self._edges)
+
+    def items(self) -> ItemsView[EdgeKey, CredalReferenceEdge]:
+        return self._edges.items()
+
+    def values(self) -> ValuesView[CredalReferenceEdge]:
+        return self._edges.values()
+
+
+class _DiskCredalReferenceEdgeValues(ValuesView[CredalReferenceEdge]):
+    """Single-cursor values view for a disk-backed K_ref mapping."""
+
+    def __iter__(self) -> Iterator[CredalReferenceEdge]:
+        return self._mapping._iter_values()
+
+
+class _DiskCredalReferenceEdgeItems(ItemsView[EdgeKey, CredalReferenceEdge]):
+    """Single-cursor items view for a disk-backed K_ref mapping."""
+
+    def __iter__(self) -> Iterator[tuple[EdgeKey, CredalReferenceEdge]]:
+        return self._mapping._iter_items()
+
+
+class _DiskCredalReferenceEdgeMapping(_ImmutableCredalReferenceEdgeMapping):
+    """Sealed, per-reference SQLite index whose edge payloads load on demand."""
+
+    __slots__ = (
+        "_closed",
+        "_content_validated_signature",
+        "_path",
+        "_row_count",
+        "_stat_signature",
+        "_temporary_directory",
+    )
+
+    def __init__(
+        self,
+        *,
+        path: Path,
+        temporary_directory: tempfile.TemporaryDirectory[str],
+        row_count: int,
+    ) -> None:
+        self._path = path
+        self._temporary_directory = temporary_directory
+        self._row_count = row_count
+        self._closed = False
+        self._content_validated_signature: tuple[int, int, int, int, int, int] | None = None
+        self._stat_signature = self._current_stat_signature()
+
+    def __getitem__(self, key: EdgeKey) -> CredalReferenceEdge:
+        self._validate_key(key)
+        self._assert_unchanged()
+        try:
+            with closing(self._open_read_only()) as connection:
+                row = connection.execute(
+                    "SELECT payload FROM edges WHERE modality = ? AND edge_id = ?",
+                    key,
+                ).fetchone()
+                self._assert_unchanged()
+        except _CredalReferenceIndexUnavailableError:
+            raise
+        except (OSError, sqlite3.Error) as exc:
+            raise _CredalReferenceIndexUnavailableError(
+                "credal_reference_edge_index_unavailable"
+            ) from exc
+        if row is None:
+            raise KeyError(key)
+        return _decode_credal_reference_edge(row[0], expected_key=key)
+
+    def __iter__(self) -> Iterator[EdgeKey]:
+        yield from self._iter_keys()
+
+    def __len__(self) -> int:
+        self._assert_unchanged()
+        try:
+            with closing(self._open_read_only()) as connection:
+                row = connection.execute("SELECT COUNT(*) FROM edges").fetchone()
+                self._assert_unchanged()
+        except _CredalReferenceIndexUnavailableError:
+            raise
+        except (OSError, sqlite3.Error) as exc:
+            raise _CredalReferenceIndexUnavailableError(
+                "credal_reference_edge_index_unavailable"
+            ) from exc
+        if row is None or row[0] != self._row_count:
+            raise _CredalReferenceIndexUnavailableError(
+                "credal_reference_edge_index_denominator_changed"
+            )
+        return self._row_count
+
+    def __contains__(self, key: object) -> bool:
+        if not isinstance(key, tuple) or tuple.__len__(key) != 2:
+            return False
+        try:
+            self._validate_key(key)
+        except (TypeError, ValueError):
+            return False
+        self._assert_unchanged()
+        try:
+            with closing(self._open_read_only()) as connection:
+                row = connection.execute(
+                    "SELECT 1 FROM edges WHERE modality = ? AND edge_id = ?",
+                    key,
+                ).fetchone()
+                self._assert_unchanged()
+        except _CredalReferenceIndexUnavailableError:
+            raise
+        except (OSError, sqlite3.Error) as exc:
+            raise _CredalReferenceIndexUnavailableError(
+                "credal_reference_edge_index_unavailable"
+            ) from exc
+        return row is not None
+
+    def items(self) -> ItemsView[EdgeKey, CredalReferenceEdge]:
+        return _DiskCredalReferenceEdgeItems(self)
+
+    def values(self) -> ValuesView[CredalReferenceEdge]:
+        return _DiskCredalReferenceEdgeValues(self)
+
+    def close(self) -> None:
+        """Remove this object's temporary index and make all future reads fail."""
+
+        if self._closed:
+            return
+        self._closed = True
+        self._temporary_directory.cleanup()
+
+    def _iter_items(self) -> Iterator[tuple[EdgeKey, CredalReferenceEdge]]:
+        self._assert_unchanged()
+        try:
+            with closing(self._open_read_only()) as connection:
+                cursor = connection.execute(
+                    "SELECT modality, edge_id, payload FROM edges ORDER BY sequence"
+                )
+                count = 0
+                for modality, edge_id, payload in cursor:
+                    self._assert_unchanged()
+                    key = (modality, edge_id)
+                    edge = _decode_credal_reference_edge(payload, expected_key=key)
+                    count += 1
+                    yield key, edge
+                self._assert_unchanged()
+        except _CredalReferenceIndexUnavailableError:
+            raise
+        except (OSError, sqlite3.Error) as exc:
+            raise _CredalReferenceIndexUnavailableError(
+                "credal_reference_edge_index_unavailable"
+            ) from exc
+        if count != self._row_count:
+            raise _CredalReferenceIndexUnavailableError(
+                "credal_reference_edge_index_denominator_changed"
+            )
+        self._content_validated_signature = self._stat_signature
+
+    def _iter_sorted_values(
+        self,
+        order_by: Literal["key", "edge_id", "content_hash"],
+    ) -> Iterator[CredalReferenceEdge]:
+        """Stream in a stable order after verifying the full sealed payload once."""
+
+        if order_by not in {"key", "edge_id", "content_hash"}:
+            raise ValueError("credal_reference_edge_order_invalid")
+        self._assert_unchanged()
+        if self._content_validated_signature != self._stat_signature:
+            for _ in self._iter_items():
+                pass
+        self._assert_unchanged()
+        query = {
+            "key": "SELECT modality, edge_id, payload FROM edges "
+            "ORDER BY modality COLLATE BINARY, edge_id COLLATE BINARY",
+            "edge_id": "SELECT modality, edge_id, payload FROM edges "
+            "ORDER BY edge_id COLLATE BINARY, sequence",
+            "content_hash": "SELECT modality, edge_id, payload FROM edges "
+            "ORDER BY content_hash COLLATE BINARY, sequence",
+        }[order_by]
+        try:
+            with closing(self._open_read_only()) as connection:
+                cursor = connection.execute(query)
+                count = 0
+                for modality, edge_id, payload in cursor:
+                    self._assert_unchanged()
+                    edge = _decode_credal_reference_edge(
+                        payload,
+                        expected_key=(modality, edge_id),
+                    )
+                    count += 1
+                    yield edge
+                self._assert_unchanged()
+        except _CredalReferenceIndexUnavailableError:
+            raise
+        except (OSError, sqlite3.Error) as exc:
+            raise _CredalReferenceIndexUnavailableError(
+                "credal_reference_edge_index_unavailable"
+            ) from exc
+        if count != self._row_count:
+            raise _CredalReferenceIndexUnavailableError(
+                "credal_reference_edge_index_denominator_changed"
+            )
+
+    def _iter_keys(self) -> Iterator[EdgeKey]:
+        self._assert_unchanged()
+        try:
+            with closing(self._open_read_only()) as connection:
+                cursor = connection.execute("SELECT modality, edge_id FROM edges ORDER BY sequence")
+                count = 0
+                for modality, edge_id in cursor:
+                    self._assert_unchanged()
+                    count += 1
+                    yield modality, edge_id
+                self._assert_unchanged()
+        except _CredalReferenceIndexUnavailableError:
+            raise
+        except (OSError, sqlite3.Error) as exc:
+            raise _CredalReferenceIndexUnavailableError(
+                "credal_reference_edge_index_unavailable"
+            ) from exc
+        if count != self._row_count:
+            raise _CredalReferenceIndexUnavailableError(
+                "credal_reference_edge_index_denominator_changed"
+            )
+
+    def _iter_values(self) -> Iterator[CredalReferenceEdge]:
+        for _, edge in self._iter_items():
+            yield edge
+
+    def _open_read_only(self) -> sqlite3.Connection:
+        self._assert_unchanged()
+        connection: sqlite3.Connection | None = None
+        try:
+            connection = sqlite3.connect(
+                f"{self._path.as_uri()}?mode=ro&immutable=1",
+                uri=True,
+            )
+            connection.execute("PRAGMA query_only = ON")
+            return connection
+        except (OSError, sqlite3.Error) as exc:
+            if connection is not None:
+                connection.close()
+            raise _CredalReferenceIndexUnavailableError(
+                "credal_reference_edge_index_unavailable"
+            ) from exc
+
+    def _assert_unchanged(self) -> None:
+        if self._closed:
+            raise _CredalReferenceIndexUnavailableError("credal_reference_edge_index_unavailable")
+        try:
+            signature = self._current_stat_signature()
+        except OSError as exc:
+            raise _CredalReferenceIndexUnavailableError(
+                "credal_reference_edge_index_unavailable"
+            ) from exc
+        if signature != self._stat_signature:
+            raise _CredalReferenceIndexUnavailableError(
+                "credal_reference_edge_index_changed_after_seal"
+            )
+
+    def _current_stat_signature(self) -> tuple[int, int, int, int, int, int]:
+        metadata = self._path.lstat()
+        if not stat.S_ISREG(metadata.st_mode):
+            raise OSError("credal_reference_index_not_regular_file")
+        return (
+            metadata.st_dev,
+            metadata.st_ino,
+            metadata.st_size,
+            metadata.st_mtime_ns,
+            metadata.st_ctime_ns,
+            stat.S_IMODE(metadata.st_mode),
+        )
+
+    @staticmethod
+    def _validate_key(key: object) -> None:
+        if (
+            not isinstance(key, tuple)
+            or tuple.__len__(key) != 2
+            or not isinstance(tuple.__getitem__(key, 0), str)
+            or not isinstance(tuple.__getitem__(key, 1), str)
+        ):
+            raise TypeError("credal_reference_edge_key_invalid")
+
+
+def _decode_credal_reference_edge(
+    payload_text: str,
+    *,
+    expected_key: EdgeKey,
+) -> CredalReferenceEdge:
+    """Decode and content-check one edge read from the sealed temporary index."""
+
+    try:
+        payload = json.loads(payload_text)
+        completions = tuple(
+            AdmissibleCompletion(
+                completion_kind=item["completion_kind"],
+                value=item["value"],
+                reason=item["reason"],
+            )
+            for item in payload["admissible_completions"]
+        )
+        edge = CredalReferenceEdge(
+            modality=payload["modality"],
+            edge_id=payload["edge_id"],
+            status=payload["status"],
+            admissible_completions=completions,
+            provenance=payload["provenance"],
+            unit=payload["unit"],
+            scale=payload["scale"],
+            content_hash=payload["content_hash"],
+        )
+        if edge.key != expected_key:
+            raise ValueError("credal_reference_edge_index_key_mismatch")
+        if gy_content_hash(edge._hash_payload(semantic_content=True)) != edge.content_hash:
+            raise ValueError("credal_reference_edge_index_content_hash_mismatch")
+        return edge
+    except (KeyError, TypeError, ValueError) as exc:
+        raise _CredalReferenceIndexUnavailableError(
+            "credal_reference_edge_index_payload_invalid"
+        ) from exc
+
+
+class _CredalReferenceEdgeIndexBuilder:
+    """Build a complete ordered edge index, spilling its prefix when configured."""
+
+    def __init__(self, storage_policy: CredalReferenceIndexStoragePolicy) -> None:
+        if type(storage_policy) is not CredalReferenceIndexStoragePolicy:
+            raise TypeError("credal_reference_index_storage_policy_invalid")
+        self._storage_policy = storage_policy
+        self._temporary_directory: tempfile.TemporaryDirectory[str] | None = None
+        self._connection: sqlite3.Connection | None = None
+        self._path: Path | None = None
+        self._next_sequence = 0
+        self._row_count = 0
+        self._retained_payload_bytes = 0
+        self._memory_edges: dict[EdgeKey, CredalReferenceEdge] | None = {}
+        self._sealed = False
+        try:
+            if self._storage_policy.in_memory_payload_bytes == 0:
+                self._spill_to_disk()
+        except (OSError, sqlite3.Error):
+            self.close()
+            raise
+
+    def _spill_to_disk(self) -> None:
+        """Move the bounded in-memory prefix to this build's private SQLite index."""
+
+        if self._connection is not None:
+            return
+        temporary_directory = tempfile.TemporaryDirectory(prefix="polisyos-kref-index-")
+        path = Path(temporary_directory.name) / "edges.sqlite3"
+        connection: sqlite3.Connection | None = None
+        try:
+            connection = sqlite3.connect(path)
+            connection.execute("PRAGMA journal_mode = OFF")
+            connection.execute("PRAGMA synchronous = OFF")
+            connection.execute(
+                """CREATE TABLE edges (
+                    sequence INTEGER PRIMARY KEY,
+                    modality TEXT NOT NULL,
+                    edge_id TEXT NOT NULL,
+                    component TEXT NOT NULL,
+                    content_hash TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    UNIQUE(modality, edge_id)
+                )"""
+            )
+            connection.execute(
+                "CREATE INDEX edge_component_hash_idx ON edges(component, content_hash)"
+            )
+            connection.execute(
+                "CREATE INDEX edge_content_hash_idx ON edges(content_hash, sequence)"
+            )
+            connection.execute("CREATE INDEX edge_edge_id_sequence_idx ON edges(edge_id, sequence)")
+            self._temporary_directory = temporary_directory
+            self._path = path
+            self._connection = connection
+            memory_edges = self._memory_edges
+            if memory_edges is not None:
+                for sequence, edge in enumerate(memory_edges.values()):
+                    payload_text = self._serialize_edge(edge)
+                    connection.execute(
+                        """INSERT INTO edges(
+                            sequence, modality, edge_id, component, content_hash, payload
+                        ) VALUES (?, ?, ?, ?, ?, ?)""",
+                        (
+                            sequence,
+                            edge.modality,
+                            edge.edge_id,
+                            _component_for_modality(edge.modality),
+                            edge.content_hash,
+                            payload_text,
+                        ),
+                    )
+                self._next_sequence = self._row_count
+                connection.commit()
+                memory_edges.clear()
+                self._memory_edges = None
+                self._retained_payload_bytes = 0
+        except BaseException:
+            if connection is not None:
+                connection.close()
+            temporary_directory.cleanup()
+            self._temporary_directory = None
+            self._connection = None
+            self._path = None
+            raise
+
+    @staticmethod
+    def _serialize_edge(edge: CredalReferenceEdge) -> str:
+        return json.dumps(
+            edge.to_payload(),
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+
+    def get(
+        self,
+        key: EdgeKey,
+        default: CredalReferenceEdge | None = None,
+    ) -> CredalReferenceEdge | None:
+        """Return one already-produced edge without materializing the index."""
+
+        self._validate_key(key)
+        memory_edges = self._memory_edges
+        if memory_edges is not None:
+            return memory_edges.get(key, default)
+        connection = self._require_open_connection()
+        row = connection.execute(
+            "SELECT payload FROM edges WHERE modality = ? AND edge_id = ?",
+            key,
+        ).fetchone()
+        return default if row is None else _decode_credal_reference_edge(row[0], expected_key=key)
+
+    def add(
+        self,
+        edge: CredalReferenceEdge,
+        *,
+        reject_data_forge_collision: bool = False,
+    ) -> None:
+        """Append or replace one edge, preserving dict insertion and overwrite order."""
+
+        if not isinstance(edge, CredalReferenceEdge):
+            raise TypeError("credal_reference_edge_value_invalid")
+        memory_edges = self._memory_edges
+        previous = self.get(edge.key) if reject_data_forge_collision else None
+        if (
+            reject_data_forge_collision
+            and edge.modality == "L2_DATA_FORGE_VARIABLE_ALIGNMENT"
+            and previous is not None
+            and previous.modality == edge.modality
+        ):
+            raise ValueError("credal_reference_data_forge_alignment_edge_identity_collision")
+        payload_text = self._serialize_edge(edge)
+        payload_bytes = len(payload_text.encode("utf-8"))
+        if memory_edges is not None:
+            previous = memory_edges.get(edge.key)
+            previous_bytes = (
+                0 if previous is None else len(self._serialize_edge(previous).encode("utf-8"))
+            )
+            retained_bytes = self._retained_payload_bytes - previous_bytes + payload_bytes
+            if retained_bytes <= self._storage_policy.in_memory_payload_bytes:
+                if previous is None:
+                    self._row_count += 1
+                memory_edges[edge.key] = edge
+                self._retained_payload_bytes = retained_bytes
+                return
+            self._spill_to_disk()
+
+        connection = self._require_open_connection()
+        sequence_row = connection.execute(
+            "SELECT sequence FROM edges WHERE modality = ? AND edge_id = ?",
+            edge.key,
+        ).fetchone()
+        if sequence_row is None:
+            sequence = self._next_sequence
+            self._next_sequence += 1
+            self._row_count += 1
+            connection.execute(
+                """INSERT INTO edges(
+                    sequence, modality, edge_id, component, content_hash, payload
+                ) VALUES (?, ?, ?, ?, ?, ?)""",
+                (
+                    sequence,
+                    edge.modality,
+                    edge.edge_id,
+                    _component_for_modality(edge.modality),
+                    edge.content_hash,
+                    payload_text,
+                ),
+            )
+            return
+        connection.execute(
+            """UPDATE edges
+               SET component = ?, content_hash = ?, payload = ?
+               WHERE sequence = ?""",
+            (
+                _component_for_modality(edge.modality),
+                edge.content_hash,
+                payload_text,
+                sequence_row[0],
+            ),
+        )
+
+    def component_versions(
+        self,
+        *,
+        world_model_record: WorldModelRecord | None = None,
+        world_model_record_hash: str | None = None,
+        l2_source_profile_hash: str | None = None,
+        data_forge_catalog_profile_hash: str | None = None,
+    ) -> dict[str, str]:
+        """Hash per-component edge sets in SQL order without an O(edge count) list."""
+
+        memory_edges = self._memory_edges
+        if memory_edges is not None:
+            return _component_versions(
+                memory_edges,
+                world_model_record=world_model_record,
+                world_model_record_hash=world_model_record_hash,
+                l2_source_profile_hash=l2_source_profile_hash,
+                data_forge_catalog_profile_hash=data_forge_catalog_profile_hash,
+            )
+        connection = self._require_open_connection()
+        component_versions: dict[str, str] = {}
+        current_component: str | None = None
+        digest: Any = None
+        cursor = connection.execute(
+            """SELECT component, content_hash FROM edges
+               ORDER BY component COLLATE BINARY, content_hash COLLATE BINARY"""
+        )
+        for component, content_hash in cursor:
+            if component != current_component:
+                if current_component is not None:
+                    component_versions[current_component] = "sha256:" + digest.hexdigest()
+                current_component = component
+                digest = hashlib.sha256()
+            digest.update(content_hash.encode("utf-8"))
+            digest.update(b"\n")
+        if current_component is not None:
+            component_versions[current_component] = "sha256:" + digest.hexdigest()
+        if world_model_record is not None:
+            component_versions["WMR"] = world_model_record.content_hash
+        elif world_model_record_hash is not None:
+            component_versions["WMR"] = world_model_record_hash
+        if l2_source_profile_hash is not None:
+            component_versions["L2_SOURCE_PROFILE"] = l2_source_profile_hash
+        if data_forge_catalog_profile_hash is not None:
+            component_versions["DATA_FORGE_CATALOG_SOURCE_PROFILE"] = (
+                data_forge_catalog_profile_hash
+            )
+        return component_versions
+
+    def reference_hash(
+        self,
+        *,
+        component_versions: Mapping[str, str],
+        as_of: str,
+        schema_version: str,
+    ) -> str:
+        """Reproduce the v3 canonical hash while streaming sorted edge hashes."""
+
+        memory_edges = self._memory_edges
+        if memory_edges is not None:
+            return _reference_hash(
+                component_versions=component_versions,
+                edge_index=memory_edges,
+                as_of=as_of,
+                schema_version=schema_version,
+            )
+        connection = self._require_open_connection()
+        encoder = json.JSONEncoder(sort_keys=True, separators=(",", ":"), default=str)
+        digest = hashlib.sha256()
+        digest.update(b'{"as_of":')
+        digest.update(encoder.encode(as_of).encode("utf-8"))
+        digest.update(b',"component_versions":')
+        digest.update(encoder.encode(dict(sorted(component_versions.items()))).encode("utf-8"))
+        digest.update(b',"edge_content_hashes":[')
+        first = True
+        for (content_hash,) in connection.execute(
+            "SELECT content_hash FROM edges ORDER BY content_hash COLLATE BINARY"
+        ):
+            if not first:
+                digest.update(b",")
+            digest.update(encoder.encode(content_hash).encode("utf-8"))
+            first = False
+        digest.update(b'],"schema_version":')
+        digest.update(encoder.encode(schema_version).encode("utf-8"))
+        digest.update(b"}")
+        return "sha256:" + digest.hexdigest()
+
+    def seal(self) -> _ImmutableCredalReferenceEdgeMapping:
+        """Finish the complete index and return its read-only retained mapping."""
+
+        memory_edges = self._memory_edges
+        if memory_edges is not None:
+            self._memory_edges = None
+            self._sealed = True
+            return _MemoryCredalReferenceEdgeMapping(memory_edges)
+        connection = self._require_open_connection()
+        connection.commit()
+        self._close_connection()
+        if self._path is None or self._temporary_directory is None:
+            raise _CredalReferenceIndexUnavailableError("credal_reference_edge_index_unavailable")
+        try:
+            self._path.chmod(0o400)
+            disk_mapping = _DiskCredalReferenceEdgeMapping(
+                path=self._path,
+                temporary_directory=self._temporary_directory,
+                row_count=self._row_count,
+            )
+        except (OSError, sqlite3.Error) as exc:
+            raise _CredalReferenceIndexUnavailableError(
+                "credal_reference_edge_index_unavailable"
+            ) from exc
+        self._temporary_directory = None
+        self._sealed = True
+        return disk_mapping
+
+    def close(self) -> None:
+        """Close an incomplete build and remove its private temporary directory."""
+
+        self._close_connection()
+        memory_edges = self._memory_edges
+        self._memory_edges = None
+        if memory_edges is not None:
+            memory_edges.clear()
+        if self._temporary_directory is not None:
+            self._temporary_directory.cleanup()
+            self._temporary_directory = None
+
+    def _close_connection(self) -> None:
+        connection = self._connection
+        self._connection = None
+        if connection is not None:
+            connection.close()
+
+    def _require_open_connection(self) -> sqlite3.Connection:
+        if self._sealed or self._connection is None:
+            raise RuntimeError("credal_reference_edge_index_builder_closed")
+        return self._connection
+
+    @staticmethod
+    def _validate_key(key: object) -> None:
+        _DiskCredalReferenceEdgeMapping._validate_key(key)
+
+
+_CredalReferenceEdgeLookup = (
+    Mapping[EdgeKey, CredalReferenceEdge] | _CredalReferenceEdgeIndexBuilder
+)
+
+
 @dataclass(frozen=True)
 class CredalReference:
     """Content-addressed K_ref view used by CGF relation lifting."""
@@ -1054,40 +1809,51 @@ class CredalReference:
             raise TypeError("credal_reference_component_versions_must_be_mapping")
         if not isinstance(self.essential_edges, Mapping):
             raise TypeError("credal_reference_edges_must_be_mapping")
-        captured_edges: dict[EdgeKey, CredalReferenceEdge] = {}
-        for source_key, edge in self.essential_edges.items():
-            if not isinstance(source_key, tuple) or tuple.__len__(source_key) != 2:
-                raise ValueError("credal_reference_edge_source_key_invalid")
-            source_modality = tuple.__getitem__(source_key, 0)
-            source_edge_id = tuple.__getitem__(source_key, 1)
-            if not isinstance(source_modality, str) or not isinstance(source_edge_id, str):
-                raise ValueError("credal_reference_edge_source_key_invalid")
-            captured_key = (
-                _freeze_reference_text(source_modality),
-                _freeze_reference_text(source_edge_id),
-            )
-            if any(not part.strip() for part in captured_key):
-                raise ValueError("credal_reference_edge_source_key_invalid")
-            if not isinstance(edge, CredalReferenceEdge):
-                raise TypeError("credal_reference_edge_value_invalid")
-            if captured_key != edge.key:
-                raise ValueError("credal_reference_edge_source_key_mismatch")
-            captured_edges[captured_key] = edge
+        internally_sealed_edges = type(self.essential_edges) in {
+            _MemoryCredalReferenceEdgeMapping,
+            _DiskCredalReferenceEdgeMapping,
+        }
+        if internally_sealed_edges:
+            captured_edges = self.essential_edges
+        else:
+            copied_edges: dict[EdgeKey, CredalReferenceEdge] = {}
+            for source_key, edge in self.essential_edges.items():
+                if not isinstance(source_key, tuple) or tuple.__len__(source_key) != 2:
+                    raise ValueError("credal_reference_edge_source_key_invalid")
+                source_modality = tuple.__getitem__(source_key, 0)
+                source_edge_id = tuple.__getitem__(source_key, 1)
+                if not isinstance(source_modality, str) or not isinstance(source_edge_id, str):
+                    raise ValueError("credal_reference_edge_source_key_invalid")
+                captured_key = (
+                    _freeze_reference_text(source_modality),
+                    _freeze_reference_text(source_edge_id),
+                )
+                if any(not part.strip() for part in captured_key):
+                    raise ValueError("credal_reference_edge_source_key_invalid")
+                if not isinstance(edge, CredalReferenceEdge):
+                    raise TypeError("credal_reference_edge_value_invalid")
+                if captured_key != edge.key:
+                    raise ValueError("credal_reference_edge_source_key_mismatch")
+                copied_edges[captured_key] = edge
+            captured_edges = MappingProxyType(copied_edges)
         object.__setattr__(
             self,
             "component_versions",
             _freeze_reference_payload(self.component_versions),
         )
-        object.__setattr__(self, "essential_edges", MappingProxyType(captured_edges))
+        object.__setattr__(self, "essential_edges", captured_edges)
         profile = self.data_forge_catalog_source_profile
         if profile is not None and type(profile) is not CredalReferenceCatalogSourceProfile:
             raise TypeError("credal_reference_catalog_source_profile_type_invalid")
         has_catalog_profile = (
             profile is not None
             or "DATA_FORGE_CATALOG_SOURCE_PROFILE" in self.component_versions
-            or any(
-                "selected_catalog_source_profile_hash" in edge.provenance
-                for edge in captured_edges.values()
+            or (
+                not internally_sealed_edges
+                and any(
+                    "selected_catalog_source_profile_hash" in edge.provenance
+                    for edge in captured_edges.values()
+                )
             )
         )
         schema_admission_error = _credal_reference_schema_admission_error(self.schema_version)
@@ -1106,6 +1872,32 @@ class CredalReference:
             raise ValueError("historical_credal_reference_catalog_profile_not_allowed")
         if has_catalog_profile:
             credal_reference_data_forge_catalog_source_profile(self)
+
+    def iter_edges_sorted(
+        self,
+        *,
+        order_by: Literal["key", "edge_id", "content_hash"] = "key",
+    ) -> Iterator[CredalReferenceEdge]:
+        """Iterate all edges in a canonical order without a spill-sized list.
+
+        ``key`` uses Python tuple ordering by ``(modality, edge_id)``.
+        ``edge_id`` and ``content_hash`` preserve reference insertion order for
+        ties, matching Python's stable ``sorted`` behavior over ``values()``.
+        A disk-backed mapping verifies its complete payload before the first
+        sorted edge is yielded, then verifies every read against the sealed
+        file signature and the edge content hash.
+        """
+
+        if order_by not in {"key", "edge_id", "content_hash"}:
+            raise ValueError("credal_reference_edge_order_invalid")
+        if type(self.essential_edges) is _DiskCredalReferenceEdgeMapping:
+            return self.essential_edges._iter_sorted_values(order_by)
+        sort_key = {
+            "key": lambda edge: edge.key,
+            "edge_id": lambda edge: edge.edge_id,
+            "content_hash": lambda edge: edge.content_hash,
+        }[order_by]
+        return iter(sorted(self.essential_edges.values(), key=sort_key))
 
     def reference_lift(
         self,
@@ -1240,86 +2032,101 @@ def build_credal_reference(
     *,
     as_of: str = DEFAULT_REFERENCE_AS_OF,
     world_model_record: WorldModelRecord | None = None,
+    storage_policy: CredalReferenceIndexStoragePolicy | None = None,
 ) -> CredalReference:
-    """Build the full K_ref view from real L2, L3, L6, and WMR owners."""
+    """Build the full K_ref view from real L2, L3, L6, and WMR owners.
+
+    The resolved storage policy selects only the retained Mapping representation.
+    Its default comes from ``POLISYOS_RUNTIME_KREF_INDEX_MEMORY_BYTES``; it never
+    caps the edge set or participates in the semantic K_ref hash.
+    """
 
     root = repo_root.resolve()
     world_record = world_model_record or _production_world_model_record(root.as_posix())
-    edge_index: dict[EdgeKey, CredalReferenceEdge] = {}
-    with _read_data_forge_catalog_source(root) as catalog_source:
-        if catalog_source is None:
-            raise ValueError("credal_reference_data_forge_catalog_source_missing")
-        data_forge_catalog_source_profile = catalog_source.profile
-        with _prepared_l2_source(root, world_record) as selected_l2:
-            if selected_l2 is not None:
-                selected_l2_edges = _iter_selected_l2_edges(
-                    root,
-                    selected_l2,
-                    catalog_source=catalog_source,
-                    existing_edge_index=edge_index,
-                )
-                selected_l2_count = 0
-                for edge in selected_l2_edges:
-                    _insert_l2_edge(edge_index, edge)
-                    selected_l2_count += 1
-                if not selected_l2_count:
-                    raise ValueError("credal_reference_selected_l2_source_empty")
-                l2_source_profile_hash = selected_l2.profile.content_hash
-            else:
-                # Keep the complete selected catalog denominator even without SKG rows.
-                # Every canonical endpoint is then explicitly incomplete relative to absent L2.
-                for edge in _iter_data_forge_variable_alignment_edges(
-                    root,
-                    variable_names=set(),
-                    catalog_source=catalog_source,
-                    existing_edge_index=edge_index,
-                ):
-                    _insert_l2_edge(edge_index, edge)
-                l2_source_profile_hash = None
-    for edge in _iter_l3_edges(root, as_of=as_of):
-        edge_index[edge.key] = edge
-    for edge in _iter_l6_edges(root, world_model_record=world_record):
-        edge_index[edge.key] = edge
-    for edge in _iter_wmr_edges(world_record):
-        edge_index[edge.key] = edge
+    resolved_storage_policy = (
+        resolve_credal_reference_index_storage_policy()
+        if storage_policy is None
+        else storage_policy
+    )
+    index_builder = _CredalReferenceEdgeIndexBuilder(resolved_storage_policy)
+    try:
+        with _read_data_forge_catalog_source(root) as catalog_source:
+            if catalog_source is None:
+                raise ValueError("credal_reference_data_forge_catalog_source_missing")
+            data_forge_catalog_source_profile = catalog_source.profile
+            with _prepared_l2_source(root, world_record) as selected_l2:
+                if selected_l2 is not None:
+                    selected_l2_edges = _iter_selected_l2_edges(
+                        root,
+                        selected_l2,
+                        catalog_source=catalog_source,
+                        existing_edge_index=index_builder,
+                    )
+                    selected_l2_count = 0
+                    for edge in selected_l2_edges:
+                        _insert_l2_edge(index_builder, edge)
+                        selected_l2_count += 1
+                    if not selected_l2_count:
+                        raise ValueError("credal_reference_selected_l2_source_empty")
+                    l2_source_profile_hash = selected_l2.profile.content_hash
+                else:
+                    # Keep the complete selected catalog denominator even without SKG rows.
+                    # Every canonical endpoint is then explicitly incomplete relative to absent L2.
+                    for edge in _iter_data_forge_variable_alignment_edges(
+                        root,
+                        variable_names=set(),
+                        catalog_source=catalog_source,
+                        existing_edge_index=index_builder,
+                    ):
+                        _insert_l2_edge(index_builder, edge)
+                    l2_source_profile_hash = None
+        for edge in _iter_l3_edges(root, as_of=as_of):
+            index_builder.add(edge)
+        for edge in _iter_l6_edges(root, world_model_record=world_record):
+            index_builder.add(edge)
+        for edge in _iter_wmr_edges(world_record):
+            index_builder.add(edge)
 
-    component_versions = _component_versions(
-        edge_index,
-        world_model_record=world_record,
-        l2_source_profile_hash=l2_source_profile_hash,
-        data_forge_catalog_profile_hash=(
+        data_forge_catalog_profile_hash = (
             data_forge_catalog_source_profile.content_hash
             if data_forge_catalog_source_profile is not None
             else None
-        ),
-    )
-    reference_hash = _reference_hash(
-        component_versions=component_versions,
-        edge_index=edge_index,
-        as_of=as_of,
-        schema_version=CREDAL_REFERENCE_SCHEMA_VERSION,
-    )
-    return CredalReference(
-        schema_version=CREDAL_REFERENCE_SCHEMA_VERSION,
-        reference_epoch=f"kref:{reference_hash.removeprefix('sha256:')[:16]}",
-        reference_hash=reference_hash,
-        as_of=as_of,
-        component_versions=component_versions,
-        essential_edges=edge_index,
-        data_forge_catalog_source_profile=data_forge_catalog_source_profile,
-    )
+        )
+        component_versions = index_builder.component_versions(
+            world_model_record=world_record,
+            l2_source_profile_hash=l2_source_profile_hash,
+            data_forge_catalog_profile_hash=data_forge_catalog_profile_hash,
+        )
+        reference_hash = index_builder.reference_hash(
+            component_versions=component_versions,
+            as_of=as_of,
+            schema_version=CREDAL_REFERENCE_SCHEMA_VERSION,
+        )
+        edge_index = index_builder.seal()
+        try:
+            return CredalReference(
+                schema_version=CREDAL_REFERENCE_SCHEMA_VERSION,
+                reference_epoch=f"kref:{reference_hash.removeprefix('sha256:')[:16]}",
+                reference_hash=reference_hash,
+                as_of=as_of,
+                component_versions=component_versions,
+                essential_edges=edge_index,
+                data_forge_catalog_source_profile=data_forge_catalog_source_profile,
+            )
+        except BaseException:
+            if type(edge_index) is _DiskCredalReferenceEdgeMapping:
+                edge_index.close()
+            raise
+    finally:
+        index_builder.close()
 
 
 def _insert_l2_edge(
-    edge_index: dict[EdgeKey, CredalReferenceEdge],
+    edge_index: _CredalReferenceEdgeIndexBuilder,
     edge: CredalReferenceEdge,
 ) -> None:
     """Insert one L2 edge while preserving catalog EdgeKey collision refusal."""
-    if edge.modality == "L2_DATA_FORGE_VARIABLE_ALIGNMENT":
-        previous = edge_index.get(edge.key)
-        if previous is not None and previous.modality == edge.modality:
-            raise ValueError("credal_reference_data_forge_alignment_edge_identity_collision")
-    edge_index[edge.key] = edge
+    edge_index.add(edge, reject_data_forge_collision=True)
 
 
 def reference_lift(
@@ -1392,31 +2199,40 @@ def replace_reference_edge(
 ) -> CredalReference:
     """Return a new K_ref epoch with one repaired/revised edge."""
 
-    updated = dict(reference.essential_edges)
-    updated[edge.key] = edge.with_content_hash()
-    component_versions = _component_versions(
-        updated,
-        world_model_record_hash=reference.component_versions["WMR"],
-        l2_source_profile_hash=reference.component_versions.get("L2_SOURCE_PROFILE"),
-        data_forge_catalog_profile_hash=reference.component_versions.get(
-            "DATA_FORGE_CATALOG_SOURCE_PROFILE"
-        ),
-    )
-    reference_hash = _reference_hash(
-        component_versions=component_versions,
-        edge_index=updated,
-        as_of=reference.as_of,
-        schema_version=reference.schema_version,
-    )
-    return CredalReference(
-        schema_version=reference.schema_version,
-        reference_epoch=f"kref:{reference_hash.removeprefix('sha256:')[:16]}",
-        reference_hash=reference_hash,
-        as_of=reference.as_of,
-        component_versions=component_versions,
-        essential_edges=updated,
-        data_forge_catalog_source_profile=reference.data_forge_catalog_source_profile,
-    )
+    builder = _CredalReferenceEdgeIndexBuilder(resolve_credal_reference_index_storage_policy())
+    try:
+        for existing_edge in reference.essential_edges.values():
+            builder.add(existing_edge)
+        builder.add(edge.with_content_hash())
+        component_versions = builder.component_versions(
+            world_model_record_hash=reference.component_versions["WMR"],
+            l2_source_profile_hash=reference.component_versions.get("L2_SOURCE_PROFILE"),
+            data_forge_catalog_profile_hash=reference.component_versions.get(
+                "DATA_FORGE_CATALOG_SOURCE_PROFILE"
+            ),
+        )
+        reference_hash = builder.reference_hash(
+            component_versions=component_versions,
+            as_of=reference.as_of,
+            schema_version=reference.schema_version,
+        )
+        updated = builder.seal()
+        try:
+            return CredalReference(
+                schema_version=reference.schema_version,
+                reference_epoch=f"kref:{reference_hash.removeprefix('sha256:')[:16]}",
+                reference_hash=reference_hash,
+                as_of=reference.as_of,
+                component_versions=component_versions,
+                essential_edges=updated,
+                data_forge_catalog_source_profile=reference.data_forge_catalog_source_profile,
+            )
+        except BaseException:
+            if type(updated) is _DiskCredalReferenceEdgeMapping:
+                updated.close()
+            raise
+    finally:
+        builder.close()
 
 
 def derive_variable_alignment_edge(
@@ -1675,7 +2491,7 @@ def edge_payload_sample(
     """Return small evidence samples for contract artifacts."""
 
     samples: dict[str, list[dict[str, Any]]] = {status: [] for status in statuses}
-    for edge in sorted(reference.essential_edges.values(), key=lambda item: item.key):
+    for edge in reference.iter_edges_sorted(order_by="key"):
         if edge.status not in samples:
             continue
         if len(samples[edge.status]) >= limit_per_status:
@@ -1888,7 +2704,7 @@ def _iter_selected_l2_edges(
     selected: _PreparedL2Source,
     *,
     catalog_source: _PreparedDataForgeCatalogSource | None = None,
-    existing_edge_index: dict[EdgeKey, CredalReferenceEdge] | None = None,
+    existing_edge_index: _CredalReferenceEdgeLookup | None = None,
 ) -> Iterable[CredalReferenceEdge]:
     """Derive L2 edges from typed rows returned by the selected owner transaction."""
     if catalog_source is None:
@@ -1955,7 +2771,7 @@ def _iter_l2_source_edges(
     rows: PreparedSKGCredalSourceRows | _CredalSourceRowStream,
     version: str,
     catalog_source: _PreparedDataForgeCatalogSource | None = None,
-    existing_edge_index: dict[EdgeKey, CredalReferenceEdge] | None = None,
+    existing_edge_index: _CredalReferenceEdgeLookup | None = None,
     defer_data_forge_hash: bool = False,
 ) -> Iterable[CredalReferenceEdge]:
     """Derive the complete SKG-owned K_ref denominator from guarded row streams."""
@@ -2193,7 +3009,7 @@ def _iter_data_forge_variable_alignment_edges(
     *,
     variable_names: set[str],
     catalog_source: _PreparedDataForgeCatalogSource | None = None,
-    existing_edge_index: dict[EdgeKey, CredalReferenceEdge] | None = None,
+    existing_edge_index: _CredalReferenceEdgeLookup | None = None,
     defer_hash: bool = False,
 ) -> Iterable[CredalReferenceEdge]:
     """Derive all selected catalog rows, checking encoded collisions on insertion."""
@@ -2915,33 +3731,36 @@ def _iter_l3_edges(repo_root: Path, *, as_of: str) -> Iterable[CredalReferenceEd
             date_index=5,
             require_nonempty_group_indexes=(),
         )
-        threshold_rows = con.execute(
-            """
-            SELECT t.threshold_id, t.fact_id, t.metric, t.operator, t.value_decimal,
-                   t.value_text, t.unit, t.applies_to,
-                   f.doc_family_id, f.effective_from, f.effective_to,
-                   f.temporal_state, f.temporal_resolution_status,
-                   f.quality_band, f.gate_reason_codes
-            FROM lex_rule_thresholds t
-            LEFT JOIN lex_normative_ready_facts f ON t.fact_id = f.fact_id
-            ORDER BY t.threshold_id
-            """
-        )
-        while batch := threshold_rows.fetchmany(256):
-            for row in batch:
-                yield _derive_l3_threshold_edge(
-                    row,
-                    version=version,
-                    as_of=as_of,
-                    next_start=_temporal_successor_for_row(
-                        threshold_successors,
-                        row,
-                        id_index=0,
-                        group_indexes=(8, 2, 6, 7),
-                        date_index=9,
-                        require_nonempty_group_indexes=(),
-                    ),
+        try:
+            threshold_rows = con.execute(
+                """
+                SELECT t.threshold_id, t.fact_id, t.metric, t.operator, t.value_decimal,
+                       t.value_text, t.unit, t.applies_to,
+                       f.doc_family_id, f.effective_from, f.effective_to,
+                       f.temporal_state, f.temporal_resolution_status,
+                       f.quality_band, f.gate_reason_codes
+                FROM lex_rule_thresholds t
+                LEFT JOIN lex_normative_ready_facts f ON t.fact_id = f.fact_id
+                ORDER BY t.threshold_id
+                """
+            )
+            while batch := threshold_rows.fetchmany(256):
+                next_starts = threshold_successors.successors_for_rows(
+                    batch,
+                    id_index=0,
+                    group_indexes=(8, 2, 6, 7),
+                    date_index=9,
+                    require_nonempty_group_indexes=(),
                 )
+                for row, next_start in zip(batch, next_starts, strict=True):
+                    yield _derive_l3_threshold_edge(
+                        row,
+                        version=version,
+                        as_of=as_of,
+                        next_start=next_start,
+                    )
+        finally:
+            threshold_successors.close()
 
         amendment_metadata = con.execute(
             """
@@ -2957,31 +3776,34 @@ def _iter_l3_edges(repo_root: Path, *, as_of: str) -> Iterable[CredalReferenceEd
             date_index=3,
             require_nonempty_group_indexes=(0,),
         )
-        amendment_rows = con.execute(
-            """
-            SELECT amendment_id, amending_doc_id, amended_doc_id,
-                   target_resolution_expected, amendment_type, target_anchor,
-                   old_text_uk, new_text_uk, effective_from, confidence,
-                   metadata
-            FROM lex_amendments
-            ORDER BY amendment_id
-            """
-        )
-        while batch := amendment_rows.fetchmany(256):
-            for row in batch:
-                yield _derive_l3_amendment_edge(
-                    row,
-                    version=version,
-                    as_of=as_of,
-                    next_start=_temporal_successor_for_row(
-                        amendment_successors,
-                        row,
-                        id_index=0,
-                        group_indexes=(2, 5),
-                        date_index=8,
-                        require_nonempty_group_indexes=(0,),
-                    ),
+        try:
+            amendment_rows = con.execute(
+                """
+                SELECT amendment_id, amending_doc_id, amended_doc_id,
+                       target_resolution_expected, amendment_type, target_anchor,
+                       old_text_uk, new_text_uk, effective_from, confidence,
+                       metadata
+                FROM lex_amendments
+                ORDER BY amendment_id
+                """
+            )
+            while batch := amendment_rows.fetchmany(256):
+                next_starts = amendment_successors.successors_for_rows(
+                    batch,
+                    id_index=0,
+                    group_indexes=(2, 5),
+                    date_index=8,
+                    require_nonempty_group_indexes=(0,),
                 )
+                for row, next_start in zip(batch, next_starts, strict=True):
+                    yield _derive_l3_amendment_edge(
+                        row,
+                        version=version,
+                        as_of=as_of,
+                        next_start=next_start,
+                    )
+        finally:
+            amendment_successors.close()
 
         reference_rows = con.execute(
             """
@@ -3009,6 +3831,262 @@ def _iter_l3_edges(repo_root: Path, *, as_of: str) -> Iterable[CredalReferenceEd
         con.close()
 
 
+class _TemporalSuccessorIndex(Mapping[tuple[tuple[str, ...], date], date]):
+    """Temporary indexed distinct dates for one L3 temporal edge family."""
+
+    __slots__ = ("_connection", "_group_sequence", "_path", "_signature", "_temporary_directory")
+
+    def __init__(self) -> None:
+        self._temporary_directory: tempfile.TemporaryDirectory[str] | None = None
+        self._connection: sqlite3.Connection | None = None
+        self._path: Path | None = None
+        self._group_sequence = 0
+        self._signature: tuple[int, int, int, int, int, int] | None = None
+        try:
+            self._temporary_directory = tempfile.TemporaryDirectory(
+                prefix="polisyos-l3-successors-"
+            )
+            self._path = Path(self._temporary_directory.name) / "dates.sqlite3"
+            self._connection = sqlite3.connect(self._path)
+            self._connection.execute("PRAGMA journal_mode = OFF")
+            self._connection.execute("PRAGMA synchronous = OFF")
+            self._connection.execute(
+                """CREATE TABLE groups (
+                    group_key TEXT PRIMARY KEY,
+                    sequence INTEGER NOT NULL UNIQUE
+                )"""
+            )
+            self._connection.execute(
+                """CREATE TABLE dates (
+                    group_key TEXT NOT NULL,
+                    start_date TEXT NOT NULL,
+                    PRIMARY KEY(group_key, start_date)
+                ) WITHOUT ROWID"""
+            )
+        except (OSError, sqlite3.Error):
+            self.close()
+            raise
+
+    def add(self, group_key: tuple[str, ...], start: date) -> None:
+        """Store one distinct Python-parsed group/date pair."""
+
+        connection = self._require_writer()
+        group_text = json.dumps(group_key, ensure_ascii=False, separators=(",", ":"))
+        group_insert = connection.execute(
+            "INSERT OR IGNORE INTO groups(group_key, sequence) VALUES (?, ?)",
+            (group_text, self._group_sequence),
+        )
+        if group_insert.rowcount == 1:
+            self._group_sequence += 1
+        connection.execute(
+            "INSERT OR IGNORE INTO dates(group_key, start_date) VALUES (?, ?)",
+            (group_text, start.isoformat()),
+        )
+
+    def seal(self) -> None:
+        """Close the writer and retain a read-only private index until close."""
+
+        connection = self._require_writer()
+        connection.commit()
+        connection.close()
+        self._connection = None
+        if self._path is None or self._temporary_directory is None:
+            raise _CredalReferenceIndexUnavailableError("l3_temporal_index_unavailable")
+        try:
+            self._path.chmod(0o400)
+            self._signature = self._current_signature()
+        except OSError as exc:
+            raise _CredalReferenceIndexUnavailableError("l3_temporal_index_unavailable") from exc
+
+    def __getitem__(self, key: tuple[tuple[str, ...], date]) -> date:
+        self._validate_key(key)
+        connection = self._open_reader()
+        try:
+            successor = self._lookup(connection, key[0], key[1])
+            self._assert_unchanged()
+        except sqlite3.Error as exc:
+            raise _CredalReferenceIndexUnavailableError("l3_temporal_index_unavailable") from exc
+        finally:
+            connection.close()
+        if successor is None:
+            raise KeyError(key)
+        return successor
+
+    def get(
+        self,
+        key: tuple[tuple[str, ...], date],
+        default: date | None = None,
+    ) -> date | None:
+        """Return the next strictly later date when one exists."""
+
+        try:
+            return self[key]
+        except KeyError:
+            return default
+
+    def __iter__(self) -> Iterator[tuple[tuple[str, ...], date]]:
+        connection = self._open_reader()
+        try:
+            cursor = connection.execute(
+                """SELECT dates.group_key, dates.start_date
+                   FROM dates JOIN groups USING(group_key)
+                   ORDER BY groups.sequence, dates.start_date"""
+            )
+            for group_text, start_text in cursor:
+                self._assert_unchanged()
+                group_key = tuple(json.loads(group_text))
+                start = date.fromisoformat(start_text)
+                if self._lookup(connection, group_key, start) is not None:
+                    yield group_key, start
+            self._assert_unchanged()
+        except _CredalReferenceIndexUnavailableError:
+            raise
+        except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
+            raise _CredalReferenceIndexUnavailableError("l3_temporal_index_unavailable") from exc
+        finally:
+            connection.close()
+
+    def __len__(self) -> int:
+        connection = self._open_reader()
+        try:
+            row = connection.execute(
+                """SELECT COUNT(*) FROM dates AS current
+                   WHERE EXISTS (
+                       SELECT 1 FROM dates AS later
+                       WHERE later.group_key = current.group_key
+                         AND later.start_date > current.start_date
+                   )"""
+            ).fetchone()
+            self._assert_unchanged()
+        except sqlite3.Error as exc:
+            raise _CredalReferenceIndexUnavailableError("l3_temporal_index_unavailable") from exc
+        finally:
+            connection.close()
+        if row is None:
+            raise _CredalReferenceIndexUnavailableError("l3_temporal_index_unavailable")
+        return row[0]
+
+    def successors_for_rows(
+        self,
+        rows: Sequence[Sequence[object]],
+        *,
+        id_index: int,
+        group_indexes: tuple[int, ...],
+        date_index: int,
+        require_nonempty_group_indexes: tuple[int, ...],
+    ) -> tuple[date | None, ...]:
+        """Resolve one bounded source batch with a connection local to this call."""
+
+        connection = self._open_reader()
+        try:
+            results: list[date | None] = []
+            for row in rows:
+                if not str(row[id_index] or ""):
+                    results.append(None)
+                    continue
+                group_key = tuple(str(row[index] or "") for index in group_indexes)
+                if any(not group_key[index] for index in require_nonempty_group_indexes):
+                    results.append(None)
+                    continue
+                start = _parse_date(row[date_index])
+                results.append(
+                    None if start is None else self._lookup(connection, group_key, start)
+                )
+            self._assert_unchanged()
+            return tuple(results)
+        except _CredalReferenceIndexUnavailableError:
+            raise
+        except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
+            raise _CredalReferenceIndexUnavailableError("l3_temporal_index_unavailable") from exc
+        finally:
+            connection.close()
+
+    def close(self) -> None:
+        """Close any writer and remove this family's temporary index."""
+
+        connection = self._connection
+        self._connection = None
+        if connection is not None:
+            connection.close()
+        temporary_directory = self._temporary_directory
+        self._temporary_directory = None
+        if temporary_directory is not None:
+            temporary_directory.cleanup()
+
+    def _lookup(
+        self,
+        connection: sqlite3.Connection,
+        group_key: tuple[str, ...],
+        start: date,
+    ) -> date | None:
+        self._assert_unchanged()
+        row = connection.execute(
+            """SELECT start_date FROM dates
+               WHERE group_key = ? AND start_date > ?
+               ORDER BY start_date LIMIT 1""",
+            (
+                json.dumps(group_key, ensure_ascii=False, separators=(",", ":")),
+                start.isoformat(),
+            ),
+        ).fetchone()
+        return None if row is None else date.fromisoformat(row[0])
+
+    def _open_reader(self) -> sqlite3.Connection:
+        self._assert_unchanged()
+        if self._path is None:
+            raise _CredalReferenceIndexUnavailableError("l3_temporal_index_unavailable")
+        connection: sqlite3.Connection | None = None
+        try:
+            connection = sqlite3.connect(f"{self._path.as_uri()}?mode=ro&immutable=1", uri=True)
+            connection.execute("PRAGMA query_only = ON")
+            return connection
+        except (OSError, sqlite3.Error) as exc:
+            if connection is not None:
+                connection.close()
+            raise _CredalReferenceIndexUnavailableError("l3_temporal_index_unavailable") from exc
+
+    def _assert_unchanged(self) -> None:
+        if self._signature is None:
+            raise RuntimeError("l3_temporal_index_not_sealed")
+        try:
+            signature = self._current_signature()
+        except OSError as exc:
+            raise _CredalReferenceIndexUnavailableError("l3_temporal_index_unavailable") from exc
+        if signature != self._signature:
+            raise _CredalReferenceIndexUnavailableError("l3_temporal_index_changed_after_seal")
+
+    def _current_signature(self) -> tuple[int, int, int, int, int, int]:
+        if self._path is None:
+            raise OSError("l3_temporal_index_unavailable")
+        metadata = self._path.lstat()
+        if not stat.S_ISREG(metadata.st_mode):
+            raise OSError("l3_temporal_index_not_regular_file")
+        return (
+            metadata.st_dev,
+            metadata.st_ino,
+            metadata.st_size,
+            metadata.st_mtime_ns,
+            metadata.st_ctime_ns,
+            stat.S_IMODE(metadata.st_mode),
+        )
+
+    def _require_writer(self) -> sqlite3.Connection:
+        if self._connection is None or self._signature is not None:
+            raise RuntimeError("l3_temporal_index_writer_closed")
+        return self._connection
+
+    @staticmethod
+    def _validate_key(key: object) -> None:
+        if (
+            not isinstance(key, tuple)
+            or tuple.__len__(key) != 2
+            or not isinstance(tuple.__getitem__(key, 0), tuple)
+            or not isinstance(tuple.__getitem__(key, 1), date)
+            or any(not isinstance(item, str) for item in tuple.__getitem__(key, 0))
+        ):
+            raise TypeError("l3_temporal_successor_key_invalid")
+
+
 def _temporal_successors(
     result: _CredalSourceFetchManyRows,
     *,
@@ -3016,23 +4094,26 @@ def _temporal_successors(
     group_indexes: tuple[int, ...],
     date_index: int,
     require_nonempty_group_indexes: tuple[int, ...],
-) -> dict[tuple[tuple[str, ...], date], date]:
-    """Build a distinct-group/date successor index from narrow metadata rows."""
-    grouped: dict[tuple[str, ...], set[date]] = defaultdict(set)
-    while batch := result.fetchmany(256):
-        for row in batch:
-            if not str(row[id_index] or ""):
-                continue
-            key = tuple(str(row[index] or "") for index in group_indexes)
-            start = _parse_date(row[date_index])
-            if start is not None and all(key[index] for index in require_nonempty_group_indexes):
-                grouped[key].add(start)
-    successors: dict[tuple[tuple[str, ...], date], date] = {}
-    for key, values in grouped.items():
-        ordered = sorted(values)
-        for index, start in enumerate(ordered[:-1]):
-            successors[(key, start)] = ordered[index + 1]
-    return successors
+) -> _TemporalSuccessorIndex:
+    """Build an indexed distinct-group/date successor view in temporary storage."""
+
+    successors = _TemporalSuccessorIndex()
+    try:
+        while batch := result.fetchmany(256):
+            for row in batch:
+                if not str(row[id_index] or ""):
+                    continue
+                key = tuple(str(row[index] or "") for index in group_indexes)
+                start = _parse_date(row[date_index])
+                if start is not None and all(
+                    key[index] for index in require_nonempty_group_indexes
+                ):
+                    successors.add(key, start)
+        successors.seal()
+        return successors
+    except BaseException:
+        successors.close()
+        raise
 
 
 def _temporal_successor_for_row(

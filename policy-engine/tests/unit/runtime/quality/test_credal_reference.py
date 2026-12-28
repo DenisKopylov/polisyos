@@ -60,6 +60,230 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 _MISSING_FIXTURE_MARKER = object()
 
 
+def test_credal_reference_index_storage_policy_is_deployment_owned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.runtime.quality import credal_reference as owner
+
+    monkeypatch.delenv("POLISYOS_RUNTIME_KREF_INDEX_MEMORY_BYTES", raising=False)
+    default = owner.resolve_credal_reference_index_storage_policy()
+    assert default.in_memory_payload_bytes > 0
+    assert default.memory_payload_bytes.operation == "credal_reference.edge_index"
+    assert default.memory_payload_bytes.unit == "serialized_payload_bytes"
+
+    monkeypatch.setenv("POLISYOS_RUNTIME_KREF_INDEX_MEMORY_BYTES", "0")
+    immediate_disk = owner.resolve_credal_reference_index_storage_policy()
+    assert immediate_disk.in_memory_payload_bytes == 0
+    assert immediate_disk.memory_payload_bytes.reason == "exhausted"
+
+    monkeypatch.setenv("POLISYOS_RUNTIME_KREF_INDEX_MEMORY_BYTES", "1")
+    tiny_spill = owner.resolve_credal_reference_index_storage_policy()
+    assert tiny_spill.in_memory_payload_bytes == 1
+
+    monkeypatch.setenv("POLISYOS_RUNTIME_KREF_INDEX_MEMORY_BYTES", "-1")
+    with pytest.raises(ValueError, match="credal_reference_index_memory_limit_invalid"):
+        owner.resolve_credal_reference_index_storage_policy()
+
+
+def test_credal_reference_disk_and_memory_indexes_preserve_hashes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.runtime.quality import credal_reference as owner
+
+    catalog_profile_payload = {
+        "schema_version": "runtime.quality.credal_reference_data_forge_catalog_source_profile.v1",
+        "selection_owner": "legacy.default_l1_catalog",
+        "source_repo_root": REPO_ROOT.resolve().as_posix(),
+        "source_snapshot_root": REPO_ROOT.resolve().as_posix(),
+        "source_database_path": (REPO_ROOT / "fixture.duckdb").resolve().as_posix(),
+        "catalog_run_profile": None,
+        "selection_basis": "legacy_default_candidate_only",
+        "source_version": "fixture-v1",
+        "alignment_table": "ds_variable_alignments",
+        "alignment_query_version": "full_primary_key_order_v1",
+        "alignment_row_count": 0,
+        "alignment_rows_sha256": "sha256:" + "c" * 64,
+        "source_read_prepared_at_utc": "2026-10-11T19:00:00Z",
+        "authority_band": "candidate",
+        "source_snapshot_authenticity": "not_established",
+        "currentness_status": "not_established",
+        "time_semantics": "read_transaction_opened_at",
+    }
+    catalog_profile = owner.CredalReferenceCatalogSourceProfile.model_validate(
+        {
+            **catalog_profile_payload,
+            "content_hash": owner._data_forge_catalog_source_profile_content_hash(
+                catalog_profile_payload
+            ),
+        }
+    )
+
+    first = CredalReferenceEdge(
+        modality="L2_CAUSAL_EDGE",
+        edge_id="overwritten-first",
+        status="confirmed",
+        admissible_completions=(
+            AdmissibleCompletion("fixed", {"effect": "positive"}, "source_supported"),
+        ),
+        provenance={"owner": "L2", "source": "fixture"},
+    ).with_content_hash()
+    second = CredalReferenceEdge(
+        modality="L3_REFERENCE_EDGE",
+        edge_id="second",
+        status="contested",
+        admissible_completions=(
+            AdmissibleCompletion("alternative", {"provision": "P-2"}, "ambiguous"),
+        ),
+        provenance={"owner": "L3", "source": "fixture"},
+    ).with_content_hash()
+    third = CredalReferenceEdge(
+        modality="L2_CAUSAL_EDGE",
+        edge_id="second",
+        status="incomplete",
+        admissible_completions=(AdmissibleCompletion("may_exist", {}, "fixture_unknown"),),
+        provenance={"owner": "L2", "source": "tie-order-fixture"},
+    ).with_content_hash()
+    replacement = replace(
+        first,
+        provenance={"owner": "L2", "source": "repaired-fixture"},
+        content_hash="",
+    ).with_content_hash()
+    emissions = (first, second, third, replacement)
+    legacy_index: dict[tuple[str, str], CredalReferenceEdge] = {}
+    for edge in emissions:
+        legacy_index[edge.key] = edge
+
+    component_versions = _component_versions(
+        legacy_index,
+        world_model_record_hash="sha256:" + "a" * 64,
+        l2_source_profile_hash="sha256:" + "b" * 64,
+        data_forge_catalog_profile_hash=catalog_profile.content_hash,
+    )
+    reference_hash = _reference_hash(
+        component_versions=component_versions,
+        edge_index=legacy_index,
+        as_of="2026-10-11",
+        schema_version=owner.CREDAL_REFERENCE_SCHEMA_VERSION,
+    )
+
+    def build_with_threshold(threshold_bytes: int) -> tuple[CredalReference, object]:
+        storage_policy = owner.CredalReferenceIndexStoragePolicy(
+            memory_payload_bytes=owner.core_contracts.resolve_limit(
+                operation="credal_reference.edge_index",
+                unit="serialized_payload_bytes",
+                constraints={"deployment": threshold_bytes},
+                profile_version=owner._CREDAL_REFERENCE_INDEX_MEMORY_PROFILE_VERSION,
+            )
+        )
+        builder = owner._CredalReferenceEdgeIndexBuilder(storage_policy)
+        try:
+            for edge in emissions:
+                builder.add(edge)
+            actual_versions = builder.component_versions(
+                world_model_record_hash="sha256:" + "a" * 64,
+                l2_source_profile_hash="sha256:" + "b" * 64,
+                data_forge_catalog_profile_hash=catalog_profile.content_hash,
+            )
+            actual_hash = builder.reference_hash(
+                component_versions=actual_versions,
+                as_of="2026-10-11",
+                schema_version=owner.CREDAL_REFERENCE_SCHEMA_VERSION,
+            )
+            edge_mapping = builder.seal()
+        finally:
+            builder.close()
+        reference = CredalReference(
+            schema_version=owner.CREDAL_REFERENCE_SCHEMA_VERSION,
+            reference_epoch=f"kref:{actual_hash.removeprefix('sha256:')[:16]}",
+            reference_hash=actual_hash,
+            as_of="2026-10-11",
+            component_versions=actual_versions,
+            essential_edges=edge_mapping,
+            data_forge_catalog_source_profile=catalog_profile,
+        )
+        assert actual_versions == component_versions
+        assert actual_hash == reference_hash
+        return reference, edge_mapping
+
+    disk_reference, disk_mapping = build_with_threshold(0)
+    tiny_reference, tiny_mapping = build_with_threshold(1)
+    memory_reference, memory_mapping = build_with_threshold(1024 * 1024)
+    exact_threshold = sum(
+        len(owner._CredalReferenceEdgeIndexBuilder._serialize_edge(edge).encode("utf-8"))
+        for edge in legacy_index.values()
+    )
+    exact_reference, exact_mapping = build_with_threshold(exact_threshold)
+    assert type(disk_mapping) is owner._DiskCredalReferenceEdgeMapping
+    assert type(tiny_mapping) is owner._DiskCredalReferenceEdgeMapping
+    assert type(memory_mapping) is owner._MemoryCredalReferenceEdgeMapping
+    assert type(exact_mapping) is owner._MemoryCredalReferenceEdgeMapping
+    assert list(disk_reference.essential_edges) == list(legacy_index)
+    assert tiny_reference == disk_reference
+    assert exact_reference == disk_reference
+    assert list(memory_reference.essential_edges) == list(legacy_index)
+    assert disk_reference.essential_edges == legacy_index
+    assert memory_reference.essential_edges == legacy_index
+    assert disk_reference == memory_reference
+    assert disk_reference.essential_edges[replacement.key] == replacement
+    assert disk_reference.essential_edges.get(("L2_CAUSAL_EDGE", "missing")) is None
+    assert ("L3_REFERENCE_EDGE", "second") in disk_reference.essential_edges
+    for order_by, key_fn in (
+        ("key", lambda edge: edge.key),
+        ("edge_id", lambda edge: edge.edge_id),
+        ("content_hash", lambda edge: edge.content_hash),
+    ):
+        expected_order = [edge.key for edge in sorted(legacy_index.values(), key=key_fn)]
+        assert [edge.key for edge in disk_reference.iter_edges_sorted(order_by=order_by)] == (
+            expected_order
+        )
+        assert [edge.key for edge in memory_reference.iter_edges_sorted(order_by=order_by)] == (
+            expected_order
+        )
+    samples = owner.edge_payload_sample(
+        disk_reference,
+        statuses=("incomplete", "contested"),
+        limit_per_status=1,
+    )
+    assert [payload["modality"] for payload in samples["incomplete"]] == ["L2_CAUSAL_EDGE"]
+    assert [payload["modality"] for payload in samples["contested"]] == ["L3_REFERENCE_EDGE"]
+
+    monkeypatch.setenv("POLISYOS_RUNTIME_KREF_INDEX_MEMORY_BYTES", "0")
+    revised_edge = replace(
+        replacement,
+        provenance={"owner": "L2", "source": "revised-fixture"},
+        content_hash="",
+    ).with_content_hash()
+    revised_reference = owner.replace_reference_edge(disk_reference, revised_edge)
+    revised_expected_edges = dict(legacy_index)
+    revised_expected_edges[revised_edge.key] = revised_edge
+    revised_expected_versions = owner._component_versions(
+        revised_expected_edges,
+        world_model_record_hash="sha256:" + "a" * 64,
+        l2_source_profile_hash="sha256:" + "b" * 64,
+        data_forge_catalog_profile_hash=catalog_profile.content_hash,
+    )
+    revised_expected_hash = _reference_hash(
+        component_versions=revised_expected_versions,
+        edge_index=revised_expected_edges,
+        as_of="2026-10-11",
+        schema_version=owner.CREDAL_REFERENCE_SCHEMA_VERSION,
+    )
+    assert type(revised_reference.essential_edges) is owner._DiskCredalReferenceEdgeMapping
+    assert revised_reference.component_versions == revised_expected_versions
+    assert revised_reference.reference_hash == revised_expected_hash
+    assert revised_reference.essential_edges[revised_edge.key] == revised_edge
+    revised_reference.essential_edges.close()
+
+    disk_mapping._path.unlink()
+    with pytest.raises(owner._CredalReferenceIndexUnavailableError):
+        tuple(disk_reference.essential_edges.values())
+    with pytest.raises(owner._CredalReferenceIndexUnavailableError):
+        next(disk_reference.iter_edges_sorted(order_by="key"))
+    with pytest.raises(owner._CredalReferenceIndexUnavailableError):
+        owner.edge_payload_sample(disk_reference)
+    disk_mapping.close()
+
+
 def _selected_l2_profile_fixture(
     *,
     source_read_prepared_at_utc: str = "2026-10-11T19:00:00Z",
@@ -431,6 +655,10 @@ def test_l3_successor_index_matches_legacy_dates_without_per_row_id_metadata() -
         require_nonempty_group_indexes=(),
     )
     assert len(threshold_successors) == 2
+    assert list(threshold_successors) == [
+        (("family", "m", "u", "scope"), date(2020, 1, 1)),
+        (("", "", "", ""), date(2021, 2, 1)),
+    ]
     assert threshold_successors[(("family", "m", "u", "scope"), date(2020, 1, 1))] == (
         date(2022, 3, 4)
     )
@@ -455,6 +683,30 @@ def test_l3_successor_index_matches_legacy_dates_without_per_row_id_metadata() -
     ) == date(2022, 3, 4)
     assert threshold_successors[(("", "", "", ""), date(2021, 2, 1))] == date(2023, 4, 5)
     assert threshold_metadata.max_batch == 7
+    threshold_batch = (
+        (
+            "t2",
+            "ignored",
+            "m",
+            "ignored",
+            "ignored",
+            "ignored",
+            "u",
+            "scope",
+            "family",
+            "2020-01-01",
+        ),
+    )
+    assert threshold_successors.successors_for_rows(
+        threshold_batch,
+        id_index=0,
+        group_indexes=(8, 2, 6, 7),
+        date_index=9,
+        require_nonempty_group_indexes=(),
+    ) == (date(2022, 3, 4),)
+    threshold_successors.close()
+    with pytest.raises(owner._CredalReferenceIndexUnavailableError):
+        len(threshold_successors)
 
     amendment_metadata = BatchedRows(
         [
@@ -497,10 +749,22 @@ def test_l3_successor_index_matches_legacy_dates_without_per_row_id_metadata() -
         require_nonempty_group_indexes=(0,),
     ) == date(2022, 2, 3)
     assert amendment_metadata.max_batch == 7
+    amendment_batch = (
+        ("a5", "amending", "doc", True, "type", "", "old", "new", "2020-02-03", 0.9, "{}"),
+    )
+    assert amendment_successors.successors_for_rows(
+        amendment_batch,
+        id_index=0,
+        group_indexes=(2, 5),
+        date_index=8,
+        require_nonempty_group_indexes=(0,),
+    ) == (date(2022, 2, 3),)
+    amendment_successors.close()
 
 
 def test_l3_owner_stream_matches_legacy_full_payload_and_tail_removal(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from collections import defaultdict
 
@@ -763,6 +1027,36 @@ def test_l3_owner_stream_matches_legacy_full_payload_and_tail_removal(
     )
     expected.extend(owner._derive_l3_reference_edge(row, version=version) for row in reference_rows)
     actual = tuple(owner._iter_l3_edges(tmp_path, as_of=as_of))
+
+    original_temporal_successors = owner._temporal_successors
+    created_indexes: list[owner._TemporalSuccessorIndex] = []
+
+    def track_temporal_index(
+        result: owner._CredalSourceFetchManyRows,
+        *,
+        id_index: int,
+        group_indexes: tuple[int, ...],
+        date_index: int,
+        require_nonempty_group_indexes: tuple[int, ...],
+    ) -> owner._TemporalSuccessorIndex:
+        index = original_temporal_successors(
+            result,
+            id_index=id_index,
+            group_indexes=group_indexes,
+            date_index=date_index,
+            require_nonempty_group_indexes=require_nonempty_group_indexes,
+        )
+        created_indexes.append(index)
+        return index
+
+    monkeypatch.setattr(owner, "_temporal_successors", track_temporal_index)
+    cancelled = iter(owner._iter_l3_edges(tmp_path, as_of=as_of))
+    next(cancelled)
+    assert created_indexes
+    first_index = created_indexes[0]
+    assert first_index._temporary_directory is not None
+    cancelled.close()
+    assert first_index._temporary_directory is None
 
     assert len(actual) == len(threshold_source_rows) + len(amendment_source_rows) + 1
     assert [edge.to_payload() for edge in actual] == [edge.to_payload() for edge in expected]
@@ -4548,7 +4842,11 @@ def test_full_kref_build_matches_source_bound_materialized_skg_counterpart(
             version=str(materialized_rows.version_id),
         )
 
-    def build(*, materialized: bool = False) -> CredalReference:
+    def build(
+        *,
+        materialized: bool = False,
+        memory_payload_bytes: int | None = None,
+    ) -> CredalReference:
         monkeypatch.setattr(
             owner,
             "_prepared_l2_source",
@@ -4556,15 +4854,26 @@ def test_full_kref_build_matches_source_bound_materialized_skg_counterpart(
         )
 
         async def build_async() -> CredalReference:
+            storage_policy = None
+            if memory_payload_bytes is not None:
+                storage_policy = owner.CredalReferenceIndexStoragePolicy(
+                    memory_payload_bytes=owner.core_contracts.resolve_limit(
+                        operation="credal_reference.edge_index",
+                        unit="serialized_payload_bytes",
+                        constraints={"deployment": memory_payload_bytes},
+                        profile_version=owner._CREDAL_REFERENCE_INDEX_MEMORY_PROFILE_VERSION,
+                    )
+                )
             return owner.build_credal_reference(
                 root,
                 as_of="2026-10-11",
                 world_model_record=world,
+                storage_policy=storage_policy,
             )
 
         return asyncio.run(run_catalog_source_awaitable(source, build_async()))
 
-    streamed = build()
+    streamed = build(memory_payload_bytes=0)
 
     def edge_ids(modality: str) -> set[str]:
         return {
@@ -4593,10 +4902,27 @@ def test_full_kref_build_matches_source_bound_materialized_skg_counterpart(
     ):
         assert edge_ids(modality) == expected_ids(prefix), modality
 
-    materialized = build(materialized=True)
+    materialized = build(materialized=True, memory_payload_bytes=100_000_000)
     assert streamed == materialized
     assert streamed.reference_hash == materialized.reference_hash
     assert streamed.component_versions == materialized.component_versions
+    legacy_edges = dict(streamed.essential_edges.items())
+    legacy_component_versions = owner._component_versions(
+        legacy_edges,
+        world_model_record=world,
+        l2_source_profile_hash=streamed.component_versions.get("L2_SOURCE_PROFILE"),
+        data_forge_catalog_profile_hash=streamed.component_versions.get(
+            "DATA_FORGE_CATALOG_SOURCE_PROFILE"
+        ),
+    )
+    legacy_reference_hash = owner._reference_hash(
+        component_versions=legacy_component_versions,
+        edge_index=legacy_edges,
+        as_of=streamed.as_of,
+        schema_version=owner.CREDAL_REFERENCE_SCHEMA_VERSION,
+    )
+    assert legacy_component_versions == streamed.component_versions
+    assert legacy_reference_hash == streamed.reference_hash
     assert streamed.data_forge_catalog_source_profile == (
         materialized.data_forge_catalog_source_profile
     )
@@ -4643,10 +4969,27 @@ def test_full_kref_build_matches_source_bound_materialized_skg_counterpart(
         catalog_profile.content_hash
     )
 
+    removed_catalog_edge = (
+        "L2_DATA_FORGE_VARIABLE_ALIGNMENT",
+        "dataset-256:raw-256->variable-256",
+    )
+    prior_certificate = bind_grounding_certificate_reference(
+        streamed,
+        certificate_id="catalog-tail-before-removal",
+        edge_scope=(removed_catalog_edge,),
+    )
+    assert removed_catalog_edge in streamed.essential_edges
     with duckdb.connect(str(catalog_path)) as connection:
         connection.execute("DELETE FROM ds_variable_alignments WHERE dataset_id = 'dataset-256'")
     source = _selected_n4_catalog_source(root, snapshot_root)
     after_catalog_tail_removal = build()
+    assert streamed.essential_edges[removed_catalog_edge].edge_id == removed_catalog_edge[1]
+    catalog_freshness = reference_certificate_staleness(
+        prior_certificate,
+        current_reference=after_catalog_tail_removal,
+    )
+    assert catalog_freshness.status == "stale"
+    assert catalog_freshness.stale_edge_keys
     assert after_catalog_tail_removal.reference_hash != streamed.reference_hash
     assert after_catalog_tail_removal.data_forge_catalog_source_profile is not None
     assert after_catalog_tail_removal.data_forge_catalog_source_profile.alignment_row_count == 256

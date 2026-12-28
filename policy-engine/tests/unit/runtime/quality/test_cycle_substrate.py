@@ -3972,3 +3972,88 @@ def test_candidate_source_profile_prompt_slice_refuses_missing_selected_skg(
     after_rows = tuple((entry.operator_kind, entry.instrument) for entry in after.entries)
     assert after_rows == before_rows
     assert after.content_hash == before.content_hash
+
+
+def test_candidate_cycle_outcome_rows_keep_complete_hashes_without_retaining_all_l2_edges() -> None:
+    """The complete receipt keeps sorted row hashes without retaining full K_ref rows."""
+    import gc
+    import weakref
+    from types import SimpleNamespace
+
+    from polisyos.runtime.quality.credal_reference import (
+        AdmissibleCompletion,
+        CredalReferenceEdge,
+    )
+
+    selected_owner_hashes = [f"sha256:{index:064x}" for index in (8, 1, 5, 2)]
+    outcome_hash = f"sha256:{1000:064x}"
+    edge_refs: list[weakref.ReferenceType[CredalReferenceEdge]] = []
+
+    def edge(
+        edge_id: str,
+        *,
+        modality: str,
+        owner: str,
+        content_hash: str,
+        completions: tuple[AdmissibleCompletion, ...] = (),
+    ) -> CredalReferenceEdge:
+        return CredalReferenceEdge(
+            modality=modality,
+            edge_id=edge_id,
+            status="confirmed",
+            admissible_completions=completions,
+            provenance={"owner": owner, "source": "controlled-fixture"},
+            content_hash=content_hash,
+        )
+
+    def values() -> Iterator[CredalReferenceEdge]:
+        excluded = edge(
+            "other-owner",
+            modality="L2_CANONICAL_VARIABLE",
+            owner="other",
+            content_hash=f"sha256:{9999:064x}",
+        )
+        edge_refs.append(weakref.ref(excluded))
+        yield excluded
+        for index, content_hash in enumerate(reversed(selected_owner_hashes)):
+            selected = edge(
+                f"selected-{index}",
+                modality="L2_CANONICAL_VARIABLE",
+                owner="L2",
+                content_hash=content_hash,
+            )
+            edge_refs.append(weakref.ref(selected))
+            yield selected
+        outcome = edge(
+            "selected-outcome",
+            modality="L2_CAUSAL_CLAIM",
+            owner="L2",
+            content_hash=outcome_hash,
+            completions=(
+                AdmissibleCompletion(
+                    "fixed",
+                    {"src": "education.training", "dst": "learning_outcomes"},
+                    "controlled_fixture",
+                ),
+            ),
+        )
+        edge_refs.append(weakref.ref(outcome))
+        yield outcome
+
+    reference = SimpleNamespace(essential_edges=SimpleNamespace(values=values))
+    row_hashes, outcome_rows = cycle_substrate_owner._candidate_cycle_outcome_edge_rows(
+        reference,
+        target_outcome="learning_outcomes",
+    )
+
+    expected_hashes = tuple(sorted([*selected_owner_hashes, outcome_hash]))
+    assert row_hashes == expected_hashes
+    assert len(outcome_rows) == 1
+    assert outcome_rows[0].edge_id == "selected-outcome"
+    expected_receipt_hash = gy_content_hash({"selected_l2_owner_row_hashes": expected_hashes})
+    actual_receipt_hash = gy_content_hash({"selected_l2_owner_row_hashes": row_hashes})
+    assert actual_receipt_hash == expected_receipt_hash
+
+    gc.collect()
+    assert all(reference_edge() is None for reference_edge in edge_refs[:-1])
+    assert edge_refs[-1]() is outcome_rows[0]

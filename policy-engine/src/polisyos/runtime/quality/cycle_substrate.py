@@ -4629,30 +4629,30 @@ def _candidate_cycle_outcome_edge_rows(
     reference: CredalReference,
     *,
     target_outcome: str,
-) -> tuple[tuple[CredalReferenceEdge, ...], tuple[CredalReferenceEdge, ...]]:
+) -> tuple[tuple[str, ...], tuple[CredalReferenceEdge, ...]]:
     """Select exact current K_ref L2 rows whose owner completion names the outcome.
 
     Causal claims are preserved as contested candidate inputs when K_ref does not
     establish a confirmed structural edge. Their source row status remains visible
-    in the typed profile; this adapter never promotes claims into structure.
+    in the typed profile; this adapter never promotes claims into structure. Keep
+    only compact hashes for the complete selected L2 denominator so a disk-backed
+    K_ref does not become a tuple of all full edge payloads.
     """
 
-    selected_l2 = tuple(
-        edge
-        for edge in reference.essential_edges.values()
-        if edge.modality.startswith("L2_") and edge.provenance.get("owner") == "L2"
-    )
     outcome_modalities = {"L2_CAUSAL_EDGE", "L2_CAUSAL_CLAIM"}
-    outcome_rows = tuple(
-        edge
-        for edge in selected_l2
-        if edge.modality in outcome_modalities
-        and any(
+    selected_l2_row_hashes: list[str] = []
+    outcome_rows: list[CredalReferenceEdge] = []
+    for edge in reference.essential_edges.values():
+        if not edge.modality.startswith("L2_") or edge.provenance.get("owner") != "L2":
+            continue
+        selected_l2_row_hashes.append(edge.content_hash)
+        if edge.modality in outcome_modalities and any(
             target == target_outcome
             for _source, target in _candidate_cycle_completion_endpoints(edge)
-        )
-    )
-    return selected_l2, outcome_rows
+        ):
+            outcome_rows.append(edge)
+    selected_l2_row_hashes.sort()
+    return tuple(selected_l2_row_hashes), tuple(outcome_rows)
 
 
 def build_candidate_cycle_substrate_context(
@@ -4758,11 +4758,10 @@ def build_candidate_cycle_substrate_context(
             "candidate_cycle_source_profile_s0_selected_l2_entry_unresolved"
         )
     selected_l2_entry = selected_l2_entries[0]
-    selected_l2_edges, outcome_edges = _candidate_cycle_outcome_edge_rows(
+    selected_l2_row_hashes, outcome_edges = _candidate_cycle_outcome_edge_rows(
         reference,
         target_outcome=problem.outcome_of_interest.target_variable,
     )
-    selected_l2_row_hashes = tuple(sorted(edge.content_hash for edge in selected_l2_edges))
     outcome_edges = tuple(sorted(outcome_edges, key=lambda edge: edge.content_hash))
     outcome_row_hashes = tuple(edge.content_hash for edge in outcome_edges)
     candidate_edges = tuple(

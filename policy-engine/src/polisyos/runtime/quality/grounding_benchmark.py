@@ -779,7 +779,7 @@ def _owner_backed_novel_from_reference(
     reference: CredalReference,
 ) -> GroundingBenchmarkCase | None:
     first_l2_edge: CredalReferenceEdge | None = None
-    for edge in sorted(reference.essential_edges.values(), key=lambda item: item.key):
+    for edge in reference.iter_edges_sorted(order_by="key"):
         if edge.modality != "L2_CAUSAL_CLAIM":
             continue
         first_l2_edge = first_l2_edge or edge
@@ -810,21 +810,28 @@ def _owner_backed_novel_from_reference(
         )
     if first_l2_edge is None:
         return None
-    slots = [
-        edge
-        for edge in sorted(reference.essential_edges.values(), key=lambda item: item.key)
-        if edge.modality == "WMR_WORLD_SLOT"
-    ]
-    if len(slots) < 2:
+    first_slot: CredalReferenceEdge | None = None
+    target_slot: CredalReferenceEdge | None = None
+    for edge in reference.iter_edges_sorted(order_by="key"):
+        if edge.modality != "WMR_WORLD_SLOT":
+            continue
+        first_slot = first_slot or edge
+        if edge.edge_id in {"global.tax_rate", "cells.distress_score"}:
+            target_slot = edge
+            break
+    target_slot = target_slot or first_slot
+    if target_slot is None:
         return None
-    target_slot = next(
-        (edge for edge in slots if edge.edge_id in {"global.tax_rate", "cells.distress_score"}),
-        slots[0],
-    )
     outcome_slot = next(
-        (edge for edge in slots if edge.edge_id != target_slot.edge_id),
-        slots[-1],
+        (
+            edge
+            for edge in reference.iter_edges_sorted(order_by="key")
+            if edge.modality == "WMR_WORLD_SLOT" and edge.edge_id != target_slot.edge_id
+        ),
+        None,
     )
+    if outcome_slot is None:
+        return None
     suffix = gy_content_hash(
         {
             "edge": first_l2_edge.key,

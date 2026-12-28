@@ -1568,7 +1568,7 @@ def _selected_atom_id(cg1_certificate: object) -> str | None:
 
 
 def _sibling_world_slot(reference: CredalReference, current: str) -> str | None:
-    for edge in sorted(reference.essential_edges.values(), key=lambda item: item.edge_id):
+    for edge in reference.iter_edges_sorted(order_by="edge_id"):
         if edge.modality == "WMR_WORLD_SLOT" and edge.edge_id != current:
             return edge.edge_id
     return None

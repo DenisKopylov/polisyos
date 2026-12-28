@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from polisyos.pdc import gy_content_hash
+from polisyos.runtime.quality import grounding_phrasing_defense as phrasing
 from polisyos.runtime.quality.credal_reference import (
     CREDAL_REFERENCE_LEGACY_SCHEMA_VERSION,
     AdmissibleCompletion,
@@ -78,6 +81,34 @@ def test_declared_phrasing_only_sign_flip_is_caught_by_resolved_denotation() -> 
     assert "sign" in result.classification.denotation_diff_axes
     assert result.evidence_signature_equal is False
     assert result.outcome == "mechanism_changed_control"
+
+
+def test_sibling_world_slot_uses_stable_sorted_spill_iteration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.runtime.quality import credal_reference as kref
+
+    reference = _reference(include_transfer_mechanism=False)
+    expected = phrasing._sibling_world_slot(reference, "global.tax_rate")
+    assert expected == "government.balance"
+
+    monkeypatch.setenv("POLISYOS_RUNTIME_KREF_INDEX_MEMORY_BYTES", "0")
+    builder = kref._CredalReferenceEdgeIndexBuilder(
+        kref.resolve_credal_reference_index_storage_policy()
+    )
+    try:
+        for edge in reference.essential_edges.values():
+            builder.add(edge)
+        disk_index = builder.seal()
+    finally:
+        builder.close()
+    try:
+        disk_reference = replace(reference, essential_edges=disk_index)
+        actual = phrasing._sibling_world_slot(disk_reference, "global.tax_rate")
+        assert type(disk_reference.essential_edges) is kref._DiskCredalReferenceEdgeMapping
+        assert actual == expected
+    finally:
+        disk_index.close()
 
 
 def test_proxy_gap_risk_quarantines_surface_mimic_without_admitting_it() -> None:

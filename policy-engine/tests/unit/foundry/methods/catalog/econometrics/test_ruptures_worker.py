@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -68,8 +71,13 @@ def test_worker_directory_uses_only_fixed_source_layout(tmp_path, monkeypatch):
 
 def test_missing_or_relative_interpreter_is_unavailable(monkeypatch):
     monkeypatch.delenv("POLISYOS_RUPTURES_WORKER_PYTHON", raising=False)
+    monkeypatch.setattr(
+        worker._worker_process,
+        "observe_available_worker_memory",
+        lambda: (128 * 1024 * 1024, "test"),
+    )
     assert worker.worker_available() is False
-    with pytest.raises(worker.WorkerUnavailableError, match="absolute interpreter"):
+    with pytest.raises(worker.WorkerUnavailableError, match="executable profile"):
         worker.run_breaks([0.0, 1.0], operation="pelt", model="l2")
 
     monkeypatch.setenv("POLISYOS_RUPTURES_WORKER_PYTHON", "python3")
@@ -80,6 +88,11 @@ def test_invalid_request_options_fail_before_worker_launch(monkeypatch):
     monkeypatch.setattr(
         worker, "_exchange", lambda *args: pytest.fail("invalid input reached worker launch")
     )
+    monkeypatch.setattr(
+        worker,
+        "_worker_directory",
+        lambda: pytest.fail("resource refusal must happen before profile resolution"),
+    )
     with pytest.raises(ValueError, match="unsupported ruptures cost model"):
         worker.run_breaks([0.0, 1.0], operation="pelt", model="cosine")
     with pytest.raises(ValueError, match="finite positive"):
@@ -88,16 +101,50 @@ def test_invalid_request_options_fail_before_worker_launch(monkeypatch):
         worker.run_breaks([0.0, 1.0], operation="pelt", model="l2", breaks=1)
     with pytest.raises(ValueError, match="Binseg uses breaks"):
         worker.run_breaks([0.0, 1.0], operation="binseg", model="l2", penalty=2.0)
-    with pytest.raises(ValueError, match="100000-value"):
+    with pytest.raises(
+        worker.WorkerUnavailableError,
+        match="rows request 100001 row exceeds selected capacity 100000 row",
+    ) as caught:
         worker.run_breaks([0.0] * 100_001, operation="pelt", model="l2")
+    assert caught.value.capacity_decision.unit == "row"
+    assert caught.value.capacity_decision.effective == 100_000
+
+
+def test_insufficient_or_unknown_worker_memory_refuses_before_profile_or_launch(monkeypatch):
+    monkeypatch.setattr(
+        worker._worker_process, "observe_available_worker_memory", lambda: (1, "test")
+    )
+    monkeypatch.setattr(
+        worker,
+        "_worker_directory",
+        lambda: pytest.fail("capacity refusal must happen before profile launch"),
+    )
+
+    with pytest.raises(worker.WorkerUnavailableError, match="capacity preflight refused") as caught:
+        worker.run_breaks([0.0, 1.0], operation="pelt", model="l2")
+    assert caught.value.capacity_decision.effective == 1
+
+    monkeypatch.setattr(
+        worker._worker_process,
+        "observe_available_worker_memory",
+        lambda: (None, "unknown"),
+    )
+    with pytest.raises(worker.WorkerUnavailableError, match="working_set capacity is unknown"):
+        worker.run_breaks([0.0, 1.0], operation="pelt", model="l2")
 
 
 def test_fake_worker_duplicate_response_is_a_binding_refusal(tmp_path, monkeypatch):
     profile = _profile(tmp_path)
     executable = tmp_path / "fake-python"
     executable.write_text("fake executable placeholder\n", encoding="utf-8")
+    executable.chmod(0o700)
     monkeypatch.setattr(worker, "_worker_directory", lambda: profile)
     monkeypatch.setenv("POLISYOS_RUPTURES_WORKER_PYTHON", str(executable))
+    monkeypatch.setattr(
+        worker._worker_process,
+        "observe_available_worker_memory",
+        lambda: (128 * 1024 * 1024, "test"),
+    )
     monkeypatch.setattr(
         worker,
         "_exchange",
@@ -108,6 +155,84 @@ def test_fake_worker_duplicate_response_is_a_binding_refusal(tmp_path, monkeypat
 
     with pytest.raises(worker.WorkerBindingError, match="duplicate"):
         worker.run_breaks([0.0, 0.0, 10.0, 10.0], operation="pelt", model="l2")
+
+
+def test_actual_adapter_reserves_last_capacity_and_preserves_completed_receipt(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from polisyos.core.resources import reservation as shared_reservation
+
+    profile = _profile(tmp_path)
+    executable = tmp_path / "fake-python"
+    executable.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    executable.chmod(0o700)
+    monkeypatch.setattr(worker, "_worker_directory", lambda: profile)
+    monkeypatch.setenv("POLISYOS_RUPTURES_WORKER_PYTHON", str(executable))
+    leases = tmp_path / "leases"
+    monkeypatch.setenv("POLISYOS_RESOURCE_RESERVATION_DIR", str(leases))
+    signal_values = [0.0, 0.0, 10.0, 10.0]
+    request = worker._request_bytes(
+        operation="pelt",
+        signal_values=signal_values,
+        model="l2",
+        min_size=2,
+        penalty=1.0,
+        breaks=0,
+    )
+    estimated_peak = 64 * 1024 * 1024 + 256 * len(signal_values) + 8 * len(request)
+    monkeypatch.setattr(
+        worker._worker_process,
+        "observe_available_worker_memory",
+        lambda: (estimated_peak, "test_last_capacity"),
+    )
+    monkeypatch.setattr(
+        shared_reservation,
+        "available_memory_bytes",
+        lambda: (estimated_peak, "test_last_capacity"),
+    )
+    entered = threading.Event()
+    release = threading.Event()
+    calls = 0
+
+    def exchange(executable, script, directory, request_bytes):
+        nonlocal calls
+        calls += 1
+        entered.set()
+        if not release.wait(5):
+            raise AssertionError("test did not release the first worker")
+        return json.dumps(
+            {
+                "schema": "polisyos.ruptures.response.v1",
+                "request_sha256": hashlib.sha256(request_bytes).hexdigest(),
+                "python": "3.12.4",
+                "versions": {"ruptures": "1.1.10"},
+                "breakpoints": [2],
+            }
+        ).encode()
+
+    monkeypatch.setattr(worker, "_exchange", exchange)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(
+            worker.run_breaks,
+            signal_values,
+            operation="pelt",
+            model="l2",
+        )
+        assert entered.wait(5)
+        with pytest.raises(worker.WorkerUnavailableError, match="memory reservation refused"):
+            worker.run_breaks(signal_values, operation="pelt", model="l2")
+        release.set()
+        breakpoints, provenance = first.result(timeout=5)
+
+    assert calls == 1
+    assert breakpoints == [2]
+    assert not list(leases.glob("*.lease"))
+    receipt = provenance["resource_preflight"]
+    assert receipt["admission_scope"] == "cross_process_memory_lease"
+    assert receipt["memory_reservation"]["requested_bytes"] == estimated_peak
+    assert receipt["memory_reservation"]["released_after_invocation"] is True
+    assert receipt["executable_profile"]["profile_id"] == worker.PROFILE_ID
+    assert receipt["executable_profile"]["configured_path"] == str(executable)
 
 
 @pytest.mark.parametrize(

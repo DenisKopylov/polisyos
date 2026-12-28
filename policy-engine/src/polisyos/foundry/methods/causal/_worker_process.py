@@ -7,15 +7,19 @@ transport so those method modules remain free of filesystem/process imports.
 
 from __future__ import annotations
 
+import json
 import os
 import selectors
 import signal
 import subprocess
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
+
+from polisyos.core.contracts import ResolvedLimit, resolve_limit, verify_limit
 
 type WorkerPath = Path
 
@@ -34,6 +38,14 @@ class WorkerProfileUnavailableError(RuntimeError):
 
 class WorkerInterpreterUnavailableError(RuntimeError):
     """The explicitly configured worker interpreter is not an available file."""
+
+
+class WorkerReservationUnavailableError(RuntimeError):
+    """A bounded invocation could not acquire its shared memory lease."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(f"worker_memory_reservation_{reason}")
 
 
 WorkerProcessFailureReason = Literal[
@@ -68,6 +80,567 @@ class WorkerProcessResult:
     returncode: int
     stdout: bytes
     stderr: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerInvocationProfile:
+    """Trusted worker contract for input shape, partitioning and resource limits."""
+
+    profile_id: str
+    profile_version: str
+    input_form: str
+    partition_strategy: Literal["whole_input_only"]
+    max_request_bytes: int
+    max_response_bytes: int
+    max_runtime_ms: int
+    max_rows: int | None = None
+    max_columns: int | None = None
+
+    def __post_init__(self) -> None:
+        if not self.profile_id or not self.profile_version or not self.input_form:
+            raise ValueError("worker resource profile identity and input form are required")
+        for name in ("max_request_bytes", "max_response_bytes", "max_runtime_ms"):
+            if type(getattr(self, name)) is not int or getattr(self, name) <= 0:
+                raise ValueError(f"worker resource profile {name} must be positive")
+        for name in ("max_rows", "max_columns"):
+            value = getattr(self, name)
+            if value is not None and (type(value) is not int or value <= 0):
+                raise ValueError(f"worker resource profile {name} must be positive when set")
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerExecutableProfile:
+    """Owner-selected interpreter contract for one isolated worker profile."""
+
+    profile_id: str
+    profile_version: str
+    environment_name: str
+    expected_python_minor: str
+
+    def __post_init__(self) -> None:
+        if not all(
+            value and value == value.strip()
+            for value in (
+                self.profile_id,
+                self.profile_version,
+                self.environment_name,
+                self.expected_python_minor,
+            )
+        ):
+            raise ValueError("worker executable profile fields must be non-empty canonical text")
+        if not self.environment_name.startswith("POLISYOS_"):
+            raise ValueError("worker executable environment must use the PolicyOS namespace")
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerExecutableSelection:
+    """Configured executable plus the trusted profile and its resolved target identity."""
+
+    profile_id: str
+    profile_version: str
+    environment_name: str
+    expected_python_minor: str
+    configured_path: str
+    resolved_path: str
+    is_linked_path: bool
+
+    def to_json(self) -> dict[str, object]:
+        """Return a compact, JSON-compatible executable-selection record."""
+        return {
+            "profile_id": self.profile_id,
+            "profile_version": self.profile_version,
+            "environment_name": self.environment_name,
+            "expected_python_minor": self.expected_python_minor,
+            "configured_path": self.configured_path,
+            "resolved_path": self.resolved_path,
+            "is_linked_path": self.is_linked_path,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerReservationReceipt:
+    """Parent-observed memory lease held while the worker request was executing."""
+
+    profile_id: str
+    profile_version: str
+    owner: str
+    work_unit: str
+    reservation_id: str
+    requested_bytes: int
+    reserved_bytes: int
+    capacity_bytes: int
+    capacity_source: str
+
+    def to_json(self) -> dict[str, object]:
+        """Return a JSON-compatible record of the completed shared lease."""
+        return {
+            "schema_version": "policyos.worker.memory-reservation.v1",
+            "profile_id": self.profile_id,
+            "profile_version": self.profile_version,
+            "owner": self.owner,
+            "work_unit": self.work_unit,
+            "reservation_id": self.reservation_id,
+            "requested_bytes": self.requested_bytes,
+            "reserved_bytes": self.reserved_bytes,
+            "capacity_bytes": self.capacity_bytes,
+            "capacity_source": self.capacity_source,
+            "lifetime": "worker_invocation",
+            "released_after_invocation": True,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerInvocationReceipt:
+    """Measured resource admission for a single nonauthoritative worker invocation."""
+
+    profile_id: str
+    profile_version: str
+    input_form: str
+    partition_strategy: str
+    operation: str
+    request_bytes: int
+    response_bytes_estimate: int
+    runtime_ms: int
+    rows: int
+    columns: int
+    estimated_peak_bytes: int
+    available_bytes: int
+    memory_source: str
+    limits: tuple[ResolvedLimit, ...]
+    executable: WorkerExecutableSelection | None = None
+    reservation: WorkerReservationReceipt | None = None
+
+    def to_json(self) -> dict[str, object]:
+        """Return a JSON-compatible replay of every dimensional preflight."""
+        return {
+            "profile_id": self.profile_id,
+            "profile_version": self.profile_version,
+            "input_form": self.input_form,
+            "partition_strategy": self.partition_strategy,
+            "operation": self.operation,
+            "request_bytes": self.request_bytes,
+            "response_bytes_estimate": self.response_bytes_estimate,
+            "runtime_ms": self.runtime_ms,
+            "rows": self.rows,
+            "columns": self.columns,
+            "estimated_peak_bytes": self.estimated_peak_bytes,
+            "available_bytes": self.available_bytes,
+            "memory_source": self.memory_source,
+            "limits": [limit.model_dump(mode="json") for limit in self.limits],
+            "admission": "bounded_before_launch",
+            "admission_scope": (
+                "cross_process_memory_lease" if self.reservation is not None else "preflight_only"
+            ),
+            "executable_profile": self.executable.to_json() if self.executable else None,
+            "memory_reservation": self.reservation.to_json() if self.reservation else None,
+        }
+
+
+class WorkerCapacityUnavailableError(RuntimeError):
+    """Refuse a worker call before launch when its measured capacity is unknown or short."""
+
+    def __init__(self, message: str, *, decision: ResolvedLimit) -> None:
+        self.decision = decision
+        super().__init__(message)
+
+
+def observe_available_worker_memory() -> tuple[int | None, str]:
+    """Read the shared resource owner's conservative memory observation."""
+    from polisyos.core.resources import ResourceReservationError, available_memory_bytes
+
+    try:
+        return available_memory_bytes()
+    except ResourceReservationError:
+        return None, "unknown"
+
+
+def preflight_worker_invocation(
+    *,
+    profile: WorkerInvocationProfile,
+    operation: str,
+    request_bytes: int,
+    response_bytes_estimate: int,
+    runtime_ms: int,
+    rows: int,
+    columns: int,
+    estimated_peak_bytes: int,
+    observed_capacity: tuple[int | None, str] | None = None,
+) -> WorkerInvocationReceipt:
+    """Intersect method limits with fresh capacity before one launch, without reserving it."""
+    amounts = {
+        "request_bytes": request_bytes,
+        "response_bytes_estimate": response_bytes_estimate,
+        "runtime_ms": runtime_ms,
+        "rows": rows,
+        "columns": columns,
+        "estimated_peak_bytes": estimated_peak_bytes,
+    }
+    if any(type(value) is not int or value < 0 for value in amounts.values()):
+        raise WorkerCapacityInputError("worker capacity estimates must be nonnegative integers")
+    available, source = (
+        observed_capacity if observed_capacity is not None else observe_available_worker_memory()
+    )
+    if available is not None and (type(available) is not int or available < 0):
+        raise WorkerCapacityInputError("observed memory capacity must be nonnegative or unknown")
+    limits: list[ResolvedLimit] = []
+
+    def require_capacity(
+        unit: str, constraints: dict[str, int | None], requested: int, dimension: str
+    ) -> None:
+        decision = resolve_limit(
+            operation=f"{profile.profile_id}.{operation}.{dimension}",
+            unit=unit,
+            constraints=constraints,
+            requested=requested,
+            profile_version=profile.profile_version,
+        )
+        limits.append(decision)
+        if decision.effective is None:
+            raise WorkerCapacityUnavailableError(
+                f"worker {profile.profile_id} {dimension} capacity is unknown; "
+                f"requested {requested} {unit}",
+                decision=decision,
+            )
+        if decision.effective < requested:
+            raise WorkerCapacityUnavailableError(
+                f"worker {profile.profile_id} {dimension} request {requested} {unit} "
+                f"exceeds selected capacity {decision.effective} {unit}",
+                decision=decision,
+            )
+
+    require_capacity(
+        "byte", {"worker_protocol": profile.max_request_bytes}, request_bytes, "request"
+    )
+    require_capacity(
+        "byte", {"worker_capture": profile.max_response_bytes}, response_bytes_estimate, "response"
+    )
+    require_capacity(
+        "millisecond",
+        {"worker_profile": profile.max_runtime_ms},
+        runtime_ms,
+        "deadline",
+    )
+    if profile.max_rows is not None:
+        require_capacity("row", {"worker_method": profile.max_rows}, rows, "rows")
+    if profile.max_columns is not None:
+        require_capacity("column", {"worker_method": profile.max_columns}, columns, "columns")
+    require_capacity(
+        "byte", {"observed_available_memory": available}, estimated_peak_bytes, "working_set"
+    )
+    return WorkerInvocationReceipt(
+        profile_id=profile.profile_id,
+        profile_version=profile.profile_version,
+        input_form=profile.input_form,
+        partition_strategy=profile.partition_strategy,
+        operation=operation,
+        request_bytes=request_bytes,
+        response_bytes_estimate=response_bytes_estimate,
+        runtime_ms=runtime_ms,
+        rows=rows,
+        columns=columns,
+        estimated_peak_bytes=estimated_peak_bytes,
+        available_bytes=available,
+        memory_source=source,
+        limits=tuple(limits),
+    )
+
+
+def select_worker_executable(profile: WorkerExecutableProfile) -> WorkerExecutableSelection:
+    """Resolve one owner-selected interpreter profile from its explicit environment value.
+
+    The caller supplies a fixed profile constant owned by the adapter. Input payloads do
+    not select a profile or path. The resolved path is recorded so linked environments
+    remain visible in the parent-owned invocation receipt.
+    """
+    configured_text = os.environ.get(profile.environment_name, "")
+    configured = Path(configured_text)
+    if not configured_text or not configured.is_absolute() or not configured.is_file():
+        raise WorkerInterpreterUnavailableError(
+            f"{profile.environment_name} must name an available absolute interpreter"
+        )
+    try:
+        resolved = configured.resolve(strict=True)
+    except OSError as exc:
+        raise WorkerInterpreterUnavailableError(
+            f"{profile.environment_name} interpreter link cannot be resolved"
+        ) from exc
+    if not resolved.is_file() or not os.access(resolved, os.X_OK):
+        raise WorkerInterpreterUnavailableError(
+            f"{profile.environment_name} must resolve to an executable file"
+        )
+    return WorkerExecutableSelection(
+        profile_id=profile.profile_id,
+        profile_version=profile.profile_version,
+        environment_name=profile.environment_name,
+        expected_python_minor=profile.expected_python_minor,
+        configured_path=str(configured),
+        resolved_path=str(resolved),
+        is_linked_path=configured != resolved,
+    )
+
+
+def worker_executable_launch_path(selection: WorkerExecutableSelection) -> str:
+    """Return the configured executable path after checking its selected target is unchanged.
+
+    Virtual environment interpreters are often symlinks. Launching their resolved base
+    interpreter bypasses the environment's package directory, so adapters launch through
+    the selected path while retaining and rechecking its resolved identity.
+    """
+    configured = Path(selection.configured_path)
+    try:
+        resolved = configured.resolve(strict=True)
+    except OSError as exc:
+        raise WorkerInterpreterUnavailableError(
+            "selected worker executable link is no longer available"
+        ) from exc
+    if (
+        not configured.is_absolute()
+        or not resolved.is_absolute()
+        or str(resolved) != selection.resolved_path
+        or not configured.is_file()
+        or not os.access(configured, os.X_OK)
+    ):
+        raise WorkerInterpreterUnavailableError(
+            "selected worker executable changed after profile selection"
+        )
+    return selection.configured_path
+
+
+@contextmanager
+def reserve_worker_invocation(
+    receipt: WorkerInvocationReceipt,
+    *,
+    reservation_dir: Path | None = None,
+) -> Iterator[WorkerReservationReceipt]:
+    """Hold shared memory capacity for one invocation and release it on every exit.
+
+    The lease uses the same cross-process registry as other resource consumers. The
+    preflight observation is only a ceiling; reservation rechecks current capacity
+    and arbitrates against active leases before the adapter starts its subprocess.
+    """
+    if receipt.available_bytes < 1 or receipt.estimated_peak_bytes < 1:
+        raise WorkerReservationUnavailableError("invalid_capacity")
+    from polisyos.core.resources import (
+        ResourceReservationError,
+        WorkResourceProfile,
+        reserve_work,
+    )
+
+    profile = WorkResourceProfile(
+        owner=receipt.profile_id,
+        work_unit=f"{receipt.operation}.worker_invocation",
+        memory_bytes_per_unit=receipt.estimated_peak_bytes,
+        memory_capacity_bytes=receipt.available_bytes,
+        memory_estimate_source=f"{receipt.profile_version}.estimated_peak_bytes",
+        capacity_source=receipt.memory_source,
+    )
+    try:
+        lease = reserve_work(profile=profile, requested_units=1, reservation_dir=reservation_dir)
+    except ResourceReservationError as exc:
+        raise WorkerReservationUnavailableError(exc.reason) from exc
+    if lease.effective_units != 1 or lease.memory_bytes < receipt.estimated_peak_bytes:
+        lease.release()
+        raise WorkerReservationUnavailableError("reservation_did_not_cover_estimate")
+    archived = WorkerReservationReceipt(
+        profile_id=receipt.profile_id,
+        profile_version=receipt.profile_version,
+        owner=profile.owner,
+        work_unit=profile.work_unit,
+        reservation_id=lease.path.name,
+        requested_bytes=receipt.estimated_peak_bytes,
+        reserved_bytes=lease.memory_bytes,
+        capacity_bytes=profile.memory_capacity_bytes,
+        capacity_source=profile.capacity_source,
+    )
+    with lease:
+        yield archived
+
+
+def verify_worker_invocation_receipt(
+    receipt: Mapping[str, object],
+    *,
+    profile: WorkerInvocationProfile,
+    operation: str,
+    request_bytes: int,
+    response_bytes_estimate: int,
+    runtime_ms: int,
+    rows: int,
+    columns: int,
+    estimated_peak_bytes: int,
+    observed_capacity: tuple[int | None, str],
+    executable_profile: WorkerExecutableProfile | None = None,
+    require_reservation: bool = False,
+) -> WorkerInvocationReceipt:
+    """Replay a parent-owned preflight against independently rebuilt demand inputs.
+
+    The profile and requested dimensions come from the active caller. The archived
+    available-memory observation came from the invoking process and cannot be
+    independently reconstructed later. A lease receipt records that the shared
+    coordinator admitted the invocation; after release, its record is replayable
+    provenance rather than a live reservation or external capacity attestation.
+    """
+    expected = preflight_worker_invocation(
+        profile=profile,
+        operation=operation,
+        request_bytes=request_bytes,
+        response_bytes_estimate=response_bytes_estimate,
+        runtime_ms=runtime_ms,
+        rows=rows,
+        columns=columns,
+        estimated_peak_bytes=estimated_peak_bytes,
+        observed_capacity=observed_capacity,
+    )
+    expected_json = expected.to_json()
+    if not isinstance(receipt, Mapping):
+        raise WorkerCapacityInputError("worker resource receipt is malformed")
+    if set(receipt) != set(expected_json):
+        raise WorkerCapacityInputError("worker resource receipt fields are incomplete or unknown")
+    stable_keys = {
+        "profile_id",
+        "profile_version",
+        "input_form",
+        "partition_strategy",
+        "operation",
+        "request_bytes",
+        "response_bytes_estimate",
+        "runtime_ms",
+        "rows",
+        "columns",
+        "estimated_peak_bytes",
+        "available_bytes",
+        "memory_source",
+        "admission",
+    }
+    if any(receipt[key] != expected_json[key] for key in stable_keys):
+        raise WorkerCapacityInputError("worker resource receipt does not match caller inputs")
+    raw_executable = receipt["executable_profile"]
+    if executable_profile is None:
+        if raw_executable is not None:
+            raise WorkerCapacityInputError("worker executable profile was not caller-selected")
+    elif not _valid_executable_receipt(raw_executable, executable_profile):
+        raise WorkerCapacityInputError("worker executable profile receipt is malformed")
+    raw_reservation = receipt["memory_reservation"]
+    if require_reservation and not isinstance(raw_reservation, Mapping):
+        raise WorkerCapacityInputError("worker memory reservation receipt is missing")
+    if raw_reservation is None:
+        if receipt["admission_scope"] != "preflight_only":
+            raise WorkerCapacityInputError("worker memory reservation scope is inconsistent")
+    elif (
+        not _valid_reservation_receipt(
+            raw_reservation,
+            profile=profile,
+            operation=operation,
+            estimated_peak_bytes=estimated_peak_bytes,
+            capacity_bytes=expected.available_bytes,
+            capacity_source=expected.memory_source,
+        )
+        or receipt["admission_scope"] != "cross_process_memory_lease"
+    ):
+        raise WorkerCapacityInputError("worker memory reservation receipt is malformed")
+    records = receipt["limits"]
+    if not isinstance(records, list) or len(records) != len(expected.limits):
+        raise WorkerCapacityInputError("worker resource receipt limit records are incomplete")
+    for raw_record, decision in zip(records, expected.limits, strict=True):
+        if not isinstance(raw_record, Mapping):
+            raise WorkerCapacityInputError("worker resource limit record is malformed")
+        try:
+            record = ResolvedLimit.model_validate_json(
+                json.dumps(raw_record, sort_keys=True, allow_nan=False)
+            )
+            verified = verify_limit(
+                record,
+                operation=decision.operation,
+                unit=decision.unit,
+                constraints=dict(decision.constraints),
+                profile_version=decision.profile_version,
+                requested=decision.requested,
+            )
+        except (TypeError, ValueError) as exc:
+            raise WorkerCapacityInputError("worker resource limit record failed readback") from exc
+        if verified != decision:
+            raise WorkerCapacityInputError("worker resource limit decision changed on readback")
+    return expected
+
+
+def _valid_executable_receipt(value: object, profile: WorkerExecutableProfile) -> bool:
+    if not isinstance(value, Mapping) or set(value) != {
+        "profile_id",
+        "profile_version",
+        "environment_name",
+        "expected_python_minor",
+        "configured_path",
+        "resolved_path",
+        "is_linked_path",
+    }:
+        return False
+    configured = value["configured_path"]
+    resolved = value["resolved_path"]
+    return (
+        value["profile_id"] == profile.profile_id
+        and value["profile_version"] == profile.profile_version
+        and value["environment_name"] == profile.environment_name
+        and value["expected_python_minor"] == profile.expected_python_minor
+        and isinstance(configured, str)
+        and Path(configured).is_absolute()
+        and isinstance(resolved, str)
+        and Path(resolved).is_absolute()
+        and type(value["is_linked_path"]) is bool
+        and value["is_linked_path"] == (configured != resolved)
+    )
+
+
+def _valid_reservation_receipt(
+    value: Mapping[str, object],
+    *,
+    profile: WorkerInvocationProfile,
+    operation: str,
+    estimated_peak_bytes: int,
+    capacity_bytes: int | None,
+    capacity_source: str,
+) -> bool:
+    if set(value) != {
+        "schema_version",
+        "profile_id",
+        "profile_version",
+        "owner",
+        "work_unit",
+        "reservation_id",
+        "requested_bytes",
+        "reserved_bytes",
+        "capacity_bytes",
+        "capacity_source",
+        "lifetime",
+        "released_after_invocation",
+    }:
+        return False
+    requested = value["requested_bytes"]
+    reserved = value["reserved_bytes"]
+    reservation_id = value["reservation_id"]
+    return (
+        value["schema_version"] == "policyos.worker.memory-reservation.v1"
+        and value["profile_id"] == profile.profile_id
+        and value["profile_version"] == profile.profile_version
+        and value["owner"] == profile.profile_id
+        and value["work_unit"] == f"{operation}.worker_invocation"
+        and isinstance(reservation_id, str)
+        and len(reservation_id) == 38
+        and reservation_id.endswith(".lease")
+        and all(character in "0123456789abcdef" for character in reservation_id[:-6])
+        and type(requested) is int
+        and requested == estimated_peak_bytes
+        and type(reserved) is int
+        and reserved >= requested
+        and (capacity_bytes is None or reserved <= capacity_bytes)
+        and type(value["capacity_bytes"]) is int
+        and (capacity_bytes is None or value["capacity_bytes"] == capacity_bytes)
+        and value["capacity_source"] == capacity_source
+        and value["lifetime"] == "worker_invocation"
+        and value["released_after_invocation"] is True
+    )
+
+
+class WorkerCapacityInputError(ValueError):
+    """Reject malformed estimates before they reach a selected worker."""
 
 
 def resolve_worker_directory(
@@ -115,17 +688,6 @@ def resolve_worker_directory(
         ):
             return resolved
     raise WorkerProfileUnavailableError("selected worker profile assets are unavailable")
-
-
-def configured_worker_interpreter(environment_name: str) -> Path:
-    """Return a configured absolute interpreter without resolving its symlink."""
-    configured = os.environ.get(environment_name, "")
-    executable = Path(configured)
-    if not configured or not executable.is_absolute() or not executable.is_file():
-        raise WorkerInterpreterUnavailableError(
-            f"{environment_name} must name an available absolute interpreter"
-        )
-    return executable
 
 
 def sanitized_worker_environment() -> dict[str, str]:

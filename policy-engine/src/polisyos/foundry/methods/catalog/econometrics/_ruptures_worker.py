@@ -7,18 +7,29 @@ import json
 import math
 import re
 import tomllib
+from dataclasses import replace
 from typing import Any, Final, Literal, Protocol
 
+import polisyos.foundry.methods.causal._worker_process as _worker_process
 from polisyos.foundry.methods.causal._worker_process import (
+    ResolvedLimit,
+    WorkerCapacityUnavailableError,
+    WorkerExecutableProfile,
+    WorkerExecutableSelection,
     WorkerInterpreterUnavailableError,
+    WorkerInvocationProfile,
     WorkerProcessFailure,
     WorkerProfileUnavailableError,
-    configured_worker_interpreter,
+    preflight_worker_invocation,
     read_worker_asset,
+    reserve_worker_invocation,
     resolve_worker_directory,
     run_bounded_process,
     sanitized_worker_environment,
+    select_worker_executable,
+    verify_worker_invocation_receipt,
     worker_asset_path,
+    worker_executable_launch_path,
 )
 
 PROFILE_ID = "ruptures-1110"
@@ -32,10 +43,31 @@ _PROFILE_REQUIRED_ASSETS: Final[frozenset[str]] = frozenset(
 )
 _ALLOWED_MODELS: Final[frozenset[str]] = frozenset({"ar", "l1", "l2", "normal", "rbf"})
 _MAX_SIGNAL: Final = 100_000
+_RESOURCE_PROFILE: Final = WorkerInvocationProfile(
+    profile_id=PROFILE_ID,
+    profile_version="ruptures-1110.resource.v2",
+    input_form="finite_univariate_series",
+    partition_strategy="whole_input_only",
+    max_request_bytes=_MAX_BYTES,
+    max_response_bytes=_MAX_BYTES,
+    max_runtime_ms=int(_TIMEOUT_S * 1000),
+    max_rows=_MAX_SIGNAL,
+    max_columns=1,
+)
+_EXECUTABLE_PROFILE: Final = WorkerExecutableProfile(
+    profile_id=PROFILE_ID,
+    profile_version="ruptures-1110.executable.v1",
+    environment_name="POLISYOS_RUPTURES_WORKER_PYTHON",
+    expected_python_minor="3.12",
+)
 
 
 class WorkerUnavailableError(RuntimeError):
     """Indicate the selected worker profile, interpreter, or transport is unavailable."""
+
+    def __init__(self, message: str, *, capacity_decision: ResolvedLimit | None = None) -> None:
+        self.capacity_decision = capacity_decision
+        super().__init__(message)
 
 
 class WorkerBindingError(ValueError):
@@ -64,13 +96,13 @@ def _worker_directory() -> _WorkerPath:
         raise WorkerUnavailableError("selected ruptures profile assets are unavailable") from exc
 
 
-def _configured_interpreter() -> _WorkerPath:
-    """Return the explicitly configured absolute interpreter without resolving symlinks."""
+def _configured_interpreter() -> WorkerExecutableSelection:
+    """Select the owner-fixed ruptures interpreter and record linked-path identity."""
     try:
-        return configured_worker_interpreter("POLISYOS_RUPTURES_WORKER_PYTHON")
+        return select_worker_executable(_EXECUTABLE_PROFILE)
     except WorkerInterpreterUnavailableError as exc:
         raise WorkerUnavailableError(
-            "POLISYOS_RUPTURES_WORKER_PYTHON must name an available absolute interpreter"
+            "configured ruptures executable profile is unavailable"
         ) from exc
 
 
@@ -289,8 +321,6 @@ def _request_bytes(
             raise ValueError("ruptures probe parameters are fixed")
     elif len(signal_values) < 2 or min_size > len(signal_values):
         raise ValueError("ruptures requires at least min_size signal values")
-    if len(signal_values) > _MAX_SIGNAL:
-        raise ValueError("ruptures signal exceeds the 100000-value profile limit")
     if operation == "binseg" and breaks > len(signal_values) // min_size - 1:
         raise ValueError("Binseg break count exceeds the signal's minimum segment capacity")
     finite_signal: list[float] = []
@@ -319,8 +349,6 @@ def _request_bytes(
         ).encode("utf-8")
     except (TypeError, ValueError) as exc:
         raise ValueError("ruptures request is not finite JSON") from exc
-    if len(raw) > _MAX_BYTES:
-        raise ValueError("ruptures request exceeds the 8-MiB limit")
     return raw
 
 
@@ -342,31 +370,83 @@ def _invoke(
         penalty=penalty,
         breaks=breaks,
     )
+    available, memory_source = _worker_process.observe_available_worker_memory()
+    point_count = len(signal_values)
+    max_breakpoints = max(0, point_count // min_size - 1)
+    estimated_response_bytes = 1024 + 12 * max_breakpoints
+    estimated_peak_bytes = 64 * 1024 * 1024 + 256 * point_count + 8 * len(request)
+    try:
+        preflight = preflight_worker_invocation(
+            profile=_RESOURCE_PROFILE,
+            operation=operation,
+            request_bytes=len(request),
+            response_bytes_estimate=estimated_response_bytes,
+            runtime_ms=int(_TIMEOUT_S * 1000),
+            rows=point_count,
+            columns=1,
+            estimated_peak_bytes=estimated_peak_bytes,
+            observed_capacity=(available, memory_source),
+        )
+    except WorkerCapacityUnavailableError as exc:
+        raise WorkerUnavailableError(
+            f"ruptures worker capacity preflight refused: {exc}",
+            capacity_decision=exc.decision,
+        ) from exc
     request_sha256 = hashlib.sha256(request).hexdigest()
     directory = _worker_directory()
-    executable = _configured_interpreter()
+    executable_selection = _configured_interpreter()
+    try:
+        executable = worker_executable_launch_path(executable_selection)
+    except WorkerInterpreterUnavailableError as exc:
+        raise WorkerUnavailableError("selected ruptures executable changed before launch") from exc
     script, source_bytes, lock_bytes, expected_versions = _read_profile(directory)
     try:
-        response_bytes = _exchange(executable, script, directory, request)
-    finally:
-        try:
-            source_after = read_worker_asset(directory, "worker.py")
-            lock_after = read_worker_asset(directory, "uv.lock")
-        except (OSError, WorkerProfileUnavailableError) as exc:
-            raise WorkerBindingError(
-                "ruptures worker source or lock changed during execution"
-            ) from exc
-        if source_after != source_bytes or lock_after != lock_bytes:
-            raise WorkerBindingError("ruptures worker source or lock changed during execution")
-    response = _validate_response(
-        response_bytes,
-        request_sha256=request_sha256,
-        expected_versions=expected_versions,
-        signal_size=len(signal_values),
-        min_size=min_size,
-        operation=operation,
-        breaks=breaks,
-    )
+        with reserve_worker_invocation(preflight) as reservation_receipt:
+            try:
+                response_bytes = _exchange(executable, script, directory, request)
+            finally:
+                try:
+                    source_after = read_worker_asset(directory, "worker.py")
+                    lock_after = read_worker_asset(directory, "uv.lock")
+                except (OSError, WorkerProfileUnavailableError) as exc:
+                    raise WorkerBindingError(
+                        "ruptures worker source or lock changed during execution"
+                    ) from exc
+                if source_after != source_bytes or lock_after != lock_bytes:
+                    raise WorkerBindingError(
+                        "ruptures worker source or lock changed during execution"
+                    )
+            response = _validate_response(
+                response_bytes,
+                request_sha256=request_sha256,
+                expected_versions=expected_versions,
+                signal_size=len(signal_values),
+                min_size=min_size,
+                operation=operation,
+                breaks=breaks,
+            )
+    except _worker_process.WorkerReservationUnavailableError as exc:
+        raise WorkerUnavailableError(
+            f"ruptures worker memory reservation refused: {exc.reason}"
+        ) from exc
+    preflight = replace(preflight, executable=executable_selection, reservation=reservation_receipt)
+    try:
+        verify_worker_invocation_receipt(
+            preflight.to_json(),
+            profile=_RESOURCE_PROFILE,
+            operation=operation,
+            request_bytes=len(request),
+            response_bytes_estimate=estimated_response_bytes,
+            runtime_ms=int(_TIMEOUT_S * 1000),
+            rows=point_count,
+            columns=1,
+            estimated_peak_bytes=estimated_peak_bytes,
+            observed_capacity=(available, memory_source),
+            executable_profile=_EXECUTABLE_PROFILE,
+            require_reservation=True,
+        )
+    except (_worker_process.WorkerCapacityInputError, WorkerCapacityUnavailableError) as exc:
+        raise WorkerBindingError("ruptures resource preflight failed readback") from exc
     provenance = {
         "backend": "ruptures",
         "profile": PROFILE_ID,
@@ -376,6 +456,7 @@ def _invoke(
         "versions": response["versions"],
         "worker_source_sha256": hashlib.sha256(source_bytes).hexdigest(),
         "worker_lock_sha256": hashlib.sha256(lock_bytes).hexdigest(),
+        "resource_preflight": preflight.to_json(),
         "candidate_only": True,
     }
     return response, provenance

@@ -10,6 +10,7 @@ import pickle
 import pydoc
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import numpy as np
@@ -77,6 +78,167 @@ def test_missing_installed_profile_assets_are_a_typed_unavailability(tmp_path, m
     monkeypatch.setattr(bridge, "__file__", str(missing))
     with pytest.raises(bridge.WorkerUnavailableError, match="profile assets unavailable"):
         bridge._worker_directory()
+
+
+def test_worker_capacity_is_preflighted_before_profile_or_subprocess(tmp_path, monkeypatch):
+    data = dgp(n=12)
+    store, source = admit(tmp_path, data)
+    monkeypatch.setattr(
+        bridge._worker_process,
+        "observe_available_worker_memory",
+        lambda: (None, "unknown"),
+    )
+    monkeypatch.setattr(
+        bridge,
+        "_worker_directory",
+        lambda: pytest.fail("capacity refusal must happen before profile resolution"),
+    )
+
+    with (
+        bridge.worker_execution_context(store=store, source_ref=source),
+        pytest.raises(
+            bridge.WorkerUnavailableError, match="working_set capacity is unknown"
+        ) as caught,
+    ):
+        bridge.run_worker(operation="linear_ate", state=data, payload={}, seed=9)
+
+    assert caught.value.capacity_decision.reason == "unknown"
+    assert caught.value.capacity_decision.constraints[-1] == ("observed_available_memory", None)
+
+
+def test_actual_dowhy_adapter_reserves_memory_and_persists_verified_receipt(tmp_path, monkeypatch):
+    from polisyos.core.resources import reservation as shared_reservation
+
+    data = dgp(n=12)
+    store, source = admit(tmp_path / "cas", data)
+    executable = tmp_path / "worker-python"
+    executable.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    executable.chmod(0o700)
+    monkeypatch.setenv("POLISYOS_DOWHY_WORKER_PYTHON", str(executable))
+    leases = tmp_path / "leases"
+    monkeypatch.setenv("POLISYOS_RESOURCE_RESERVATION_DIR", str(leases))
+    payload = {
+        "estimand_type": "nonparametric-ate",
+        "method_name": "backdoor.linear_regression",
+        "control_value": 0,
+        "treatment_value": 1,
+        "target_units": "ate",
+        "confidence_level": 0.95,
+        "treatment": data.treatment,
+        "outcome": data.outcome,
+        "adjustment_set": data.covariates,
+    }
+    with bridge.worker_execution_context(store=store, source_ref=source):
+        request = bridge._bound_request(operation="linear_ate", state=data, payload=payload, seed=9)
+        raw = bridge._json_bytes(request)
+        _, peak_bytes, _, _ = bridge._resource_estimates(request, len(raw))
+        monkeypatch.setattr(
+            bridge._worker_process,
+            "observe_available_worker_memory",
+            lambda: (peak_bytes, "test_dowhy_capacity"),
+        )
+        monkeypatch.setattr(
+            shared_reservation,
+            "available_memory_bytes",
+            lambda: (peak_bytes, "test_dowhy_capacity"),
+        )
+        lock = tomllib.loads(
+            bridge._worker_process.read_worker_asset(bridge._worker_directory(), "uv.lock").decode()
+        )
+        versions = {
+            package["name"]: package["version"]
+            for package in lock["package"]
+            if package["name"] not in {"polisyos-dowhy-worker", "colorama", "tzdata"}
+        }
+
+        def fake_process(argv, **kwargs):
+            request_value = json.loads(kwargs["input_bytes"])
+            result = {
+                "point": 1.5,
+                "interval": None,
+                "inference_status": "point_only",
+                "standard_error": None,
+                "effective_confidence_level": None,
+                "identified_estimand": "synthetic fixture estimand",
+                "adjustment_set": request_value["parameters"]["adjustment_set"],
+                "estimand_type": request_value["parameters"]["estimand_type"],
+                "method_name": request_value["parameters"]["method_name"],
+                "control_value": request_value["parameters"]["control_value"],
+                "treatment_value": request_value["parameters"]["treatment_value"],
+                "target_units": request_value["parameters"]["target_units"],
+                "estimator_class": (
+                    "dowhy.causal_estimators.linear_regression_estimator.LinearRegressionEstimator"
+                ),
+            }
+            response = {
+                "schema": "polisyos.dowhy.response.v1",
+                "profile": bridge.PROFILE_ID,
+                "request_id": request_value["request_id"],
+                "request_sha256": request_value["request_sha256"],
+                "operation": request_value["operation"],
+                "source": request_value["source"],
+                "data_sha256": request_value["basis"]["data_sha256"],
+                "row_sha256": request_value["basis"]["row_sha256"],
+                "graph_sha256": request_value["graph"]["sha256"],
+                "python": "3.12.14",
+                "versions": versions,
+                "authority": "candidate_computation_only",
+                "result": result,
+            }
+            return bridge._worker_process.WorkerProcessResult(
+                returncode=0,
+                stdout=json.dumps(response, separators=(",", ":")).encode(),
+                stderr=b"",
+            )
+
+        monkeypatch.setattr(bridge._worker_process, "run_bounded_process", fake_process)
+        result = bridge.run_worker(operation="linear_ate", state=data, payload=payload, seed=9)
+
+    receipt = result["parent_observed"]["resource_preflight"]
+    assert receipt["admission_scope"] == "cross_process_memory_lease"
+    assert receipt["memory_reservation"]["reserved_bytes"] == peak_bytes
+    assert receipt["executable_profile"]["profile_id"] == bridge.PROFILE_ID
+    assert receipt["executable_profile"]["configured_path"] == str(executable)
+    assert not list(leases.glob("*.lease"))
+
+    bridge.validate_persisted_worker_response(
+        response=result, state=data, store=store, source_ref=source
+    )
+    changed = copy.deepcopy(result)
+    changed["parent_observed"]["interpreter"] = str(tmp_path / "different-python")
+    with pytest.raises(bridge.WorkerBindingError, match="executable selection"):
+        bridge.validate_persisted_worker_response(
+            response=changed, state=data, store=store, source_ref=source
+        )
+
+
+def test_persisted_worker_consumer_requires_parent_resource_preflight(tmp_path):
+    data = dgp(n=12)
+    store, source = admit(tmp_path, data)
+    response = {
+        "operation": "linear_ate",
+        "parent_observed": {
+            "request_binding": {
+                "seed": 9,
+                "payload": {
+                    "estimand_type": "nonparametric-ate",
+                    "method_name": "backdoor.linear_regression",
+                    "control_value": 0,
+                    "treatment_value": 1,
+                    "target_units": "ate",
+                    "confidence_level": 0.95,
+                    "treatment": data.treatment,
+                    "outcome": data.outcome,
+                    "adjustment_set": data.covariates,
+                },
+            }
+        },
+    }
+
+    with pytest.raises(bridge.WorkerBindingError, match="resource preflight is missing"):
+        bridge.validate_persisted_worker_response(
+            response=response, state=data, store=store, source_ref=source
+        )
 
 
 def test_every_runtime_required_worker_asset_is_part_of_the_shared_profile_inventory(
@@ -254,7 +416,14 @@ def test_real_persisted_binding_missing_and_malformed_fields_are_typed_refusals(
     required_paths += [
         ("parent_observed", key)
         for key in response["parent_observed"]
-        if key in {"worker_lock_sha256", "worker_code_sha256", "request_binding"}
+        if key
+        in {
+            "worker_lock_sha256",
+            "worker_code_sha256",
+            "interpreter",
+            "request_binding",
+            "resource_preflight",
+        }
     ]
     required_paths += [
         ("parent_observed", "request_binding", key)
@@ -352,7 +521,8 @@ def controlled(self,*args,**kwargs):
     )
 
     def launch(args, **kwargs):
-        if args == [os.environ["POLISYOS_DOWHY_WORKER_PYTHON"], "-I", script]:
+        interpreter = str(Path(os.environ["POLISYOS_DOWHY_WORKER_PYTHON"]).resolve(strict=True))
+        if args == [interpreter, "-I", script]:
             args = [args[0], "-I", "-c", program, script]
         return original(args, **kwargs)
 

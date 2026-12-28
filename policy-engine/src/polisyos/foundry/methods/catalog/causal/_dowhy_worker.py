@@ -15,7 +15,7 @@ import tomllib
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Final
 
 import polisyos.foundry.methods.causal._worker_process as _worker_process
@@ -52,10 +52,34 @@ print(json.dumps({
 _WORKER_PROFILE_REQUIRED_ASSETS: Final[frozenset[str]] = frozenset(
     {"worker.py", "protocol.py", "pyproject.toml", "uv.lock", ".python-version", "README.md"}
 )
+_RESOURCE_PROFILE: Final = _worker_process.WorkerInvocationProfile(
+    profile_id=PROFILE_ID,
+    profile_version="dowhy-014.resource.v2",
+    input_form="materialized_joint_observation_rows",
+    partition_strategy="whole_input_only",
+    max_request_bytes=_MAX_BYTES,
+    max_response_bytes=_MAX_BYTES,
+    max_runtime_ms=int(_TIMEOUT_S * 1000),
+)
+_EXECUTABLE_PROFILE: Final = _worker_process.WorkerExecutableProfile(
+    profile_id=PROFILE_ID,
+    profile_version="dowhy-014.executable.v1",
+    environment_name="POLISYOS_DOWHY_WORKER_PYTHON",
+    expected_python_minor="3.12",
+)
 
 
 class WorkerUnavailableError(RuntimeError):
     """Indicate missing profile, source admission or a failed worker transport."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        capacity_decision: _worker_process.ResolvedLimit | None = None,
+    ) -> None:
+        self.capacity_decision = capacity_decision
+        super().__init__(message)
 
 
 class WorkerBindingError(ValueError):
@@ -76,6 +100,41 @@ def _json_bytes(value: Any) -> bytes:
     return json.dumps(
         value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
     ).encode("utf-8")
+
+
+def _resource_estimates(
+    request: Mapping[str, Any], request_bytes: int
+) -> tuple[int, int, int, int]:
+    """Estimate the selected operation's response and peak worker memory from bound input."""
+    rows = len(request["basis"]["rows"])
+    columns = len(request["basis"]["columns"])
+    graph_payload_bytes = len(_json_bytes(request["graph"]["payload"]))
+    column_name_bytes = len(_json_bytes(request["basis"]["columns"]))
+    if request["operation"] == "gcm_fit":
+        graph_payload = request["graph"]["payload"]
+        node_count = len(graph_payload.get("nodes", ())) if isinstance(graph_payload, dict) else 0
+        bootstrap_count = len(request["parameters"].get("bootstrap_indices", ()))
+        row_id_bytes = len(_json_bytes(request["basis"]["row_ids"]))
+        output_samples = rows * node_count * (bootstrap_count + 1)
+        # Fitted arrays retain every sampled value and aligned ID until the bounded
+        # response is serialized. This deliberately errs high before launching GCM.
+        estimated_response_bytes = (
+            64 * 1024
+            + 3 * graph_payload_bytes * (bootstrap_count + 1)
+            + row_id_bytes * (bootstrap_count + 1)
+            + output_samples * 32
+        )
+        estimated_peak_bytes = (
+            96 * 1024 * 1024
+            + request_bytes * 8
+            + rows * columns * 64
+            + output_samples * 64
+            + rows * bootstrap_count * 32
+        )
+    else:
+        estimated_response_bytes = 64 * 1024 + 4 * graph_payload_bytes + 2 * column_name_bytes
+        estimated_peak_bytes = 96 * 1024 * 1024 + request_bytes * 8 + rows * columns * 64
+    return estimated_response_bytes, estimated_peak_bytes, rows, columns
 
 
 def _digest(value: Any) -> str:
@@ -139,19 +198,33 @@ def worker_available() -> bool:
     if sys.platform != "linux":
         return False
     try:
-        executable = _worker_process.configured_worker_interpreter("POLISYOS_DOWHY_WORKER_PYTHON")
+        selection = _worker_process.select_worker_executable(_EXECUTABLE_PROFILE)
+        executable = _worker_process.worker_executable_launch_path(selection)
         directory = _worker_directory()
         lock_bytes = _worker_process.read_worker_asset(directory, "uv.lock")
         lock = tomllib.loads(lock_bytes.decode("utf-8"))
-        result = _worker_process.run_bounded_process(
-            [str(executable), "-I", "-B", "-c", _READINESS_PROBE_CODE],
-            cwd=directory,
-            env=_worker_process.sanitized_worker_environment(),
-            input_bytes=None,
-            timeout_s=_READINESS_TIMEOUT_S,
-            max_stdout_bytes=_READINESS_OUTPUT_MAX_BYTES,
-            max_stderr_bytes=_READINESS_OUTPUT_MAX_BYTES,
+        available, memory_source = _worker_process.observe_available_worker_memory()
+        preflight = _worker_process.preflight_worker_invocation(
+            profile=_RESOURCE_PROFILE,
+            operation="readiness_probe",
+            request_bytes=0,
+            response_bytes_estimate=_READINESS_OUTPUT_MAX_BYTES,
+            runtime_ms=int(_READINESS_TIMEOUT_S * 1000),
+            rows=0,
+            columns=0,
+            estimated_peak_bytes=96 * 1024 * 1024,
+            observed_capacity=(available, memory_source),
         )
+        with _worker_process.reserve_worker_invocation(preflight):
+            result = _worker_process.run_bounded_process(
+                [str(executable), "-I", "-B", "-c", _READINESS_PROBE_CODE],
+                cwd=directory,
+                env=_worker_process.sanitized_worker_environment(),
+                input_bytes=None,
+                timeout_s=_READINESS_TIMEOUT_S,
+                max_stdout_bytes=_READINESS_OUTPUT_MAX_BYTES,
+                max_stderr_bytes=_READINESS_OUTPUT_MAX_BYTES,
+            )
         if result.returncode != 0:
             return False
         response = json.loads(
@@ -387,14 +460,32 @@ def run_worker(
     """
     request = _bound_request(operation=operation, state=state, payload=payload, seed=seed)
     raw = _json_bytes(request)
-    if len(raw) > _MAX_BYTES:
-        raise WorkerUnavailableError("DoWhy request exceeds selected profile byte limit")
+    estimated_response_bytes, estimated_peak_bytes, rows, columns = _resource_estimates(
+        request, len(raw)
+    )
+    available, memory_source = _worker_process.observe_available_worker_memory()
     try:
-        executable = _worker_process.configured_worker_interpreter("POLISYOS_DOWHY_WORKER_PYTHON")
-    except _worker_process.WorkerInterpreterUnavailableError as exc:
+        preflight = _worker_process.preflight_worker_invocation(
+            profile=_RESOURCE_PROFILE,
+            operation=operation,
+            request_bytes=len(raw),
+            response_bytes_estimate=estimated_response_bytes,
+            runtime_ms=int(_TIMEOUT_S * 1000),
+            rows=rows,
+            columns=columns,
+            estimated_peak_bytes=estimated_peak_bytes,
+            observed_capacity=(available, memory_source),
+        )
+    except _worker_process.WorkerCapacityUnavailableError as exc:
         raise WorkerUnavailableError(
-            "configured absolute Python3.12 DoWhy interpreter unavailable"
+            f"DoWhy worker capacity preflight refused: {exc}",
+            capacity_decision=exc.decision,
         ) from exc
+    try:
+        executable_selection = _worker_process.select_worker_executable(_EXECUTABLE_PROFILE)
+        executable = _worker_process.worker_executable_launch_path(executable_selection)
+    except _worker_process.WorkerInterpreterUnavailableError as exc:
+        raise WorkerUnavailableError("configured DoWhy executable profile is unavailable") from exc
     directory = _worker_directory()
     try:
         script = _worker_process.worker_asset_path(directory, "worker.py")
@@ -406,15 +497,20 @@ def run_worker(
     lock = tomllib.loads(lock_bytes.decode("utf-8"))
     code_hash = hashlib.sha256(script_bytes + protocol_bytes).hexdigest()
     try:
-        result = _worker_process.run_bounded_process(
-            [str(executable), "-I", str(script)],
-            cwd=directory,
-            env=_worker_process.sanitized_worker_environment(),
-            input_bytes=raw,
-            timeout_s=_TIMEOUT_S,
-            max_stdout_bytes=_MAX_BYTES,
-            max_stderr_bytes=_MAX_BYTES,
-        )
+        with _worker_process.reserve_worker_invocation(preflight) as reservation_receipt:
+            result = _worker_process.run_bounded_process(
+                [str(executable), "-I", str(script)],
+                cwd=directory,
+                env=_worker_process.sanitized_worker_environment(),
+                input_bytes=raw,
+                timeout_s=_TIMEOUT_S,
+                max_stdout_bytes=_MAX_BYTES,
+                max_stderr_bytes=_MAX_BYTES,
+            )
+    except _worker_process.WorkerReservationUnavailableError as exc:
+        raise WorkerUnavailableError(
+            f"DoWhy worker memory reservation refused: {exc.reason}"
+        ) from exc
     except _worker_process.WorkerProcessFailure as exc:
         if exc.reason == "timeout":
             raise WorkerUnavailableError("DoWhy worker exceeded selected profile deadline") from exc
@@ -444,6 +540,27 @@ def run_worker(
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise WorkerBindingError("malformed DoWhy worker JSON response") from exc
     _validate_reply(response, request, lock)
+    preflight = replace(preflight, executable=executable_selection, reservation=reservation_receipt)
+    try:
+        _worker_process.verify_worker_invocation_receipt(
+            preflight.to_json(),
+            profile=_RESOURCE_PROFILE,
+            operation=operation,
+            request_bytes=len(raw),
+            response_bytes_estimate=estimated_response_bytes,
+            runtime_ms=int(_TIMEOUT_S * 1000),
+            rows=rows,
+            columns=columns,
+            estimated_peak_bytes=estimated_peak_bytes,
+            observed_capacity=(available, memory_source),
+            executable_profile=_EXECUTABLE_PROFILE,
+            require_reservation=True,
+        )
+    except (
+        _worker_process.WorkerCapacityInputError,
+        _worker_process.WorkerCapacityUnavailableError,
+    ) as exc:
+        raise WorkerBindingError("DoWhy resource preflight failed readback") from exc
     return {
         **response,
         "parent_observed": {
@@ -452,6 +569,7 @@ def run_worker(
             "interpreter": str(executable),
             "timeout_s": _TIMEOUT_S,
             "max_message_bytes": _MAX_BYTES,
+            "resource_preflight": preflight.to_json(),
             "request_binding": {"seed": seed, "payload": dict(payload)},
         },
     }
@@ -489,6 +607,43 @@ def _validate_persisted_binding(
             payload=binding["payload"],
             seed=binding["seed"],
         )
+    resource_receipt = observed.get("resource_preflight")
+    if not isinstance(resource_receipt, Mapping):
+        raise WorkerBindingError("persisted worker resource preflight is missing")
+    available_bytes = resource_receipt.get("available_bytes")
+    memory_source = resource_receipt.get("memory_source")
+    if type(available_bytes) is not int or not isinstance(memory_source, str):
+        raise WorkerBindingError("persisted worker memory observation is malformed")
+    executable_receipt = resource_receipt.get("executable_profile")
+    if not isinstance(executable_receipt, Mapping) or observed.get(
+        "interpreter"
+    ) != executable_receipt.get("resolved_path"):
+        raise WorkerBindingError("persisted worker executable selection is inconsistent")
+    raw = _json_bytes(request)
+    response_bytes, peak_bytes, rows, columns = _resource_estimates(request, len(raw))
+    try:
+        _worker_process.verify_worker_invocation_receipt(
+            resource_receipt,
+            profile=_RESOURCE_PROFILE,
+            operation=request["operation"],
+            request_bytes=len(raw),
+            response_bytes_estimate=response_bytes,
+            runtime_ms=int(_TIMEOUT_S * 1000),
+            rows=rows,
+            columns=columns,
+            estimated_peak_bytes=peak_bytes,
+            # This archived value was parent-observed before launch; worker code cannot set it.
+            # It is replayable evidence of that preflight, not an external memory attestation.
+            observed_capacity=(available_bytes, memory_source),
+            executable_profile=_EXECUTABLE_PROFILE,
+            require_reservation=True,
+        )
+    except (
+        _worker_process.WorkerCapacityUnavailableError,
+        ValueError,
+        TypeError,
+    ) as exc:
+        raise WorkerBindingError("persisted worker resource preflight failed readback") from exc
     directory = _worker_directory()
     try:
         lock_bytes = _worker_process.read_worker_asset(directory, "uv.lock")

@@ -6,7 +6,7 @@ import hashlib
 import json
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -27,6 +27,9 @@ from polisyos.runtime.quality.corpus_fixture_producer_reports import (
     build_corpus_stub_adapter_reports,
     corpus_stub_authority_boundary,
 )
+
+if TYPE_CHECKING:
+    from polisyos.core.artifacts import ArtifactStore
 
 PRODUCER_PIPELINE_SCHEMA_VERSION = "policyos.runtime.producer_pipeline.v1"
 PRODUCER_PIPELINE_FEATURE_FLAG = "universal_pdc_producer_pipeline_8_stage"
@@ -626,6 +629,7 @@ def run_requirement_spec_producer_pipeline(
     candidate_methods: Sequence[Mapping[str, Any]] = (),
     scholar_support_requirement_specs: Sequence[Any] = (),
     scholar_evidence_bundle: Mapping[str, Any] | None = None,
+    scholar_source_bytes_store: ArtifactStore | None = None,
     participation_provenance_requirement_specs: Sequence[Any] = (),
     participation_records: Sequence[Any] = (),
     capability_bindings: Sequence[Mapping[str, Any] | object] = (),
@@ -716,6 +720,7 @@ def run_requirement_spec_producer_pipeline(
             scholar_evidence_bundle=scholar_evidence_bundle,
             run_id=run_id,
             capability_bindings=capability_bindings,
+            source_bytes_store=scholar_source_bytes_store,
         )
         participation_report = _participation_requirement_report(
             participation_provenance_requirement_specs=participation_provenance_requirement_specs,
@@ -2077,6 +2082,7 @@ def _foundry_requirement_report(
     capability_bindings: Sequence[Mapping[str, Any] | object],
     observation_to_contract_manifest: Mapping[str, Any] | Sequence[Mapping[str, Any]] | None,
 ) -> dict[str, Any]:
+    from polisyos.foundry.methods import get_registry
     from polisyos.foundry.methods.selection import select_method_candidates_for_requirements
 
     return select_method_candidates_for_requirements(
@@ -2084,6 +2090,7 @@ def _foundry_requirement_report(
         method_requirements=method_validity_requirement_specs,
         capability_bindings=capability_bindings,
         observation_to_contract_manifest=observation_to_contract_manifest,
+        method_registry=get_registry() if method_validity_requirement_specs else None,
     )
 
 
@@ -2093,6 +2100,7 @@ def _scholar_requirement_report(
     scholar_evidence_bundle: Mapping[str, Any] | None,
     run_id: str,
     capability_bindings: Sequence[Mapping[str, Any] | object],
+    source_bytes_store: ArtifactStore | None = None,
 ) -> dict[str, Any]:
     if capability_bindings:
         from polisyos.scholar_requirement import (
@@ -2129,6 +2137,23 @@ def _scholar_requirement_report(
         build_scholar_academic_evidence_report_from_web_bundle,
     )
 
+    source_binding_status = "not_established"
+    source_bundle = scholar_evidence_bundle
+    if source_bytes_store is not None:
+        from polisyos.scholar.search.models import WebEvidenceBundle
+        from polisyos.scholar.search.source_binding import (
+            validate_web_evidence_source_binding,
+        )
+
+        source_bundle = WebEvidenceBundle.model_validate(scholar_evidence_bundle)
+        source_binding = validate_web_evidence_source_binding(
+            source_bundle,
+            cas=source_bytes_store,
+            require_all_sources=True,
+        )
+        if source_binding.passed and not source_binding.warnings and source_bundle.snippets:
+            source_binding_status = "recomputed"
+
     evidence_ref = _sha256_ref(
         {
             "run_id": run_id,
@@ -2138,10 +2163,12 @@ def _scholar_requirement_report(
     )
     report = build_scholar_academic_evidence_report_from_web_bundle(
         scholar_evidence_ref=evidence_ref,
-        bundle=scholar_evidence_bundle,
+        bundle=source_bundle,
         corpus_snapshot_ref=f"corpus-snapshot:{_slug(run_id)}",
         lineage_ref=f"scholar-lineage:{_slug(run_id)}",
+        source_binding_status=source_binding_status,
         requirement_specs=scholar_support_requirement_specs,
+        source_bytes_store=source_bytes_store,
     )
     blockers = _rows(report.get("literature_deficit_blockers"))
     report["summary"] = {

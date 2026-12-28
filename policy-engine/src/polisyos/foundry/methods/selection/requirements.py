@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from polisyos.ir.observation import IdentificationMode, identification_mode_origin_for_rule
 from polisyos.method_requirement import (
@@ -12,6 +12,9 @@ from polisyos.method_requirement import (
     normalize_method_requirements,
 )
 
+if TYPE_CHECKING:
+    from polisyos.foundry.methods import MethodRegistry
+
 
 def select_method_candidates_for_requirements(
     *,
@@ -19,14 +22,17 @@ def select_method_candidates_for_requirements(
     method_requirements: Sequence[MethodValidityRequirementSpec | Mapping[str, Any]],
     capability_bindings: Sequence[Mapping[str, Any] | object] = (),
     observation_to_contract_manifest: Mapping[str, Any] | Sequence[Mapping[str, Any]] | None = None,
+    method_registry: MethodRegistry | None = None,
 ) -> dict[str, Any]:
-    """Select runtime-backed methods and return capability-only planning candidates separately."""
+    """Select runtime-backed methods and retain relevant capability and registry plans."""
 
     requirements = normalize_method_requirements(method_requirements)
-    planning_candidates = _method_candidates_from_capabilities(
+    capability_candidates = _method_candidates_from_capabilities(
         capability_bindings=capability_bindings,
         observation_to_contract_manifest=observation_to_contract_manifest,
     )
+    registered_candidates = _registered_method_candidates(requirements, method_registry)
+    planning_candidates = [*capability_candidates, *registered_candidates]
     # Capability bindings can identify a plausible method for the plan, but they
     # do not establish that the method ran or that its runtime preconditions passed.
     candidates = [_mapping(method) for method in candidate_methods]
@@ -96,12 +102,49 @@ def select_method_candidates_for_requirements(
         "summary": {
             "method_requirement_count": len(requirements),
             "planning_candidate_count": len(planning_candidates),
+            "registered_method_candidate_count": len(registered_candidates),
             "selected_method_count": len(selected),
             "rejected_method_count": len(rejected),
-            "capability_method_candidate_count": len(planning_candidates),
+            "capability_method_candidate_count": len(capability_candidates),
             "method_requirement_statuses": requirement_statuses,
         },
     }
+
+
+def _registered_method_candidates(
+    requirements: Sequence[MethodValidityRequirementSpec],
+    method_registry: MethodRegistry | None,
+) -> list[dict[str, Any]]:
+    """Project registered methods that match recorded needs as unexecuted plans."""
+    if method_registry is None or not requirements:
+        return []
+
+    candidates: list[dict[str, Any]] = []
+    for entry in method_registry.snapshot().entries():
+        signature = entry.signature
+        method = {
+            "method_id": signature.fqn,
+            "method_family": signature.family,
+        }
+        requirement_refs = [
+            requirement.requirement_id
+            for requirement in requirements
+            if _matches_requirement_family(method, requirement)
+        ]
+        if not requirement_refs:
+            continue
+        candidates.append(
+            {
+                "method_id": signature.fqn,
+                "method_family": signature.family,
+                "method_requirement_refs": requirement_refs,
+                "candidate_status": "planning_only",
+                "execution_status": "not_run",
+                "evidence_status": "not_established",
+                "candidate_source": "registered_method",
+            }
+        )
+    return candidates
 
 
 def _rejection_for_requirement(

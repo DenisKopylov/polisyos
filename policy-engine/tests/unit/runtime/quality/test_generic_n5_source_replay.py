@@ -69,11 +69,14 @@ def _profile_with_v1_n5_request(
         seed=prior.seed,
         replications=prior.replications,
     )
-    fields = profile.model_dump(mode="python", exclude={"content_hash"})
-    fields["profile_id"] = f"{profile.profile_id}-scoped-replay"
-    fields["n5"] = n5
-    draft = GenericCycleSimulationProfileV1.model_construct(**fields, content_hash=_ZERO_HASH)
-    payload = draft.model_dump(mode="json", exclude={"content_hash"})
+    draft = profile.model_copy(
+        update={
+            "profile_id": f"{profile.profile_id}-scoped-replay",
+            "n5": n5,
+            "content_hash": _ZERO_HASH,
+        }
+    )
+    payload = draft.model_dump(mode="json", exclude={"content_hash"}, warnings="error")
     return GenericCycleSimulationProfileV1.model_validate(
         {**payload, "content_hash": gy_content_hash(payload)}
     )

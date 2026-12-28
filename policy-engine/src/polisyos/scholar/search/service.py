@@ -40,6 +40,8 @@ from polisyos.scholar.search.models import (
     SearchBudgetControls,
     SearchConstraints,
     SearchQueryTrace,
+    SourceFetchCoverageInvocation,
+    SourceFetchPageCoverage,
     SourceMetadata,
     SourceSnippet,
     WebEvidenceBundle,
@@ -79,6 +81,31 @@ if TYPE_CHECKING:
 
 ProgressCallback = Callable[[ResearchProgressEvent, WebEvidenceBundle], Awaitable[None] | None]
 NoHitRecorder = Callable[[SearchQueryTrace, NoHitFrontierRecord], None]
+_SOURCE_FETCH_OMISSION_NOTE = "source_fetch_omitted_search_candidates"
+
+
+def _reconcile_fetch_coverage_invocation(
+    observation: SourceFetchCoverageInvocation,
+) -> None:
+    """Recompute invocation totals from retained query-page observations."""
+    for page in observation.query_pages:
+        if page.successful_fetch_count + page.failed_fetch_count > page.started_fetch_count:
+            raise ValueError("source fetch page outcomes exceed started attempts")
+    observation.started_fetch_count = sum(
+        page.started_fetch_count for page in observation.query_pages
+    )
+    observation.successful_fetch_count = sum(
+        page.successful_fetch_count for page in observation.query_pages
+    )
+    observation.failed_fetch_count = sum(
+        page.failed_fetch_count for page in observation.query_pages
+    )
+    observation.remaining_unique_omission_count = sum(
+        page.remaining_unique_omission_count for page in observation.query_pages
+    )
+    observation.duplicate_candidate_hit_count = sum(
+        page.duplicate_candidate_hit_count for page in observation.query_pages
+    )
 
 
 class _PageFetchOptions(TypedDict):
@@ -381,17 +408,27 @@ class ScholarDeepSearchService:
             resume_bundle._validated_schema_1_1_candidate()
             if resume_bundle is not None
             else WebEvidenceBundle(
-                schema_version="1.2",
+                schema_version="1.3",
                 bundle_id=_bundle_id(active_brief, graph),
                 brief=active_brief,
                 query_graph=graph,
+                fetch_coverage_history_status="complete",
+                fetch_coverage_invocations=[],
             )
         )
+        if bundle.schema_version != "1.3":
+            bundle = bundle._validated_schema_1_3_candidate()
+        if bundle.fetch_coverage_invocations is None:
+            bundle.fetch_coverage_invocations = []
+        if bundle.fetch_coverage_history_status is None:
+            bundle.fetch_coverage_history_status = "prior_invocations_unquantified"
         if resume_bundle is not None:
             # Retryable run-level stop reasons describe the previous invocation.
             # Recompute them from this invocation instead of carrying stale limits
-            # forward after a successful continuation.
-            bundle.partial = False
+            # forward after a successful continuation. Search hits omitted because
+            # they could not be fetched are not retained in the bundle and cannot
+            # be resumed from a provider cursor, so preserve that limitation.
+            bundle.partial = _SOURCE_FETCH_OMISSION_NOTE in bundle.uncertainty_notes
             bundle.uncertainty_notes = [
                 note for note in bundle.uncertainty_notes if not note.startswith("stopped:")
             ]
@@ -435,11 +472,46 @@ class ScholarDeepSearchService:
         }
         source_by_id = {source.source_id: source for source in bundle.sources}
         snippet_by_id = {snippet.snippet_id: snippet for snippet in bundle.snippets}
+        coverage_invocation = SourceFetchCoverageInvocation(
+            observation_index=len(bundle.fetch_coverage_invocations) + 1,
+        )
+        bundle.fetch_coverage_invocations.append(coverage_invocation)
         fetch_semaphore = asyncio.Semaphore(search_budgets.max_parallel_fetches)
         searched_query_ids = {trace.query_node_id for trace in bundle.query_traces}
         # Page budgets apply per invocation so a checkpoint can continue with the
         # same declared profile. Query cardinality remains cumulative in the bundle.
         searched_pages = 0
+        fetch_attempts = 0
+        considered_candidate_urls = set(seen_urls)
+        omitted_candidate_urls: set[str] = set()
+
+        async def _fetch_with_coverage(
+            hit: WebSearchHit,
+            node: QueryNode,
+            page_coverage: SourceFetchPageCoverage,
+        ) -> tuple[WebSearchHit, FetchResult, list[SourceSnippet]]:
+            nonlocal fetch_attempts
+            # Record on coroutine entry so a merely queued, never-started task is
+            # not mistaken for an attempted fetch.
+            page_coverage.started_fetch_count += 1
+            fetch_attempts += 1
+            try:
+                result = await _fetch_hit(
+                    hit,
+                    node=node,
+                    service=self,
+                    constraints=active_constraints,
+                    budgets=search_budgets,
+                    semaphore=fetch_semaphore,
+                )
+            except Exception:
+                page_coverage.failed_fetch_count += 1
+                raise
+            if result[1].status in {"ok", "cached"}:
+                page_coverage.successful_fetch_count += 1
+            else:
+                page_coverage.failed_fetch_count += 1
+            return result
 
         await _emit_progress(
             progress_callback,
@@ -463,9 +535,6 @@ class ScholarDeepSearchService:
                 break
             if searched_pages >= search_budgets.max_search_pages:
                 bundle.uncertainty_notes.append("stopped:max_search_pages")
-                break
-            if len(source_by_id) >= search_budgets.max_fetch_pages:
-                bundle.uncertainty_notes.append("stopped:max_fetch_pages")
                 break
             if time.monotonic() >= deadline:
                 bundle.partial = True
@@ -524,8 +593,7 @@ class ScholarDeepSearchService:
                 ]
             )
 
-            fetch_specs: list[tuple[WebSearchHit, QueryNode]] = []
-            batch_seen_urls: set[str] = set()
+            fetch_specs: list[tuple[WebSearchHit, QueryNode, SourceFetchPageCoverage]] = []
             for node, page_result in zip(batch_nodes, search_results, strict=False):
                 provider_name = page_result.provider
                 hits = page_result.hits
@@ -539,6 +607,11 @@ class ScholarDeepSearchService:
                     # A queued query can lose its budget before its first actual call.
                     # Leave it pending instead of fabricating a search/no-hit observation.
                     continue
+                page_coverage = SourceFetchPageCoverage(
+                    query_node_id=node.node_id,
+                    page_index=node.search_page_index,
+                )
+                coverage_invocation.query_pages.append(page_coverage)
                 page_next_cursor = page_result.next_cursor
                 page_reach = page_result.search_reach
                 consumed_cursors = {
@@ -634,35 +707,38 @@ class ScholarDeepSearchService:
                         "provider_error_no_hits",
                     }:
                         self._no_hit_recorder(query_trace, frontier)
-                candidates = [
-                    hit.model_copy(update={"score": score_search_hit(hit)})
-                    for hit in hits
-                    if str(hit.url) not in seen_urls and str(hit.url) not in batch_seen_urls
-                ]
+                candidates: list[WebSearchHit] = []
+                for hit in hits:
+                    url = str(hit.url)
+                    if url in considered_candidate_urls:
+                        page_coverage.duplicate_candidate_hit_count += 1
+                        continue
+                    considered_candidate_urls.add(url)
+                    candidates.append(hit.model_copy(update={"score": score_search_hit(hit)}))
                 candidates.sort(key=lambda hit: (-hit.score, hit.rank))
                 remaining_fetch_budget = (
-                    search_budgets.max_fetch_pages - len(source_by_id) - len(fetch_specs)
+                    search_budgets.max_fetch_pages - fetch_attempts - len(fetch_specs)
                 )
-                candidates = candidates[: max(0, remaining_fetch_budget)]
-                for hit in candidates:
-                    batch_seen_urls.add(str(hit.url))
-                    fetch_specs.append((hit, node))
+                selected_candidates = candidates[: max(0, remaining_fetch_budget)]
+                page_omitted_urls = [
+                    str(hit.url) for hit in candidates[len(selected_candidates) :]
+                ]
+                omitted_candidate_urls.update(page_omitted_urls)
+                page_coverage.remaining_unique_omission_count += len(page_omitted_urls)
+                fetch_specs.extend((hit, node, page_coverage) for hit in selected_candidates)
 
             if time.monotonic() >= deadline:
                 bundle.partial = True
                 bundle.uncertainty_notes.append("stopped:max_wall_time_s")
+                for hit, _node, page_coverage in fetch_specs:
+                    url = str(hit.url)
+                    omitted_candidate_urls.add(url)
+                    page_coverage.remaining_unique_omission_count += 1
                 fetch_specs = []
 
             fetch_tasks = [
-                _fetch_hit(
-                    hit,
-                    node=node,
-                    service=self,
-                    constraints=active_constraints,
-                    budgets=search_budgets,
-                    semaphore=fetch_semaphore,
-                )
-                for hit, node in fetch_specs
+                _fetch_with_coverage(hit, node, page_coverage)
+                for hit, node, page_coverage in fetch_specs
             ]
             for hit, fetch_result, snippets in await asyncio.gather(*fetch_tasks):
                 seen_urls.add(str(hit.url))
@@ -685,6 +761,12 @@ class ScholarDeepSearchService:
                 source_by_id[source_id] = source_metadata
                 for snippet in snippets:
                     snippet_by_id[snippet.snippet_id] = snippet
+
+            _reconcile_fetch_coverage_invocation(coverage_invocation)
+            if coverage_invocation.remaining_unique_omission_count:
+                bundle.partial = True
+                if _SOURCE_FETCH_OMISSION_NOTE not in bundle.uncertainty_notes:
+                    bundle.uncertainty_notes.append(_SOURCE_FETCH_OMISSION_NOTE)
 
             bundle.sources = sorted(source_by_id.values(), key=source_rank_key)
             bundle.snippets = sorted(
@@ -781,18 +863,28 @@ class ScholarDeepSearchService:
                         "candidate_source_relationships_not_checked:source_binding_unavailable"
                     )
 
+        if omitted_candidate_urls:
+            bundle.partial = True
+            if _SOURCE_FETCH_OMISSION_NOTE not in bundle.uncertainty_notes:
+                bundle.uncertainty_notes.append(_SOURCE_FETCH_OMISSION_NOTE)
+
         bundle.claim_supports = _build_claim_supports(
             claim_texts=active_claim_texts or [active_brief.question],
             snippets=bundle.snippets,
             sources=bundle.sources,
             requirement_specs=scholar_requirements,
+            incomplete_source_coverage=(
+                _SOURCE_FETCH_OMISSION_NOTE in bundle.uncertainty_notes
+            ),
         )
-        bundle.schema_version = "1.2"
+        bundle.schema_version = "1.3"
         bundle.partial = bundle.partial or any(
             node.status == "pending" for node in bundle.query_graph.nodes
         )
         nodes = bundle.query_graph.nodes
-        if any(node.status == "pending" or node.search_reach == "partial" for node in nodes):
+        if bundle.partial or any(
+            node.status == "pending" or node.search_reach == "partial" for node in nodes
+        ):
             bundle.search_reach = "partial"
         elif nodes and all(
             node.status in {"searched", "expanded"} and node.search_reach == "complete"
@@ -801,9 +893,13 @@ class ScholarDeepSearchService:
             bundle.search_reach = "complete"
         else:
             bundle.search_reach = "unknown"
-        if bundle.search_reach == "unknown":
+        if bundle.search_reach == "unknown" or (
+            not any(node.status == "pending" for node in nodes)
+            and any(node.search_reach == "unknown" for node in nodes)
+        ):
             bundle.uncertainty_notes.append("search_coverage_not_established")
-        bundle = bundle._validated_schema_1_2_candidate()
+        _reconcile_fetch_coverage_invocation(coverage_invocation)
+        bundle = bundle._validated_schema_1_3_candidate()
         bundle.uncertainty_notes = sorted(dict.fromkeys(bundle.uncertainty_notes))
         bundle.bundle_id = _bundle_id(
             bundle.brief, bundle.query_graph, bundle.sources, bundle.snippets
@@ -847,11 +943,12 @@ class ScholarDeepSearchService:
         """Persist a `WebEvidenceBundle` into CAS."""
         if self._cas is None:
             raise ValueError("persist_bundle requires a CAS-backed ScholarDeepSearchService")
-        persistable_bundle = (
-            bundle._validated_schema_1_2_candidate()
-            if bundle.schema_version == "1.2"
-            else bundle._validated_schema_1_1_candidate()
-        )
+        if bundle.schema_version == "1.3":
+            persistable_bundle = bundle._validated_schema_1_3_candidate()
+        elif bundle.schema_version == "1.2":
+            persistable_bundle = bundle._validated_schema_1_2_candidate()
+        else:
+            persistable_bundle = bundle._validated_schema_1_1_candidate()
         if persistable_bundle.brief.scoped_query is not None:
             verify_scoped_replay(self._cas, persistable_bundle)
         return self._cas.put_json(
@@ -961,6 +1058,7 @@ def _build_claim_supports(
     snippets: Sequence[SourceSnippet],
     sources: Sequence[SourceMetadata],
     requirement_specs: Sequence[ScholarSupportRequirementSpec] | None = None,
+    incomplete_source_coverage: bool = False,
 ) -> list[ClaimSupportLink]:
     supports: list[ClaimSupportLink] = []
     source_by_id = {source.source_id: source for source in sources}
@@ -1006,6 +1104,14 @@ def _build_claim_supports(
             conflict_score=conflict_score,
             snippet_count=len(snippet_ids),
         )
+        if incomplete_source_coverage and support_status in {"supported", "weakly_supported"}:
+            support_status = "limited"
+        if incomplete_source_coverage:
+            uncertainty_note = "; ".join(
+                item
+                for item in (uncertainty_note, _SOURCE_FETCH_OMISSION_NOTE)
+                if item
+            )
         supports.append(
             ClaimSupportLink(
                 claim_id=claim_id,
@@ -1021,6 +1127,11 @@ def _build_claim_supports(
                 metadata={
                     "claim_id_namespace": "legacy_local",
                     "support_status": support_status,
+                    **(
+                        {"source_coverage_status": "partial"}
+                        if incomplete_source_coverage
+                        else {}
+                    ),
                     **_requirement_support_metadata(requirement),
                 },
             )

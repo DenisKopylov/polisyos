@@ -226,7 +226,7 @@ async def test_deep_search_builds_citation_ready_bundle(monkeypatch, tmp_path):
     ref = service.persist_bundle(bundle)
 
     assert bundle.bundle_id.startswith("webkb.")
-    assert bundle.schema_version == "1.2"
+    assert bundle.schema_version == "1.3"
     assert len(bundle.query_traces) >= 1
     assert all(trace.replay_context is not None for trace in bundle.query_traces)
     assert all(
@@ -245,6 +245,432 @@ async def test_deep_search_builds_citation_ready_bundle(monkeypatch, tmp_path):
     }
     assert any(source.domain in {"agency.gov", "journal.edu"} for source in bundle.sources)
     assert str(ref.artifact_id).startswith("sha256:")
+
+
+@pytest.mark.asyncio
+async def test_deep_search_marks_unique_hits_omitted_by_fetch_budget_and_keeps_limit_on_resume(
+    monkeypatch,
+):
+    queries = ("supporting", "counterpoint", "late-source")
+    urls = {
+        "blocked": "https://agency.gov/blocked",
+        "first": "https://journal.edu/first",
+        "second": "https://agency.gov/second",
+        "late": "https://journal.edu/late",
+    }
+
+    def _hit(query: str, url: str, rank: int) -> WebSearchHit:
+        return WebSearchHit(
+            url=url,
+            title="Minimum wage evidence",
+            snippet="Minimum wage policy increased earnings for workers.",
+            provider="mapped",
+            query=query,
+            rank=rank,
+            source_type="government",
+        )
+
+    class _MappedPageProvider:
+        name = "mapped"
+
+        def __init__(self):
+            self.calls: list[str] = []
+
+        async def search_page(
+            self, query, *, constraints, max_results, timeout_s, cursor
+        ):
+            del constraints, timeout_s, cursor
+            self.calls.append(query)
+            return ProviderSearchPage(
+                hits=tuple(pages[query][:max_results]), search_reach="complete"
+            )
+
+    pages = {
+        queries[0]: (
+            _hit(queries[0], urls["blocked"], 1),
+            _hit(queries[0], urls["blocked"], 2),
+            _hit(queries[0], urls["first"], 3),
+        ),
+        queries[1]: (
+            _hit(queries[1], urls["blocked"], 1),
+            _hit(queries[1], urls["second"], 2),
+        ),
+        queries[2]: (_hit(queries[2], urls["late"], 1),),
+    }
+    provider = _MappedPageProvider()
+    fetch_calls: list[str] = []
+
+    async def _fetch(url, *, source_type_hint, **kwargs):
+        del kwargs
+        fetch_calls.append(url)
+        if url == urls["blocked"]:
+            return FetchResult(
+                url=url,
+                final_url=url,
+                title="",
+                text="",
+                content_type="text/html",
+                status="blocked",
+                error="blocked_domain",
+                source_type=source_type_hint,
+            )
+        return FetchResult(
+            url=url,
+            final_url=url,
+            title="Minimum wage evidence",
+            text="Minimum wage policy increased earnings for workers.",
+            content_type="text/html",
+            status="ok",
+            content_sha256=f"content-{url.rsplit('/', 1)[-1]}",
+            source_type=source_type_hint,
+        )
+
+    monkeypatch.setattr("polisyos.scholar.search.service.fetch_open_page", _fetch)
+    service = ScholarDeepSearchService(provider_policy=ProviderFailoverPolicy([provider]))
+    brief = ResearchBrief(question="minimum wage policy evidence")
+    graph = QueryGraph(
+        brief=brief,
+        nodes=[
+            QueryNode(node_id=f"q{index}", query=query, perspective="supporting")
+            for index, query in enumerate(queries)
+        ],
+    )
+    constraints = SearchConstraints()
+    budgets = SearchBudgetControls(
+        max_search_queries=3,
+        max_search_pages=3,
+        search_page_size=10,
+        max_fetch_pages=2,
+        max_parallel_queries=2,
+        max_parallel_fetches=2,
+        max_depth=0,
+        max_wall_time_s=30,
+    )
+
+    bundle = await service.deep_search(
+        brief=brief,
+        claim_texts=["Minimum wage policy increased earnings for workers."],
+        query_graph=graph,
+        constraints=constraints,
+        budgets=budgets,
+    )
+
+    assert provider.calls == list(queries)
+    assert fetch_calls == [urls["blocked"], urls["first"]]
+    assert len(bundle.sources) == 2
+    assert {source.fetch_status for source in bundle.sources} == {"blocked", "ok"}
+    coverage = bundle.fetch_coverage_invocations[0]
+    assert coverage.started_fetch_count == 2
+    assert coverage.successful_fetch_count == 1
+    assert coverage.failed_fetch_count == 1
+    assert coverage.remaining_unique_omission_count == 2
+    assert coverage.duplicate_candidate_hit_count == 2
+    assert bundle.partial
+    assert bundle.search_reach == "partial"
+    assert bundle.query_graph.nodes[-1].status == "searched"
+    assert bundle.query_graph.nodes[-1].search_reach == "complete"
+    assert "stopped:max_fetch_pages" not in bundle.uncertainty_notes
+    assert "source_fetch_omitted_search_candidates" in bundle.uncertainty_notes
+    support = bundle.claim_supports[0]
+    assert support.metadata["support_status"] == "limited"
+    assert support.metadata["source_coverage_status"] == "partial"
+    assert "source_fetch_omitted_search_candidates" in (support.uncertainty_note or "")
+
+    resumed = await service.deep_search(
+        brief=brief,
+        claim_texts=["Minimum wage policy increased earnings for workers."],
+        query_graph=bundle.query_graph,
+        constraints=constraints,
+        budgets=budgets,
+        resume_bundle=bundle,
+    )
+    assert resumed.partial
+    assert resumed.search_reach == "partial"
+    assert "source_fetch_omitted_search_candidates" in resumed.uncertainty_notes
+    assert resumed.fetch_coverage_history_status == "complete"
+    assert len(resumed.fetch_coverage_invocations) == 2
+    assert resumed.fetch_coverage_invocations[0] == coverage
+    assert resumed.fetch_coverage_invocations[1].started_fetch_count == 0
+    assert resumed.fetch_coverage_invocations[1].remaining_unique_omission_count == 0
+    assert fetch_calls == [urls["blocked"], urls["first"]]
+
+
+@pytest.mark.asyncio
+async def test_deep_search_deduplicates_hits_before_an_exact_fetch_budget(monkeypatch):
+    queries = ("supporting", "counterpoint", "context")
+    urls = {
+        "first": "https://agency.gov/first",
+        "second": "https://journal.edu/second",
+        "third": "https://agency.gov/third",
+    }
+
+    def _hit(query: str, url: str, rank: int) -> WebSearchHit:
+        return WebSearchHit(
+            url=url,
+            title="Minimum wage evidence",
+            snippet="Minimum wage policy increased earnings for workers.",
+            provider="mapped",
+            query=query,
+            rank=rank,
+            source_type="government",
+        )
+
+    pages = {
+        queries[0]: (
+            _hit(queries[0], urls["first"], 1),
+            _hit(queries[0], urls["first"], 2),
+            _hit(queries[0], urls["second"], 3),
+        ),
+        queries[1]: (
+            _hit(queries[1], urls["first"], 1),
+            _hit(queries[1], urls["third"], 2),
+        ),
+        queries[2]: (
+            _hit(queries[2], urls["third"], 1),
+            _hit(queries[2], urls["second"], 2),
+        ),
+    }
+
+    class _MappedPageProvider:
+        name = "mapped"
+
+        async def search_page(
+            self, query, *, constraints, max_results, timeout_s, cursor
+        ):
+            del constraints, timeout_s, cursor
+            return ProviderSearchPage(
+                hits=tuple(pages[query][:max_results]), search_reach="complete"
+            )
+
+    fetch_calls: list[str] = []
+
+    async def _fetch(url, *, source_type_hint, **kwargs):
+        del kwargs
+        fetch_calls.append(url)
+        return FetchResult(
+            url=url,
+            final_url=url,
+            title="Minimum wage evidence",
+            text="Minimum wage policy increased earnings for workers.",
+            content_type="text/html",
+            status="ok",
+            content_sha256=f"content-{url.rsplit('/', 1)[-1]}",
+            source_type=source_type_hint,
+        )
+
+    monkeypatch.setattr("polisyos.scholar.search.service.fetch_open_page", _fetch)
+    brief = ResearchBrief(question="minimum wage policy evidence")
+    graph = QueryGraph(
+        brief=brief,
+        nodes=[
+            QueryNode(node_id=f"q{index}", query=query, perspective="supporting")
+            for index, query in enumerate(queries)
+        ],
+    )
+    service = ScholarDeepSearchService(
+        provider_policy=ProviderFailoverPolicy([_MappedPageProvider()])
+    )
+    bundle = await service.deep_search(
+        brief=brief,
+        query_graph=graph,
+        constraints=SearchConstraints(),
+        budgets=SearchBudgetControls(
+            max_search_queries=3,
+            max_search_pages=3,
+            search_page_size=10,
+            max_fetch_pages=3,
+            max_parallel_queries=2,
+            max_parallel_fetches=3,
+            max_depth=0,
+            max_wall_time_s=30,
+        ),
+    )
+
+    assert set(fetch_calls) == set(urls.values())
+    assert len(fetch_calls) == 3
+    assert len(bundle.sources) == 3
+    assert not bundle.partial
+    assert bundle.search_reach == "complete"
+    assert "source_fetch_omitted_search_candidates" not in bundle.uncertainty_notes
+    coverage = bundle.fetch_coverage_invocations[0]
+    assert coverage.started_fetch_count == 3
+    assert coverage.successful_fetch_count == 3
+    assert coverage.remaining_unique_omission_count == 0
+    assert coverage.duplicate_candidate_hit_count == 4
+
+
+@pytest.mark.asyncio
+async def test_scholar_snapshot_exposes_fetch_coverage_and_keeps_it_on_resume(
+    monkeypatch,
+    tmp_path,
+):
+    queries = ("supporting", "counterpoint", "context")
+    urls = [f"https://agency.gov/source-{index}" for index in range(30)]
+
+    def _hit(query: str, url: str, rank: int) -> WebSearchHit:
+        return WebSearchHit(
+            url=url,
+            title="Minimum wage evidence",
+            snippet="Minimum wage policy increased earnings for workers.",
+            provider="mapped",
+            query=query,
+            rank=rank,
+            source_type="government",
+        )
+
+    pages = {
+        queries[0]: tuple(
+            [_hit(queries[0], urls[index], index + 1) for index in range(10)]
+            + [_hit(queries[0], urls[0], 11)]
+        ),
+        queries[1]: tuple(
+            [_hit(queries[1], urls[index], index - 9) for index in range(10, 20)]
+            + [_hit(queries[1], urls[9], 11)]
+        ),
+        queries[2]: tuple(
+            [_hit(queries[2], urls[index], index - 19) for index in range(20, 30)]
+            + [_hit(queries[2], urls[10], 11)]
+        ),
+    }
+
+    class _MappedPageProvider:
+        name = "mapped"
+
+        async def search_page(
+            self, query, *, constraints, max_results, timeout_s, cursor
+        ):
+            del constraints, timeout_s, cursor
+            return ProviderSearchPage(
+                hits=tuple(pages[query][:max_results]), search_reach="complete"
+            )
+
+    fetch_calls: list[str] = []
+
+    async def _fetch(url, *, source_type_hint, **kwargs):
+        del kwargs
+        fetch_calls.append(url)
+        if url == urls[0]:
+            return FetchResult(
+                url=url,
+                final_url=url,
+                title="",
+                text="",
+                content_type="text/html",
+                status="error",
+                error="fixture_fetch_error",
+                source_type=source_type_hint,
+            )
+        return FetchResult(
+            url=url,
+            final_url=url,
+            title="Minimum wage evidence",
+            text="Minimum wage policy increased earnings for workers.",
+            content_type="text/html",
+            status="ok",
+            content_sha256=hashlib.sha256(url.encode("utf-8")).hexdigest(),
+            source_type=source_type_hint,
+        )
+
+    monkeypatch.setattr("polisyos.scholar.search.service.fetch_open_page", _fetch)
+    cas = FileSystemCAS(tmp_path / "cas-fetch-coverage")
+    deep_search = ScholarDeepSearchService(
+        provider_policy=ProviderFailoverPolicy([_MappedPageProvider()]),
+        cas=cas,
+    )
+    service = ScholarService(
+        fact_log_root=tmp_path / "facts-fetch-coverage",
+        web_search_service=deep_search,
+    )
+    brief = ResearchBrief(question="minimum wage policy evidence")
+    graph = QueryGraph(
+        brief=brief,
+        nodes=[
+            QueryNode(node_id=f"q{index}", query=query, perspective="supporting")
+            for index, query in enumerate(queries)
+        ],
+    )
+
+    job_id = service.submit(
+        cas,
+        brief=brief,
+        query_graph=graph,
+        claim_texts=["Minimum wage policy increased earnings for workers."],
+        constraints=SearchConstraints(allowed_domains=["agency.gov"]),
+        budgets=SearchBudgetControls(
+            max_search_queries=3,
+            max_search_pages=3,
+            search_page_size=16,
+            max_fetch_pages=24,
+            max_parallel_queries=2,
+            max_parallel_fetches=4,
+            max_depth=0,
+            max_wall_time_s=30,
+        ),
+    )
+    status = await service.wait(cas, job_id)
+    assert status.status == "completed"
+
+    # A fresh service instance reads the public snapshot surface from the
+    # persisted status index rather than inspecting the producer's local state.
+    reader = ScholarService(
+        fact_log_root=tmp_path / "facts-fetch-coverage",
+        web_search_service=deep_search,
+    )
+    snapshot = reader.get_snapshot(cas, job_id)
+    assert snapshot is not None
+    assert snapshot.schema_version == "1.3"
+    assert snapshot.fetch_coverage_history_status == "complete"
+    first_invocation = snapshot.fetch_coverage_invocations[0]
+    assert first_invocation.started_fetch_count == 24
+    assert first_invocation.remaining_unique_omission_count == 6
+    assert first_invocation.failed_fetch_count == 1
+    assert first_invocation.duplicate_candidate_hit_count == 3
+    assert [
+        (
+            page.query_node_id,
+            page.started_fetch_count,
+            page.remaining_unique_omission_count,
+        )
+        for page in first_invocation.query_pages
+    ] == [("q0", 10, 0), ("q1", 10, 0), ("q2", 4, 6)]
+    assert first_invocation.successful_fetch_count == 23
+    serialized_snapshot = snapshot.model_dump(mode="json", exclude_none=True)
+    assert serialized_snapshot["fetch_coverage_invocations"][0]["started_fetch_count"] == 24
+    assert (
+        serialized_snapshot["fetch_coverage_invocations"][0][
+            "remaining_unique_omission_count"
+        ]
+        == 6
+    )
+    tampered_snapshot = copy.deepcopy(serialized_snapshot)
+    tampered_snapshot["fetch_coverage_invocations"][0]["started_fetch_count"] = 23
+    with pytest.raises(ValidationError):
+        WebEvidenceBundle.model_validate(tampered_snapshot)
+
+    assert status.checkpoint_artifact_id is not None
+    resumed_job_id = await service.resume(
+        cas,
+        checkpoint_artifact_id=status.checkpoint_artifact_id,
+    )
+    resumed_status = await service.wait(cas, resumed_job_id)
+    assert resumed_status.status == "completed"
+    resumed_reader = ScholarService(
+        fact_log_root=tmp_path / "facts-fetch-coverage",
+        web_search_service=deep_search,
+    )
+    resumed_snapshot = resumed_reader.get_snapshot(cas, resumed_job_id)
+    assert resumed_snapshot is not None
+    assert resumed_snapshot.partial
+    assert "source_fetch_omitted_search_candidates" in resumed_snapshot.uncertainty_notes
+    assert len(resumed_snapshot.fetch_coverage_invocations) == 2
+    assert resumed_snapshot.fetch_coverage_invocations[0].started_fetch_count == 24
+    assert resumed_snapshot.fetch_coverage_invocations[0].successful_fetch_count == 23
+    assert resumed_snapshot.fetch_coverage_invocations[0].remaining_unique_omission_count == 6
+    assert resumed_snapshot.fetch_coverage_invocations[1].started_fetch_count == 0
+    assert resumed_snapshot.fetch_coverage_invocations[1].successful_fetch_count == 0
+    assert resumed_snapshot.fetch_coverage_invocations[1].remaining_unique_omission_count == 0
+    assert resumed_snapshot.fetch_coverage_invocations[1].query_pages == []
+    assert len(fetch_calls) == 24
 
 
 @pytest.mark.asyncio
@@ -1267,7 +1693,7 @@ async def test_deep_search_persists_safe_provider_error_aggregate_and_rejects_ta
     )
     ref = service.persist_bundle(bundle)
     manifest = cas.get_manifest(ref)
-    assert manifest.artifact_schema.version == "1.2"
+    assert manifest.artifact_schema.version == "1.3"
     payload_bytes = cas.get_bytes(ref)
     payload_text = payload_bytes.decode("utf-8")
     assert all(marker not in payload_text for marker in (url_marker, mailto_marker, payload_marker))
@@ -1446,7 +1872,9 @@ async def test_legacy_v1_bundle_resume_projects_errors_without_rewriting_old_cas
 
     assert status.status == "completed"
     assert status.result_bundle is not None
-    assert status.result_bundle.schema_version == "1.2"
+    assert status.result_bundle.schema_version == "1.3"
+    assert status.result_bundle.fetch_coverage_history_status == "prior_invocations_unquantified"
+    assert status.result_bundle.fetch_coverage_invocations[0].started_fetch_count == 0
     assert status.result_bundle.query_traces[0].provider_attempts is None
     assert status.result_bundle.query_traces[0].error == "legacy_error_not_established"
     assert status.result_bundle.no_hit_frontier[0].error == "legacy_error_not_established"
@@ -1468,11 +1896,11 @@ async def test_legacy_v1_bundle_resume_projects_errors_without_rewriting_old_cas
 
     bundle_ref = service.persist_bundle(status.result_bundle)
     bundle_bytes = reopened_cas.get_bytes(bundle_ref)
-    assert reopened_cas.get_manifest(bundle_ref).artifact_schema.version == "1.2"
+    assert reopened_cas.get_manifest(bundle_ref).artifact_schema.version == "1.3"
     assert sentinel.encode() not in bundle_bytes
     typed_bundle_payload = from_canonical_bytes(bundle_bytes)
     fresh_bundle = WebEvidenceBundle.model_validate(typed_bundle_payload)
-    assert fresh_bundle.schema_version == "1.2"
+    assert fresh_bundle.schema_version == "1.3"
     assert fresh_bundle.query_traces[0].provider_attempts is None
     assert fresh_bundle.query_traces[0].error == "legacy_error_not_established"
 
@@ -1480,7 +1908,7 @@ async def test_legacy_v1_bundle_resume_projects_errors_without_rewriting_old_cas
     completed_checkpoint = ResearchJobCheckpoint.model_validate(
         from_canonical_bytes(completed_checkpoint_bytes)
     )
-    assert completed_checkpoint.bundle.schema_version == "1.2"
+    assert completed_checkpoint.bundle.schema_version == "1.3"
     assert completed_checkpoint.bundle.query_traces[0].provider_attempts is None
     assert sentinel.encode() not in completed_checkpoint_bytes
 

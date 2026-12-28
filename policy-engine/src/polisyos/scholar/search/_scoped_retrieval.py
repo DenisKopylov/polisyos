@@ -101,7 +101,7 @@ def _read_profiled_bundle(
         and manifest.media_type == ref.media_type == "application/json"
         and schema is not None
         and schema.name == "polisyos.scholar.web_evidence_bundle"
-        and schema.version in {"1.1", "1.2"}
+        and schema.version in {"1.1", "1.2", "1.3"}
         and producer is not None
         and producer.component == "polisyos.scholar.search.service"
         and producer.version == "1.0.0"

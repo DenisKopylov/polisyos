@@ -29,7 +29,14 @@ class SearchBudgetControls(BaseModel):
     max_search_queries: int = Field(default=12, ge=1)
     max_search_pages: int = Field(default=48, ge=1)
     search_page_size: int = Field(default=10, ge=1)
-    max_fetch_pages: int = Field(default=24, ge=1)
+    max_fetch_pages: int = Field(
+        default=24,
+        ge=1,
+        description=(
+            "Maximum source fetch attempts per invocation; blocked and failed attempts "
+            "consume this budget."
+        ),
+    )
     max_scoped_owner_names: int = Field(default=32, ge=1)
     max_scoped_citations: int = Field(default=128, ge=1)
     max_parallel_queries: int = Field(default=3, ge=1, le=64)
@@ -704,12 +711,105 @@ class SourceQualitySignal(BaseModel):
     reasons: list[str] = Field(default_factory=list)
 
 
+class SourceFetchPageCoverage(BaseModel):
+    """Fetch-budget evidence for one provider query page."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    query_node_id: str = Field(min_length=1)
+    page_index: int = Field(ge=0)
+    started_fetch_count: int = Field(
+        default=0,
+        ge=0,
+        description="Fetch operations started for unique candidates from this query page.",
+    )
+    successful_fetch_count: int = Field(
+        default=0,
+        ge=0,
+        description="Started fetch operations that returned ok or cached content.",
+    )
+    failed_fetch_count: int = Field(
+        default=0,
+        ge=0,
+        description="Started fetch operations that returned blocked or error.",
+    )
+    remaining_unique_omission_count: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Unique candidate URLs on this page that were left unstarted by this "
+            "invocation's fetch budget or deadline."
+        ),
+    )
+    duplicate_candidate_hit_count: int = Field(
+        default=0,
+        ge=0,
+        description="Hit occurrences skipped because their URL was already considered.",
+    )
+
+    @model_validator(mode="after")
+    def _validate_counts(self) -> SourceFetchPageCoverage:
+        if self.successful_fetch_count + self.failed_fetch_count > self.started_fetch_count:
+            raise ValueError("source fetch page outcomes cannot exceed started attempts")
+        return self
+
+
+class SourceFetchCoverageInvocation(BaseModel):
+    """Per-invocation totals reconciled against retained query-page evidence.
+
+    Counts describe this invocation only. Separate observations are retained on
+    resume; these values are not silently unioned across invocation boundaries.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    observation_index: int = Field(ge=1)
+    started_fetch_count: int = Field(default=0, ge=0)
+    successful_fetch_count: int = Field(default=0, ge=0)
+    failed_fetch_count: int = Field(default=0, ge=0)
+    remaining_unique_omission_count: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Unique candidates left unstarted in this invocation only; prior invocation "
+            "counts remain separately scoped and are not unioned."
+        ),
+    )
+    duplicate_candidate_hit_count: int = Field(default=0, ge=0)
+    query_pages: list[SourceFetchPageCoverage] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_page_totals(self) -> SourceFetchCoverageInvocation:
+        if self.started_fetch_count != sum(
+            page.started_fetch_count for page in self.query_pages
+        ):
+            raise ValueError("source fetch invocation started count must match query pages")
+        if self.successful_fetch_count != sum(
+            page.successful_fetch_count for page in self.query_pages
+        ):
+            raise ValueError("source fetch invocation success count must match query pages")
+        if self.failed_fetch_count != sum(page.failed_fetch_count for page in self.query_pages):
+            raise ValueError("source fetch invocation failed count must match query pages")
+        if self.remaining_unique_omission_count != sum(
+            page.remaining_unique_omission_count for page in self.query_pages
+        ):
+            raise ValueError("source fetch invocation omission count must match query pages")
+        if self.duplicate_candidate_hit_count != sum(
+            page.duplicate_candidate_hit_count for page in self.query_pages
+        ):
+            raise ValueError("source fetch invocation duplicate count must match query pages")
+        page_keys = [(page.query_node_id, page.page_index) for page in self.query_pages]
+        if len(set(page_keys)) != len(page_keys):
+            raise ValueError("source fetch invocation query pages must be unique")
+        return self
+
+
 class WebEvidenceBundle(BaseModel):
     """Final deep-search artifact with query traces, source metadata, snippets, and claim links."""
 
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: Literal["1.0", "1.1", "1.2"] = "1.0"
+    schema_version: Literal["1.0", "1.1", "1.2", "1.3"] = "1.0"
     bundle_id: str
     search_reach: Literal["complete", "partial", "unknown"] = "unknown"
     brief: ResearchBrief
@@ -721,6 +821,20 @@ class WebEvidenceBundle(BaseModel):
     claim_supports: list[ClaimSupportLink] = Field(default_factory=list)
     fetch_safety_events: list[FetchSafetyEvent] = Field(default_factory=list)
     source_quality_signals: list[SourceQualitySignal] = Field(default_factory=list)
+    fetch_coverage_history_status: Literal[
+        "complete", "prior_invocations_unquantified"
+    ] | None = Field(
+        default=None,
+        description=(
+            "Whether all fetch-budget history is measured or earlier invocations predate "
+            "the typed coverage fields."
+        ),
+        exclude_if=lambda value: value is None,
+    )
+    fetch_coverage_invocations: list[SourceFetchCoverageInvocation] | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
     uncertainty_notes: list[str] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     partial: bool = False
@@ -738,7 +852,7 @@ class WebEvidenceBundle(BaseModel):
 
     @model_validator(mode="after")
     def _validate_evidence_links(self) -> WebEvidenceBundle:
-        if self.schema_version == "1.2":
+        if self.schema_version in {"1.2", "1.3"}:
             if self.partial or any(
                 node.status == "pending" or node.search_reach == "partial"
                 for node in self.query_graph.nodes
@@ -753,6 +867,53 @@ class WebEvidenceBundle(BaseModel):
                 expected_search_reach = "unknown"
             if self.search_reach == "complete" and expected_search_reach != "complete":
                 raise ValueError("web evidence search reach does not reconcile with query graph")
+        if self.schema_version == "1.3":
+            if (
+                self.fetch_coverage_history_status is None
+                or self.fetch_coverage_invocations is None
+            ):
+                raise ValueError("schema 1.3 requires source fetch coverage history")
+            if self.fetch_coverage_history_status == "complete" and [
+                observation.observation_index
+                for observation in self.fetch_coverage_invocations
+            ] != list(range(1, len(self.fetch_coverage_invocations) + 1)):
+                raise ValueError("complete fetch coverage history must retain each observation")
+            query_node_ids = {node.node_id for node in self.query_graph.nodes}
+            trace_by_key = {
+                (trace.query_node_id, trace.page_index): trace for trace in self.query_traces
+            }
+            coverage_pages = [
+                page
+                for observation in self.fetch_coverage_invocations
+                for page in observation.query_pages
+            ]
+            coverage_page_keys = [
+                (page.query_node_id, page.page_index)
+                for page in coverage_pages
+            ]
+            if any(page.query_node_id not in query_node_ids for page in coverage_pages):
+                raise ValueError("source fetch coverage page references an unknown query node")
+            if len(set(coverage_page_keys)) != len(coverage_page_keys):
+                raise ValueError("source fetch coverage cannot repeat a query page")
+            if self.fetch_coverage_history_status == "complete" and set(
+                coverage_page_keys
+            ) != set(trace_by_key):
+                raise ValueError("complete fetch coverage history must match query results")
+            for observation in self.fetch_coverage_invocations:
+                for page in observation.query_pages:
+                    trace = trace_by_key.get((page.query_node_id, page.page_index))
+                    if trace is None or (
+                        page.started_fetch_count
+                        + page.remaining_unique_omission_count
+                        + page.duplicate_candidate_hit_count
+                        != trace.hit_count
+                    ):
+                        raise ValueError("source fetch coverage must reconcile with query hits")
+        elif (
+            self.fetch_coverage_history_status is not None
+            or self.fetch_coverage_invocations is not None
+        ):
+            raise ValueError("source fetch coverage requires WebEvidenceBundle schema 1.3")
         request = self.brief.scoped_query
         if self.query_graph.brief.scoped_query != request:
             raise ValueError("scoped search brief mismatch")
@@ -791,7 +952,7 @@ class WebEvidenceBundle(BaseModel):
             for trace in self.query_traces
             if trace.provider_attempts is not None
         }
-        if self.schema_version in {"1.1", "1.2"}:
+        if self.schema_version in {"1.1", "1.2", "1.3"}:
             if any(
                 trace.error not in _PERSISTED_PROVIDER_ERROR_CATEGORIES | {None}
                 for trace in self.query_traces
@@ -862,7 +1023,7 @@ class WebEvidenceBundle(BaseModel):
                 raise ValueError(
                     f"claim support references missing source_id: {missing_sources[0]}"
                 )
-            if self.schema_version == "1.2" and support.snippet_ids:
+            if self.schema_version in {"1.2", "1.3"} and support.snippet_ids:
                 expected_nodes = {snippet_by_id[item].query_node_id for item in support.snippet_ids}
                 expected_sources = {snippet_by_id[item].source_id for item in support.snippet_ids}
                 if set(support.source_ids) != expected_sources:
@@ -899,7 +1060,7 @@ class WebEvidenceBundle(BaseModel):
                     and source_relationship.target_source_id not in support.source_ids
                 ):
                     raise ValueError("claim support source relationship is not support-bound")
-            if self.schema_version == "1.2":
+            if self.schema_version in {"1.2", "1.3"}:
                 expected_relationship_ids = {
                     relation.relation_id
                     for owner in self.sources
@@ -958,6 +1119,31 @@ class WebEvidenceBundle(BaseModel):
             else:
                 support["query_node_ids"] = []
                 support["query_context_status"] = "not_established"
+        return WebEvidenceBundle.model_validate(payload)
+
+    def _validated_schema_1_3_candidate(self) -> WebEvidenceBundle:
+        """Project a new bundle while keeping older unmeasured history explicit."""
+        source = self._validated_schema_1_1_candidate()
+        coverage_history_status = (
+            source.fetch_coverage_history_status or "prior_invocations_unquantified"
+        )
+        coverage_invocations = source.fetch_coverage_invocations
+        if source.schema_version == "1.3":
+            base_payload = source.model_dump(mode="python")
+            base_payload.pop("fetch_coverage_history_status", None)
+            base_payload.pop("fetch_coverage_invocations", None)
+            base_payload["schema_version"] = "1.2"
+            base = WebEvidenceBundle.model_validate(base_payload)._validated_schema_1_2_candidate()
+        else:
+            base = source._validated_schema_1_2_candidate()
+        payload = base.model_dump(mode="python")
+        payload["schema_version"] = "1.3"
+        payload["fetch_coverage_history_status"] = coverage_history_status
+        payload["fetch_coverage_invocations"] = (
+            coverage_invocations
+            if coverage_invocations is not None
+            else []
+        )
         return WebEvidenceBundle.model_validate(payload)
 
     def _validated_schema_1_1_candidate(self) -> WebEvidenceBundle:
@@ -1045,6 +1231,8 @@ __all__ = [
     "SearchBudgetControls",
     "SearchConstraints",
     "SearchQueryTrace",
+    "SourceFetchCoverageInvocation",
+    "SourceFetchPageCoverage",
     "SourceMetadata",
     "SourceQualitySignal",
     "SourceSnippet",

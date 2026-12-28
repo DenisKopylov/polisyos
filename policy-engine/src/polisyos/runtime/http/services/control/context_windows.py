@@ -8,12 +8,13 @@ and current source grant. Results remain unverified candidates.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from hashlib import sha256
+from operator import index as integer_index
 from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
@@ -52,8 +53,6 @@ from polisyos.scientist import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
-
     from polisyos.core.artifacts import FileSystemCAS
     from polisyos.core.security import AccessScope
     from polisyos.fabric.ingestion import SourceRightsJournal
@@ -214,8 +213,8 @@ def _source_index(source: ContextWindowSource) -> _SourceIndex:
     )
 
 
-def _parts(plan: _Plan) -> tuple[tuple[int, ...], ...]:
-    result: list[tuple[int, ...]] = []
+def _iter_parts(plan: _Plan) -> Iterator[tuple[int, ...]]:
+    """Yield bounded source-index groups without retaining the complete partition map."""
     current: list[int] = []
     chars = 0
     for index, source in enumerate(plan.sources):
@@ -225,14 +224,28 @@ def _parts(plan: _Plan) -> tuple[tuple[int, ...], ...]:
             len(current) >= plan.max_sources_per_window
             or chars + source.quote_chars > plan.max_context_chars
         ):
-            result.append(tuple(current))
+            yield tuple(current)
             current = []
             chars = 0
         current.append(index)
         chars += source.quote_chars
     if current:
-        result.append(tuple(current))
-    return tuple(result)
+        yield tuple(current)
+
+
+def _part_count(plan: _Plan) -> int:
+    """Validate and count the selected partitions without building an index."""
+    return sum(1 for _ in _iter_parts(plan))
+
+
+def _part_at(plan: _Plan, index: int) -> tuple[int, ...] | None:
+    """Return one selected partition without materializing its siblings."""
+    if index < 0:
+        return None
+    target = integer_index(index)
+    return next(
+        (part for position, part in enumerate(_iter_parts(plan)) if position == target), None
+    )
 
 
 def _selection(plan: _Plan, group: tuple[ContextWindowSource, ...]) -> ContextSelection:
@@ -428,7 +441,7 @@ def create_context_window_plan(
         ledger_resource=resource,
         deadline_utc=deadline_utc,
     )
-    _parts(plan)
+    _part_count(plan)
     return _put_binding_artifact(
         store=cas.for_tenant(tenant, cell),
         tenant=tenant,
@@ -516,15 +529,15 @@ async def produce_context_window(
     plan = _plan(cas, scope, plan_ref)
     if not _ledger_matches(plan, budget):
         raise ValueError("context_windows_inputs_changed")
-    parts = _parts(plan)
-    if not 0 <= window_index < len(parts):
+    part = _part_at(plan, window_index)
+    if part is None:
         raise ValueError("context_windows_index_invalid")
-    selection = _selection(plan, _source_group(plan, sources, parts[window_index]))
+    selection = _selection(plan, _source_group(plan, sources, part))
     if prior_receipt is not None:
         old = _read_model(cas, scope, prior_receipt, _RECEIPT_KIND, _WindowReceipt)
         if old.plan_ref != plan_ref or old.window_index != window_index:
             raise ValueError("context_windows_receipt_scope_mismatch")
-        charges, _, _ = _window_charges(plan, plan_ref, budget)
+        charges, _, _ = _window_charges(plan, plan_ref, budget, window_count=_part_count(plan))
         if (
             _reopen_window(
                 cas=cas,
@@ -604,7 +617,7 @@ def persist_context_window_set(
     """Persist a possibly incomplete set, refusing duplicate or foreign windows."""
     tenant, cell, _ = _scope_identity(scope)
     plan = _plan(cas, scope, plan_ref)
-    window_count = len(_parts(plan))
+    window_count = _part_count(plan)
     indexes: set[int] = set()
     for ref in receipt_refs:
         receipt = _read_model(cas, scope, ref, _RECEIPT_KIND, _WindowReceipt)
@@ -656,7 +669,7 @@ def context_window_rights_fingerprint(
         digest.update(len(data).to_bytes(8, "big"))
         digest.update(data)
 
-    for part in _parts(plan):
+    for part in _iter_parts(plan):
         try:
             group = _source_group(plan, sources, part)
         except (LookupError, OSError, TypeError, ValueError):
@@ -674,10 +687,15 @@ def context_window_rights_fingerprint(
 
 
 def _window_charges(
-    plan: _Plan, plan_ref: SelectedArtifactRef, budget: GatewayRouteBudget
+    plan: _Plan,
+    plan_ref: SelectedArtifactRef,
+    budget: GatewayRouteBudget,
+    *,
+    window_count: int,
 ) -> tuple[dict[int, BudgetLedgerComputeReservation], Decimal, Decimal | None]:
     """Reconcile every physical attempt, including missing and refused outputs."""
-    indexes = {_operation_id(plan_ref, i): i for i in range(len(_parts(plan)))}
+    plan_digest = str(plan_ref.artifact_id).removeprefix("sha256:")
+    operation_prefix = f"context-window:{plan_digest}:"
     charges: dict[int, BudgetLedgerComputeReservation] = {}
     reserved = Decimal(0)
     paid = Decimal(0)
@@ -685,8 +703,21 @@ def _window_charges(
     for record in budget.ledger.snapshot().compute_reservations.values():
         dispatch = record.provider_dispatch
         binding = dispatch.operation_binding if dispatch is not None else None
-        index = indexes.get(binding.operation_id) if binding is not None else None
-        if index is None or record.key != plan.budget_key:
+        operation_id = binding.operation_id if binding is not None else None
+        if (
+            not isinstance(operation_id, str)
+            or not operation_id.startswith(operation_prefix)
+            or record.key != plan.budget_key
+        ):
+            continue
+        index_text = operation_id.removeprefix(operation_prefix)
+        if not index_text or not index_text.isascii() or not index_text.isdecimal():
+            continue
+        try:
+            index = int(index_text)
+        except ValueError:
+            continue
+        if index >= window_count or str(index) != index_text:
             continue
         if (
             index in charges
@@ -718,7 +749,7 @@ def _window_charges(
                 all_paid = False
         else:
             all_paid = False
-    return charges, reserved, paid if all_paid and len(charges) == len(indexes) else None
+    return charges, reserved, paid if all_paid and len(charges) == window_count else None
 
 
 def read_context_window_set(
@@ -738,14 +769,18 @@ def read_context_window_set(
     """
     window_set = _read_model(cas, scope, set_ref, _SET_KIND, _WindowSet)
     plan = _plan(cas, scope, window_set.plan_ref)
-    expected = tuple(source.source_key for source in plan.sources)
-    parts = _parts(plan)
+    expected_fragments = len(plan.sources)
+    total_windows = _part_count(plan)
     if type(page) is not ContextWindowPage:
         raise ValueError("context_windows_page_invalid")
     page = ContextWindowPage.model_validate(page.model_dump(mode="python"))
-    if page.start > len(parts):
+    if page.start > total_windows:
         raise ValueError("context_windows_page_invalid")
-    end = min(len(parts), page.start + page.limit)
+    end = min(total_windows, page.start + page.limit)
+
+    def expected_source_keys() -> tuple[str, ...]:
+        return tuple(source.source_key for source in plan.sources)
+
     try:
         inputs_match = (
             callable(sources) or (type(sources) is tuple and len(sources) == len(plan.sources))
@@ -756,27 +791,29 @@ def read_context_window_set(
         return ContextWindowSetReading(
             status="blocked",
             reason="context_windows_inputs_changed",
-            expected_fragments=len(expected),
+            expected_fragments=expected_fragments,
             covered_fragments=0,
-            unresolved_source_keys=expected,
-            total_windows=len(parts),
+            unresolved_source_keys=expected_source_keys(),
+            total_windows=total_windows,
             window_start=page.start,
             maximum_reserved_usd=None,
         )
     try:
-        charges, reserved, paid = _window_charges(plan, window_set.plan_ref, budget)
+        charges, reserved, paid = _window_charges(
+            plan, window_set.plan_ref, budget, window_count=total_windows
+        )
     except (LLMSettlementOwnershipError, LookupError, OSError, TypeError, ValueError):
         return ContextWindowSetReading(
             status="blocked",
             reason="context_windows_charge_scope_mismatch",
-            expected_fragments=len(expected),
+            expected_fragments=expected_fragments,
             covered_fragments=0,
-            unresolved_source_keys=expected,
-            total_windows=len(parts),
+            unresolved_source_keys=expected_source_keys(),
+            total_windows=total_windows,
             window_start=page.start,
             maximum_reserved_usd=None,
         )
-    receipts: dict[int, _WindowReceipt] = {}
+    receipt_refs: dict[int, SelectedArtifactRef] = {}
     for ref in window_set.receipt_refs:
         try:
             receipt = _read_model(cas, scope, ref, _RECEIPT_KIND, _WindowReceipt)
@@ -784,39 +821,65 @@ def read_context_window_set(
             return ContextWindowSetReading(
                 status="blocked",
                 reason="context_windows_receipt_unavailable",
-                expected_fragments=len(expected),
+                expected_fragments=expected_fragments,
                 covered_fragments=0,
-                unresolved_source_keys=expected,
-                total_windows=len(parts),
+                unresolved_source_keys=expected_source_keys(),
+                total_windows=total_windows,
                 window_start=page.start,
                 maximum_reserved_usd=str(reserved),
             )
         if (
             receipt.plan_ref != window_set.plan_ref
-            or receipt.window_index in receipts
-            or receipt.window_index >= len(parts)
+            or receipt.window_index in receipt_refs
+            or receipt.window_index >= total_windows
         ):
             return ContextWindowSetReading(
                 status="blocked",
                 reason="context_windows_receipt_scope_mismatch",
-                expected_fragments=len(expected),
+                expected_fragments=expected_fragments,
                 covered_fragments=0,
-                unresolved_source_keys=expected,
-                total_windows=len(parts),
+                unresolved_source_keys=expected_source_keys(),
+                total_windows=total_windows,
                 window_start=page.start,
                 maximum_reserved_usd=str(reserved),
             )
-        receipts[receipt.window_index] = receipt
+        receipt_refs[receipt.window_index] = ref
     readings: list[ContextWindowReading] = []
-    unresolved: list[str] = []
+    unresolved_indexes: set[int] = set()
     heads: dict[str, str] = {}
-    for index, part in enumerate(parts):
-        receipt = receipts.get(index)
+    for index, part in enumerate(_iter_parts(plan)):
+        receipt_ref = receipt_refs.get(index)
+        receipt: _WindowReceipt | None = None
+        if receipt_ref is not None:
+            try:
+                receipt = _read_model(cas, scope, receipt_ref, _RECEIPT_KIND, _WindowReceipt)
+            except (LookupError, OSError, TypeError, ValueError):
+                return ContextWindowSetReading(
+                    status="blocked",
+                    reason="context_windows_receipt_unavailable",
+                    expected_fragments=expected_fragments,
+                    covered_fragments=0,
+                    unresolved_source_keys=expected_source_keys(),
+                    total_windows=total_windows,
+                    window_start=page.start,
+                    maximum_reserved_usd=str(reserved),
+                )
+            if receipt.plan_ref != window_set.plan_ref or receipt.window_index != index:
+                return ContextWindowSetReading(
+                    status="blocked",
+                    reason="context_windows_receipt_scope_mismatch",
+                    expected_fragments=expected_fragments,
+                    covered_fragments=0,
+                    unresolved_source_keys=expected_source_keys(),
+                    total_windows=total_windows,
+                    window_start=page.start,
+                    maximum_reserved_usd=str(reserved),
+                )
         try:
             group = _source_group(plan, sources, part)
             selection = _selection(plan, group)
         except (LookupError, OSError, TypeError, ValueError):
-            unresolved.extend(plan.sources[i].source_key for i in part)
+            unresolved_indexes.update(part)
             continue
         reopened = _reopen_window(
             cas=cas,
@@ -830,26 +893,28 @@ def read_context_window_set(
             charge=charges.get(index),
         )
         if reopened is None:
-            unresolved.extend(plan.sources[i].source_key for i in part)
+            unresolved_indexes.update(part)
             continue
         explanation, audit, by_id, completion = reopened
-        citations = []
+        include_window = page.start <= index < end
+        citations: list[ContextWindowCitation] | None = [] if include_window else None
         for ordinal, source_index in enumerate(part, 1):
             selected = plan.sources[source_index]
             citation = by_id[f"span-{ordinal}"]
             grant = group[ordinal - 1].selection.request.grant_id
             prior = heads.setdefault(grant, citation.grant_event_sha256)
             if prior != citation.grant_event_sha256:
-                unresolved.append(selected.source_key)
-            citations.append(
-                ContextWindowCitation(
-                    source_key=selected.source_key,
-                    requirement_id=selected.requirement_id,
-                    role=selected.role,
-                    citation=citation,
+                unresolved_indexes.add(source_index)
+            if citations is not None:
+                citations.append(
+                    ContextWindowCitation(
+                        source_key=selected.source_key,
+                        requirement_id=selected.requirement_id,
+                        role=selected.role,
+                        citation=citation,
+                    )
                 )
-            )
-        if page.start <= index < end:
+        if citations is not None:
             readings.append(
                 ContextWindowReading(
                     window_index=index,
@@ -859,7 +924,7 @@ def read_context_window_set(
                     completion=completion,
                 )
             )
-    if not unresolved:
+    if not unresolved_indexes:
         try:
             with rights.hold_source_currentness(
                 tuple(heads),
@@ -874,16 +939,19 @@ def read_context_window_set(
                 ):
                     raise ValueError("context_windows_source_changed_during_read")
         except (SourceAccessRefusal, LookupError, OSError, ValueError):
-            unresolved.extend(expected)
-    if unresolved:
-        unresolved_set = set(unresolved)
+            unresolved_indexes.update(range(expected_fragments))
+    if unresolved_indexes:
         return ContextWindowSetReading(
             status="blocked",
             reason="context_windows_incomplete_or_stale",
-            expected_fragments=len(expected),
-            covered_fragments=len(expected) - len(unresolved_set),
-            unresolved_source_keys=tuple(key for key in expected if key in unresolved_set),
-            total_windows=len(parts),
+            expected_fragments=expected_fragments,
+            covered_fragments=expected_fragments - len(unresolved_indexes),
+            unresolved_source_keys=tuple(
+                source.source_key
+                for index, source in enumerate(plan.sources)
+                if index in unresolved_indexes
+            ),
+            total_windows=total_windows,
             window_start=page.start,
             grants=tuple(
                 ContextWindowGrant(grant_id=grant, grant_event_sha256=event)
@@ -893,11 +961,11 @@ def read_context_window_set(
         )
     return ContextWindowSetReading(
         status="candidate_unverified",
-        expected_fragments=len(expected),
-        covered_fragments=len(expected),
-        total_windows=len(parts),
+        expected_fragments=expected_fragments,
+        covered_fragments=expected_fragments,
+        total_windows=total_windows,
         window_start=page.start,
-        next_window=end if end < len(parts) else None,
+        next_window=end if end < total_windows else None,
         windows=tuple(readings),
         grants=tuple(
             ContextWindowGrant(grant_id=grant, grant_event_sha256=event)

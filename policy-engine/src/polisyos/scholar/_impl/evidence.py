@@ -345,7 +345,7 @@ def build_scholar_academic_evidence_report_from_web_bundle(
         source_family_independence_tags=independence_tags,
         source_binding_status=source_binding_status,
     )
-    versioned_bundle = payload.get("schema_version") in {"1.0", "1.1", "1.2"}
+    versioned_bundle = payload.get("schema_version") in {"1.0", "1.1", "1.2", "1.3"}
     if include_source_lineage and versioned_bundle:
         from polisyos.scholar.search.source_lineage import build_scholar_source_lineage_projection
 
@@ -1220,7 +1220,7 @@ def _validated_bundle_payload_for_evidence_report(bundle: object) -> dict[str, A
     """Validate versioned traces before copying them into a persisted report."""
     payload = _bundle_payload(bundle)
     if "schema_version" in payload:
-        if payload["schema_version"] not in ("1.0", "1.1", "1.2"):
+        if payload["schema_version"] not in ("1.0", "1.1", "1.2", "1.3"):
             raise ValueError("unsupported WebEvidenceBundle schema version")
         from polisyos.scholar.search.models import WebEvidenceBundle
 

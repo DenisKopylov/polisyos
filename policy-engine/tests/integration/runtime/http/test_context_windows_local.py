@@ -52,6 +52,7 @@ from polisyos.runtime.http.routes.context_candidates import (
     ContextWindowHTTPPolicy,
     ContextWindowPageResponse,
 )
+from polisyos.runtime.http.services.control import context_windows as context_window_owner
 from polisyos.runtime.http.services.control import model_context
 from polisyos.runtime.http.services.control.context_windows import (
     ContextWindowPage,
@@ -446,6 +447,22 @@ def test_context_windows_reopen_complete_set_without_repeating_or_laundering(
         assert evidence2["fragment-12"][0] == "exception"
         assert "protected group" in evidence2["fragment-12"][1]
 
+        citation_type = context_window_owner.ContextWindowCitation
+        created_citations: list[str] = []
+
+        def count_citation(**values):
+            created_citations.append(values["source_key"])
+            return citation_type(**values)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(context_window_owner, "ContextWindowCitation", count_citation)
+            first_page2 = read(set2, page=ContextWindowPage(start=0, limit=1))
+        assert first_page2.status == "candidate_unverified"
+        assert first_page2.expected_fragments == first_page2.covered_fragments == 13
+        assert first_page2.total_windows == 2 and len(first_page2.windows) == 1
+        assert len(first_page2.windows[0].citations) == len(created_citations) == 7
+        assert created_citations == [f"fragment-{index}" for index in range(7)]
+
         missing = read(make_set(plan2, receipts2[:1]))
         assert missing.status == "blocked" and not missing.windows
         assert "fragment-12" in missing.unresolved_source_keys
@@ -453,6 +470,29 @@ def test_context_windows_reopen_complete_set_without_repeating_or_laundering(
         assert read(set2, selected[:-1]).status == "blocked"
         changed_role = (*selected[:-1], selected[-1].model_copy(update={"role": "assertion"}))
         assert read(set2, changed_role).status == "blocked"
+
+        first_window_page = ContextWindowPage(start=0, limit=1)
+        by_key = {source.source_key: source for source in selected}
+
+        def omit_last_fragment(key: str) -> ContextWindowSource:
+            if key == "fragment-12":
+                raise LookupError("synthetic missing final fragment")
+            return by_key[key]
+
+        missing_last_page = read(set2, omit_last_fragment, first_window_page)
+        assert missing_last_page.status == "blocked" and not missing_last_page.windows
+        assert missing_last_page.expected_fragments == 13
+        assert missing_last_page.covered_fragments == 7 and missing_last_page.total_windows == 2
+        assert missing_last_page.unresolved_source_keys == tuple(
+            f"fragment-{index}" for index in range(7, 13)
+        )
+        changed_last_page = read(set2, changed_role, first_window_page)
+        assert changed_last_page.status == "blocked" and not changed_last_page.windows
+        assert changed_last_page.expected_fragments == 13
+        assert changed_last_page.covered_fragments == 7 and changed_last_page.total_windows == 2
+        assert changed_last_page.unresolved_source_keys == tuple(
+            f"fragment-{index}" for index in range(7, 13)
+        )
         with pytest.raises(ValueError, match="receipt_scope_mismatch"):
             make_set(plan2, (receipts2[0], receipts2[0]))
         prior_count = len(attempts)
@@ -499,16 +539,24 @@ def test_context_windows_reopen_complete_set_without_repeating_or_laundering(
         assert len(reading3.windows) == 3 and reading3.maximum_reserved_usd == "0.03"
 
         requested: list[str] = []
-        by_key = {source.source_key: source for source in selected}
 
         def resolve_one(key: str) -> ContextWindowSource:
             requested.append(key)
             return by_key[key]
 
-        paged = read(make_set(plan3, receipts3), resolve_one, ContextWindowPage(start=1, limit=1))
+        created_citations.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr(context_window_owner, "ContextWindowCitation", count_citation)
+            paged = read(
+                make_set(plan3, receipts3), resolve_one, ContextWindowPage(start=1, limit=1)
+            )
         assert paged.status == "candidate_unverified" and paged.covered_fragments == 13
-        assert paged.total_windows == 3 and paged.next_window == 2
+        assert (
+            paged.expected_fragments == 13 and paged.total_windows == 3 and paged.next_window == 2
+        )
         assert len(paged.windows) == 1 and paged.windows[0].window_index == 1
+        assert len(paged.windows[0].citations) == len(created_citations) == 5
+        assert created_citations == [f"fragment-{index}" for index in range(5, 10)]
         assert len(requested) == len(set(requested)) == 13 and len(paged.grants) == 13
 
         single = selected[:1]
@@ -850,8 +898,10 @@ def test_context_windows_reopen_complete_set_without_repeating_or_laundering(
                 )
             )
         assert len(attempts) == before_resume
-        after = read(set2)
+        after = read(set2, page=first_window_page)
         assert after.status == "blocked" and "fragment-12" in after.unresolved_source_keys
+        assert after.expected_fragments == 13 and after.covered_fragments == 7
+        assert after.total_windows == 2
         assert not after.windows and after.maximum_reserved_usd == "0.02"
         with (
             pytest.raises(SourceDeliveryRefusedError),

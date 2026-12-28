@@ -9666,13 +9666,6 @@
       "source_module": "polisyos.runtime.http.services.control.run_lifecycle",
       "source_root": "runtime",
       "source_file": "src/polisyos/runtime/http/services/control/run_lifecycle.py",
-      "target_module": "polisyos.fabric.ingestion.ingestion_providers",
-      "target_root": "fabric"
-    },
-    {
-      "source_module": "polisyos.runtime.http.services.control.run_lifecycle",
-      "source_root": "runtime",
-      "source_file": "src/polisyos/runtime/http/services/control/run_lifecycle.py",
       "target_module": "polisyos.fabric.storage.tenant_cas",
       "target_root": "fabric"
     },
@@ -11354,13 +11347,6 @@
       "source_root": "runtime",
       "source_file": "src/polisyos/runtime/quality/technical_inspection_evidence.py",
       "target_module": "polisyos.core.artifacts.store",
-      "target_root": "core"
-    },
-    {
-      "source_module": "polisyos.runtime.quality.technical_inspection_evidence",
-      "source_root": "runtime",
-      "source_file": "src/polisyos/runtime/quality/technical_inspection_evidence.py",
-      "target_module": "polisyos.core.contracts.foundry",
       "target_root": "core"
     },
     {

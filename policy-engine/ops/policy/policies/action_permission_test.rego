@@ -305,6 +305,26 @@ test_context_candidate_creation_paths_require_launch_and_exact_binding if {
 	}
 }
 
+test_local_policy_target_read_requires_review_and_exact_read_path if {
+	permission := "runs.review"
+	resource := "runtime.evidence.policy_target.local_read"
+	source := "canonical_role_permissions"
+	path := "/api/v1/evidence/context-candidates/case-a/policy-target"
+	reader := runtime_action_input(permission, resource, "tenant_collection", "tenant-a", [permission])
+	viewer := runtime_action_input("runs.view", resource, "tenant_collection", "tenant-a", ["runs.view"])
+	foreign := runtime_action_input(permission, resource, "tenant_collection", "tenant-b", [permission])
+	action_permission.allow with input as runtime_action_input_at(reader, "GET", path, source)
+	not action_permission.allow with input as runtime_action_input_at(viewer, "GET", path, source)
+	not action_permission.allow with input as runtime_action_input_at(foreign, "GET", path, source)
+	not action_permission.allow with input as runtime_action_input_at(reader, "POST", path, source)
+	not action_permission.allow with input as runtime_action_input_at(
+		reader,
+		"GET",
+		"/api/v1/evidence/context-candidates/case-a/policy-target/extra",
+		source,
+	)
+}
+
 test_design_workspace_executor_does_not_admit_review if {
 	path := "/api/v1/runs/run-a/design-workspace-executor"
 	reader := runtime_action_input("runs.view", "runtime.run.design_workspace_executor", "ownership_verified", "tenant-a", ["runs.view"])

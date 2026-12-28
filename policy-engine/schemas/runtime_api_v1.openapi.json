@@ -47088,6 +47088,207 @@
         "title": "PolicySlice",
         "type": "object"
       },
+      "PolicyTargetContextLocalReading": {
+        "additionalProperties": false,
+        "description": "User-facing local comparison fields, with no artifact or coverage links.",
+        "properties": {
+          "authority": {
+            "const": "finite_candidate_comparison_only",
+            "default": "finite_candidate_comparison_only",
+            "title": "Authority",
+            "type": "string"
+          },
+          "capacity_required": {
+            "minimum": 0.0,
+            "title": "Capacity Required",
+            "type": "integer"
+          },
+          "channel": {
+            "title": "Channel",
+            "type": "string"
+          },
+          "cohort_alternative_id": {
+            "title": "Cohort Alternative Id",
+            "type": "string"
+          },
+          "conservative_successes": {
+            "minimum": 0.0,
+            "title": "Conservative Successes",
+            "type": "integer"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "delivery_days": {
+            "minimum": 1.0,
+            "title": "Delivery Days",
+            "type": "integer"
+          },
+          "denominator": {
+            "exclusiveMinimum": 0.0,
+            "title": "Denominator",
+            "type": "integer"
+          },
+          "event_equivalence": {
+            "const": "not_established",
+            "default": "not_established",
+            "title": "Event Equivalence",
+            "type": "string"
+          },
+          "outcome_slot": {
+            "title": "Outcome Slot",
+            "type": "string"
+          },
+          "program_id": {
+            "title": "Program Id",
+            "type": "string"
+          },
+          "required_successes": {
+            "minimum": 0.0,
+            "title": "Required Successes",
+            "type": "integer"
+          },
+          "resource_id": {
+            "title": "Resource Id",
+            "type": "string"
+          },
+          "resource_unit": {
+            "title": "Resource Unit",
+            "type": "string"
+          },
+          "spend": {
+            "title": "Spend",
+            "type": "string"
+          },
+          "target": {
+            "title": "Target",
+            "type": "string"
+          },
+          "target_metric": {
+            "title": "Target Metric",
+            "type": "string"
+          },
+          "target_unit": {
+            "title": "Target Unit",
+            "type": "string"
+          },
+          "window": {
+            "$ref": "#/components/schemas/PolicyTargetContextWindow"
+          },
+          "worlds": {
+            "items": {
+              "$ref": "#/components/schemas/PolicyTargetContextWorldSummary"
+            },
+            "minItems": 1,
+            "title": "Worlds",
+            "type": "array"
+          }
+        },
+        "required": [
+          "cohort_alternative_id",
+          "program_id",
+          "channel",
+          "capacity_required",
+          "delivery_days",
+          "spend",
+          "resource_id",
+          "resource_unit",
+          "currency",
+          "target_metric",
+          "outcome_slot",
+          "target_unit",
+          "target",
+          "required_successes",
+          "denominator",
+          "conservative_successes",
+          "worlds",
+          "window"
+        ],
+        "title": "PolicyTargetContextLocalReading",
+        "type": "object"
+      },
+      "PolicyTargetContextWindow": {
+        "additionalProperties": false,
+        "description": "Source-defined measurement window without its private coverage locator.",
+        "properties": {
+          "channels": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Channels",
+            "type": "array"
+          },
+          "cohort_event": {
+            "title": "Cohort Event",
+            "type": "string"
+          },
+          "end_event": {
+            "title": "End Event",
+            "type": "string"
+          },
+          "start_event": {
+            "title": "Start Event",
+            "type": "string"
+          },
+          "time_zone": {
+            "minLength": 1,
+            "title": "Time Zone",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 240,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "window_days": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 3660.0,
+            "title": "Window Days",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "title",
+          "cohort_event",
+          "start_event",
+          "end_event",
+          "window_days",
+          "channels",
+          "time_zone"
+        ],
+        "title": "PolicyTargetContextWindow",
+        "type": "object"
+      },
+      "PolicyTargetContextWorldSummary": {
+        "additionalProperties": false,
+        "description": "One selected program result without its private CAS reference.",
+        "properties": {
+          "denominator": {
+            "exclusiveMinimum": 0.0,
+            "title": "Denominator",
+            "type": "integer"
+          },
+          "successes": {
+            "minimum": 0.0,
+            "title": "Successes",
+            "type": "integer"
+          },
+          "world_id": {
+            "title": "World Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "world_id",
+          "successes",
+          "denominator"
+        ],
+        "title": "PolicyTargetContextWorldSummary",
+        "type": "object"
+      },
       "PositiveCertificateRegister": {
         "additionalProperties": false,
         "description": "Explicit honest-zero positive register with no appointed authority.",
@@ -98897,6 +99098,277 @@
         "x-polisyos-resource-binding": {
           "allow_empty_body": true,
           "resource_kind": "runtime.evidence.context_candidate.create",
+          "source": "tenant_collection"
+        }
+      }
+    },
+    "/api/v1/evidence/context-candidates/{case_id}/policy-target": {
+      "get": {
+        "description": "Read one revalidated policy comparison for its configured local recipient.",
+        "operationId": "read_local_policy_target_context",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "default": {
+                    "summary": "read_local_policy_target_context response example",
+                    "value": {
+                      "authority": "finite_candidate_comparison_only",
+                      "capacity_required": 100,
+                      "channel": "phone",
+                      "cohort_alternative_id": "eligible-graduates",
+                      "conservative_successes": 37,
+                      "currency": "EUR",
+                      "delivery_days": 14,
+                      "denominator": 100,
+                      "event_equivalence": "not_established",
+                      "outcome_slot": "person.completed",
+                      "program_id": "evening-clinic",
+                      "required_successes": 40,
+                      "resource_id": "appointment-desks",
+                      "resource_unit": "desk",
+                      "spend": "350",
+                      "target": "0.40",
+                      "target_metric": "completed_appointment",
+                      "target_unit": "ratio",
+                      "window": {
+                        "channels": [
+                          "phone",
+                          "site"
+                        ],
+                        "cohort_event": "cohort.eligible",
+                        "end_event": "appointment.completed",
+                        "start_event": "appointment.started",
+                        "time_zone": "Europe/Amsterdam",
+                        "title": "Unique eligible people completing an appointment",
+                        "window_days": 14
+                      },
+                      "worlds": [
+                        {
+                          "denominator": 100,
+                          "successes": 37,
+                          "world_id": "base"
+                        }
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/PolicyTargetContextLocalReading"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Malformed request payload or parameters.",
+                    "value": {
+                      "code": "bad_request",
+                      "detail": "bad_request while processing request.",
+                      "error": "bad_request",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/policy-target",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 400,
+                      "status_code": 400,
+                      "title": "Bad request",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Malformed request payload or parameters."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authentication is required for this route.",
+                    "value": {
+                      "code": "unauthorized",
+                      "detail": "unauthorized while processing request.",
+                      "error": "unauthorized",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/policy-target",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 401,
+                      "status_code": 401,
+                      "title": "Unauthorized",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authentication is required for this route."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Authenticated principal cannot access this resource.",
+                    "value": {
+                      "code": "forbidden",
+                      "detail": "forbidden while processing request.",
+                      "error": "forbidden",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/policy-target",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 403,
+                      "status_code": 403,
+                      "title": "Forbidden",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Authenticated principal cannot access this resource."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested resource does not exist.",
+                    "value": {
+                      "code": "not_found",
+                      "detail": "not_found while processing request.",
+                      "error": "not_found",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/policy-target",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 404,
+                      "status_code": 404,
+                      "title": "Not found",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested resource does not exist."
+          },
+          "406": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Requested representation is not supported for this resource.",
+                    "value": {
+                      "code": "not_acceptable",
+                      "detail": "not_acceptable while processing request.",
+                      "error": "not_acceptable",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/policy-target",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 406,
+                      "status_code": 406,
+                      "title": "Not acceptable",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Requested representation is not supported for this resource."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              },
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Request validation failed.",
+                    "value": {
+                      "code": "request_validation_failed",
+                      "detail": "request_validation_failed while processing request.",
+                      "error": "request_validation_failed",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/policy-target",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 422,
+                      "status_code": 422,
+                      "title": "Request validation failed",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "Unexpected runtime API failure.",
+                    "value": {
+                      "code": "internal_error",
+                      "detail": "internal_error while processing request.",
+                      "error": "internal_error",
+                      "instance": "/api/v1/evidence/context-candidates/{case_id}/policy-target",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 500,
+                      "status_code": 500,
+                      "title": "Internal error",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "Unexpected runtime API failure."
+          }
+        },
+        "summary": "Read Local Policy Target Context",
+        "tags": [
+          "runtime-evidence"
+        ],
+        "x-polisyos-action-permission": "runs.review",
+        "x-polisyos-resource-binding": {
+          "allow_empty_body": true,
+          "resource_kind": "runtime.evidence.policy_target.local_read",
           "source": "tenant_collection"
         }
       }

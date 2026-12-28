@@ -188,7 +188,7 @@ This is a reviewer projection. The committed Runtime OpenAPI snapshot defines th
 | Resolution time field | resolved_at |
 | Fixed value of `operational_authority` | false |
 
-- OpenAPI snapshot SHA-256 `ef43856bc125ee86ed59bb5d8d4858d1ff41d80e387bc4404f7514c56e146222`.
+- OpenAPI snapshot SHA-256 `bb28755387f01289606a93c173345f08965e08c6bea7a5ad78add6c1a56b686c`.
 - Response and referenced components SHA-256 `c02aae1ecaaf681822fe97b561228d8b848985b074bea6e9bc9683a501a8449e`.
 - Owning model SHA-256 `521084897fe23670567c19427e83203d098a113a6cf4346fab3566be52ac604e`. Route owner SHA-256 `841a4e6a0b2d83d05e8f828a3e6c3b967ccac6d8c0cbc7509dc10d5849c5581d`.
 

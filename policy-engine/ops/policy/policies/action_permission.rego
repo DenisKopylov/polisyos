@@ -208,6 +208,7 @@ action_contracts := {
 		"runtime.acquisition_route": {"tenant_collection"},
 		"runtime.case_inspection": {"tenant_collection"},
 		"runtime.evidence.context_candidate.read": {"tenant_collection"},
+		"runtime.evidence.policy_target.local_read": {"tenant_collection"},
 		"runtime.evidence.source_claim.read": {"tenant_collection"},
 		"runtime.governed_projection.confidence_ledger_risk_spend": {"tenant_collection"},
 		"runtime.governed_projection.depth_n_cycle_board": {"tenant_collection"},
@@ -354,6 +355,10 @@ protected_resource_paths := {
 	"runtime.evidence.context_candidate.read": {
 		"method": "GET",
 		"patterns": {"^/api/v1/evidence/context-candidates/[^/]+$"},
+	},
+	"runtime.evidence.policy_target.local_read": {
+		"method": "GET",
+		"patterns": {"^/api/v1/evidence/context-candidates/[^/]+/policy-target$"},
 	},
 	"runtime.evidence.source_claim.read": {
 		"method": "GET",

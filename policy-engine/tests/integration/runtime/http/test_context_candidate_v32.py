@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from typing import TYPE_CHECKING, Any
+from unittest.mock import patch
 
 import aiohttp
 import pytest
@@ -60,6 +61,7 @@ from polisyos.runtime.http.routes.context_candidates import (
     ContextCandidateProfile,
 )
 from polisyos.runtime.http.services.control.context_confirmation import ContextCandidateConfirmation
+from polisyos.runtime.http.services.control.context_policy_target import pin_policy_target_context
 from polisyos.runtime.http.services.control.model_context import (
     ContextCalculation,
     ContextOperand,
@@ -77,6 +79,7 @@ from polisyos.runtime.http.services.control.model_context import (
     produce_context_candidate,
     read_context_candidate,
 )
+from polisyos.runtime.quality import policy_target_reachability as policy_target_owner
 from polisyos.scholar.discover.http_fetch import capture_url_document
 from polisyos.scholar.search.models import SearchConstraints
 from polisyos.scientist import GatewayLLMConfig, GatewayRouteBudget
@@ -108,6 +111,15 @@ from tests._helpers.context_candidate import (
     measure_context_profile as _measure_context_profile,
 )
 from tests.unit.runtime.http import test_evidence_context_routes
+from tests.unit.runtime.http.services.control.test_context_policy_target import (
+    _case as _policy_target_case,
+)
+from tests.unit.runtime.http.services.control.test_context_policy_target import (
+    _policy_read,
+)
+from tests.unit.runtime.http.services.control.test_context_policy_target import (
+    _ref as _policy_target_ref,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -2385,3 +2397,62 @@ def test_fresh_clerk_readers_reopen_exact_held_context_and_refuse_wrong_scope(
         + "\n",
         encoding="utf-8",
     )
+
+
+def test_local_policy_target_get_uses_live_review_authorization_and_case_scope(
+    authenticated_runtime: SimpleNamespace,
+    tmp_path: Path,
+) -> None:
+    """Read a selected local projection through FastAPI's real authorization stack."""
+    local = authenticated_runtime
+    library = FileSystemCAS(tmp_path / "policy-target-library")
+    result_ref = _policy_target_ref("http-policy-target-result")
+    result = _policy_read(result_ref)
+    with patch.object(policy_target_owner, "read_policy_target", return_value=result):
+        binding = pin_policy_target_context(
+            cas=library,
+            result_ref=result_ref,
+            program_id="evening-clinic",
+            tenant_id=local.tenant,
+            cell_id=local.cell,
+            subject=_READERS[0],
+        )
+        case = replace(
+            _policy_target_case(binding),
+            tenant_id=local.tenant,
+            cell_id=local.cell,
+            subject=_READERS[0],
+        )
+        rights = SourceRightsJournal(tmp_path / "policy-target-rights.sqlite", holder_keys={})
+        profile = ContextCandidateProfile(cas=library, rights=rights, cases=(case,))
+        app = create_runtime_api_app(
+            cas_root=tmp_path / "policy-target-runtime-cas",
+            context_candidates=profile,
+            **local.app_args,
+        )
+        route = "/api/v1/evidence/context-candidates/policy-case/policy-target"
+
+        with TestClient(app) as client:
+            response = client.get(route, headers=local.headers())
+            assert response.status_code == 200, response.text
+            assert response.headers["Cache-Control"] == "no-store"
+            payload = response.json()
+            assert payload["program_id"] == "evening-clinic"
+            assert payload["target_metric"] == "completed_appointment"
+            assert payload["window"]["window_days"] == 14
+            assert payload["authority"] == "finite_candidate_comparison_only"
+            assert payload["event_equivalence"] == "not_established"
+            assert not {
+                "result_ref",
+                "space_ref",
+                "decision_ref",
+                "result_sha256",
+                "input_worlds",
+                "coverage_ref",
+            }.intersection(payload)
+            assert "coverage_ref" not in payload["window"]
+
+            wrong_subject = client.get(route, headers=local.headers("other-evidence-reader"))
+            assert wrong_subject.status_code == 404
+            foreign_tenant = client.get(route, headers=local.headers(foreign=True))
+            assert foreign_tenant.status_code == 404

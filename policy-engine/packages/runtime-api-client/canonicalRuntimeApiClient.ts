@@ -1931,6 +1931,15 @@ export type PolicyRevisionSubmission =
 
 export type PolicySlice = RuntimeApiComponents["schemas"]["PolicySlice"];
 
+export type PolicyTargetContextLocalReading =
+  RuntimeApiComponents["schemas"]["PolicyTargetContextLocalReading"];
+
+export type PolicyTargetContextWindow =
+  RuntimeApiComponents["schemas"]["PolicyTargetContextWindow"];
+
+export type PolicyTargetContextWorldSummary =
+  RuntimeApiComponents["schemas"]["PolicyTargetContextWorldSummary"];
+
 export type PositiveCertificateRegister =
   RuntimeApiComponents["schemas"]["PositiveCertificateRegister"];
 
@@ -3899,6 +3908,20 @@ export class RuntimeApiClient {
       ),
     });
     return this.request<ContextCandidateReading>(
+      "GET",
+      path,
+      query,
+      undefined,
+      undefined,
+    );
+  }
+
+  async readLocalPolicyTargetContext(params: {
+    case_id: string;
+  }): Promise<PolicyTargetContextLocalReading> {
+    const path = `/api/v1/evidence/context-candidates/${encodeURIComponent(String(this.readWireParam(params, "case_id", true)))}/policy-target`;
+    const query = undefined;
+    return this.request<PolicyTargetContextLocalReading>(
       "GET",
       path,
       query,

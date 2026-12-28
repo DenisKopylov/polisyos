@@ -30,6 +30,13 @@ from polisyos.runtime.http.services.control.context_confirmation import (
     ContextCandidateProposal,
     ContextCandidateTerms,
 )
+from polisyos.runtime.http.services.control.context_policy_target import (
+    PolicyTargetContextBinding,
+    PolicyTargetContextLocalReading,
+    PolicyTargetContextProjection,
+    local_policy_target_reading,
+    read_policy_target_context,
+)
 from polisyos.runtime.http.services.control.context_source_claims import (
     persist_context_source_claim_candidate,
 )
@@ -68,6 +75,8 @@ class ContextCandidateCase:
     gateway: GatewayLLMConfig
     model: str
     route_budgets: Mapping[str, GatewayRouteBudget] | None = None
+    policy_target_context: PolicyTargetContextBinding | None = None
+    context_mode: Literal["model_candidate", "local_policy_target_read_only"] = "model_candidate"
     confirmations: ContextCandidateConfirmations = field(
         default_factory=ContextCandidateConfirmations,
         init=False,
@@ -82,8 +91,33 @@ class ContextCandidateCase:
             raise ValueError("Model context requires an explicit case recipient and model.")
         if self.gateway.capture_prompt or not all(_is_loopback_gateway(url) for url in targets):
             raise ValueError("Model context requires loopback Gateway without prompt capture.")
+        if self.context_mode not in {"model_candidate", "local_policy_target_read_only"}:
+            raise ValueError("Unsupported model context mode.")
+        if (self.context_mode == "local_policy_target_read_only") != (
+            self.policy_target_context is not None
+        ):
+            raise ValueError("Policy-target local context requires its exact binding.")
         if self.route_budgets is not None:
             object.__setattr__(self, "route_budgets", MappingProxyType(dict(self.route_budgets)))
+
+    def current_selection(self, cas: FileSystemCAS) -> ContextSelection:
+        """Return a model selection only for cases without local-only target data."""
+        if self.context_mode == "local_policy_target_read_only":
+            raise ValueError("policy_target_context_is_local_read_only")
+        return self.selection
+
+    def current_local_policy_target_projection(
+        self, cas: FileSystemCAS
+    ) -> PolicyTargetContextProjection:
+        """Read the pinned policy comparison for its configured local recipient."""
+        binding = self.policy_target_context
+        if binding is None or (binding.tenant_id, binding.cell_id, binding.subject) != (
+            self.tenant_id,
+            self.cell_id,
+            self.subject,
+        ):
+            raise ValueError("policy_target_context_recipient_mismatch")
+        return read_policy_target_context(cas=cas, binding=binding)
 
     @property
     def selected_operation(self) -> LLMProducerOperationBinding | None:
@@ -128,6 +162,28 @@ class ContextCandidateProfile:
         }
         if not keys or len(keys) != len(self.cases):
             raise ValueError("Model context requires unique configured case selections.")
+        for case in self.cases:
+            if case.context_mode == "local_policy_target_read_only":
+                case.current_local_policy_target_projection(self.cas)
+
+    def read_policy_target_for_case(
+        self, *, scope: AccessScope, case_id: str
+    ) -> PolicyTargetContextProjection:
+        """Read one target projection for the exact configured local recipient."""
+        if scope.principal_type != "user" or not scope.user_sub:
+            raise LookupError("policy_target_context_case_unavailable")
+        case = next(
+            (
+                item
+                for item in self.cases
+                if (item.tenant_id, item.cell_id, item.subject, item.selection.case_id)
+                == (scope.tenant_id, scope.cell_id, scope.user_sub, case_id)
+            ),
+            None,
+        )
+        if case is None:
+            raise LookupError("policy_target_context_case_unavailable")
+        return case.current_local_policy_target_projection(self.cas)
 
 
 class ContextSourceClaimCandidateRequest(BaseModel):
@@ -184,6 +240,14 @@ _READ = require_action_permission(
         allow_empty_body=True,
     ),
 )
+_READ_POLICY_TARGET = require_action_permission(
+    RuntimePermission.RUNS_REVIEW,
+    ResourceBindingSpec(
+        source=ResourceBindingSource.TENANT_COLLECTION,
+        resource_kind="runtime.evidence.policy_target.local_read",
+        allow_empty_body=True,
+    ),
+)
 _CaseID = Annotated[str, Path(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$")]
 _SelectedHash = Annotated[str, Query(pattern=r"^sha256:[a-f0-9]{64}$")]
 
@@ -205,17 +269,32 @@ def _configured_case(
     raise not_found("The model context case is unavailable in this runtime scope.")
 
 
+async def _configured_case_for_route(
+    request: Request, case_id: str
+) -> tuple[AccessScope, ContextCandidateProfile, ContextCandidateCase]:
+    """Recheck local policy data off the event loop and refuse provider dispatch."""
+    scope, profile, case = _configured_case(request, case_id)
+    if case.context_mode == "local_policy_target_read_only":
+        try:
+            await run_in_threadpool(case.current_local_policy_target_projection, profile.cas)
+        except (LookupError, OSError, RuntimeError, ValueError) as exc:
+            raise forbidden("The selected local policy comparison is unavailable.") from exc
+        raise forbidden("This policy comparison is restricted to local read-only use.")
+    return scope, profile, case
+
+
 def _current_terms(
     scope: AccessScope, profile: ContextCandidateProfile, case: ContextCandidateCase
 ) -> ContextCandidateTerms:
     if case.selected_operation is None or case.route_budgets is None:
         raise forbidden("A configured model operation and its budget are required.")
     try:
+        selection = case.current_selection(profile.cas)
         return preview_context_candidate(
             cas=profile.cas,
             rights=profile.rights,
             scope=scope,
-            selection=case.selection,
+            selection=selection,
             config=case.gateway,
             budget=case.route_budgets[case.gateway.base_url],
         )
@@ -233,7 +312,7 @@ async def preview_evidence_context_candidate(
     case_id: _CaseID, request: Request, response: Response
 ) -> ContextCandidateProposal:
     """Display current recipient, grant and charge terms without running the model."""
-    scope, profile, case = _configured_case(request, case_id)
+    scope, profile, case = await _configured_case_for_route(request, case_id)
     response.headers["Cache-Control"] = "no-store"
     terms = await run_in_threadpool(_current_terms, scope, profile, case)
     return case.confirmations.preview(terms)
@@ -249,7 +328,7 @@ async def cancel_evidence_context_candidate(
     case_id: _CaseID, request: Request, response: Response, selection: ContextCandidateConfirmation
 ) -> ContextCandidateCancellation:
     """Withdraw a pending choice without implying that a sent request can be recalled."""
-    _, _, case = _configured_case(request, case_id)
+    _, _, case = await _configured_case_for_route(request, case_id)
     response.headers["Cache-Control"] = "no-store"
     return ContextCandidateCancellation(cancelled=case.confirmations.cancel(selection))
 
@@ -265,7 +344,7 @@ async def produce_evidence_context_candidate(
     case_id: _CaseID, request: Request, response: Response
 ) -> ArtifactRef:
     """Refuse legacy requests without a one-use grant and direct callers to confirmation."""
-    _configured_case(request, case_id)
+    await _configured_case_for_route(request, case_id)
     response.headers["Cache-Control"] = "no-store"
     raise forbidden("Obtain a preview at /proposal and approve it at /confirm.")
 
@@ -283,7 +362,7 @@ async def confirm_evidence_context_candidate(
     selection: ContextCandidateConfirmation,
 ) -> ArtifactRef:
     """Run one selected model attempt and return the exact candidate reference."""
-    scope, profile, case = _configured_case(request, case_id)
+    scope, profile, case = await _configured_case_for_route(request, case_id)
     response.headers["Cache-Control"] = "no-store"
     terms = await run_in_threadpool(_current_terms, scope, profile, case)
     try:
@@ -293,15 +372,18 @@ async def confirm_evidence_context_candidate(
     if case.route_budgets is None:
         raise forbidden("The selected budget is unavailable.")
     budget = case.route_budgets[case.gateway.base_url]
+    selected_context = case.current_selection(profile.cas)
 
     def confirm(release: bool) -> None:
         try:
             live = context_candidate_terms(
                 budget=budget,
                 provider=case.gateway.default_provider or "",
-                selection=case.selection,
+                selection=case.current_selection(profile.cas),
                 classes=terms.source_classes,
             )
+            if live.binding_sha256 != terms.binding_sha256:
+                raise ValueError("model_context_selection_changed")
             case.confirmations.check(proposal, live, release=release)
         except (LookupError, OSError, ValueError) as exc:
             raise LLMSettlementOwnershipError("model_context_budget_changed") from exc
@@ -311,7 +393,7 @@ async def confirm_evidence_context_candidate(
             cas=profile.cas,
             rights=profile.rights,
             scope=scope,
-            selection=case.selection,
+            selection=selected_context,
             config=case.gateway,
             model_name=case.model,
             admit_route=case.admit_gateway_dispatch,
@@ -340,8 +422,9 @@ async def read_evidence_context_candidate(
     response: Response,
 ) -> ContextCandidateReading:
     """Resolve the exact record for the current caller and recheck displayed citations."""
-    scope, profile, case = _configured_case(request, case_id)
+    scope, profile, case = await _configured_case_for_route(request, case_id)
     response.headers["Cache-Control"] = "no-store"
+    selected_context = case.current_selection(profile.cas)
     record_ref = ArtifactRef(
         artifact_id=ArtifactID(artifact_id),
         kind=CANDIDATE_KIND,
@@ -353,7 +436,7 @@ async def read_evidence_context_candidate(
         cas=profile.cas,
         rights=profile.rights,
         scope=scope,
-        selection=case.selection,
+        selection=selected_context,
         record_ref=record_ref,
         expected_operation_binding=case.selected_operation,
         confirmed_budget=(case.route_budgets or {}).get(case.gateway.base_url),
@@ -364,7 +447,10 @@ async def read_evidence_context_candidate(
             check_recipient = hold_source_recipient(request, stack, scope)
             check_source = stack.enter_context(
                 hold_candidate_delivery(
-                    rights=profile.rights, scope=scope, selection=case.selection, reading=reading
+                    rights=profile.rights,
+                    scope=scope,
+                    selection=case.current_selection(profile.cas),
+                    reading=reading,
                 )
             )
 
@@ -393,8 +479,9 @@ async def materialize_evidence_source_claim_candidate(
     selection: ContextSourceClaimCandidateRequest,
 ) -> ContextSourceClaimCandidateResponse:
     """Persist one user-entered typed assertion against its current exact citation."""
-    scope, profile, case = _configured_case(request, case_id)
+    scope, profile, case = await _configured_case_for_route(request, case_id)
     response.headers["Cache-Control"] = "no-store"
+    selected_context = case.current_selection(profile.cas)
     context_candidate_ref = ArtifactRef(
         artifact_id=ArtifactID(artifact_id),
         kind=CANDIDATE_KIND,
@@ -406,7 +493,7 @@ async def materialize_evidence_source_claim_candidate(
         cas=profile.cas,
         rights=profile.rights,
         scope=scope,
-        selection=case.selection,
+        selection=selected_context,
         record_ref=context_candidate_ref,
         expected_operation_binding=case.selected_operation,
         confirmed_budget=(case.route_budgets or {}).get(case.gateway.base_url),
@@ -422,7 +509,7 @@ async def materialize_evidence_source_claim_candidate(
             store=profile.cas.for_tenant(scope.tenant_id, scope.cell_id),
             rights=profile.rights,
             scope=scope,
-            selection=case.selection,
+            selection=selected_context,
             reading=reading,
             context_candidate_ref=context_candidate_ref,
             claim_id=selection.claim_id,
@@ -446,7 +533,7 @@ async def materialize_evidence_source_claim_candidate(
             hold_candidate_delivery(
                 rights=profile.rights,
                 scope=scope,
-                selection=case.selection,
+                selection=case.current_selection(profile.cas),
                 reading=reading,
             )
         )
@@ -461,3 +548,26 @@ async def materialize_evidence_source_claim_candidate(
     return ContextSourceClaimCandidateResponse(
         status="candidate_unverified", candidate_ref=candidate_ref
     )
+
+
+@router.get(
+    "/{case_id}/policy-target",
+    response_model=PolicyTargetContextLocalReading,
+    operation_id="read_local_policy_target_context",
+    dependencies=[Depends(_READ_POLICY_TARGET)],
+)
+async def read_local_policy_target_context(
+    case_id: _CaseID, request: Request, response: Response
+) -> PolicyTargetContextLocalReading:
+    """Read one revalidated policy comparison for its configured local recipient."""
+    scope, profile, case = _configured_case(request, case_id)
+    response.headers["Cache-Control"] = "no-store"
+    if case.context_mode != "local_policy_target_read_only":
+        raise not_found("The local policy comparison is unavailable for this case.")
+    try:
+        projection = await run_in_threadpool(
+            profile.read_policy_target_for_case, scope=scope, case_id=case_id
+        )
+        return local_policy_target_reading(projection)
+    except (LookupError, OSError, RuntimeError, ValueError) as exc:
+        raise forbidden("The selected local policy comparison is unavailable.") from exc

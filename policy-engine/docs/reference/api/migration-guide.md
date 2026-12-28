@@ -237,7 +237,7 @@ Clients reading `policyos.runtime.human_decision_gate.v1` must handle each respo
 
 Reading the gate gives the reviewer a record of the decision. Submitting a decision requires a separate protected operation. Regenerate strict API clients when the response or a referenced component changes.
 
-See the [Runs API reference](runs.md#human-decision-gate-response-contract) for the complete schema. The OpenAPI snapshot has SHA-256 `ef43856bc125ee86ed59bb5d8d4858d1ff41d80e387bc4404f7514c56e146222`. The response and its referenced components have SHA-256 `c02aae1ecaaf681822fe97b561228d8b848985b074bea6e9bc9683a501a8449e`.
+See the [Runs API reference](runs.md#human-decision-gate-response-contract) for the complete schema. The OpenAPI snapshot has SHA-256 `bb28755387f01289606a93c173345f08965e08c6bea7a5ad78add6c1a56b686c`. The response and its referenced components have SHA-256 `c02aae1ecaaf681822fe97b561228d8b848985b074bea6e9bc9683a501a8449e`.
 <!-- END POLICYOS GENERATED: human-decision-gate-client-migration -->
 
 ## Capacity reports and reviewed programs
@@ -282,6 +282,16 @@ field missing. The API path version alone cannot establish compatibility.
    and ordinal. Display the role and currentness without guessing the person's
    identity. Distinct entries do not establish the participant count. Original
    signed records and the author's receipt retain their separate access rules.
+7. Use `GET /api/v1/evidence/context-candidates/{case_id}/policy-target`
+   only for an explicitly configured local comparison. Deploy the matching
+   action policy and regenerate both clients. The reviewer needs `RUNS_REVIEW`
+   and the exact configured tenant, cell and user. Check the program, population,
+   unit, observation window and per-world counts together. Retain
+   `finite_candidate_comparison_only` and `event_equivalence=not_established`.
+   Withhold the comparison on a missing grant or a failed read. Do not cache
+   the response, dispatch it to a model or use an earlier arithmetic answer
+   to fill a missing measurement. During recovery leave this view unavailable
+   until the matching server, policy and clients are restored.
 
 ### Stored selections and model usage
 

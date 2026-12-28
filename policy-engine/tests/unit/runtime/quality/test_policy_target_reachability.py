@@ -8,8 +8,11 @@ import sys
 from decimal import Decimal
 from itertools import combinations
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
 
 from polisyos.core.artifacts import (
     ArtifactRef,
@@ -29,6 +32,7 @@ from polisyos.core.contracts import (
 )
 from polisyos.core.contracts.execution_plan import ExecutionPlan, MethodDagNode
 from polisyos.core.registry import build_default_registry_bundle
+from polisyos.core.security import AccessScope
 from polisyos.foundry.compile import compile as compile_foundry
 from polisyos.foundry.execute.actuation import create_program_graph_actuation_selection
 from polisyos.foundry.methods.catalog import ensure_causal_methods_registered
@@ -46,6 +50,15 @@ from polisyos.ir.kernel import DEFAULT_METRIC_REGISTRY, MetricRegistry, MetricSp
 from polisyos.ir.model_layer.types import SelectorOperator
 from polisyos.ir.trinity import TrinityBundle, persist_trinity_bundle_artifact
 from polisyos.pdc import WorldModelLimitations
+from polisyos.runtime.http.routes import context_candidates as context_candidate_routes
+from polisyos.runtime.http.routes.context_candidates import (
+    ContextCandidateCase,
+    ContextCandidateProfile,
+)
+from polisyos.runtime.http.services.control.context_policy_target import (
+    local_policy_target_reading,
+    pin_policy_target_context,
+)
 from polisyos.runtime.quality import policy_target_reachability as owner
 from polisyos.runtime.quality.substrate_registry import persist_substrate_registry
 from polisyos.runtime.quality.world_model_record import (
@@ -53,6 +66,7 @@ from polisyos.runtime.quality.world_model_record import (
     load_world_model_record,
     world_model_artifact_views,
 )
+from polisyos.scientist import GatewayLLMConfig
 from polisyos.scientist.methods.search.measured_decision import (
     MeasuredDecisionResultRef,
     MeasuredDecisionRule,
@@ -429,6 +443,93 @@ def test_native_target_bound_and_false_closure(
     output = capsys.readouterr()
     assert status == 0, output.err
     full = owner.PolicyTargetRead.model_validate_json(output.out)
+    # Bind the actual persisted owner result, then exercise the same readback
+    # path used by the scoped HTTP consumer without replacing read_policy_target.
+    binding = pin_policy_target_context(
+        cas=store,
+        result_ref=full.result_ref,
+        program_id="office",
+        tenant_id="tenant-a",
+        cell_id="cell-a",
+        subject="reviewer-a",
+    )
+    case = ContextCandidateCase(
+        tenant_id="tenant-a",
+        cell_id="cell-a",
+        subject="reviewer-a",
+        selection=SimpleNamespace(case_id="policy-target-case"),  # type: ignore[arg-type]
+        gateway=GatewayLLMConfig(
+            base_url="http://127.0.0.1:3001",
+            api_key="",
+            timeout_s=20,
+            max_retries=0,
+            default_provider="local-test",
+        ),
+        model="local-test-model",
+        policy_target_context=binding,
+        context_mode="local_policy_target_read_only",
+    )
+    profile = ContextCandidateProfile(cas=store, rights=object(), cases=(case,))
+    scope = AccessScope.from_dict(
+        {
+            "tenant_id": "tenant-a",
+            "cell_id": "cell-a",
+            "user_sub": "reviewer-a",
+            "roles": ["analyst"],
+        }
+    )
+    projection = profile.read_policy_target_for_case(scope=scope, case_id="policy-target-case")
+    local_reading = local_policy_target_reading(projection)
+    assert projection.result_ref == full.result_ref
+    assert projection.result_sha256 == binding.result_sha256
+    assert projection.program_id == "office"
+    assert projection.cohort_alternative_id == full.cohort_alternative_id
+    assert projection.target_metric == full.target_metric == "overall"
+    assert projection.outcome_slot == full.outcome_slots["overall"]
+    assert projection.target_unit == full.unit
+    assert projection.population_ref == full.outcome_basis["overall"].population_ref
+    assert projection.window == full.outcome_basis["overall"].window
+    assert projection.denominator == 40
+    assert projection.required_successes == full.required_successes == 32
+    assert local_reading.authority == "finite_candidate_comparison_only"
+    assert local_reading.event_equivalence == "not_established"
+    assert not {
+        "result_ref",
+        "space_ref",
+        "decision_ref",
+        "result_sha256",
+        "input_worlds",
+    }.intersection(local_reading.model_dump(mode="python"))
+    app = FastAPI()
+    app.state.runtime_context_candidates = profile
+    app.include_router(context_candidate_routes.router)
+    app.dependency_overrides[context_candidate_routes._READ_POLICY_TARGET] = lambda: None
+
+    @app.middleware("http")
+    async def bind_local_case_scope(request: Request, call_next):
+        request.state.access_scope = scope
+        return await call_next(request)
+
+    with TestClient(app) as client:
+        delivered = client.get(
+            "/api/v1/evidence/context-candidates/policy-target-case/policy-target"
+        )
+    assert delivered.status_code == 200, delivered.text
+    payload = delivered.json()
+    assert payload["program_id"] == "office"
+    assert payload["cohort_alternative_id"] == full.cohort_alternative_id
+    assert payload["target_metric"] == "overall"
+    assert payload["window"]["window_days"] == 7
+    assert payload["authority"] == "finite_candidate_comparison_only"
+    assert not {
+        "result_ref",
+        "space_ref",
+        "decision_ref",
+        "result_sha256",
+        "input_worlds",
+        "population_ref",
+    }.intersection(payload)
+    assert not {"world_ref", "result_ref", "coverage_ref"}.intersection(payload["window"])
     ref_path = tmp_path / "target-ref.json"
     _write(ref_path, full.result_ref)
     fresh = subprocess.run(

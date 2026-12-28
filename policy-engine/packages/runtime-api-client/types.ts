@@ -1584,6 +1584,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/evidence/context-candidates/{case_id}/policy-target": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Local Policy Target Context
+         * @description Read one revalidated policy comparison for its configured local recipient.
+         */
+        get: operations["read_local_policy_target_context"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/evidence/context-candidates/{case_id}/proposal": {
         parameters: {
             query?: never;
@@ -21758,6 +21778,91 @@ export interface components {
             group: string;
         };
         /**
+         * PolicyTargetContextLocalReading
+         * @description User-facing local comparison fields, with no artifact or coverage links.
+         */
+        PolicyTargetContextLocalReading: {
+            /**
+             * Authority
+             * @default finite_candidate_comparison_only
+             * @constant
+             */
+            authority: "finite_candidate_comparison_only";
+            /** Capacity Required */
+            capacity_required: number;
+            /** Channel */
+            channel: string;
+            /** Cohort Alternative Id */
+            cohort_alternative_id: string;
+            /** Conservative Successes */
+            conservative_successes: number;
+            /** Currency */
+            currency: string;
+            /** Delivery Days */
+            delivery_days: number;
+            /** Denominator */
+            denominator: number;
+            /**
+             * Event Equivalence
+             * @default not_established
+             * @constant
+             */
+            event_equivalence: "not_established";
+            /** Outcome Slot */
+            outcome_slot: string;
+            /** Program Id */
+            program_id: string;
+            /** Required Successes */
+            required_successes: number;
+            /** Resource Id */
+            resource_id: string;
+            /** Resource Unit */
+            resource_unit: string;
+            /** Spend */
+            spend: string;
+            /** Target */
+            target: string;
+            /** Target Metric */
+            target_metric: string;
+            /** Target Unit */
+            target_unit: string;
+            window: components["schemas"]["PolicyTargetContextWindow"];
+            /** Worlds */
+            worlds: components["schemas"]["PolicyTargetContextWorldSummary"][];
+        };
+        /**
+         * PolicyTargetContextWindow
+         * @description Source-defined measurement window without its private coverage locator.
+         */
+        PolicyTargetContextWindow: {
+            /** Channels */
+            channels: string[];
+            /** Cohort Event */
+            cohort_event: string;
+            /** End Event */
+            end_event: string;
+            /** Start Event */
+            start_event: string;
+            /** Time Zone */
+            time_zone: string;
+            /** Title */
+            title: string;
+            /** Window Days */
+            window_days: number;
+        };
+        /**
+         * PolicyTargetContextWorldSummary
+         * @description One selected program result without its private CAS reference.
+         */
+        PolicyTargetContextWorldSummary: {
+            /** Denominator */
+            denominator: number;
+            /** Successes */
+            successes: number;
+            /** World Id */
+            world_id: string;
+        };
+        /**
          * PositiveCertificateRegister
          * @description Explicit honest-zero positive register with no appointed authority.
          */
@@ -39721,6 +39826,92 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ArtifactRef-Output"];
+                };
+            };
+            /** @description Malformed request payload or parameters. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authentication is required for this route. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Authenticated principal cannot access this resource. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Requested representation is not supported for this resource. */
+            406: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description Unexpected runtime API failure. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+        };
+    };
+    read_local_policy_target_context: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicyTargetContextLocalReading"];
                 };
             };
             /** @description Malformed request payload or parameters. */

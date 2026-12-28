@@ -618,6 +618,12 @@ export class RuntimeApiClient {
     return this.request("GET", path, query, undefined, undefined);
   }
 
+  async readLocalPolicyTargetContext(params) {
+    const path = `/api/v1/evidence/context-candidates/${encodeURIComponent(String(this.readWireParam(params, "case_id", true)))}/policy-target`;
+    const query = undefined;
+    return this.request("GET", path, query, undefined, undefined);
+  }
+
   async listSelectedSourceClaims() {
     const path = `/api/v1/evidence/source-claims`;
     const query = undefined;

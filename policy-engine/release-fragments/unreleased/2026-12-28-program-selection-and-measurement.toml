@@ -18,17 +18,30 @@ evidence = [
   "tests/unit/runtime/quality/test_forecast_profile_binding.py",
   "tests/unit/runtime/http/test_human_decision_service.py",
   "tests/integration/runtime/http/test_context_candidate_v32.py",
+  "tests/unit/runtime/http/services/control/test_context_policy_target.py",
+  "ops/policy/policies/action_permission_test.rego",
   "tests/unit/runtime/quality/test_problem_framing.py",
   "apps/runtime-dashboard/src/features/runs/routes/CaseWorkspacePage.test.tsx",
 ]
 compatibility = "Strict clients can reject the new measurement_basis field. New readers require that field for a capacity case and limits on its comparison. Positions list clients must drop their requirement for actor_ref. Earlier registry readers restricted to 1.1 cannot reopen a 1.4 menu."
 surface_classification = "public_stable: Runtime API v1 and supported Python entrypoints in polisyos.core, polisyos.ir and polisyos.scientist. public_experimental: polisyos.foundry.agent_sim.world."
 migration = "Regenerate both TypeScript contracts and coordinate server, client and dashboard activation. Reopen each selected program from the original review. Preserve a verified previous application and state together for recovery."
-api = "Check capacity details on paper and case inspection, predictive calibration associations v8 and v9 and optional capability result digests. API path names are unchanged."
+api = "Check capacity details on paper and case inspection, predictive calibration associations v8 and v9 and optional capability result digests. Configured local reviewers can also read a bounded program comparison at the new policy-target path."
 limitations = "Measurements do not establish equation validity or source currentness. Reviewed selections are for candidate search only. A local readback cannot authorize a migration or prove adoption by external readers."
 generated_client_compatibility = "breaking_requires_consumer_action"
 migration_docs = ["docs/reference/api/migration-guide.md", "ops/migrations/api_schemas/README.md", "ops/migrations/ir/README.md", "ops/migrations/runtime_state/README.md"]
 runbook_docs = ["docs/runbooks/migration-release-promotion.md"]
+
+[[compatibility_change]]
+id = "local-policy-target-comparison"
+change_class = "schema-openapi-abi"
+impact = "additive"
+surface = "Runtime API v1 GET /api/v1/evidence/context-candidates/{case_id}/policy-target"
+owner = "team-runtime"
+version_owner = "team-runtime"
+deprecation_window = "not_applicable"
+release_note = "Deploy the matching action policy. Keep the selected population, time window, units and limits together. Reading the comparison grants no permission to dispatch it to a model."
+generated_client_compatibility = "requires_regeneration"
 
 [[compatibility_change]]
 id = "capacity-case-measurement-response"

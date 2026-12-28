@@ -262,6 +262,8 @@ class _ContextCandidateRecord(_ContextContract):
     operation_binding: LLMProducerOperationBinding | None = None
     producer_event: _ContextProducerEvent | None = None
     reported_usage: _ReportedQuantity | None = None
+    response_payload_sha256: _Digest | None = None
+    reported_usage_binding_sha256: _Digest | None = None
     confirmed_proposal: ContextCandidateProposal | None = None
     audit: ContextModelAudit
     raw_candidate: str | None = Field(repr=False)
@@ -497,6 +499,52 @@ def _producer_event_payload_digest(event: _ContextProducerEvent) -> str:
         payload["physical_attempt_id"] = event.physical_attempt_id
         payload["physical_payload_sha256"] = event.physical_payload_sha256
     return sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _provider_response_payload_sha256(payload: dict[str, object]) -> str:
+    """Hash the parsed provider response without retaining its text or headers."""
+    selected = {
+        key: value
+        for key, value in payload.items()
+        if key not in {"_gateway_request_id", "_gateway_response_headers"}
+    }
+    encoded = json.dumps(
+        selected,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode()
+    return _digest(encoded)
+
+
+def _reported_usage_binding_sha256(
+    *,
+    event: _ContextProducerEvent,
+    usage: _ReportedQuantity,
+    response_payload_sha256: str,
+    provider_response_id: str | None,
+) -> str:
+    """Bind parsed usage to the exact model, attempt, event and response payload."""
+    payload = {
+        "schema_version": "runtime.model_context.reported_usage_binding.v1",
+        "event_id": event.event_id,
+        "event_payload_digest": event.payload_digest,
+        "request_digest": event.request_digest,
+        "response_digest": event.response_digest,
+        "operation_binding_digest": event.operation_binding_digest,
+        "physical_attempt_id": event.physical_attempt_id,
+        "physical_payload_sha256": event.physical_payload_sha256,
+        "model": event.model,
+        "provider": event.provider,
+        "provider_response_id": provider_response_id,
+        "response_payload_sha256": response_payload_sha256,
+        "usage": usage.model_dump(mode="json"),
+    }
+    encoded = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode()
+    return _digest(encoded)
 
 
 def _operation_artifact_payload(
@@ -1263,6 +1311,8 @@ async def produce_context_candidate(
             )
     raw = None
     reported_usage = None
+    response_payload_sha256 = None
+    reported_usage_binding_sha256 = None
     created_at = datetime.now(UTC)
     audit = ContextModelAudit(
         created_at=created_at,
@@ -1297,8 +1347,6 @@ async def produce_context_candidate(
             physical_attempt_id = getattr(event, "physical_attempt_id", None)
             physical_payload_sha256 = getattr(event, "physical_payload_sha256", None)
             if event is not None:
-                if event.kind == "provider" and event.physical_attempt_id:
-                    reported_usage = _ReportedQuantity.from_response(result.raw)
                 producer_event = _ContextProducerEvent(
                     event_id=event.event_id,
                     payload_digest=event.payload_digest,
@@ -1343,6 +1391,44 @@ async def produce_context_candidate(
                 if operation_binding is not None
                 else None
             )
+            provider_payload = result.raw if isinstance(result.raw, dict) else None
+            provider_identity_matches = (
+                event is not None
+                and operation_binding is not None
+                and event.kind == "provider"
+                and event.model == model_name
+                and event.provider == config.default_provider
+                and result.model == model_name
+                and result.provider == config.default_provider
+                and provider_payload is not None
+                and provider_payload.get("model") == model_name
+                and event_binding_digest == producer_operation_binding_digest(operation_binding)
+                and event.binding_digest == event_binding_digest
+                and physical_attempt_id == getattr(result, "physical_attempt_id", None)
+                and physical_payload_sha256 == getattr(result, "physical_payload_sha256", None)
+                and physical_payload_sha256 == expected_physical_payload_sha256
+                and bool(physical_attempt_id)
+            )
+            if (
+                provider_identity_matches
+                and producer_event is not None
+                and provider_payload is not None
+            ):
+                try:
+                    response_payload_sha256 = _provider_response_payload_sha256(provider_payload)
+                    reported_usage = _ReportedQuantity.from_response(provider_payload)
+                    reported_usage_binding_sha256 = _reported_usage_binding_sha256(
+                        event=producer_event,
+                        usage=reported_usage,
+                        response_payload_sha256=response_payload_sha256,
+                        provider_response_id=(
+                            provider_response_id if isinstance(provider_response_id, str) else None
+                        ),
+                    )
+                except (OverflowError, TypeError, ValueError):
+                    response_payload_sha256 = None
+                    reported_usage = None
+                    reported_usage_binding_sha256 = None
             observed_physical_payload_sha256 = (
                 physical_payload_sha256.removeprefix("sha256:")
                 if isinstance(physical_payload_sha256, str)
@@ -1392,6 +1478,8 @@ async def produce_context_candidate(
         operation_binding=operation_binding,
         producer_event=producer_event,
         reported_usage=reported_usage,
+        response_payload_sha256=response_payload_sha256,
+        reported_usage_binding_sha256=reported_usage_binding_sha256,
         confirmed_proposal=confirmed_proposal,
         audit=audit,
         raw_candidate=raw,
@@ -1402,7 +1490,7 @@ async def produce_context_candidate(
         PutOptions(
             kind=CANDIDATE_KIND,
             media_type="application/json",
-            schema=SchemaInfo(name=CANDIDATE_KIND, version="2"),
+            schema=SchemaInfo(name=CANDIDATE_KIND, version="3"),
             governance=ArtifactGovernanceInfo(classification="restricted"),
             tenant_context=ArtifactTenantContextInfo(tenant_id=tenant, cell_id=cell),
         ),
@@ -1434,7 +1522,7 @@ def read_context_candidate(
             manifest.kind != CANDIDATE_KIND
             or manifest.artifact_schema is None
             or manifest.artifact_schema.name != CANDIDATE_KIND
-            or manifest.artifact_schema.version not in {"1", "2"}
+            or manifest.artifact_schema.version not in {"1", "2", "3"}
             or manifest.tenant_context != ArtifactTenantContextInfo(tenant_id=tenant, cell_id=cell)
             or _digest(payload) != str(record_ref.artifact_id)
         ):
@@ -1447,8 +1535,63 @@ def read_context_candidate(
             and event.kind == "provider"
             and bool(event.physical_attempt_id)
         )
-        if (record.reported_usage is not None) != expects_usage:
+        if manifest.artifact_schema.version in {"1", "2"} and (
+            (record.reported_usage is not None) != expects_usage
+        ):
             raise ValueError("model_context_usage_observation_mismatch")
+        if manifest.artifact_schema.version == "3":
+            has_usage_binding = (
+                record.reported_usage is not None
+                and record.response_payload_sha256 is not None
+                and record.reported_usage_binding_sha256 is not None
+            )
+            expects_usage_binding = (
+                event is not None and event.kind == "provider" and bool(event.physical_attempt_id)
+            )
+            if has_usage_binding != expects_usage_binding:
+                raise ValueError("model_context_usage_observation_mismatch")
+            if has_usage_binding:
+                binding = record.operation_binding
+                expected_binding_digest = (
+                    producer_operation_binding_digest(binding) if binding is not None else None
+                )
+                if (
+                    event is None
+                    or event.kind != "provider"
+                    or not event.physical_attempt_id
+                    or binding is None
+                    or event.operation_binding_digest != expected_binding_digest
+                    or event.physical_payload_sha256 != binding.input_sha256.removeprefix("sha256:")
+                    or event.physical_attempt_id != record.audit.physical_attempt_id
+                    or event.physical_payload_sha256 != record.audit.physical_payload_sha256
+                    or event.event_id != record.audit.producer_event_id
+                    or event.model != record.audit.model
+                    or event.provider != record.audit.provider
+                    or record.audit.operation_binding_digest != expected_binding_digest
+                    or event.payload_digest != _producer_event_payload_digest(event)
+                    or (
+                        record.raw_candidate is not None
+                        and event.response_digest
+                        != _digest(record.raw_candidate.encode()).removeprefix("sha256:")
+                    )
+                    or record.reported_usage_binding_sha256
+                    != _reported_usage_binding_sha256(
+                        event=event,
+                        usage=record.reported_usage,
+                        response_payload_sha256=record.response_payload_sha256,
+                        provider_response_id=record.audit.provider_response_id,
+                    )
+                ):
+                    raise ValueError("model_context_usage_observation_mismatch")
+            elif any(
+                value is not None
+                for value in (
+                    record.reported_usage,
+                    record.response_payload_sha256,
+                    record.reported_usage_binding_sha256,
+                )
+            ):
+                raise ValueError("model_context_usage_observation_mismatch")
     except (LookupError, OSError, ValueError):
         return ContextCandidateReading(status="blocked", reason="model_context_record_unavailable")
     if (record.tenant_id, record.cell_id, record.actor_subject) != (

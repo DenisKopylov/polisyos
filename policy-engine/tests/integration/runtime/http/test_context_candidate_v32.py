@@ -71,6 +71,7 @@ from polisyos.runtime.http.services.control.model_context import (
     _completion_request,
     _completion_token_limit,
     _ContextCandidateRecord,
+    _reported_usage_binding_sha256,
     hold_candidate_delivery,
     prepare_context_operation_binding,
     produce_context_candidate,
@@ -132,6 +133,8 @@ class _CapturedPrompts(list[dict[str, Any]]):
         super().__init__()
         self.probes: list[bytes] = []
         self.include_usage = False
+        self.empty_completion_tokens: int | None = None
+        self.response_model_mismatch = False
         self.bound_explanation = "The selected records differ under the stated condition."
         self.request_paths: list[str] = []
         self.request_bodies: list[bytes] = []
@@ -326,30 +329,49 @@ def context_origin() -> Iterator[tuple[str, _CapturedPrompts]]:
                         "max_tokens": payload["max_tokens"],
                     }
                 )
+                content = json.dumps(
+                    {
+                        "explanation": received.bound_explanation,
+                        "citation_ids": [source["id"] for source in prompt["sources"]],
+                        "difference": "7",
+                    }
+                )
+                if received.empty_completion_tokens is not None:
+                    content = ""
+                completion_tokens = received.empty_completion_tokens or 24
                 self.reply(
                     json.dumps(
                         {
                             "id": "bound-context-event",
                             **(
-                                {"usage": {"prompt_tokens": 80, "completion_tokens": 24}}
+                                {
+                                    "usage": {
+                                        "prompt_tokens": 80,
+                                        "completion_tokens": completion_tokens,
+                                        **(
+                                            {"total_tokens": 80 + completion_tokens}
+                                            if received.empty_completion_tokens is not None
+                                            else {}
+                                        ),
+                                    }
+                                }
                                 if received.include_usage
+                                or received.empty_completion_tokens is not None
                                 else {}
                             ),
-                            "model": payload["model"],
+                            "model": (
+                                "unexpected-model"
+                                if received.response_model_mismatch
+                                else payload["model"]
+                            ),
                             "choices": [
                                 {
-                                    "message": {
-                                        "content": json.dumps(
-                                            {
-                                                "explanation": received.bound_explanation,
-                                                "citation_ids": [
-                                                    source["id"] for source in prompt["sources"]
-                                                ],
-                                                "difference": "7",
-                                            }
-                                        )
-                                    },
-                                    "finish_reason": "stop",
+                                    "message": {"content": content},
+                                    "finish_reason": (
+                                        "length"
+                                        if received.empty_completion_tokens is not None
+                                        else "stop"
+                                    ),
                                 }
                             ],
                         }
@@ -581,20 +603,40 @@ def test_context_operation_binding_prepares_scoped_refs_without_provider_call(
 
 
 @pytest.mark.parametrize(
-    ("include_usage", "explanation", "blocked_reason"),
+    (
+        "include_usage",
+        "explanation",
+        "blocked_reason",
+        "empty_completion_tokens",
+        "response_model_mismatch",
+    ),
     [
-        (False, None, None),
-        (True, None, None),
-        (True, "λ" * 500, None),
-        (True, "λ" * 501, "model_candidate_explanation_too_long"),
-        (True, " " * 20, "model_candidate_explanation_empty"),
+        (False, None, None, None, False),
+        (True, None, None, None, False),
+        (True, "λ" * 500, None, None, False),
+        (True, "λ" * 501, "model_candidate_explanation_too_long", None, False),
+        (True, " " * 20, "model_candidate_explanation_empty", None, False),
+        (True, None, "model_candidate_response_invalid", 640, False),
+        (True, None, "model_candidate_response_invalid", 960, False),
+        (True, None, "model_context_model_failed", 640, True),
     ],
-    ids=["unreported", "reported", "boundary", "overflow", "blank"],
+    ids=[
+        "unreported",
+        "reported",
+        "boundary",
+        "overflow",
+        "blank",
+        "empty-640",
+        "empty-960",
+        "empty-wrong-model",
+    ],
 )
 def test_bound_context_candidate_reads_live_source_event_and_independent_receipt(
     include_usage: bool,
     explanation: str | None,
     blocked_reason: str | None,
+    empty_completion_tokens: int | None,
+    response_model_mismatch: bool,
     authenticated_runtime: SimpleNamespace,
     context_origin: tuple[str, _CapturedPrompts],
     tmp_path: Path,
@@ -605,6 +647,8 @@ def test_bound_context_candidate_reads_live_source_event_and_independent_receipt
     origin, received = context_origin
     model_url = origin + "/v1"
     received.include_usage = include_usage
+    received.empty_completion_tokens = empty_completion_tokens
+    received.response_model_mismatch = response_model_mismatch
     if explanation is not None:
         received.bound_explanation = explanation
     library = tmp_path / "bound-context-library"
@@ -651,6 +695,9 @@ def test_bound_context_candidate_reads_live_source_event_and_independent_receipt
     )
     selection = _selection(documents[_READERS[0]])
     spend_identity = "context-bound-spend-001"
+    completion_ceiling = (
+        960 if empty_completion_tokens == 640 else 1280 if empty_completion_tokens == 960 else 384
+    )
     with tenant_scope(None, tenant_id=local.tenant, cell_id=local.cell):
         binding = prepare_context_operation_binding(
             cas=cas,
@@ -662,6 +709,7 @@ def test_bound_context_candidate_reads_live_source_event_and_independent_receipt
             profile_id=profile_id,
             operation_id="context-bound-operation-001",
             spend_identity=spend_identity,
+            max_completion_tokens=completion_ceiling,
         )
         pack = _assemble_context(
             cas=cas, rights=rights, scope=scope, selection=selection, effect="model"
@@ -704,7 +752,7 @@ def test_bound_context_candidate_reads_live_source_event_and_independent_receipt
             provider_receipt_public_key=receipt_key,
             max_charge_usd=Decimal("0.005"),
             max_request_bytes=16_384,
-            max_completion_tokens=384,
+            max_completion_tokens=completion_ceiling,
             max_timeout_s=20,
             tools_allowed=False,
             response_format_allowed=True,
@@ -755,6 +803,102 @@ def test_bound_context_candidate_reads_live_source_event_and_independent_receipt
             reading.audit is not None and reading.audit.physical_attempt_id == request["attempt_id"]
         )
         assert reading.citations
+        if empty_completion_tokens is not None and response_model_mismatch:
+            saved_record = _ContextCandidateRecord.model_validate_json(
+                FileSystemCAS(library).for_tenant(local.tenant, local.cell).get_bytes(record_ref)
+            )
+            assert saved_record.producer_event is None
+            assert saved_record.reported_usage is None
+            assert saved_record.response_payload_sha256 is None
+            assert saved_record.reported_usage_binding_sha256 is None
+            reservation = budget.read_admitted(request["attempt_id"], request["payload_sha256"])
+            assert reservation.status == "unknown" and reservation.actual_amount is None
+        elif empty_completion_tokens is not None:
+            store = FileSystemCAS(library).for_tenant(local.tenant, local.cell)
+            saved_record = _ContextCandidateRecord.model_validate_json(store.get_bytes(record_ref))
+            assert saved_record.raw_candidate == ""
+            assert saved_record.producer_event is not None
+            assert saved_record.producer_event.physical_attempt_id == request["attempt_id"]
+            assert saved_record.producer_event.physical_payload_sha256 == request["payload_sha256"]
+            assert saved_record.reported_usage is not None
+            assert saved_record.reported_usage.status == "known"
+            assert saved_record.reported_usage.prompt_tokens == 80
+            assert saved_record.reported_usage.completion_tokens == empty_completion_tokens
+            assert saved_record.reported_usage.total_tokens == 80 + empty_completion_tokens
+            assert saved_record.response_payload_sha256 is not None
+            assert saved_record.reported_usage_binding_sha256 == (
+                _reported_usage_binding_sha256(
+                    event=saved_record.producer_event,
+                    usage=saved_record.reported_usage,
+                    response_payload_sha256=saved_record.response_payload_sha256,
+                    provider_response_id=saved_record.audit.provider_response_id,
+                )
+            )
+            reservation = budget.read_admitted(request["attempt_id"], request["payload_sha256"])
+            assert reservation.status == "reserved" and reservation.actual_amount is None
+            assert reading.audit is not None
+            assert reading.audit.billing_status == "unknown" and reading.audit.billed_usd is None
+            altered_usage = saved_record.reported_usage.model_copy(
+                update={
+                    "completion_tokens": empty_completion_tokens + 1,
+                    "total_tokens": 81 + empty_completion_tokens,
+                }
+            )
+            altered = store.put_json(
+                saved_record.model_copy(update={"reported_usage": altered_usage}).model_dump(
+                    mode="json"
+                ),
+                PutOptions(
+                    kind=record_ref.kind,
+                    media_type="application/json",
+                    schema=SchemaInfo(name=record_ref.kind, version="3"),
+                    tenant_context=ArtifactTenantContextInfo(
+                        tenant_id=local.tenant, cell_id=local.cell
+                    ),
+                    governance=ArtifactGovernanceInfo(classification="restricted"),
+                ),
+                return_selected_profile=True,
+            )
+            altered_reading = read_context_candidate(
+                cas=FileSystemCAS(library),
+                rights=reader,
+                scope=scope,
+                selection=selection,
+                record_ref=altered,
+                expected_operation_binding=binding,
+            )
+            assert altered_reading.status == "blocked"
+            assert altered_reading.reason == "model_context_record_unavailable"
+            stripped_usage = store.put_json(
+                saved_record.model_dump(
+                    mode="json",
+                    exclude={
+                        "reported_usage",
+                        "response_payload_sha256",
+                        "reported_usage_binding_sha256",
+                    },
+                ),
+                PutOptions(
+                    kind=record_ref.kind,
+                    media_type="application/json",
+                    schema=SchemaInfo(name=record_ref.kind, version="3"),
+                    tenant_context=ArtifactTenantContextInfo(
+                        tenant_id=local.tenant, cell_id=local.cell
+                    ),
+                    governance=ArtifactGovernanceInfo(classification="restricted"),
+                ),
+                return_selected_profile=True,
+            )
+            stripped_reading = read_context_candidate(
+                cas=FileSystemCAS(library),
+                rights=reader,
+                scope=scope,
+                selection=selection,
+                record_ref=stripped_usage,
+                expected_operation_binding=binding,
+            )
+            assert stripped_reading.status == "blocked"
+            assert stripped_reading.reason == "model_context_record_unavailable"
         return
     assert reading.status == "candidate_unverified"
     assert reading.explanation == received.bound_explanation
@@ -792,9 +936,33 @@ def test_bound_context_candidate_reads_live_source_event_and_independent_receipt
     assert saved_record.producer_event.physical_attempt_id == request["attempt_id"]
     store = FileSystemCAS(library).for_tenant(local.tenant, local.cell)
     assert store.get_manifest(record_ref).artifact_schema == SchemaInfo(
-        name=record_ref.kind, version="2"
+        name=record_ref.kind, version="3"
     )
     assert saved_record.reported_usage is not None
+    v2_record = store.put_json(
+        saved_record.model_dump(
+            mode="json",
+            exclude={"response_payload_sha256", "reported_usage_binding_sha256"},
+        ),
+        PutOptions(
+            kind=record_ref.kind,
+            media_type="application/json",
+            schema=SchemaInfo(name=record_ref.kind, version="2"),
+            tenant_context=ArtifactTenantContextInfo(tenant_id=local.tenant, cell_id=local.cell),
+            governance=ArtifactGovernanceInfo(classification="restricted"),
+        ),
+        return_selected_profile=True,
+    )
+    reopened_v2 = read_context_candidate(
+        cas=FileSystemCAS(library),
+        rights=reader,
+        scope=scope,
+        selection=selection,
+        record_ref=v2_record,
+        expected_operation_binding=binding,
+    )
+    assert reopened_v2.status == "candidate_unverified"
+    assert reopened_v2.explanation == reading.explanation
     if include_usage:
         assert saved_record.producer_event.cost_origin == "estimated"
         assert saved_record.producer_event.amount_observation is not None
@@ -809,7 +977,14 @@ def test_bound_context_candidate_reads_live_source_event_and_independent_receipt
     for version in ("1", "2"):
         # Same bytes, different selected manifest. Legacy records predate quantity capture.
         retained = store.put_json(
-            saved_record.model_dump(mode="json", exclude={"reported_usage"}),
+            saved_record.model_dump(
+                mode="json",
+                exclude={
+                    "reported_usage",
+                    "response_payload_sha256",
+                    "reported_usage_binding_sha256",
+                },
+            ),
             PutOptions(
                 kind=record_ref.kind,
                 media_type="application/json",

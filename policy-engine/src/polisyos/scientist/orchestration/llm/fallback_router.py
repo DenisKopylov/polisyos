@@ -835,7 +835,18 @@ class FallbackRouter:
                 ):
                     raise RuntimeError("gateway_managed_response_model_mismatch")
                 if self._operation_binding is not None:
-                    if not result.response.content.strip() and not result.response.tool_calls:
+                    # A context-candidate consumer can preserve the exact provider
+                    # observation and decide whether its content is usable. Generic
+                    # bound operations still reject an empty result here.
+                    context_candidate_observation = (
+                        self._operation_binding.operation_ref.kind
+                        == "runtime.model_context.operation_binding.operation"
+                    )
+                    if (
+                        not result.response.content.strip()
+                        and not result.response.tool_calls
+                        and not context_candidate_observation
+                    ):
                         raise RuntimeError("gateway_operation_response_empty")
                     if result.response.tool_calls and (
                         not dispatched.requires_tools

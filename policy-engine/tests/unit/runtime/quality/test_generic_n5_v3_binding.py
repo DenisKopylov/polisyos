@@ -248,10 +248,12 @@ async def _prepare_generic_facade_owner_case(
             monkeypatch=monkeypatch,
             tenant_id=tenant_id,
             cell_id=cell_id,
-            recording_mode="original_second_capture",
+            recording_mode="synthetic_n5_explicit_scope_capture",
             child_count=2,
+            synthetic_settled_provider=True,
             source_root=source.root,
         )
+    assert prepared.recording["recording_source"] == "synthetic_n5_explicit_scope_second_capture"
     store = prepared.runtime_api_context.store
     problem = prepared.recorded_problem
     inputs = prepared.base_profile.context_inputs

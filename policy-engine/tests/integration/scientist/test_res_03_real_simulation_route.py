@@ -499,6 +499,7 @@ def test_res_03_real_simulation_later_failure_reaches_user_route(
         stop_embedded_control_worker(control_service)
         launch_response = client.post(
             "/api/v1/control/runs",
+            headers={"Idempotency-Key": "res-03-real-simulation-route"},
             json={
                 "data_source": {
                     "data_view_request_ref": data_view_request_ref.model_dump(mode="json")

@@ -558,8 +558,9 @@ async def _served_n4_advisory_case(
     from polisyos.scientist.orchestration.memory.retrieval import (
         retrieve_balanced_memories_from_registry,
     )
-    from tests._helpers.control_worker import dispatch_one_control_job
+    from tests._helpers.control_worker import dispatch_one_control_job, stop_embedded_control_worker
     from tests._helpers.generic_n4_served_replay import prepare_generic_n4_served_replay
+    from tests._helpers.local_nl_fixture import install_local_nl_fixture
     from tests._helpers.runtime_http import _DeterministicSpanSupportClient
 
     publisher_attempts: list[tuple[object, object]] = []
@@ -666,12 +667,16 @@ async def _served_n4_advisory_case(
         monkeypatch=monkeypatch,
         tenant_id=tenant_id,
         cell_id=cell_id,
-        recording_mode="original_second_capture",
+        recording_mode="synthetic_n5_explicit_scope_capture",
         synthetic_settled_provider=True,
         materialize_source_parameters=True,
+        preapprove_compiler_scope_before_request=True,
         phase_callback=phase_callback,
     )
+    assert prepared.recording["recording_source"] == "synthetic_n5_explicit_scope_second_capture"
     assert prepared.source_root is not None
+    # This retention test consumes one root N4 source; it does not assert recursion.
+    prepared.app_kwargs["generic_cycle_simulation_profiles"] = (prepared.root_profile,)
     original_compiler = served_owner.build_design_problem_from_nl_request
 
     async def compile_with_deterministic_span_support(**kwargs: Any) -> Any:
@@ -757,6 +762,16 @@ async def _served_n4_advisory_case(
     waiting_job = None
     worker_leases = None
     with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id), TestClient(app) as client:
+        service = app.state._control_service
+        stop_embedded_control_worker(service)
+        profile_id = install_local_nl_fixture(
+            service,
+            controlled_candidate_gateway,
+            tmp_path,
+            model_id=prepared.model_id,
+            questions=(prepared.request_json["request"],),
+        )
+        request_json["llm_profile_ids"] = [profile_id]
         phase_callback("route.post.start")
         accepted = client.post(
             "/api/v1/control/runs/nl",
@@ -766,8 +781,6 @@ async def _served_n4_advisory_case(
         assert accepted.status_code == 200, accepted.text
         job_id = str(accepted.json()["job_id"])
         phase_callback("route.dispatch.start", job_id)
-        service = app.state._control_service
-
         original_get_job = service._control_store.get_job
         original_created_reader = service._control_store.get_job_created_event_payload
         pending_job = original_get_job(job_id)

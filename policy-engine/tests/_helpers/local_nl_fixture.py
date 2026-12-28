@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -110,12 +111,17 @@ def install_local_nl_fixture(
     ]
     | None = None,
     candidate_simulation_profile: CandidateSimulationScenarioProfile | None = None,
+    expected_partial_child_stages: int | None = None,
+    partial_capacity_check: Callable[[], bool] | None = None,
+    partial_sibling_failure_check: Callable[[], bool] | None = None,
 ) -> str:
     """Install one local provider restricted to declared questions and N4 calls.
 
     Permissions are built after the real producer prepares each wire request.
     The fixture uses the actual tenant-scoped CAS and one durable budget ledger
     per run; model output remains candidate-only.
+    An explicitly partial child sequence requires exactly one caller-supplied
+    check of the actual capacity stop or the controlled sibling failure.
     """
     if type(gateway) is not ControlledCandidateGateway:
         raise TypeError("local_nl_fixture_gateway_type_invalid")
@@ -137,6 +143,17 @@ def install_local_nl_fixture(
         raise ValueError("local_nl_fixture_configuration_invalid")
 
     profile_hashes = None
+    partial_checks = tuple(
+        check
+        for check in (partial_capacity_check, partial_sibling_failure_check)
+        if check is not None
+    )
+    if (expected_partial_child_stages is None and partial_checks) or (
+        expected_partial_child_stages is not None and len(partial_checks) != 1
+    ):
+        raise ValueError("nl_local_fixture_partial_termination_proof_required")
+    if any(not callable(check) for check in partial_checks):
+        raise TypeError("nl_local_fixture_partial_termination_proof_invalid")
     candidate_profile_config_ref = None
     candidate_profile_content_hash = None
     candidate_profile_selection_ref = None
@@ -232,6 +249,13 @@ def install_local_nl_fixture(
         profile_hashes = tuple(p.content_hash for p in simulation_profiles)
     elif simulation_candidate_intent is not None:
         raise ValueError("nl_local_fixture_simulation_profiles_invalid")
+    if expected_partial_child_stages is not None and (
+        type(expected_partial_child_stages) is not int
+        or profile_hashes is None
+        or not 0 <= expected_partial_child_stages < len(profile_hashes) - 1
+        or simulation_candidate_intent != _UNIQUE_PARENT_SOURCE_MEMBERS_INTENT
+    ):
+        raise ValueError("nl_local_fixture_partial_capacity_scope_invalid")
     providers = getattr(service, "_registry_providers", None)
     if type(providers) is not ControlRegistryProviders:
         raise TypeError("local_nl_fixture_registry_providers_missing")
@@ -267,7 +291,13 @@ def install_local_nl_fixture(
     sequence = _allowed_sequence(include_consolidation=include_consolidation)
     child_offset = len(sequence)
     sequence_segment_size = len(sequence) - 1
-    child_count = len(profile_hashes) - 1 if profile_hashes is not None else 0
+    child_count = (
+        expected_partial_child_stages
+        if expected_partial_child_stages is not None
+        else len(profile_hashes) - 1
+        if profile_hashes is not None
+        else 0
+    )
     if child_count:
         sequence += sequence[1:] * child_count
     if child_count > 1:
@@ -533,9 +563,10 @@ def install_local_nl_fixture(
                 )
                 or (
                     profile_hashes is not None
-                    and set(current.subjects) != set(range(len(profile_hashes)))
+                    and set(current.subjects) != set(range(child_count + 1))
                 )
                 or (candidate_profile_is_current is not None and set(current.subjects) != {0})
+                or (partial_checks and partial_checks[0]() is not True)
             ):
                 raise LLMSettlementOwnershipError("nl_local_fixture_simulation_incomplete")
 

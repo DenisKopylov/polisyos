@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from polisyos.core.artifacts import ArtifactRef, read_core_json_artifact
+from polisyos.core.llm import LLMSettlementOwnershipError
 from polisyos.pdc import gy_artifact_self_identity_projection, gy_content_hash
 from polisyos.runtime.quality.recursive_generation_cycle import (
     RecursiveCycleNode,
@@ -470,11 +471,13 @@ def _consume_capacity_frontier_run(state: dict[str, Any]) -> None:
     from polisyos.runtime.quality.generic_simulation_admission import (
         GenericCycleN5RequestProfileV3,
     )
+    from polisyos.scientist.agent.critic import _reviewed_bundle_ref
     from tests._helpers.generic_n4_served_replay import (
         _ORIGINAL_SECOND_CAPTURE_CONTENT_HASH,
         _ORIGINAL_SECOND_CAPTURE_RECORDING_ID,
         _assert_original_second_capture_child_semantic_join,
         _assert_original_second_capture_generation_result,
+        _validated_formalizer_payload_bundle,
     )
 
     prepared_problem_ref = cycle_job_design_problem_ref(prepared.recorded_problem)
@@ -769,11 +772,10 @@ def _consume_capacity_frontier_run(state: dict[str, Any]) -> None:
         assert projected_recording["recording_source"] == (
             "synthetic_child_conditioned_stage_projection"
         )
-        assert projected_recording["derived_from_recording_id"] == (
-            _ORIGINAL_SECOND_CAPTURE_RECORDING_ID
-        )
-        assert projected_recording["derived_from_content_hash"] == (
-            _ORIGINAL_SECOND_CAPTURE_CONTENT_HASH
+        assert projected_recording["derived_from_recording_id"] == source_recording["recording_id"]
+        assert (
+            projected_recording["derived_from_content_hash"]
+            == (source_recording["recording_content_hash"])
         )
         assert projected_recording["parent_synthetic_recording_id"]
         assert projected_recording["parent_synthetic_recording_content_hash"]
@@ -826,7 +828,16 @@ def _consume_capacity_frontier_run(state: dict[str, Any]) -> None:
         )
         projected_critic = json.loads(projected_recording["responses"][9]["raw_response"])
         assert projected_critic["problem_frame_ref"] == str(child.problem.design_problem_id)
-        assert projected_critic["ir_ref"] == gy_content_hash(projected_formalizer)
+        assert projected_critic["ir_ref"] == _reviewed_bundle_ref(
+            _validated_formalizer_payload_bundle(projected_formalizer)
+        )
+        altered_formalizer = copy.deepcopy(projected_formalizer)
+        altered_formalizer["policy_spec"]["interventions"][0]["target"]["value"] = (
+            "different_synthetic_entity"
+        )
+        assert projected_critic["ir_ref"] != _reviewed_bundle_ref(
+            _validated_formalizer_payload_bundle(altered_formalizer)
+        )
         assert all(
             issue["issue_id"].startswith("child_")
             and (
@@ -862,10 +873,17 @@ def _consume_capacity_frontier_run(state: dict[str, Any]) -> None:
 
     for receipt in receipt_rows:
         provider_basis = receipt["profile"]
-        assert provider_basis["source_recording_id"] == _ORIGINAL_SECOND_CAPTURE_RECORDING_ID
-        assert (
-            provider_basis["source_recording_content_hash"] == _ORIGINAL_SECOND_CAPTURE_CONTENT_HASH
+        subject_ref = receipt["producer_context"]["subject_ref"]
+        assert subject_ref in {actual_problem_ref, first_child_problem_ref}
+        expected_source = (
+            (_ORIGINAL_SECOND_CAPTURE_RECORDING_ID, _ORIGINAL_SECOND_CAPTURE_CONTENT_HASH)
+            if subject_ref == actual_problem_ref
+            else (source_recording["recording_id"], source_recording["recording_content_hash"])
         )
+        assert (
+            provider_basis["source_recording_id"],
+            provider_basis["source_recording_content_hash"],
+        ) == expected_source
         assert provider_basis["usage_basis"] == (
             "explicit_new_synthetic_values_from_source_counters_not_measured_usage"
         )
@@ -1299,12 +1317,18 @@ def _consume_capacity_frontier_run(state: dict[str, Any]) -> None:
 
 @pytest.mark.integration
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "capture_mode",
+    ["original_second_capture", "synthetic_n5_explicit_scope_capture"],
+    ids=["historical-refuses-dropped-parameter", "synthetic-explicit-test-scope"],
+)
 async def test_original_two_child_run_stops_after_first_child_on_standard_n5_capacity(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     controlled_candidate_gateway: Any,
+    capture_mode: str,
 ) -> None:
-    """Keep both source-derived children while standard N5 quota stops after the first."""
+    """Refuse the historic omission; exercise quota with a disclosed synthetic candidate."""
 
     pytest.importorskip("fastapi.testclient")
     from fastapi.testclient import TestClient
@@ -1317,14 +1341,16 @@ async def test_original_two_child_run_stops_after_first_child_on_standard_n5_cap
     from polisyos.runtime.http.services.control.generation_cycle import (
         CompiledRecursiveGenerationCycleRun,
     )
-    from tests._helpers.control_worker import dispatch_one_control_job
+    from tests._helpers.control_worker import dispatch_one_control_job, stop_embedded_control_worker
     from tests._helpers.generic_n4_served_replay import (
         _ORIGINAL_SECOND_CAPTURE_CONTENT_HASH,
         _ORIGINAL_SECOND_CAPTURE_RECORDING_ID,
         _assert_original_second_capture_child_semantic_join,
         _assert_original_second_capture_generation_result,
+        _synthetic_n5_explicit_scope_recording,
         prepare_generic_n4_served_replay,
     )
+    from tests._helpers.local_nl_fixture import install_local_nl_fixture
     from tests.unit.runtime.http.test_nl_pipeline_materialization import (
         _DeterministicSpanSupportClient,
     )
@@ -1341,22 +1367,33 @@ async def test_original_two_child_run_stops_after_first_child_on_standard_n5_cap
         with tenant_scope(None, tenant_id=identity.tenant_id, cell_id=identity.cell_id):
             return operation(*args, **kwargs)
 
-    prepared = await prepare_generic_n4_served_replay(
-        tmp_path=tmp_path,
-        controlled_candidate_gateway=controlled_candidate_gateway,
-        monkeypatch=monkeypatch,
-        tenant_id=identity.tenant_id,
-        cell_id=identity.cell_id,
-        child_count=2,
-        recording_mode="original_second_capture",
-        materialize_source_parameters=True,
-        synthetic_settled_provider=True,
-        condition_synthetic_provider_on_child_sources=True,
-    )
+    options = {
+        "tmp_path": tmp_path,
+        "controlled_candidate_gateway": controlled_candidate_gateway,
+        "monkeypatch": monkeypatch,
+        "tenant_id": identity.tenant_id,
+        "cell_id": identity.cell_id,
+        "child_count": 2,
+        "recording_mode": capture_mode,
+        "materialize_source_parameters": True,
+        "synthetic_settled_provider": True,
+        "condition_synthetic_provider_on_child_sources": True,
+        "preapprove_compiler_scope_before_request": True,
+    }
+    if capture_mode == "original_second_capture":
+        with pytest.raises(
+            AssertionError, match="formalizer_call_failed:FormalizerSchemaValidationError"
+        ):
+            await prepare_generic_n4_served_replay(**options)
+        return
+    prepared = await prepare_generic_n4_served_replay(**options)
     assert prepared.source_recording_id == _ORIGINAL_SECOND_CAPTURE_RECORDING_ID
     assert prepared.source_recording_content_hash == _ORIGINAL_SECOND_CAPTURE_CONTENT_HASH
-    assert prepared.recording["recording_id"] == _ORIGINAL_SECOND_CAPTURE_RECORDING_ID
-    assert prepared.recording["recording_content_hash"] == _ORIGINAL_SECOND_CAPTURE_CONTENT_HASH
+    assert prepared.recording["recording_source"] == "synthetic_n5_explicit_scope_second_capture"
+    assert prepared.recording["recording_id"] != _ORIGINAL_SECOND_CAPTURE_RECORDING_ID
+    assert prepared.recording["recording_content_hash"] != _ORIGINAL_SECOND_CAPTURE_CONTENT_HASH
+    assert prepared.recording["derived_from_recording_id"] == _ORIGINAL_SECOND_CAPTURE_RECORDING_ID
+    assert prepared.recording["derived_from_content_hash"] == _ORIGINAL_SECOND_CAPTURE_CONTENT_HASH
     from tools.quality.validation import (
         check_layer3_gy_design_generation_contract as n4_contract,
     )
@@ -1366,7 +1403,19 @@ async def test_original_two_child_run_stops_after_first_child_on_standard_n5_cap
         for item in n4_contract._load_recordings(Path(__file__).resolve().parents[3])
         if item.get("recording_id") == _ORIGINAL_SECOND_CAPTURE_RECORDING_ID
     )
-    assert prepared.recording == source_recording
+    assert prepared.recording == _synthetic_n5_explicit_scope_recording(source_recording)
+    assert (
+        prepared.recording["scope_disclosure"]
+        in prepared.recorded_problem.nl_provenance.raw_request
+    )
+    assert all(
+        row["correspondence_to_source"] == "not_established"
+        for row in prepared.recording["synthetic_scope_assumptions"]
+    )
+    assert all(
+        row["synthetic_target"]["value"] in prepared.recorded_problem.nl_provenance.raw_request
+        for row in prepared.recording["synthetic_scope_assumptions"]
+    )
     assert len(prepared.children) == 2
     assert len(prepared.generic_child_profiles) == 2
     assert prepared.source_root is not None
@@ -1596,12 +1645,70 @@ async def test_original_two_child_run_stops_after_first_child_on_standard_n5_cap
 
     monkeypatch.setattr(MultiPassLLMDrafter, "_finalize", capture_drafter_pass_plan)
 
-    # Serve the unchanged original capture through the selected synthetic stage
-    # profile; the stage profile declares new usage and does not reprice failed
-    # historical calls or alter the captured source bytes.
-    request_json = {**prepared.request_json, "max_iterations": 1}
+    verified_capacity_partials: list[RecursiveGenerationCyclePartialRunV4] = []
+    missing_capacity_proof_refusals: list[bool] = []
+    original_capacity_verifier = cycle_service.verify_recursive_standard_n5_capacity_partial_run
+
+    def capture_verified_capacity_stop(partial: Any, **kwargs: Any) -> Any:
+        result = original_capacity_verifier(partial, **kwargs)
+        if type(partial) is RecursiveGenerationCyclePartialRunV4:
+            verified_capacity_partials.append(partial)
+        return result
+
+    def has_verified_capacity_stop() -> bool:
+        return any(
+            partial.traversal_status == "capacity_stopped"
+            and partial.traversal_stop_reason == "standard_n5_invocation_capacity_exhausted"
+            and bool(partial.pending_child_node_ref)
+            for partial in verified_capacity_partials
+        )
+
+    monkeypatch.setattr(
+        cycle_service,
+        "verify_recursive_standard_n5_capacity_partial_run",
+        capture_verified_capacity_stop,
+    )
+    assert not has_verified_capacity_stop()
+    candidate_intent = "n4_unique_parent_source_members.v1"
+    request_json = {
+        **prepared.request_json,
+        "max_iterations": 1,
+        "joint_interaction_candidate_intent": candidate_intent,
+    }
     app = create_runtime_api_app(**prepared.app_kwargs)
     with TestClient(app) as client:
+        service = app.state._control_service
+        stop_embedded_control_worker(service)
+        profile_id = install_local_nl_fixture(
+            service,
+            controlled_candidate_gateway,
+            tmp_path,
+            model_id=prepared.model_id,
+            questions=(prepared.request_json["request"],),
+            simulation_profiles=configured_profiles,
+            simulation_candidate_intent=candidate_intent,
+            expected_partial_child_stages=1,
+            partial_capacity_check=has_verified_capacity_stop,
+        )
+        fixture_issuer = service._local_nl_fixture
+        original_fixture_verify = fixture_issuer.verify_complete
+        assert original_fixture_verify is not None
+
+        def verify_fixture_with_proof_removal(job: Any) -> None:
+            captured = tuple(verified_capacity_partials)
+            verified_capacity_partials.clear()
+            try:
+                with pytest.raises(
+                    LLMSettlementOwnershipError, match="nl_local_fixture_simulation_incomplete"
+                ):
+                    original_fixture_verify(job)
+                missing_capacity_proof_refusals.append(True)
+            finally:
+                verified_capacity_partials.extend(captured)
+            original_fixture_verify(job)
+
+        object.__setattr__(fixture_issuer, "verify_complete", verify_fixture_with_proof_removal)
+        request_json["llm_profile_ids"] = [profile_id]
         response = client.post(
             "/api/v1/control/runs/nl",
             headers={
@@ -1616,7 +1723,6 @@ async def test_original_two_child_run_stops_after_first_child_on_standard_n5_cap
         assert response.status_code == 200, response.text
         accepted = response.json()
         assert accepted["status"] == "accepted"
-        service = app.state._control_service
         producer_artifact_store = service._artifact_store
         producer_control_store = service._control_store
         producer_ledger_store = owner_call(lambda: service._llm_producer_settlement_store)
@@ -1628,7 +1734,10 @@ async def test_original_two_child_run_stops_after_first_child_on_standard_n5_cap
         )
         assert dispatched == accepted["job_id"]
         job = service._control_store.get_job(accepted["job_id"])
-        assert job is not None and job.state == "completed"
+        assert job is not None
+        assert job.state == "completed", f"state={job.state!r}; error={job.error_message!r}"
+        assert has_verified_capacity_stop()
+        assert missing_capacity_proof_refusals == [True]
         run_id = str(job.progress["core_run_id"])
         response_before = client.get(f"/api/v1/runs/{run_id}")
         assert response_before.status_code == 200, response_before.text

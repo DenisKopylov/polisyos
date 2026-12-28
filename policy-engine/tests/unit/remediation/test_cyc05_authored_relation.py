@@ -88,7 +88,7 @@ def _rehashed_relation_variant(
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_authored_joint_relation_replays_real_source_request_and_selected_cas(
+async def test_authored_joint_relation_replays_synthetic_source_request_and_selected_cas(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     controlled_candidate_gateway: Any,
@@ -135,12 +135,14 @@ async def test_authored_joint_relation_replays_real_source_request_and_selected_
         tenant_id=fixture_identity.tenant_id,
         cell_id=fixture_identity.cell_id,
         child_count=2,
-        recording_mode="original_second_capture",
+        recording_mode="synthetic_n5_explicit_scope_capture",
         materialize_source_parameters=True,
         synthetic_settled_provider=True,
         condition_synthetic_provider_on_child_sources=True,
         preapprove_compiler_scope_before_request=True,
     )
+    assert prepared.recording["recording_source"] == "synthetic_n5_explicit_scope_second_capture"
+    assert prepared.recording["scope_disclosure"] in prepared.request_json["request"]
     candidate_only_constraint = next(
         constraint
         for constraint in prepared.recorded_problem.constraints

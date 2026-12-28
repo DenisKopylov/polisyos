@@ -19,6 +19,23 @@ from tests._helpers.generic_n4_served_replay import prepare_generic_n4_served_re
 _STOP = "tc_generic_fixture_stopped_after_real_handoff_admission"
 
 
+@pytest.fixture
+def controlled_candidate_gateway(monkeypatch: pytest.MonkeyPatch):
+    """Use a local candidate gateway and an explicitly dispatched control worker."""
+    from tests._helpers.controlled_candidate_profile import ControlledCandidateGateway
+
+    monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "dev")
+    monkeypatch.setenv("POLISYOS_CONTROL_WORKER_BACKEND", "external")
+    monkeypatch.setenv("POLISYOS_CONTROL_STATE_STORE_BACKEND", "sqlite")
+    monkeypatch.setenv("POLISYOS_LLM_CACHE_TTL_S", "0")
+    monkeypatch.setenv("POLISYOS_LLM_CACHE_MAXSIZE", "0")
+    monkeypatch.setenv("POLISYOS_LLM_PROMPT_SANITIZER", "false")
+    with ControlledCandidateGateway() as gateway:
+        for key, value in gateway.environment().items():
+            monkeypatch.setenv(key, value)
+        yield gateway
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("selection", ["legacy", "matching", "wrong_snapshot"])
 async def test_real_generic_context_uses_same_temporal_gate_and_fresh_http_binding(
@@ -52,6 +69,7 @@ async def test_real_generic_context_uses_same_temporal_gate_and_fresh_http_bindi
         build_candidate_cycle_substrate_route_inputs,
     )
     from tests._helpers.control_worker import dispatch_one_control_job, stop_embedded_control_worker
+    from tests._helpers.local_nl_fixture import install_local_nl_fixture
 
     # The dev middleware authenticates this fixed identity for the HTTP route.
     # Seed source and CAS inputs under the same tenant/cell it will admit.
@@ -65,10 +83,13 @@ async def test_real_generic_context_uses_same_temporal_gate_and_fresh_http_bindi
         monkeypatch=monkeypatch,
         tenant_id=tenant_id,
         cell_id=cell_id,
-        recording_mode="original_second_capture",
+        recording_mode="synthetic_n5_explicit_scope_capture",
         child_count=2,
         source_root=source.root,
+        synthetic_settled_provider=True,
+        preapprove_compiler_scope_before_request=True,
     )
+    assert prepared.recording["recording_source"] == "synthetic_n5_explicit_scope_second_capture"
     fabric = prepared.root_profile.context_inputs.world_model_record.fabric_world_ref
     selected_scope = {
         "snapshot_id": fabric.snapshot_id,
@@ -114,6 +135,18 @@ async def test_real_generic_context_uses_same_temporal_gate_and_fresh_http_bindi
         assert producer_store.settlement_owner_identity
         # Keep the POST and explicit dispatch on one deterministic worker path.
         stop_embedded_control_worker(service)
+        candidate_intent = "n4_unique_parent_source_members.v1"
+        profile_id = install_local_nl_fixture(
+            service,
+            controlled_candidate_gateway,
+            tmp_path,
+            model_id=prepared.model_id,
+            questions=(prepared.request_json["request"],),
+            simulation_profiles=prepared.generic_profiles,
+            simulation_candidate_intent=candidate_intent,
+        )
+        request_json["llm_profile_ids"] = [profile_id]
+        request_json["joint_interaction_candidate_intent"] = candidate_intent
 
         async def resolve_actual_generic_handoff(**kwargs):
             admission = service._control_store.current_execution_job_admission()

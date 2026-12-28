@@ -287,6 +287,7 @@ def test_ordinary_post_worker_fabric_cas_and_fresh_get_keep_selected_profile(
 
         response = runtime_api_env["client"].post(
             "/api/v1/control/runs",
+            headers={"Idempotency-Key": "workflow-data-view-profile-binding"},
             json={
                 "data_source": {"data_view_request_ref": selected_a.model_dump(mode="json")},
                 "trinity_bundle_ref": trinity_ref.model_dump(mode="json"),

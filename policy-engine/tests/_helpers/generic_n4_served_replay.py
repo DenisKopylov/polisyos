@@ -78,6 +78,16 @@ _SERVED_WDI_N7_CANDIDATE_ONLY_SOURCE = (
 _ORIGINAL_SECOND_CAPTURE_CONTENT_HASH = (
     "sha256:107f896fb1fd1c37170b74c88726c07169277d05d3ec5459ceb360919e692cb1"
 )
+_DURATION_PRESERVING_SECOND_CAPTURE_CONTENT_HASH = (
+    "sha256:52d7dbf2af40078ba2f715ae49f05b864f37f3e41e5d15e16963ba4b41eacf29"
+)
+_SYNTHETIC_N5_SCOPE_DISCLOSURE = (
+    "This is a synthetic capacity experiment using three fixture-only selectors, "
+    "synthetic_fixture_entity_1, synthetic_fixture_entity_2, and "
+    "synthetic_fixture_entity_3, in intervention order; "
+    "their correspondence to the historical populations is not established. "
+    "The output is candidate-only and does not demonstrate the original policy scope."
+)
 _FISCAL_TAX_SCOPE_SOURCE = (
     "For Ukraine (UKR) in 2024, using 2024 data as of 2024-12-31, assess a fiscal "
     "candidate that explicitly sets global.tax_rate to the declared rate, rather than "
@@ -872,6 +882,207 @@ def _two_child_recording(
         {key: value for key, value in controlled.items() if key != "recording_content_hash"}
     )
     n4_contract._validate_recording_fixture(controlled)  # type: ignore[arg-type]
+    return controlled
+
+
+def _duration_preserving_second_capture_recording(recording: dict[str, Any]) -> dict[str, Any]:
+    """Derive a candidate-only fixture that keeps the draft's explicit six months.
+
+    The missing parameter comes from the source draft, not from the schedule's
+    unitless steps. The immutable source remains separately replayable.
+    """
+    n4_contract._validate_recording_fixture(recording)
+    if (
+        recording.get("recording_id") != _ORIGINAL_SECOND_CAPTURE_RECORDING_ID
+        or recording.get("recording_content_hash") != _ORIGINAL_SECOND_CAPTURE_CONTENT_HASH
+    ):
+        raise ValueError("duration_preserving_capture_source_mismatch")
+    controlled = copy.deepcopy(recording)
+    responses = controlled["responses"]
+    _, draft = _recording_response_payload(responses, 0, expected_role="draft")
+    draft_actions = draft.get("interventions")
+    if not isinstance(draft_actions, list) or not draft_actions:
+        raise ValueError("duration_preserving_capture_draft_missing")
+    draft_action = draft_actions[0]
+    if (
+        not isinstance(draft_action, dict)
+        or draft_action.get("mechanism_type") != "tax_relief_rate"
+    ):
+        raise ValueError("duration_preserving_capture_draft_action_changed")
+    parameters = draft_action.get("parameters")
+    if not isinstance(parameters, dict) or type(parameters.get("duration_months")) is not int:
+        raise ValueError("duration_preserving_capture_duration_not_explicit")
+    declared_months = parameters["duration_months"]
+    if declared_months != 6:
+        raise ValueError("duration_preserving_capture_declared_duration_changed")
+    _, formalizer = _recording_response_payload(responses, 8, expected_role="formalizer")
+    actions = formalizer["policy_spec"]["interventions"]
+    if not actions or actions[0].get("kind") != "tax_relief_rate":
+        raise ValueError("duration_preserving_capture_formalizer_action_changed")
+    action_parameters = actions[0].get("params")
+    if not isinstance(action_parameters, dict) or "duration_months" in action_parameters:
+        raise ValueError("duration_preserving_capture_expected_omission_changed")
+    action_parameters["duration_months"] = declared_months
+    response_hash = _replace_recording_response_payload(
+        controlled, response_index=8, payload=formalizer
+    )
+    fixture_id = (
+        "synthetic_duration_preserving_second_capture_"
+        + gy_content_hash(
+            {
+                "source_id": recording["recording_id"],
+                "source_hash": recording["recording_content_hash"],
+                "response_hash": response_hash,
+            }
+        ).removeprefix("sha256:")[:20]
+    )
+    controlled.update(
+        recording_id=fixture_id,
+        fixture_id=fixture_id,
+        recording_source="synthetic_duration_preserving_second_capture",
+        derived_from_recording_id=recording["recording_id"],
+        derived_from_content_hash=recording["recording_content_hash"],
+    )
+    controlled["recording_content_hash"] = gy_content_hash(
+        {key: value for key, value in controlled.items() if key != "recording_content_hash"}
+    )
+    if controlled["recording_content_hash"] != _DURATION_PRESERVING_SECOND_CAPTURE_CONTENT_HASH:
+        raise ValueError("duration_preserving_capture_content_hash_changed")
+    n4_contract._validate_recording_fixture(controlled)
+    return controlled
+
+
+def _validated_formalizer_payload_bundle(payload: dict[str, Any]) -> Any:
+    """Validate synthetic formalizer input using the production normalization path."""
+    from polisyos.ir.kernel.metrics import build_production_metric_taxonomy
+    from polisyos.ir.trinity import TrinityBundle
+    from polisyos.scientist.agent.formalizer import (
+        _normalize_formalizer_payload_for_validation,
+        _normalize_trinity_bundle_for_linker,
+    )
+
+    normalized, _ = _normalize_formalizer_payload_for_validation(
+        payload,
+        taxonomy=build_production_metric_taxonomy(),
+        fail_unknown_metrics=False,
+        schema_healing_mode="audit",
+    )
+    return _normalize_trinity_bundle_for_linker(TrinityBundle.model_validate(normalized))
+
+
+def _reviewed_formalizer_payload_ref(payload: dict[str, Any]) -> str:
+    """Bind a synthetic review to the exact validated bundle sent to the critic."""
+    from polisyos.scientist.agent.critic import _reviewed_bundle_ref
+
+    return _reviewed_bundle_ref(_validated_formalizer_payload_bundle(payload))
+
+
+def _synthetic_n5_explicit_scope_recording(recording: dict[str, Any]) -> dict[str, Any]:
+    """Create a separate test universe without asserting the historical population.
+
+    The first overlay alone remains a negative control: retaining six months
+    still cannot resolve the historical free-text population. This fixture
+    declares new synthetic selectors in both draft and formalizer, and records
+    the historic scope text as an explicitly unresolved correspondence.
+    """
+    duration_overlay = _duration_preserving_second_capture_recording(recording)
+    controlled = copy.deepcopy(duration_overlay)
+    responses = controlled["responses"]
+    _, draft = _recording_response_payload(responses, 0, expected_role="draft")
+    _, formalizer = _recording_response_payload(responses, 8, expected_role="formalizer")
+    # The fixture parent is derived from the immutable source, not from this
+    # new recording's own digest. This avoids a circular subject identity.
+    draft["problem_frame_ref"] = _current_compiler_problem(recording).design_problem_id
+    draft_actions = draft.get("interventions")
+    formalizer_actions = formalizer["policy_spec"]["interventions"]
+    if not isinstance(draft_actions, list) or len(draft_actions) != len(formalizer_actions):
+        raise ValueError("synthetic_n5_scope_action_set_changed")
+    scope_assumptions = []
+    for index, (draft_action, action) in enumerate(
+        zip(draft_actions, formalizer_actions, strict=True)
+    ):
+        if draft_action.get("mechanism_type") != action.get("kind"):
+            raise ValueError("synthetic_n5_scope_action_order_changed")
+        source_description = draft_action.pop("target_population", None)
+        if not isinstance(source_description, str) or not source_description.strip():
+            raise ValueError("synthetic_n5_source_population_description_missing")
+        selector = {
+            "kind": "predicate",
+            "field": "id",
+            "operator": "==",
+            "value": f"synthetic_fixture_entity_{index + 1}",
+        }
+        draft_action["target"] = copy.deepcopy(selector)
+        action["target"] = copy.deepcopy(selector)
+        scope_assumptions.append(
+            {
+                "intervention_index": index,
+                "source_population_description": source_description,
+                "synthetic_target": selector,
+                "correspondence_to_source": "not_established",
+            }
+        )
+    draft["narrative"] = f"{_SYNTHETIC_N5_SCOPE_DISCLOSURE} {draft.get('narrative', '')}"
+    draft_hash = _replace_recording_response_payload(controlled, response_index=0, payload=draft)
+    controlled["response"] = copy.deepcopy(responses[0])
+    formalizer_hash = _replace_recording_response_payload(
+        controlled, response_index=8, payload=formalizer
+    )
+    _recording_response_payload(responses, 9, expected_role="critic")
+    # The historical review names another bundle. This is a new synthetic
+    # review of the actual test bundle, not a relabelled historical opinion.
+    critic_payload = {
+        "report_id": "synthetic-n5-explicit-scope-review",
+        "ir_ref": _reviewed_formalizer_payload_ref(formalizer),
+        "problem_frame_ref": draft["problem_frame_ref"],
+        "verdict": "NEEDS_REVISION",
+        "issues": [
+            {
+                "issue_id": f"synthetic-scope-{index + 1}",
+                "category": "alignment",
+                "severity": "warning",
+                "message": "Fixture-only selector correspondence to the source is not established.",
+                "location": f"policy_spec.interventions[{index}].target",
+                "suggestion": "Keep this result candidate-only and resolve scope independently.",
+            }
+            for index in range(len(draft_actions))
+        ],
+        "alignment_score": 0.5,
+        "completeness_score": 0.5,
+        "overall_quality": 0.5,
+        "reflexion_hint": _SYNTHETIC_N5_SCOPE_DISCLOSURE,
+    }
+    critic_hash = _replace_recording_response_payload(
+        controlled, response_index=9, payload=critic_payload
+    )
+    fixture_id = (
+        "synthetic_n5_explicit_scope_"
+        + gy_content_hash(
+            {
+                "duration_overlay_hash": duration_overlay["recording_content_hash"],
+                "draft_hash": draft_hash,
+                "formalizer_hash": formalizer_hash,
+                "critic_hash": critic_hash,
+            }
+        ).removeprefix("sha256:")[:20]
+    )
+    controlled.update(
+        recording_id=fixture_id,
+        fixture_id=fixture_id,
+        recording_source="synthetic_n5_explicit_scope_second_capture",
+        derived_from_recording_id=recording["recording_id"],
+        derived_from_content_hash=recording["recording_content_hash"],
+        intermediate_duration_overlay_id=duration_overlay["recording_id"],
+        intermediate_duration_overlay_hash=duration_overlay["recording_content_hash"],
+        synthetic_scope_assumptions=scope_assumptions,
+        scope_disclosure=_SYNTHETIC_N5_SCOPE_DISCLOSURE,
+        fixture_authority="candidate_only_not_external_evidence",
+        critic_provenance="new_synthetic_review_not_historical_critique",
+    )
+    controlled["recording_content_hash"] = gy_content_hash(
+        {key: value for key, value in controlled.items() if key != "recording_content_hash"}
+    )
+    n4_contract._validate_recording_fixture(controlled)
     return controlled
 
 
@@ -1856,7 +2067,7 @@ def _child_conditioned_synthetic_provider_profile(
         + subject_suffix
     )
     critic_payload["problem_frame_ref"] = child_frame_id
-    critic_payload["ir_ref"] = gy_content_hash(formalizer_payload)
+    critic_payload["ir_ref"] = _reviewed_formalizer_payload_ref(formalizer_payload)
     critic_payload["reflexion_hint"] = (
         "Synthetic child critique projection: sibling-specific findings and parent-wide "
         "scores are not carried into this child view."
@@ -2951,6 +3162,7 @@ async def prepare_generic_n4_served_replay(
         "controlled_overlay",
         "original_second_capture",
         "scoped_second_capture",
+        "synthetic_n5_explicit_scope_capture",
         "served_wdi_global_scalar",
         "served_tax_global_scalar",
     ] = "controlled_overlay",
@@ -3086,7 +3298,13 @@ async def prepare_generic_n4_served_replay(
     ):
         raise ValueError("controlled_generic_cubic_model_requires_three_materialized_children")
     child_conditioned_scope = (
-        recording_mode in {"original_second_capture", "scoped_second_capture"} and child_count == 2
+        recording_mode
+        in {
+            "original_second_capture",
+            "scoped_second_capture",
+            "synthetic_n5_explicit_scope_capture",
+        }
+        and child_count == 2
     ) or (recording_mode == "controlled_overlay" and child_count == 3)
     if condition_synthetic_provider_on_child_sources and (
         not child_conditioned_scope
@@ -3187,7 +3405,11 @@ async def prepare_generic_n4_served_replay(
         )
     source_recordings = n4_contract._load_recordings(REPO_ROOT)
     recorded_problem_override = None
-    if recording_mode in {"original_second_capture", "scoped_second_capture"}:
+    if recording_mode in {
+        "original_second_capture",
+        "scoped_second_capture",
+        "synthetic_n5_explicit_scope_capture",
+    }:
         if recording_id != _RECORDING_ID or child_count != 2:
             raise ValueError("original_second_capture_selector_or_child_count_mismatch")
         matches = [
@@ -3204,11 +3426,12 @@ async def prepare_generic_n4_served_replay(
             != _ORIGINAL_SECOND_CAPTURE_CONTENT_HASH
         ):
             raise RuntimeError("original_second_capture_identity_or_content_hash_mismatch")
-        recording = (
-            _scoped_second_capture_recording(source_recording)
-            if recording_mode == "scoped_second_capture"
-            else copy.deepcopy(source_recording)
-        )
+        if recording_mode == "scoped_second_capture":
+            recording = _scoped_second_capture_recording(source_recording)
+        elif recording_mode == "synthetic_n5_explicit_scope_capture":
+            recording = _synthetic_n5_explicit_scope_recording(source_recording)
+        else:
+            recording = copy.deepcopy(source_recording)
     elif recording_mode == "controlled_overlay":
         source_recording = next(
             item for item in source_recordings if item.get("design_problem_id") == recording_id
@@ -3306,15 +3529,28 @@ async def prepare_generic_n4_served_replay(
         or recording.get("derived_from_content_hash") != source_recording_content_hash
     ):
         raise AssertionError("served_wdi_global_scalar_recording_source_lineage_mismatch")
+    if recording_mode == "synthetic_n5_explicit_scope_capture" and (
+        recording.get("recording_source") != "synthetic_n5_explicit_scope_second_capture"
+        or recording.get("derived_from_recording_id") != source_recording_id
+        or recording.get("derived_from_content_hash") != source_recording_content_hash
+    ):
+        raise AssertionError("synthetic_n5_scope_source_lineage_mismatch")
     if recording_mode in {"original_second_capture", "served_tax_global_scalar"} and (
         recording != source_recording_snapshot
     ):
         raise AssertionError("original_second_capture_recording_was_mutated")
-    recorded_problem = recorded_problem_override or _current_compiler_problem(recording)
+    recorded_problem = recorded_problem_override or _current_compiler_problem(
+        source_recording if recording_mode == "synthetic_n5_explicit_scope_capture" else recording
+    )
     if (
         preapprove_compiler_scope_before_request
         and synthetic_settled_provider
-        and recording_mode in {"original_second_capture", "scoped_second_capture"}
+        and recording_mode
+        in {
+            "original_second_capture",
+            "scoped_second_capture",
+            "synthetic_n5_explicit_scope_capture",
+        }
         and child_count == 2
         and raw_request_override is None
     ):
@@ -3336,7 +3572,7 @@ async def prepare_generic_n4_served_replay(
             and condition_synthetic_provider_on_child_sources
         )
         original_capture_scope_request = (
-            recording_mode == "original_second_capture"
+            recording_mode in {"original_second_capture", "synthetic_n5_explicit_scope_capture"}
             and child_count == 2
             and materialize_source_parameters
             and synthetic_settled_provider
@@ -3455,7 +3691,10 @@ async def prepare_generic_n4_served_replay(
         ):
             raise ValueError("controlled_n4_raw_request_override_scope_mismatch")
         problem_payload = recorded_problem.model_dump(mode="python")
-        if recording_mode == "controlled_overlay" and child_count == 3:
+        if (recording_mode == "controlled_overlay" and child_count == 3) or (
+            recording_mode == "synthetic_n5_explicit_scope_capture"
+            and preapprove_compiler_scope_before_request
+        ):
             for constraint_payload in problem_payload["constraints"]:
                 if constraint_payload.get("constraint_id") == "no_authority_without_a":
                     constraint_payload["description"] = constraint_payload["source_text"]
@@ -3471,6 +3710,14 @@ async def prepare_generic_n4_served_replay(
                 "problem_statement": raw_request_override,
                 "nl_provenance": provenance_payload,
             }
+        )
+        recorded_problem = type(recorded_problem).model_validate(problem_payload)
+    if recording_mode == "synthetic_n5_explicit_scope_capture":
+        problem_payload = recorded_problem.model_dump(mode="python")
+        provenance = problem_payload["nl_provenance"]
+        provenance["raw_request"] = f"{provenance['raw_request']} {_SYNTHETIC_N5_SCOPE_DISCLOSURE}"
+        problem_payload["problem_statement"] = (
+            f"{problem_payload['problem_statement']} {_SYNTHETIC_N5_SCOPE_DISCLOSURE}"
         )
         recorded_problem = type(recorded_problem).model_validate(problem_payload)
     if source_action_projection == "declared_tax_rate_action":
@@ -3581,8 +3828,11 @@ async def prepare_generic_n4_served_replay(
     else:
         cas_root = Path(runtime_api_context.cas_root)
 
-    if grounding_only_empty_source and recording_mode != "original_second_capture":
-        raise ValueError("controlled_n4_grounding_only_requires_original_second_capture")
+    if grounding_only_empty_source and recording_mode not in {
+        "original_second_capture",
+        "synthetic_n5_explicit_scope_capture",
+    }:
+        raise ValueError("controlled_n4_grounding_only_requires_second_capture_family")
     if selected_skg_source_override is None:
         selected_skg_source = _seed_controlled_selected_skg_source(
             selected_source_root or tmp_path,
@@ -3832,12 +4082,54 @@ async def prepare_generic_n4_served_replay(
             }
             for item in (getattr(n4_result, "llm_calls", ()) or ())
         )
+        critique = getattr(organ_run, "critique", None)
+        critique_metadata = getattr(critique, "metadata", {}) or {}
+        critique_diagnostic = {
+            "generator_path": critique_metadata.get("generator_path"),
+            "degraded_reason": critique_metadata.get("degraded_reason"),
+            "error": critique_metadata.get("error"),
+            "reviewed_ir_ref": getattr(critique, "ir_ref", None),
+            "problem_frame_ref": getattr(critique, "problem_frame_ref", None),
+        }
+        if recording_mode == "synthetic_n5_explicit_scope_capture":
+            _, submitted_review = _recording_response_payload(
+                recording["responses"], 9, expected_role="critic"
+            )
+            critique_diagnostic.update(
+                submitted_ir_ref=submitted_review.get("ir_ref"),
+                submitted_problem_frame_ref=submitted_review.get("problem_frame_ref"),
+            )
+            actual_bundle = getattr(organ_run, "trinity_bundle", None)
+            if actual_bundle is not None:
+                _, submitted_bundle = _recording_response_payload(
+                    recording["responses"], 8, expected_role="formalizer"
+                )
+                expected_json = _validated_formalizer_payload_bundle(
+                    submitted_bundle
+                ).model_dump_json(indent=2)
+                actual_json = actual_bundle.model_dump_json(indent=2)
+                if expected_json != actual_json:
+                    difference = next(
+                        (
+                            i
+                            for i, pair in enumerate(zip(expected_json, actual_json, strict=False))
+                            if pair[0] != pair[1]
+                        ),
+                        min(len(expected_json), len(actual_json)),
+                    )
+                    start = max(0, difference - 48)
+                    critique_diagnostic.update(
+                        bundle_first_difference=difference,
+                        expected_bundle_excerpt=expected_json[start : difference + 80],
+                        actual_bundle_excerpt=actual_json[start : difference + 80],
+                    )
         raise AssertionError(
             "controlled_n4_selected_credal_reference_missing:"
             f"result_status={getattr(n4_result, 'status', None)!r}; "
             f"failure_reason={failure_reason!r}; "
             f"failure_exception_class={failure_exception_class!r}; "
             f"degraded_artifacts={degraded_artifacts!r}; "
+            f"critique_diagnostic={critique_diagnostic!r}; "
             f"replayed_calls={replayed_calls!r}"
         )
     if selected_source_root is not None:
@@ -3908,7 +4200,11 @@ async def prepare_generic_n4_served_replay(
     if recording_mode == "original_second_capture":
         if recording != source_recording_snapshot or source_recording != source_recording_snapshot:
             raise AssertionError("original_second_capture_recording_was_mutated")
-    if recording_mode in {"original_second_capture", "scoped_second_capture"}:
+    if recording_mode in {
+        "original_second_capture",
+        "scoped_second_capture",
+        "synthetic_n5_explicit_scope_capture",
+    }:
         if grounding_only_empty_source:
             _assert_original_second_capture_empty_input_result(
                 generation_result,
@@ -3949,7 +4245,11 @@ async def prepare_generic_n4_served_replay(
             f"summary={generation_result.grounding_disposition_summary.model_dump(mode='json')!r};"
             f"dispositions={_grounding_disposition_diagnostic(generation_result)!r}"
         )
-    if recording_mode in {"original_second_capture", "scoped_second_capture"}:
+    if recording_mode in {
+        "original_second_capture",
+        "scoped_second_capture",
+        "synthetic_n5_explicit_scope_capture",
+    }:
         if original_candidate_semantics is None:
             raise AssertionError("original_second_capture_candidate_contract_not_loaded")
         _assert_original_second_capture_child_semantic_join(
@@ -3994,7 +4294,12 @@ async def prepare_generic_n4_served_replay(
             raise AssertionError("child_conditioned_synthetic_provider_profile_missing")
         child_source_recording = (
             declared_recording
-            if recording_mode in {"controlled_overlay", "scoped_second_capture"}
+            if recording_mode
+            in {
+                "controlled_overlay",
+                "scoped_second_capture",
+                "synthetic_n5_explicit_scope_capture",
+            }
             else source_recording
         )
         if child_source_recording is declared_recording and (
@@ -4332,13 +4637,15 @@ async def run_n4_control_worker_and_get(
     exercise_projection_controls: bool = True,
     remove_n5_writer: bool = False,
     phase_callback: Any | None = None,
+    controlled_candidate_gateway: Any | None = None,
 ) -> N4ServedRunReceipt:
     """POST, execute the actual control worker, and replay persisted history through GET.
 
     The clean GET is captured first. Negative control bytes and run-index overrides are
     restored before returning so a separate serving app can read the same run. The optional
     writer-removal control deletes N5 payload bytes inside the real writer call while retaining
-    the returned reference and enclosing compiled-run markers.
+    the returned reference and enclosing compiled-run markers. The optional local provider
+    admits an incomplete child sequence only after the actual sibling failure is observed.
     """
     from polisyos.core.artifacts.ids import ArtifactID
     from polisyos.core.artifacts.manifest import ArtifactRef
@@ -4416,11 +4723,43 @@ async def run_n4_control_worker_and_get(
                 return ref
 
             scoped.setattr(store_type, "put_json", put_json_without_n5_payload)
+        service = app.state._control_service
+        request_json = prepared.request_json
+        if controlled_candidate_gateway is not None:
+            from tests._helpers.control_worker import stop_embedded_control_worker
+            from tests._helpers.local_nl_fixture import install_local_nl_fixture
+
+            stop_embedded_control_worker(service)
+
+            def observed_sibling_failure() -> bool:
+                return (
+                    len(child_attempts) == 2
+                    and completed_child_profile_ids == child_attempts[:1]
+                    and failed_child_profile_ids == child_attempts[1:]
+                )
+
+            candidate_intent = "n4_unique_parent_source_members.v1"
+            profile_id = install_local_nl_fixture(
+                service,
+                controlled_candidate_gateway,
+                prepared.tmp_path,
+                model_id=prepared.model_id,
+                questions=(prepared.request_json["request"],),
+                simulation_profiles=prepared.generic_profiles,
+                simulation_candidate_intent=candidate_intent,
+                expected_partial_child_stages=1,
+                partial_sibling_failure_check=observed_sibling_failure,
+            )
+            request_json = {
+                **prepared.request_json,
+                "llm_profile_ids": [profile_id],
+                "joint_interaction_candidate_intent": candidate_intent,
+            }
         _emit_served_phase(phase_callback, "sibling.post.start")
         response = client.post(
             "/api/v1/control/runs/nl",
             headers={"Idempotency-Key": uuid.uuid4().hex},
-            json=prepared.request_json,
+            json=request_json,
         )
         if response.status_code != 200:
             raise AssertionError(f"n4_control_post_failed:{response.text}")
@@ -4429,7 +4768,6 @@ async def run_n4_control_worker_and_get(
             raise AssertionError("n4_control_post_not_accepted")
         job_id = str(accepted["job_id"])
         _emit_served_phase(phase_callback, "sibling.post.accepted", job_id=job_id)
-        service = app.state._control_service
         _emit_served_phase(phase_callback, "sibling.dispatch.start", job_id=job_id)
         dispatched = dispatch_one_control_job(
             store=service._control_store,

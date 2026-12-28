@@ -90,11 +90,12 @@ async def test_served_candidate_local_n5_domain_refusal_retries_grounded_sibling
     from polisyos.scientist.orchestration.engine.budget_ledger import (
         BudgetInvocationQuotaPolicy,
     )
-    from tests._helpers.control_worker import dispatch_one_control_job
+    from tests._helpers.control_worker import dispatch_one_control_job, stop_embedded_control_worker
     from tests._helpers.generic_n4_served_replay import (
         _hashed_model,
         prepare_generic_n4_served_replay,
     )
+    from tests._helpers.local_nl_fixture import install_local_nl_fixture
     from tests.unit.runtime.http.test_nl_pipeline_materialization import (
         _DeterministicSpanSupportClient,
     )
@@ -109,10 +110,16 @@ async def test_served_candidate_local_n5_domain_refusal_retries_grounded_sibling
         tenant_id=tenant_id,
         cell_id=cell_id,
         child_count=2,
-        recording_mode="original_second_capture",
+        recording_mode="synthetic_n5_explicit_scope_capture",
         materialize_source_parameters=True,
         synthetic_settled_provider=True,
         condition_synthetic_provider_on_child_sources=False,
+        preapprove_compiler_scope_before_request=True,
+    )
+    assert prepared.recording["recording_source"] == "synthetic_n5_explicit_scope_second_capture"
+    assert all(
+        row["correspondence_to_source"] == "not_established"
+        for row in prepared.recording["synthetic_scope_assumptions"]
     )
     assert len(prepared.children) == 2
     assert len(prepared.organ_run.result.candidates) == 2
@@ -611,15 +618,24 @@ async def test_served_candidate_local_n5_domain_refusal_retries_grounded_sibling
         )
 
     with TestClient(app) as client:
+        service = app.state._control_service
+        stop_embedded_control_worker(service)
+        profile_id = install_local_nl_fixture(
+            service,
+            controlled_candidate_gateway,
+            tmp_path,
+            model_id=prepared.model_id,
+            questions=(prepared.request_json["request"],),
+        )
+        request_json = {**prepared.request_json, "llm_profile_ids": [profile_id]}
         response = client.post(
             "/api/v1/control/runs/nl",
             headers={"Idempotency-Key": idempotency_key},
-            json=prepared.request_json,
+            json=request_json,
         )
         assert response.status_code == 200, response.text
         accepted = response.json()
         assert accepted.get("status") == "accepted"
-        service = app.state._control_service
         dispatched = dispatch_one_control_job(
             store=service._control_store,
             handler=service._process_control_job,
@@ -672,7 +688,7 @@ async def test_served_candidate_local_n5_domain_refusal_retries_grounded_sibling
         retry_response = client.post(
             "/api/v1/control/runs/nl",
             headers={"Idempotency-Key": idempotency_key},
-            json=prepared.request_json,
+            json=request_json,
         )
         assert retry_response.status_code == 200, retry_response.text
         assert retry_response.json()["job_id"] == accepted["job_id"]

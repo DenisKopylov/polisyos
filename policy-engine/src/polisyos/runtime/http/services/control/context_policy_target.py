@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 
 class PolicyTargetContextBinding(BaseModel):
-    """Pin a local read to one result, selected program and exact recipient."""
+    """Pin a local read to one result, selected program and exact principal."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
@@ -28,7 +28,10 @@ class PolicyTargetContextBinding(BaseModel):
     program_id: str = Field(min_length=1, max_length=128)
     tenant_id: str = Field(min_length=1, max_length=128)
     cell_id: str = Field(min_length=1, max_length=128)
-    subject: str = Field(min_length=1, max_length=128)
+    subject: str = Field(min_length=1)
+    principal_type: Literal["user", "service"] = Field(
+        default="user", exclude_if=lambda value: value == "user"
+    )
     result_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
@@ -283,6 +286,7 @@ def pin_policy_target_context(
     tenant_id: str,
     cell_id: str,
     subject: str,
+    principal_type: Literal["user", "service"] = "user",
 ) -> PolicyTargetContextBinding:
     """Create a local binding to the exact read that the profile accepted."""
     from polisyos.runtime.quality.policy_target_reachability import read_policy_target
@@ -294,6 +298,7 @@ def pin_policy_target_context(
         tenant_id=tenant_id,
         cell_id=cell_id,
         subject=subject,
+        principal_type=principal_type,
         result_sha256=policy_target_result_sha256(result),
     )
     _project_policy_target_result(result, binding)

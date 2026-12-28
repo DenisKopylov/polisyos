@@ -2532,7 +2532,7 @@ def test_context_schema_probe_receipt_reopens_only_with_matching_large_profile(
     standard_budget = standard_case.route_budgets[model_url]
     assert standard_budget.operation_binding is not None
     with tenant_scope(None, tenant_id=local.tenant, cell_id=local.cell):
-        rejected_ref = asyncio.run(
+        standard_ref = asyncio.run(
             produce_context_candidate(
                 cas=store,
                 rights=rights,
@@ -2544,18 +2544,19 @@ def test_context_schema_probe_receipt_reopens_only_with_matching_large_profile(
                 route_budgets=standard_case.route_budgets,
             )
         )
-        rejected = read_context_candidate(
+        standard = read_context_candidate(
             cas=FileSystemCAS(library),
             rights=rights,
             scope=scope,
             selection=selection,
-            record_ref=rejected_ref,
+            record_ref=standard_ref,
             expected_operation_binding=standard_budget.operation_binding,
         )
-        assert rejected.status == "blocked"
-        assert rejected.reason == "model_context_dispatch_refused"
-        assert not rejected.authoritative_for and rejected.explanation is None
-    assert not received.request_bodies
+        assert standard.status == "candidate_unverified"
+        assert standard.audit is not None and standard.audit.billing_status == "unknown"
+        assert not standard.authoritative_for
+    assert len(received) == 1
+    assert received[0]["max_tokens"] == 385
 
     extended_dir = tmp_path / "extended-profile"
     extended_dir.mkdir()
@@ -2619,8 +2620,8 @@ def test_context_schema_probe_receipt_reopens_only_with_matching_large_profile(
                 route_budgets=extended_case.route_budgets,
             )
         )
-    assert len(received) == 1
-    live_request = received[0]
+    assert len(received) == 2
+    live_request = received[-1]
     assert live_request["max_tokens"] == 2560
     assert live_request["payload_sha256"] == (
         extended_budget.operation_binding.input_sha256.removeprefix("sha256:")
@@ -2753,7 +2754,7 @@ def test_context_schema_probe_receipt_reopens_only_with_matching_large_profile(
                 route_budgets=large_case.route_budgets,
             )
         )
-    assert len(received) == 2
+    assert len(received) == 3
     large_live_request = received[-1]
     assert large_live_request["max_tokens"] == 32768
     assert large_live_request["payload_sha256"] == (
@@ -2872,7 +2873,7 @@ def test_context_schema_probe_receipt_reopens_only_with_matching_large_profile(
                 route_budgets=concise_case.route_budgets,
             )
         )
-    assert len(received) == 3
+    assert len(received) == 4
     concise_live_request = received[-1]
     assert concise_live_request["max_tokens"] == 32768
     assert concise_live_request["response_format"] == concise_schema

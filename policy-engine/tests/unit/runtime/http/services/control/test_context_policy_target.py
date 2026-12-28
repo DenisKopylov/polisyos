@@ -165,6 +165,170 @@ def _case(binding: PolicyTargetContextBinding) -> ContextCandidateCase:
     )
 
 
+def test_local_policy_target_binding_keeps_recipient_type_explicit(tmp_path: Path) -> None:
+    """Service identities remain distinct from legacy user-subject bindings."""
+    cas = FileSystemCAS(tmp_path / "cas")
+    ref = _ref("target-result")
+    result = _policy_read(ref)
+    service_id = "spiffe://polisyos.test/cell/cell-a/svc/target-reader"
+    with patch.object(target, "read_policy_target", return_value=result):
+        user = pin_policy_target_context(
+            cas=cas,
+            result_ref=ref,
+            program_id="evening-clinic",
+            tenant_id="tenant-a",
+            cell_id="cell-a",
+            subject=service_id,
+        )
+        service = pin_policy_target_context(
+            cas=cas,
+            result_ref=ref,
+            program_id="evening-clinic",
+            tenant_id="tenant-a",
+            cell_id="cell-a",
+            subject=service_id,
+            principal_type="service",
+        )
+    assert user.principal_type == "user" and "principal_type" not in user.model_dump()
+    assert service.principal_type == "service"
+    assert service.model_dump()["principal_type"] == "service"
+    assert PolicyTargetContextBinding.model_validate(service.model_dump()) == service
+    with pytest.raises(ValueError):
+        PolicyTargetContextBinding.model_validate(
+            {**service.model_dump(), "principal_type": "unknown"}
+        )
+
+
+def test_service_target_read_binds_the_exact_principal_and_refuses_model_route(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A service can reopen its local result without inheriting user or model access."""
+    cas = FileSystemCAS(tmp_path / "cas")
+    ref = _ref("target-result")
+    result = _policy_read(ref)
+    service_id = "spiffe://polisyos.test/cell/cell-a/svc/target-reader"
+    with patch.object(target, "read_policy_target", return_value=result):
+        binding = pin_policy_target_context(
+            cas=cas,
+            result_ref=ref,
+            program_id="evening-clinic",
+            tenant_id="tenant-a",
+            cell_id="cell-a",
+            subject=service_id,
+            principal_type="service",
+        )
+        service_case = replace(_case(binding), subject=service_id)
+        profile = ContextCandidateProfile(cas=cas, rights=object(), cases=(service_case,))
+        scope = AccessScope.for_service(
+            tenant_id="tenant-a", cell_id="cell-a", spiffe_id=service_id
+        )
+        assert RuntimePermission.RUNS_REVIEW in permissions_for_roles(scope.roles)
+        without_role = replace(scope, roles=frozenset())
+        assert RuntimePermission.RUNS_REVIEW not in permissions_for_roles(without_role.roles)
+        authorized = SimpleNamespace(
+            app=SimpleNamespace(state=SimpleNamespace()),
+            state=SimpleNamespace(access_scope=scope),
+        )
+        permission = routes._READ_POLICY_TARGET._authorize(authorized)  # type: ignore[arg-type]
+        assert permission.subject == service_id
+        denied = SimpleNamespace(
+            app=SimpleNamespace(state=SimpleNamespace()),
+            state=SimpleNamespace(access_scope=without_role),
+        )
+        with pytest.raises(RuntimeHTTPError) as permission_error:
+            routes._READ_POLICY_TARGET._authorize(denied)  # type: ignore[arg-type]
+        assert permission_error.value.status_code == 403
+        projection = profile.read_policy_target_for_case(scope=scope, case_id="policy-case")
+        assert projection.result_ref == ref
+        assert projection.event_equivalence == "not_established"
+
+        for changed in (
+            replace(scope, tenant_id="tenant-b"),
+            replace(scope, cell_id="cell-b"),
+            replace(scope, spiffe_id="spiffe://polisyos.test/cell/cell-a/svc/other"),
+            replace(scope, spiffe_id=""),
+            replace(scope, user_sub="unrelated-user"),
+            AccessScope.from_dict(
+                {
+                    "tenant_id": "tenant-a",
+                    "cell_id": "cell-a",
+                    "user_sub": service_id,
+                    "roles": ["analyst"],
+                }
+            ),
+        ):
+            with pytest.raises(LookupError, match="policy_target_context_case_unavailable"):
+                profile.read_policy_target_for_case(scope=changed, case_id="policy-case")
+
+        request = SimpleNamespace(
+            app=SimpleNamespace(state=SimpleNamespace(runtime_context_candidates=profile))
+        )
+        monkeypatch.setattr(routes, "require_access_scope", lambda _: scope)
+        response = routes.Response()
+        reading = asyncio.run(
+            routes.read_local_policy_target_context("policy-case", request, response)  # type: ignore[arg-type]
+        )
+        assert reading.program_id == "evening-clinic"
+        assert reading.event_equivalence == "not_established"
+        assert response.headers["Cache-Control"] == "no-store"
+        with pytest.raises(RuntimeHTTPError) as exc:
+            asyncio.run(routes._configured_case_for_route(request, "policy-case"))  # type: ignore[arg-type]
+        assert exc.value.status_code == 404
+        with pytest.raises(ValueError, match="policy_target_context_is_local_read_only"):
+            service_case.current_selection(cas)
+
+    changed = _policy_read(ref, window_days=30)
+    with (
+        patch.object(target, "read_policy_target", return_value=changed),
+        pytest.raises(ValueError, match="policy_target_context_result_not_current"),
+    ):
+        profile.read_policy_target_for_case(scope=scope, case_id="policy-case")
+
+
+def test_service_and_user_with_same_subject_select_separate_target_cases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A string collision cannot let a user occupy a service's configured slot."""
+    cas = FileSystemCAS(tmp_path / "cas")
+    ref = _ref("target-result")
+    result = _policy_read(ref)
+    subject = "spiffe://polisyos.test/cell/cell-a/svc/target-reader"
+    with patch.object(target, "read_policy_target", return_value=result):
+        common = {
+            "cas": cas,
+            "result_ref": ref,
+            "program_id": "evening-clinic",
+            "tenant_id": "tenant-a",
+            "cell_id": "cell-a",
+            "subject": subject,
+        }
+        user = replace(_case(pin_policy_target_context(**common)), subject=subject)
+        service = replace(
+            _case(pin_policy_target_context(**common, principal_type="service")),
+            subject=subject,
+        )
+        profile = ContextCandidateProfile(cas=cas, rights=object(), cases=(service, user))
+        request = SimpleNamespace(
+            app=SimpleNamespace(state=SimpleNamespace(runtime_context_candidates=profile))
+        )
+        service_scope = AccessScope.for_service(
+            tenant_id="tenant-a", cell_id="cell-a", spiffe_id=subject
+        )
+        user_scope = AccessScope.from_dict(
+            {
+                "tenant_id": "tenant-a",
+                "cell_id": "cell-a",
+                "user_sub": subject,
+                "roles": ["analyst"],
+            }
+        )
+        for scope, expected in ((service_scope, "service"), (user_scope, "user")):
+            monkeypatch.setattr(routes, "require_access_scope", lambda _, value=scope: value)
+            _, _, selected = routes._configured_policy_target_case(request, "policy-case")  # type: ignore[arg-type]
+            assert selected.recipient_type == expected
+            assert profile.read_policy_target_for_case(scope=scope, case_id="policy-case")
+
+
 def test_local_profile_reads_exact_program_and_window_without_relabeling_outcomes(
     tmp_path: Path,
 ) -> None:

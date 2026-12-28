@@ -32,7 +32,7 @@ from polisyos.fabric.catalog.registry import (
     DataContractRegistry,
 )
 from polisyos.fabric.catalog.resolver_fast_lane import FastLaneResolver
-from polisyos.fabric.catalog.search import MetricSearcher
+from polisyos.fabric.catalog.search import MetricSearcher, SearchResponse
 from polisyos.fabric.catalog.semantic import (
     SemanticEvaluationBenchmarkPack,
     SemanticEvaluationCase,
@@ -595,6 +595,27 @@ class TestMetricSearcher:
         assert second_page.results_reach == "partial"
         assert second_candidates[0].metadata["catalog_search"]["page_offset"] == 5
         assert second_candidates[0].metadata["catalog_search"]["results_reach"] == "partial"
+
+        with pytest.raises(ValueError, match="metric_search_suffix_cannot_be_complete"):
+            SearchResponse(
+                results=[],
+                needs_disambiguation=True,
+                query=query,
+                search_reach="complete",
+                results_reach="complete",
+                page_offset=1,
+            )
+        with pytest.raises(
+            ValueError,
+            match="incomplete_metric_search_cannot_have_complete_results",
+        ):
+            SearchResponse(
+                results=[],
+                needs_disambiguation=True,
+                query=query,
+                search_reach="unknown",
+                results_reach="complete",
+            )
 
     def test_search_cursor_is_bound_to_query_catalog_and_page_size(
         self,

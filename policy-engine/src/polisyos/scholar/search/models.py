@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, date, datetime
 from typing import Annotated, Any, Literal
 
@@ -16,16 +17,21 @@ from pydantic import (
 )
 
 from polisyos.core.artifacts import ArtifactRef  # Pydantic field type
+from polisyos.scholar.search.limits import MAX_PROVIDER_SEARCH_CURSOR_CHARS
 from polisyos.scholar.search.scoped import ScopedSearchRequest
 
 
 class SearchBudgetControls(BaseModel):
-    """Hard limits for one deep-search run."""
+    """Configured limits for one search invocation and its source-scoped inputs."""
 
     model_config = ConfigDict(extra="forbid")
 
-    max_search_queries: int = Field(default=12, ge=1, le=256)
-    max_fetch_pages: int = Field(default=24, ge=1, le=1024)
+    max_search_queries: int = Field(default=12, ge=1)
+    max_search_pages: int = Field(default=48, ge=1)
+    search_page_size: int = Field(default=10, ge=1)
+    max_fetch_pages: int = Field(default=24, ge=1)
+    max_scoped_owner_names: int = Field(default=32, ge=1)
+    max_scoped_citations: int = Field(default=128, ge=1)
     max_parallel_queries: int = Field(default=3, ge=1, le=64)
     max_parallel_fetches: int = Field(default=8, ge=1, le=128)
     max_depth: int = Field(default=2, ge=0, le=8)
@@ -156,6 +162,16 @@ class QueryNode(BaseModel):
     provider: str | None = None
     status: Literal["pending", "searched", "expanded", "failed"] = "pending"
     hit_count: int = Field(default=0, ge=0)
+    search_page_cursor: str | None = Field(
+        default=None, min_length=1, max_length=MAX_PROVIDER_SEARCH_CURSOR_CHARS
+    )
+    search_page_cursor_query_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    search_page_size: int | None = Field(default=None, ge=1)
+    search_page_index: int = Field(default=0, ge=0)
+    search_page_protocol_version: Literal["scholar.provider_search_page.v1"] = (
+        "scholar.provider_search_page.v1"
+    )
+    search_reach: Literal["complete", "partial", "unknown"] = "unknown"
     reformulations: list[str] = Field(default_factory=list)
     query_mode: Literal["literal", "template", "semantic", "not_established"] | None = None
     claim_contexts: list[QueryClaimContext] = Field(
@@ -163,6 +179,30 @@ class QueryNode(BaseModel):
         exclude_if=lambda values: not values,
     )
     replay_context: QueryReplayContext | None = None
+
+    @model_validator(mode="after")
+    def _validate_search_continuation(self) -> QueryNode:
+        """Keep incomplete provider pages resumable and never infer completion."""
+
+        if self.search_reach == "partial" and self.search_page_cursor is None:
+            raise ValueError("partial_query_search_requires_continuation")
+        if self.search_reach == "complete" and self.search_page_cursor is not None:
+            raise ValueError("complete_query_search_cannot_have_continuation")
+        if self.search_page_cursor is not None and self.status not in {"pending", "expanded"}:
+            raise ValueError("query_search_continuation_requires_pending_status")
+        if self.search_page_cursor is not None and self.provider is None:
+            raise ValueError("query_search_continuation_requires_provider")
+        if self.search_page_cursor is not None:
+            if self.search_page_size is None:
+                raise ValueError("query_search_continuation_requires_page_size")
+            expected_query_hash = hashlib.sha256(self.query.encode("utf-8")).hexdigest()
+            if self.search_page_cursor_query_sha256 != expected_query_hash:
+                raise ValueError("query_search_continuation_query_binding_mismatch")
+        elif self.search_page_cursor_query_sha256 is not None:
+            raise ValueError("query_search_cursor_binding_without_continuation")
+        elif self.search_page_size is not None:
+            raise ValueError("query_search_page_size_without_continuation")
+        return self
 
 
 class QueryGraph(BaseModel):
@@ -519,6 +559,27 @@ class SearchQueryTrace(BaseModel):
     error: str | None = Field(default=None, min_length=1)
     provider_attempts: list[ProviderAttemptTrace] | None = None
     replay_context: QueryReplayContext | None = None
+    page_index: int = Field(default=0, ge=0)
+    page_protocol_version: Literal["scholar.provider_search_page.v1"] = (
+        "scholar.provider_search_page.v1"
+    )
+    continuation_in: str | None = Field(
+        default=None, min_length=1, max_length=MAX_PROVIDER_SEARCH_CURSOR_CHARS
+    )
+    continuation_out: str | None = Field(
+        default=None, min_length=1, max_length=MAX_PROVIDER_SEARCH_CURSOR_CHARS
+    )
+    search_reach: Literal["complete", "partial", "unknown"] = "unknown"
+
+    @model_validator(mode="after")
+    def _validate_page_continuation(self) -> SearchQueryTrace:
+        """Keep unknown reach distinct from a known partial page with a cursor."""
+
+        if self.continuation_out is not None and self.search_reach == "complete":
+            raise ValueError("complete_query_page_cannot_have_continuation")
+        if self.continuation_out is None and self.search_reach == "partial":
+            raise ValueError("partial_query_page_requires_continuation")
+        return self
 
     @model_validator(mode="after")
     def _validate_attempt_sequence(self) -> SearchQueryTrace:
@@ -554,7 +615,7 @@ class SearchQueryTrace(BaseModel):
 
 
 class NoHitFrontierRecord(BaseModel):
-    """Replayable record that a real provider query returned no candidate hits."""
+    """Replayable no-hit, unavailable, or constraint-excluded provider page."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -562,7 +623,14 @@ class NoHitFrontierRecord(BaseModel):
     query: str
     perspective: str
     provider: str
-    reason: Literal["provider_returned_no_hits", "provider_error_no_hits"]
+    reason: Literal[
+        "provider_returned_no_hits",
+        "provider_error_no_hits",
+        "search_coverage_not_established",
+        "all_candidates_filtered",
+    ]
+    search_reach: Literal["complete", "partial", "unknown"] = "unknown"
+    page_index: int = Field(default=0, ge=0)
     searched_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     error: str | None = None
 
@@ -643,6 +711,7 @@ class WebEvidenceBundle(BaseModel):
 
     schema_version: Literal["1.0", "1.1", "1.2"] = "1.0"
     bundle_id: str
+    search_reach: Literal["complete", "partial", "unknown"] = "unknown"
     brief: ResearchBrief
     query_graph: QueryGraph
     query_traces: list[SearchQueryTrace] = Field(default_factory=list)
@@ -669,6 +738,21 @@ class WebEvidenceBundle(BaseModel):
 
     @model_validator(mode="after")
     def _validate_evidence_links(self) -> WebEvidenceBundle:
+        if self.schema_version == "1.2":
+            if self.partial or any(
+                node.status == "pending" or node.search_reach == "partial"
+                for node in self.query_graph.nodes
+            ):
+                expected_search_reach = "partial"
+            elif self.query_graph.nodes and all(
+                node.status in {"searched", "expanded"} and node.search_reach == "complete"
+                for node in self.query_graph.nodes
+            ):
+                expected_search_reach = "complete"
+            else:
+                expected_search_reach = "unknown"
+            if self.search_reach == "complete" and expected_search_reach != "complete":
+                raise ValueError("web evidence search reach does not reconcile with query graph")
         request = self.brief.scoped_query
         if self.query_graph.brief.scoped_query != request:
             raise ValueError("scoped search brief mismatch")

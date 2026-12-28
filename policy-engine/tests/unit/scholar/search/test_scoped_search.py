@@ -21,6 +21,7 @@ from polisyos.scholar.search.models import (
     FetchResult,
     QueryGraph,
     ResearchBrief,
+    SearchBudgetControls,
     SearchConstraints,
     SourceMetadata,
     SourceSnippet,
@@ -303,6 +304,44 @@ def _assert_query_traces_cover_executed_variants(result: WebEvidenceBundle) -> N
     traces = {trace.query_node_id: trace.query for trace in result.query_traces}
     assert len(traces) == len(result.query_traces)
     assert traces == nodes
+
+
+def test_scoped_input_collections_scale_with_configured_budgets(tmp_path: Path) -> None:
+    fixture = build_scoped_search_fixture(tmp_path)
+    owners = [*fixture.owner_names]
+    for index in range(66):
+        owners.append(
+            fixture.owner_names[0].model_copy(
+                update={
+                    "canonical_name": f"Expanded ministry name {index}",
+                    "provenance_ref": f"{fixture.owner_names[0].provenance_ref}#{index}",
+                }
+            )
+        )
+    citations = [
+        fixture.request.citations[0].model_copy(
+            update={"source_id": f"source-{index}", "snippet_id": f"snippet-{index}"}
+        )
+        for index in range(129)
+    ]
+    request_payload = fixture.request.model_dump(mode="python")
+    request_payload["owner_names"] = owners
+    request_payload["citations"] = citations
+
+    request = ScopedSearchRequest.model_validate(request_payload)
+    budget = SearchBudgetControls(
+        max_search_queries=100,
+        max_search_pages=200,
+        search_page_size=100,
+        max_scoped_owner_names=100,
+        max_scoped_citations=200,
+    )
+
+    assert len(request.owner_names) == 70
+    assert len(request.citations) == 129
+    assert len(tuple(request.iter_variants())) == 70
+    assert budget.max_scoped_owner_names == 100
+    assert budget.max_scoped_citations == 200
 
 
 @pytest.mark.asyncio

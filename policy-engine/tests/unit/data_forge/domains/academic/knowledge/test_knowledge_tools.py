@@ -141,17 +141,21 @@ class _MockScholarGraph:
 class _MockLegalGraph:
     """Minimal mock for LegalKnowledgeGraph."""
 
+    def __init__(self) -> None:
+        self.jurisdiction_queries: list[str | None] = []
+
     def hybrid_search(
         self,
         query,
         *,
         top_k=20,
         trust_tier="grounded_fact",
-        jurisdiction="UA",
+        jurisdiction=None,
         domain=None,
         as_of=None,
         include_candidates=False,
     ):
+        self.jurisdiction_queries.append(jurisdiction)
         return [
             LegalFactResult(
                 fact_id="lf-1",
@@ -162,7 +166,7 @@ class _MockLegalGraph:
                 confidence=0.9,
                 norm_type="obligation",
                 trust_tier=trust_tier,
-                jurisdiction=jurisdiction or "UA",
+                jurisdiction=jurisdiction or "unresolved",
                 top_domain=domain or "",
                 doc_name="Mock law",
                 doc_reestr_code="123",
@@ -199,7 +203,7 @@ class _MockLegalGraph:
         ]
 
     def find_legal_constraints(
-        self, *, query=None, top_k=50, jurisdiction="UA", domain=None, as_of=None
+        self, *, query=None, top_k=50, jurisdiction=None, domain=None, as_of=None
     ):
         return self.hybrid_search(
             query or "constraints",
@@ -211,7 +215,7 @@ class _MockLegalGraph:
         )
 
     def search_facts_with_threshold(
-        self, metric, *, top_k=50, jurisdiction="UA", domain=None, as_of=None
+        self, metric, *, top_k=50, jurisdiction=None, domain=None, as_of=None
     ):
         return self.hybrid_search(
             metric,
@@ -222,7 +226,7 @@ class _MockLegalGraph:
             as_of=as_of,
         )
 
-    def get_applicable_norms(self, *, domain=None, jurisdiction="UA", as_of=None, top_k=100):
+    def get_applicable_norms(self, *, domain=None, jurisdiction=None, as_of=None, top_k=100):
         return self.hybrid_search(
             domain or "norms",
             top_k=top_k,
@@ -432,7 +436,8 @@ def test_toolkit_format_prior_context() -> None:
 
 
 def test_toolkit_legal_methods() -> None:
-    toolkit = KnowledgeToolkit(legal_graph=_MockLegalGraph())
+    graph = _MockLegalGraph()
+    toolkit = KnowledgeToolkit(legal_graph=graph)
     assert toolkit.has_legal_graph
 
     facts = toolkit.search_legal_facts("ліцензія", domain="transport")
@@ -454,7 +459,12 @@ def test_toolkit_legal_methods() -> None:
 
     norms = toolkit.get_applicable_norms(domain="transport")
     assert len(norms) == 1
-    assert norms[0].jurisdiction == "UA"
+    assert norms[0].jurisdiction == "unresolved"
+    assert graph.jurisdiction_queries == [None, None, None, None]
+
+    scoped_facts = toolkit.search_legal_facts("ліцензія", jurisdiction="UA")
+    assert scoped_facts[0].jurisdiction == "UA"
+    assert graph.jurisdiction_queries[-1] == "UA"
 
     formatted = toolkit.format_legal_context(constraints)
     assert "LEGAL CONTEXT" in formatted
@@ -462,9 +472,11 @@ def test_toolkit_legal_methods() -> None:
 
 
 def test_toolkit_policy_verified_legal_pack_methods() -> None:
-    toolkit = KnowledgeToolkit(legal_graph=_MockLegalGraph())
+    graph = _MockLegalGraph()
+    toolkit = KnowledgeToolkit(legal_graph=graph)
 
     candidate_pack = toolkit.assemble_legal_candidate_pack("ліцензія", domain="transport")
+    assert graph.jurisdiction_queries == [None, None]
     assert candidate_pack.fact_hits
     assert candidate_pack.provision_hits
     assert candidate_pack.fact_hits[0].doc_id == "doc-1"
@@ -505,6 +517,7 @@ class _ConcurrentStatusLegalGraph(_MockLegalGraph):
     """Graph mock whose shared latest status cannot represent each query."""
 
     def __init__(self) -> None:
+        super().__init__()
         self._barrier = Barrier(2)
         self.query_profile_error = None
 

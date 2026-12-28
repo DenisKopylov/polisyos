@@ -13,6 +13,7 @@ from polisyos.data_forge.domains.academic.knowledge.skg_store import (
     ensure_skg_schema,
     ingest_openalex_no_hit_frontier,
 )
+from polisyos.scholar.search.limits import MAX_PROVIDER_SEARCH_CURSOR_CHARS
 from polisyos.scholar.search.models import (
     QueryGraph,
     QueryNode,
@@ -80,6 +81,287 @@ async def test_openalex_provider_normalizes_real_recorded_works_for_different_qu
 
 
 @pytest.mark.asyncio
+async def test_openalex_provider_uses_count_bound_page_continuations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = _fixture("credit_guarantee_firm_survival.json")
+    requested_pages: list[int] = []
+
+    async def _fake_read_url_text(url: str, *, headers: dict[str, str], timeout_s: float) -> str:
+        del headers, timeout_s
+        params = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        page_number = int(params["page"][0])
+        page_size = int(params["per-page"][0])
+        requested_pages.append(page_number)
+        page_payload = dict(payload)
+        page_payload["meta"] = {"count": 5, "page": page_number, "per_page": page_size}
+        page_payload["results"] = payload["results"][
+            (page_number - 1) * page_size : page_number * page_size
+        ]
+        return json.dumps(page_payload)
+
+    monkeypatch.setattr(
+        "polisyos.scholar.search.providers._read_url_text",
+        _fake_read_url_text,
+    )
+    provider = OpenAlexWorksProvider(endpoint="https://openalex.test/works")
+    policy = ProviderFailoverPolicy([provider])
+
+    first = await policy.search_page_with_attempts(
+        "policy effects",
+        constraints=SearchConstraints(source_types=["academic"]),
+        max_results=2,
+        timeout_s=5,
+    )
+    second = await policy.search_page_with_attempts(
+        "policy effects",
+        constraints=SearchConstraints(source_types=["academic"]),
+        max_results=2,
+        timeout_s=5,
+        cursor=first.next_cursor,
+        provider_name=first.provider,
+    )
+
+    assert requested_pages == [1, 2]
+    assert first.search_reach == "partial"
+    assert first.next_cursor == "openalex.page.v4:2:2:5:unknown"
+    assert second.search_reach == "unknown"
+    assert second.next_cursor == "openalex.page.v4:3:2:5:unknown"
+    assert second.hits[0].rank == 3
+
+
+@pytest.mark.asyncio
+async def test_openalex_equal_count_reordered_pages_do_not_claim_complete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = _fixture("credit_guarantee_firm_survival.json")
+    rows = list(payload["results"])
+    assert len(rows) >= 2
+    requested_pages: list[int] = []
+
+    async def _fake_read_url_text(url: str, *, headers: dict[str, str], timeout_s: float) -> str:
+        del headers, timeout_s
+        params = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        page_number = int(params["page"][0])
+        requested_pages.append(page_number)
+        page_rows = rows[:2] if page_number == 1 else [rows[1], rows[0]]
+        return json.dumps(
+            {
+                "meta": {"count": 4, "page": page_number, "per_page": 2},
+                "results": page_rows,
+            }
+        )
+
+    monkeypatch.setattr("polisyos.scholar.search.providers._read_url_text", _fake_read_url_text)
+    provider = OpenAlexWorksProvider(endpoint="https://openalex.test/works")
+    first = await provider.search_with_works(
+        "policy effects",
+        constraints=SearchConstraints(source_types=["academic"]),
+        max_results=2,
+        timeout_s=5,
+    )
+    second = await provider.search_with_works(
+        "policy effects",
+        constraints=SearchConstraints(source_types=["academic"]),
+        max_results=2,
+        timeout_s=5,
+        cursor=first.next_cursor,
+    )
+
+    assert requested_pages == [1, 2]
+    assert first.search_reach == "partial"
+    assert first.next_cursor == "openalex.page.v4:2:2:4:unknown"
+    assert second.search_reach == "unknown"
+    assert second.next_cursor is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    (
+        "page_number",
+        "count",
+        "page_size",
+        "actual_rows",
+        "returned_count",
+        "reported_page_size",
+        "expected_reach",
+    ),
+    [
+        (1, 40, 50, 10, 40, 50, "unknown"),  # short final page must not be called complete
+        (1, 5, 2, 1, 5, 2, "unknown"),  # short intermediate page retains continuation
+        (1, 5, 2, 3, 5, 2, "unknown"),  # overfull page has inconsistent provider population
+        (1, 5, 2, 2, 5, 3, "unknown"),  # provider reports another per-page size
+        (2, 5, 2, 2, 6, 2, "unknown"),  # count changed after the first-page snapshot
+    ],
+)
+async def test_openalex_inconsistent_page_population_never_claims_complete(
+    monkeypatch: pytest.MonkeyPatch,
+    page_number: int,
+    count: int,
+    page_size: int,
+    actual_rows: int,
+    returned_count: int,
+    reported_page_size: int,
+    expected_reach: str,
+) -> None:
+    payload = _fixture("credit_guarantee_firm_survival.json")
+    rows = list(payload["results"])
+    results = (rows * ((actual_rows + len(rows) - 1) // len(rows)))[:actual_rows]
+
+    async def _fake_read_url_text(url: str, *, headers: dict[str, str], timeout_s: float) -> str:
+        del headers, timeout_s
+        requested = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        assert int(requested["page"][0]) == page_number
+        assert int(requested["per-page"][0]) == page_size
+        return json.dumps(
+            {
+                "meta": {
+                    "count": returned_count,
+                    "page": page_number,
+                    "per_page": reported_page_size,
+                },
+                "results": results,
+            }
+        )
+
+    monkeypatch.setattr("polisyos.scholar.search.providers._read_url_text", _fake_read_url_text)
+    provider = OpenAlexWorksProvider(endpoint="https://openalex.test/works")
+    cursor = f"openalex.page.v4:{page_number}:{page_size}:{count}:ok" if page_number > 1 else None
+    result = await provider.search_with_works(
+        "policy effects",
+        constraints=SearchConstraints(source_types=["academic"]),
+        max_results=page_size,
+        timeout_s=5,
+        cursor=cursor,
+    )
+
+    assert result.search_reach == expected_reach
+    if (page_number - 1) * page_size + page_size < count:
+        consistency = "unknown" if expected_reach == "unknown" else "ok"
+        assert result.next_cursor == (
+            f"openalex.page.v4:{page_number + 1}:{page_size}:{count}:{consistency}"
+        )
+    else:
+        assert result.next_cursor is None
+
+
+@pytest.mark.asyncio
+async def test_openalex_unknown_count_snapshot_stays_unknown_on_later_pages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = _fixture("credit_guarantee_firm_survival.json")
+
+    async def _fake_read_url_text(url: str, *, headers: dict[str, str], timeout_s: float) -> str:
+        del headers, timeout_s
+        params = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        return json.dumps(
+            {
+                "meta": {
+                    "count": 1,
+                    "page": int(params["page"][0]),
+                    "per_page": int(params["per-page"][0]),
+                },
+                "results": payload["results"][:2],
+            }
+        )
+
+    monkeypatch.setattr("polisyos.scholar.search.providers._read_url_text", _fake_read_url_text)
+    provider = OpenAlexWorksProvider(endpoint="https://openalex.test/works")
+    result = await provider.search_with_works(
+        "policy effects",
+        constraints=SearchConstraints(source_types=["academic"]),
+        max_results=2,
+        timeout_s=5,
+        cursor="openalex.page.v4:2:2:unknown:unknown",
+    )
+
+    assert result.search_reach == "unknown"
+    assert result.next_cursor == "openalex.page.v4:3:2:unknown:unknown"
+
+
+@pytest.mark.asyncio
+async def test_openalex_continuation_rejects_a_changed_page_size() -> None:
+    provider = OpenAlexWorksProvider(endpoint="https://openalex.test/works")
+
+    with pytest.raises(ValueError, match="openalex_search_cursor_page_size_changed"):
+        await provider.search_with_works(
+            "policy effects",
+            constraints=SearchConstraints(source_types=["academic"]),
+            max_results=3,
+            timeout_s=5,
+            cursor="openalex.page.v4:2:2:5:ok",
+        )
+
+    with pytest.raises(ValueError, match="openalex_search_cursor_invalid"):
+        await provider.search_with_works(
+            "policy effects",
+            constraints=SearchConstraints(source_types=["academic"]),
+            max_results=2,
+            timeout_s=5,
+            cursor="x" * (MAX_PROVIDER_SEARCH_CURSOR_CHARS + 1),
+        )
+
+
+@pytest.mark.asyncio
+async def test_openalex_short_page_keeps_reach_unknown_after_later_pages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = _fixture("credit_guarantee_firm_survival.json")
+    requested_pages: list[int] = []
+
+    async def _fake_read_url_text(url: str, *, headers: dict[str, str], timeout_s: float) -> str:
+        del headers, timeout_s
+        params = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        page_number = int(params["page"][0])
+        page_size = int(params["per-page"][0])
+        requested_pages.append(page_number)
+        rows = list(payload["results"])
+        page_rows = (
+            rows[:1]
+            if page_number == 1
+            else rows[(page_number - 1) * page_size : page_number * page_size]
+        )
+        return json.dumps(
+            {
+                "meta": {"count": 5, "page": page_number, "per_page": page_size},
+                "results": page_rows,
+            }
+        )
+
+    monkeypatch.setattr("polisyos.scholar.search.providers._read_url_text", _fake_read_url_text)
+    provider = OpenAlexWorksProvider(endpoint="https://openalex.test/works")
+    page = await provider.search_with_works(
+        "policy effects",
+        constraints=SearchConstraints(source_types=["academic"]),
+        max_results=2,
+        timeout_s=5,
+    )
+    assert page.search_reach == "unknown"
+    assert page.next_cursor == "openalex.page.v4:2:2:5:unknown"
+
+    page = await provider.search_with_works(
+        "policy effects",
+        constraints=SearchConstraints(source_types=["academic"]),
+        max_results=2,
+        timeout_s=5,
+        cursor=page.next_cursor,
+    )
+    assert page.search_reach == "unknown"
+    assert page.next_cursor == "openalex.page.v4:3:2:5:unknown"
+
+    page = await provider.search_with_works(
+        "policy effects",
+        constraints=SearchConstraints(source_types=["academic"]),
+        max_results=2,
+        timeout_s=5,
+        cursor=page.next_cursor,
+    )
+    assert requested_pages == [1, 2, 3]
+    assert page.search_reach == "unknown"
+    assert page.next_cursor is None
+
+
+@pytest.mark.asyncio
 async def test_openalex_no_hit_query_records_trace_and_frontier(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -125,6 +407,7 @@ async def test_openalex_no_hit_query_records_trace_and_frontier(
         constraints=SearchConstraints(source_types=["academic"]),
         budgets=SearchBudgetControls(
             max_search_queries=1,
+            search_page_size=5,
             max_fetch_pages=1,
             max_depth=0,
             max_wall_time_s=5,

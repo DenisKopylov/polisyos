@@ -145,6 +145,10 @@ class CatalogCandidatePage:
     def __post_init__(self) -> None:
         if self.next_cursor is not None and self.results_reach == "complete":
             raise ValueError("complete_catalog_candidate_page_cannot_have_cursor")
+        if self.search_reach != "complete" and self.results_reach == "complete":
+            raise ValueError("incomplete_catalog_search_cannot_have_complete_results")
+        if self.page_offset > 0 and self.results_reach == "complete":
+            raise ValueError("catalog_candidate_suffix_cannot_be_complete")
 
 
 @dataclass(frozen=True, slots=True)

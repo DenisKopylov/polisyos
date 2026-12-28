@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import copy
+import hashlib
 import json
 import socket
 from types import SimpleNamespace
@@ -22,6 +24,10 @@ from polisyos.core.canon import CanonSpec, from_canonical_bytes
 from polisyos.core.contracts import BoundedLivenessConfig
 from polisyos.scholar import build_scholar_academic_evidence_report_from_web_bundle
 from polisyos.scholar.api import ScholarService
+from polisyos.scholar.search import (
+    MAX_PROVIDER_SEARCH_CURSOR_CHARS,
+    MAX_PUBLIC_SEARCH_CURSOR_CHARS,
+)
 from polisyos.scholar.search.jobs import DeepResearchJobManager
 from polisyos.scholar.search.models import (
     FetchResult,
@@ -40,6 +46,7 @@ from polisyos.scholar.search.models import (
 from polisyos.scholar.search.providers import (
     OpenAlexWorksProvider,
     ProviderFailoverPolicy,
+    ProviderSearchPage,
 )
 from polisyos.scholar.search.service import ScholarDeepSearchService
 from polisyos.scholar_requirement import ScholarSupportRequirementCompiler
@@ -238,6 +245,440 @@ async def test_deep_search_builds_citation_ready_bundle(monkeypatch, tmp_path):
     }
     assert any(source.domain in {"agency.gov", "journal.edu"} for source in bundle.sources)
     assert str(ref.artifact_id).startswith("sha256:")
+
+
+@pytest.mark.asyncio
+async def test_provider_pages_resume_after_failure_and_reach_late_deciding_source(
+    monkeypatch,
+    tmp_path,
+):
+    async def _fetch_paged(url, **kwargs):
+        if url.endswith("late-decisive-source"):
+            return FetchResult(
+                url=url,
+                final_url=url,
+                title="Late decisive source",
+                text="The policy changed the measured outcome.",
+                content_type="text/html",
+                status="ok",
+                content_sha256="hash-late-decision",
+                source_type=kwargs["source_type_hint"],
+            )
+        return await _fake_fetch_open_page(url, **kwargs)
+
+    monkeypatch.setattr("polisyos.scholar.search.service.fetch_open_page", _fetch_paged)
+
+    class _PagedProvider:
+        name = "paged"
+
+        def __init__(self) -> None:
+            self.calls: list[str | None] = []
+            self.failed_page_two = False
+
+        async def search_page(
+            self,
+            query,
+            *,
+            constraints,
+            max_results,
+            timeout_s,
+            cursor,
+        ):
+            del constraints, timeout_s
+            assert max_results == 2
+            self.calls.append(cursor)
+            if cursor is None:
+                return ProviderSearchPage(
+                    hits=(
+                        WebSearchHit(
+                            url="https://agency.gov/page-one-a",
+                            provider=self.name,
+                            query=query,
+                            rank=1,
+                        ),
+                        WebSearchHit(
+                            url="https://journal.edu/page-one-b",
+                            provider=self.name,
+                            query=query,
+                            rank=2,
+                        ),
+                    ),
+                    next_cursor="page-two",
+                    search_reach="partial",
+                )
+            if cursor == "page-two":
+                if not self.failed_page_two:
+                    self.failed_page_two = True
+                    raise RuntimeError("temporary page failure")
+                return ProviderSearchPage(
+                    hits=(),
+                    next_cursor="page-three",
+                    search_reach="partial",
+                )
+            if cursor == "page-three":
+                return ProviderSearchPage(
+                    hits=(
+                        WebSearchHit(
+                            url="https://agency.gov/late-decisive-source",
+                            title="Late decisive source",
+                            snippet="The policy changed the measured outcome.",
+                            provider=self.name,
+                            query=query,
+                            rank=1,
+                        ),
+                    ),
+                    search_reach="complete",
+                )
+            raise AssertionError(f"unexpected continuation: {cursor}")
+
+    provider = _PagedProvider()
+    service = ScholarDeepSearchService(
+        provider_policy=ProviderFailoverPolicy([provider]),
+        cas=FileSystemCAS(tmp_path / "paged-search-cas"),
+    )
+    graph = QueryGraph(
+        brief=ResearchBrief(question="policy effect"),
+        nodes=[QueryNode(node_id="q-page", query="policy effect", perspective="root")],
+        root_node_ids=["q-page"],
+    )
+    budgets = SearchBudgetControls(
+        max_search_queries=1,
+        max_search_pages=3,
+        search_page_size=2,
+        max_fetch_pages=8,
+        max_depth=0,
+        max_wall_time_s=30,
+    )
+
+    partial = await service.deep_search(
+        brief=graph.brief,
+        query_graph=graph,
+        claim_texts=["The policy changed the measured outcome."],
+        budgets=budgets,
+    )
+
+    node = partial.query_graph.nodes[0]
+    assert provider.calls == [None, "page-two", "page-two"]
+    assert partial.partial
+    assert partial.search_reach == "partial"
+    assert node.status == "pending"
+    assert node.search_page_cursor == "page-three"
+    assert node.search_page_size == 2
+    assert node.search_reach == "partial"
+    assert [trace.page_index for trace in partial.query_traces] == [0, 1, 2]
+    assert partial.query_traces[1].continuation_in == "page-two"
+    assert partial.query_traces[1].continuation_out == "page-two"
+    assert not partial.no_hit_frontier
+
+    broken_node = node.model_dump(mode="python")
+    broken_node["search_page_cursor"] = None
+    with pytest.raises(ValidationError, match="partial_query_search_requires_continuation"):
+        QueryNode.model_validate(broken_node)
+
+    changed_page_budget = budgets.model_copy(update={"search_page_size": 3})
+    with pytest.raises(ValueError, match="search resume page size changed"):
+        await service.deep_search(
+            brief=partial.brief,
+            claim_texts=["The policy changed the measured outcome."],
+            resume_bundle=partial,
+            budgets=changed_page_budget,
+        )
+    assert provider.calls[-1] == "page-two"
+
+    resumed = await service.deep_search(
+        brief=partial.brief,
+        claim_texts=["The policy changed the measured outcome."],
+        resume_bundle=partial,
+        budgets=budgets,
+    )
+
+    assert provider.calls[-1] == "page-three"
+    assert resumed.search_reach == "complete"
+    assert not resumed.partial
+    assert resumed.query_graph.nodes[0].status == "searched"
+    assert resumed.query_graph.nodes[0].search_page_cursor is None
+    assert resumed.query_graph.nodes[0].hit_count == 3
+    assert [trace.page_index for trace in resumed.query_traces] == [0, 1, 2, 3]
+    late_sources = [
+        source for source in resumed.sources if str(source.url).endswith("late-decisive-source")
+    ]
+    assert len(late_sources) == 1
+    late_snippet_ids = {
+        snippet.snippet_id
+        for snippet in resumed.snippets
+        if snippet.source_id == late_sources[0].source_id
+    }
+    assert late_snippet_ids & set(resumed.claim_supports[0].snippet_ids)
+    assert late_sources[0].source_id in resumed.claim_supports[0].source_ids
+    assert not any(note.startswith("stopped:") for note in resumed.uncertainty_notes)
+
+
+@pytest.mark.asyncio
+async def test_deep_search_stops_cursor_cycle_across_resumed_pages(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    class _CyclingPageProvider:
+        name = "cycling-pages"
+
+        def __init__(self) -> None:
+            self.calls: list[str | None] = []
+
+        async def search_page(
+            self,
+            query,
+            *,
+            constraints,
+            max_results,
+            timeout_s,
+            cursor,
+        ):
+            del constraints, max_results, timeout_s
+            self.calls.append(cursor)
+            next_cursor = {
+                None: "cycle-a",
+                "cycle-a": "cycle-b",
+                "cycle-b": "cycle-a",
+            }[cursor]
+            return ProviderSearchPage(
+                hits=(
+                    WebSearchHit(
+                        url="https://agency.gov/repeated-result",
+                        title="Policy evidence",
+                        snippet="The policy changed the measured outcome.",
+                        provider=self.name,
+                        query=query,
+                        rank=1,
+                    ),
+                ),
+                next_cursor=next_cursor,
+                search_reach="partial",
+            )
+
+    async def _fake_fetch_open_page(
+        url,
+        *,
+        constraints,
+        cache,
+        timeout_s,
+        user_agent,
+        max_bytes,
+        source_type_hint,
+    ):
+        del constraints, cache, timeout_s, user_agent, max_bytes
+        return FetchResult(
+            url=url,
+            final_url=url,
+            title="Policy evidence",
+            text="The policy changed the measured outcome.",
+            content_type="text/html",
+            status="ok",
+            content_sha256="cursor-cycle-page",
+            source_type=source_type_hint,
+        )
+
+    monkeypatch.setattr("polisyos.scholar.search.service.fetch_open_page", _fake_fetch_open_page)
+    provider = _CyclingPageProvider()
+    service = ScholarDeepSearchService(
+        provider_policy=ProviderFailoverPolicy([provider]),
+        cas=FileSystemCAS(tmp_path / "cycle-search-cas"),
+    )
+    graph = QueryGraph(
+        brief=ResearchBrief(question="policy effect"),
+        nodes=[QueryNode(node_id="q-cycle", query="policy effect", perspective="root")],
+        root_node_ids=["q-cycle"],
+    )
+    budgets = SearchBudgetControls(
+        max_search_queries=1,
+        max_search_pages=1,
+        search_page_size=2,
+        max_fetch_pages=8,
+        max_depth=0,
+        max_wall_time_s=30,
+    )
+
+    bundle = await service.deep_search(
+        brief=graph.brief,
+        query_graph=graph,
+        claim_texts=["The policy changed the measured outcome."],
+        budgets=budgets,
+    )
+    bundle = await service.deep_search(
+        brief=bundle.brief,
+        claim_texts=["The policy changed the measured outcome."],
+        resume_bundle=bundle,
+        budgets=budgets,
+    )
+    bundle = await service.deep_search(
+        brief=bundle.brief,
+        claim_texts=["The policy changed the measured outcome."],
+        resume_bundle=bundle,
+        budgets=budgets,
+    )
+
+    node = bundle.query_graph.nodes[0]
+    assert provider.calls == [None, "cycle-a", "cycle-b"]
+    assert node.hit_count == 3
+    assert node.search_page_cursor is None
+    assert node.search_reach == "unknown"
+    assert node.status == "searched"
+    assert [trace.page_index for trace in bundle.query_traces] == [0, 1, 2]
+    assert [trace.continuation_out for trace in bundle.query_traces] == [
+        "cycle-a",
+        "cycle-b",
+        None,
+    ]
+    assert bundle.query_traces[-1].search_reach == "unknown"
+    assert "search_continuation_cycle_detected" in bundle.uncertainty_notes
+
+    resumed = await service.deep_search(
+        brief=bundle.brief,
+        claim_texts=["The policy changed the measured outcome."],
+        resume_bundle=bundle,
+        budgets=budgets,
+    )
+    assert provider.calls == [None, "cycle-a", "cycle-b"]
+    assert resumed.query_graph.nodes[0].hit_count == 3
+    assert len(resumed.query_traces) == 3
+
+
+@pytest.mark.asyncio
+async def test_public_search_cursor_binds_provider_query_constraints_and_page_size() -> None:
+    class _PublicPagedProvider:
+        name = "public-paged"
+
+        async def search_page(
+            self,
+            query,
+            *,
+            constraints,
+            max_results,
+            timeout_s,
+            cursor,
+        ):
+            del constraints, max_results, timeout_s
+            if cursor is None:
+                return ProviderSearchPage(
+                    hits=(
+                        WebSearchHit(
+                            url="https://research.example/report",
+                            provider=self.name,
+                            query=query,
+                            rank=1,
+                        ),
+                    ),
+                    next_cursor="page-2",
+                    search_reach="partial",
+                )
+            assert cursor == "page-2"
+            return ProviderSearchPage(hits=(), search_reach="complete")
+
+    service = ScholarDeepSearchService(
+        provider_policy=ProviderFailoverPolicy([_PublicPagedProvider()])
+    )
+    first = await service.scholar_web_search(
+        query="policy evidence",
+        max_results=2,
+        allowed_domains=["research.example"],
+    )
+    cursor = first["next_cursor"]
+    assert first["search_reach"] == "partial"
+    assert isinstance(cursor, str)
+
+    with pytest.raises(ValueError, match="cursor_invalid"):
+        await service.scholar_web_search(
+            query="policy evidence",
+            max_results=2,
+            cursor="x" * (MAX_PUBLIC_SEARCH_CURSOR_CHARS + 1),
+            allowed_domains=["research.example"],
+        )
+    constraints = SearchConstraints(allowed_domains=["research.example"])
+    with pytest.raises(ValueError, match="provider_search_cursor_invalid"):
+        service_module._encode_public_search_cursor(
+            provider_cursor="p" * (MAX_PROVIDER_SEARCH_CURSOR_CHARS + 1),
+            query="policy evidence",
+            constraints=constraints,
+            page_size=2,
+            provider_name="public-paged",
+        )
+    wrapped_provider_payload = {
+        "version": "scholar.search_cursor.v1",
+        "query_sha256": hashlib.sha256(b"policy evidence").hexdigest(),
+        "constraints_sha256": service_module._search_constraints_digest(constraints),
+        "page_size": 2,
+        "provider": "public-paged",
+        "provider_cursor": "p" * (MAX_PROVIDER_SEARCH_CURSOR_CHARS + 1),
+    }
+    wrapped_provider_cursor = (
+        base64.urlsafe_b64encode(
+            json.dumps(wrapped_provider_payload, sort_keys=True, separators=(",", ":")).encode()
+        )
+        .decode()
+        .rstrip("=")
+    )
+    assert len(wrapped_provider_cursor) <= MAX_PUBLIC_SEARCH_CURSOR_CHARS
+    with pytest.raises(ValueError, match="cursor_invalid"):
+        await service.scholar_web_search(
+            query="policy evidence",
+            max_results=2,
+            cursor=wrapped_provider_cursor,
+            allowed_domains=["research.example"],
+        )
+
+    with pytest.raises(ValueError, match="cursor_query_changed"):
+        await service.scholar_web_search(query="different query", max_results=2, cursor=cursor)
+    with pytest.raises(ValueError, match="cursor_constraints_changed"):
+        await service.scholar_web_search(
+            query="policy evidence",
+            max_results=2,
+            cursor=cursor,
+            allowed_domains=["other.example"],
+        )
+    with pytest.raises(ValueError, match="cursor_page_size_changed"):
+        await service.scholar_web_search(
+            query="policy evidence",
+            max_results=3,
+            cursor=cursor,
+            allowed_domains=["research.example"],
+        )
+    with pytest.raises(ValueError, match="cursor_provider_changed"):
+        await service.scholar_web_search(
+            query="policy evidence",
+            max_results=2,
+            cursor=cursor,
+            provider_name="other-provider",
+            allowed_domains=["research.example"],
+        )
+
+    second = await service.scholar_web_search(
+        query="policy evidence",
+        max_results=2,
+        cursor=cursor,
+        allowed_domains=["research.example"],
+    )
+    assert second["search_reach"] == "complete"
+    assert second["next_cursor"] is None
+
+
+def test_provider_cursor_limit_is_shared_with_persisted_query_contracts() -> None:
+    with pytest.raises(ValueError, match="provider_search_cursor_invalid"):
+        ProviderSearchPage(
+            hits=(),
+            next_cursor="p" * (MAX_PROVIDER_SEARCH_CURSOR_CHARS + 1),
+            search_reach="partial",
+        )
+    with pytest.raises(ValidationError):
+        QueryNode(
+            node_id="oversized-cursor",
+            query="policy evidence",
+            perspective="root",
+            provider="openalex",
+            status="pending",
+            search_reach="partial",
+            search_page_cursor="p" * (MAX_PROVIDER_SEARCH_CURSOR_CHARS + 1),
+            search_page_cursor_query_sha256=hashlib.sha256(b"policy evidence").hexdigest(),
+            search_page_size=10,
+        )
 
 
 @pytest.mark.asyncio
@@ -755,6 +1196,20 @@ def test_web_evidence_bundle_attempt_schema_is_backward_explicit(round_trip):
             )
 
 
+def test_query_trace_preserves_unknown_reach_with_resumable_cursor() -> None:
+    trace = SearchQueryTrace(
+        query_node_id="q0",
+        query="unstable provider population",
+        perspective="root",
+        provider="openalex",
+        continuation_out="openalex.page.v3:2:unknown:unknown",
+        search_reach="unknown",
+    )
+
+    assert trace.search_reach == "unknown"
+    assert trace.continuation_out == "openalex.page.v3:2:unknown:unknown"
+
+
 @pytest.mark.asyncio
 async def test_deep_search_persists_safe_provider_error_aggregate_and_rejects_tampering(
     monkeypatch,
@@ -1154,10 +1609,14 @@ async def test_deep_search_final_batch_preserves_deadline_and_allowed_failover(
         assert fetch_calls == []
         assert bundle.sources == []
         assert bundle.partial
-        assert bundle.uncertainty_notes == ["stopped:max_wall_time_s"]
+        assert bundle.uncertainty_notes == [
+            "search_coverage_not_established",
+            "stopped:max_wall_time_s",
+        ]
         assert [item.provider for item in bundle.query_traces[0].provider_attempts] == ["first"]
         assert bundle.query_traces[0].error is None
-        assert bundle.no_hit_frontier[0].reason == "provider_returned_no_hits"
+        assert bundle.no_hit_frontier[0].reason == "search_coverage_not_established"
+        assert bundle.no_hit_frontier[0].search_reach == "unknown"
 
 
 @pytest.mark.asyncio
@@ -1193,7 +1652,10 @@ async def test_deep_search_deadline_after_only_provider_is_still_partial(monkeyp
     )
     assert calls == [1.0]
     assert bundle.partial
-    assert bundle.uncertainty_notes == ["stopped:max_wall_time_s"]
+    assert bundle.uncertainty_notes == [
+        "search_coverage_not_established",
+        "stopped:max_wall_time_s",
+    ]
     assert bundle.query_traces[0].provider_attempts[0].provider == "only"
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import urllib.parse
 
 import pytest
 
@@ -14,6 +15,7 @@ from polisyos.scholar.search.providers import (
     BraveSearchProvider,
     DuckDuckGoHtmlSearchProvider,
     ProviderFailoverPolicy,
+    ProviderSearchPage,
     WikipediaOpenSearchProvider,
 )
 
@@ -108,6 +110,88 @@ async def test_provider_failover_policy_continues_after_empty_response():
 
 
 @pytest.mark.asyncio
+async def test_provider_failover_does_not_upgrade_mixed_empty_page_coverage() -> None:
+    class _EmptyPageProvider:
+        def __init__(self, name: str, reach: str) -> None:
+            self.name = name
+            self._reach = reach
+
+        async def search_page(
+            self,
+            query,
+            *,
+            constraints,
+            max_results,
+            timeout_s,
+            cursor=None,
+        ) -> ProviderSearchPage:
+            del query, constraints, max_results, timeout_s, cursor
+            return ProviderSearchPage(hits=(), search_reach=self._reach)  # type: ignore[arg-type]
+
+    policy = ProviderFailoverPolicy(
+        [
+            _EmptyPageProvider("unknown-empty", "unknown"),
+            _EmptyPageProvider("complete-empty", "complete"),
+        ]
+    )
+
+    result = await policy.search_page_with_attempts(
+        "policy effects",
+        constraints=SearchConstraints(),
+        max_results=5,
+        timeout_s=5,
+    )
+
+    assert result.provider == "complete-empty"
+    assert result.hits == []
+    assert result.error is None
+    assert result.search_reach == "unknown"
+    assert [attempt.outcome for attempt in result.attempts] == [
+        "returned_no_hits",
+        "returned_no_hits",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_provider_page_rejects_nonadvancing_continuation_without_retry() -> None:
+    calls: list[str | None] = []
+
+    class _NonadvancingProvider:
+        name = "nonadvancing"
+
+        async def search_page(
+            self,
+            query,
+            *,
+            constraints,
+            max_results,
+            timeout_s,
+            cursor=None,
+        ) -> ProviderSearchPage:
+            del query, constraints, max_results, timeout_s
+            calls.append(cursor)
+            assert cursor == "page-two"
+            return ProviderSearchPage(hits=(), next_cursor=cursor, search_reach="partial")
+
+    result = await ProviderFailoverPolicy([_NonadvancingProvider()]).search_page_with_attempts(
+        "policy effects",
+        constraints=SearchConstraints(),
+        max_results=5,
+        timeout_s=5,
+        cursor="page-two",
+        provider_name="nonadvancing",
+    )
+
+    assert calls == ["page-two"]
+    assert result.error is not None
+    assert "provider_search_cursor_did_not_advance" in result.error
+    assert result.next_cursor is None
+    assert result.search_reach == "unknown"
+    assert len(result.attempts) == 1
+    assert result.attempts[0].error_type == "provider_contract_error"
+
+
+@pytest.mark.asyncio
 async def test_duckduckgo_html_provider_parses_and_filters(monkeypatch):
     async def _fake_read_url_text(url, *, headers, timeout_s):
         del url, headers, timeout_s
@@ -170,6 +254,52 @@ async def test_wikipedia_provider_parses_results(monkeypatch):
     assert hits[0].title == "Minimum wage"
     assert "Labor policy" in hits[0].snippet
     assert str(hits[0].url) == "https://en.wikipedia.org/wiki/Minimum_wage"
+
+
+@pytest.mark.asyncio
+async def test_wikipedia_search_preserves_and_resumes_api_continuation(monkeypatch):
+    requested: list[dict[str, list[str]]] = []
+    responses = [
+        {
+            "continue": {"sroffset": 2, "continue": "-||"},
+            "query": {"search": [{"pageid": 42, "title": "First page"}]},
+        },
+        {"query": {"search": [{"pageid": 43, "title": "Second page"}]}},
+    ]
+
+    async def _fake_read_url_text(url, *, headers, timeout_s):
+        del headers, timeout_s
+        requested.append(urllib.parse.parse_qs(urllib.parse.urlparse(url).query))
+        return json.dumps(responses[len(requested) - 1])
+
+    monkeypatch.setattr(
+        "polisyos.scholar.search.providers._read_url_text",
+        _fake_read_url_text,
+    )
+    policy = ProviderFailoverPolicy(
+        [WikipediaOpenSearchProvider(endpoint="https://wiki.test/api.php")]
+    )
+
+    first = await policy.search_page_with_attempts(
+        "policy effects",
+        constraints=SearchConstraints(),
+        max_results=2,
+    )
+    second = await policy.search_page_with_attempts(
+        "policy effects",
+        constraints=SearchConstraints(),
+        max_results=2,
+        cursor=first.next_cursor,
+        provider_name=first.provider,
+    )
+
+    assert first.search_reach == "partial"
+    assert first.next_cursor is not None
+    assert requested[1]["sroffset"] == ["2"]
+    assert requested[1]["continue"] == ["-||"]
+    assert second.search_reach == "complete"
+    assert second.next_cursor is None
+    assert second.hits[0].title == "Second page"
 
 
 @pytest.mark.asyncio

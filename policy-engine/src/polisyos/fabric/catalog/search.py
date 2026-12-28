@@ -98,6 +98,15 @@ class SearchResponse:
     catalog_scope: Literal["provided_contracts"] = "provided_contracts"
     coverage_scope: Literal["none", "exact_alias", "semantic", "lexical"] = "none"
 
+    def __post_init__(self) -> None:
+        """Reject a page that claims the full set after a continuation."""
+        if self.next_cursor is not None and self.results_reach == "complete":
+            raise ValueError("complete_metric_search_page_cannot_have_cursor")
+        if self.search_reach != "complete" and self.results_reach == "complete":
+            raise ValueError("incomplete_metric_search_cannot_have_complete_results")
+        if self.page_offset > 0 and self.results_reach == "complete":
+            raise ValueError("metric_search_suffix_cannot_be_complete")
+
     @property
     def best_match(self) -> SearchResult | None:
         """Return the highest-confidence result, if any."""

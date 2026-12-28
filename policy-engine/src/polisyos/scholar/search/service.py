@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
+import json
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
@@ -21,6 +24,10 @@ from polisyos.scholar.search.fetcher import (
     fetch_and_find_in_page,
     fetch_open_page,
     local_source_key_from_url_and_content,
+)
+from polisyos.scholar.search.limits import (
+    MAX_PROVIDER_SEARCH_CURSOR_CHARS,
+    MAX_PUBLIC_SEARCH_CURSOR_CHARS,
 )
 from polisyos.scholar.search.models import (
     ClaimSupportLink,
@@ -125,6 +132,8 @@ class ScholarDeepSearchService:
         *,
         query: str,
         max_results: int = 10,
+        cursor: str | None = None,
+        provider_name: str | None = None,
         allowed_domains: list[str] | None = None,
         blocked_domains: list[str] | None = None,
         source_types: list[str] | None = None,
@@ -141,17 +150,44 @@ class ScholarDeepSearchService:
             locale=locale,
             user_location=user_location,
         )
-        provider_name, hits, error = await self._provider_policy.search(
+        if type(max_results) is not int or max_results < 1:
+            raise ValueError("scholar_search_page_size_must_be_positive")
+        provider_cursor = None
+        if cursor is not None:
+            provider_name, provider_cursor = _decode_public_search_cursor(
+                cursor,
+                query=query,
+                constraints=constraints,
+                page_size=max_results,
+                provider_name=provider_name,
+            )
+        page = await self._provider_policy.search_page_with_attempts(
             query,
             constraints=constraints,
             max_results=max_results,
             timeout_s=self._search_timeout_s,
+            cursor=provider_cursor,
+            provider_name=provider_name,
         )
-        scored = [hit.model_copy(update={"score": score_search_hit(hit)}) for hit in hits]
+        scored = [hit.model_copy(update={"score": score_search_hit(hit)}) for hit in page.hits]
+        next_cursor = (
+            _encode_public_search_cursor(
+                provider_cursor=page.next_cursor,
+                query=query,
+                constraints=constraints,
+                page_size=max_results,
+                provider_name=page.provider,
+            )
+            if page.next_cursor is not None
+            else None
+        )
         return {
-            "provider": provider_name,
+            "provider": page.provider,
             "query": query,
-            "error": error,
+            "error": page.error,
+            "search_reach": page.search_reach,
+            "next_cursor": next_cursor,
+            "provider_attempts": [attempt.model_dump(mode="json") for attempt in page.attempts],
             "results": [hit.model_dump(mode="json") for hit in scored],
         }
 
@@ -333,7 +369,7 @@ class ScholarDeepSearchService:
                 for node in graph.nodes
             ):
                 raise ValueError("query graph claim context mismatch; rebuild the query graph")
-        query_result_limit = max(5, min(search_budgets.max_fetch_pages, 20))
+        query_result_limit = search_budgets.search_page_size
         graph = bind_query_graph_replay_context(
             graph,
             constraints=active_constraints,
@@ -352,6 +388,13 @@ class ScholarDeepSearchService:
             )
         )
         if resume_bundle is not None:
+            # Retryable run-level stop reasons describe the previous invocation.
+            # Recompute them from this invocation instead of carrying stale limits
+            # forward after a successful continuation.
+            bundle.partial = False
+            bundle.uncertainty_notes = [
+                note for note in bundle.uncertainty_notes if not note.startswith("stopped:")
+            ]
             if bundle.brief != active_brief:
                 raise ValueError("search resume brief changed; start a new bundle")
             if scholar_requirements:
@@ -393,7 +436,10 @@ class ScholarDeepSearchService:
         source_by_id = {source.source_id: source for source in bundle.sources}
         snippet_by_id = {snippet.snippet_id: snippet for snippet in bundle.snippets}
         fetch_semaphore = asyncio.Semaphore(search_budgets.max_parallel_fetches)
-        searched_queries = len(bundle.query_traces)
+        searched_query_ids = {trace.query_node_id for trace in bundle.query_traces}
+        # Page budgets apply per invocation so a checkpoint can continue with the
+        # same declared profile. Query cardinality remains cumulative in the bundle.
+        searched_pages = 0
 
         await _emit_progress(
             progress_callback,
@@ -408,8 +454,15 @@ class ScholarDeepSearchService:
 
         queue = [node.node_id for node in bundle.query_graph.nodes if node.status == "pending"]
         while queue:
-            if searched_queries >= search_budgets.max_search_queries:
+            can_continue_existing = any(node_id in searched_query_ids for node_id in queue)
+            if (
+                len(searched_query_ids) >= search_budgets.max_search_queries
+                and not can_continue_existing
+            ):
                 bundle.uncertainty_notes.append("stopped:max_search_queries")
+                break
+            if searched_pages >= search_budgets.max_search_pages:
+                bundle.uncertainty_notes.append("stopped:max_search_pages")
                 break
             if len(source_by_id) >= search_budgets.max_fetch_pages:
                 bundle.uncertainty_notes.append("stopped:max_fetch_pages")
@@ -419,20 +472,35 @@ class ScholarDeepSearchService:
                 bundle.uncertainty_notes.append("stopped:max_wall_time_s")
                 break
 
-            remaining_query_budget = search_budgets.max_search_queries - searched_queries
+            remaining_page_budget = search_budgets.max_search_pages - searched_pages
             batch_size = min(
                 max(1, search_budgets.max_parallel_queries),
-                max(1, remaining_query_budget),
+                max(1, remaining_page_budget),
                 len(queue),
             )
             batch_nodes: list[QueryNode] = []
-            while queue and len(batch_nodes) < batch_size:
+            scan_budget = len(queue)
+            scanned = 0
+            while queue and len(batch_nodes) < batch_size and scanned < scan_budget:
                 node = bundle.query_graph.node_by_id(queue.pop(0))
+                scanned += 1
                 if node.status in {"pending", "expanded"}:
+                    if (
+                        node.node_id not in searched_query_ids
+                        and len(searched_query_ids) + len(batch_nodes)
+                        >= search_budgets.max_search_queries
+                    ):
+                        queue.append(node.node_id)
+                        continue
                     batch_nodes.append(node)
             if not batch_nodes:
                 continue
 
+            if any(
+                node.search_page_cursor is not None and node.search_page_size != query_result_limit
+                for node in batch_nodes
+            ):
+                raise ValueError("search resume page size changed; start a new bundle")
             bind_query_graph_replay_context(
                 bundle.query_graph,
                 constraints=active_constraints,
@@ -441,12 +509,16 @@ class ScholarDeepSearchService:
             )
             search_results = await asyncio.gather(
                 *[
-                    self._provider_policy.search_with_attempts(
+                    self._provider_policy.search_page_with_attempts(
                         node.query,
                         constraints=active_constraints,
                         max_results=query_result_limit,
                         timeout_s=self._search_timeout_s,
                         deadline=deadline,
+                        cursor=node.search_page_cursor,
+                        provider_name=(
+                            node.provider if node.search_page_cursor is not None else None
+                        ),
                     )
                     for node in batch_nodes
                 ]
@@ -454,9 +526,12 @@ class ScholarDeepSearchService:
 
             fetch_specs: list[tuple[WebSearchHit, QueryNode]] = []
             batch_seen_urls: set[str] = set()
-            for node, (provider_name, hits, error, provider_attempts) in zip(
-                batch_nodes, search_results, strict=False
-            ):
+            for node, page_result in zip(batch_nodes, search_results, strict=False):
+                provider_name = page_result.provider
+                hits = page_result.hits
+                error = page_result.error
+                provider_attempts = page_result.attempts
+                continuation_in = node.search_page_cursor
                 if error == "stopped:max_wall_time_s":
                     bundle.partial = True
                     bundle.uncertainty_notes.append("stopped:max_wall_time_s")
@@ -464,6 +539,27 @@ class ScholarDeepSearchService:
                     # A queued query can lose its budget before its first actual call.
                     # Leave it pending instead of fabricating a search/no-hit observation.
                     continue
+                page_next_cursor = page_result.next_cursor
+                page_reach = page_result.search_reach
+                consumed_cursors = {
+                    trace.continuation_in
+                    for trace in bundle.query_traces
+                    if trace.query_node_id == node.node_id
+                    and trace.continuation_in is not None
+                    and trace.error is None
+                }
+                if (
+                    error is None
+                    and page_next_cursor is not None
+                    and page_next_cursor in consumed_cursors
+                ):
+                    # The provider has returned to a continuation already used
+                    # successfully by this query. Stop before another request can
+                    # repeat pages or inflate the cumulative hit count.
+                    page_next_cursor = None
+                    page_reach = "unknown"
+                    if "search_continuation_cycle_detected" not in bundle.uncertainty_notes:
+                        bundle.uncertainty_notes.append("search_continuation_cycle_detected")
                 persisted_error = (
                     None
                     if hits
@@ -473,8 +569,22 @@ class ScholarDeepSearchService:
                     )
                 )
                 node.provider = provider_name
-                node.hit_count = len(hits)
-                node.status = "failed" if persisted_error and not hits else "searched"
+                node.hit_count += len(hits)
+                node.search_page_cursor = page_next_cursor
+                node.search_page_cursor_query_sha256 = (
+                    hashlib.sha256(node.query.encode("utf-8")).hexdigest()
+                    if page_next_cursor is not None
+                    else None
+                )
+                node.search_page_size = query_result_limit if page_next_cursor is not None else None
+                node.search_reach = page_reach
+                node.status = (
+                    "pending"
+                    if page_next_cursor is not None or (persisted_error and continuation_in)
+                    else "failed"
+                    if persisted_error and not hits
+                    else "searched"
+                )
                 query_trace = SearchQueryTrace(
                     query_node_id=node.node_id,
                     query=node.query,
@@ -484,27 +594,46 @@ class ScholarDeepSearchService:
                     error=persisted_error,
                     provider_attempts=provider_attempts,
                     replay_context=node.replay_context,
+                    page_index=node.search_page_index,
+                    continuation_in=continuation_in,
+                    continuation_out=page_next_cursor,
+                    search_reach=page_reach,
                 )
                 bundle.query_traces.append(query_trace)
-                if not hits:
+                node.search_page_index += 1
+                searched_pages += 1
+                searched_query_ids.add(node.node_id)
+                if (
+                    not hits
+                    and node.hit_count == 0
+                    and (page_next_cursor is None or persisted_error is not None)
+                ):
+                    final_attempt = provider_attempts[-1]
+                    if persisted_error:
+                        frontier_reason = "provider_error_no_hits"
+                    elif final_attempt.outcome == "all_candidates_filtered":
+                        frontier_reason = "all_candidates_filtered"
+                    elif page_reach == "complete":
+                        frontier_reason = "provider_returned_no_hits"
+                    else:
+                        frontier_reason = "search_coverage_not_established"
                     frontier = NoHitFrontierRecord(
                         query_node_id=node.node_id,
                         query=node.query,
                         perspective=node.perspective,
                         provider=provider_name,
-                        reason=(
-                            "provider_error_no_hits"
-                            if persisted_error
-                            else "provider_returned_no_hits"
-                        ),
+                        reason=frontier_reason,
+                        search_reach=page_reach,
+                        page_index=query_trace.page_index,
                         searched_at=query_trace.searched_at,
                         error=persisted_error,
                     )
                     bundle.no_hit_frontier.append(frontier)
-                    if self._no_hit_recorder is not None:
+                    if self._no_hit_recorder is not None and frontier_reason in {
+                        "provider_returned_no_hits",
+                        "provider_error_no_hits",
+                    }:
                         self._no_hit_recorder(query_trace, frontier)
-                searched_queries += 1
-
                 candidates = [
                     hit.model_copy(update={"score": score_search_hit(hit)})
                     for hit in hits
@@ -573,10 +702,29 @@ class ScholarDeepSearchService:
                 break
 
             for node in batch_nodes:
+                if node.search_page_cursor is not None:
+                    queue.append(node.node_id)
+                    await _emit_progress(
+                        progress_callback,
+                        ResearchProgressEvent(
+                            job_id=bundle.bundle_id,
+                            phase="search",
+                            message=f"continued {node.query}",
+                            progress=min(
+                                0.98,
+                                0.05
+                                + len(searched_query_ids)
+                                / max(len(bundle.query_graph.nodes), 1)
+                                * 0.9,
+                            ),
+                        ),
+                        bundle,
+                    )
+                    continue
                 if (
                     node.hit_count < 2
                     and node.depth < search_budgets.max_depth
-                    and searched_queries < search_budgets.max_search_queries
+                    and len(searched_query_ids) < search_budgets.max_search_queries
                 ):
                     children = apply_adaptive_query_reformulation(
                         bundle.query_graph,
@@ -640,11 +788,23 @@ class ScholarDeepSearchService:
             requirement_specs=scholar_requirements,
         )
         bundle.schema_version = "1.2"
-        bundle = bundle._validated_schema_1_2_candidate()
-        bundle.uncertainty_notes = sorted(dict.fromkeys(bundle.uncertainty_notes))
         bundle.partial = bundle.partial or any(
             node.status == "pending" for node in bundle.query_graph.nodes
         )
+        nodes = bundle.query_graph.nodes
+        if any(node.status == "pending" or node.search_reach == "partial" for node in nodes):
+            bundle.search_reach = "partial"
+        elif nodes and all(
+            node.status in {"searched", "expanded"} and node.search_reach == "complete"
+            for node in nodes
+        ):
+            bundle.search_reach = "complete"
+        else:
+            bundle.search_reach = "unknown"
+        if bundle.search_reach == "unknown":
+            bundle.uncertainty_notes.append("search_coverage_not_established")
+        bundle = bundle._validated_schema_1_2_candidate()
+        bundle.uncertainty_notes = sorted(dict.fromkeys(bundle.uncertainty_notes))
         bundle.bundle_id = _bundle_id(
             bundle.brief, bundle.query_graph, bundle.sources, bundle.snippets
         )
@@ -984,6 +1144,94 @@ def _bundle_id(
     }
     digest = content_hash(repr(payload).encode("utf-8"))
     return f"webkb.{digest[:24]}"
+
+
+def _search_constraints_digest(constraints: SearchConstraints) -> str:
+    payload = json.dumps(
+        constraints.model_dump(mode="json", exclude_none=True),
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _encode_public_search_cursor(
+    *,
+    provider_cursor: str,
+    query: str,
+    constraints: SearchConstraints,
+    page_size: int,
+    provider_name: str,
+) -> str:
+    """Bind provider continuation to the exact public search request."""
+
+    if not provider_cursor or len(provider_cursor) > MAX_PROVIDER_SEARCH_CURSOR_CHARS:
+        raise ValueError("provider_search_cursor_invalid")
+    payload = {
+        "version": "scholar.search_cursor.v1",
+        "query_sha256": hashlib.sha256(query.encode("utf-8")).hexdigest(),
+        "constraints_sha256": _search_constraints_digest(constraints),
+        "page_size": page_size,
+        "provider": provider_name,
+        "provider_cursor": provider_cursor,
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    cursor = base64.urlsafe_b64encode(encoded).decode("ascii").rstrip("=")
+    if len(cursor) > MAX_PUBLIC_SEARCH_CURSOR_CHARS:
+        raise ValueError("scholar_search_cursor_too_large")
+    return cursor
+
+
+def _decode_public_search_cursor(
+    cursor: str,
+    *,
+    query: str,
+    constraints: SearchConstraints,
+    page_size: int,
+    provider_name: str | None,
+) -> tuple[str, str]:
+    """Reject provider cursors from a different query, filter, or page size."""
+
+    if not isinstance(cursor, str) or not cursor or len(cursor) > MAX_PUBLIC_SEARCH_CURSOR_CHARS:
+        raise ValueError("scholar_search_cursor_invalid")
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        raw = base64.b64decode(padded.encode("ascii"), altchars=b"-_", validate=True)
+        payload = json.loads(raw)
+    except (ValueError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError("scholar_search_cursor_invalid") from exc
+    expected_keys = {
+        "version",
+        "query_sha256",
+        "constraints_sha256",
+        "page_size",
+        "provider",
+        "provider_cursor",
+    }
+    if type(payload) is not dict or set(payload) != expected_keys:
+        raise ValueError("scholar_search_cursor_invalid")
+    if payload["version"] != "scholar.search_cursor.v1":
+        raise ValueError("scholar_search_cursor_version_unsupported")
+    if payload["query_sha256"] != hashlib.sha256(query.encode("utf-8")).hexdigest():
+        raise ValueError("scholar_search_cursor_query_changed")
+    if payload["constraints_sha256"] != _search_constraints_digest(constraints):
+        raise ValueError("scholar_search_cursor_constraints_changed")
+    if type(payload["page_size"]) is not int or payload["page_size"] != page_size:
+        raise ValueError("scholar_search_cursor_page_size_changed")
+    selected_provider = payload["provider"]
+    provider_cursor = payload["provider_cursor"]
+    if not isinstance(selected_provider, str) or not selected_provider:
+        raise ValueError("scholar_search_cursor_invalid")
+    if (
+        not isinstance(provider_cursor, str)
+        or not provider_cursor
+        or len(provider_cursor) > MAX_PROVIDER_SEARCH_CURSOR_CHARS
+    ):
+        raise ValueError("scholar_search_cursor_invalid")
+    if provider_name is not None and provider_name != selected_provider:
+        raise ValueError("scholar_search_cursor_provider_changed")
+    return selected_provider, provider_cursor
 
 
 __all__ = [

@@ -6,6 +6,7 @@ import hashlib
 import inspect
 from typing import Any
 
+from polisyos.scholar.search import MAX_PUBLIC_SEARCH_CURSOR_CHARS
 from polisyos.scholar.search.models import FetchSafetyEvent, SearchConstraints
 from polisyos.scholar.search.service import ScholarDeepSearchService
 from polisyos.scientist.evidence.safe_fetch import (
@@ -48,6 +49,12 @@ def build_scholar_search_tool_registry(
                         "minimum": 1,
                         "maximum": MAX_SEARCH_RESULTS,
                     },
+                    "cursor": {
+                        "type": ["string", "null"],
+                        "minLength": 1,
+                        "maxLength": MAX_PUBLIC_SEARCH_CURSOR_CHARS,
+                    },
+                    "provider": {"type": ["string", "null"], "minLength": 1, "maxLength": 128},
                     "allowed_domains": {
                         "type": "array",
                         "items": {"type": "string", "maxLength": 255},
@@ -203,6 +210,8 @@ def _safe_web_search_handler(service: ScholarDeepSearchService):
         *,
         query: str,
         max_results: int = 10,
+        cursor: str | None = None,
+        provider: str | None = None,
         allowed_domains: list[str] | None = None,
         blocked_domains: list[str] | None = None,
         source_types: list[str] | None = None,
@@ -219,6 +228,8 @@ def _safe_web_search_handler(service: ScholarDeepSearchService):
                 minimum=1,
                 maximum=MAX_SEARCH_RESULTS,
             ),
+            cursor=cursor,
+            provider_name=provider,
             allowed_domains=allowed_domains or [],
             blocked_domains=blocked_domains or [],
             source_types=source_types or [],

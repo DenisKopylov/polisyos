@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from datetime import date
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import (
     BaseModel,
@@ -20,7 +20,12 @@ from pydantic import (
 from polisyos.core.artifacts import ArtifactRef
 from polisyos.fabric import EntityRecord
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
 SCOPED_SEARCH_RULE_VERSION = "scholar.scoped_search.v1"
+# Historical defaults now live in SearchBudgetControls. Keep these exported for
+# callers that used them as a starting point, not as schema ceilings.
 MAX_OWNER_NAMES = 32
 MAX_CITATIONS = 128
 MAX_VARIANTS = 64
@@ -110,9 +115,9 @@ class ScopedSearchRequest(BaseModel):
     population_scope: StrictStr = Field(min_length=1, max_length=512)
     negated: StrictBool
     as_of: date
-    owner_names: tuple[EntityRecord, ...] = Field(default=(), max_length=MAX_OWNER_NAMES)
+    owner_names: tuple[EntityRecord, ...] = Field(default=())
     corpus_ref: ArtifactRef
-    citations: tuple[ScopedCitation, ...] = Field(default=(), max_length=MAX_CITATIONS)
+    citations: tuple[ScopedCitation, ...] = Field(default=())
 
     @field_validator("original_question")
     @classmethod
@@ -173,9 +178,8 @@ class ScopedSearchRequest(BaseModel):
             raise ValueError("scoped_search_citations_not_unique")
         return self
 
-    def variants(self) -> tuple[SearchVariant, ...]:
-        """Select bounded, source-owned names for this exact entity and date."""
-        variants: list[SearchVariant] = []
+    def iter_variants(self) -> Iterator[SearchVariant]:
+        """Yield source-owned names for this exact entity and date lazily."""
         seen: set[tuple[tuple[str, ...], str, str, str]] = set()
 
         for record in self.owner_names:
@@ -211,18 +215,17 @@ class ScopedSearchRequest(BaseModel):
                 if identity in seen:
                     continue
                 seen.add(identity)
-                variants.append(
-                    SearchVariant(
-                        query=query,
-                        locale=locale,
-                        provenance_ref=provenance_ref,
-                        scope_id=record.scope_id,
-                    )
+                yield SearchVariant(
+                    query=query,
+                    locale=locale,
+                    provenance_ref=provenance_ref,
+                    scope_id=record.scope_id,
                 )
-                if len(variants) > MAX_VARIANTS:
-                    raise ValueError("scoped_search_variant_limit_exceeded")
 
-        return tuple(variants)
+    def variants(self) -> tuple[SearchVariant, ...]:
+        """Return every applicable owned name, preserving the historical API."""
+
+        return tuple(self.iter_variants())
 
     def match(
         self,
@@ -241,12 +244,7 @@ class ScopedSearchRequest(BaseModel):
         if citation not in self.citations:
             reasons.append("citation_not_in_request")
 
-        try:
-            selected_variants = self.variants()
-        except ValueError:
-            selected_variants = ()
-            reasons.append("variant_selection_unavailable")
-        if variant not in selected_variants:
+        if not any(selected == variant for selected in self.iter_variants()):
             reasons.append("variant_not_owned")
 
         entity = citation.entity

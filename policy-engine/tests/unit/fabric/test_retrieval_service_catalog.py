@@ -39,6 +39,7 @@ from polisyos.fabric.catalog.contract import (
     PIITier,
 )
 from polisyos.fabric.catalog.resolver_fast_lane import (
+    CatalogCandidatePage,
     FastLaneResolutionPolicy,
     FastLaneResolver,
     FastLaneResolveResult,
@@ -1617,6 +1618,31 @@ def test_fastlane_retains_unselected_candidates_without_planning_their_fetch(
     assert full_page.page_offset == 0
     assert full_page.next_cursor is None
     assert full_page.results_reach == "complete"
+    with pytest.raises(ValueError, match="catalog_candidate_suffix_cannot_be_complete"):
+        CatalogCandidatePage(
+            candidates=(),
+            needs_disambiguation=True,
+            next_cursor=None,
+            search_reach="complete",
+            results_reach="complete",
+            coverage_scope="lexical",
+            matching_metrics=1,
+            page_offset=1,
+        )
+    with pytest.raises(
+        ValueError,
+        match="incomplete_catalog_search_cannot_have_complete_results",
+    ):
+        CatalogCandidatePage(
+            candidates=(),
+            needs_disambiguation=True,
+            next_cursor=None,
+            search_reach="unknown",
+            results_reach="complete",
+            coverage_scope="lexical",
+            matching_metrics=None,
+            page_offset=0,
+        )
 
 
 def test_retrieval_catalog_page_preserves_cursor_across_unbound_metric(

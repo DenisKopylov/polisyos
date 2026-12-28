@@ -10,6 +10,7 @@ from .fetcher import (
     local_source_key_from_url_and_content,
 )
 from .jobs import DeepResearchJobManager
+from .limits import MAX_PROVIDER_SEARCH_CURSOR_CHARS, MAX_PUBLIC_SEARCH_CURSOR_CHARS
 from .models import (
     ClaimSupportLink,
     FetchResult,
@@ -41,6 +42,7 @@ from .providers import (
     DuckDuckGoHtmlSearchProvider,
     OpenAlexWorksProvider,
     ProviderFailoverPolicy,
+    ProviderSearchPage,
     WebSearchProvider,
     WikipediaOpenSearchProvider,
     reconstruct_openalex_abstract,
@@ -71,6 +73,8 @@ from .source_binding import (
 )
 
 __all__ = [
+    "MAX_PROVIDER_SEARCH_CURSOR_CHARS",
+    "MAX_PUBLIC_SEARCH_CURSOR_CHARS",
     "BraveSearchProvider",
     "CachedPageRecord",
     "CheckNewsHit",
@@ -84,6 +88,7 @@ __all__ = [
     "OpenAlexWorksProvider",
     "ProviderAttemptTrace",
     "ProviderFailoverPolicy",
+    "ProviderSearchPage",
     "PublicIndexSearchProvider",
     "QueryGraph",
     "QueryNode",

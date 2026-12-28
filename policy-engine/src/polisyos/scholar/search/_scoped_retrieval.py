@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import time
 from datetime import UTC, datetime, timedelta
+from itertools import islice
 from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict
@@ -230,10 +231,16 @@ def _lookup(
 ) -> tuple[list[_Observation], list[_Observation], list[SearchQueryTrace]]:
     candidates: list[_Observation] = []
     excluded: list[_Observation] = []
-    variants = list(zip(graph.nodes, request.variants(), strict=True))[: budgets.max_search_queries]
+    variants = list(
+        islice(
+            zip(graph.nodes, request.iter_variants(), strict=True),
+            budgets.max_search_queries,
+        )
+    )
     for node, _variant in variants:
         node.provider = _LOCAL
         node.status = "searched"
+        node.search_reach = "complete"
     for citation in request.citations:
         source = sources[citation.source_id]
         snippet = snippets[citation.snippet_id]
@@ -274,6 +281,8 @@ def _lookup(
             searched_at=observed,
             hit_count=node.hit_count,
             replay_context=node.replay_context,
+            page_index=0,
+            search_reach="complete",
         )
         for node, _variant in variants
     ]
@@ -291,6 +300,10 @@ def _search(
     request = constraints.scoped_query
     if request is None:
         raise ValueError("missing scoped search request")
+    if len(request.owner_names) > budgets.max_scoped_owner_names:
+        raise ValueError("scoped_search_owner_name_budget_exceeded")
+    if len(request.citations) > budgets.max_scoped_citations:
+        raise ValueError("scoped_search_citation_budget_exceeded")
     if requirement is not None and (
         requirement.claim_id != request.claim_id
         or requirement.population_scope != request.population_scope
@@ -389,9 +402,11 @@ def _search(
         ensure_ascii=False,
         separators=(",", ":"),
     ).encode()
+    partial = corpus.partial or not graph.nodes or len(traces) < len(graph.nodes)
     return WebEvidenceBundle(
         schema_version="1.2",
         bundle_id=f"webkb.scoped.{content_hash(key)[:24]}",
+        search_reach="partial" if partial else "complete",
         brief=brief,
         query_graph=graph,
         query_traces=traces,
@@ -404,7 +419,7 @@ def _search(
         claim_supports=[support],
         uncertainty_notes=[_NOTE],
         created_at=observed,
-        partial=corpus.partial or not graph.nodes or len(traces) < len(graph.nodes),
+        partial=partial,
     )
 
 

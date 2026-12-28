@@ -6,6 +6,8 @@ import { API_BASE_URL } from "@/shared/lib/constants";
 import type { ControlPreAdmissionAttemptResponse } from "./validators";
 
 export type ControlPreAdmissionRecoveryScope = Readonly<{
+  /** Absent only in records written before the issuer-aware identity was available. */
+  controlActorRef?: string;
   tenantId: string;
   cellId: string;
   userId: string;
@@ -147,6 +149,14 @@ const SCOPE_SENTINELS = new Set([
   "unknown",
 ]);
 
+// Use the same origin, scope validation and wire normalization for all
+// user-initiated control retries. Neither browser store grants permission.
+export {
+  requireScope as requireControlScope,
+  canonicalJson as canonicalControlJson,
+  sha256Hex as controlDigest,
+};
+
 function requireScope(
   scope: ControlPreAdmissionRecoveryScope | null | undefined,
 ) {
@@ -154,6 +164,16 @@ function requireScope(
     throw new ControlPreAdmissionRecoveryError(
       "control_pre_admission_recovery_scope_not_established",
       "Cannot prepare a billable launch until the authenticated user, tenant, and cell are known.",
+    );
+  }
+  if (
+    scope.controlActorRef !== undefined &&
+    (typeof scope.controlActorRef !== "string" ||
+      !/^sha256:[0-9a-f]{64}$/u.test(scope.controlActorRef))
+  ) {
+    throw new ControlPreAdmissionRecoveryError(
+      "control_pre_admission_recovery_scope_not_established",
+      "Cannot establish the verified owner of this control operation.",
     );
   }
   const values = [scope.userId, scope.tenantId, scope.cellId];
@@ -191,6 +211,9 @@ function requireScope(
     userId: scope.userId,
     tenantId: scope.tenantId,
     cellId: scope.cellId,
+    ...(scope.controlActorRef !== undefined
+      ? { controlActorRef: scope.controlActorRef }
+      : {}),
     apiOrigin,
   };
 }
@@ -997,6 +1020,25 @@ export function createControlPreAdmissionRecoveryRepository(
       requestedKey?: string,
     ) {
       const { scopeKey, scopeSha256 } = await identity(scope);
+      if (scope?.controlActorRef !== undefined) {
+        // A historical key cannot be attributed to either of two issuers
+        // sharing a subject. Retain it and require reconciliation before POST.
+        const legacy = await identity({
+          tenantId: scope.tenantId,
+          userId: scope.userId,
+          cellId: scope.cellId,
+        });
+        const value = await port.read(legacy.scopeKey);
+        if (
+          value !== undefined &&
+          validateRecord(value, legacy.scopeKey).idempotencyKey !== null
+        ) {
+          throw new ControlPreAdmissionRecoveryError(
+            "control_pre_admission_recovery_legacy_actor_unresolved",
+            "An earlier launch has no verified issuer. Reconcile it before launching again.",
+          );
+        }
+      }
       const requestJson = canonicalJson(request);
       if (requestJson === undefined) {
         throw new ControlPreAdmissionRecoveryError(

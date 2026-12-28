@@ -276,7 +276,8 @@ export const queryKeys = {
     artifact: string | EvidenceArtifactRef,
     request: {
       genre: string;
-      jurisdiction?: string;
+      jurisdiction: string | null;
+      language: string;
       templateVersion?: string | null;
       trustView?: boolean;
       temporalScope?: unknown;
@@ -334,7 +335,12 @@ export const queryKeys = {
   controlPreAdmissionAttempt: (attemptId: string) =>
     ["control", "pre-admission-attempt", attemptId] as const,
   controlPreAdmissionRecovery: (
-    scope: { tenantId: string; cellId: string; userId: string } | null,
+    scope: {
+      tenantId: string;
+      cellId: string;
+      userId: string;
+      controlActorRef?: string;
+    } | null,
     session?: Readonly<{
       authSessionRevision: string;
       sessionGeneration: number;

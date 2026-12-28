@@ -52,6 +52,8 @@ describe("useBureaucraticRender selected scope binding", () => {
       () =>
         useBureaucraticRender(selectedRef, {
           genre: "postanova_kmu",
+          jurisdiction: "ua",
+          language: "uk",
           temporalScope: selectedScope,
         }),
       { wrapper: harness.wrapper },
@@ -64,11 +66,46 @@ describe("useBureaucraticRender selected scope binding", () => {
     expect(postSpy).toHaveBeenCalledTimes(1);
     expect(postSpy.mock.calls[0]?.[1]).toMatchObject({
       body: {
+        genre: "postanova_kmu",
+        jurisdiction: "ua",
+        language: "uk",
         manifest_profile_sha256: selectedRef.manifest_profile_sha256,
         temporal_scope: selectedWireScope,
       },
       params: { path: { packet_id: selectedRef.artifact_id } },
     });
+  });
+
+  it("does not send a render request before a jurisdiction is selected", () => {
+    const postSpy = mockRuntimePostSuccess(renderResponse(null));
+    const harness = createQueryHookHarness();
+    renderHook(
+      () =>
+        useBureaucraticRender(selectedRef, {
+          genre: "postanova_kmu",
+          jurisdiction: null,
+          language: "uk",
+          temporalScope: null,
+        }),
+      { wrapper: harness.wrapper },
+    );
+
+    expect(postSpy).not.toHaveBeenCalled();
+  });
+
+  it("refuses to synthesize a jurisdiction before sending a render", async () => {
+    const postSpy = mockRuntimePostSuccess(renderResponse(null));
+    await expect(
+      fetchBureaucraticRender(selectedRef, {
+        genre: "postanova_kmu",
+        jurisdiction: null,
+        language: "uk",
+        temporalScope: null,
+      }),
+    ).rejects.toThrow(
+      "An explicit bureaucratic document jurisdiction is required",
+    );
+    expect(postSpy).not.toHaveBeenCalled();
   });
 
   it("rejects a selected source response from a different temporal scope", async () => {
@@ -82,6 +119,8 @@ describe("useBureaucraticRender selected scope binding", () => {
       () =>
         useBureaucraticRender(selectedRef, {
           genre: "postanova_kmu",
+          jurisdiction: "ua",
+          language: "uk",
           temporalScope: selectedScope,
         }),
       { wrapper: harness.wrapper },
@@ -106,6 +145,8 @@ describe("useBureaucraticRender selected scope binding", () => {
       () =>
         useBureaucraticRender(selectedRef, {
           genre: "postanova_kmu",
+          jurisdiction: "ua",
+          language: "uk",
           temporalScope: selectedScope,
         }),
       { wrapper: harness.wrapper },
@@ -118,6 +159,24 @@ describe("useBureaucraticRender selected scope binding", () => {
     });
   });
 
+  it("rejects a render response from a different jurisdiction", async () => {
+    const response = renderResponse(null);
+    response.document.jurisdiction = "de";
+    response.document.template.jurisdiction = "de";
+    mockRuntimePostSuccess(response);
+
+    await expect(
+      fetchBureaucraticRender(selectedRef, {
+        genre: "postanova_kmu",
+        jurisdiction: "ua",
+        language: "uk",
+        temporalScope: null,
+      }),
+    ).rejects.toThrow(
+      "Bureaucratic render does not match the requested jurisdiction",
+    );
+  });
+
   it("accepts an unscoped render only when the request was also unscoped", async () => {
     mockRuntimePostSuccess(renderResponse(null));
     const harness = createQueryHookHarness();
@@ -125,6 +184,8 @@ describe("useBureaucraticRender selected scope binding", () => {
       () =>
         useBureaucraticRender(selectedRef, {
           genre: "postanova_kmu",
+          jurisdiction: "ua",
+          language: "uk",
           temporalScope: null,
         }),
       { wrapper: harness.wrapper },
@@ -143,6 +204,7 @@ describe("useBureaucraticRender selected scope binding", () => {
       () =>
         useBureaucraticRender(selectedRef, {
           genre: "postanova_kmu",
+          jurisdiction: "ua",
           language: "en",
           temporalScope: selectedScope,
         }),
@@ -160,6 +222,7 @@ describe("useBureaucraticRender selected scope binding", () => {
       () =>
         useBureaucraticRender(selectedRef, {
           genre: "postanova_kmu",
+          jurisdiction: "ua",
           language: "en",
           temporalScope: selectedScope,
         }),
@@ -189,6 +252,7 @@ describe("useBureaucraticRender selected scope binding", () => {
     await expect(
       fetchBureaucraticRender(selectedRef, {
         genre: "postanova_kmu",
+        jurisdiction: "ua",
         language: "uk",
         temporalScope: null,
       }),
@@ -206,6 +270,7 @@ describe("useBureaucraticRender selected scope binding", () => {
     await expect(
       fetchBureaucraticRender(selectedRef, {
         genre: "postanova_kmu",
+        jurisdiction: "ua",
         language: "uk",
         temporalScope: null,
       }),
@@ -226,6 +291,7 @@ describe("useBureaucraticRender selected scope binding", () => {
       sourceRef: selectedRef,
       request: {
         genre: "postanova_kmu",
+        jurisdiction: "ua",
         language: "uk",
         temporalScope: null,
         trustView: false,
@@ -247,12 +313,40 @@ describe("useBureaucraticRender selected scope binding", () => {
       body: {
         authored_at: "2026-06-16T10:00:00.000Z",
         language: "uk",
+        genre: "postanova_kmu",
+        jurisdiction: "ua",
         manifest_profile_sha256: selectedRef.manifest_profile_sha256,
         parent_draft_ref: parentRef,
         temporal_scope: undefined,
       },
       params: { path: { packet_id: selectedRef.artifact_id } },
     });
+  });
+
+  it("refuses to save a draft without an explicit jurisdiction", async () => {
+    const postSpy = mockRuntimePostSuccess(draftVersionResponse());
+    await expect(
+      saveBureaucraticDraftVersion({
+        sourceRef: selectedRef,
+        request: {
+          genre: "postanova_kmu",
+          jurisdiction: null,
+          language: "uk",
+          temporalScope: null,
+        },
+        edit: {
+          block_id: "operator_note",
+          field: "text",
+          base_sha256: `sha256:${"f".repeat(64)}`,
+          text: "Operator note",
+          language: "uk",
+        },
+        authoredAt: "2026-06-16T10:00:00.000Z",
+      }),
+    ).rejects.toThrow(
+      "An explicit supported jurisdiction is required to save a draft",
+    );
+    expect(postSpy).not.toHaveBeenCalled();
   });
 
   it("exports only the exact saved version after digest and byte-size checks", async () => {

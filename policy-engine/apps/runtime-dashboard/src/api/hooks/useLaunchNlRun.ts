@@ -7,7 +7,15 @@ import {
   controlPreAdmissionRecoveryRepository,
   type ControlPreAdmissionRecoveryScope,
 } from "../controlPreAdmissionRecovery";
-import { useControlPreAdmissionRecovery } from "./useControlPreAdmissionRecovery";
+import {
+  captureAuthSessionGuard,
+  readAuthSessionGeneration,
+} from "@/app/auth/authSession";
+import { useVerifiedControlScope } from "../controlOperationIdentity";
+import {
+  useControlPreAdmissionRecovery,
+  verifiedRecoveryScopeForRequest,
+} from "./useControlPreAdmissionRecovery";
 import type { components } from "../types";
 import { useControlPlaneMutation } from "../useControlPlaneMutation";
 
@@ -113,7 +121,10 @@ async function launchNlRun(
 
 export function useLaunchNlRun(scope: ControlPreAdmissionRecoveryScope | null) {
   const queryClient = useQueryClient();
-  const recovery = useControlPreAdmissionRecovery(scope);
+  const verifiedScope = useVerifiedControlScope();
+  const renderedSessionGeneration = readAuthSessionGeneration();
+  const effectiveScope = verifiedRecoveryScopeForRequest(scope, verifiedScope);
+  const recovery = useControlPreAdmissionRecovery(effectiveScope);
   const mutation = useControlPlaneMutation<
     RunLaunchWithAdmissionAttempt,
     NaturalLanguageRunLaunchRequest
@@ -126,28 +137,42 @@ export function useLaunchNlRun(scope: ControlPreAdmissionRecoveryScope | null) {
     },
     mutationId: "runs.launch.nl",
     mutationFn: async (input) => {
+      if (
+        effectiveScope === null ||
+        renderedSessionGeneration !== readAuthSessionGeneration()
+      ) {
+        throw new Error("control_operation_scope_not_established");
+      }
+      const requireCurrentSession = captureAuthSessionGuard();
+      requireCurrentSession();
       const { idempotencyKey, ...body } = input;
       const record = await controlPreAdmissionRecoveryRepository.claim(
-        scope,
+        effectiveScope,
         body,
         idempotencyKey,
       );
+      requireCurrentSession();
       if (record.idempotencyKey === null) {
         throw new Error("control_pre_admission_recovery_key_missing");
       }
       const stableIdempotencyKey = record.idempotencyKey;
-      const recoveryQueryKey = queryKeys.controlPreAdmissionRecovery(scope);
+      const recoveryQueryKey =
+        queryKeys.controlPreAdmissionRecovery(effectiveScope);
       try {
+        requireCurrentSession();
         const result = await launchNlRun(body, stableIdempotencyKey);
+        requireCurrentSession();
         if (result.pre_admission_attempt_id) {
           await controlPreAdmissionRecoveryRepository.rememberAttemptId(
-            scope,
+            effectiveScope,
             result.pre_admission_attempt_id,
             record,
           );
+          requireCurrentSession();
         }
         return result;
       } catch (error) {
+        requireCurrentSession();
         const attemptId =
           typeof error === "object" &&
           error !== null &&
@@ -157,10 +182,11 @@ export function useLaunchNlRun(scope: ControlPreAdmissionRecoveryScope | null) {
             : null;
         if (attemptId) {
           await controlPreAdmissionRecoveryRepository.rememberAttemptId(
-            scope,
+            effectiveScope,
             attemptId,
             record,
           );
+          requireCurrentSession();
         } else if (
           typeof error === "object" &&
           error !== null &&
@@ -168,11 +194,12 @@ export function useLaunchNlRun(scope: ControlPreAdmissionRecoveryScope | null) {
           error.preAdmissionNoAttempt === true
         ) {
           await controlPreAdmissionRecoveryRepository.releaseKnownNoAttempt(
-            scope,
+            effectiveScope,
             body,
             stableIdempotencyKey,
             record.claimId,
           );
+          requireCurrentSession();
         }
         throw error;
       } finally {

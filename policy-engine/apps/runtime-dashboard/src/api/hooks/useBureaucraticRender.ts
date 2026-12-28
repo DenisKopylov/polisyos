@@ -32,9 +32,11 @@ import {
 
 export type BureaucraticRenderRequest = {
   genre: components["schemas"]["BureaucraticRenderRequest"]["genre"];
-  jurisdiction?: string;
+  jurisdiction: "ua" | null;
   templateVersion?: string | null;
-  language?: components["schemas"]["BureaucraticRenderRequest"]["language"];
+  language: NonNullable<
+    components["schemas"]["BureaucraticRenderRequest"]["language"]
+  >;
   temporalScope?: TemporalScope | null;
   trustView?: boolean;
 };
@@ -59,7 +61,7 @@ function canonicalLanguage(
   language: BureaucraticRenderRequest["language"],
 ): "en" | "uk" {
   if (language === "en") return "en";
-  if (language === "uk" || language === "uk-UA" || language === undefined) {
+  if (language === "uk" || language === "uk-UA") {
     return "uk";
   }
   throw new TypeError("Unsupported bureaucratic document language");
@@ -198,11 +200,20 @@ export async function fetchBureaucraticRender(
   request: BureaucraticRenderRequest,
   options: { editableDocx?: boolean; signal?: AbortSignal } = {},
 ) {
+  if (request.jurisdiction === null) {
+    throw new TypeError(
+      "An explicit bureaucratic document jurisdiction is required",
+    );
+  }
+  if (request.jurisdiction !== "ua") {
+    throw new TypeError("Unsupported bureaucratic document jurisdiction");
+  }
+  const language = canonicalLanguage(request.language);
   const temporalScope = toApiTemporalParams(request.temporalScope);
   const body = {
     genre: request.genre,
-    jurisdiction: request.jurisdiction ?? "ua",
-    language: request.language ?? "uk",
+    jurisdiction: request.jurisdiction,
+    language,
     manifest_profile_sha256: expectedRef.manifest_profile_sha256 ?? undefined,
     template_version: request.templateVersion ?? undefined,
     temporal_scope: Object.keys(temporalScope).length
@@ -234,7 +245,12 @@ export async function fetchBureaucraticRender(
   }
 
   const parsed = bureaucraticRenderSchema.parse(data);
-  if (parsed.document.language !== canonicalLanguage(request.language)) {
+  if (parsed.document.jurisdiction !== request.jurisdiction) {
+    throw new Error(
+      "Bureaucratic render does not match the requested jurisdiction",
+    );
+  }
+  if (parsed.document.language !== language) {
     throw new Error(
       "Bureaucratic render does not match the requested document language",
     );
@@ -312,6 +328,11 @@ export async function saveBureaucraticDraftVersion({
   parentDraftRef,
   signal,
 }: BureaucraticDraftSaveInput): Promise<BureaucraticDraftVersion> {
+  if (request.jurisdiction !== "ua") {
+    throw new TypeError(
+      "An explicit supported jurisdiction is required to save a draft",
+    );
+  }
   const manifestProfileSha256 = requireExactRef(
     sourceRef,
     "Bureaucratic draft save",
@@ -329,7 +350,7 @@ export async function saveBureaucraticDraftVersion({
         authored_at: authoredAt,
         edit,
         genre: request.genre,
-        jurisdiction: request.jurisdiction ?? "ua",
+        jurisdiction: request.jurisdiction,
         language,
         manifest_profile_sha256: manifestProfileSha256,
         parent_draft_ref: parentDraftRef
@@ -575,6 +596,9 @@ export function useBureaucraticRender(
       request,
       owner,
     ),
-    enabled: Boolean(expectedRef) && (options.enabled ?? true),
+    enabled:
+      Boolean(expectedRef) &&
+      request.jurisdiction !== null &&
+      (options.enabled ?? true),
   });
 }

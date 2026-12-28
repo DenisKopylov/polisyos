@@ -212,6 +212,43 @@ async function observeAdmittedProgramParent(
 }
 
 describe("control pre-admission recovery repository", () => {
+  it("keeps two verified issuers separate when every visible subject field matches", async () => {
+    const port = memoryPort();
+    const repo = createControlPreAdmissionRecoveryRepository(port);
+    const a = { ...scope, controlActorRef: `sha256:${"a".repeat(64)}` };
+    const b = { ...scope, controlActorRef: `sha256:${"b".repeat(64)}` };
+    const first = await repo.claim(a, request);
+    expect(await repo.read(b)).toBeNull();
+    const other = await repo.claim(b, request);
+    expect(other.idempotencyKey).not.toBe(first.idempotencyKey);
+    const resumed = await createControlPreAdmissionRecoveryRepository(
+      port,
+    ).claim(a, request);
+    expect(resumed.idempotencyKey).toBe(first.idempotencyKey);
+    await expect(
+      repo.claim({ ...a, controlActorRef: "" }, request),
+    ).rejects.toMatchObject({
+      code: "control_pre_admission_recovery_scope_not_established",
+    });
+    expect(port.records.size).toBe(2);
+  });
+
+  it("never replaces an unresolved legacy intent with an issuer-specific dispatch", async () => {
+    const port = memoryPort();
+    const repo = createControlPreAdmissionRecoveryRepository(port);
+    const claimed = await repo.claim(scope, request);
+    const prior = await repo.read(scope);
+    expect(prior?.idempotencyKey).toEqual(claimed.idempotencyKey);
+    expect(prior).not.toHaveProperty("claimId");
+    const current = { ...scope, controlActorRef: `sha256:${"a".repeat(64)}` };
+    expect(await repo.read(current)).toBeNull();
+    await expect(repo.claim(current, request)).rejects.toMatchObject({
+      code: "control_pre_admission_recovery_legacy_actor_unresolved",
+    });
+    expect(await repo.read(scope)).toEqual(prior);
+    expect(port.records.size).toBe(1);
+  });
+
   it("normalizes producer defaults while rejecting a missing supplied call state", () => {
     const source = response("started");
     const {

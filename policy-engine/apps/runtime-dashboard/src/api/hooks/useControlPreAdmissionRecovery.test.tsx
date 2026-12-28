@@ -8,15 +8,21 @@ import { AuthzProvider } from "@/app/authz/AuthzProvider";
 import { TEST_AUTH_ME_RESPONSE } from "@/test/fixtures/authMe";
 import { server } from "@/test/msw/server";
 
-const { readMock, observeMock, verifyMock, byKeyMock, byIdMock } = vi.hoisted(
-  () => ({
-    readMock: vi.fn(),
-    observeMock: vi.fn(),
-    verifyMock: vi.fn(),
-    byKeyMock: vi.fn(),
-    byIdMock: vi.fn(),
-  }),
-);
+const {
+  readMock,
+  observeMock,
+  verifyMock,
+  byKeyMock,
+  byIdMock,
+  launchPostMock,
+} = vi.hoisted(() => ({
+  readMock: vi.fn(),
+  observeMock: vi.fn(),
+  verifyMock: vi.fn(),
+  byKeyMock: vi.fn(),
+  byIdMock: vi.fn(),
+  launchPostMock: vi.fn(),
+}));
 
 vi.mock("../controlPreAdmissionRecovery", () => ({
   controlPreAdmissionRecoveryRepository: {
@@ -39,6 +45,8 @@ const scope = {
   cellId: TEST_AUTH_ME_RESPONSE.cell_id,
   userId: TEST_AUTH_ME_RESPONSE.user_id,
 };
+const firstControlActorRef = "sha256:" + "1".repeat(64);
+const secondControlActorRef = "sha256:" + "2".repeat(64);
 const firstRevision = "sha256:" + "a".repeat(64);
 const secondRevision = "sha256:" + "b".repeat(64);
 const attempt = {
@@ -120,16 +128,23 @@ function renderRecovery() {
 
 describe("useControlPreAdmissionRecovery", () => {
   let authSessionRevision: string | undefined;
+  let controlActorRef: string | undefined;
 
   beforeEach(() => {
     authSessionRevision = firstRevision;
+    controlActorRef = firstControlActorRef;
     server.use(
       http.get("*/api/v1/auth/me", () =>
         HttpResponse.json({
           ...TEST_AUTH_ME_RESPONSE,
           auth_session_revision: authSessionRevision,
+          control_actor_ref: controlActorRef,
         }),
       ),
+      http.post("*/api/v1/control/runs/nl", () => {
+        launchPostMock();
+        return HttpResponse.json({ status: "unexpected launch" });
+      }),
     );
     readMock.mockReset();
     readMock.mockResolvedValue(pendingRecord);
@@ -147,9 +162,10 @@ describe("useControlPreAdmissionRecovery", () => {
     verifyMock.mockResolvedValue(undefined);
     byKeyMock.mockReset();
     byIdMock.mockReset();
+    launchPostMock.mockReset();
   });
 
-  it("resolves a persisted key to server attempt and event refs after remount", async () => {
+  it("recovers the persisted launch status after remount without resending it", async () => {
     byKeyMock.mockResolvedValue(attempt);
     const { result } = renderRecovery();
 
@@ -158,7 +174,12 @@ describe("useControlPreAdmissionRecovery", () => {
     );
     expect(byKeyMock).toHaveBeenCalledWith("opaque-recovery-key");
     expect(byIdMock).not.toHaveBeenCalled();
-    expect(observeMock).toHaveBeenCalledWith(scope, attempt, pendingRecord);
+    expect(observeMock).toHaveBeenCalledWith(
+      { ...scope, controlActorRef: firstControlActorRef },
+      attempt,
+      pendingRecord,
+    );
+    expect(launchPostMock).not.toHaveBeenCalled();
     expect(result.current.data?.record.producerEventIds).toEqual([
       "producer-event-a",
     ]);
@@ -200,7 +221,7 @@ describe("useControlPreAdmissionRecovery", () => {
     expect(byKeyMock).toHaveBeenCalledWith(child.idempotencyKey);
     expect(byIdMock).toHaveBeenCalledWith(admittedProgramParent.attemptId);
     expect(verifyMock).toHaveBeenCalledWith(
-      scope,
+      { ...scope, controlActorRef: firstControlActorRef },
       admittedProgramParentResponse,
       {
         attemptId: admittedProgramParent.attemptId,
@@ -317,7 +338,11 @@ describe("useControlPreAdmissionRecovery", () => {
         attempt: null,
       }),
     );
-    expect(observeMock).toHaveBeenCalledWith(scope, attempt, pendingRecord);
+    expect(observeMock).toHaveBeenCalledWith(
+      { ...scope, controlActorRef: firstControlActorRef },
+      attempt,
+      pendingRecord,
+    );
   });
 
   it("re-reads the same durable key after the verified credential revision changes", async () => {
@@ -351,12 +376,18 @@ describe("useControlPreAdmissionRecovery", () => {
       ["opaque-recovery-key"],
       ["opaque-recovery-key"],
     ]);
-    expect(readMock.mock.calls).toEqual([[scope], [scope]]);
+    expect(readMock.mock.calls).toEqual([
+      [{ ...scope, controlActorRef: firstControlActorRef }],
+      [{ ...scope, controlActorRef: firstControlActorRef }],
+    ]);
 
     byKeyMock.mockResolvedValueOnce(null);
     await act(async () => {
       await client.invalidateQueries({
-        queryKey: queryKeys.controlPreAdmissionRecovery(scope),
+        queryKey: queryKeys.controlPreAdmissionRecovery({
+          ...scope,
+          controlActorRef: firstControlActorRef,
+        }),
       });
     });
     await waitFor(() => expect(result.current.data?.attempt).toBeNull());
@@ -377,6 +408,43 @@ describe("useControlPreAdmissionRecovery", () => {
     expect(result.current.data?.attempt).toBeUndefined();
     expect(readMock).not.toHaveBeenCalled();
     expect(byKeyMock).not.toHaveBeenCalled();
+  });
+
+  it("isolates same-person recovery records when the verified issuer changes", async () => {
+    byKeyMock.mockResolvedValue(null);
+    const beforeChange = renderRecovery();
+    await waitFor(() => expect(beforeChange.result.current.data).toBeDefined());
+    beforeChange.unmount();
+
+    authSessionRevision = secondRevision;
+    controlActorRef = secondControlActorRef;
+    const afterChange = renderRecovery();
+    await waitFor(() => expect(afterChange.result.current.data).toBeDefined());
+
+    expect(readMock.mock.calls).toEqual(
+      expect.arrayContaining([
+        [{ ...scope, controlActorRef: firstControlActorRef }],
+        [{ ...scope, controlActorRef: secondControlActorRef }],
+      ]),
+    );
+    expect(launchPostMock).not.toHaveBeenCalled();
+  });
+
+  it("does not read issuer-bound recovery when the issuer proof is unavailable", async () => {
+    controlActorRef = undefined;
+    byKeyMock.mockResolvedValue(attempt);
+    const { client, result } = renderRecovery();
+    await waitFor(() =>
+      expect(client.getQueryData(queryKeys.authMe())).toBeDefined(),
+    );
+
+    await act(async () => {
+      await result.current.refetch();
+    });
+    expect(result.current.data?.attempt).toBeUndefined();
+    expect(readMock).not.toHaveBeenCalled();
+    expect(byKeyMock).not.toHaveBeenCalled();
+    expect(launchPostMock).not.toHaveBeenCalled();
   });
 
   it("reconciles after an early empty lookup in a new query context", async () => {

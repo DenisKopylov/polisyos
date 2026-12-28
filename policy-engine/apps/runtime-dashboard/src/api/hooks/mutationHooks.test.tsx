@@ -20,7 +20,32 @@ import {
 import { queryKeys } from "@/api/queryKeys";
 import { controlPreAdmissionRecoveryRepository } from "@/api/controlPreAdmissionRecovery";
 
-vi.mock("@/api/controlPreAdmissionRecovery", () => {
+import {
+  AuthSessionChangedError,
+  readAuthSessionGeneration,
+  setAuthAccessToken,
+} from "@/app/auth/authSession";
+import { useControlOperation } from "@/api/controlOperationIdentity";
+
+const retryOwner = vi.hoisted(() => ({
+  tenant_id: "tenant-test",
+  user_id: "actor-test",
+  cell_id: "cell-test",
+  principal_type: "user",
+  control_actor_ref: `sha256:${"a".repeat(64)}`,
+}));
+
+vi.mock("@/app/authz/AuthzProvider", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/app/authz/AuthzProvider")>()),
+  useMaybeAuthz: () => ({
+    status: "ready",
+    decision: { kind: "verified" },
+    user: { ...retryOwner },
+    sessionGeneration: readAuthSessionGeneration(),
+  }),
+}));
+
+vi.mock("@/api/controlPreAdmissionRecovery", async (importOriginal) => {
   const records = new Map<
     string,
     { idempotencyKey: string; launchGenerationId: string }
@@ -28,6 +53,9 @@ vi.mock("@/api/controlPreAdmissionRecovery", () => {
   let nextKey = 0;
   let nextClaim = 0;
   return {
+    ...(await importOriginal<
+      typeof import("@/api/controlPreAdmissionRecovery")
+    >()),
     controlPreAdmissionRecoveryRepository: {
       claim: vi.fn(
         async (_scope: unknown, request: unknown, requestedKey?: string) => {
@@ -46,9 +74,15 @@ vi.mock("@/api/controlPreAdmissionRecovery", () => {
     },
   };
 });
-vi.mock("@/api/hooks/useControlPreAdmissionRecovery", () => ({
-  useControlPreAdmissionRecovery: () => ({ data: null, error: null }),
-}));
+vi.mock(
+  "@/api/hooks/useControlPreAdmissionRecovery",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/api/hooks/useControlPreAdmissionRecovery")
+    >()),
+    useControlPreAdmissionRecovery: () => ({ data: null, error: null }),
+  }),
+);
 
 import { runtimeApiClient } from "@/api/client";
 import { useCreateHumanDecision } from "@/features/runs/api/useHumanDecisions";
@@ -62,6 +96,7 @@ import {
 
 const runListKey = queryKeys.runs({ limit: 24 });
 const recoveryScope = {
+  controlActorRef: retryOwner.control_actor_ref,
   tenantId: "tenant-test",
   cellId: "cell-test",
   userId: "actor-test",
@@ -87,6 +122,10 @@ function idempotencyKeyFromPostCall(call: unknown): string | null {
   if (!Array.isArray(call)) return null;
   const options = call[1];
   if (!isRecord(options)) return null;
+  const headers = options.headers;
+  if (isRecord(headers) && typeof headers["Idempotency-Key"] === "string") {
+    return headers["Idempotency-Key"];
+  }
   const params = options.params;
   if (!isRecord(params) || !isRecord(params.header)) return null;
   const key = params.header["Idempotency-Key"];
@@ -143,6 +182,130 @@ describe("mutation hooks", () => {
     vi.restoreAllMocks();
   });
 
+  it.each(["tenant_id", "user_id", "cell_id", "control_actor_ref"] as const)(
+    "does not consume a different %s's unresolved key after an ambiguous finish",
+    async (dimension) => {
+      const { wrapper } = createQueryHookHarness();
+      const actor = retryOwner[dimension];
+      const hook = renderHook(() => useControlOperation(), { wrapper });
+      const keys: string[] = [];
+      const send = async (_body: unknown, key: string) => {
+        keys.push(key);
+        if (keys.length === 1) throw new TypeError("reply lost");
+        return "accepted";
+      };
+      try {
+        const body = { task: "reconcile", dimension };
+        await expect(
+          hook.result.current("runs.launch", body, send),
+        ).rejects.toThrow("reply lost");
+        retryOwner[dimension] =
+          dimension === "control_actor_ref"
+            ? `sha256:${"b".repeat(64)}`
+            : actor + "-other";
+        hook.rerender();
+        await hook.result.current("runs.launch", body, send);
+        retryOwner[dimension] = actor;
+        hook.rerender();
+        await hook.result.current(
+          "runs.launch",
+          { dimension, task: "reconcile" },
+          send,
+        );
+        await hook.result.current("runs.launch", body, send);
+        expect(keys).toHaveLength(4);
+        expect(keys[0]).toBe(keys[2]);
+        expect(new Set(keys).size).toBe(3);
+      } finally {
+        retryOwner[dimension] = actor;
+        hook.unmount();
+      }
+    },
+  );
+
+  it("rejects an unresolved scope before sending and dispatches the captured input once resolved", async () => {
+    const { wrapper } = createQueryHookHarness();
+    const send = vi.fn(async (_body: unknown, _key: string) => "accepted");
+    const cell = retryOwner.cell_id;
+    const hook = renderHook(() => useControlOperation(), { wrapper });
+    const body = { nested: { amount: 16 } };
+    try {
+      retryOwner.cell_id = "";
+      hook.rerender();
+      await expect(
+        hook.result.current("lex.trigger", body, send),
+      ).rejects.toThrow("control_operation_scope_not_established");
+      expect(send).not.toHaveBeenCalled();
+      retryOwner.cell_id = cell;
+      hook.rerender();
+      const sent = hook.result.current("lex.trigger", body, send);
+      body.nested.amount = 32;
+      await sent;
+      expect(send).toHaveBeenCalledWith(
+        { nested: { amount: 16 } },
+        expect.any(String),
+      );
+    } finally {
+      retryOwner.cell_id = cell;
+      hook.unmount();
+    }
+  });
+
+  it("retains an in-flight key through session replacement and isolates a changed intent", async () => {
+    const { wrapper } = createQueryHookHarness();
+    const hook = renderHook(() => useControlOperation(), { wrapper });
+    const keys: string[] = [];
+    const send = async (_body: unknown, key: string) => {
+      keys.push(key);
+      if (keys.length === 1) setAuthAccessToken(null);
+      return "accepted";
+    };
+    try {
+      const body = { request: "in-flight" };
+      await expect(
+        hook.result.current("lex.trigger", body, send),
+      ).rejects.toThrow(AuthSessionChangedError);
+      await expect(
+        hook.result.current("lex.trigger", body, send),
+      ).rejects.toThrow("control_operation_scope_not_established");
+      hook.rerender();
+      await hook.result.current("lex.trigger", { request: "other" }, send);
+      await hook.result.current("lex.trigger", body, send);
+      expect(keys).toHaveLength(3);
+      expect(keys[0]).toBe(keys[2]);
+      expect(keys[1]).not.toBe(keys[2]);
+    } finally {
+      hook.unmount();
+    }
+  });
+
+  it("blocks a legacy retry whose original actor is unknown", async () => {
+    const { wrapper } = createQueryHookHarness();
+    const hook = renderHook(() => useControlOperation(), { wrapper });
+    const input = { intent: "old-run", earlier: 1 };
+    const bytes = new TextEncoder().encode(
+      "runs.launch\n" + JSON.stringify(input),
+    );
+    const hash = await crypto.subtle.digest("SHA-256", bytes);
+    const digest = Array.from(new Uint8Array(hash), (value) =>
+      value.toString(16).padStart(2, "0"),
+    ).join("");
+    const legacy =
+      "polisyos:control-operation-identity:v1:runs.launch:" + digest;
+    const send = vi.fn();
+    sessionStorage.setItem(legacy, "unresolved");
+    try {
+      await expect(
+        hook.result.current("runs.launch", input, send),
+      ).rejects.toThrow("control_operation_legacy_reconciliation_required");
+      expect(send).not.toHaveBeenCalled();
+      expect(sessionStorage.getItem(legacy)).toBe("unresolved");
+    } finally {
+      sessionStorage.removeItem(legacy);
+      hook.unmount();
+    }
+  });
+
   it("rejects human decisions offline without network, cache authority, or queue bytes", async () => {
     const fetchSpy = vi.spyOn(window, "fetch");
     const { queryClient, wrapper } = createQueryHookHarness();
@@ -197,6 +360,9 @@ describe("mutation hooks", () => {
       body: {
         execution_intent: "Inspect policy drift",
       },
+      headers: {
+        "Idempotency-Key": expect.stringMatching(/^[0-9a-f-]{36}$/u),
+      },
     });
     expect(queryClient.getQueryData(runListKey)).toEqual(createRunsCache());
     expect(
@@ -205,6 +371,57 @@ describe("mutation hooks", () => {
     expect(invalidateSpy).toHaveBeenCalledWith({
       queryKey: queryKeys.runsRoot(),
     });
+  });
+
+  it.each([
+    { ...recoveryScope, userId: "another-user" },
+    { ...recoveryScope, controlActorRef: `sha256:${"b".repeat(64)}` },
+  ])(
+    "refuses a caller scope inconsistent with the verified NL actor",
+    async (scope) => {
+      const post = vi.spyOn(runtimeApiClient, "POST");
+      const { wrapper } = createQueryHookHarness();
+      const view = renderHook(() => useLaunchNlRun(scope), { wrapper });
+      await act(async () => {
+        await expect(
+          view.result.current.mutateAsync({
+            nl_request: "Verify ownership before dispatch",
+          } as never),
+        ).rejects.toThrow("control_operation_scope_not_established");
+      });
+      expect(
+        controlPreAdmissionRecoveryRepository.claim,
+      ).not.toHaveBeenCalled();
+      expect(post).not.toHaveBeenCalled();
+      view.unmount();
+    },
+  );
+
+  it("does not send an NL request if the session is replaced during the durable claim", async () => {
+    const post = vi.spyOn(runtimeApiClient, "POST");
+    const claim = vi.mocked(controlPreAdmissionRecoveryRepository.claim);
+    const original = claim.getMockImplementation();
+    if (!original) throw new Error("missing recovery mock");
+    claim.mockImplementationOnce(async (...args) => {
+      const record = await original(...args);
+      setAuthAccessToken(null);
+      return record;
+    });
+    const { wrapper } = createQueryHookHarness();
+    const view = renderHook(() => useLaunchNlRun(recoveryScope), { wrapper });
+    await act(async () => {
+      await expect(
+        view.result.current.mutateAsync({
+          nl_request: "Wait for durable claim before dispatch",
+        } as never),
+      ).rejects.toThrow(AuthSessionChangedError);
+    });
+    expect(claim).toHaveBeenCalledTimes(1);
+    expect(post).not.toHaveBeenCalled();
+    expect(
+      controlPreAdmissionRecoveryRepository.releaseKnownNoAttempt,
+    ).not.toHaveBeenCalled();
+    view.unmount();
   });
 
   it("passes a stable caller idempotency key and returns the server attempt ID", async () => {
@@ -509,13 +726,6 @@ describe("mutation hooks", () => {
         invalidateKey: queryKeys.dataIndexStats(),
         response: { candidates: [], meta: createMeta() },
       },
-      {
-        endpoint: "/api/v1/control/data/ingest",
-        hook: useIngestData,
-        input: { connector_id: "bigquery" },
-        invalidateKey: queryKeys.cacheStatus(),
-        response: { ingest_id: "ing-1", meta: createMeta() },
-      },
     ] as const;
 
     for (const scenario of scenarios) {
@@ -540,6 +750,135 @@ describe("mutation hooks", () => {
       view.unmount();
       vi.restoreAllMocks();
     }
+  });
+
+  it.each(["completed", "partial", "failed"] as const)(
+    "reuses an unresolved ingest identity and starts a new identity after %s",
+    async (status) => {
+      const body = { source: `dashboard-${globalThis.crypto.randomUUID()}` };
+      const response = {
+        datasets_fetched: 1,
+        message: `ingestion ${status}`,
+        meta: createMeta(),
+        status,
+      };
+      const postSpy = vi
+        .spyOn(runtimeApiClient, "POST")
+        .mockRejectedValueOnce(new TypeError("connection reset after dispatch"))
+        .mockResolvedValueOnce({
+          data: response,
+          error: undefined,
+          response: new Response(JSON.stringify(response), {
+            headers: { "Content-Type": "application/json" },
+            status: 200,
+          }),
+        } as never)
+        .mockResolvedValueOnce({
+          data: response,
+          error: undefined,
+          response: new Response(JSON.stringify(response), {
+            headers: { "Content-Type": "application/json" },
+            status: 200,
+          }),
+        } as never);
+      const { queryClient, wrapper } = createQueryHookHarness();
+      const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+      const first = renderHook(() => useIngestData(), { wrapper });
+
+      await act(async () => {
+        await expect(
+          first.result.current.mutateAsync(body as never),
+        ).rejects.toThrow("connection reset after dispatch");
+      });
+      expect(postSpy).toHaveBeenCalledTimes(1);
+      const firstKey = idempotencyKeyFromPostCall(postSpy.mock.calls[0]);
+
+      first.unmount();
+      const retry = renderHook(() => useIngestData(), { wrapper });
+      await act(async () => {
+        await expect(
+          retry.result.current.mutateAsync(body as never),
+        ).resolves.toEqual(response);
+      });
+      const retryKey = idempotencyKeyFromPostCall(postSpy.mock.calls[1]);
+      expect(retryKey).toBe(firstKey);
+
+      await act(async () => {
+        await expect(
+          retry.result.current.mutateAsync(body as never),
+        ).resolves.toEqual(response);
+      });
+      const newIntentKey = idempotencyKeyFromPostCall(postSpy.mock.calls[2]);
+      expect(newIntentKey).not.toBe(firstKey);
+      expect(postSpy).toHaveBeenCalledTimes(3);
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: queryKeys.cacheStatus(),
+      });
+      retry.unmount();
+    },
+  );
+
+  it("keeps a Lex trigger key through a transport error and gives a completed trigger a fresh key", async () => {
+    const body = {
+      cards_path: "data/cards.xml",
+      output_dir: `data/lex-${globalThis.crypto.randomUUID()}`,
+      texts_path: "data/texts.xml",
+    };
+    const response = {
+      effective_execution_profile: "research",
+      job_id: "job-lex-trigger",
+      message: "accepted",
+      meta: createMeta(),
+      pipeline_id: "pipe-lex-trigger",
+      status: "accepted",
+    };
+    const postSpy = vi
+      .spyOn(runtimeApiClient, "POST")
+      .mockRejectedValueOnce(new TypeError("connection reset after dispatch"))
+      .mockResolvedValueOnce({
+        data: response,
+        error: undefined,
+        response: new Response(JSON.stringify(response), {
+          headers: { "Content-Type": "application/json" },
+          status: 200,
+        }),
+      } as never)
+      .mockResolvedValueOnce({
+        data: response,
+        error: undefined,
+        response: new Response(JSON.stringify(response), {
+          headers: { "Content-Type": "application/json" },
+          status: 200,
+        }),
+      } as never);
+    const { wrapper } = createQueryHookHarness();
+    const view = renderHook(() => useLexTrigger(), { wrapper });
+
+    await act(async () => {
+      await expect(
+        view.result.current.mutateAsync(body as never),
+      ).rejects.toThrow("connection reset after dispatch");
+    });
+    expect(postSpy).toHaveBeenCalledTimes(1);
+    const firstKey = idempotencyKeyFromPostCall(postSpy.mock.calls[0]);
+
+    await act(async () => {
+      await expect(
+        view.result.current.mutateAsync(body as never),
+      ).resolves.toEqual(response);
+    });
+    expect(idempotencyKeyFromPostCall(postSpy.mock.calls[1])).toBe(firstKey);
+
+    await act(async () => {
+      await expect(
+        view.result.current.mutateAsync(body as never),
+      ).resolves.toEqual(response);
+    });
+    expect(idempotencyKeyFromPostCall(postSpy.mock.calls[2])).not.toBe(
+      firstKey,
+    );
+    expect(postSpy).toHaveBeenCalledTimes(3);
+    view.unmount();
   });
 
   it("preserves an explicit catalog profile and leaves an unset profile absent in the POST body", async () => {
@@ -659,9 +998,15 @@ describe("mutation hooks", () => {
         });
       });
 
-      expect(postSpy).toHaveBeenCalledWith(scenario.endpoint, {
-        body: scenario.input,
-      });
+      const keyMatcher = expect.stringMatching(/^[0-9a-f-]{36}$/u);
+      const expectedOptions =
+        scenario.endpoint === "/api/v1/control/lex/trigger"
+          ? {
+              body: scenario.input,
+              headers: { "Idempotency-Key": keyMatcher },
+            }
+          : { body: scenario.input };
+      expect(postSpy).toHaveBeenCalledWith(scenario.endpoint, expectedOptions);
       vi.restoreAllMocks();
     }
   });

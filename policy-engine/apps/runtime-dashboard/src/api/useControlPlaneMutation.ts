@@ -46,6 +46,7 @@ type ControlPlaneMutationOptions<TData, TVariables, TContext> = {
   invalidate?: Array<QueryKeyResolver<TData, TVariables, TContext>>;
   successToast?: ToastResolver<TData>;
   errorToast?: ToastResolver<unknown>;
+  retry?: false;
 };
 
 function resolveToast<TPayload>(
@@ -70,6 +71,7 @@ export function useControlPlaneMutation<TData, TVariables, TContext = unknown>({
   onSettled,
   onSuccess,
   successToast,
+  retry,
 }: ControlPlaneMutationOptions<TData, TVariables, TContext>) {
   const queryClient = useQueryClient();
   const { pushToast } = useToast();
@@ -93,6 +95,7 @@ export function useControlPlaneMutation<TData, TVariables, TContext = unknown>({
       return mutationFn(variables, context);
     },
     mutationKey,
+    retry,
     onMutate: async (variables) => {
       logger.info({
         event: `mutation.${mutationId}.started`,

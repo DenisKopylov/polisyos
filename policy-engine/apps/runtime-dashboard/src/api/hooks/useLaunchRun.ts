@@ -1,8 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 
-import { captureAuthSessionGuard } from "@/app/auth/authSession";
-
 import { runtimeApiClient } from "../client";
+import { useControlOperation } from "../controlOperationIdentity";
 import { createRuntimeApiError } from "../http";
 import { queryKeys } from "../queryKeys";
 import type { components } from "../types";
@@ -13,15 +12,13 @@ export type RunLaunchResponse = components["schemas"]["RunLaunchResponse"];
 
 async function launchRun(
   body: WorkflowRunRequest,
-  idempotencyKey?: string,
+  idempotencyKey: string,
 ): Promise<RunLaunchResponse> {
   const { data, error, response } = await runtimeApiClient.POST(
     "/api/v1/control/runs",
     {
       body,
-      ...(idempotencyKey
-        ? { params: { header: { "Idempotency-Key": idempotencyKey } } }
-        : {}),
+      headers: { "Idempotency-Key": idempotencyKey },
     },
   );
   if (error || !response.ok || !data) {
@@ -36,6 +33,7 @@ async function launchRun(
 
 export function useLaunchRun() {
   const queryClient = useQueryClient();
+  const dispatch = useControlOperation();
   return useControlPlaneMutation({
     blockWhenOffline: true,
     errorToast: {
@@ -44,33 +42,9 @@ export function useLaunchRun() {
       tone: "error",
     },
     mutationId: "runs.launch",
-    mutationFn: async (body: WorkflowRunRequest) => {
-      if (
-        body.params?.workspace_operation_id !==
-          "phase2.refine.layer2_s2_design_search" ||
-        !body.params.design_workspace_base_run ||
-        !body.data_source?.data_snapshot_ref
-      ) {
-        return launchRun(body);
-      }
-      const requireCurrentSession = captureAuthSessionGuard();
-      const requestBytes = new TextEncoder().encode(JSON.stringify(body));
-      const hash = await globalThis.crypto.subtle.digest(
-        "SHA-256",
-        requestBytes,
-      );
-      const digest = Array.from(new Uint8Array(hash), (byte) =>
-        byte.toString(16).padStart(2, "0"),
-      ).join("");
-      // Runtime further scopes this request key to the authorized actor, cell and
-      // tenant. The same exact selected input keeps its admission across remounts.
-      requireCurrentSession();
-      try {
-        return await launchRun(body, `workspace-${digest}`);
-      } finally {
-        requireCurrentSession();
-      }
-    },
+    retry: false,
+    mutationFn: (body: WorkflowRunRequest) =>
+      dispatch("runs.launch", body, launchRun),
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.runsRoot() });
     },

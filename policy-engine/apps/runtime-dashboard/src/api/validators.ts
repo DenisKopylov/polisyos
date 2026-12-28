@@ -7915,6 +7915,11 @@ const authOrganizationAuthoritySchema = z.object({
 });
 
 const authMeSchemaInternal = z.object({
+  control_actor_ref: z
+    .string()
+    .regex(/^sha256:[0-9a-f]{64}$/)
+    .nullable()
+    .optional(),
   meta: apiMetaSchema,
   auth_session_revision: z
     .string()

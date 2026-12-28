@@ -1,6 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { useMaybeAuthz } from "@/app/authz/AuthzProvider";
+import { useVerifiedControlScope } from "@/api/controlOperationIdentity";
+import { readAuthSessionGeneration } from "@/app/auth/authSession";
 
 import { queryKeys } from "../queryKeys";
 import { classifyRuntimeApiError } from "../http";
@@ -32,6 +34,28 @@ type PendingRecoveryState = Exclude<
 type ProgramParentRecoveryRecord = NonNullable<
   PendingRecoveryState["programParent"]
 >;
+type VerifiedControlScope = NonNullable<
+  ReturnType<typeof useVerifiedControlScope>
+>;
+
+/** Resolve only the caller's requested scope that matches the live verified principal. */
+export function verifiedRecoveryScopeForRequest(
+  requested: ControlPreAdmissionRecoveryScope | null,
+  verified: VerifiedControlScope | null,
+): VerifiedControlScope | null {
+  if (
+    requested === null ||
+    verified === null ||
+    verified.tenantId !== requested.tenantId ||
+    verified.cellId !== requested.cellId ||
+    verified.userId !== requested.userId ||
+    (requested.controlActorRef !== undefined &&
+      requested.controlActorRef !== verified.controlActorRef)
+  ) {
+    return null;
+  }
+  return verified;
+}
 
 function programParent(
   record: RecoveryRecord,
@@ -122,28 +146,30 @@ export function useControlPreAdmissionRecovery(
   scope: ControlPreAdmissionRecoveryScope | null,
 ) {
   const authz = useMaybeAuthz();
+  const verifiedScope = useVerifiedControlScope();
   const identity = authz?.user;
   const authSessionRevision = identity?.auth_session_revision;
   const sessionGeneration = authz?.sessionGeneration;
+  const effectiveScope = verifiedRecoveryScopeForRequest(scope, verifiedScope);
   const session =
     authz?.status === "ready" &&
     authz.decision.kind === "verified" &&
-    scope !== null &&
-    identity?.tenant_id === scope.tenantId &&
-    identity.cell_id === scope.cellId &&
-    identity.user_id === scope.userId &&
+    effectiveScope !== null &&
+    identity?.control_actor_ref === effectiveScope.controlActorRef &&
+    authz.sessionGeneration === readAuthSessionGeneration() &&
     authSessionRevision &&
     typeof sessionGeneration === "number"
       ? { authSessionRevision, sessionGeneration }
       : null;
   const query = useQuery({
-    queryKey: queryKeys.controlPreAdmissionRecovery(scope, session),
+    queryKey: queryKeys.controlPreAdmissionRecovery(effectiveScope, session),
     enabled: session !== null,
     queryFn: async ({
       signal,
     }): Promise<ControlPreAdmissionRecoveryData | null> => {
-      if (scope === null || session === null) return null;
-      const record = await controlPreAdmissionRecoveryRepository.read(scope);
+      if (effectiveScope === null || session === null) return null;
+      const record =
+        await controlPreAdmissionRecoveryRepository.read(effectiveScope);
       signal.throwIfAborted();
       if (record === null) return null;
       if (
@@ -165,7 +191,7 @@ export function useControlPreAdmissionRecovery(
         if (!attempt) {
           const parentData = await readFreshProgramParent(
             record,
-            scope,
+            effectiveScope,
             signal,
           );
           signal.throwIfAborted();
@@ -175,13 +201,14 @@ export function useControlPreAdmissionRecovery(
       }
       if (!attempt) return { record, attempt: null };
       const updatedRecord = await controlPreAdmissionRecoveryRepository.observe(
-        scope,
+        effectiveScope,
         attempt,
         record,
       );
       signal.throwIfAborted();
       if (updatedRecord) return { record: updatedRecord, attempt };
-      const current = await controlPreAdmissionRecoveryRepository.read(scope);
+      const current =
+        await controlPreAdmissionRecoveryRepository.read(effectiveScope);
       signal.throwIfAborted();
       return current ? { record: current, attempt: null } : null;
     },

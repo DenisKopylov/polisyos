@@ -2,15 +2,34 @@
 
 from __future__ import annotations
 
+import base64
+import dataclasses
+import hashlib
+import io
 import json
-from collections.abc import Callable, Mapping
+import math
+import tempfile
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from decimal import Decimal
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from polisyos.core.artifacts import (
+    ArtifactWriteOptions,
+    CoreJsonReadBoundsRefusalError,
+    CoreJsonReadLimits,
+    CoreJsonStructureBoundsScanner,
+    SegmentedArtifactMetadata,
+    SegmentedArtifactProfile,
+    artifact_manifest_profile_sha256,
+    iter_segmented_artifact,
+    read_core_json_artifact_bounded,
+    write_segmented_artifact,
+)
 from polisyos.core.artifacts.manifest import (
     ArtifactRef,
     InputRef,
@@ -19,18 +38,24 @@ from polisyos.core.artifacts.manifest import (
     input_ref_from_artifact_ref,
 )
 from polisyos.core.artifacts.store import PutOptions
-from polisyos.core.canon import CanonSpec
+from polisyos.core.canon import (
+    CanonSpec,
+    from_canonical_obj,
+)
 from polisyos.scientist.evidence.claims.export import (
     ClaimExportAudience,
     ClaimLedgerExport,
     _claim_publication_ready,
 )
 from polisyos.scientist.evidence.claims.head_index import (
+    ClaimDeliveryLease,
     ClaimLedgerCurrentHeadProjection,
     ClaimLedgerExportService,
     ClaimLedgerHeadResolutionNonReceipt,
     ClaimLedgerOwnerKey,
     ClaimLedgerOwnerPort,
+    PersistedClaimLedgerHead,
+    _RepositoryClaimLedgerOwner,
     project_claim_ledger_current_head,
 )
 from polisyos.scientist.evidence.claims.models import ClaimPublishability
@@ -58,6 +83,9 @@ COMPILER_BACKED_DECISION_CARD_FLAG = (
 DECISION_GRADE_EXPORT_KIND = "scientist.decision_grade_export"
 DECISION_GRADE_EXPORT_SCHEMA_NAME = "polisyos.scientist.DecisionGradeExport"
 DECISION_GRADE_EXPORT_SCHEMA_VERSION = "1.1"
+DECISION_GRADE_EXPORT_SEGMENT_KIND = "scientist.decision_grade_export.segment"
+DECISION_GRADE_EXPORT_SEGMENT_INDEX_KIND = "scientist.decision_grade_export.segment_index"
+_SEGMENTED_ARTIFACT_ROOT_SCHEMA_NAME = "polisyos.core.segmented_artifact.root"
 
 FORBIDDEN_PUBLIC_EXPORT_TOKENS: tuple[str, ...] = (
     "hidden_benchmark",
@@ -172,67 +200,109 @@ class DecisionGradeExport(BaseModel):
         validity: DecisionValidityService,
         can_read_packet: Callable[[str], bool],
     ) -> DecisionCard:
-        """Reopen an internal assessment without treating a saved export as current.
-
-        The packet owner determines current validity. The original report remains
-        a ceiling even on a new active edition. A missing or mismatched binding
-        yields a limited card rather than a current approval.
-        """
-        from polisyos.scientist.orchestration.orchestrator import DecisionCard
-
+        """Build a current card only while its exact Claim and packet bindings are held."""
         report = self.payload.get("continuous_governance")
         report = report if isinstance(report, Mapping) else {}
         packet = report.get("decision_packet_ref")
         packet_id = packet.get("artifact_id") if isinstance(packet, Mapping) else packet
-        status = "unknown"
-        reason = "current_packet_not_established"
-        successor: str | None = None
         if (
-            self.schema_version == DECISION_GRADE_EXPORT_SCHEMA_VERSION
-            and isinstance(packet_id, str)
-            and can_read_packet(packet_id)
+            not isinstance(packet_id, str)
+            or self.schema_version != DECISION_GRADE_EXPORT_SCHEMA_VERSION
+            or not isinstance(claim_owner, _RepositoryClaimLedgerOwner)
+            or validity is not claim_owner.completed_batches
         ):
-            try:
-                selected = validity.read_registered_packet_ref(packet_id)
-                if selected is None or (
-                    isinstance(packet, Mapping) and ArtifactRef.model_validate(packet) != selected
-                ):
-                    raise ValueError("decision_packet_view_not_current")
-                before = validity.read_run_index_projection(selected)
-                if before is None or before.decision_packet_ref != packet_id:
-                    raise ValueError("decision_packet_validity_not_established")
-                source = claim_owner.resolve_current_for_packet(decision_packet_ref=selected)
-                if isinstance(source, ClaimLedgerHeadResolutionNonReceipt) or (
-                    source.current_head_projection
-                    != ClaimLedgerCurrentHeadProjection.model_validate(
-                        self.payload["claim_current_head"]
-                    )
-                ):
-                    raise ValueError("decision_packet_claim_head_not_current")
-                _verify_current_claim_export(self, claim_owner, source.head.statement.owner_key)
-                if validity.read_run_index_projection(selected) != before:
-                    raise ValueError("decision_packet_validity_changed")
-                live = before.status.value
-                if live == "active" and not before.review_required and not before.superseded_by_ref:
-                    return DecisionCard.from_decision_grade_export(self)
-                status = "review_required" if live in {"active", "requires_human_review"} else live
-                reason = f"current_packet={status}"
-                if before.superseded_by_ref and can_read_packet(before.superseded_by_ref):
-                    successor = before.superseded_by_ref
-            except (KeyError, ValueError, OSError, RuntimeError):
-                reason = "current_packet_or_claim_projection_not_verified"
-
-        # This is a display projection only. Never rewrite or re-admit the
-        # historical export, and never substitute another export's generation.
-        view = self.model_dump(mode="json")
-        view["payload"]["continuous_governance"] = {**report, "status": status}
-        view["payload"]["trust_provenance"]["continuous_governance_status"] = status
-        reasons = (reason,) + ((f"replacement={successor}",) if successor else ())
-        card = DecisionCard.from_decision_grade_export(view, additional_warnings=reasons)
-        return replace(
-            card,
-            decision_status_source="DecisionValidityService.read_run_index_projection",
+            raise ValueError("decision_packet_claim_projection_not_established")
+        selected = validity.read_registered_packet_ref(packet_id)
+        if selected is None or (
+            isinstance(packet, Mapping) and ArtifactRef.model_validate(packet) != selected
+        ):
+            raise ValueError("decision_packet_view_not_current")
+        if not can_read_packet(packet_id):
+            raise ValueError("decision_packet_access_not_established")
+        current_head = ClaimLedgerCurrentHeadProjection.model_validate(
+            self.payload.get("claim_current_head")
         )
+        return _apply_under_current_claim_fence(
+            store=claim_owner.store,
+            claim_owner=claim_owner,
+            claim_owner_key=current_head.owner_key,
+            audience=self.audience,
+            expected_packet_ref=selected,
+            apply=lambda head, claim_export: decision_grade_export_current_card_from_snapshot(
+                self,
+                head=head,
+                claim_export=claim_export,
+                validity=validity,
+                selected_packet_ref=selected,
+                can_read_packet=can_read_packet,
+            ),
+        )
+
+
+class HistoricalDecisionGradeExportMetadata(BaseModel):
+    """Non-authoritative identifiers for an export whose claims are not re-admitted."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["1.0", "1.1"]
+    run_id: str = Field(min_length=1)
+    audience: OutputAudience
+    claim_currentness: Literal["not_established"] = "not_established"
+
+
+def decision_grade_export_current_card_from_snapshot(
+    export: DecisionGradeExport,
+    *,
+    head: PersistedClaimLedgerHead,
+    claim_export: ClaimLedgerExport,
+    validity: DecisionValidityService,
+    selected_packet_ref: ArtifactRef,
+    can_read_packet: Callable[[str], bool],
+) -> DecisionCard:
+    """Project a card from an already-held Claim and packet-bound snapshot.
+
+    This function does not resolve Claim ownership. Call it inside the callback
+    supplied to ``apply_current_decision_grade_export[_async]``.
+    """
+    from polisyos.scientist.orchestration.orchestrator import DecisionCard
+
+    _verify_claim_export_snapshot(export, head, claim_export)
+    if type(selected_packet_ref) is not ArtifactRef:
+        raise ValueError("decision_packet_view_not_current")
+    report = export.payload.get("continuous_governance")
+    report = report if isinstance(report, Mapping) else {}
+    packet = report.get("decision_packet_ref")
+    packet_id = packet.get("artifact_id") if isinstance(packet, Mapping) else packet
+    if (
+        not isinstance(packet_id, str)
+        or str(selected_packet_ref.artifact_id) != packet_id
+        or (
+            isinstance(packet, Mapping)
+            and ArtifactRef.model_validate(packet) != selected_packet_ref
+        )
+    ):
+        raise ValueError("decision_packet_claim_projection_not_established")
+    before = validity.read_run_index_projection(selected_packet_ref)
+    if before is None or before.decision_packet_ref != packet_id:
+        raise ValueError("decision_packet_validity_not_established")
+    if validity.read_run_index_projection(selected_packet_ref) != before:
+        raise ValueError("decision_packet_validity_changed")
+    live = before.status.value
+    if live == "active" and not before.review_required and not before.superseded_by_ref:
+        return DecisionCard.from_decision_grade_export(export)
+
+    status = "review_required" if live in {"active", "requires_human_review"} else live
+    reasons = [f"current_packet={status}"]
+    if before.superseded_by_ref and can_read_packet(before.superseded_by_ref):
+        reasons.append(f"replacement={before.superseded_by_ref}")
+    view = export.model_dump(mode="json")
+    view["payload"]["continuous_governance"] = {**report, "status": status}
+    view["payload"]["trust_provenance"]["continuous_governance_status"] = status
+    card = DecisionCard.from_decision_grade_export(view, additional_warnings=tuple(reasons))
+    return replace(
+        card,
+        decision_status_source="DecisionValidityService.read_run_index_projection",
+    )
 
 
 def compile_decision_grade_export(
@@ -654,32 +724,22 @@ def decision_grade_export_inputs(export: DecisionGradeExport) -> list[InputRef]:
     ]
 
 
-def _verify_current_claim_export(
+def _verify_claim_export_snapshot(
     export: DecisionGradeExport,
-    claim_owner: ClaimLedgerOwnerPort,
-    claim_owner_key: ClaimLedgerOwnerKey,
+    head: PersistedClaimLedgerHead,
+    claim_export: ClaimLedgerExport,
 ) -> None:
-    """Reject any change in owner, generation, audience projection or omissions."""
+    """Reject any owner, generation, audience, projection, or omission mismatch."""
     claim_audience = _claim_export_audience(export.audience)
-    before = claim_owner.resolve_current(owner_key=claim_owner_key)
-    if isinstance(before, ClaimLedgerHeadResolutionNonReceipt):
-        raise ValueError(before.code)
-    claim_export = ClaimLedgerExportService(claim_owner=claim_owner).export(
-        owner_key=claim_owner_key,
-        audience=claim_audience,
-    )
-    if isinstance(claim_export, ClaimLedgerHeadResolutionNonReceipt):
-        raise ValueError(claim_export.code)
-    after = claim_owner.resolve_current(owner_key=claim_owner_key)
-    if isinstance(after, ClaimLedgerHeadResolutionNonReceipt):
-        raise ValueError(after.code)
+    if claim_export.audience != claim_audience:
+        raise ValueError("claim_owner_export_audience_mismatch")
     current_projection = project_claim_ledger_current_head(
-        head=before,
+        head=head,
         claim_export=claim_export,
     )
     if (
-        before != after
-        or export.claims_ref != before.statement.ledger_artifact_ref
+        export.run_id != claim_export.run_id
+        or export.claims_ref != head.statement.ledger_artifact_ref
         or ClaimLedgerCurrentHeadProjection.model_validate(export.payload.get("claim_current_head"))
         != current_projection
         or export.payload.get("claim_ledger_summary") != _claim_summary_from_export(claim_export)
@@ -711,6 +771,374 @@ def _verify_current_claim_export(
         raise ValueError("decision_grade_claim_owner_projection_mismatch")
 
 
+def _apply_under_current_claim_fence[Result](
+    *,
+    store: Any,
+    claim_owner: ClaimLedgerOwnerPort,
+    claim_owner_key: ClaimLedgerOwnerKey,
+    audience: OutputAudience,
+    apply: Callable[[PersistedClaimLedgerHead, ClaimLedgerExport], Result],
+    expected_packet_ref: ArtifactRef | None = None,
+) -> Result:
+    """Run one consumer effect under the appointed owner and exact store fence."""
+    if type(claim_owner) is not _RepositoryClaimLedgerOwner:
+        raise ValueError("claim_owner_fence_not_established")
+    if claim_owner.store is not store:
+        raise ValueError("claim_owner_store_mismatch")
+
+    result = _RepositoryClaimLedgerOwner.apply_current_export(
+        claim_owner,
+        owner_key=claim_owner_key,
+        audience=_claim_export_audience(audience),
+        expected_packet_ref=expected_packet_ref,
+        apply=apply,
+    )
+    if isinstance(result, ClaimLedgerHeadResolutionNonReceipt):
+        raise ValueError(result.code)
+    return result
+
+
+def _verify_current_claim_export(
+    export: DecisionGradeExport,
+    claim_owner: ClaimLedgerOwnerPort,
+    claim_owner_key: ClaimLedgerOwnerKey,
+) -> None:
+    """Reject any change in owner, generation, audience projection or omissions."""
+    before = claim_owner.resolve_current(owner_key=claim_owner_key)
+    if isinstance(before, ClaimLedgerHeadResolutionNonReceipt):
+        raise ValueError(before.code)
+    claim_export = ClaimLedgerExportService(claim_owner=claim_owner).export(
+        owner_key=claim_owner_key,
+        audience=_claim_export_audience(export.audience),
+    )
+    if isinstance(claim_export, ClaimLedgerHeadResolutionNonReceipt):
+        raise ValueError(claim_export.code)
+    after = claim_owner.resolve_current(owner_key=claim_owner_key)
+    if isinstance(after, ClaimLedgerHeadResolutionNonReceipt):
+        raise ValueError(after.code)
+    if before != after:
+        raise ValueError("decision_grade_claim_owner_projection_mismatch")
+    _verify_claim_export_snapshot(export, before, claim_export)
+
+
+def _segmented_export_context(
+    *,
+    head: PersistedClaimLedgerHead,
+    claim_export: ClaimLedgerExport,
+    audience: OutputAudience,
+    run_id: str,
+    schema_version: str,
+) -> dict[str, str]:
+    """Bind segment traversal to the exact owner and audience snapshot."""
+    claim_digest = _canonical_json_sha256(claim_export, chunk_bytes=64 * 1024)
+    return {
+        "audience": audience.value,
+        "claim_head_content_hash": head.head_content_hash,
+        "claim_head_manifest_profile_sha256": head.head_ref.manifest_profile_sha256 or "",
+        "claim_head_ref": str(head.head_ref.artifact_id),
+        "claim_ledger_manifest_profile_sha256": (
+            head.statement.ledger_artifact_ref.manifest_profile_sha256 or ""
+        ),
+        "claim_ledger_ref": str(head.statement.ledger_artifact_ref.artifact_id),
+        "claim_projection_sha256": claim_digest,
+        "generation": str(head.statement.generation),
+        "owner_scope_ref": str(head.statement.owner_key.scope_ref),
+        "run_id": run_id,
+        "schema_version": schema_version,
+    }
+
+
+def _iter_json_string_tokens(value: str, *, ensure_ascii: bool) -> Iterator[str]:
+    """Yield one JSON string in bounded pieces without escaping the whole value."""
+    yield '"'
+    for offset in range(0, len(value), 8192):
+        encoded = json.dumps(value[offset : offset + 8192], ensure_ascii=ensure_ascii)
+        yield encoded[1:-1]
+    yield '"'
+
+
+def _iter_canonical_json_tokens(
+    value: object,
+    *,
+    spec: CanonSpec,
+    depth: int = 0,
+) -> Iterator[str]:
+    """Yield the Core canonical JSON representation without building a full tree."""
+    if depth > spec.max_depth:
+        raise ValueError("Canonical JSON recursion depth exceeds max_depth")
+    if value is None:
+        yield "null"
+        return
+    if isinstance(value, bool):
+        yield "true" if value else "false"
+        return
+    if isinstance(value, str):
+        yield from _iter_json_string_tokens(value, ensure_ascii=spec.ensure_ascii)
+        return
+    if isinstance(value, int):
+        yield json.dumps(
+            value,
+            allow_nan=False,
+            ensure_ascii=spec.ensure_ascii,
+            separators=spec.separators,
+        )
+        return
+    if isinstance(value, float):
+        if spec.forbid_nan_inf and (math.isnan(value) or math.isinf(value)):
+            raise ValueError("NaN/Inf forbidden in canonical JSON")
+        if spec.forbid_floats:
+            raise ValueError("float forbidden in canonical JSON")
+        yield '{"_type":"float","repr":'
+        yield from _iter_json_string_tokens(
+            "0" if value == 0.0 else format(value, ".17g"),
+            ensure_ascii=spec.ensure_ascii,
+        )
+        yield "}"
+        return
+
+    if isinstance(value, ClaimLedgerExport):
+        # This projection can contain many claims; retain its existing arrays.
+        model_value: object = {
+            "schema_version": value.schema_version,
+            "run_id": value.run_id,
+            "audience": value.audience,
+            "lifecycle_status": value.lifecycle_status,
+            "claims": value.claims,
+            "comparison_records": value.comparison_records,
+            "omitted_claim_ids": value.omitted_claim_ids,
+            "blocked_claim_ids": value.blocked_claim_ids,
+            "superseded_claim_ids": value.superseded_claim_ids,
+            "metadata": value.metadata,
+        }
+        yield from _iter_canonical_json_tokens(model_value, spec=spec, depth=depth + 1)
+        return
+    if isinstance(value, DecisionGradeExport):
+        # Keep the large generic payload by reference; model_dump would copy it.
+        model_value: object = {
+            "schema_version": value.schema_version,
+            "run_id": value.run_id,
+            "audience": value.audience,
+            "claims_ref": value.claims_ref,
+            "research_dag_ref": value.research_dag_ref,
+            "payload": value.payload,
+            "omissions": value.omissions,
+        }
+        yield from _iter_canonical_json_tokens(model_value, spec=spec, depth=depth + 1)
+        return
+    if isinstance(value, BaseModel):
+        model_value = value.model_dump(
+            mode="python",
+            by_alias=True,
+            exclude_none=spec.exclude_none,
+        )
+        yield from _iter_canonical_json_tokens(model_value, spec=spec, depth=depth + 1)
+        return
+    if dataclasses.is_dataclass(value):
+        model_value = {
+            field.name: getattr(value, field.name)
+            for field in dataclasses.fields(value)
+            if not (spec.exclude_none and getattr(value, field.name) is None)
+        }
+        yield from _iter_canonical_json_tokens(model_value, spec=spec, depth=depth + 1)
+        return
+    if isinstance(value, datetime):
+        moment = value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+        yield '{"_type":"datetime","iso_utc":'
+        yield from _iter_json_string_tokens(
+            moment.isoformat().replace("+00:00", "Z"), ensure_ascii=spec.ensure_ascii
+        )
+        yield "}"
+        return
+    if isinstance(value, date):
+        yield '{"_type":"date","iso":'
+        yield from _iter_json_string_tokens(value.isoformat(), ensure_ascii=spec.ensure_ascii)
+        yield "}"
+        return
+    if isinstance(value, Decimal):
+        yield '{"_type":"decimal","value":'
+        yield from _iter_json_string_tokens(str(value), ensure_ascii=spec.ensure_ascii)
+        yield "}"
+        return
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        view = memoryview(value)
+        if not view.contiguous:
+            view = memoryview(bytes(view))
+        view = view.cast("B")
+        yield '{"_type":"bytes","data":"'
+        # Three-byte aligned input chunks concatenate to the same canonical base64.
+        chunk_size = 48 * 1024
+        chunk_size -= chunk_size % 3
+        for offset in range(0, view.nbytes, chunk_size):
+            yield base64.b64encode(view[offset : offset + chunk_size]).decode("ascii")
+        yield '","encoding":"base64"}'
+        return
+    if isinstance(value, Mapping):
+        keys = list(value.keys())
+        if any(not isinstance(key, str) for key in keys):
+            raise ValueError("JSON keys must be strings")
+        if "_type" in value:
+            kind = value.get("_type")
+            if not isinstance(kind, str) or kind not in {
+                "array_digest",
+                "bytes",
+                "bytes_hex",
+                "date",
+                "datetime",
+                "decimal",
+                "float",
+                "float_hex",
+            }:
+                raise ValueError(f"Unknown canonical _type: {kind!r}")
+        if spec.sort_keys:
+            keys.sort()
+        yield "{"
+        for index, key in enumerate(keys):
+            if index:
+                yield ","
+            yield from _iter_json_string_tokens(key, ensure_ascii=spec.ensure_ascii)
+            yield ":"
+            yield from _iter_canonical_json_tokens(value[key], spec=spec, depth=depth + 2)
+        yield "}"
+        return
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray, memoryview)):
+        yield "["
+        for index, item in enumerate(value):
+            if index:
+                yield ","
+            yield from _iter_canonical_json_tokens(item, spec=spec, depth=depth + 1)
+        yield "]"
+        return
+    raise TypeError(f"Unsupported type for canonical JSON: {type(value)}")
+
+
+def _iter_canonical_json_bytes(value: object, *, chunk_bytes: int) -> Iterator[bytes]:
+    """Encode a Core JSON value in bounded byte chunks."""
+    if type(chunk_bytes) is not int or chunk_bytes < 1:
+        raise ValueError("canonical_json_chunk_size_invalid")
+    spec = CanonSpec(forbid_floats=False)
+    buffer = bytearray()
+    for token in _iter_canonical_json_tokens(value, spec=spec):
+        encoded = token.encode("utf-8")
+        offset = 0
+        while offset < len(encoded):
+            take = min(chunk_bytes - len(buffer), len(encoded) - offset)
+            buffer.extend(encoded[offset : offset + take])
+            offset += take
+            if len(buffer) == chunk_bytes:
+                yield bytes(buffer)
+                buffer.clear()
+    if buffer:
+        yield bytes(buffer)
+
+
+def _canonical_json_matches_spool(
+    spool: Any,
+    value: object,
+    *,
+    chunk_bytes: int,
+) -> bool:
+    """Compare a bounded canonical stream with the exact spooled input bytes."""
+    spool.seek(0)
+    for chunk in _iter_canonical_json_bytes(value, chunk_bytes=chunk_bytes):
+        if spool.read(len(chunk)) != chunk:
+            return False
+    return spool.read(1) == b""
+
+
+def _canonical_json_sha256(value: object, *, chunk_bytes: int) -> str:
+    """Hash canonical JSON incrementally without retaining a serialized payload."""
+    digest = hashlib.sha256()
+    for chunk in _iter_canonical_json_bytes(value, chunk_bytes=chunk_bytes):
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _raise_segmented_json_bounds_refusal(
+    *,
+    code: str,
+    limit_name: str,
+    limits: CoreJsonReadLimits,
+    manifest_bytes: int,
+    observed_bytes: int,
+    observed_depth: int,
+    observed_elements: int,
+) -> None:
+    """Raise the same typed resource refusal used by bounded Core JSON reads."""
+    raise CoreJsonReadBoundsRefusalError(
+        code,
+        limits=limits,
+        max_manifest_bytes=limits.max_manifest_bytes,
+        observed_manifest_bytes=manifest_bytes,
+        observed_bytes=observed_bytes,
+        observed_depth=observed_depth,
+        observed_elements=observed_elements,
+        limit_name=limit_name,
+        observed_manifest_selection_bytes=manifest_bytes,
+        observed_manifest_verification_bytes=0,
+        payload_integrity_verified=False,
+        source_usage_complete=False,
+        failure_stage="segmented_payload_stream",
+    )
+
+
+def _reject_non_json_constant(value: str) -> None:
+    """Reject JavaScript numeric constants outside strict JSON."""
+    raise ValueError(f"invalid_json_constant:{value}")
+
+
+def _write_decision_grade_export(
+    *,
+    store: Any,
+    export: DecisionGradeExport,
+    head: PersistedClaimLedgerHead,
+    claim_export: ClaimLedgerExport,
+    inputs: list[InputRef],
+    segmented_profile: SegmentedArtifactProfile | None,
+) -> ArtifactRef:
+    options = ArtifactWriteOptions(
+        kind=DECISION_GRADE_EXPORT_KIND,
+        media_type="application/json",
+        schema=SchemaInfo(
+            name=DECISION_GRADE_EXPORT_SCHEMA_NAME,
+            version=DECISION_GRADE_EXPORT_SCHEMA_VERSION,
+        ),
+        inputs=inputs,
+    )
+    if segmented_profile is None:
+        return store.put_json(
+            export,
+            PutOptions(
+                kind=DECISION_GRADE_EXPORT_KIND,
+                media_type="application/json",
+                schema=options.schema,
+                inputs=inputs,
+            ),
+            canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+
+    if type(segmented_profile) is not SegmentedArtifactProfile:
+        raise ValueError("decision_grade_export_segmented_profile_invalid")
+    return write_segmented_artifact(
+        store,
+        _iter_canonical_json_bytes(
+            export,
+            chunk_bytes=min(segmented_profile.max_segment_bytes, 64 * 1024),
+        ),
+        options=options,
+        profile=segmented_profile,
+        context=_segmented_export_context(
+            head=head,
+            claim_export=claim_export,
+            audience=export.audience,
+            run_id=export.run_id,
+            schema_version=export.schema_version,
+        ),
+        segment_kind=DECISION_GRADE_EXPORT_SEGMENT_KIND,
+        index_kind=DECISION_GRADE_EXPORT_SEGMENT_INDEX_KIND,
+    )
+
+
 def persist_decision_grade_export(
     store: Any,
     export: DecisionGradeExport,
@@ -718,8 +1146,9 @@ def persist_decision_grade_export(
     claim_owner: ClaimLedgerOwnerPort,
     claim_owner_key: ClaimLedgerOwnerKey,
     inputs: list[InputRef] | None = None,
+    segmented_profile: SegmentedArtifactProfile | None = None,
 ) -> ArtifactRef:
-    """Persist only after re-resolving its exact owner-held Claim projection."""
+    """Persist only inside the exact current Claim, epoch, and source-rights fence."""
 
     export = DecisionGradeExport.model_validate(export.model_dump(mode="python"))
     if export.schema_version != DECISION_GRADE_EXPORT_SCHEMA_VERSION:
@@ -728,28 +1157,331 @@ def persist_decision_grade_export(
     if inputs is not None and any(item not in inputs for item in required_inputs):
         raise ValueError("decision_grade_export_lineage_inputs_missing_or_unbound")
 
-    _verify_current_claim_export(export, claim_owner, claim_owner_key)
-    return store.put_json(
-        export,
-        PutOptions(
-            kind=DECISION_GRADE_EXPORT_KIND,
-            media_type="application/json",
-            schema=SchemaInfo(
-                name=DECISION_GRADE_EXPORT_SCHEMA_NAME,
-                version=DECISION_GRADE_EXPORT_SCHEMA_VERSION,
-            ),
+    def persist_locked(
+        head: PersistedClaimLedgerHead,
+        claim_export: ClaimLedgerExport,
+    ) -> ArtifactRef:
+        _verify_claim_export_snapshot(export, head, claim_export)
+        return _write_decision_grade_export(
+            store=store,
+            export=export,
+            head=head,
+            claim_export=claim_export,
             inputs=list(inputs) if inputs is not None else required_inputs,
-        ),
-        canon_spec=CanonSpec(forbid_floats=False),
+            segmented_profile=segmented_profile,
+        )
+
+    return _apply_under_current_claim_fence(
+        store=store,
+        claim_owner=claim_owner,
+        claim_owner_key=claim_owner_key,
+        audience=export.audience,
+        apply=persist_locked,
+    )
+
+
+def _load_fenced_decision_grade_export(
+    *,
+    store: Any,
+    ref: ArtifactRef,
+    audience: OutputAudience,
+    head: PersistedClaimLedgerHead,
+    claim_export: ClaimLedgerExport,
+    segmented_profile: SegmentedArtifactProfile | None,
+    read_limits: CoreJsonReadLimits,
+) -> DecisionGradeExport:
+    if type(ref) is not ArtifactRef or ref.kind != DECISION_GRADE_EXPORT_KIND:
+        raise ValueError("decision_grade_export_ref_not_established")
+    bounded = read_core_json_artifact_bounded(store, ref, limits=read_limits)
+    manifest = bounded.manifest
+    if (
+        manifest.artifact_id != ref.artifact_id
+        or manifest.kind != DECISION_GRADE_EXPORT_KIND
+        or manifest.media_type != "application/json"
+        or (
+            ref.manifest_profile_sha256 is not None
+            and artifact_manifest_profile_sha256(manifest) != ref.manifest_profile_sha256
+        )
+        or manifest.artifact_schema is None
+    ):
+        raise ValueError("decision_grade_export_manifest_mismatch")
+    schema = manifest.artifact_schema
+    if schema.name == _SEGMENTED_ARTIFACT_ROOT_SCHEMA_NAME:
+        if schema.version != "1" or segmented_profile is None:
+            raise ValueError("decision_grade_export_segmented_profile_required")
+        metadata = SegmentedArtifactMetadata.model_validate(bounded.value)
+        if (
+            metadata.byte_size > read_limits.max_bytes
+            or metadata.segment_count > read_limits.max_elements
+        ):
+            raise ValueError("decision_grade_export_segmented_read_limit_exceeded")
+        bounded_profile = segmented_profile.model_copy(
+            update={
+                "max_manifest_bytes": min(
+                    segmented_profile.max_manifest_bytes,
+                    read_limits.max_manifest_bytes,
+                )
+            }
+        )
+        expected_context = _segmented_export_context(
+            head=head,
+            claim_export=claim_export,
+            audience=audience,
+            run_id=claim_export.run_id,
+            schema_version=DECISION_GRADE_EXPORT_SCHEMA_VERSION,
+        )
+        if metadata.context != expected_context:
+            raise ValueError("decision_grade_export_owner_context_mismatch")
+        with tempfile.SpooledTemporaryFile(
+            max_size=min(1024 * 1024, read_limits.max_bytes),
+            mode="w+b",
+        ) as payload_spool:
+            payload_size = 0
+            payload_digest = hashlib.sha256()
+            scanner = CoreJsonStructureBoundsScanner()
+            for chunk in iter_segmented_artifact(
+                store,
+                ref,
+                profile=bounded_profile,
+                expected_context=expected_context,
+                segment_kind=DECISION_GRADE_EXPORT_SEGMENT_KIND,
+                index_kind=DECISION_GRADE_EXPORT_SEGMENT_INDEX_KIND,
+            ):
+                if type(chunk) is not bytes:
+                    raise ValueError("decision_grade_export_segmented_chunk_invalid")
+                payload_size += len(chunk)
+                if payload_size > read_limits.max_bytes:
+                    _raise_segmented_json_bounds_refusal(
+                        code="canon_profile_bounded_bytes_exceeded",
+                        limit_name="max_bytes",
+                        limits=read_limits,
+                        manifest_bytes=bounded.observed_manifest_bytes,
+                        observed_bytes=payload_size,
+                        observed_depth=scanner.max_depth,
+                        observed_elements=scanner.elements,
+                    )
+                scanner.feed(chunk)
+                if scanner.max_depth > read_limits.max_depth:
+                    _raise_segmented_json_bounds_refusal(
+                        code="canon_profile_bounded_depth_exceeded",
+                        limit_name="max_depth",
+                        limits=read_limits,
+                        manifest_bytes=bounded.observed_manifest_bytes,
+                        observed_bytes=payload_size,
+                        observed_depth=scanner.max_depth,
+                        observed_elements=scanner.elements,
+                    )
+                if scanner.elements > read_limits.max_elements:
+                    _raise_segmented_json_bounds_refusal(
+                        code="canon_profile_bounded_elements_exceeded",
+                        limit_name="max_elements",
+                        limits=read_limits,
+                        manifest_bytes=bounded.observed_manifest_bytes,
+                        observed_bytes=payload_size,
+                        observed_depth=scanner.max_depth,
+                        observed_elements=scanner.elements,
+                    )
+                payload_digest.update(chunk)
+                payload_spool.write(chunk)
+            if (
+                payload_size != metadata.byte_size
+                or payload_digest.hexdigest() != metadata.content_sha256
+            ):
+                raise ValueError("decision_grade_export_segmented_content_mismatch")
+            payload_spool.seek(0)
+            payload_text = io.TextIOWrapper(
+                payload_spool,
+                encoding="utf-8",
+                errors="strict",
+            )
+            try:
+                raw_value = json.load(payload_text, parse_constant=_reject_non_json_constant)
+            finally:
+                payload_text.detach()
+            decoded = from_canonical_obj(
+                raw_value,
+                max_depth=read_limits.max_depth,
+            )
+            del raw_value
+            export = DecisionGradeExport.model_validate(decoded)
+            del decoded
+            if not _canonical_json_matches_spool(
+                payload_spool,
+                export,
+                chunk_bytes=min(bounded_profile.max_segment_bytes, 64 * 1024),
+            ):
+                raise ValueError("decision_grade_export_segmented_canonical_mismatch")
+    elif (
+        schema.name == DECISION_GRADE_EXPORT_SCHEMA_NAME
+        and schema.version == DECISION_GRADE_EXPORT_SCHEMA_VERSION
+    ):
+        export = DecisionGradeExport.model_validate(bounded.value)
+    else:
+        raise ValueError("decision_grade_export_schema_mismatch")
+
+    if export.audience is not audience:
+        raise ValueError("decision_grade_export_audience_mismatch")
+    if not all(item in manifest.inputs for item in decision_grade_export_inputs(export)):
+        raise ValueError("decision_grade_export_lineage_inputs_missing_or_unbound")
+    if export.schema_version != DECISION_GRADE_EXPORT_SCHEMA_VERSION:
+        raise ValueError("legacy_decision_grade_export_not_current_admission")
+    _verify_claim_export_snapshot(export, head, claim_export)
+    return export
+
+
+def apply_current_decision_grade_export[Result](
+    store: Any,
+    ref: ArtifactRef,
+    *,
+    audience: OutputAudience,
+    claim_owner: ClaimLedgerOwnerPort,
+    claim_owner_key: ClaimLedgerOwnerKey,
+    read_limits: CoreJsonReadLimits,
+    apply: Callable[[DecisionGradeExport, PersistedClaimLedgerHead, ClaimLedgerExport], Result],
+    expected_packet_ref: ArtifactRef | None = None,
+    segmented_profile: SegmentedArtifactProfile | None = None,
+) -> Result:
+    """Run a consumer while one persisted export matches the held owner snapshot.
+
+    Consumers delivering bytes must perform the delivery inside ``apply``. A
+    callback that returns a response object or stream only establishes the
+    current cut while that object is being constructed.
+    """
+
+    def read_locked(
+        head: PersistedClaimLedgerHead,
+        claim_export: ClaimLedgerExport,
+    ) -> Result:
+        export = _load_fenced_decision_grade_export(
+            store=store,
+            ref=ref,
+            audience=audience,
+            head=head,
+            claim_export=claim_export,
+            segmented_profile=segmented_profile,
+            read_limits=read_limits,
+        )
+        return apply(export, head, claim_export)
+
+    return _apply_under_current_claim_fence(
+        store=store,
+        claim_owner=claim_owner,
+        claim_owner_key=claim_owner_key,
+        audience=audience,
+        expected_packet_ref=expected_packet_ref,
+        apply=read_locked,
+    )
+
+
+async def apply_current_decision_grade_export_async[Result](
+    store: Any,
+    ref: ArtifactRef,
+    *,
+    audience: OutputAudience,
+    claim_owner: ClaimLedgerOwnerPort,
+    claim_owner_key: ClaimLedgerOwnerKey,
+    read_limits: CoreJsonReadLimits,
+    timeout_seconds: float,
+    apply: Callable[
+        [DecisionGradeExport, PersistedClaimLedgerHead, ClaimLedgerExport, ClaimDeliveryLease],
+        Awaitable[Result],
+    ],
+    expected_packet_ref: ArtifactRef | None = None,
+    segmented_profile: SegmentedArtifactProfile | None = None,
+) -> Result:
+    """Keep Claim and source fences held through bounded asynchronous delivery."""
+    if type(claim_owner) is not _RepositoryClaimLedgerOwner:
+        raise ValueError("claim_owner_fence_not_established")
+    if claim_owner.store is not store:
+        raise ValueError("claim_owner_store_mismatch")
+    import anyio
+
+    async def read_locked(
+        head: PersistedClaimLedgerHead,
+        claim_export: ClaimLedgerExport,
+        lease: ClaimDeliveryLease,
+    ) -> Result:
+        def load() -> DecisionGradeExport:
+            return _load_fenced_decision_grade_export(
+                store=store,
+                ref=ref,
+                audience=audience,
+                head=head,
+                claim_export=claim_export,
+                segmented_profile=segmented_profile,
+                read_limits=read_limits,
+            )
+
+        export = await anyio.to_thread.run_sync(load, abandon_on_cancel=False)
+        await lease.checkpoint()
+        return await apply(export, head, claim_export, lease)
+
+    result = await _RepositoryClaimLedgerOwner.apply_current_export_async(
+        claim_owner,
+        owner_key=claim_owner_key,
+        audience=_claim_export_audience(audience),
+        expected_packet_ref=expected_packet_ref,
+        timeout_seconds=timeout_seconds,
+        apply=read_locked,
+    )
+    if isinstance(result, ClaimLedgerHeadResolutionNonReceipt):
+        raise ValueError(result.code)
+    return result
+
+
+def load_historical_decision_grade_export_metadata(
+    store: Any,
+    ref: ArtifactRef,
+    *,
+    read_limits: CoreJsonReadLimits,
+    segmented_profile: SegmentedArtifactProfile | None = None,
+) -> HistoricalDecisionGradeExportMetadata:
+    """Read only non-claim metadata; no currentness or source authority is implied."""
+    if type(ref) is not ArtifactRef or ref.kind != DECISION_GRADE_EXPORT_KIND:
+        raise ValueError("decision_grade_export_ref_not_established")
+    bounded = read_core_json_artifact_bounded(store, ref, limits=read_limits)
+    manifest = bounded.manifest
+    if (
+        manifest.artifact_id != ref.artifact_id
+        or manifest.kind != DECISION_GRADE_EXPORT_KIND
+        or manifest.media_type != "application/json"
+        or manifest.artifact_schema is None
+        or (
+            ref.manifest_profile_sha256 is not None
+            and artifact_manifest_profile_sha256(manifest) != ref.manifest_profile_sha256
+        )
+    ):
+        raise ValueError("decision_grade_export_manifest_mismatch")
+    schema = manifest.artifact_schema
+    if schema.name == _SEGMENTED_ARTIFACT_ROOT_SCHEMA_NAME:
+        if schema.version != "1" or segmented_profile is None:
+            raise ValueError("decision_grade_export_segmented_profile_required")
+        metadata = SegmentedArtifactMetadata.model_validate(bounded.value)
+        try:
+            return HistoricalDecisionGradeExportMetadata(
+                schema_version=metadata.context["schema_version"],
+                run_id=metadata.context["run_id"],
+                audience=metadata.context["audience"],
+            )
+        except (KeyError, ValueError) as error:
+            raise ValueError("decision_grade_export_historical_metadata_invalid") from error
+    if schema.name != DECISION_GRADE_EXPORT_SCHEMA_NAME or schema.version not in {
+        "1.0",
+        DECISION_GRADE_EXPORT_SCHEMA_VERSION,
+    }:
+        raise ValueError("decision_grade_export_schema_mismatch")
+    export = DecisionGradeExport.model_validate(bounded.value)
+    return HistoricalDecisionGradeExportMetadata(
+        schema_version=export.schema_version,
+        run_id=export.run_id,
+        audience=export.audience,
     )
 
 
 def load_decision_grade_export(store: Any, ref: ArtifactRef) -> DecisionGradeExport:
-    """Load a persisted decision-grade export from CAS."""
-    from polisyos.core.artifacts import load_core_json_artifact
-
-    payload = load_core_json_artifact(store, ref)
-    return DecisionGradeExport.model_validate(payload)
+    """Refuse unfenced reads; use current admission or the sanitized history API."""
+    del store, ref
+    raise ValueError("claim_owner_required_for_decision_grade_export_read")
 
 
 def _validate_compile_sources(
@@ -1318,15 +2050,22 @@ __all__ = [
     "DECISION_GRADE_EXPORT_KIND",
     "DECISION_GRADE_EXPORT_SCHEMA_NAME",
     "DECISION_GRADE_EXPORT_SCHEMA_VERSION",
+    "DECISION_GRADE_EXPORT_SEGMENT_INDEX_KIND",
+    "DECISION_GRADE_EXPORT_SEGMENT_KIND",
     "FORBIDDEN_PUBLIC_EXPORT_TOKENS",
     "DecisionGradeExport",
+    "HistoricalDecisionGradeExportMetadata",
     "OutputAudience",
     "OutputOmissionRecord",
     "assert_decision_grade_exports_consistent",
+    "apply_current_decision_grade_export",
+    "apply_current_decision_grade_export_async",
     "compile_decision_grade_export",
     "compile_decision_grade_exports",
+    "decision_grade_export_current_card_from_snapshot",
     "decision_grade_export_inputs",
     "load_decision_grade_export",
+    "load_historical_decision_grade_export_metadata",
     "persist_decision_grade_export",
     "publish_decision",
 ]

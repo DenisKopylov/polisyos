@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -8,6 +9,12 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
+from polisyos.core.artifacts import (
+    ArtifactBoundedManifestRead,
+    CoreJsonReadBoundsRefusalError,
+    CoreJsonReadLimits,
+    SegmentedArtifactProfile,
+)
 from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.manifest import ArtifactRef, InputRef
 from polisyos.core.artifacts.store import FileSystemCAS
@@ -20,15 +27,20 @@ from polisyos.scientist.evidence.claims.export import (
 )
 from polisyos.scientist.evidence.claims.head_index import (
     CLAIM_LEDGER_AUTHORITY_PURPOSE,
+    ArtifactStoreDecisionPacketRootRepository,
     ClaimBridgePendingProjection,
+    ClaimDeliveryLease,
     ClaimLedgerHeadStatement,
     ClaimLedgerOwnerKey,
     ClaimLedgerOwnerKeyDerivationInput,
+    FilesystemArtifactStoreClaimRootWalk,
     PersistedClaimLedgerHead,
+    _RepositoryClaimLedgerOwner,
     derive_claim_ledger_owner_scope_ref,
 )
 from polisyos.scientist.evidence.claims.lifecycle import AppendOnlyClaimLedger
 from polisyos.scientist.evidence.claims.models import (
+    ClaimLedger,
     ClaimPublishability,
     ClaimRecord,
     ClaimSupportStatus,
@@ -47,12 +59,30 @@ from polisyos.scientist.publishing.publisher import (
     DecisionGradeExport,
     OutputAudience,
     OutputOmissionRecord,
+    apply_current_decision_grade_export,
+    apply_current_decision_grade_export_async,
     assert_decision_grade_exports_consistent,
     compile_decision_grade_export,
     compile_decision_grade_exports,
     decision_grade_export_inputs,
     load_decision_grade_export,
+    load_historical_decision_grade_export_metadata,
     persist_decision_grade_export,
+)
+from polisyos.scientist.validation.decision_validity import DecisionValidityService
+from tests.unit.scientist.evidence.claims.test_head_index import (
+    _fixture_policy,
+    _FixtureIssuanceVerifier,
+    _FixturePolicyResolver,
+    _FixtureRootIssuer,
+    _initialize_owner_from_ledger,
+)
+
+_TEST_READ_LIMITS = CoreJsonReadLimits(
+    max_bytes=8 * 1024 * 1024,
+    max_depth=64,
+    max_elements=100_000,
+    max_manifest_bytes=1_000_000,
 )
 
 
@@ -167,6 +197,33 @@ def _stable_owner(
         pending_projection=pending_projection
         or ClaimBridgePendingProjection(completed_batch_denominator_established=True),
     ), owner_key
+
+
+def _repository_owner(tmp_path, ledger: AppendOnlyClaimLedger):
+    store = FileSystemCAS(tmp_path / "cas")
+    policy = _fixture_policy(store)
+    owner = _RepositoryClaimLedgerOwner(
+        store=store,
+        policy_resolver=_FixturePolicyResolver(policy),
+        root_issuer=_FixtureRootIssuer(store),
+        issuance_verifier=_FixtureIssuanceVerifier(store),
+        head_index_root=tmp_path / "heads",
+        decision_packets=ArtifactStoreDecisionPacketRootRepository(
+            store=store,
+            verifier_provenance_ref=policy.verifier_provenance_ref,
+        ),
+        independent_walk=FilesystemArtifactStoreClaimRootWalk(
+            store=store,
+            artifact_root=store.root,
+        ),
+        completed_batches=DecisionValidityService(store),
+    )
+    prepared, _, _ = _initialize_owner_from_ledger(
+        owner=owner,
+        store=store,
+        ledger=ClaimLedger(run_id=ledger.run_id, claims=list(ledger.current_claims)),
+    )
+    return store, owner, prepared.owner_key, prepared.initial_ledger_ref
 
 
 def _legacy_ledger_without_dag_ref() -> AppendOnlyClaimLedger:
@@ -639,22 +696,21 @@ def test_public_summary_withholds_caller_text_when_owner_has_no_claims() -> None
 
 
 def test_decision_grade_export_persists_with_claim_and_dag_lineage(tmp_path) -> None:
-    claims_ref = _ref("claims", kind="scientist.claim_ledger_v2")
+    store, claim_owner, owner_key, claims_ref = _repository_owner(tmp_path, _ledger())
     dag_ref = _ref("dag", kind="scientist.research_dag")
-    claim_owner, owner_key = _stable_owner(_ledger(), claims_ref)
+    dag = _dag().model_copy(update={"claim_ledger_ref": claims_ref})
     export = compile_decision_grade_export(
         run_id="run_compiler",
         audience=OutputAudience.MACHINE,
         research_dag_ref=dag_ref,
         claim_owner=claim_owner,
         claim_owner_key=owner_key,
-        research_dag=_dag(),
+        research_dag=dag,
     )
 
     inputs = decision_grade_export_inputs(export)
     assert [item.role for item in inputs] == ["claims", "research_dag"]
 
-    store = FileSystemCAS(tmp_path)
     export_ref = persist_decision_grade_export(
         store,
         export,
@@ -663,7 +719,33 @@ def test_decision_grade_export_persists_with_claim_and_dag_lineage(tmp_path) -> 
     )
 
     assert export_ref.kind == "scientist.decision_grade_export"
-    assert load_decision_grade_export(store, export_ref) == export
+    assert (
+        apply_current_decision_grade_export(
+            store,
+            export_ref,
+            audience=OutputAudience.MACHINE,
+            claim_owner=claim_owner,
+            claim_owner_key=owner_key,
+            read_limits=_TEST_READ_LIMITS,
+            apply=lambda selected, _head, _claims: selected,
+        )
+        == export
+    )
+    with pytest.raises(CoreJsonReadBoundsRefusalError):
+        apply_current_decision_grade_export(
+            store,
+            export_ref,
+            audience=OutputAudience.MACHINE,
+            claim_owner=claim_owner,
+            claim_owner_key=owner_key,
+            read_limits=CoreJsonReadLimits(
+                max_bytes=1,
+                max_depth=64,
+                max_elements=100_000,
+                max_manifest_bytes=1_000_000,
+            ),
+            apply=lambda selected, _head, _claims: selected,
+        )
 
     substituted = export.model_copy(
         update={
@@ -685,16 +767,165 @@ def test_decision_grade_export_persists_with_claim_and_dag_lineage(tmp_path) -> 
         )
 
 
-def test_decision_grade_export_binds_selected_view_in_lineage_and_trust(tmp_path) -> None:
-    claims_profile = "sha256:" + "a" * 64
-    dag_profile = "sha256:" + "b" * 64
-    claims_ref = _ref("claims", kind="scientist.claim_ledger_v2").model_copy(
-        update={"manifest_profile_sha256": claims_profile}
+def test_unappointed_or_mismatched_owner_cannot_persist_decision_grade_export(
+    tmp_path, monkeypatch
+) -> None:
+    store, owner, owner_key, claims_ref = _repository_owner(tmp_path, _ledger())
+    export = compile_decision_grade_export(
+        run_id="run_compiler",
+        audience=OutputAudience.MACHINE,
+        research_dag_ref=_ref("dag", kind="scientist.research_dag"),
+        claim_owner=owner,
+        claim_owner_key=owner_key,
+        research_dag=_dag().model_copy(update={"claim_ledger_ref": claims_ref}),
     )
+    unappointed, unappointed_key = _stable_owner(_ledger(), claims_ref)
+    other_store = FileSystemCAS(tmp_path / "other-cas")
+    writes: list[object] = []
+    original_put_json = other_store.put_json
+
+    def observe_put_json(*args, **kwargs):
+        writes.append(args[0])
+        return original_put_json(*args, **kwargs)
+
+    monkeypatch.setattr(other_store, "put_json", observe_put_json)
+    with pytest.raises(ValueError, match="claim_owner_fence_not_established"):
+        persist_decision_grade_export(
+            other_store,
+            export,
+            claim_owner=unappointed,
+            claim_owner_key=unappointed_key,
+        )
+    with pytest.raises(ValueError, match="claim_owner_store_mismatch"):
+        persist_decision_grade_export(
+            other_store,
+            export,
+            claim_owner=owner,
+            claim_owner_key=owner_key,
+        )
+    assert writes == []
+
+
+def test_segmented_export_round_trip_and_history_view_hide_claim_payload(tmp_path) -> None:
+    store, owner, owner_key, claims_ref = _repository_owner(tmp_path, _ledger())
+    export = compile_decision_grade_export(
+        run_id="run_compiler",
+        audience=OutputAudience.MACHINE,
+        research_dag_ref=_ref("dag", kind="scientist.research_dag"),
+        claim_owner=owner,
+        claim_owner_key=owner_key,
+        research_dag=_dag().model_copy(update={"claim_ledger_ref": claims_ref}),
+    )
+    profile = SegmentedArtifactProfile(
+        max_segment_bytes=512,
+        max_node_bytes=4096,
+        max_manifest_bytes=1_000_000,
+        fanout=4,
+        max_depth=8,
+    )
+
+    ref = persist_decision_grade_export(
+        store,
+        export,
+        claim_owner=owner,
+        claim_owner_key=owner_key,
+        segmented_profile=profile,
+    )
+
+    assert store.get_manifest(ref).artifact_schema.name == "polisyos.core.segmented_artifact.root"
+    current = apply_current_decision_grade_export(
+        store,
+        ref,
+        audience=OutputAudience.MACHINE,
+        claim_owner=owner,
+        claim_owner_key=owner_key,
+        read_limits=_TEST_READ_LIMITS,
+        segmented_profile=profile,
+        apply=lambda selected, _head, _claims: selected,
+    )
+    assert current == export
+    history = load_historical_decision_grade_export_metadata(
+        store,
+        ref,
+        read_limits=_TEST_READ_LIMITS,
+        segmented_profile=profile,
+    )
+    assert history.run_id == export.run_id
+    assert history.audience is OutputAudience.MACHINE
+    assert history.claim_currentness == "not_established"
+    assert "claim_ledger_export" not in history.model_dump()
+    with pytest.raises(ValueError, match="claim_owner_required"):
+        load_decision_grade_export(store, ref)
+
+
+@pytest.mark.asyncio
+async def test_async_current_export_keeps_owner_fence_through_consumer_callback(
+    tmp_path, monkeypatch
+) -> None:
+    store, owner, owner_key, claims_ref = _repository_owner(tmp_path, _ledger())
+    export = compile_decision_grade_export(
+        run_id="run_compiler",
+        audience=OutputAudience.MACHINE,
+        research_dag_ref=_ref("dag", kind="scientist.research_dag"),
+        claim_owner=owner,
+        claim_owner_key=owner_key,
+        research_dag=_dag().model_copy(update={"claim_ledger_ref": claims_ref}),
+    )
+    ref = persist_decision_grade_export(
+        store,
+        export,
+        claim_owner=owner,
+        claim_owner_key=owner_key,
+    )
+    loop_thread = threading.get_ident()
+    read_threads: list[int] = []
+    original_bounded_manifest = store.read_raw_manifest_bytes_bounded
+
+    def tracked_bounded_manifest(
+        selected_ref: ArtifactRef | ArtifactID | str, **kwargs
+    ) -> ArtifactBoundedManifestRead:
+        receipt = original_bounded_manifest(selected_ref, **kwargs)
+        if selected_ref == ref:
+            assert kwargs["max_manifest_bytes"] == _TEST_READ_LIMITS.max_manifest_bytes
+            read_threads.append(threading.get_ident())
+        return receipt
+
+    monkeypatch.setattr(store, "read_raw_manifest_bytes_bounded", tracked_bounded_manifest)
+
+    async def consume(
+        selected_export: DecisionGradeExport,
+        _head: PersistedClaimLedgerHead,
+        _claim_export: ClaimLedgerExport,
+        lease: ClaimDeliveryLease,
+    ) -> str:
+        assert threading.get_ident() == loop_thread
+        assert await lease.checkpoint() > 0
+        return selected_export.run_id
+
+    result = await apply_current_decision_grade_export_async(
+        store,
+        ref,
+        audience=OutputAudience.MACHINE,
+        claim_owner=owner,
+        claim_owner_key=owner_key,
+        read_limits=_TEST_READ_LIMITS,
+        timeout_seconds=10,
+        apply=consume,
+    )
+
+    assert result == "run_compiler"
+    assert read_threads
+    assert all(thread_id != loop_thread for thread_id in read_threads)
+
+
+def test_decision_grade_export_binds_selected_view_in_lineage_and_trust(tmp_path) -> None:
+    store, claim_owner, owner_key, claims_ref = _repository_owner(tmp_path, _ledger())
+    claims_profile = claims_ref.manifest_profile_sha256
+    assert claims_profile is not None
+    dag_profile = "sha256:" + "b" * 64
     dag_ref = _ref("dag", kind="scientist.research_dag").model_copy(
         update={"manifest_profile_sha256": dag_profile}
     )
-    claim_owner, owner_key = _stable_owner(_ledger(), claims_ref)
     dag = _dag().model_copy(update={"claim_ledger_ref": claims_ref})
 
     export = compile_decision_grade_export(
@@ -744,7 +975,6 @@ def test_decision_grade_export_binds_selected_view_in_lineage_and_trust(tmp_path
         with pytest.raises(ValidationError, match="claims_ref does not match"):
             DecisionGradeExport.model_validate(forged)
 
-    store = FileSystemCAS(tmp_path / "cas")
     forged_export = export.model_copy(
         update={
             "payload": {
@@ -786,7 +1016,18 @@ def test_decision_grade_export_binds_selected_view_in_lineage_and_trust(tmp_path
         claim_owner_key=owner_key,
     )
     assert store.get_manifest(export_ref).inputs == decision_grade_export_inputs(export)
-    assert load_decision_grade_export(store, export_ref) == export
+    assert (
+        apply_current_decision_grade_export(
+            store,
+            export_ref,
+            audience=OutputAudience.MACHINE,
+            claim_owner=claim_owner,
+            claim_owner_key=owner_key,
+            read_limits=_TEST_READ_LIMITS,
+            apply=lambda selected, _head, _claims: selected,
+        )
+        == export
+    )
 
 
 def test_decision_grade_export_v1_projection_replays_but_cannot_be_re_admitted(

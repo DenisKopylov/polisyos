@@ -36,6 +36,14 @@ consumers.
 - For persisted artifact manifests, bind the Python helper to this class in
   `ops/migrations/migration-contracts.toml`.
 
+## Capacity response transition
+
+Treat the required comparison limits and run paper measurement basis as a
+breaking change for strict readers. Check an older response without the basis
+and the new response with a client that rejects unknown fields. Switch the
+server, generated client and dashboard as one verified set. Preserve the
+typed refusal on source loss. See the [client migration checks](../../../docs/reference/api/migration-guide.md#capacity-reports-and-reviewed-programs).
+
 ## Release Gate
 
 `ops/release/promotion-gates.toml#api_schema_compatibility` blocks schema

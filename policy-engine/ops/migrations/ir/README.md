@@ -27,6 +27,17 @@ that release promotion reads.
   and its original profile for audit. Admit one version for serving under the
   [release decision table](../../../docs/runbooks/migration-release-promotion.md#admission-before-and-after-first-publication).
 
+## Reviewed program receipts
+
+The candidate registry records an unselected search under 1.1 or 1.2, a
+single reviewed program under 1.3 and a menu under 1.4. The current reader
+can inspect all four shapes. The earlier 1.1 reader cannot read a menu.
+Preserve exact source references, selection membership, schema and rule.
+Selected programs require rule v3. Do not infer approval from an unselected
+search or convert a menu by dropping entries. Reconcile each receipt against
+its original review and test a missing member before admitting a conversion.
+See [recovery](../../../docs/runbooks/migration-release-promotion.md#capacity-and-program-recovery).
+
 ## Release Gate
 
 `ops/release/promotion-gates.toml#ir_migration_review` blocks IR schema

@@ -38,6 +38,14 @@ persisted state require owner approval before destructive cleanup.
 - Destructive cleanup requires the owning slot README, a dry-run inventory, and
   owner approval in release evidence.
 
+## Recovering a program selection
+
+Reconcile the stored parent, acting principal, scope, request, selected review
+and terminal reference before resuming a submission. Exercise both an
+interrupted delivery and a lost response to an accepted choice. A mismatched
+record must not create a new job. Preserve the verified previous state for
+[recovery](../../../docs/runbooks/migration-release-promotion.md#capacity-and-program-recovery).
+
 ## Release Gate
 
 `ops/release/promotion-gates.toml#runtime_state_migration_review` blocks

@@ -237,8 +237,38 @@ Clients reading `policyos.runtime.human_decision_gate.v1` must handle each respo
 
 Reading the gate gives the reviewer a record of the decision. Submitting a decision requires a separate protected operation. Regenerate strict API clients when the response or a referenced component changes.
 
-See the [Runs API reference](runs.md#human-decision-gate-response-contract) for the complete schema. The OpenAPI snapshot has SHA-256 `60d27573c7f849a07b79da186b7058cd4d64f7331ed3266cf7936c89610c3cd3`. The response and its referenced components have SHA-256 `fc6293fdf3bb251b4642795f66176af6c24aae15fe954387d99c1d45c267f412`.
+See the [Runs API reference](runs.md#human-decision-gate-response-contract) for the complete schema. The OpenAPI snapshot has SHA-256 `252682f9519eddb81e7166ef2d67ca573e55541c7f05a9c0c48860a780744657`. The response and its referenced components have SHA-256 `fc6293fdf3bb251b4642795f66176af6c24aae15fe954387d99c1d45c267f412`.
 <!-- END POLICYOS GENERATED: human-decision-gate-client-migration -->
+
+## Capacity reports and reviewed programs
+
+Migration owner: `team-runtime`, with `team-ops` for local state and
+`team-ir` for stored artifacts.
+
+Upgrade the server, runtime client and dashboard together. Old strict readers
+can reject a new field. New readers can reject an old response with that
+field missing. The API path version alone cannot establish compatibility.
+
+1. Generate the clients from the selected OpenAPI snapshot. Exercise both
+   `GET /api/v1/runs/{run_id}/paper` and
+   `GET /api/v1/runs/{run_id}/case-inspection` with a capacity candidate.
+   A capacity comparison requires `limits`. Its run paper case requires
+   `measurement_basis`. Preserve the measured and assumed counts, how the
+   inputs were assigned, and the unresolved source and equation checks.
+   Never default a missing basis to zero measurements or verified data.
+2. Supply `observed_inputs` only for selected historical cells. Keep those
+   references separate from ordinary evidence. To check an assignment against
+   a model, supply its exact `input_ports_ref`. Test a missing cell, a changed
+   declaration and a withdrawn source before exposing a cached comparison.
+3. Check strict consumers of the predictive calibration association against
+   versions v8 and v9. Preserve blocked outcomes and the limitations of runs
+   without a profile. Accept the optional `provider_result_digest` and
+   `discovery_provider_result_digest` fields on capability results.
+4. Resume a saved choice before and after delivery. Reopen the original question,
+   review and selected program. If the saved scope or source changed, show the
+   refusal and retain history. Do not submit a replacement automatically.
+
+For recovery, follow the [release runbook](../../runbooks/migration-release-promotion.md#capacity-and-program-recovery).
 
 ## Rollout Checklist
 

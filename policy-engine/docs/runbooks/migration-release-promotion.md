@@ -548,9 +548,9 @@ MigrationEnvironment schema SHA-256 `fd2dcc5dbbb643955c8e8a4d22c90bf9a84511df5f1
 
 | Owner input | SHA-256 |
 | --- | --- |
-| schemas/runtime_api_v1.openapi.json | 60d27573c7f849a07b79da186b7058cd4d64f7331ed3266cf7936c89610c3cd3 |
-| src/polisyos/runtime/http/services/human_decision_contracts.py | 367df61d633edab66a0d37d3e59fec3f06d29ff3b2652522d394bcef29708409 |
-| src/polisyos/runtime/http/routes/human_decisions.py | c6e515f66e262ff54d4ce2a95589c46e4d072070cd01c2314837d4be13c1c419 |
+| schemas/runtime_api_v1.openapi.json | 252682f9519eddb81e7166ef2d67ca573e55541c7f05a9c0c48860a780744657 |
+| src/polisyos/runtime/http/services/human_decision_contracts.py | b01c290e71727836014af69a68554b78559e429da746910e5a8c25760802be1f |
+| src/polisyos/runtime/http/routes/human_decisions.py | 841a4e6a0b2d83d05e8f828a3e6c3b967ccac6d8c0cbc7509dc10d5849c5581d |
 | src/polisyos/core/contracts/migration.py | 5bcf417505e49dbec154df377cf57fbff54b60f7c615473923ecbc080eb81f2a |
 | src/polisyos/core/contracts/owned_attempt_anchor.py | 8aac55d69983ad38e99a3bf6de3674a1f227f074d3e077a7734557ab64c30e1b |
 | src/polisyos/core/artifacts/manifest.py | cdcc887c965b2d7931306b74e5a88e39b761c82eb463c9438f61f43c6320e0bd |
@@ -567,10 +567,10 @@ MigrationEnvironment schema SHA-256 `fd2dcc5dbbb643955c8e8a4d22c90bf9a84511df5f1
 | tools/ops_runners/migrations/data_forge.py | 8571bf05641c8de7fa1e180dcacda54c34f87b2a3a913fd118781fe523d89d33 |
 | tools/ops_runners/migrations/references.py | e8746d2c21ac39e74f975038c5c5c26bcc5fb7f5f68bd225a3045709e16c3cac |
 | tools/ops_runners/migrations/selected_session.py | 65f5f4375abd95b2297dae7183290ce10540099323641ce5493f5cba9b5b9c12 |
-| src/polisyos/core/artifacts/store.py | 34d07b8f2657a543c6f9cee7da3b52403dfbf85fb3aa976b78aac51d5b10184a |
+| src/polisyos/core/artifacts/store.py | 02ebe1cdbf3c58f1ff94393d8f046c1c1b2817e484a432be58e8e28201ce502b |
 | src/polisyos/data_forge/kernel/schemas/migrations.py | 51fc6ebacfdbe3c310ccc45ac152fd484c9d97fd13dd3e5c4f5107531051d4b2 |
 | src/polisyos/fabric/identity/migrations.py | 4b98c26cb9e2b105417c88a001b9107ceb4f5295fc980f605d1105c8ee5123b9 |
-| src/polisyos/ir/migrations/__init__.py | 7f795fc339fac42dad5daa0180f41dcaa5c05fa1dc252725171dde8c8c9394a8 |
+| src/polisyos/ir/migrations/__init__.py | 0b53a71e9b145a1422e7e745fb80e4607df308a42824341a667d6609dc930da0 |
 | src/polisyos/runtime/manifest_migrations.py | 5271322b277c106141cb003a311672ec5d71242ea795f66190e3d57910ef256e |
 | tools/ops_runners/migrations/migrate_duckdb_to_pg.py | bec5eb5d66d31abf0bd51bda66dbe4d4764284b045185732eb045d96b39cbaa3 |
 
@@ -642,6 +642,24 @@ If the consumer inventory or consumer-first sequence cannot be established,
 hold promotion. Do not infer a two-minor rollout window from generated-family
 metadata; no such response behavior exists in this candidate. This runbook does
 not establish external consumer adoption or authorize the rollout.
+
+### Capacity and program recovery
+
+1. Keep the previous application, client, dashboard and state together.
+   Record the source and target versions and a restorable copy before changing
+   any live reader. Preserve the original case and its references.
+2. Run the [client checks](../reference/api/migration-guide.md#capacity-reports-and-reviewed-programs).
+   Inspect one legacy unselected entry, one reviewed program and one menu of
+   reviewed programs. In a fresh process compare the selected identities and
+   limitations before and after recovery. Removing a required source must stop
+   the affected comparison without changing the original review.
+3. If either generation cannot read its corresponding state, hold activation.
+   Restore the previous verified combination and isolate the interrupted copy
+   for replay. A reader restricted to registry 1.1 cannot consume a 1.4 menu.
+   Never rewrite its version or discard extra choices to make it readable.
+4. Record independent evidence for the selected generation before promotion.
+   Local fixture replay and a regenerated OpenAPI snapshot do not establish
+   deployment approval or adoption by external clients.
 
 ## Rollback / Mitigation
 

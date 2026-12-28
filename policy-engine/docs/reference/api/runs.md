@@ -188,9 +188,9 @@ This is a reviewer projection. The committed Runtime OpenAPI snapshot defines th
 | Resolution time field | resolved_at |
 | Fixed value of `operational_authority` | false |
 
-- OpenAPI snapshot SHA-256 `60d27573c7f849a07b79da186b7058cd4d64f7331ed3266cf7936c89610c3cd3`.
+- OpenAPI snapshot SHA-256 `252682f9519eddb81e7166ef2d67ca573e55541c7f05a9c0c48860a780744657`.
 - Response and referenced components SHA-256 `fc6293fdf3bb251b4642795f66176af6c24aae15fe954387d99c1d45c267f412`.
-- Owning model SHA-256 `367df61d633edab66a0d37d3e59fec3f06d29ff3b2652522d394bcef29708409`. Route owner SHA-256 `c6e515f66e262ff54d4ce2a95589c46e4d072070cd01c2314837d4be13c1c419`.
+- Owning model SHA-256 `b01c290e71727836014af69a68554b78559e429da746910e5a8c25760802be1f`. Route owner SHA-256 `841a4e6a0b2d83d05e8f828a3e6c3b967ccac6d8c0cbc7509dc10d5849c5581d`.
 
 Regenerate these blocks with `uv run --offline python -m tools.quality.validation.check_docs_accuracy --write-contract-docs --repo-root .`.
 

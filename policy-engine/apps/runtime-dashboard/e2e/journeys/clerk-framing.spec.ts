@@ -385,6 +385,7 @@ test("@smoke Clerk framing uses the local simulation fixture and binds launch sc
   expect(
     apiCalls.filter((call) => call.path === "/api/v1/control/runs/nl").length,
   ).toBe(0);
+  await page.unrouteAll({ behavior: "wait" });
 });
 
 test("@smoke Composer restores the saved framing pointer and requires fresh confirmation", async ({

@@ -221,6 +221,9 @@ jobs:
       - name: Verify Runtime API contract drift
         run: uv run --extra runtime --extra ml python tools/ops_runners/runtime/check_runtime_api_contract.py
 
+      - name: Verify runtime resource limits and their consumers
+        run: uv run python -m pytest -q tests/repo_quality/tools/test_resource_limit_ownership.py
+
       - name: Verify architecture and generated-client freshness
         run: uv run polisyos-tools architecture guardrails check
 

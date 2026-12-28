@@ -26,7 +26,12 @@ from polisyos.core.artifacts import (
     load_core_json_artifact,
 )
 from polisyos.core.canon import CanonSpec
-from polisyos.core.contracts import ExecuteRequest, SimulationResultRef
+from polisyos.core.contracts import (
+    ExecuteRequest,
+    SimulationResultRef,
+    VariableRepresentationRef,
+    WindowedRateDefinition,
+)
 from polisyos.foundry.execute import (
     admit_execution_source,
     execute,
@@ -34,6 +39,7 @@ from polisyos.foundry.execute import (
     load_state_snapshot,
 )
 from polisyos.ir.trinity import load_trinity_bundle_artifact
+from polisyos.pdc import PolicySlotBinding
 from polisyos.runtime.quality.measured_decision_framing import verify_measured_decision_framing
 from polisyos.runtime.quality.world_model_record import (
     load_world_model_record,
@@ -190,6 +196,24 @@ class PolicyTargetLevel(_Record):
         return Fraction(self.successes, self.denominator)
 
 
+class PolicyTargetOutcomeBasis(_Record):
+    """Keep a measured event window distinct from a simulated terminal flag.
+
+    Reopening the same cohort and world establishes which positions were counted.
+    The supplied slot selection alone cannot show that the flag measures an
+    event within the specified window, even when the two rates are equal.
+    """
+
+    representation_ref: VariableRepresentationRef
+    population_ref: str
+    window: WindowedRateDefinition
+    denominator: int = Field(gt=0)
+    world_slots: dict[str, PolicySlotBinding] = Field(min_length=1)
+    modeled_quantity: Literal["terminal_true_fraction"] = "terminal_true_fraction"
+    slot_selection: Literal["consumer_asserted"] = "consumer_asserted"
+    event_equivalence: Literal["not_established"] = "not_established"
+
+
 class PolicyTargetWorldReading(_Record):
     """Selected poststate, cohort rates and separately evaluated hard conditions."""
 
@@ -276,6 +300,7 @@ class PolicyTargetRead(_Record):
     base_world: str
     target_metric: str
     outcome_slots: dict[str, str]
+    outcome_basis: dict[str, PolicyTargetOutcomeBasis]
     target: Decimal
     unit: Literal["ratio"] = "ratio"
     resource_id: str
@@ -333,6 +358,7 @@ class PolicyTargetRead(_Record):
 class _Basis:
     worlds: dict[str, WorldModelRecord]
     cohorts: dict[str, tuple[int, ...]]
+    outcome_basis: dict[str, PolicyTargetOutcomeBasis]
     problem_frame: ProblemFrame
     required: dict[str, ConstraintSpec]
     attached: dict[str, ConstraintSpec]
@@ -464,17 +490,18 @@ def _basis(store: ArtifactStore, space: PolicyTargetSpace) -> _Basis:
         raise ValueError("policy_target_cohort_outside_population")
 
     worlds = {}
+    slots: dict[str, dict[str, PolicySlotBinding]] = {key: {} for key in space.outcome_slots}
     for identifier, ref in space.world_refs.items():
         if ref.kind != _WORLD or not ref.manifest_profile_sha256:
             raise ValueError("policy_target_world_unselected")
         world = load_world_model_record(store, ref)
         if (world.population_scope, world.policy_domain) != (selected_population, decision.case_id):
             raise ValueError("policy_target_world_scope_mismatch")
-        if any(
-            (binding := world.slot_binding(slot)) is None or binding.entity_scope != "per_agent"
-            for slot in space.outcome_slots.values()
-        ):
-            raise ValueError("policy_target_world_outcome_slot_unbound")
+        for metric, slot in space.outcome_slots.items():
+            binding = world.slot_binding(slot)
+            if binding is None or binding.entity_scope != "per_agent":
+                raise ValueError("policy_target_world_outcome_slot_unbound")
+            slots[metric][identifier] = binding
         worlds[identifier] = world
 
     base = worlds[space.base_world]
@@ -510,6 +537,16 @@ def _basis(store: ArtifactStore, space: PolicyTargetSpace) -> _Basis:
     return _Basis(
         worlds=worlds,
         cohorts=cohorts,
+        outcome_basis={
+            metric: PolicyTargetOutcomeBasis(
+                representation_ref=decision.measurement_definitions[metric].representation_ref,
+                population_ref=decision.measurement_definitions[metric].population_ref,
+                window=decision.measurement_definitions[metric].window,
+                denominator=len(members),
+                world_slots=slots[metric],
+            )
+            for metric, members in cohorts.items()
+        },
         problem_frame=frame,
         required=required,
         attached=attached,
@@ -574,10 +611,8 @@ def _measure(
     active = np.asarray(get_state_path(state, "agents.active"))
     outcomes = {}
     target_mask = None
-    for metric, slot in space.outcome_slots.items():
-        binding = world.slot_binding(slot)
-        if binding is None:
-            raise ValueError("policy_target_world_outcome_slot_unbound")
+    for metric, outcome_basis in basis.outcome_basis.items():
+        binding = outcome_basis.world_slots[world_id]
         values = np.asarray(get_state_path(state, binding.state_path))
         members = basis.cohorts[metric]
         if (
@@ -947,6 +982,7 @@ def read_policy_target(store: ArtifactStore, ref: ArtifactRef) -> PolicyTargetRe
         base_world=space.base_world,
         target_metric=space.target_metric,
         outcome_slots=space.outcome_slots,
+        outcome_basis=basis.outcome_basis,
         target=request.target,
         resource_id=space.resource_id,
         resource_unit=space.resource_unit,

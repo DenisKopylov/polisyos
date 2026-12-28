@@ -8,7 +8,6 @@ import sys
 from decimal import Decimal
 from itertools import combinations
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import pytest
 
@@ -42,6 +41,7 @@ from polisyos.ir.governance import (
     ScheduleSpec,
     SelectorPredicate,
 )
+from polisyos.ir.governance.problem_frame import ObjectiveSpec, ProblemFrame, StakeholderSpec
 from polisyos.ir.kernel import DEFAULT_METRIC_REGISTRY, MetricRegistry, MetricSpec, RateValue
 from polisyos.ir.model_layer.types import SelectorOperator
 from polisyos.ir.trinity import TrinityBundle, persist_trinity_bundle_artifact
@@ -56,6 +56,7 @@ from polisyos.runtime.quality.world_model_record import (
 from polisyos.scientist.methods.search.measured_decision import (
     MeasuredDecisionResultRef,
     MeasuredDecisionRule,
+    MeasuredDecisionSelection,
     materialize_measured_decision,
     persist_measured_decision_rule,
 )
@@ -63,14 +64,12 @@ from polisyos.scientist.orchestration.llm.cycle import persist_candidate_executi
 from polisyos.scientist.policy_design import PolicyCandidateSchema, TargetPopulationSpec
 from polisyos.scientist.policy_design.schema import persist_policy_candidate_schema
 from tests._helpers import world_model_record as wm
+from tests.unit.scientist.methods.search import test_measured_decision as measured_helpers
 from tests.unit.scientist.methods.search.test_measured_decision import (
     _frame_ref,
     build_measured_case,
 )
 from tools.ops_runners.runtime_cli import main as runtime_cli
-
-if TYPE_CHECKING:
-    from polisyos.ir.governance import ProblemFrame
 
 _CASE = "employment_target_local"
 _POPULATION = "local:operations:overall"
@@ -106,11 +105,20 @@ def _world(
     label: str,
     initially_employed: tuple[int, ...],
     monkeypatch: pytest.MonkeyPatch,
+    agent_count: int = 40,
+    action_members: dict[str, tuple[int, ...]] | None = None,
+    program_selections: dict[str, tuple[str, ...]] | None = None,
 ) -> tuple[ArtifactRef, dict[str, ExecuteRequest]]:
     root.mkdir()
-    agents = {name: (values * 20) for name, values in wm.FABRIC_PAYLOAD["agents"].items()}
-    agents["is_employed"] = [index in initially_employed for index in range(40)]
-    agents["employer_id"] = [0 if index in initially_employed else -1 for index in range(40)]
+    agents = {
+        name: [values[index % len(values)] for index in range(agent_count)]
+        for name, values in wm.FABRIC_PAYLOAD["agents"].items()
+    }
+    initially_employed_set = set(initially_employed)
+    agents["is_employed"] = [index in initially_employed_set for index in range(agent_count)]
+    agents["employer_id"] = [
+        0 if index in initially_employed_set else -1 for index in range(agent_count)
+    ]
     payload = {**wm.FABRIC_PAYLOAD, "agents": agents}
     with monkeypatch.context() as scoped:
         scoped.setattr(wm, "FABRIC_PAYLOAD", payload)
@@ -137,6 +145,7 @@ def _world(
     model = wm._model_spec(snapshot, registry.bundle_ref).model_copy(
         update={"calibrated": False, "calibration_ref": None}
     )
+    selected_members = {"prepare": (0, 39), **_MASKS} if action_members is None else action_members
     interventions = [
         InterventionSpec(
             intervention_id=identifier,
@@ -147,9 +156,7 @@ def _world(
             priority=priority,
             execution_prerequisites=["prepare"] if identifier == "capacity" else [],
         )
-        for priority, (identifier, members) in enumerate(
-            {"prepare": (0, 39), **_MASKS}.items(), start=1
-        )
+        for priority, (identifier, members) in enumerate(selected_members.items(), start=1)
     ]
     trinity = TrinityBundle(
         problem_frame=frame.model_copy(update={"hard_constraints": []}),
@@ -175,7 +182,7 @@ def _world(
             trinity_bundle=trinity,
             target_population=TargetPopulationSpec(
                 population_id="employment_target_cohort",
-                description="A matched local cohort with forty indexed agents.",
+                description=f"A matched local cohort with {agent_count} indexed agents.",
             ),
         ),
         inputs=[
@@ -241,7 +248,7 @@ def _world(
         registry_bundle_artifact_ref=registry.bundle_ref,
         region_or_jurisdiction="local-district",
         population_scope=_POPULATION,
-        policy_domain=_CASE,
+        policy_domain=frame.problem_id,
         valid_time_scope="2026-05-24/2026-06-01",
         tx_time_scope="2026-05-24T12:00:00+00:00",
         resolution="daily",
@@ -257,6 +264,7 @@ def _world(
         select_foundry_input_profiles=True,
     )
     views = world_model_artifact_views(load_world_model_record(store, world.record_ref))
+    selected_programs = _MASKS if program_selections is None else program_selections
     runs = {
         identifier: ExecuteRequest(
             schema_version="1.1",
@@ -269,14 +277,16 @@ def _world(
                 store,
                 program_ref=program_ref,
                 exec_plan_ref=exec_plan,
-                selected_intervention_ids=("capacity", "prepare")
-                if identifier == "capacity"
-                else (identifier,),
+                selected_intervention_ids=(
+                    program_selections[identifier]
+                    if program_selections is not None
+                    else (("capacity", "prepare") if identifier == "capacity" else (identifier,))
+                ),
             ),
             exec_config=FoundryExecConfig(seed=11),
             return_selected_profile=True,
         )
-        for identifier in _MASKS
+        for identifier in selected_programs
     }
     return world.record_ref, runs
 
@@ -414,6 +424,17 @@ def test_native_target_bound_and_false_closure(
     )
     assert fresh.returncode == 0, fresh.stderr
     assert owner.PolicyTargetRead.model_validate_json(fresh.stdout) == full
+    assert full.outcome_basis["overall"].denominator == 40
+    assert full.outcome_basis["small"].denominator == 4
+    for basis in full.outcome_basis.values():
+        assert basis.window.end_event == "completed"
+        assert basis.window.window_days == 7
+        assert set(basis.world_slots) == {"base", "held"}
+        assert all(
+            binding.state_path == "agents.is_employed" for binding in basis.world_slots.values()
+        )
+        assert basis.slot_selection == "consumer_asserted"
+        assert basis.event_equivalence == "not_established"
     _write(tmp_path / "fresh-reader.json", full)
 
     # The independent finite ledger derives each rate from the declared eligible
@@ -652,6 +673,17 @@ def test_native_target_bound_and_false_closure(
     assert len(timed.remaining_program_ids) == len(oracle) - 1
     _write(tmp_path / "timed-reader.json", timed)
 
+    unbound_slot = request.space.model_copy(
+        update={
+            "outcome_slots": {
+                **request.space.outcome_slots,
+                "overall": "agents.__missing__",
+            }
+        }
+    )
+    with pytest.raises(ValueError, match="policy_target_world_outcome_slot_unbound"):
+        owner.execute_policy_target(store, request.model_copy(update={"space": unbound_slot}))
+
     assert "reserve" in independently_feasible
     first, *other, reserve = selected.trials
     assert reserve.program_id == "reserve"
@@ -693,3 +725,262 @@ def test_native_target_bound_and_false_closure(
         ),
         encoding="utf-8",
     )
+
+
+def test_native_thousand_person_joint_program_and_control_overlap(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reopen a synthetic thousand-person case and simulate each joint menu.
+
+    The group selectors declare only candidate eligibility. Every reported
+    outcome comes from a native Foundry execution and its saved poststate.
+    """
+    store = FileSystemCAS(tmp_path / "cas")
+    sizes = {"overall": 1000, "small": 100}
+    with monkeypatch.context() as scoped:
+        scoped.setattr(measured_helpers, "_SIZES", sizes)
+        definitions = {group: measured_helpers._definition(store, group) for group in sizes}
+        floor = ConstraintSpec(
+            constraint_id="small_floor",
+            slot_id="small",
+            operator=">=",
+            value=RateValue(value=Decimal(".5")),
+        )
+        frame = ProblemFrame(
+            problem_id="employment_target_thousand",
+            domain="custom",
+            stakeholders=[
+                StakeholderSpec(
+                    stakeholder_id="small_group",
+                    entity_type="agent",
+                    role="protected service staff",
+                    attributes={"protection": True},
+                )
+            ],
+            objectives=[
+                ObjectiveSpec(
+                    objective_id="timely",
+                    metric_id="overall",
+                    direction="maximize",
+                    target=Decimal(".50"),
+                )
+            ],
+            hard_constraints=[floor],
+        )
+        frame_ref = _frame_ref(store, frame)
+        rule_ref = persist_measured_decision_rule(
+            store,
+            MeasuredDecisionRule(
+                case_id=frame.problem_id,
+                revision="employment-floor-v1",
+                rule_owner="local-stand",
+                source_ref=frame_ref,
+                constraints=(floor,),
+                measurement_definitions=definitions,
+                protected_groups={"small_floor": "small_group"},
+            ),
+        )
+        baseline_overall = measured_helpers._observed(
+            store,
+            "overall",
+            400,
+            definitions["overall"],
+            subgroup_completions=60,
+            eligible_count=1000,
+        )
+        baseline_small = measured_helpers._observed(
+            store,
+            "small",
+            60,
+            definitions["small"],
+            eligible_count=100,
+        )
+        alternate_overall = measured_helpers._observed(
+            store,
+            "overall",
+            410,
+            definitions["overall"],
+            subgroup_completions=60,
+            eligible_count=1000,
+        )
+        alternate_small = measured_helpers._observed(
+            store,
+            "small",
+            60,
+            definitions["small"],
+            eligible_count=100,
+        )
+        selection = MeasuredDecisionSelection(
+            frame_ref=frame_ref,
+            rule_ref=rule_ref,
+            measurement_definitions=definitions,
+            measurement_groups={"small": "small_group"},
+            cohort_start=measured_helpers._START.date(),
+            cohort_end=measured_helpers._COHORT_END,
+            as_of=measured_helpers._AS_OF,
+            alternatives={
+                "baseline": {"overall": baseline_overall, "small": baseline_small},
+                "alternate": {"overall": alternate_overall, "small": alternate_small},
+            },
+        )
+        decision = materialize_measured_decision(store, selection)
+
+    baseline_ids = frozenset((*range(60), *range(100, 440)))
+    eligible_ids = tuple(range(440, 1000))
+    action_a_ids = eligible_ids[:50]
+    action_b_ids = (*action_a_ids[:25], *eligible_ids[50:85])
+    control_b_ids = (*action_a_ids[:20], *eligible_ids[50:90])
+    action_members = {
+        "action_a": action_a_ids,
+        "action_b": action_b_ids,
+        "control_b20": control_b_ids,
+    }
+    program_selections = {
+        "baseline": (),
+        "A": ("action_a",),
+        "B": ("action_b",),
+        "A+B": ("action_a", "action_b"),
+        "B20": ("control_b20",),
+        "A+B20": ("action_a", "control_b20"),
+    }
+    world_ref, runs = _world(
+        tmp_path / "thousand-person-world",
+        store,
+        frame,
+        decision,
+        label="employment-thousand",
+        initially_employed=tuple(sorted(baseline_ids)),
+        monkeypatch=monkeypatch,
+        agent_count=1000,
+        action_members=action_members,
+        program_selections=program_selections,
+    )
+    schedules = {
+        "baseline": (0, Decimal(0)),
+        "A": (1, Decimal(40)),
+        "B": (1, Decimal(50)),
+        "A+B": (2, Decimal(90)),
+        "B20": (1, Decimal(50)),
+        "A+B20": (2, Decimal(90)),
+    }
+
+    def make_program(program_id: str) -> owner.PolicyTargetProgram:
+        capacity, spend = schedules[program_id]
+        return owner.PolicyTargetProgram(
+            program_id=program_id,
+            channel="office",
+            capacity_required=capacity,
+            delivery_days=1,
+            spend=spend,
+            runs={"base": runs[program_id]},
+        )
+
+    primary_programs = tuple(make_program(name) for name in ("baseline", "A", "B", "A+B"))
+    primary_space = owner.PolicyTargetSpace(
+        decision_ref=decision,
+        cohort_alternative_id="baseline",
+        target_metric="overall",
+        outcome_slots=_METRICS,
+        resource_id="placement_desks",
+        resource_unit="desk",
+        currency="USD",
+        base_world="base",
+        world_refs={"base": world_ref},
+        programs=primary_programs,
+    )
+    limits = owner.PolicyTargetLimits(
+        capacity=2,
+        deadline_days=1,
+        budget=Decimal(100),
+        channels=("office",),
+    )
+    goal_44 = owner.read_policy_target(
+        store,
+        owner.execute_policy_target(
+            store,
+            owner.PolicyTargetRequest(space=primary_space, target=Decimal(".44"), limits=limits),
+        ),
+    )
+    goal_50 = owner.read_policy_target(
+        store,
+        owner.execute_policy_target(
+            store,
+            owner.PolicyTargetRequest(space=primary_space, target=Decimal(".50"), limits=limits),
+        ),
+    )
+
+    def terminal_successes(result: owner.PolicyTargetRead, program_id: str) -> frozenset[int]:
+        reading = next(row for row in result.readings if row.program_id == program_id)
+        world = reading.world_results[0]
+        execution = owner.admit_execution_source(store, world.result_ref)
+        snapshot_ref = execution.simulation_result.state_snapshot_ref
+        assert snapshot_ref is not None
+        state = owner.load_state_snapshot(store, snapshot_ref=snapshot_ref)
+        employed = owner.get_state_path(state, "agents.is_employed").tolist()
+        return frozenset(index for index, value in enumerate(employed) if value)
+
+    observed_baseline = terminal_successes(goal_44, "baseline")
+    observed_a = terminal_successes(goal_44, "A")
+    observed_b = terminal_successes(goal_44, "B")
+    observed_ab = terminal_successes(goal_44, "A+B")
+    new_a = observed_a - observed_baseline
+    new_b = observed_b - observed_baseline
+    new_ab = observed_ab - observed_baseline
+    assert observed_baseline == baseline_ids
+    assert len(observed_baseline) == 400
+    assert len(new_a) == 50 and new_a == frozenset(action_a_ids)
+    assert len(new_b) == 60 and new_b == frozenset(action_b_ids)
+    assert len(new_a & new_b) == 25
+    assert len(new_ab) == 85 and new_ab == new_a | new_b
+    assert len(observed_ab) == 485
+    assert all(row.hard_limits_pass for row in goal_44.readings)
+    assert goal_44.outcome_basis["overall"].denominator == 1000
+    assert goal_44.outcome_basis["small"].denominator == 100
+    assert goal_44.required_successes == 440
+    assert goal_44.readings[0].world_results[0].outcomes["small"].successes == 60
+    assert goal_44.best_program_id == "A+B"
+    assert goal_44.frontier_status == goal_50.frontier_status == "proved_on_frozen_space"
+    assert goal_44.reaches_target and goal_44.least_spend == Decimal(40)
+    assert goal_44.least_spend_program_ids == ("A",)
+    assert next(row for row in goal_44.readings if row.program_id == "A+B").spend == Decimal(90)
+    final_overlap = next(
+        row
+        for row in goal_44.outcome_overlaps
+        if (row.left_program_id, row.right_program_id) == ("A", "B")
+    )
+    assert (final_overlap.both, final_overlap.left_only, final_overlap.right_only) == (
+        425,
+        25,
+        35,
+    )
+    assert final_overlap.neither == 515
+    assert not goal_50.reaches_target
+    assert goal_50.best_program_id == "A+B"
+    assert goal_50.best_level is not None and goal_50.best_level.successes == 485
+    assert goal_50.required_successes == 500
+    assert goal_50.remaining_gap_count == 15
+    assert goal_50.current_limits.budget == Decimal(100)
+    assert "A+B20" not in goal_50.total_program_ids
+
+    control_space = primary_space.model_copy(
+        update={"programs": tuple(make_program(name) for name in ("B20", "A+B20"))}
+    )
+    control = owner.read_policy_target(
+        store,
+        owner.execute_policy_target(
+            store,
+            owner.PolicyTargetRequest(space=control_space, target=Decimal(".50"), limits=limits),
+        ),
+    )
+    observed_control_b = terminal_successes(control, "B20")
+    observed_control_ab = terminal_successes(control, "A+B20")
+    new_control_b = observed_control_b - observed_baseline
+    new_control_ab = observed_control_ab - observed_baseline
+    assert len(new_control_b) == 60 and new_control_b == frozenset(control_b_ids)
+    assert len(new_a & new_control_b) == 20
+    assert len(new_control_ab) == 90 and new_control_ab == new_a | new_control_b
+    assert len(observed_control_ab) == 490
+    assert control.total_program_ids == ("B20", "A+B20")
+    assert control.best_program_id == "A+B20"
+    assert control.remaining_gap_count == 10

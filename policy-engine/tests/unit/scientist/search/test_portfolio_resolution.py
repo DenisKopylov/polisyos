@@ -34,13 +34,13 @@ from polisyos.scientist.methods.search.objective import CompositeObjective
 from polisyos.scientist.methods.search.portfolio import PortfolioSearchSpace
 from polisyos.scientist.methods.search.portfolio_resolution import (
     ResolvedPortfolioView,
-    resolve_policy_portfolio,
 )
 from polisyos.scientist.methods.search.stopping import MaxIterations
 from polisyos.scientist.policy_design import (
     FiniteProgramBudget,
     FiniteProgramCandidate,
     finite_program_schedule,
+    resolve_policy_portfolio,
 )
 from tests._helpers.candidate_mechanism_registry import (
     district_funding_action,
@@ -115,6 +115,13 @@ def _source(store: FileSystemCAS) -> tuple[PolicyPortfolio, tuple[ArtifactRef, .
         resource_plan=PortfolioResourcePlan(covered_policy_ids=ids, pools=[pool], demands=demands),
     )
     return source, refs
+
+
+def test_policy_design_facade_exports_the_canonical_portfolio_resolver() -> None:
+    from polisyos.scientist import policy_design
+
+    assert "resolve_policy_portfolio" in policy_design.__all__
+    assert resolve_policy_portfolio is portfolio_resolution.resolve_policy_portfolio
 
 
 def test_resolved_21_policy_refs_reach_real_search_and_shared_calculation(tmp_path: Path) -> None:

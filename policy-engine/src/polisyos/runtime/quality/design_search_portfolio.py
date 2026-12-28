@@ -2030,7 +2030,7 @@ def _computed_joint_comparison(
     if portfolio.policy_refs:
         if direct_read_limits is None:
             raise ValueError("joint_portfolio_policy_read_limits_required")
-        from polisyos.scientist.methods.search.portfolio_resolution import resolve_policy_portfolio
+        from polisyos.scientist.policy_design import resolve_policy_portfolio
 
         resolved = resolve_policy_portfolio(
             store,

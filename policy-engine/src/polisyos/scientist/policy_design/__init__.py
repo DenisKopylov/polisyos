@@ -167,6 +167,7 @@ _SYMBOL_TO_MODULE = {
     "MeasurementScope": "polisyos.scientist.methods.search.measurement_voi",
     "SignalDecision": "polisyos.scientist.methods.search.measurement_voi",
     "resolve_measurement_source_ancestry": "polisyos.scientist.methods.search.measurement_voi",
+    "resolve_policy_portfolio": "polisyos.scientist.methods.search.portfolio_resolution",
     "FiniteProgramAxis": "polisyos.scientist.methods.search.finite_programs",
     "FiniteProgramBudget": "polisyos.scientist.methods.search.finite_programs",
     "FiniteProgramCandidate": "polisyos.scientist.methods.search.finite_programs",

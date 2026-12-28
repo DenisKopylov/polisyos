@@ -8,6 +8,15 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
+from tools.ops_runners._local_json_input import (
+    add_local_json_input_limits_argument,
+    control_json_bytes,
+    data_json_bytes,
+)
+from tools.ops_runners._local_json_input import (
+    local_json_input_limits as select_local_json_input_limits,
+)
+
 if TYPE_CHECKING:
     import argparse
 
@@ -59,6 +68,7 @@ def add_review_arguments(
             type=Path,
             help="Owner-selected per-artifact JSON bounds for direct composition reads",
         )
+    add_local_json_input_limits_argument(parser)
 
 
 def _selected_input[Request: BaseModel](
@@ -67,8 +77,8 @@ def _selected_input[Request: BaseModel](
     from polisyos.core.artifacts import ArtifactRef
 
     if args.request is not None:
-        return request_type.model_validate_json(args.request.read_bytes())
-    return ArtifactRef.model_validate_json(args.read.read_bytes())
+        return request_type.model_validate_json(data_json_bytes(args, args.request))
+    return ArtifactRef.model_validate_json(control_json_bytes(args, args.read))
 
 
 def _verify_source(args: argparse.Namespace, store: FileSystemCAS) -> BaseModel:
@@ -79,7 +89,7 @@ def _verify_source(args: argparse.Namespace, store: FileSystemCAS) -> BaseModel:
         read_legal_source_relation,
     )
 
-    trust = LegalSourceTrust.model_validate_json(args.trust.read_bytes())
+    trust = LegalSourceTrust.model_validate_json(control_json_bytes(args, args.trust))
     selected = _selected_input(args, LegalSourceRelationRequest)
     if isinstance(selected, LegalSourceRelationRequest):
         selected = persist_legal_source_relation(store, selected, trust=trust)
@@ -94,7 +104,7 @@ def _review_corpus(args: argparse.Namespace, store: FileSystemCAS) -> BaseModel:
         read_legal_corpus_review,
     )
 
-    trust = LegalCorpusTrust.model_validate_json(args.trust.read_bytes())
+    trust = LegalCorpusTrust.model_validate_json(control_json_bytes(args, args.trust))
     selected = _selected_input(args, LegalCorpusReviewRequest)
     if isinstance(selected, LegalCorpusReviewRequest):
         selected = execute_legal_corpus_review(store, selected, trust=trust)
@@ -109,7 +119,7 @@ def _check_action(args: argparse.Namespace, store: FileSystemCAS) -> BaseModel:
         read_legal_action_applicability,
     )
 
-    trust = LegalActionTrust.model_validate_json(args.trust.read_bytes())
+    trust = LegalActionTrust.model_validate_json(control_json_bytes(args, args.trust))
     selected = _selected_input(args, LegalActionApplicabilityRequest)
     if isinstance(selected, LegalActionApplicabilityRequest):
         selected = execute_legal_action_applicability(store, selected, trust=trust)
@@ -124,7 +134,7 @@ def _compare_editions(args: argparse.Namespace, store: FileSystemCAS) -> BaseMod
         read_legal_edition_comparison,
     )
 
-    trust = LegalCorpusTrust.model_validate_json(args.trust.read_bytes())
+    trust = LegalCorpusTrust.model_validate_json(control_json_bytes(args, args.trust))
     selected = _selected_input(args, LegalEditionComparisonRequest)
     if isinstance(selected, LegalEditionComparisonRequest):
         selected = compare_legal_editions(store, selected, trust=trust)
@@ -139,7 +149,7 @@ def _compare_amendments(args: argparse.Namespace, store: FileSystemCAS) -> BaseM
         read_legal_amendment_search,
     )
 
-    trust = LegalCorpusTrust.model_validate_json(args.trust.read_bytes())
+    trust = LegalCorpusTrust.model_validate_json(control_json_bytes(args, args.trust))
     selected = _selected_input(args, LegalAmendmentSearchRequest)
     if isinstance(selected, LegalAmendmentSearchRequest):
         selected = execute_legal_amendment_search(store, selected, trust=trust)
@@ -154,7 +164,7 @@ def _compare_delivery(args: argparse.Namespace, store: FileSystemCAS) -> BaseMod
     )
     from polisyos.scientist.policy_design import CurrentPolicyTrust
 
-    trust = CurrentPolicyTrust.model_validate_json(args.trust.read_bytes())
+    trust = CurrentPolicyTrust.model_validate_json(control_json_bytes(args, args.trust))
     selected = _selected_input(args, PolicyDeliveryRequest)
     if isinstance(selected, PolicyDeliveryRequest):
         selected = execute_policy_delivery_incidence(store, selected, trust=trust)
@@ -175,14 +185,14 @@ def _review_package(args: argparse.Namespace, store: FileSystemCAS) -> BaseModel
         read_policy_package_with_portfolio,
     )
 
-    trust = PolicyPackageTrust.model_validate_json(args.trust.read_bytes())
+    trust = PolicyPackageTrust.model_validate_json(control_json_bytes(args, args.trust))
     comparison_path = getattr(args, "portfolio_comparison", None)
     if comparison_path is not None and args.reader_request is not None:
         raise ValueError("package_portfolio_comparison_reader_scope_unsupported")
     if args.reader_request is not None and args.request is not None:
         raise ValueError("package_reader_request_requires_selected_package_read")
     if args.request is not None:
-        payload = json.loads(args.request.read_bytes())
+        payload = json.loads(data_json_bytes(args, args.request))
         if "source_package_ref" in payload:
             if comparison_path is not None:
                 raise ValueError("package_portfolio_comparison_mandate_scope_unsupported")
@@ -193,16 +203,18 @@ def _review_package(args: argparse.Namespace, store: FileSystemCAS) -> BaseModel
             store, PolicyPackageRequest.model_validate(payload), trust=trust
         )
     else:
-        selected = ArtifactRef.model_validate_json(args.read.read_bytes())
+        selected = ArtifactRef.model_validate_json(control_json_bytes(args, args.read))
     if args.reader_request is not None:
-        reader_request = ArtifactRef.model_validate_json(args.reader_request.read_bytes())
+        reader_request = ArtifactRef.model_validate_json(
+            control_json_bytes(args, args.reader_request)
+        )
         return read_policy_package_party_view(store, selected, reader_request, trust=trust)
     if selected.kind == "runtime.quality.mandated_policy_package":
         if comparison_path is not None:
             raise ValueError("package_portfolio_comparison_mandate_scope_unsupported")
         return read_mandated_policy_package(store, selected, trust=trust)
     if comparison_path is not None:
-        comparison_ref = ArtifactRef.model_validate_json(comparison_path.read_bytes())
+        comparison_ref = ArtifactRef.model_validate_json(control_json_bytes(args, comparison_path))
         return read_policy_package_with_portfolio(store, selected, comparison_ref, trust=trust)
     return read_policy_package(store, selected, trust=trust)
 
@@ -219,27 +231,29 @@ def _compare_joint_portfolio(args: argparse.Namespace, store: FileSystemCAS) -> 
     )
     from polisyos.scientist.policy_design import CurrentPolicyTrust
 
-    trust = CurrentPolicyTrust.model_validate_json(args.trust.read_bytes())
+    trust = CurrentPolicyTrust.model_validate_json(control_json_bytes(args, args.trust))
     composition_path = getattr(args, "composition_limit", None)
     composition_limit = (
-        ResolvedLimit.model_validate_json(composition_path.read_bytes())
+        ResolvedLimit.model_validate_json(control_json_bytes(args, composition_path))
         if composition_path is not None
         else None
     )
     direct_path = getattr(args, "composition_direct_read_limits", None)
     direct_read_limits = (
-        CoreJsonReadLimits(**json.loads(direct_path.read_bytes())) if direct_path else None
+        CoreJsonReadLimits(**json.loads(control_json_bytes(args, direct_path)))
+        if direct_path
+        else None
     )
     if args.request is None:
         if args.portfolio is not None:
             raise ValueError("joint_portfolio_read_cannot_replace_portfolio")
-        selected = ArtifactRef.model_validate_json(args.read.read_bytes())
+        selected = ArtifactRef.model_validate_json(control_json_bytes(args, args.read))
     else:
-        payload = json.loads(args.request.read_bytes())
+        payload = json.loads(data_json_bytes(args, args.request))
         if args.portfolio is not None:
             if "portfolio_ref" in payload:
                 raise ValueError("joint_portfolio_ambiguous_portfolio_input")
-            candidate = PolicyPortfolio.model_validate_json(args.portfolio.read_bytes())
+            candidate = PolicyPortfolio.model_validate_json(data_json_bytes(args, args.portfolio))
             portfolio_ref = persist_candidate_policy_portfolio(store, candidate)
             payload["portfolio_ref"] = portfolio_ref.model_dump(mode="json")
         request = JointPortfolioComparisonRequest.model_validate(payload)
@@ -267,7 +281,7 @@ def _compare_trajectories(args: argparse.Namespace, store: FileSystemCAS) -> Bas
         read_policy_trajectory,
     )
 
-    trust = PolicyTrajectoryTrust.model_validate_json(args.trust.read_bytes())
+    trust = PolicyTrajectoryTrust.model_validate_json(control_json_bytes(args, args.trust))
     selected = _selected_input(args, PolicyTrajectoryRequest)
     if isinstance(selected, PolicyTrajectoryRequest):
         selected = execute_policy_trajectory(store, selected, trust=trust)
@@ -286,13 +300,19 @@ def _recompute_package(args: argparse.Namespace, store: FileSystemCAS) -> BaseMo
         expected = selected
         selected = execute_package_recompute(store, expected)
     else:
-        expected = PackageRecomputeRequest.model_validate_json(args.expected_request.read_bytes())
+        expected = PackageRecomputeRequest.model_validate_json(
+            data_json_bytes(args, args.expected_request)
+        )
     return read_package_recompute(store, selected, expected_request=expected)
 
 
 def run_package_review(args: argparse.Namespace) -> int:
     """Run or reopen the selected review and emit only the owner's JSON readback."""
     from polisyos.core.artifacts import FileSystemCAS
+
+    args._local_json_input_limits = select_local_json_input_limits(
+        getattr(args, "local_json_input_limits", None)
+    )
 
     store = FileSystemCAS(args.cas_root)
     command = args.lex_command if args.command == "lex" else args.scientist_command

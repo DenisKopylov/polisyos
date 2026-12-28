@@ -56,6 +56,13 @@ def read_design_search_n6(args: argparse.Namespace) -> BaseModel:
         read_design_search_portfolio,
     )
     from polisyos.scientist.policy_design import CurrentPolicyTrust
+    from tools.ops_runners._local_json_input import (
+        control_json_bytes,
+        data_json_bytes,
+    )
+    from tools.ops_runners._local_json_input import (
+        local_json_input_limits as select_local_json_input_limits,
+    )
     from tools.ops_runners.runtime_cli import _selected_scientist_comparison
 
     profile_path = getattr(args, "candidate_expansion_profile", None)
@@ -63,18 +70,25 @@ def read_design_search_n6(args: argparse.Namespace) -> BaseModel:
     if profile_path is None or limits_path is None:
         raise ValueError("candidate_expansion_profile_and_read_limits_required_together")
 
-    profile = CandidateMechanismExpansionProfile.model_validate_json(profile_path.read_bytes())
-    read_limits = CoreJsonReadLimits(**json.loads(limits_path.read_bytes()))
-    trust = CurrentPolicyTrust.model_validate_json(args.trust.read_bytes())
+    args._local_json_input_limits = select_local_json_input_limits(
+        getattr(args, "local_json_input_limits", None)
+    )
+    profile = CandidateMechanismExpansionProfile.model_validate_json(
+        control_json_bytes(args, profile_path)
+    )
+    read_limits = CoreJsonReadLimits(**json.loads(control_json_bytes(args, limits_path)))
+    trust = CurrentPolicyTrust.model_validate_json(control_json_bytes(args, args.trust))
     composition_path = getattr(args, "composition_limit", None)
     composition_limit = (
-        ResolvedLimit.model_validate_json(composition_path.read_bytes())
+        ResolvedLimit.model_validate_json(control_json_bytes(args, composition_path))
         if composition_path is not None
         else None
     )
     direct_path = getattr(args, "composition_direct_read_limits", None)
     direct_read_limits = (
-        CoreJsonReadLimits(**json.loads(direct_path.read_bytes())) if direct_path else None
+        CoreJsonReadLimits(**json.loads(control_json_bytes(args, direct_path)))
+        if direct_path
+        else None
     )
 
     with candidate_mechanism_expansion_scope(profile, read_limits):
@@ -96,4 +110,6 @@ def read_design_search_n6(args: argparse.Namespace) -> BaseModel:
                 composition_limit=composition_limit,
                 direct_read_limits=direct_read_limits,
             ),
+            request_bytes=data_json_bytes(args, args.request) if args.request is not None else None,
+            read_bytes=control_json_bytes(args, args.read) if args.read is not None else None,
         )

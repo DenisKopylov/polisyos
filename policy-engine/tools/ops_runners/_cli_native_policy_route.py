@@ -13,6 +13,15 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from tools.ops_runners._local_json_input import (
+    add_local_json_input_limits_argument,
+    control_json_bytes,
+    data_json_bytes,
+)
+from tools.ops_runners._local_json_input import (
+    local_json_input_limits as select_local_json_input_limits,
+)
+
 if TYPE_CHECKING:
     import argparse
 
@@ -54,12 +63,13 @@ def add_native_policy_arguments(parser: argparse.ArgumentParser) -> None:
         type=Path,
         help="Executor-selected ResolvedLimit JSON for aggregate partial replay",
     )
+    add_local_json_input_limits_argument(parser)
 
 
-def _limits(path: Path) -> CoreJsonReadLimits:
+def _limits(path: Path, *, args: argparse.Namespace) -> CoreJsonReadLimits:
     from polisyos.core.artifacts import CoreJsonReadLimits
 
-    payload = json.loads(path.read_bytes())
+    payload = json.loads(control_json_bytes(args, path))
     if not isinstance(payload, dict):
         raise ValueError("native_policy_cli_read_limits_object_required")
     return CoreJsonReadLimits(**payload)
@@ -135,25 +145,30 @@ def run_native_policy_command(args: argparse.Namespace) -> int:
         from polisyos.runtime.quality.policy_package import PolicyPackageTrust
         from polisyos.scientist import read_portfolio_sweep_page
 
-        limits = _limits(args.read_limits)
+        args._local_json_input_limits = select_local_json_input_limits(
+            getattr(args, "local_json_input_limits", None)
+        )
+        limits = _limits(args.read_limits, args=args)
         partial_page_limit = (
-            ResolvedLimit.model_validate_json(args.partial_page_limit.read_bytes())
+            ResolvedLimit.model_validate_json(control_json_bytes(args, args.partial_page_limit))
             if args.partial_page_limit is not None
             else None
         )
         partial_inspection_limit = (
-            ResolvedLimit.model_validate_json(args.partial_inspection_limit.read_bytes())
+            ResolvedLimit.model_validate_json(
+                control_json_bytes(args, args.partial_inspection_limit)
+            )
             if args.partial_inspection_limit is not None
             else None
         )
         partial_replay_limit = (
-            ResolvedLimit.model_validate_json(args.partial_replay_limit.read_bytes())
+            ResolvedLimit.model_validate_json(control_json_bytes(args, args.partial_replay_limit))
             if args.partial_replay_limit is not None
             else None
         )
         command = args.scientist_command
         trust = (
-            PolicyPackageTrust.model_validate_json(args.trust.read_bytes())
+            PolicyPackageTrust.model_validate_json(control_json_bytes(args, args.trust))
             if args.trust is not None
             else None
         )
@@ -161,15 +176,17 @@ def run_native_policy_command(args: argparse.Namespace) -> int:
             raise ValueError("native_policy_cli_trust_required_for_selected_operation")
         store = FileSystemCAS(args.cas_root)
         if args.read is not None:
-            selected = ArtifactRef.model_validate_json(args.read.read_bytes())
+            selected = ArtifactRef.model_validate_json(control_json_bytes(args, args.read))
         elif command == "route-native-policy":
             assert trust is not None
-            request = NativePolicyRouteRequest.model_validate_json(args.request.read_bytes())
+            request = NativePolicyRouteRequest.model_validate_json(
+                data_json_bytes(args, args.request)
+            )
             selected = execute_native_policy_route(store, request, trust=trust)
         elif command == "native-package-sweep-page":
             assert trust is not None
             page_request = NativePackageSweepPageRequest.model_validate_json(
-                args.request.read_bytes()
+                data_json_bytes(args, args.request)
             )
             selected = produce_native_package_sweep_page(
                 store,
@@ -184,7 +201,7 @@ def run_native_policy_command(args: argparse.Namespace) -> int:
         elif command == "reconcile-native-package-sweep":
             assert trust is not None
             scope = NativePackageSweepReconcileRequest.model_validate_json(
-                args.request.read_bytes()
+                data_json_bytes(args, args.request)
             )
             selected = persist_native_package_sweep(
                 store,

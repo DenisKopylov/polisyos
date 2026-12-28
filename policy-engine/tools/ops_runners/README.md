@@ -12,6 +12,43 @@
   produce `status = failed` and a non-zero exit, never a zero-selector report.
 - Maintenance: production-impacting runners must document inputs and outputs; retired ops scripts belong in `tools/archive` or are removed.
 
+## Local JSON inputs for package and design-search CLIs
+
+The package review, native policy route, and design-search commands read local
+control files and business request files under separate byte, depth, and
+element profiles. Their default control profile is 128 KiB, depth 64, and
+20,000 JSON elements. Their default business-data profile is 32 MiB, depth
+128, and 1,000,000 JSON elements. These are finite defaults, not hard ceilings.
+An operator can select larger or smaller finite values with
+`--local-json-input-limits PATH`:
+
+```json
+{
+  "schema_version": "polisyos.cli_local_json_input_limits.v1",
+  "control": {
+    "max_bytes": 131072,
+    "max_depth": 64,
+    "max_elements": 20000,
+    "max_manifest_bytes": 131072
+  },
+  "data": {
+    "max_bytes": 33554432,
+    "max_depth": 128,
+    "max_elements": 1000000,
+    "max_manifest_bytes": 131072
+  }
+}
+```
+
+The profile file itself is a control file admitted under the default control
+profile. Local readers open only regular files, read at most the selected byte
+limit plus one, and enforce JSON depth and element bounds before JSON or
+Pydantic parsing. Request and portfolio files use the data profile; trust,
+reference, and resource-profile files use the control profile. A refusal
+occurs before a request is parsed or executed. These limits apply to local CLI
+JSON only. `--read-limits` and other Core JSON profiles continue to bound
+selected CAS artifacts independently.
+
 ## Candidate native policy routes
 
 The `polisyos scientist` commands below operate on a local CAS selected with

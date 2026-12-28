@@ -28,9 +28,9 @@
     },
     "generated_client": {
       "canonical_path": "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
-      "canonical_sha256": "sha256:ba917d08d13ca1679fef1fca41c9d19b337c2c47d1e137d8b2fddeaf986aa7d2",
+      "canonical_sha256": "sha256:88d5d8275d9febbc42d7358b9bdc99b7f944b8777921a9239ddd009646be52d6",
       "types_path": "packages/runtime-api-client/types.ts",
-      "types_sha256": "sha256:36624b367ee9fbc3b7f0950748beb1b4b1112ab827249f99854b83edfab0db71"
+      "types_sha256": "sha256:f3096b17eb13f99a48a9cd4971739451395e6c01004976b3c2ef1735655fa7df"
     }
   },
   "denominators": {
@@ -1544,12 +1544,12 @@
         },
         {
           "path": "apps/runtime-dashboard/src/features/runs/routes/CaseWorkspacePage.tsx",
-          "line": 886,
+          "line": 903,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/runs/routes/CaseWorkspacePage.tsx",
-          "line": 910,
+          "line": 927,
           "kind": "prop"
         },
         {

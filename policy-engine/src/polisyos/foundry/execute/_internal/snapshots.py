@@ -864,26 +864,57 @@ def load_state_snapshot(
     *,
     snapshot_ref: ArtifactRef | ArtifactID | str,
     limits: BoundedModelStateSnapshotReadLimits | None = None,
+    expected_default_profile_sha256: str | None = None,
 ) -> GlobalState:
     """Load a state snapshot, optionally under one selected resource profile.
 
     Omitting ``limits`` preserves the historical reader. A supplied profile
     requires an exact selected snapshot reference and uses bounded manifest and
     member reads plus NPZ header admission before NumPy materialization.
+    For a typed historical default wrapper a caller may instead pin the
+    bounded default manifest it just examined. This does not add a selector
+    to persisted lineage or permit falling back from a selected view.
     """
+    if expected_default_profile_sha256 is not None and (
+        limits is None
+        or not isinstance(snapshot_ref, ArtifactRef)
+        or snapshot_ref.kind != "foundry.state_snapshot"
+        or snapshot_ref.media_type != "application/json"
+        or snapshot_ref.manifest_profile_sha256 is not None
+        or type(expected_default_profile_sha256) is not str
+    ):
+        raise _SnapshotStateLayoutError("state_snapshot_default_binding_invalid")
     if limits is not None:
         try:
             selected_limits = resolve_model_state_resource_limits(limits)
         except ValueError as exc:
             raise _SnapshotStateLayoutError("state_snapshot_read_limits_invalid") from exc
+        historical_default = expected_default_profile_sha256 is not None
+        if historical_default and isinstance(snapshot_ref, ArtifactRef):
+            default_read = read_core_manifest_profile_bounded(
+                cast("_BoundedStateSnapshotStore", store),
+                snapshot_ref.artifact_id,
+                max_manifest_bytes=selected_limits.max_manifest_bytes,
+            )
+            if (
+                default_read.effective_ref.manifest_profile_sha256
+                != expected_default_profile_sha256
+            ):
+                raise _SnapshotStateLayoutError("state_snapshot_default_binding_mismatch")
+            snapshot_ref = default_read.effective_ref
         snapshot_ref = _require_selected_snapshot_ref(snapshot_ref)
         snapshot, manifest = _read_state_snapshot_metadata_bounded(
             cast("_BoundedStateSnapshotStore", store),
             snapshot_ref=snapshot_ref,
             limits=selected_limits,
         )
-        if snapshot.schema_version != "2.2":
+        if snapshot.schema_version == "2.1" and historical_default:
+            if snapshot.state_ref.manifest_profile_sha256 is not None:
+                raise _SnapshotStateLayoutError("state_snapshot_default_blob_selector_invalid")
+        elif snapshot.schema_version != "2.2":
             raise _SnapshotStateLayoutError("state_snapshot_selected_global_schema_unsupported")
+        elif snapshot.state_ref.manifest_profile_sha256 is None:
+            raise _SnapshotStateLayoutError("state_snapshot_selected_blob_ref_required")
         if snapshot.layout is not None or "layout" in snapshot.model_fields_set:
             raise _SnapshotStateLayoutError(
                 "Snapshot layout is explicit and cannot be reconstructed as canonical GlobalState"
@@ -899,6 +930,7 @@ def load_state_snapshot(
             snapshot_ref=snapshot_ref,
             snapshot=snapshot,
             bounded_limits=selected_limits,
+            allow_default_blob=historical_default,
         )
 
     snapshot = load_model(store, snapshot_ref, StateSnapshot)
@@ -1183,6 +1215,7 @@ def _load_global_state_payload(
     snapshot_ref: ArtifactRef | ArtifactID | str,
     snapshot: StateSnapshot,
     bounded_limits: BoundedModelStateSnapshotReadLimits | None = None,
+    allow_default_blob: bool = False,
 ) -> GlobalState:
     """Decode a complete state blob after the caller validates versioned lineage."""
 
@@ -1200,17 +1233,24 @@ def _load_global_state_payload(
     if model_state_snapshot or bounded_limits is not None:
         if bounded_limits is None:
             raise _SnapshotStateLayoutError("model_scalar_state_snapshot_bounded_reader_required")
+        default_blob = (
+            allow_default_blob
+            and snapshot.schema_version == "2.1"
+            and snapshot.state_ref.manifest_profile_sha256 is None
+        )
+        if default_blob:
+            state_blob_ref = snapshot.state_ref.artifact_id
         if (
             not isinstance(snapshot.state_ref, ArtifactRef)
             or snapshot.state_ref.kind != "foundry.state_blob"
             or snapshot.state_ref.media_type != "application/x-npz"
-            or snapshot.state_ref.manifest_profile_sha256 is None
+            or (not default_blob and snapshot.state_ref.manifest_profile_sha256 is None)
         ):
             raise _SnapshotStateLayoutError("model_scalar_state_blob_manifest_identity_mismatch")
         try:
             blob_manifest_read = read_core_manifest_profile_bounded(
                 store,
-                snapshot.state_ref,
+                state_blob_ref,
                 max_manifest_bytes=bounded_limits.max_manifest_bytes,
                 allow_profile_absent=True,
             )
@@ -1225,14 +1265,17 @@ def _load_global_state_payload(
             or snapshot.state_ref.media_type != "application/x-npz"
             or blob_manifest.kind != "foundry.state_blob"
             or blob_manifest.media_type != "application/x-npz"
-            or artifact_manifest_profile_sha256(blob_manifest)
-            != snapshot.state_ref.manifest_profile_sha256
+            or (
+                not default_blob
+                and artifact_manifest_profile_sha256(blob_manifest)
+                != snapshot.state_ref.manifest_profile_sha256
+            )
         ):
             raise _SnapshotStateLayoutError("model_scalar_state_blob_manifest_identity_mismatch")
         expected_manifest_sha256 = hashlib.sha256(blob_manifest_read.raw_manifest_bytes).hexdigest()
         data = _read_selected_state_blob_bounded(
             store,
-            snapshot.state_ref,
+            blob_manifest_read.effective_ref,
             expected_manifest_sha256=expected_manifest_sha256,
             limits=bounded_limits,
         )
@@ -1621,8 +1664,12 @@ def put_state_snapshot(
 
     write_selected_profile = return_selected_profile or bound_state is not None
     _validate_return_selected_profile(write_selected_profile)
-    if write_selected_profile:
+    # GlobalState v2.2 binds an exact inner blob even when the caller requests
+    # a default wrapper. Only the wrapper selection is a caller preference.
+    select_blob_profile = write_selected_profile or isinstance(payload_state, GlobalState)
+    if select_blob_profile:
         _require_return_selected_profile_writer(store, "put_bytes")
+    if write_selected_profile:
         _require_return_selected_profile_writer(store, "put_json")
 
     layout_ref: ModelScalarStateLayoutRef | None = None
@@ -1688,8 +1735,10 @@ def put_state_snapshot(
         # lineage.  The typed wrapper below carries the exact ordered input
         # lineage while identical bytes remain reusable across contexts.
         PutOptions(kind="foundry.state_blob", media_type="application/x-npz"),
-        return_selected_profile=write_selected_profile,
+        return_selected_profile=select_blob_profile,
     )
+    if select_blob_profile and blob_ref.manifest_profile_sha256 is None:
+        raise _SnapshotStateLayoutError("state_snapshot_selected_blob_ref_required")
     if str(blob_ref.artifact_id.hex) != checksum:
         raise ValueError(
             "Snapshot blob checksum mismatch after CAS write: "

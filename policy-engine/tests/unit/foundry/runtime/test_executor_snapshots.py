@@ -326,9 +326,14 @@ def test_snapshot_metadata_includes_version_checksum_and_entry_count(tmp_path) -
     assert snapshot.entry_count is not None
     assert snapshot.entry_count > 0
     assert snapshot.step == 4
+    assert snapshot.state_ref.manifest_profile_sha256 is not None
     assert "snapshot_format:npz-v2" in snapshot.notes
     assert snapshot.lineage_inputs == [
-        InputRef(artifact_id=snapshot.state_ref.artifact_id, role="state_blob")
+        InputRef(
+            artifact_id=snapshot.state_ref.artifact_id,
+            role="state_blob",
+            manifest_profile_sha256=snapshot.state_ref.manifest_profile_sha256,
+        )
     ]
     assert store.get_manifest(snapshot_ref.artifact_id).artifact_schema == SchemaInfo(
         name="polisyos.core.StateSnapshot", version="2.2.0"
@@ -543,6 +548,98 @@ def test_model_scalar_state_snapshot_refuses_oversized_blob_before_payload_read(
         )
     assert bounded_reader.unbounded_selected_reads == []
     assert bounded_reader.blob_payload_bytes == 0
+
+
+@pytest.mark.parametrize("version", ["2.1", "2.2"])
+def test_pinned_default_snapshot_reopens_under_limits_without_inventing_lineage(
+    tmp_path, version: str
+) -> None:
+    """Pin the default wrapper, preserving the version-specific blob binding."""
+    from polisyos.core.artifacts import artifact_manifest_profile_sha256
+
+    store = FileSystemCAS(tmp_path)
+    expected = GlobalState.empty(n_agents=3, n_firms=2)
+    ref = put_state_snapshot(store, state=expected)
+    snapshot = load_model(store, ref, StateSnapshot)
+    assert ref.manifest_profile_sha256 is None
+    assert snapshot.state_ref.manifest_profile_sha256 is not None
+    bare_ref = snapshot.state_ref.model_copy(update={"manifest_profile_sha256": None})
+    bare_edges = [InputRef(artifact_id=bare_ref.artifact_id, role="state_blob")]
+    bare_wrapper = store.put_json(
+        snapshot.model_copy(
+            update={
+                "schema_version": version,
+                "state_ref": bare_ref,
+                "lineage_inputs": bare_edges,
+            }
+        ),
+        PutOptions(
+            kind="foundry.state_snapshot",
+            media_type="application/json",
+            schema=SchemaInfo(name="polisyos.core.StateSnapshot", version=version + ".0"),
+            inputs=bare_edges,
+        ),
+    )
+    if version == "2.1":
+        ref = bare_wrapper
+    else:
+        assert (
+            snapshot.lineage_inputs[-1].manifest_profile_sha256
+            == snapshot.state_ref.manifest_profile_sha256
+        )
+        removed = _BoundedOnlySnapshotReader(
+            store, bounded_only_refs={str(bare_wrapper.artifact_id), str(bare_ref.artifact_id)}
+        )
+        removed._state_blob_id = str(bare_ref.artifact_id)
+        with pytest.raises(SnapshotStateLayoutError, match="selected_blob_ref_required"):
+            load_state_snapshot(
+                removed,
+                snapshot_ref=bare_wrapper,
+                limits=BoundedModelStateSnapshotReadLimits(),
+                expected_default_profile_sha256=artifact_manifest_profile_sha256(
+                    store.get_manifest(bare_wrapper)
+                ),
+            )
+        assert removed.blob_payload_bytes == 0
+        assert removed.unbounded_selected_reads == []
+    pin = artifact_manifest_profile_sha256(store.get_manifest(ref))
+    payload = store.get_bytes(ref)
+    reader = _BoundedOnlySnapshotReader(
+        store, bounded_only_refs={str(ref.artifact_id), str(snapshot.state_ref.artifact_id)}
+    )
+    reader._state_blob_id = str(snapshot.state_ref.artifact_id)
+    limits = BoundedModelStateSnapshotReadLimits()
+    with pytest.raises(SnapshotStateLayoutError, match="requires_selected_ref"):
+        load_state_snapshot(reader, snapshot_ref=ref, limits=limits)
+    with pytest.raises(SnapshotStateLayoutError, match="default_binding_mismatch"):
+        load_state_snapshot(
+            reader, snapshot_ref=ref, limits=limits, expected_default_profile_sha256="f" * 64
+        )
+    with pytest.raises(SnapshotStateLayoutError, match="default_binding_invalid"):
+        load_state_snapshot(
+            reader,
+            snapshot_ref=ref.model_copy(update={"manifest_profile_sha256": pin}),
+            limits=limits,
+            expected_default_profile_sha256=pin,
+        )
+    with pytest.raises(SnapshotStateLayoutError, match="blob_size_limit_exceeded"):
+        load_state_snapshot(
+            reader,
+            snapshot_ref=ref,
+            expected_default_profile_sha256=pin,
+            limits=BoundedModelStateSnapshotReadLimits(max_blob_bytes=1),
+        )
+    assert reader.blob_payload_bytes == 0
+    restored = load_state_snapshot(
+        reader,
+        snapshot_ref=ref,
+        limits=limits,
+        expected_default_profile_sha256=pin,
+    )
+    assert reader.unbounded_selected_reads == []
+    assert reader.blob_payload_bytes == len(store.get_bytes(snapshot.state_ref))
+    assert np.array_equal(restored.agents.agent_id, expected.agents.agent_id)
+    assert store.get_bytes(ref) == payload
 
 
 def test_selected_legacy_state_snapshot_is_bounded_before_global_state_materialization(
@@ -1131,13 +1228,26 @@ def test_state_snapshot_wrapper_identity_includes_ordered_lineage(tmp_path) -> N
     second_snapshot = load_model(store, second_ref, StateSnapshot)
     first_manifest = store.get_manifest(first_ref.artifact_id)
     second_manifest = store.get_manifest(second_ref.artifact_id)
+    assert first_snapshot.state_ref.manifest_profile_sha256 is not None
+    assert (
+        first_snapshot.state_ref.manifest_profile_sha256
+        == second_snapshot.state_ref.manifest_profile_sha256
+    )
     expected_first_lineage = [
         *first_inputs,
-        InputRef(artifact_id=first_snapshot.state_ref.artifact_id, role="state_blob"),
+        InputRef(
+            artifact_id=first_snapshot.state_ref.artifact_id,
+            role="state_blob",
+            manifest_profile_sha256=first_snapshot.state_ref.manifest_profile_sha256,
+        ),
     ]
     expected_second_lineage = [
         *second_inputs,
-        InputRef(artifact_id=second_snapshot.state_ref.artifact_id, role="state_blob"),
+        InputRef(
+            artifact_id=second_snapshot.state_ref.artifact_id,
+            role="state_blob",
+            manifest_profile_sha256=second_snapshot.state_ref.manifest_profile_sha256,
+        ),
     ]
 
     assert first_ref.artifact_id != second_ref.artifact_id
@@ -1311,6 +1421,17 @@ def test_state_snapshot_2_1_selected_state_ref_replays_legacy_bare_edge_without_
     historical_payload_bytes = store.get_bytes(historical_ref.artifact_id)
     historical_manifest_bytes = store.get_manifest_bytes(historical_ref.artifact_id)
 
+    from polisyos.core.artifacts import artifact_manifest_profile_sha256
+
+    with pytest.raises(SnapshotStateLayoutError, match="default_blob_selector_invalid"):
+        load_state_snapshot(
+            store,
+            snapshot_ref=historical_ref,
+            limits=BoundedModelStateSnapshotReadLimits(),
+            expected_default_profile_sha256=artifact_manifest_profile_sha256(
+                store.get_manifest(historical_ref)
+            ),
+        )
     restored = load_state_snapshot(store, snapshot_ref=historical_ref)
 
     replayed = load_model(store, historical_ref, StateSnapshot)

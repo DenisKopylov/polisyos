@@ -1503,6 +1503,19 @@ async def test_two_stage_probe_grant_is_reopened_before_each_physical_send(
             ):
                 await verify_selected_chat(config=config, budget=budget, dispatch_admission=admit)
         budget = prepare()
+        if large_chat:
+            from polisyos.scientist.orchestration.engine.budget_ledger import (
+                BudgetLedgerPhysicalAttemptPolicy,
+            )
+
+            budget = replace(
+                budget,
+                physical_attempt_policy=BudgetLedgerPhysicalAttemptPolicy(
+                    scope_id="chat-probe-physical",
+                    max_attempts=2,
+                    deadline_utc=datetime.now(UTC) + timedelta(minutes=5),
+                ),
+            )
         saved = selection.read_bytes()
         selection.unlink()
         with pytest.raises(LLMSettlementOwnershipError, match="gateway_probe_grant_not_current"):

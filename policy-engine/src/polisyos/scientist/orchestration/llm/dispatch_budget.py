@@ -646,6 +646,9 @@ class GatewayRouteBudget:
                 tariff=GatewayRouteTariff.model_validate_json(raw),
                 attempt_number=origin.control_job_attempt,
                 operation_binding=origin.operation_binding,
+                # Replay the sender's bound attempt policy, not the spending
+                # scope of the later stage that reads this observation.
+                physical_attempt_policy=origin.physical_attempt_policy,
             )
             if not allow_connection and (
                 self.functional_probe_key is not None

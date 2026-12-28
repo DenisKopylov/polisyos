@@ -305,6 +305,9 @@ def test_context_windows_reopen_complete_set_without_repeating_or_laundering(
                             raw={
                                 "id": "local-test",
                                 "model": model,
+                                "choices": [
+                                    {"message": {"content": content}, "finish_reason": "stop"}
+                                ],
                                 "usage": {
                                     "prompt_tokens": 100,
                                     "completion_tokens": 20,
@@ -526,6 +529,10 @@ def test_context_windows_reopen_complete_set_without_repeating_or_laundering(
         assert profiled.status == "candidate_unverified"
         assert len(profiled.windows[0].explanation) > 500
         assert profiled.windows[0].audit.physical_attempt_id
+        assert profiled.windows[0].completion is not None
+        assert profiled.windows[0].completion.finish_reason == "stop"
+        assert profiled.windows[0].completion.ceiling == "below"
+        assert not profiled.windows[0].completion.empty
         explanations[0] = "Candidate summarizing selected fragment witnesses."
 
         reordered = (selected[-1], *selected[:-1])

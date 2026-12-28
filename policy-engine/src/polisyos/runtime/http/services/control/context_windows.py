@@ -28,6 +28,7 @@ from polisyos.fabric import SourceAccessRefusal
 from polisyos.runtime.http.services.control.model_context import (
     CANDIDATE_KIND,
     ContextCitation,
+    ContextCompletionReading,
     ContextModelAudit,
     ContextSelection,
     ContextSourceSelection,
@@ -165,6 +166,7 @@ class ContextWindowReading(_Contract):
     explanation: str
     citations: tuple[ContextWindowCitation, ...]
     audit: ContextModelAudit
+    completion: ContextCompletionReading | None = None
 
 
 class ContextWindowGrant(_Contract):
@@ -447,7 +449,10 @@ def _reopen_window(
     selection: ContextSelection,
     receipt: _WindowReceipt | None,
     charge: BudgetLedgerComputeReservation | None,
-) -> tuple[str, ContextModelAudit, dict[str, ContextCitation]] | None:
+) -> (
+    tuple[str, ContextModelAudit, dict[str, ContextCitation], ContextCompletionReading | None]
+    | None
+):
     """Reconcile a resumed or displayed window against its actual candidate and charge."""
     if (
         receipt is None
@@ -486,7 +491,7 @@ def _reopen_window(
         != reading.audit.physical_payload_sha256.removeprefix("sha256:")
     ):
         return None
-    return reading.explanation, reading.audit, by_id
+    return reading.explanation, reading.audit, by_id, reading.completion
 
 
 async def produce_context_window(
@@ -827,7 +832,7 @@ def read_context_window_set(
         if reopened is None:
             unresolved.extend(plan.sources[i].source_key for i in part)
             continue
-        explanation, audit, by_id = reopened
+        explanation, audit, by_id, completion = reopened
         citations = []
         for ordinal, source_index in enumerate(part, 1):
             selected = plan.sources[source_index]
@@ -851,6 +856,7 @@ def read_context_window_set(
                     explanation=explanation,
                     citations=tuple(citations),
                     audit=audit,
+                    completion=completion,
                 )
             )
     if not unresolved:

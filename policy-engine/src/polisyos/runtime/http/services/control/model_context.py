@@ -278,6 +278,46 @@ class _ReportedQuantity(_ContextContract):
         )
 
 
+class _CompletionObservation(_ContextContract):
+    """Observed termination of one text response, independent of provider billing."""
+
+    finish_reason: Literal["stop", "length", "other", "missing"]
+    empty: bool
+
+    @classmethod
+    def from_response(cls, payload: dict[str, object], raw: str) -> _CompletionObservation:
+        """Keep untrusted provider strings out of the public projection."""
+        choices = payload.get("choices")
+        choice = choices[0] if isinstance(choices, list) and len(choices) == 1 else None
+        reason = choice.get("finish_reason") if isinstance(choice, dict) else None
+        return cls(
+            finish_reason=(
+                "other"
+                if not isinstance(choice, dict)
+                else "missing"
+                if reason is None
+                else "stop"
+                if reason == "stop"
+                else "length"
+                if reason == "length"
+                else "other"
+            ),
+            empty=not raw.strip(),
+        )
+
+    @property
+    def incomplete(self) -> bool:
+        """Reject a provider refusal or cut even when its prefix parses as JSON."""
+        return self.finish_reason in {"length", "other"}
+
+
+class ContextCompletionReading(_CompletionObservation):
+    """Provider termination and a separate comparison to the reopened request limit."""
+
+    max_completion_tokens: int = Field(gt=0)
+    ceiling: Literal["at", "below", "above", "unknown"]
+
+
 class _ContextCandidateRecord(_ContextContract):
     selection_sha256: _Digest
     context_sha256: _Digest
@@ -289,6 +329,7 @@ class _ContextCandidateRecord(_ContextContract):
     operation_binding: LLMProducerOperationBinding | None = None
     producer_event: _ContextProducerEvent | None = None
     reported_usage: _ReportedQuantity | None = None
+    completion: _CompletionObservation | None = None
     response_payload_sha256: _Digest | None = None
     reported_usage_binding_sha256: _Digest | None = None
     confirmed_proposal: ContextCandidateProposal | None = None
@@ -316,6 +357,7 @@ class ContextCandidateReading(_ContextContract):
     citations: tuple[ContextCitation, ...] = ()
     omissions: tuple[_ContextOmission, ...] = ()
     audit: ContextModelAudit | None = None
+    completion: ContextCompletionReading | None = None
     independent_calculation: ContextCalculationReading | None = None
     loss: ContextLossReading | None = None
     authoritative_for: tuple[()] = ()
@@ -580,6 +622,7 @@ def _reported_usage_binding_sha256(
     usage: _ReportedQuantity,
     response_payload_sha256: str,
     provider_response_id: str | None,
+    completion: _CompletionObservation | None = None,
 ) -> str:
     """Bind parsed usage to the exact model, attempt, event and response payload."""
     payload = {
@@ -597,6 +640,9 @@ def _reported_usage_binding_sha256(
         "response_payload_sha256": response_payload_sha256,
         "usage": usage.model_dump(mode="json"),
     }
+    if completion is not None:
+        payload["schema_version"] = "runtime.model_context.reported_usage_binding.v2"
+        payload["completion"] = completion.model_dump(mode="json")
     encoded = json.dumps(
         payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
     ).encode()
@@ -1490,6 +1536,7 @@ async def produce_context_candidate(
                 else "model_context_dispatch_refused"
             )
     raw = None
+    completion: _CompletionObservation | None = None
     reported_usage = None
     response_payload_sha256 = None
     reported_usage_binding_sha256 = None
@@ -1597,9 +1644,11 @@ async def produce_context_candidate(
                 try:
                     response_payload_sha256 = _provider_response_payload_sha256(provider_payload)
                     reported_usage = _ReportedQuantity.from_response(provider_payload)
+                    completion = _CompletionObservation.from_response(provider_payload, raw)
                     reported_usage_binding_sha256 = _reported_usage_binding_sha256(
                         event=producer_event,
                         usage=reported_usage,
+                        completion=completion,
                         response_payload_sha256=response_payload_sha256,
                         provider_response_id=(
                             provider_response_id if isinstance(provider_response_id, str) else None
@@ -1608,6 +1657,7 @@ async def produce_context_candidate(
                 except (OverflowError, TypeError, ValueError):
                     response_payload_sha256 = None
                     reported_usage = None
+                    completion = None
                     reported_usage_binding_sha256 = None
             observed_physical_payload_sha256 = (
                 physical_payload_sha256.removeprefix("sha256:")
@@ -1628,6 +1678,8 @@ async def produce_context_candidate(
                 reason = "model_candidate_provider_identity_missing"
             else:
                 _, reason = _read_output(raw, pack, calc, selection=selection)
+                if reason is None and completion is not None and completion.incomplete:
+                    reason = "model_candidate_response_incomplete"
         finally:
             await client.aclose()
     if (
@@ -1658,6 +1710,7 @@ async def produce_context_candidate(
         operation_binding=operation_binding,
         producer_event=producer_event,
         reported_usage=reported_usage,
+        completion=completion,
         response_payload_sha256=response_payload_sha256,
         reported_usage_binding_sha256=reported_usage_binding_sha256,
         confirmed_proposal=confirmed_proposal,
@@ -1670,7 +1723,7 @@ async def produce_context_candidate(
         PutOptions(
             kind=CANDIDATE_KIND,
             media_type="application/json",
-            schema=SchemaInfo(name=CANDIDATE_KIND, version="3"),
+            schema=SchemaInfo(name=CANDIDATE_KIND, version="4"),
             governance=ArtifactGovernanceInfo(classification="restricted"),
             tenant_context=ArtifactTenantContextInfo(tenant_id=tenant, cell_id=cell),
         ),
@@ -1702,7 +1755,7 @@ def read_context_candidate(
             manifest.kind != CANDIDATE_KIND
             or manifest.artifact_schema is None
             or manifest.artifact_schema.name != CANDIDATE_KIND
-            or manifest.artifact_schema.version not in {"1", "2", "3"}
+            or manifest.artifact_schema.version not in {"1", "2", "3", "4"}
             or manifest.tenant_context != ArtifactTenantContextInfo(tenant_id=tenant, cell_id=cell)
             or _digest(payload) != str(record_ref.artifact_id)
         ):
@@ -1719,7 +1772,9 @@ def read_context_candidate(
             (record.reported_usage is not None) != expects_usage
         ):
             raise ValueError("model_context_usage_observation_mismatch")
-        if manifest.artifact_schema.version == "3":
+        if manifest.artifact_schema.version != "4" and record.completion is not None:
+            raise ValueError("model_context_completion_schema_mismatch")
+        if manifest.artifact_schema.version in {"3", "4"}:
             has_usage_binding = (
                 record.reported_usage is not None
                 and record.response_payload_sha256 is not None
@@ -1728,6 +1783,20 @@ def read_context_candidate(
             expects_usage_binding = (
                 event is not None and event.kind == "provider" and bool(event.physical_attempt_id)
             )
+            if manifest.artifact_schema.version == "4" and (
+                (record.completion is not None) != expects_usage_binding
+                or (
+                    record.completion is not None
+                    and (
+                        (record.status != "blocked" and record.completion.incomplete)
+                        or (
+                            record.raw_candidate is not None
+                            and record.completion.empty != (not record.raw_candidate.strip())
+                        )
+                    )
+                )
+            ):
+                raise ValueError("model_context_completion_observation_mismatch")
             if has_usage_binding != expects_usage_binding:
                 raise ValueError("model_context_usage_observation_mismatch")
             if has_usage_binding:
@@ -1758,6 +1827,7 @@ def read_context_candidate(
                     != _reported_usage_binding_sha256(
                         event=event,
                         usage=record.reported_usage,
+                        completion=record.completion,
                         response_payload_sha256=record.response_payload_sha256,
                         provider_response_id=record.audit.provider_response_id,
                     )
@@ -1834,7 +1904,7 @@ def read_context_candidate(
                     status="blocked", reason="model_context_operation_binding_refused"
                 )
             try:
-                _check_bound_operation_artifacts(
+                cap = _check_bound_operation_artifacts(
                     cas=cas,
                     rights=rights,
                     scope=scope,
@@ -1856,6 +1926,24 @@ def read_context_candidate(
                 return ContextCandidateReading(
                     status="blocked", reason="model_context_operation_binding_refused"
                 )
+        completion_reading = None
+        if record.completion is not None and record.reported_usage is not None:
+            quantity = record.reported_usage
+            tokens = quantity.completion_tokens if quantity.status == "known" else None
+            completion_reading = ContextCompletionReading(
+                finish_reason=record.completion.finish_reason,
+                empty=record.completion.empty,
+                max_completion_tokens=cap,
+                ceiling=(
+                    "unknown"
+                    if tokens is None
+                    else "at"
+                    if tokens == cap
+                    else "below"
+                    if tokens < cap
+                    else "above"
+                ),
+            )
         audit = record.audit
         if confirmed_budget is not None or record.confirmed_proposal is not None:
             try:
@@ -1953,6 +2041,7 @@ def read_context_candidate(
                     status="blocked",
                     reason=record.reason,
                     audit=audit,
+                    completion=completion_reading,
                     context_sha256=pack.digest,
                     omissions=pack.omissions,
                     citations=(
@@ -2009,6 +2098,7 @@ def read_context_candidate(
             return ContextCandidateReading(
                 status="candidate_unverified",
                 explanation=output.explanation,
+                completion=completion_reading,
                 context_sha256=pack.digest,
                 citations=pack.citations,
                 omissions=pack.omissions,

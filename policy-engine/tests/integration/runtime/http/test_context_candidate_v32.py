@@ -6,7 +6,7 @@ import asyncio
 import base64
 import json
 import os
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import Decimal
 from hashlib import sha256
@@ -147,12 +147,22 @@ class _CapturedPrompts(list[dict[str, Any]]):
         super().__init__()
         self.probes: list[bytes] = []
         self.include_usage = False
-        self.empty_completion_tokens: int | None = None
+        self.completion_case = _CompletionFixture()
         self.response_model_mismatch = False
         self.bound_explanation = "The selected records differ under the stated condition."
         self.request_paths: list[str] = []
         self.request_bodies: list[bytes] = []
         self.extra_documents: dict[str, tuple[str, str]] = {}
+
+
+@dataclass(frozen=True, slots=True)
+class _CompletionFixture:
+    """Control response termination independently from returned candidate bytes."""
+
+    completion_tokens: int | None = None
+    finish_reason: str | None = None
+    omit_finish_reason: bool = False
+    content: str | None = None
 
 
 def _model_recipient(base_url: str, model: str) -> SourceModelRecipient:
@@ -351,13 +361,13 @@ def context_origin() -> Iterator[tuple[str, _CapturedPrompts]]:
                         "difference": "7",
                     }
                 )
-                if received.empty_completion_tokens is not None:
-                    content = ""
-                completion_tokens = (
-                    received.empty_completion_tokens
-                    if received.empty_completion_tokens is not None
-                    else getattr(received, "reported_completion_tokens", None) or 24
-                )
+                completion_case = received.completion_case
+                if completion_case.content is not None:
+                    content = completion_case.content
+                completion_tokens = completion_case.completion_tokens or 24
+                choice: dict[str, Any] = {"message": {"content": content}}
+                if not completion_case.omit_finish_reason:
+                    choice["finish_reason"] = completion_case.finish_reason or "stop"
                 self.reply(
                     json.dumps(
                         {
@@ -369,15 +379,13 @@ def context_origin() -> Iterator[tuple[str, _CapturedPrompts]]:
                                         "completion_tokens": completion_tokens,
                                         **(
                                             {"total_tokens": 80 + completion_tokens}
-                                            if received.empty_completion_tokens is not None
-                                            or getattr(received, "reported_completion_tokens", None)
-                                            is not None
+                                            if completion_case.completion_tokens is not None
                                             else {}
                                         ),
                                     }
                                 }
                                 if received.include_usage
-                                or received.empty_completion_tokens is not None
+                                or completion_case.completion_tokens is not None
                                 else {}
                             ),
                             "model": (
@@ -385,16 +393,7 @@ def context_origin() -> Iterator[tuple[str, _CapturedPrompts]]:
                                 if received.response_model_mismatch
                                 else payload["model"]
                             ),
-                            "choices": [
-                                {
-                                    "message": {"content": content},
-                                    "finish_reason": (
-                                        "length"
-                                        if received.empty_completion_tokens is not None
-                                        else "stop"
-                                    ),
-                                }
-                            ],
+                            "choices": [choice],
                         }
                     ).encode(),
                     "application/json",
@@ -628,19 +627,110 @@ def test_context_operation_binding_prepares_scoped_refs_without_provider_call(
         "include_usage",
         "explanation",
         "blocked_reason",
-        "empty_completion_tokens",
+        "completion_case",
         "response_model_mismatch",
         "verification_profile",
     ),
     [
-        (False, None, None, None, False, "standard"),
-        (True, None, None, None, False, "standard"),
-        (True, "λ" * 500, None, None, False, "standard"),
-        (True, "λ" * 501, "model_candidate_explanation_too_long", None, False, "standard"),
-        (True, " " * 20, "model_candidate_explanation_empty", None, False, "standard"),
-        (True, None, "model_candidate_response_invalid", 640, False, "extended"),
-        (True, None, "model_candidate_response_invalid", 960, False, "extended"),
-        (True, None, "model_context_model_failed", 640, True, "extended"),
+        (False, None, None, _CompletionFixture(), False, "standard"),
+        (True, None, None, _CompletionFixture(), False, "standard"),
+        (True, "λ" * 500, None, _CompletionFixture(), False, "standard"),
+        (
+            True,
+            "λ" * 501,
+            "model_candidate_explanation_too_long",
+            _CompletionFixture(),
+            False,
+            "standard",
+        ),
+        (
+            True,
+            " " * 20,
+            "model_candidate_explanation_empty",
+            _CompletionFixture(),
+            False,
+            "standard",
+        ),
+        (
+            True,
+            None,
+            "model_candidate_response_invalid",
+            _CompletionFixture(completion_tokens=640, finish_reason="length", content=""),
+            False,
+            "extended",
+        ),
+        (
+            True,
+            None,
+            "model_candidate_response_invalid",
+            _CompletionFixture(completion_tokens=960, finish_reason="length", content=""),
+            False,
+            "extended",
+        ),
+        (
+            True,
+            None,
+            "model_candidate_response_invalid",
+            _CompletionFixture(completion_tokens=384, finish_reason="length", content=""),
+            False,
+            "extended",
+        ),
+        (
+            True,
+            None,
+            "model_context_model_failed",
+            _CompletionFixture(completion_tokens=640, finish_reason="length", content=""),
+            True,
+            "extended",
+        ),
+        (
+            True,
+            None,
+            "model_candidate_response_incomplete",
+            _CompletionFixture(completion_tokens=384, finish_reason="length"),
+            False,
+            "extended",
+        ),
+        (
+            True,
+            None,
+            "model_candidate_response_invalid",
+            _CompletionFixture(completion_tokens=24, finish_reason="stop", content=""),
+            False,
+            "standard",
+        ),
+        (
+            True,
+            None,
+            "model_candidate_response_invalid",
+            _CompletionFixture(completion_tokens=384, finish_reason="length", content="{"),
+            False,
+            "extended",
+        ),
+        (
+            True,
+            None,
+            None,
+            _CompletionFixture(completion_tokens=24, omit_finish_reason=True),
+            False,
+            "standard",
+        ),
+        (
+            True,
+            None,
+            "model_candidate_response_incomplete",
+            _CompletionFixture(completion_tokens=24, finish_reason="content_filter"),
+            False,
+            "standard",
+        ),
+        (
+            True,
+            None,
+            None,
+            _CompletionFixture(completion_tokens=385, finish_reason="stop"),
+            False,
+            "standard",
+        ),
     ],
     ids=[
         "unreported",
@@ -650,14 +740,21 @@ def test_context_operation_binding_prepares_scoped_refs_without_provider_call(
         "blank",
         "empty-640",
         "empty-960",
+        "empty-length-at-cap",
         "empty-wrong-model",
+        "length-valid-json-at-cap",
+        "stop-empty",
+        "length-partial-json-at-cap",
+        "missing-finish-reason",
+        "unsupported-finish-reason",
+        "usage-above-cap",
     ],
 )
 def test_bound_context_candidate_reads_live_source_event_and_independent_receipt(
     include_usage: bool,
     explanation: str | None,
     blocked_reason: str | None,
-    empty_completion_tokens: int | None,
+    completion_case: _CompletionFixture,
     response_model_mismatch: bool,
     verification_profile: str,
     authenticated_runtime: SimpleNamespace,
@@ -670,7 +767,7 @@ def test_bound_context_candidate_reads_live_source_event_and_independent_receipt
     origin, received = context_origin
     model_url = origin + "/v1"
     received.include_usage = include_usage
-    received.empty_completion_tokens = empty_completion_tokens
+    received.completion_case = completion_case
     received.response_model_mismatch = response_model_mismatch
     if explanation is not None:
         received.bound_explanation = explanation
@@ -719,7 +816,11 @@ def test_bound_context_candidate_reads_live_source_event_and_independent_receipt
     selection = _selection(documents[_READERS[0]])
     spend_identity = "context-bound-spend-001"
     completion_ceiling = (
-        960 if empty_completion_tokens == 640 else 1280 if empty_completion_tokens == 960 else 384
+        960
+        if completion_case.completion_tokens == 640
+        else 1280
+        if completion_case.completion_tokens == 960
+        else 384
     )
     with tenant_scope(None, tenant_id=local.tenant, cell_id=local.cell):
         binding = prepare_context_operation_binding(
@@ -821,6 +922,38 @@ def test_bound_context_candidate_reads_live_source_event_and_independent_receipt
     )
     assert reading.independent_calculation is not None
     assert reading.independent_calculation.difference == "7"
+    assert reading.authoritative_for == ()
+    expected_tokens = (
+        completion_case.completion_tokens
+        if completion_case.completion_tokens is not None
+        else 24
+        if include_usage
+        else None
+    )
+    expected_ceiling = (
+        "unknown"
+        if expected_tokens is None or response_model_mismatch
+        else "at"
+        if expected_tokens == request["max_tokens"]
+        else "below"
+        if expected_tokens < request["max_tokens"]
+        else "above"
+    )
+    if response_model_mismatch:
+        assert reading.completion is None
+    else:
+        assert reading.completion is not None
+        assert reading.completion.max_completion_tokens == request["max_tokens"]
+        assert reading.completion.ceiling == expected_ceiling
+        expected_finish_reason = (
+            "missing"
+            if completion_case.omit_finish_reason
+            else completion_case.finish_reason or "stop"
+        )
+        if expected_finish_reason not in {"stop", "length", "missing"}:
+            expected_finish_reason = "other"
+        assert reading.completion.finish_reason == expected_finish_reason
+        assert reading.completion.empty is (completion_case.content == "")
     if blocked_reason is not None:
         assert reading.status == "blocked" and reading.reason == blocked_reason
         assert reading.explanation is None and reading.authoritative_for == ()
@@ -828,7 +961,8 @@ def test_bound_context_candidate_reads_live_source_event_and_independent_receipt
             reading.audit is not None and reading.audit.physical_attempt_id == request["attempt_id"]
         )
         assert reading.citations
-        if empty_completion_tokens is not None and response_model_mismatch:
+        if response_model_mismatch:
+            assert reading.completion is None
             saved_record = _ContextCandidateRecord.model_validate_json(
                 FileSystemCAS(library).for_tenant(local.tenant, local.cell).get_bytes(record_ref)
             )
@@ -838,18 +972,24 @@ def test_bound_context_candidate_reads_live_source_event_and_independent_receipt
             assert saved_record.reported_usage_binding_sha256 is None
             reservation = budget.read_admitted(request["attempt_id"], request["payload_sha256"])
             assert reservation.status == "unknown" and reservation.actual_amount is None
-        elif empty_completion_tokens is not None:
+        else:
+            assert expected_tokens is not None
             store = FileSystemCAS(library).for_tenant(local.tenant, local.cell)
             saved_record = _ContextCandidateRecord.model_validate_json(store.get_bytes(record_ref))
-            assert saved_record.raw_candidate == ""
+            if completion_case.content is not None:
+                assert saved_record.raw_candidate == completion_case.content
             assert saved_record.producer_event is not None
             assert saved_record.producer_event.physical_attempt_id == request["attempt_id"]
             assert saved_record.producer_event.physical_payload_sha256 == request["payload_sha256"]
             assert saved_record.reported_usage is not None
             assert saved_record.reported_usage.status == "known"
             assert saved_record.reported_usage.prompt_tokens == 80
-            assert saved_record.reported_usage.completion_tokens == empty_completion_tokens
-            assert saved_record.reported_usage.total_tokens == 80 + empty_completion_tokens
+            assert saved_record.reported_usage.completion_tokens == expected_tokens
+            assert saved_record.reported_usage.total_tokens == 80 + expected_tokens
+            assert saved_record.completion is not None
+            assert reading.completion is not None
+            assert saved_record.completion.finish_reason == reading.completion.finish_reason
+            assert saved_record.completion.empty is reading.completion.empty
             assert saved_record.response_payload_sha256 is not None
             assert saved_record.reported_usage_binding_sha256 == (
                 _reported_usage_binding_sha256(
@@ -857,16 +997,18 @@ def test_bound_context_candidate_reads_live_source_event_and_independent_receipt
                     usage=saved_record.reported_usage,
                     response_payload_sha256=saved_record.response_payload_sha256,
                     provider_response_id=saved_record.audit.provider_response_id,
+                    completion=saved_record.completion,
                 )
             )
             reservation = budget.read_admitted(request["attempt_id"], request["payload_sha256"])
             assert reservation.status == "reserved" and reservation.actual_amount is None
             assert reading.audit is not None
             assert reading.audit.billing_status == "unknown" and reading.audit.billed_usd is None
+            assert len(received) == 1
             altered_usage = saved_record.reported_usage.model_copy(
                 update={
-                    "completion_tokens": empty_completion_tokens + 1,
-                    "total_tokens": 81 + empty_completion_tokens,
+                    "completion_tokens": expected_tokens + 1,
+                    "total_tokens": 81 + expected_tokens,
                 }
             )
             altered = store.put_json(
@@ -876,7 +1018,7 @@ def test_bound_context_candidate_reads_live_source_event_and_independent_receipt
                 PutOptions(
                     kind=record_ref.kind,
                     media_type="application/json",
-                    schema=SchemaInfo(name=record_ref.kind, version="3"),
+                    schema=SchemaInfo(name=record_ref.kind, version="4"),
                     tenant_context=ArtifactTenantContextInfo(
                         tenant_id=local.tenant, cell_id=local.cell
                     ),
@@ -901,12 +1043,13 @@ def test_bound_context_candidate_reads_live_source_event_and_independent_receipt
                         "reported_usage",
                         "response_payload_sha256",
                         "reported_usage_binding_sha256",
+                        "completion",
                     },
                 ),
                 PutOptions(
                     kind=record_ref.kind,
                     media_type="application/json",
-                    schema=SchemaInfo(name=record_ref.kind, version="3"),
+                    schema=SchemaInfo(name=record_ref.kind, version="4"),
                     tenant_context=ArtifactTenantContextInfo(
                         tenant_id=local.tenant, cell_id=local.cell
                     ),
@@ -927,6 +1070,11 @@ def test_bound_context_candidate_reads_live_source_event_and_independent_receipt
         return
     assert reading.status == "candidate_unverified"
     assert reading.explanation == received.bound_explanation
+    assert reading.audit is not None
+    assert reading.audit.billing_status == "unknown" and reading.audit.billed_usd is None
+    assert len(received) == 1
+    success_reservation = budget.read_admitted(request["attempt_id"], request["payload_sha256"])
+    assert success_reservation.status == "reserved" and success_reservation.actual_amount is None
     without_expected_binding = read_context_candidate(
         cas=FileSystemCAS(library),
         rights=reader,
@@ -961,13 +1109,21 @@ def test_bound_context_candidate_reads_live_source_event_and_independent_receipt
     assert saved_record.producer_event.physical_attempt_id == request["attempt_id"]
     store = FileSystemCAS(library).for_tenant(local.tenant, local.cell)
     assert store.get_manifest(record_ref).artifact_schema == SchemaInfo(
-        name=record_ref.kind, version="3"
+        name=record_ref.kind, version="4"
     )
     assert saved_record.reported_usage is not None
+    assert saved_record.completion is not None
+    assert reading.completion is not None
+    assert saved_record.completion.finish_reason == reading.completion.finish_reason
+    assert saved_record.completion.empty is reading.completion.empty
     v2_record = store.put_json(
         saved_record.model_dump(
             mode="json",
-            exclude={"response_payload_sha256", "reported_usage_binding_sha256"},
+            exclude={
+                "completion",
+                "response_payload_sha256",
+                "reported_usage_binding_sha256",
+            },
         ),
         PutOptions(
             kind=record_ref.kind,
@@ -988,23 +1144,185 @@ def test_bound_context_candidate_reads_live_source_event_and_independent_receipt
     )
     assert reopened_v2.status == "candidate_unverified"
     assert reopened_v2.explanation == reading.explanation
+    assert reopened_v2.completion is None
     if include_usage:
         assert saved_record.producer_event.cost_origin == "estimated"
         assert saved_record.producer_event.amount_observation is not None
         assert saved_record.reported_usage.status == "known"
-        assert saved_record.reported_usage.total_tokens == 104
-        assert saved_record.reported_usage.total_basis == "derived"
+        assert saved_record.reported_usage.completion_tokens == expected_tokens
+        assert saved_record.reported_usage.total_tokens == 80 + expected_tokens
+        assert saved_record.reported_usage.total_basis == (
+            "derived" if completion_case.completion_tokens is None else "reported"
+        )
     else:
         assert saved_record.producer_event.cost_origin == "unknown"
         assert saved_record.producer_event.amount_observation is None
         assert saved_record.reported_usage.status == "missing"
         assert saved_record.reported_usage.total_tokens is None
+    if include_usage and explanation is None and completion_case == _CompletionFixture():
+        assert saved_record.completion.finish_reason == "stop"
+        assert saved_record.completion.empty is False
+        assert saved_record.reported_usage_binding_sha256 is not None
+        v3_completionless = saved_record.model_copy(
+            update={
+                "completion": None,
+                "reported_usage_binding_sha256": _reported_usage_binding_sha256(
+                    event=saved_record.producer_event,
+                    usage=saved_record.reported_usage,
+                    response_payload_sha256=saved_record.response_payload_sha256,
+                    provider_response_id=saved_record.audit.provider_response_id,
+                ),
+            }
+        )
+        genuine_v3 = store.put_json(
+            v3_completionless.model_dump(mode="json", exclude={"completion"}),
+            PutOptions(
+                kind=record_ref.kind,
+                media_type="application/json",
+                schema=SchemaInfo(name=record_ref.kind, version="3"),
+                tenant_context=ArtifactTenantContextInfo(
+                    tenant_id=local.tenant, cell_id=local.cell
+                ),
+                governance=ArtifactGovernanceInfo(classification="restricted"),
+            ),
+            return_selected_profile=True,
+        )
+        replayed_v3 = read_context_candidate(
+            cas=FileSystemCAS(library),
+            rights=reader,
+            scope=scope,
+            selection=selection,
+            record_ref=genuine_v3,
+            expected_operation_binding=binding,
+        )
+        assert replayed_v3.status == "candidate_unverified"
+        assert replayed_v3.explanation == reading.explanation
+        assert replayed_v3.completion is None
+        assert reading.completion is not None and reading.completion.ceiling == "below"
+
+        v3_with_completion = store.put_json(
+            saved_record.model_dump(mode="json"),
+            PutOptions(
+                kind=record_ref.kind,
+                media_type="application/json",
+                schema=SchemaInfo(name=record_ref.kind, version="3"),
+                tenant_context=ArtifactTenantContextInfo(
+                    tenant_id=local.tenant, cell_id=local.cell
+                ),
+                governance=ArtifactGovernanceInfo(classification="restricted"),
+            ),
+            return_selected_profile=True,
+        )
+        rejected_downgrade = read_context_candidate(
+            cas=FileSystemCAS(library),
+            rights=reader,
+            scope=scope,
+            selection=selection,
+            record_ref=v3_with_completion,
+            expected_operation_binding=binding,
+        )
+        assert rejected_downgrade.status == "blocked"
+        assert rejected_downgrade.reason == "model_context_record_unavailable"
+
+        removed_completion = store.put_json(
+            saved_record.model_dump(mode="json", exclude={"completion"}),
+            PutOptions(
+                kind=record_ref.kind,
+                media_type="application/json",
+                schema=SchemaInfo(name=record_ref.kind, version="4"),
+                tenant_context=ArtifactTenantContextInfo(
+                    tenant_id=local.tenant, cell_id=local.cell
+                ),
+                governance=ArtifactGovernanceInfo(classification="restricted"),
+            ),
+            return_selected_profile=True,
+        )
+        rejected_removal = read_context_candidate(
+            cas=FileSystemCAS(library),
+            rights=reader,
+            scope=scope,
+            selection=selection,
+            record_ref=removed_completion,
+            expected_operation_binding=binding,
+        )
+        assert rejected_removal.status == "blocked"
+        assert rejected_removal.reason == "model_context_record_unavailable"
+
+        corrupted_completion = saved_record.completion.model_copy(
+            update={"finish_reason": "length"}
+        )
+        corrupted = store.put_json(
+            saved_record.model_copy(update={"completion": corrupted_completion}).model_dump(
+                mode="json"
+            ),
+            PutOptions(
+                kind=record_ref.kind,
+                media_type="application/json",
+                schema=SchemaInfo(name=record_ref.kind, version="4"),
+                tenant_context=ArtifactTenantContextInfo(
+                    tenant_id=local.tenant, cell_id=local.cell
+                ),
+                governance=ArtifactGovernanceInfo(classification="restricted"),
+            ),
+            return_selected_profile=True,
+        )
+        rejected_corruption = read_context_candidate(
+            cas=FileSystemCAS(library),
+            rights=reader,
+            scope=scope,
+            selection=selection,
+            record_ref=corrupted,
+            expected_operation_binding=binding,
+        )
+        assert rejected_corruption.status == "blocked"
+        assert rejected_corruption.reason == "model_context_record_unavailable"
+
+        # Recomputing an observation digest cannot make a cut prefix a complete
+        # candidate, even if it parses and the retained record claims success.
+        assert saved_record.status == "candidate_unverified"
+        recomputed_binding = _reported_usage_binding_sha256(
+            event=saved_record.producer_event,
+            usage=saved_record.reported_usage,
+            response_payload_sha256=saved_record.response_payload_sha256,
+            provider_response_id=saved_record.audit.provider_response_id,
+            completion=corrupted_completion,
+        )
+        rebound = store.put_json(
+            saved_record.model_copy(
+                update={
+                    "completion": corrupted_completion,
+                    "reported_usage_binding_sha256": recomputed_binding,
+                }
+            ).model_dump(mode="json"),
+            PutOptions(
+                kind=record_ref.kind,
+                media_type="application/json",
+                schema=SchemaInfo(name=record_ref.kind, version="4"),
+                tenant_context=ArtifactTenantContextInfo(
+                    tenant_id=local.tenant, cell_id=local.cell
+                ),
+                governance=ArtifactGovernanceInfo(classification="restricted"),
+            ),
+            return_selected_profile=True,
+        )
+        refused = read_context_candidate(
+            cas=FileSystemCAS(library),
+            rights=reader,
+            scope=scope,
+            selection=selection,
+            record_ref=rebound,
+            expected_operation_binding=binding,
+        )
+        assert refused.status == "blocked"
+        assert refused.reason == "model_context_record_unavailable"
+        assert refused.explanation is None and not refused.authoritative_for
     for version in ("1", "2"):
         # Same bytes, different selected manifest. Legacy records predate quantity capture.
         retained = store.put_json(
             saved_record.model_dump(
                 mode="json",
                 exclude={
+                    "completion",
                     "reported_usage",
                     "response_payload_sha256",
                     "reported_usage_binding_sha256",
@@ -1030,10 +1348,15 @@ def test_bound_context_candidate_reads_live_source_event_and_independent_receipt
             expected_operation_binding=binding,
         )
         assert reopened.status == ("candidate_unverified" if version == "1" else "blocked")
+        assert reopened.completion is None
         if version == "2":
             assert reopened.reason == "model_context_record_unavailable"
     assert reading.audit.billing_status == "unknown"
     assert reading.audit.billed_usd is None
+    if expected_ceiling == "above":
+        reservation = budget.read_admitted(request["attempt_id"], request["payload_sha256"])
+        assert reservation.status == "reserved" and reservation.actual_amount is None
+        return
 
     receipt = GatewayProviderReceipt(
         attempt_id=request["attempt_id"],
@@ -2181,6 +2504,11 @@ def test_context_candidate_retains_only_current_exact_sources_after_transport_fa
         return
 
     assert reading.reason == "model_context_model_failed"
+    assert reading.completion is None
+    assert len(received) == 1
+    assert len(received.request_bodies) == 1
+    request_payload = json.loads(received.request_bodies[0])
+    assert request_payload["max_tokens"] == 384
     assert reading.audit.physical_attempt_id
     assert reading.audit.producer_event_id is None
     assert reading.audit.billing_status == "unknown"
@@ -2687,7 +3015,7 @@ def test_context_schema_probe_receipt_reopens_only_with_matching_large_profile(
     assert len(received.request_paths) == provider_attempts_before_large
 
     received.include_usage = True
-    received.reported_completion_tokens = 80
+    received.completion_case = _CompletionFixture(completion_tokens=80)
     large_dir = tmp_path / "large-profile"
     large_dir.mkdir()
     large_probe_bindings = []

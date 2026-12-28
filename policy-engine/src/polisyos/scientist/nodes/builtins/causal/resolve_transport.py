@@ -68,6 +68,7 @@ from polisyos.foundry.methods.catalog.causal.transport_engine import (
 from polisyos.foundry.methods.causal import (
     Y0_SURROGATE_DATA_PROFILE_ABSENT,
 )
+from polisyos.ir.analytics import causal_graph_reconciliation_source_matches
 from polisyos.ir.analytics.causal import (
     CausalEffectReport,
     load_causal_effect_report,
@@ -3197,6 +3198,18 @@ class RunTransportabilityNode:
                         message="No causal graph available; transportability check skipped.",
                     )
                 ],
+            )
+
+        graph_ref = graph_source[0] if graph_source is not None else None
+        if graph_ref is None or not causal_graph_reconciliation_source_matches(
+            _ensure_ir_artifact_store(ctx.store), graph_ref, graph
+        ):
+            return _invalid_transport_input_outcome(
+                state,
+                InvalidTransportInput(
+                    "selected causal graph cycle reconciliation source comparison failed; "
+                    "transport inference is not established"
+                ),
             )
 
         try:

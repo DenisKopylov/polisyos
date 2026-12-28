@@ -7,6 +7,7 @@ import importlib
 import json
 import operator
 import types
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from enum import Enum
@@ -697,6 +698,30 @@ class CausalGraphModel(BaseModel):
     id_confidence_under_pag: float | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
 
+    def reconciliation_is_limited(self) -> bool:
+        """Return whether repair changed evidence or a prior repair remains limited.
+
+        A removed edge is not proof that the causal relation is false, and a
+        time-lag rewrite is not proof that the temporal assumption is valid.
+        Consumers must keep either result out of identified causal inference.
+        """
+        cycle_resolution = self.metadata.get("cycle_resolution")
+        if (
+            self.metadata.get("reconciliation_completeness") == "limited"
+            or self.metadata.get("causal_inference_admissibility") == "not_established"
+            or (
+                isinstance(cycle_resolution, Mapping)
+                and cycle_resolution.get("evidence_complete") is False
+            )
+        ):
+            return True
+        if any(edge.metadata.get("cycle_resolved_via_lag") is True for edge in self.edges):
+            return True
+        warnings = self.metadata.get("reconciliation_warnings", ())
+        return isinstance(warnings, (list, tuple)) and any(
+            "removed edge " in str(warning).lower() for warning in warnings
+        )
+
     def dag_projection_refusal_code(self) -> str | None:
         """Return why this fully revalidated graph cannot be admitted as one DAG."""
         try:
@@ -1208,6 +1233,159 @@ def load_causal_graph_model(
     return _get_owned_json_artifact(store, ref, owner=_CAUSAL_GRAPH_OWNER)
 
 
+def causal_graph_reconciliation_source_matches(
+    store: ArtifactStore,
+    graph_ref: CausalGraphModelRef,
+    graph: CausalGraphModel,
+) -> bool:
+    """Check that a selected graph preserves the edge topology of its data source.
+
+    This verifies reconciliation lineage and source-edge preservation only. It
+    does not prove that the source graph or any causal claim is true. Additional
+    edges require a selected literature-prior input and evidence references;
+    missing lineage, transformed or removed source edges, or an upstream limited
+    result fail closed.
+
+    Args:
+        store: Artifact store used to resolve selected graph profiles and lineage.
+        graph_ref: Selected profile reference for the graph being consumed.
+        graph: Loaded graph whose content and source edges must be verified.
+
+    Returns:
+        bool: Whether the selected artifact preserves its source graph and has
+        sufficient lineage for this reconciliation check.
+    """
+
+    generated_graph_methods = {
+        "reconciled_prior_graph",
+        "scm_fragment_composition",
+        "ensemble_consensus",
+    }
+
+    def edge_identity(edge: CausalEdge) -> tuple[str, str, str, str, int]:
+        src = edge.src
+        dst = edge.dst
+        mark_src = edge.mark_src
+        mark_dst = edge.mark_dst
+        if mark_src is EdgeMark.ARROW and mark_dst is EdgeMark.TAIL:
+            src, dst = dst, src
+            mark_src, mark_dst = EdgeMark.TAIL, EdgeMark.ARROW
+        elif mark_src is not EdgeMark.TAIL or mark_dst is not EdgeMark.ARROW:
+            if dst < src:
+                src, dst = dst, src
+                mark_src, mark_dst = mark_dst, mark_src
+        return src, dst, mark_src.value, mark_dst.value, int(edge.lag or 0)
+
+    selected_ref = graph_ref
+    selected_graph = graph
+    is_root = True
+    visited: set[tuple[str, str | None]] = set()
+    while True:
+        if selected_graph.reconciliation_is_limited() or any(
+            edge.unsupported_by_evidence for edge in selected_graph.edges
+        ):
+            return False
+        identity = (
+            str(selected_ref.artifact_id),
+            selected_ref.manifest_profile_sha256,
+        )
+        if identity in visited:
+            return False
+        visited.add(identity)
+        try:
+            manifest = store.get_manifest(selected_ref)
+            if manifest.kind != "ir.causal_graph_model":
+                return False
+            stored_graph = load_causal_graph_model(store, selected_ref)
+            if graph_content_sha256(stored_graph) != graph_content_sha256(selected_graph):
+                return False
+            source_inputs = [item for item in manifest.inputs if item.role == "data_graph"]
+            if not source_inputs:
+                return (
+                    not is_root and selected_graph.discovery_method not in generated_graph_methods
+                )
+            if len(source_inputs) != 1:
+                return False
+            source_input = source_inputs[0]
+            if source_input.manifest_profile_sha256 is None:
+                return False
+            source_ref = CausalGraphModelRef.model_validate(
+                {
+                    "artifact_id": source_input.artifact_id,
+                    "kind": "ir.causal_graph_model",
+                    "media_type": "application/json",
+                    "manifest_profile_sha256": source_input.manifest_profile_sha256,
+                }
+            )
+            source_graph = load_causal_graph_model(store, source_ref)
+            source_edge_counts = Counter(edge_identity(edge) for edge in source_graph.edges)
+            literature_inputs = [
+                item for item in manifest.inputs if item.role == "literature_prior"
+            ]
+            added_edges: list[CausalEdge] = []
+            for edge in selected_graph.edges:
+                edge_key = edge_identity(edge)
+                if source_edge_counts[edge_key] > 0:
+                    source_edge_counts[edge_key] -= 1
+                    continue
+                if edge.unsupported_by_evidence or EdgeSource.LITERATURE not in edge.sources:
+                    return False
+                added_edges.append(edge)
+            if any(source_edge_counts.values()):
+                return False
+
+            if added_edges:
+                if (
+                    len(literature_inputs) != 1
+                    or literature_inputs[0].manifest_profile_sha256 is None
+                ):
+                    return False
+                from polisyos.ir.analytics.literature import load_literature_causal_prior
+                from polisyos.ir.registry.refs import LiteratureCausalPriorRef
+
+                literature_input = literature_inputs[0]
+                literature_ref = LiteratureCausalPriorRef(
+                    artifact_id=literature_input.artifact_id,
+                    manifest_profile_sha256=literature_input.manifest_profile_sha256,
+                )
+                literature_manifest = store.get_manifest(literature_ref)
+                if literature_manifest.kind != "ir.literature_causal_prior":
+                    return False
+                prior = load_literature_causal_prior(store, literature_ref)
+                for edge in added_edges:
+                    if (
+                        edge.mark_src is not EdgeMark.TAIL
+                        or edge.mark_dst is not EdgeMark.ARROW
+                        or edge.lag not in (None, 0)
+                    ):
+                        return False
+                    matching_priors = [
+                        item
+                        for item in prior.edges
+                        if item.src == edge.src and item.dst == edge.dst
+                    ]
+                    if not matching_priors or any(
+                        not item.article_refs for item in matching_priors
+                    ):
+                        return False
+                    prior_citations = {
+                        citation for item in matching_priors for citation in item.article_refs
+                    }
+                    if (
+                        not prior_citations
+                        or set(edge.evidence_refs) != prior_citations
+                        or edge.literature_confidence
+                        != max(item.confidence for item in matching_priors)
+                    ):
+                        return False
+
+            selected_ref = source_ref
+            selected_graph = source_graph
+            is_root = False
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError):
+            return False
+
+
 def _dag_projection_refusal_code_from_canonical(
     graph: CausalGraphModel,
 ) -> str | None:
@@ -1504,6 +1682,7 @@ __all__ = [
     "GraphType",
     "PAGIdentificationPolicy",
     "UnsupportedGraphProjectionError",
+    "causal_graph_reconciliation_source_matches",
     "expand_temporal_graph",
     "graph_content_sha256",
     "graph_for_analysis",

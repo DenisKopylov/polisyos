@@ -12,9 +12,17 @@ from polisyos.ir.analytics.context import ContextProfile, IncomeLevel
 from polisyos.ir.analytics.transportability import TransportabilityStatus, TransportMode
 
 
-def _seed_params(db_path, rows: list[tuple[str, str, str]]) -> None:
+def _seed_params(db_path, rows: list[tuple[str, str, str, str, str]]) -> None:
     con = duckdb.connect(str(db_path))
     try:
+        con.execute(
+            """
+            CREATE TABLE ac_skg_articles (
+                openalex_id VARCHAR,
+                retracted BOOLEAN
+            )
+            """
+        )
         con.execute(
             """
             CREATE TABLE ac_skg_parameters (
@@ -29,6 +37,10 @@ def _seed_params(db_path, rows: list[tuple[str, str, str]]) -> None:
         con.executemany(
             "INSERT INTO ac_skg_parameters VALUES (?, ?, ?, ?, ?)",
             rows,
+        )
+        con.executemany(
+            "INSERT INTO ac_skg_articles VALUES (?, ?)",
+            [(openalex_id, False) for openalex_id in sorted({row[2] for row in rows})],
         )
     finally:
         con.close()
@@ -218,6 +230,20 @@ def test_select_for_context_low_confidence_fallback_and_multiplier(
             causal_graph=graph,
             min_transport_confidence=0.8,
         )
+        limited_graph = graph.model_copy(
+            update={
+                "metadata": {
+                    "reconciliation_completeness": "limited",
+                    "causal_inference_admissibility": "not_established",
+                    "cycle_resolution": {"evidence_complete": False},
+                }
+            }
+        )
+        limited_param, limited_applicability = selector.select_for_context(
+            parameter_name="fiscal_multiplier",
+            target_context=target_context,
+            causal_graph=limited_graph,
+        )
     finally:
         query.close()
 
@@ -228,6 +254,11 @@ def test_select_for_context_low_confidence_fallback_and_multiplier(
     assert fallback_param is None
     assert fallback_applicability.is_applicable is False
     assert fallback_applicability.transport_confidence == 0.375
+
+    assert limited_param is None
+    assert limited_applicability.is_applicable is False
+    assert limited_applicability.transport_status is TransportabilityStatus.UNSUPPORTED
+    assert "causal_graph_reconciliation_limited" in limited_applicability.transport_notes
 
 
 def test_select_for_context_applies_transport_penalty_notes_and_uncertainty(tmp_path) -> None:

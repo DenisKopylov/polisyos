@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable, Mapping
+import math
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, is_dataclass, replace
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel
 
@@ -48,9 +49,13 @@ from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.protocol import NodeOutcome
 from polisyos.scientist.orchestration.engine.state import ExperimentState
 
+if TYPE_CHECKING:
+    from polisyos.scientist.validation.fairness_audit import FairnessIntersectionRequirement
+
 PHASE5_RULE_VERSION = "phase5.publication-rules.v1"
 PHASE5_TAXONOMY_VERSION = "phase5.evidence-taxonomy.v1"
 PHASE5_SOURCE_BASIS_ID = "phase5.preflight-state-projection.v2"
+FAIRNESS_INTERSECTION_REQUIREMENTS_PARAM = "fairness_intersection_requirements"
 _UNSET_TARGET_PAYLOAD = object()
 
 _BLOCKING_STATUSES = {"fail", "blocked", "not_run"}
@@ -132,6 +137,7 @@ class Phase5ArtifactPreflightInput:
     analyst_facing: bool = True
     advisor_result: Any | None = None
     base_readiness: Literal["ready", "monitor", "restricted", "blocked"] = "ready"
+    fairness_intersection_requirements: tuple[FairnessIntersectionRequirement, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -171,12 +177,61 @@ class _Phase5RefCandidate:
     expected_kind: str | None = None
 
 
+_FairnessRequirementKey = tuple[str, str, str, tuple[str, ...]]
+
+
+@dataclass(frozen=True)
+class _FairnessIntersectionAssessment:
+    """Separate complete comparisons, unavailable coverage, and adverse results."""
+
+    evaluated: frozenset[_FairnessRequirementKey] = frozenset()
+    unavailable: frozenset[_FairnessRequirementKey] = frozenset()
+    blocking_adverse: frozenset[_FairnessRequirementKey] = frozenset()
+    advisory_adverse: frozenset[_FairnessRequirementKey] = frozenset()
+    uncertain: frozenset[_FairnessRequirementKey] = frozenset()
+
+
 class Phase5ValidationBlocked(RuntimeError):
     """Raised when an analyst-facing artifact fails the Phase-5 preflight."""
 
     def __init__(self, report: ValidationReport) -> None:
         self.report = report
         super().__init__(report.error_summary)
+
+
+def fairness_intersection_requirements_for_state(
+    state: ExperimentState,
+) -> tuple[FairnessIntersectionRequirement, ...]:
+    """Resolve explicit, source-bound intersection requirements from workflow state.
+
+    The state parameter is a typed boundary serialized as JSON by workflow callers.
+    No requirement is inferred from policy prose, frame attributes, or protected
+    column names. A malformed or ambiguous declaration fails closed at the owner.
+    """
+    raw_requirements = state.params.get(FAIRNESS_INTERSECTION_REQUIREMENTS_PARAM, ())
+    if not isinstance(raw_requirements, Sequence) or isinstance(raw_requirements, (str, bytes)):
+        raise ValueError("fairness_intersection_requirements_must_be_a_sequence")
+
+    from polisyos.scientist.validation.fairness_audit import FairnessIntersectionRequirement
+
+    requirements: list[FairnessIntersectionRequirement] = []
+    seen_sources: set[tuple[str, str, str]] = set()
+    for raw_requirement in raw_requirements:
+        requirement = (
+            raw_requirement
+            if isinstance(raw_requirement, FairnessIntersectionRequirement)
+            else FairnessIntersectionRequirement.model_validate(raw_requirement)
+        )
+        source_identity = (
+            requirement.source,
+            requirement.requirement_id,
+            requirement.source_ref,
+        )
+        if source_identity in seen_sources:
+            raise ValueError("fairness_intersection_requirement_source_identity_duplicated")
+        seen_sources.add(source_identity)
+        requirements.append(requirement)
+    return tuple(requirements)
 
 
 def build_phase5_validation_report(
@@ -195,6 +250,7 @@ def build_phase5_validation_report(
     reissue_comparison: Phase5ReissueComparison | None = None,
     evaluated_judges: Any | None = None,
     judge_inputs: tuple[Phase5SelectedInput, ...] = (),
+    fairness_intersection_requirements: Sequence[FairnessIntersectionRequirement] = (),
 ) -> ValidationReport:
     """Build the current owner-bound ValidationReport v3 evidence bundle for Phase 5."""
 
@@ -217,7 +273,13 @@ def build_phase5_validation_report(
         _conditional_coverage_component(all_mappings),
         _shift_component(payload, all_mappings),
         _explanation_component(all_mappings),
-        _fairness_component(state, payload, all_mappings),
+        _fairness_component(
+            ctx,
+            state,
+            payload,
+            all_mappings,
+            fairness_intersection_requirements,
+        ),
         _sensitivity_component(all_mappings),
         _drift_component(all_mappings),
         _advisor_component(state, payload, advisor_result),
@@ -759,6 +821,7 @@ def _run_phase5_artifact_preflight(
         target_payload_for_basis=preflight_input.artifact_payload,
         evaluated_judges=judge_verdict,
         judge_inputs=judge_inputs,
+        fairness_intersection_requirements=preflight_input.fairness_intersection_requirements,
     )
     comparison = _compare_phase5_reissue(
         previous_report,
@@ -1085,6 +1148,7 @@ def _shift_component(
         status = _norm_status(report.get("status") or report.get("shift_status"))
         severity = _norm_status(report.get("severity") or report.get("shift_severity"))
         readiness = _norm_status(_path(report, "readiness_impact", "resulting_readiness"))
+        global_verdict = _norm_status(report.get("global_verdict"))
         if status in {"confirmed", "fail", "blocked"} and severity in {
             "severe",
             "critical",
@@ -1095,6 +1159,13 @@ def _shift_component(
             blockers.append("Shift diagnostic downgraded readiness below analyst exposure.")
         elif severity in {"moderate", "high"} or readiness == "monitor":
             warnings.append("Shift diagnostic downgraded readiness to monitoring.")
+        if global_verdict == "no_shift_detected":
+            # A string-valued power claim and library name are not a resolved
+            # calibration record. A future verifier must bind that evidence to
+            # this report before a no-shift result can close this gate.
+            warnings.append("No-shift power evidence is not independently established.")
+        else:
+            warnings.append("Shift diagnostic power is not established for this regime.")
     if payload.get("shift_diagnostic_report_ref"):
         evidence_refs.append(str(payload["shift_diagnostic_report_ref"]))
     return _component(
@@ -1160,15 +1231,18 @@ def _explanation_component(mappings: Iterable[Mapping[str, Any]]) -> Phase5GateC
 
 
 def _fairness_component(
+    ctx: ExecutionContext,
     state: ExperimentState,
     payload: Mapping[str, Any],
     mappings: Iterable[Mapping[str, Any]],
+    fairness_intersection_requirements: Sequence[FairnessIntersectionRequirement] = (),
 ) -> Phase5GateComponent:
     required = bool(
         state.params.get("high_impact")
         or state.params.get("phase5_requires_fairness")
         or state.params.get("protected_attributes")
         or payload.get("requires_fairness_audit")
+        or fairness_intersection_requirements
     )
     audit_records = [
         _as_mapping(record.get("fairness_audit") or record.get("fairness_audit_report") or record)
@@ -1189,6 +1263,51 @@ def _fairness_component(
     blockers: list[str] = []
     warnings: list[str] = []
     evidence_refs = [str(fairness_ref.artifact_id)] if fairness_ref is not None else []
+    expected_requirements = (
+        _fairness_intersection_requirement_keys(fairness_intersection_requirements)
+        if fairness_intersection_requirements
+        else set()
+    )
+    if expected_requirements:
+        from polisyos.ir.analytics import (
+            FairnessAuditReport,
+            load_fairness_audit_report,
+        )
+        from polisyos.ir.registry import FairnessAuditReportRef
+
+        owner_loaded_report = None
+        try:
+            if fairness_ref is None:
+                raise ValueError("selected_fairness_report_ref_missing")
+            report_ref = FairnessAuditReportRef.model_validate(_reference_payload(fairness_ref))
+            if report_ref.manifest_profile_sha256 is None:
+                raise ValueError("selected_fairness_report_profile_missing")
+            store = _ctx_store(ctx)
+            if store is None:
+                raise ValueError("fairness_report_store_unavailable")
+            owner_loaded_report = load_fairness_audit_report(
+                _ensure_ir_artifact_store(store), report_ref
+            )
+        except (OSError, RuntimeError, TypeError, ValueError):
+            blockers.append("Required fairness scope lacks an owner-loaded selected audit report.")
+            audit_records = []
+        if owner_loaded_report is not None:
+            selected_payload = owner_loaded_report.model_dump(mode="json")
+            for embedded_audit in audit_records:
+                try:
+                    embedded_payload = FairnessAuditReport.model_validate(
+                        embedded_audit
+                    ).model_dump(mode="json")
+                except (TypeError, ValueError):
+                    blockers.append("Embedded fairness audit report is malformed.")
+                    continue
+                if embedded_payload != selected_payload:
+                    blockers.append(
+                        "Embedded fairness audit differs from the selected persisted report."
+                    )
+            audit_records = [selected_payload]
+    if not audit_records and fairness_ref is not None and expected_requirements:
+        blockers.append("Required fairness report scope could not be read for reconciliation.")
     for audit in audit_records:
         evidence_refs.extend(_collect_ref_strings(audit))
         status = _norm_status(
@@ -1209,6 +1328,57 @@ def _fairness_component(
             )
         elif status in {"warn", "warning"}:
             warnings.append("Fairness audit passed with warnings.")
+        if expected_requirements:
+            coverage = _as_mapping(
+                _as_mapping(audit.get("input_summary")).get("intersectional_coverage")
+            )
+            priority_selection = _as_mapping(coverage.get("priority_selection"))
+            try:
+                reported_requirements = _fairness_intersection_requirement_keys(
+                    priority_selection.get("requirements", ())
+                )
+            except (TypeError, ValueError):
+                reported_requirements = set()
+                blockers.append("Fairness audit intersection requirement scope is malformed.")
+            missing_requirements = expected_requirements - reported_requirements
+            if missing_requirements:
+                blockers.append(
+                    "Fairness audit did not consume every case and population intersection "
+                    "requirement."
+                )
+            resolved_intersections = _as_sequence(
+                priority_selection.get("prioritized_intersections")
+            )
+            intersection_assessment = _assess_fairness_requirements(
+                expected_requirements,
+                resolved_intersections,
+                _as_sequence(_as_mapping(audit.get("input_summary")).get("groups")),
+                _as_sequence(audit.get("group_metrics")),
+                _as_sequence(audit.get("parity_tests")),
+                _as_mapping(audit.get("config")),
+            )
+            if intersection_assessment.unavailable:
+                blockers.append(
+                    "Fairness audit could not reconcile every observed group and reference-pair "
+                    "result for required intersections."
+                )
+            if intersection_assessment.blocking_adverse:
+                blockers.append(
+                    "Fairness audit found a conclusive blocking adverse result for a required "
+                    "intersection."
+                )
+            if intersection_assessment.advisory_adverse:
+                warnings.append(
+                    "Fairness audit found a conclusive adverse result on a nonblocking "
+                    "intersection metric."
+                )
+            if intersection_assessment.uncertain:
+                warnings.append(
+                    "Fairness audit has a required intersection comparison with an uncertain "
+                    "result."
+                )
+            if coverage.get("complete") is not True:
+                blockers.append("Required fairness audit intersectional coverage is incomplete.")
     return _component(
         "fairness",
         "blocked" if blockers else ("warn" if warnings else "pass"),
@@ -1216,7 +1386,398 @@ def _fairness_component(
         evidence_refs=evidence_refs,
         blockers=blockers,
         warnings=warnings,
+        summary=(
+            "Phase 5 reconciles group inventory, per-group metrics, and all reference comparisons "
+            "within the selected fairness report. The original protected rows are not available "
+            "here for independent group-membership recomputation."
+            if expected_requirements
+            else None
+        ),
     )
+
+
+def _fairness_intersection_requirement_keys(
+    requirements: object,
+) -> set[tuple[str, str, str, tuple[str, ...]]]:
+    from polisyos.scientist.validation.fairness_audit import FairnessIntersectionRequirement
+
+    if not isinstance(requirements, Sequence) or isinstance(requirements, (str, bytes)):
+        return set()
+    keys: set[tuple[str, str, str, tuple[str, ...]]] = set()
+    for requirement in requirements:
+        parsed = (
+            requirement
+            if isinstance(requirement, FairnessIntersectionRequirement)
+            else FairnessIntersectionRequirement.model_validate(requirement)
+        )
+        keys.add(
+            (
+                parsed.source,
+                parsed.requirement_id,
+                parsed.source_ref,
+                tuple(sorted(parsed.attribute_names)),
+            )
+        )
+    return keys
+
+
+def _assess_fairness_requirements(
+    expected_requirements: set[_FairnessRequirementKey],
+    prioritized_intersections: Sequence[object],
+    group_inventory: Sequence[object],
+    group_metrics: Sequence[object],
+    parity_tests: Sequence[object],
+    audit_config: Mapping[str, Any],
+) -> _FairnessIntersectionAssessment:
+    """Reconcile every expected group against its reference comparison evidence.
+
+    Group completeness is established within the selected report by reconciling its
+    group inventory with metric rows and the exact reference-pair tests. The source
+    protected rows are not available here for an independent census.
+    """
+    intersections_by_requirement: dict[_FairnessRequirementKey, list[Mapping[str, Any]]] = {
+        requirement: [] for requirement in expected_requirements
+    }
+    for intersection in prioritized_intersections:
+        record = _as_mapping(intersection)
+        attributes = record.get("attribute_names")
+        if not isinstance(attributes, Sequence) or isinstance(attributes, (str, bytes)):
+            continue
+        if len(attributes) < 2 or any(
+            not isinstance(value, str) or not value for value in attributes
+        ):
+            continue
+        if len(attributes) != len(set(attributes)):
+            continue
+        canonical_attributes = tuple(sorted(attributes))
+        for source in _as_sequence(record.get("sources")):
+            source_record = _as_mapping(source)
+            key_parts = (
+                source_record.get("source"),
+                source_record.get("requirement_id"),
+                source_record.get("source_ref"),
+            )
+            if not all(isinstance(value, str) and value for value in key_parts):
+                continue
+            requirement_key = (
+                key_parts[0],
+                key_parts[1],
+                key_parts[2],
+                canonical_attributes,
+            )
+            if requirement_key in intersections_by_requirement:
+                intersections_by_requirement[requirement_key].append(record)
+
+    statistical_config = _as_mapping(audit_config.get("statistical_tests"))
+    alpha = _finite_number(statistical_config.get("alpha"))
+    require_pass_to_deploy = audit_config.get("require_pass_to_deploy")
+    if alpha is None or not 0.0 < alpha < 1.0 or not isinstance(require_pass_to_deploy, bool):
+        return _FairnessIntersectionAssessment(unavailable=frozenset(expected_requirements))
+
+    evaluated: set[_FairnessRequirementKey] = set()
+    unavailable: set[_FairnessRequirementKey] = set()
+    blocking_adverse: set[_FairnessRequirementKey] = set()
+    advisory_adverse: set[_FairnessRequirementKey] = set()
+    uncertain: set[_FairnessRequirementKey] = set()
+    for requirement, records in intersections_by_requirement.items():
+        if len(records) != 1 or records[0].get("evaluation_status") != "evaluated":
+            unavailable.add(requirement)
+            continue
+        attributes = records[0].get("attribute_names")
+        assert isinstance(attributes, Sequence)
+        attribute_label = " x ".join(attributes)
+        result = _reconcile_intersection_pair_results(
+            attribute_label,
+            group_inventory,
+            group_metrics,
+            parity_tests,
+            alpha=alpha,
+            require_pass_to_deploy=require_pass_to_deploy,
+        )
+        if result.complete:
+            evaluated.add(requirement)
+        else:
+            unavailable.add(requirement)
+        if result.blocking_adverse:
+            blocking_adverse.add(requirement)
+        if result.advisory_adverse:
+            advisory_adverse.add(requirement)
+        if result.uncertain:
+            uncertain.add(requirement)
+    unavailable.update(expected_requirements - evaluated)
+    return _FairnessIntersectionAssessment(
+        evaluated=frozenset(evaluated),
+        unavailable=frozenset(unavailable),
+        blocking_adverse=frozenset(blocking_adverse),
+        advisory_adverse=frozenset(advisory_adverse),
+        uncertain=frozenset(uncertain),
+    )
+
+
+@dataclass(frozen=True)
+class _FairnessGroupPairAssessment:
+    complete: bool
+    blocking_adverse: bool = False
+    advisory_adverse: bool = False
+    uncertain: bool = False
+
+
+def _reconcile_intersection_pair_results(
+    attribute_label: str,
+    group_inventory: Sequence[object],
+    group_metrics: Sequence[object],
+    parity_tests: Sequence[object],
+    *,
+    alpha: float,
+    require_pass_to_deploy: bool,
+) -> _FairnessGroupPairAssessment:
+    """Match inventory, each group estimate, and each reference comparison exactly."""
+    inventory_rows = [
+        _as_mapping(item)
+        for item in group_inventory
+        if _as_mapping(item).get("attribute") == attribute_label
+    ]
+    metric_rows = [
+        _as_mapping(item)
+        for item in group_metrics
+        if _as_mapping(item).get("attribute") == attribute_label
+    ]
+    inventory_by_group: dict[str, dict[str, Any]] = {}
+    metrics_by_group: dict[str, dict[str, Any]] = {}
+    for row in inventory_rows:
+        group, count, effective_n = (
+            row.get("value"),
+            row.get("n"),
+            _finite_number(row.get("effective_n")),
+        )
+        if (
+            not isinstance(group, str)
+            or not group
+            or not isinstance(count, int)
+            or isinstance(count, bool)
+            or count <= 0
+            or effective_n is None
+            or effective_n <= 0
+            or group in inventory_by_group
+        ):
+            return _FairnessGroupPairAssessment(complete=False)
+        inventory_by_group[group] = {"n": count, "effective_n": effective_n}
+    for row in metric_rows:
+        group = row.get("group")
+        count = row.get("n")
+        effective_n = _finite_number(row.get("effective_n"))
+        if (
+            not isinstance(group, str)
+            or not group
+            or not isinstance(count, int)
+            or isinstance(count, bool)
+            or count <= 0
+            or effective_n is None
+            or effective_n <= 0
+            or group in metrics_by_group
+        ):
+            return _FairnessGroupPairAssessment(complete=False)
+        metrics_by_group[group] = row
+    if len(inventory_by_group) < 2 or inventory_by_group.keys() != metrics_by_group.keys():
+        return _FairnessGroupPairAssessment(complete=False)
+
+    references: set[str] = set()
+    rates: dict[str, float] = {}
+    for group, metric in metrics_by_group.items():
+        summary = inventory_by_group[group]
+        count = metric.get("n")
+        effective_n = _finite_number(metric.get("effective_n"))
+        if (
+            count != summary["n"]
+            or effective_n is None
+            or not math.isclose(effective_n, summary["effective_n"], rel_tol=1e-9, abs_tol=1e-9)
+        ):
+            return _FairnessGroupPairAssessment(complete=False)
+        reference = metric.get("reference_group")
+        if not isinstance(reference, str) or not reference:
+            return _FairnessGroupPairAssessment(complete=False)
+        references.add(reference)
+        rate = _observed_selection_rate(metric, expected_n=summary["n"])
+        if rate is None:
+            return _FairnessGroupPairAssessment(complete=False)
+        rates[group] = rate
+    if len(references) != 1:
+        return _FairnessGroupPairAssessment(complete=False)
+    reference_group = next(iter(references))
+    if reference_group not in metrics_by_group:
+        return _FairnessGroupPairAssessment(complete=False)
+
+    expected_pairs = {
+        (group, reference_group) for group in metrics_by_group if group != reference_group
+    }
+    selection_tests = [
+        _as_mapping(test)
+        for test in parity_tests
+        if _as_mapping(test).get("attribute") == attribute_label
+        and _as_mapping(test).get("metric") == "selection_rate"
+    ]
+    tests_by_pair: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for test in selection_tests:
+        group, reference = test.get("group"), test.get("reference_group")
+        if not isinstance(group, str) or not isinstance(reference, str):
+            return _FairnessGroupPairAssessment(complete=False)
+        tests_by_pair.setdefault((group, reference), []).append(test)
+    if tests_by_pair.keys() != expected_pairs or any(
+        len(pair_tests) != 1 for pair_tests in tests_by_pair.values()
+    ):
+        return _FairnessGroupPairAssessment(complete=False)
+
+    complete = True
+    blocking_adverse = False
+    advisory_adverse = False
+    uncertain = False
+    for (group, reference), pair_tests in tests_by_pair.items():
+        status = _reconcile_pair_result(
+            pair_tests[0],
+            attribute_label=attribute_label,
+            group=group,
+            reference_group=reference,
+            group_rate=rates[group],
+            reference_rate=rates[reference],
+            alpha=alpha,
+            require_pass_to_deploy=require_pass_to_deploy,
+        )
+        if status is None:
+            complete = False
+        elif status == "blocking_adverse":
+            blocking_adverse = True
+        elif status == "advisory_adverse":
+            advisory_adverse = True
+        elif status == "uncertain":
+            uncertain = True
+    return _FairnessGroupPairAssessment(
+        complete=complete,
+        blocking_adverse=blocking_adverse,
+        advisory_adverse=advisory_adverse,
+        uncertain=uncertain,
+    )
+
+
+def _observed_selection_rate(
+    group_metric: Mapping[str, Any],
+    *,
+    expected_n: int,
+) -> float | None:
+    """Validate a reported proportion against its actual numerator/denominator fields."""
+    selection_rate = _as_mapping(_as_mapping(group_metric.get("metrics")).get("selection_rate"))
+    estimate = _finite_number(selection_rate.get("estimate"))
+    numerator = _finite_number(selection_rate.get("numerator"))
+    denominator = _finite_number(selection_rate.get("denominator"))
+    count_numerator = selection_rate.get("count_numerator")
+    count_denominator = selection_rate.get("count_denominator")
+    ci_low = _finite_number(selection_rate.get("ci_low"))
+    ci_high = _finite_number(selection_rate.get("ci_high"))
+    if (
+        selection_rate.get("status") != "PASS"
+        or estimate is None
+        or numerator is None
+        or denominator is None
+        or denominator <= 0
+        or not 0 <= numerator <= denominator
+        or not 0 <= estimate <= 1
+        or not math.isclose(estimate, numerator / denominator, rel_tol=1e-9, abs_tol=1e-9)
+        or not isinstance(count_numerator, int)
+        or isinstance(count_numerator, bool)
+        or not 0 <= count_numerator <= expected_n
+        or not isinstance(count_denominator, int)
+        or isinstance(count_denominator, bool)
+        or count_denominator != expected_n
+        or ci_low is None
+        or ci_high is None
+        or not 0 <= ci_low <= ci_high <= 1
+    ):
+        return None
+    return estimate
+
+
+def _reconcile_pair_result(
+    test: Mapping[str, Any],
+    *,
+    attribute_label: str,
+    group: str,
+    reference_group: str,
+    group_rate: float,
+    reference_rate: float,
+    alpha: float,
+    require_pass_to_deploy: bool,
+) -> str | None:
+    """Recompute the pair's point estimate and configured disposition."""
+    expected_test_id = f"{attribute_label}.selection_rate.{group}_vs_{reference_group}"
+    if test.get("test_id") != expected_test_id or test.get("required") is not True:
+        return None
+    if not isinstance(test.get("blocking"), bool):
+        return None
+    test_alpha = _finite_number(test.get("alpha"))
+    threshold = _finite_number(test.get("threshold"))
+    estimate = _finite_number(test.get("estimate"))
+    absolute_estimate = _finite_number(test.get("abs_estimate"))
+    ratio = _finite_number(test.get("ratio"))
+    ratio_threshold = _finite_number(test.get("ratio_threshold"))
+    p_value = _finite_number(test.get("p_value"))
+    adjusted_p_value = _finite_number(test.get("p_value_adjusted"))
+    if (
+        test_alpha is None
+        or not math.isclose(test_alpha, alpha, rel_tol=0.0, abs_tol=1e-12)
+        or threshold is None
+        or threshold < 0
+        or estimate is None
+        or absolute_estimate is None
+        or not math.isclose(estimate, group_rate - reference_rate, rel_tol=1e-9, abs_tol=1e-9)
+        or not math.isclose(absolute_estimate, abs(estimate), rel_tol=1e-9, abs_tol=1e-9)
+        or (p_value is not None and not 0 <= p_value <= 1)
+        or (adjusted_p_value is not None and not 0 <= adjusted_p_value <= 1)
+        or (adjusted_p_value is not None and p_value is None)
+        or (ratio_threshold is not None and ratio_threshold < 0)
+    ):
+        return None
+
+    expected_ratio = None if abs(reference_rate) <= 1e-12 else group_rate / reference_rate
+    if expected_ratio is None:
+        if ratio is not None:
+            return None
+    elif ratio is None or not math.isclose(ratio, expected_ratio, rel_tol=1e-9, abs_tol=1e-9):
+        return None
+
+    ci_low = _finite_number(test.get("ci_low"))
+    ci_high = _finite_number(test.get("ci_high"))
+    raw_ci_low, raw_ci_high = test.get("ci_low"), test.get("ci_high")
+    if (raw_ci_low is None) != (raw_ci_high is None):
+        return None
+    if ci_low is not None and ci_high is not None and ci_low > ci_high:
+        return None
+
+    ratio_failure = ratio is not None and ratio_threshold is not None and ratio < ratio_threshold
+    significant_gap = (
+        absolute_estimate > threshold and adjusted_p_value is not None and adjusted_p_value < alpha
+    )
+    expected_status = "FAIL" if ratio_failure or significant_gap else "PASS"
+    if (
+        expected_status == "PASS"
+        and require_pass_to_deploy
+        and ci_low is not None
+        and ci_high is not None
+        and max(abs(ci_low), abs(ci_high)) > threshold
+    ):
+        expected_status = "WARN"
+    actual_status = test.get("status")
+    expected_decision = {"PASS": "pass", "WARN": "warn", "FAIL": "fail"}[expected_status]
+    if actual_status != expected_status or test.get("decision") != expected_decision:
+        return None
+    if expected_status == "FAIL":
+        return "blocking_adverse" if test["blocking"] else "advisory_adverse"
+    return "uncertain" if expected_status == "WARN" else "pass"
+
+
+def _finite_number(value: object) -> float | None:
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return None
+    converted = float(value)
+    return converted if math.isfinite(converted) else None
 
 
 def _sensitivity_key(value: object) -> str:
@@ -1492,6 +2053,12 @@ def _as_mapping(value: Any) -> dict[str, Any]:
     if callable(model_dump):
         return dict(model_dump(mode="json", exclude_none=False))
     return {}
+
+
+def _as_sequence(value: object) -> Sequence[object]:
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        return value
+    return ()
 
 
 def _walk_mappings(value: Any, *, skip_keys: tuple[str, ...] = ()) -> Iterable[Mapping[str, Any]]:

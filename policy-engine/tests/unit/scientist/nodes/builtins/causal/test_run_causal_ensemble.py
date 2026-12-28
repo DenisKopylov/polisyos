@@ -11,6 +11,7 @@ import pytest
 import polisyos.scientist.nodes.builtins.causal.run_causal_ensemble as ensemble_module
 from polisyos.core.artifacts import ensure_ir_artifact_store as _ensure_ir_artifact_store
 from polisyos.core.artifacts._profiled_ref import profile_bound_ref
+from polisyos.core.artifacts.manifest import ArtifactRef, input_ref_from_artifact_ref
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.ir import (
     CausalContrastSpec,
@@ -22,7 +23,11 @@ from polisyos.ir import (
     InterventionSpec,
     QueryType,
 )
-from polisyos.ir.analytics.causal_graph import GraphType
+from polisyos.ir.analytics.causal_graph import (
+    CausalEdge,
+    GraphType,
+    persist_causal_graph_model,
+)
 from polisyos.ir.analytics.structural_causal_model import (
     MechanismFamily,
     MechanismSource,
@@ -189,6 +194,38 @@ def test_conditional_model_range_keeps_observation_scope_and_exact_member_extrem
     assert mismatch.observation_basis_sha256 is None
 
 
+def test_consensus_cycle_removal_preserves_edges_and_limited_status() -> None:
+    edge_ab = CausalEdge(src="A", dst="B")
+    edge_ba = CausalEdge(src="B", dst="A")
+    member_a = SimpleNamespace(
+        graph=CausalGraphModel(graph_type=GraphType.DAG, nodes=["A", "B"], edges=[edge_ab]),
+        member=SimpleNamespace(weight=0.5),
+    )
+    member_b = SimpleNamespace(
+        graph=CausalGraphModel(graph_type=GraphType.DAG, nodes=["A", "B"], edges=[edge_ba]),
+        member=SimpleNamespace(weight=0.5),
+    )
+
+    graph, removed = ensemble_module._build_consensus_graph(
+        resolved_members=[member_a, member_b],
+        frequencies={
+            ensemble_module._edge_key(edge_ab): 0.5,
+            ensemble_module._edge_key(edge_ba): 0.5,
+        },
+    )
+
+    assert graph is not None
+    assert len(removed) == 1
+    assert graph.metadata["cycle_resolution"]["status"] == "limited"
+    assert graph.metadata["cycle_resolution"]["evidence_complete"] is False
+    removed_edge = graph.metadata["cycle_resolution"]["removed_edges"][0]["edge"]
+    assert removed_edge in (
+        edge_ab.model_dump(mode="json"),
+        edge_ba.model_dump(mode="json"),
+    )
+    assert graph.reconciliation_is_limited() is True
+
+
 def test_skip_when_ensemble_not_enabled(execution_context, minimal_state):
     """causal_ensemble_enabled not True -> skip."""
     state = minimal_state.model_copy(update={"params": {}})
@@ -258,7 +295,6 @@ def test_causal_ensemble_member_assertion_is_not_swallowed(
 def test_run_causal_ensemble_uses_branch_state_for_success_outputs(
     execution_context, minimal_state, artifact_ref_factory
 ):
-    graph_ref = artifact_ref_factory(kind="ir.causal_graph_model")
     ensemble_ref = profile_bound_ref(
         execution_context.store, artifact_ref_factory(kind="ir.causal_model_ensemble")
     )
@@ -285,6 +321,27 @@ def test_run_causal_ensemble_uses_branch_state_for_success_outputs(
             "edges": [{"src": "X", "dst": "Y"}],
         }
     )
+    graph_store = _ensure_ir_artifact_store(execution_context.store)
+    graph_source_ref = persist_causal_graph_model(
+        graph_store,
+        graph,
+        return_selected_profile=True,
+    )
+    graph_ref_result = {
+        "ref": ArtifactRef.model_validate(
+            persist_causal_graph_model(
+                graph_store,
+                CausalGraphModel.model_validate(graph.model_dump(mode="json")),
+                inputs=[
+                    input_ref_from_artifact_ref(
+                        ArtifactRef.model_validate(graph_source_ref.model_dump(mode="json")),
+                        role="data_graph",
+                    )
+                ],
+                return_selected_profile=True,
+            ).model_dump(mode="json")
+        )
+    }
     scm_ref = persist_structural_causal_model_spec(
         _ensure_ir_artifact_store(execution_context.store),
         StructuralCausalModelSpec(
@@ -337,6 +394,7 @@ def test_run_causal_ensemble_uses_branch_state_for_success_outputs(
         observed["write_paths"] = tuple(write_paths)
         return real_branch_state(base_state, write_paths=write_paths)
 
+    graph_load_result = {"graph": graph}
     with (
         patch(
             "polisyos.scientist.nodes.builtins.causal.run_causal_ensemble.branch_state",
@@ -356,7 +414,10 @@ def test_run_causal_ensemble_uses_branch_state_for_success_outputs(
         ),
         patch(
             "polisyos.scientist.nodes.builtins.causal.run_causal_ensemble._load_graph_for_candidate",
-            return_value=(graph, graph_ref),
+            side_effect=lambda *_args, **_kwargs: (
+                graph_load_result["graph"],
+                graph_ref_result["ref"],
+            ),
         ),
         patch(
             "polisyos.scientist.nodes.builtins.causal.run_causal_ensemble._run_member_query",
@@ -376,6 +437,41 @@ def test_run_causal_ensemble_uses_branch_state_for_success_outputs(
         ),
     ):
         outcome = RunCausalEnsembleNode().execute(execution_context, state)
+        limited_graph = graph.model_copy(
+            update={
+                "metadata": {
+                    "reconciliation_completeness": "limited",
+                    "causal_inference_admissibility": "not_established",
+                    "reconciliation_warnings": [],
+                    "cycle_resolution": {"evidence_complete": False},
+                }
+            }
+        )
+        graph_load_result["graph"] = limited_graph
+        limited_outcome = RunCausalEnsembleNode().execute(execution_context, state)
+        graph_load_result["graph"] = CausalGraphModel.model_validate(
+            {
+                "graph_type": "dag",
+                "nodes": ["X", "Y"],
+                "edges": [],
+                "metadata": {},
+                "discovery_method": "",
+            }
+        )
+        graph_ref_result["ref"] = ArtifactRef.model_validate(
+            persist_causal_graph_model(
+                graph_store,
+                graph_load_result["graph"],
+                inputs=[
+                    input_ref_from_artifact_ref(
+                        ArtifactRef.model_validate(graph_source_ref.model_dump(mode="json")),
+                        role="data_graph",
+                    )
+                ],
+                return_selected_profile=True,
+            ).model_dump(mode="json")
+        )
+        unverified_outcome = RunCausalEnsembleNode().execute(execution_context, state)
 
     assert outcome.status == "ok"
     assert observed["write_paths"] == (
@@ -401,6 +497,12 @@ def test_run_causal_ensemble_uses_branch_state_for_success_outputs(
     assert causal_envelope_output_ref.model_dump(mode="json") == envelope_ref.model_dump(
         mode="json"
     )
+    assert limited_outcome.status == "fail"
+    assert limited_outcome.error is not None
+    assert "limited or unverified cycle reconciliation" in limited_outcome.error.message
+    assert unverified_outcome.status == "fail"
+    assert unverified_outcome.error is not None
+    assert "limited or unverified cycle reconciliation" in unverified_outcome.error.message
 
 
 def test_member_query_accepts_guarded_rooted_store_and_checks_root_value(

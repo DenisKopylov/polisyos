@@ -185,6 +185,14 @@ IR_NAMING_CONVENTIONS: dict[str, str] = {
 }
 
 ANALYTICS_FACADE_EXPORTS: dict[str, tuple[str, str]] = {
+    "load_fairness_audit_report": (
+        "polisyos.ir.analytics.fairness_audit_report",
+        "load_fairness_audit_report",
+    ),
+    "causal_graph_reconciliation_source_matches": (
+        "polisyos.ir.analytics.causal_graph",
+        "causal_graph_reconciliation_source_matches",
+    ),
     "EstimandAST": ("polisyos.ir.analytics.estimand", "EstimandAST"),
     "load_estimand_ast": ("polisyos.ir.analytics.estimand", "load_estimand_ast"),
     "MethodOutputBindingIdentity": (
@@ -1290,6 +1298,9 @@ KERNEL_FACADE_EXPORTS: dict[str, tuple[str, str]] = {
     "DurationUnit": ("polisyos.ir.kernel.units", "DurationUnit"),
     "DurationValue": ("polisyos.ir.kernel.values", "DurationValue"),
     "GenericUnit": ("polisyos.ir.kernel.units", "GenericUnit"),
+    "UnitConversion": ("polisyos.ir.kernel.units", "UnitConversion"),
+    "UnitConversionContext": ("polisyos.ir.kernel.units", "UnitConversionContext"),
+    "UnitConversionResolution": ("polisyos.ir.kernel.units", "UnitConversionResolution"),
     "ID_PATTERN": ("polisyos.ir.kernel.base", "ID_PATTERN"),
     "KernelModel": ("polisyos.ir.kernel.base", "KernelModel"),
     "MechanismTypeRegistry": (
@@ -1533,6 +1544,35 @@ WORLD_FACADE_EXPORTS: dict[str, tuple[str, str]] = {
 }
 
 LOADING_FACADE_EXPORTS: dict[str, tuple[str, str]] = {
+    "MAX_PORTFOLIO_POLICIES": ("polisyos.ir.loading.portfolio", "MAX_PORTFOLIO_POLICIES"),
+    "DEFAULT_RESOURCE_ARITHMETIC_DIGIT_BUDGET": (
+        "polisyos.ir.loading.portfolio",
+        "DEFAULT_RESOURCE_ARITHMETIC_DIGIT_BUDGET",
+    ),
+    "InteractionMode": ("polisyos.ir.loading.portfolio", "InteractionMode"),
+    "PolicyPortfolio": ("polisyos.ir.loading.portfolio", "PolicyPortfolio"),
+    "PortfolioBenefitValidationError": (
+        "polisyos.ir.loading.portfolio",
+        "PortfolioBenefitValidationError",
+    ),
+    "PortfolioCombinationAssessment": (
+        "polisyos.ir.loading.portfolio",
+        "PortfolioCombinationAssessment",
+    ),
+    "PortfolioResourceCapacity": ("polisyos.ir.loading.portfolio", "PortfolioResourceCapacity"),
+    "PortfolioResourceDemand": ("polisyos.ir.loading.portfolio", "PortfolioResourceDemand"),
+    "PortfolioResourceDimension": ("polisyos.ir.loading.portfolio", "PortfolioResourceDimension"),
+    "PortfolioResourcePlan": ("polisyos.ir.loading.portfolio", "PortfolioResourcePlan"),
+    "PortfolioResourcePool": ("polisyos.ir.loading.portfolio", "PortfolioResourcePool"),
+    "assess_portfolio_roster": ("polisyos.ir.loading.portfolio", "_assess_portfolio_roster"),
+    "normalize_portfolio_benefits": (
+        "polisyos.ir.loading.portfolio",
+        "_normalize_portfolio_benefits",
+    ),
+    "resolve_resource_arithmetic_budget": (
+        "polisyos.ir.loading.portfolio",
+        "_resolve_resource_arithmetic_budget",
+    ),
     "NormPack": ("polisyos.ir.loading.norm_pack", "NormPack"),
     "load_trinity": ("polisyos.ir.loading.loaders", "load_trinity"),
     "AnchorKind": ("polisyos.ir.loading.citations", "AnchorKind"),

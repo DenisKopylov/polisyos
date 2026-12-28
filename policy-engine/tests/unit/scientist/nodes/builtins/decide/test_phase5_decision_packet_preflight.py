@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from itertools import product
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,9 @@ from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.run.context import RunContext
 from polisyos.core.security import tenant_scope
+from polisyos.ir.analytics.fairness_audit_report import (
+    persist_fairness_audit_report,
+)
 from polisyos.ir.governance.validation import ValidationReport, load_validation_report
 from polisyos.ir.registry.refs import ValidationReportRef
 from polisyos.scientist.governance.report import load_governance_report_artifact
@@ -31,6 +35,7 @@ from polisyos.scientist.nodes.builtins.decide.decision_packet.basis_sections imp
 from polisyos.scientist.nodes.builtins.governance.run_governance import RunGovernanceNode
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_DECISION_PACKET_REF,
+    ARTIFACT_FAIRNESS_AUDIT_REPORT_REF,
     ARTIFACT_VALIDATION_REPORT_REF,
     INPUT_REGISTRY_BUNDLE_REF,
     INPUT_TRINITY_BUNDLE_REF,
@@ -45,6 +50,14 @@ from polisyos.scientist.orchestration.engine.executor import (
 from polisyos.scientist.orchestration.engine.registry import NodeRegistry
 from polisyos.scientist.orchestration.engine.state import ExperimentState
 from polisyos.scientist.orchestration.workflows.policy_design import policy_design_workflow_spec
+from polisyos.scientist.validation import FairnessIntersectionRequirement
+from polisyos.scientist.validation.fairness_audit import (
+    FairnessAuditConfig,
+    FairnessAuditRunner,
+    IntersectionalConfig,
+    ProtectedAttributeConfig,
+    StatisticalTestsConfig,
+)
 from tests.unit.foundry.validation.test_phase2_judge_stack import _phase5_judge_inputs
 
 
@@ -107,6 +120,7 @@ def _run_phase5_packet(
     store: FileSystemCAS | None = None,
     run_id: str = "R_phase5_packet",
     subject: dict[str, object] | None = None,
+    artifacts_index: dict[str, ArtifactRef] | None = None,
 ) -> tuple[FileSystemCAS, WorkflowExecutionResult, NodeRunRecord]:
     store = store if store is not None else FileSystemCAS(tmp_path)
     registry_bundle = build_default_registry_bundle(store, return_selected_profile=True).bundle_ref
@@ -137,6 +151,7 @@ def _run_phase5_packet(
         run_id=run_id,
         inputs=inputs,
         params=params,
+        artifacts_index=artifacts_index or {},
     )
     result = WorkflowExecutor(ctx, registry).execute(workflow, state)
     governance_record, packet_record = result.report.nodes
@@ -340,6 +355,103 @@ def test_decision_packet_phase5_binds_selected_persisted_packet(
     )
     assert report.phase5_reissue is not None
     assert report.phase5_reissue.status == "not_requested"
+
+
+def test_decision_packet_phase5_blocks_when_case_intersection_is_lost_at_node_boundary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = FileSystemCAS(tmp_path)
+    run_id = "R_phase5_intersection_boundary"
+    case_requirement = FairnessIntersectionRequirement(
+        source="problem_statement",
+        requirement_id="case-impact",
+        source_ref="problem-frame:case-9#distributional-impact",
+        attribute_names=["gender", "age_band"],
+    )
+    population_requirement = FairnessIntersectionRequirement(
+        source="population_requirement",
+        requirement_id="population-inclusion",
+        source_ref="population:case-9#inclusion",
+        attribute_names=["gender", "region"],
+    )
+    cells = list(product((0, 1), repeat=3))
+    rows = [cell for cell in cells for _ in range(12)]
+    protected = {
+        name: [row[index] for row in rows]
+        for index, name in enumerate(("gender", "age_band", "region"))
+    }
+    audit = (
+        FairnessAuditRunner(
+            FairnessAuditConfig(
+                protected_attributes=[
+                    ProtectedAttributeConfig(name=name) for name in ("gender", "age_band", "region")
+                ],
+                intersectional=IntersectionalConfig(
+                    enabled=True,
+                    max_order=3,
+                    max_combinations=100,
+                    max_row_groupings=10_000,
+                    min_group_n=2,
+                ),
+                min_group_n=2,
+                min_effective_n=2,
+                causal_spec_required=False,
+                require_pass_to_deploy=False,
+                statistical_tests=StatisticalTestsConfig(
+                    bootstrap_resamples=0,
+                    random_seed=11,
+                    multiple_comparison_correction="none",
+                ),
+            )
+        )
+        .run(
+            y_true=[row[0] for row in rows],
+            y_pred=[row[1] for row in rows],
+            y_score=[0.8 if row[1] else 0.2 for row in rows],
+            protected=protected,
+            intersectional_requirements=(population_requirement,),
+        )
+        .report
+    )
+    fairness_ref = persist_fairness_audit_report(ensure_ir_artifact_store(store), audit)
+    judge_inputs = _phase5_judge_inputs(store, run_id, tmp_path, monkeypatch)
+    _attach_readiness_view(store, judge_inputs)
+
+    _, result, packet_record = _run_phase5_packet(
+        tmp_path,
+        subject=judge_inputs,
+        store=store,
+        run_id=run_id,
+        params={
+            "phase5_judge_input_bundle": judge_inputs,
+            "high_impact": True,
+            "fairness_intersection_requirements": [
+                case_requirement.model_dump(mode="json"),
+                population_requirement.model_dump(mode="json"),
+            ],
+        },
+        artifacts_index={ARTIFACT_FAIRNESS_AUDIT_REPORT_REF: fairness_ref},
+    )
+
+    assert packet_record.status == "fail"
+    assert packet_record.error is not None
+    assert packet_record.error.code == "phase5_validation_failed"
+    validation_ref = next(
+        ref for ref in packet_record.artifacts if ref.kind == "scientist.validation_report"
+    )
+    validation = load_validation_report(
+        ensure_ir_artifact_store(FileSystemCAS.open_existing_read_only(tmp_path)),
+        ValidationReportRef.model_validate(validation_ref.model_dump(mode="json")),
+    )
+    fairness = next(
+        component for component in validation.phase5_components if component.name == "fairness"
+    )
+    assert fairness.status == "blocked"
+    assert any(
+        "did not consume every case and population" in blocker for blocker in fairness.blockers
+    )
+    assert ARTIFACT_DECISION_PACKET_REF not in result.state.artifacts_index
 
 
 @pytest.mark.parametrize(

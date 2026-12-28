@@ -89,10 +89,12 @@ def _core_artifact_ref(
     ref: ArtifactRef
     | CausalGraphModelRef
     | ContextAdaptiveParameterBundleRef
-    | CrossGraphEvidenceProfileRef,
+    | CrossGraphEvidenceProfileRef
+    | dict[str, object],
 ) -> ArtifactRef:
     """Normalize an IR ref to the complete Core artifact-ref wire model."""
-    return ArtifactRef.model_validate(ref.model_dump(mode="json"))
+    payload = ref if isinstance(ref, dict) else ref.model_dump(mode="json")
+    return ArtifactRef.model_validate(payload)
 
 
 def _graph_profile_pair(store):
@@ -203,10 +205,14 @@ def _cached_request_state(minimal_state, graph_ref, bundle_ref, *, profile_ref=N
             "domain": "fiscal",
         }
     )
-    state.artifacts_index[ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF] = graph_ref
-    state.artifacts_index[ARTIFACT_CONTEXT_ADAPTIVE_PARAMETER_BUNDLE_REF] = bundle_ref
+    state.artifacts_index[ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF] = _core_artifact_ref(graph_ref)
+    state.artifacts_index[ARTIFACT_CONTEXT_ADAPTIVE_PARAMETER_BUNDLE_REF] = _core_artifact_ref(
+        bundle_ref
+    )
     if profile_ref is not None:
-        state.artifacts_index[ARTIFACT_CROSS_GRAPH_EVIDENCE_PROFILE_REF] = profile_ref
+        state.artifacts_index[ARTIFACT_CROSS_GRAPH_EVIDENCE_PROFILE_REF] = _core_artifact_ref(
+            profile_ref
+        )
     return state
 
 

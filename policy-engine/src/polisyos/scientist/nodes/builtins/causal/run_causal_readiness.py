@@ -23,6 +23,7 @@ from polisyos.core.artifacts import (
 )
 from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.core.components import Capability, ComponentId, ComponentKind, ComponentMetadata
+from polisyos.ir.analytics import causal_graph_reconciliation_source_matches
 from polisyos.ir.analytics.causal_graph import load_causal_graph_model
 from polisyos.ir.observation.bundles import (
     CounterfactualCheckBundle,
@@ -225,6 +226,26 @@ class RunCausalReadinessNode:
                 CausalGraphModelRef.model_validate(graph_ref_payload.model_dump(mode="json")),
             )
             graph = load_causal_graph_model(store, graph_ref)
+            if not causal_graph_reconciliation_source_matches(store, graph_ref, graph):
+                return NodeOutcome(
+                    status="fail",
+                    state=state,
+                    error=NodeError(
+                        code=node_errors.ERROR_INVALID_STATE,
+                        message=(
+                            "Causal readiness requires a selected graph artifact whose source "
+                            "lineage verifies that reconciliation preserved every source edge."
+                        ),
+                        details={
+                            "input": ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF,
+                            "reconciliation_completeness": graph.metadata.get(
+                                "reconciliation_completeness", "limited"
+                            ),
+                            "cycle_resolution": graph.metadata.get("cycle_resolution"),
+                            "source_match": False,
+                        },
+                    ),
+                )
             proxy_bundle = _coerce_bundle(ProxyIdentificationBundle, bundle_payloads["proxy"])
             transport_bundle = _coerce_bundle(
                 TransportabilityCheckBundle, bundle_payloads["transport"]

@@ -32,6 +32,12 @@ from polisyos.foundry.methods.catalog.causal._econml_adapter import (
     extract_cate_from_estimator,
     require_econml,
 )
+from polisyos.foundry.methods.catalog.causal._permutation_importance import (
+    DEFAULT_FEATURE_IMPORTANCE_REPEATS,
+    DEFAULT_FEATURE_IMPORTANCE_ROWS,
+    permutation_feature_importances,
+    permutation_profile,
+)
 from polisyos.foundry.methods.catalog.causal.protocols import HTEObservationalData
 from polisyos.ir.analytics.causal import CausalMethod, EstimationStatus
 from polisyos.ir.analytics.hte import FeatureImportance, HTEResult, SubgroupEffect
@@ -58,83 +64,6 @@ def _build_bootstrap_inference(params: Mapping[str, Any]) -> Any | None:
         bootstrap_type=str(params.get("bootstrap_inference_type", "pivot")),
         verbose=0,
     )
-
-
-def _feature_importances_from_array(
-    values: np.ndarray,
-    feature_names: list[str],
-    *,
-    method: str,
-    minimum_total: float = 1e-10,
-) -> list[dict[str, Any]]:
-    arr = np.asarray(values, dtype=float).ravel()
-    if arr.size == 0:
-        return []
-    arr = np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
-    total = float(np.sum(np.abs(arr)))
-    if total <= minimum_total:
-        return []
-    order = np.argsort(-np.abs(arr))
-    payload: list[dict[str, Any]] = []
-    for rank, idx in enumerate(order, start=1):
-        name = feature_names[int(idx)] if int(idx) < len(feature_names) else f"x{int(idx)}"
-        payload.append(
-            {
-                "feature_name": name,
-                "importance_score": float(abs(arr[int(idx)])),
-                "importance_rank": rank,
-                "method": method,
-                "metadata": {},
-            }
-        )
-    return payload
-
-
-def _permutation_feature_importances(
-    estimator: Any,
-    X: np.ndarray,
-    *,
-    seed: int,
-    feature_names: list[str],
-    repeats: int = 5,
-    max_rows: int = 256,
-) -> list[dict[str, Any]]:
-    X = np.asarray(X, dtype=float)
-    if X.ndim != 2 or X.shape[1] == 0 or X.shape[0] == 0:
-        return []
-    rng = np.random.default_rng(seed)
-    if X.shape[0] > max_rows:
-        subset = np.sort(rng.choice(X.shape[0], size=max_rows, replace=False))
-        X_eval = X[subset]
-    else:
-        X_eval = X
-    try:
-        baseline = np.asarray(estimator.effect(X_eval), dtype=float).reshape(-1)
-    except Exception:
-        return []
-    if baseline.shape[0] != X_eval.shape[0] or not np.isfinite(baseline).all():
-        return []
-
-    scores = np.zeros(X_eval.shape[1], dtype=float)
-    n_repeats = max(1, int(repeats))
-    for column_idx in range(X_eval.shape[1]):
-        deltas: list[float] = []
-        for _ in range(n_repeats):
-            permuted = np.array(X_eval, copy=True)
-            permuted[:, column_idx] = permuted[rng.permutation(permuted.shape[0]), column_idx]
-            try:
-                perm_pred = np.asarray(estimator.effect(permuted), dtype=float).reshape(-1)
-            except Exception:
-                continue
-            if perm_pred.shape[0] != baseline.shape[0] or not np.isfinite(perm_pred).all():
-                continue
-            deltas.append(float(np.mean((perm_pred - baseline) ** 2)))
-        if deltas:
-            scores[column_idx] = max(0.0, float(np.mean(deltas)))
-
-    if float(np.sum(scores)) <= 1e-12:
-        return []
-    return _feature_importances_from_array(scores, feature_names, method="permutation")
 
 
 def _suppress_importances_if_homogeneous(
@@ -509,6 +438,16 @@ class MetaLearnerEstimator:
             ParameterSpec(name="confidence_level", default=0.95),
             ParameterSpec(name="subgroup_quantiles", default=4),
             ParameterSpec(name="feature_importance_method", default="permutation"),
+            ParameterSpec(
+                name="feature_importance_rows",
+                default=DEFAULT_FEATURE_IMPORTANCE_ROWS,
+                is_static=True,
+            ),
+            ParameterSpec(
+                name="feature_importance_repeats",
+                default=DEFAULT_FEATURE_IMPORTANCE_REPEATS,
+                is_static=True,
+            ),
             ParameterSpec(name="random_state", default=None),
         ),
         fidelity=FidelityLevel.HIGH,
@@ -563,6 +502,15 @@ class MetaLearnerEstimator:
             )
 
         data = build_hte_data(state)
+        feature_importance_method = (
+            str(params.get("feature_importance_method", "permutation")).strip().lower()
+        )
+        importance_rows, importance_repeats = (None, DEFAULT_FEATURE_IMPORTANCE_REPEATS)
+        if feature_importance_method == "permutation":
+            importance_rows, importance_repeats = permutation_profile(
+                params.get("feature_importance_rows", DEFAULT_FEATURE_IMPORTANCE_ROWS),
+                params.get("feature_importance_repeats", DEFAULT_FEATURE_IMPORTANCE_REPEATS),
+            )
         alpha = 1.0 - float(params.get("confidence_level", 0.95))
         seed = params.get("random_state")
         if seed is None:
@@ -597,26 +545,49 @@ class MetaLearnerEstimator:
             data.x,
             alpha=alpha,
             feature_names=data.feature_names,
-            feature_importance_method=str(params.get("feature_importance_method", "permutation")),
+            feature_importance_method=(
+                "model_based"
+                if feature_importance_method == "permutation"
+                else feature_importance_method
+            ),
             rng=rng,
         )
-        feature_importance_method = (
-            str(params.get("feature_importance_method", "permutation")).strip().lower()
-        )
         feature_importances = extracted["feature_importances"]
+        importance_evaluation: dict[str, Any] = {
+            "method": feature_importance_method,
+            "input_rows": int(data.x.shape[0]),
+            "evaluated_rows": None,
+            "sampling": "model_specific",
+            "status": "not_established",
+        }
         if feature_importance_method == "permutation":
-            feature_importances = _permutation_feature_importances(
+            feature_importances, importance_evaluation = permutation_feature_importances(
                 model,
                 data.x,
                 seed=seed_int + 211,
                 feature_names=list(data.feature_names),
-                repeats=max(3, int(params.get("feature_importance_repeats", 5))),
-                max_rows=max(64, int(params.get("feature_importance_rows", 256))),
+                repeats=importance_repeats,
+                max_rows=importance_rows,
             )
+        raw_importance_count = len(feature_importances)
         feature_importances = _suppress_importances_if_homogeneous(
             np.asarray(extracted["cate_values"], dtype=float),
             list(feature_importances),
         )
+        if raw_importance_count and not feature_importances:
+            importance_evaluation["suppressed_reason"] = "homogeneous_effect_or_low_signal"
+        importance_warnings = list(extracted["warnings"])
+        if importance_evaluation.get("sampling") == "uniform_without_replacement":
+            importance_warnings.append(
+                "Permutation feature importance is sample-scoped and may omit rare subgroups"
+            )
+        if (
+            feature_importance_method == "permutation"
+            and importance_evaluation["status"] != "complete"
+        ):
+            importance_warnings.append(
+                "Permutation feature importance is incomplete or unavailable"
+            )
         subgroup_payloads = build_cate_quantile_subgroups(
             cate_values=extracted["cate_values"],
             n_quantiles=int(params.get("subgroup_quantiles", 4)),
@@ -653,8 +624,9 @@ class MetaLearnerEstimator:
             },
             feature_display_map={name: name for name in data.feature_names},
             metadata={
-                "warnings": list(extracted["warnings"]),
+                "warnings": importance_warnings,
                 "feature_importance_method": feature_importance_method,
+                "feature_importance_evaluation": importance_evaluation,
                 "heterogeneity_signal": float(np.std(extracted["cate_values"], ddof=1))
                 if len(extracted["cate_values"]) > 1
                 else 0.0,
@@ -698,11 +670,12 @@ class MetaLearnerEstimator:
             metadata={
                 "hte_result_present": True,
                 "n_features": int(data.x.shape[1]),
+                "feature_importance_evaluation": importance_evaluation,
             },
         )
         return wrap_causal_output(
             report,
-            warnings=list(extracted["warnings"]),
+            warnings=importance_warnings,
             extras={"hte_result": hte_result},
         )
 

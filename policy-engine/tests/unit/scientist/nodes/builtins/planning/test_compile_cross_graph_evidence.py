@@ -27,7 +27,12 @@ from polisyos.ir.analytics.causal_graph import (
     persist_causal_graph_model,
 )
 from polisyos.ir.analytics.causal_queries import CausalQuery, QueryType
-from polisyos.ir.analytics.cross_graph import EvidenceStatus, load_cross_graph_evidence_profile
+from polisyos.ir.analytics.cross_graph import (
+    CrossGraphEvidenceProfile,
+    CrossGraphEvidenceSummary,
+    EvidenceStatus,
+    load_cross_graph_evidence_profile,
+)
 from polisyos.ir.analytics.literature import (
     EnvironmentAuditReport,
     LiteratureCausalPrior,
@@ -314,6 +319,64 @@ def test_compilation_preserves_selected_graph_profile_without_trinity(
     assert len(graph_edges) == 1
     assert str(graph_edges[0].artifact_id) == str(graph_ref.artifact_id)
     assert graph_edges[0].manifest_profile_sha256 == graph_ref.manifest_profile_sha256
+
+
+def test_compilation_excludes_limited_causal_graph_and_records_the_limit(
+    execution_context,
+    minimal_state,
+) -> None:
+    store = _ensure_ir_artifact_store(execution_context.store)
+    trinity_ref = persist_trinity_bundle_artifact(store, _bundle())
+    graph_ref = persist_causal_graph_model(
+        store,
+        CausalGraphModel(
+            graph_type=GraphType.DAG,
+            nodes=["X", "Y"],
+            edges=[CausalEdge(src="X", dst="Y")],
+            metadata={
+                "reconciliation_completeness": "limited",
+                "causal_inference_admissibility": "not_established",
+                "reconciliation_warnings": [],
+                "cycle_resolution": {"evidence_complete": False, "budget_exhausted": True},
+            },
+        ),
+        return_selected_profile=True,
+    )
+    state = minimal_state.model_copy(
+        update={
+            "inputs": {**minimal_state.inputs, INPUT_TRINITY_BUNDLE_REF: trinity_ref},
+            "artifacts_index": {
+                **minimal_state.artifacts_index,
+                ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF: graph_ref,
+            },
+            "params": {"cross_graph_evidence_config": {"enabled": True}},
+        }
+    )
+    observed_graphs: list[CausalGraphModel | None] = []
+
+    def _compile(_self, _bundle, *, causal_graph, **_kwargs):
+        observed_graphs.append(causal_graph)
+        return CrossGraphEvidenceProfile(
+            schema_version=CrossGraphEvidenceProfile.SCHEMA_VERSION,
+            summary=CrossGraphEvidenceSummary(status="ok"),
+        )
+
+    with patch(
+        "polisyos.scientist.cross_graph.compiler.CrossGraphEvidenceCompiler.compile",
+        _compile,
+    ):
+        outcome = CompileCrossGraphEvidenceNode().execute(execution_context, state)
+
+    assert outcome.status == "ok"
+    assert observed_graphs == [None]
+    profile_ref = outcome.state.artifacts_index[ARTIFACT_CROSS_GRAPH_EVIDENCE_PROFILE_REF]
+    profile = load_cross_graph_evidence_profile(store, profile_ref)
+    assert profile.summary.status == "warning"
+    assert profile.notes[-1] == "limited_causal_graph_excluded"
+    assert any(
+        diagnostic.code == "cross_graph.causal_graph_reconciliation_limited"
+        for diagnostic in profile.diagnostics
+    )
 
 
 @pytest.mark.parametrize("corruption", ["malformed", "stale-profile"])

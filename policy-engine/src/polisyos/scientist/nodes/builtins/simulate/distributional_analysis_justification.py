@@ -44,6 +44,7 @@ from polisyos.ir import (
     proof_bundle_from_identification_result,
     proof_bundle_from_negative_certificate,
 )
+from polisyos.ir.analytics import causal_graph_reconciliation_source_matches
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF,
 )
@@ -216,6 +217,30 @@ def _resolve_distributional_justification(
                     "status": "unavailable",
                     "reason": "missing_reconciled_causal_graph",
                     "treatment_variable": treatment,
+                },
+            },
+        )
+
+    if not causal_graph_reconciliation_source_matches(
+        _ensure_ir_artifact_store(ctx.store), graph_ref, graph
+    ):
+        cycle_resolution = graph.metadata.get("cycle_resolution")
+        return _DistributionalJustificationResolution(
+            marginal_justification=DistributionalJustification.SCENARIO,
+            coupling_justification=DistributionalJustification.SCENARIO,
+            causal_assumptions=_causal_assumptions(weighting_mode=weighting_mode),
+            coupling_assumptions=_coupling_assumptions(weighting_mode=weighting_mode),
+            metadata={
+                **base_metadata,
+                "proof_kernel": {
+                    "status": "unavailable",
+                    "reason": "causal_graph_reconciliation_not_established",
+                    "graph_ref": str(graph_ref.artifact_id),
+                    "reconciliation_completeness": graph.metadata.get(
+                        "reconciliation_completeness", "limited"
+                    ),
+                    "cycle_resolution": cycle_resolution,
+                    "source_match": False,
                 },
             },
         )

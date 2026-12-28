@@ -58,6 +58,9 @@ if TYPE_CHECKING:
     from polisyos.ir.analytics.causal import (
         load_data_readiness_report as load_data_readiness_report,
     )
+    from polisyos.ir.analytics.causal_graph import (
+        causal_graph_reconciliation_source_matches as causal_graph_reconciliation_source_matches,
+    )
     from polisyos.ir.analytics.causal_graph import graph_content_sha256 as graph_content_sha256
     from polisyos.ir.analytics.distributional import (
         CohortDimension as CohortDimension,
@@ -71,6 +74,12 @@ if TYPE_CHECKING:
     )
     from polisyos.ir.analytics.estimand import EstimandAST as EstimandAST
     from polisyos.ir.analytics.estimand import load_estimand_ast as load_estimand_ast
+    from polisyos.ir.analytics.fairness_audit_report import (
+        FairnessAuditReport as FairnessAuditReport,
+    )
+    from polisyos.ir.analytics.fairness_audit_report import (
+        load_fairness_audit_report as load_fairness_audit_report,
+    )
     from polisyos.ir.analytics.partial_identification import (
         BoundMethod as BoundMethod,
     )

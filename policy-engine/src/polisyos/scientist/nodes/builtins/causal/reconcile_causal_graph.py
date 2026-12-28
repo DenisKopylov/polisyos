@@ -142,6 +142,8 @@ _SPEC = NodeSpec(
         f"artifacts_index.{ARTIFACT_COMPOSITION_CERTIFICATE_REF}",
         f"artifacts_index.{ARTIFACT_COMPOSITION_FAILURE_CARD_BUNDLE_REF}",
         "params.needs_expert_review",
+        "params.reconciliation_completeness",
+        "params.causal_inference_admissibility",
         "params.reconciliation_diagnostics",
         "params.reconciliation_warnings",
         "params.composition_blocking_reasons",
@@ -196,6 +198,11 @@ def _selected_ref(ref: Any, *, kind: str) -> ArtifactRef:
     if typed_ref.kind != kind:
         raise ValueError("Supplied source reference has incompatible declared kind")
     return typed_ref
+
+
+def _state_artifact_ref(ref: BaseModel) -> ArtifactRef:
+    """Normalize an IR owner ref to the Core ref type stored in workflow state."""
+    return ArtifactRef.model_validate(ref.model_dump(mode="json"))
 
 
 def _resolve_typed_source(ctx: ExecutionContext, ref: Any, *, kind: str, model: Any) -> Any:
@@ -650,8 +657,16 @@ def _apply_query_preservation_hook(
     )
 
     new_state = branch_state(state, write_paths=_SPEC.state_writes).state
-    new_state.artifacts_index[ARTIFACT_COMPOSITION_CERTIFICATE_REF] = certificate_ref
+    new_state.artifacts_index[ARTIFACT_COMPOSITION_CERTIFICATE_REF] = _state_artifact_ref(
+        certificate_ref
+    )
     new_state.params["needs_expert_review"] = bool(reproduced.get("needs_expert_review", False))
+    new_state.params["reconciliation_completeness"] = str(
+        composed_graph.metadata.get("reconciliation_completeness", "not_established")
+    )
+    new_state.params["causal_inference_admissibility"] = str(
+        composed_graph.metadata.get("causal_inference_admissibility", "not_established")
+    )
     new_state.params["reconciliation_warnings"] = list(reproduced.get("warnings", []))
     new_state.params["composition_blocking_reasons"] = list(reproduced.get("blocking_reasons", []))
     diagnostics = dict(new_state.params.get("reconciliation_diagnostics", {}))
@@ -965,15 +980,33 @@ class ReconcileCausalGraphNode:
 
             new_state = branch_state(state, write_paths=_SPEC.state_writes).state
             if graph_ref is not None:
-                new_state.artifacts_index[ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF] = graph_ref
-            new_state.artifacts_index[ARTIFACT_ALIGNMENT_REPORT_REF] = alignment_report_ref
-            new_state.artifacts_index[ARTIFACT_INTERFACE_MAPPING_REF] = interface_mapping_ref
-            new_state.artifacts_index[ARTIFACT_COMPOSITION_CERTIFICATE_REF] = certificate_ref
+                new_state.artifacts_index[ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF] = (
+                    _state_artifact_ref(graph_ref)
+                )
+            new_state.artifacts_index[ARTIFACT_ALIGNMENT_REPORT_REF] = _state_artifact_ref(
+                alignment_report_ref
+            )
+            new_state.artifacts_index[ARTIFACT_INTERFACE_MAPPING_REF] = _state_artifact_ref(
+                interface_mapping_ref
+            )
+            new_state.artifacts_index[ARTIFACT_COMPOSITION_CERTIFICATE_REF] = _state_artifact_ref(
+                certificate_ref
+            )
             if failure_card_bundle_ref is not None:
                 new_state.artifacts_index[ARTIFACT_COMPOSITION_FAILURE_CARD_BUNDLE_REF] = (
-                    failure_card_bundle_ref
+                    _state_artifact_ref(failure_card_bundle_ref)
                 )
             new_state.params["needs_expert_review"] = bool(result.get("needs_expert_review", False))
+            new_state.params["reconciliation_completeness"] = str(
+                composed_graph.metadata.get("reconciliation_completeness", "not_established")
+                if composed_graph is not None
+                else "not_established"
+            )
+            new_state.params["causal_inference_admissibility"] = str(
+                composed_graph.metadata.get("causal_inference_admissibility", "not_established")
+                if composed_graph is not None
+                else "not_established"
+            )
             new_state.params["reconciliation_warnings"] = [
                 str(item) for item in result.get("warnings", [])
             ]
@@ -1036,6 +1069,23 @@ class ReconcileCausalGraphNode:
                     phase="reconcile_causal_graph",
                 ),
             )
+
+        if data_graph_ref is None:
+            try:
+                data_graph_ref = persist_causal_graph_model(
+                    _ensure_ir_artifact_store(ctx.store),
+                    data_graph,
+                    return_selected_profile=True,
+                )
+            except _RECONCILE_LOAD_ERRORS as exc:
+                return NodeOutcome(
+                    status="fail",
+                    state=state,
+                    error=NodeError(
+                        code=node_errors.ERROR_INVALID_STATE,
+                        message=f"failed to preserve source causal graph before reconciliation: {exc}",
+                    ),
+                )
 
         literature_prior_ref = state.artifacts_index.get(ARTIFACT_LITERATURE_PRIOR_REF)
         literature_prior = None
@@ -1149,8 +1199,16 @@ class ReconcileCausalGraphNode:
             )
 
         new_state = branch_state(state, write_paths=_SPEC.state_writes).state
-        new_state.artifacts_index[ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF] = graph_ref
+        new_state.artifacts_index[ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF] = _state_artifact_ref(
+            graph_ref
+        )
         new_state.params["needs_expert_review"] = bool(result.get("needs_expert_review", False))
+        new_state.params["reconciliation_completeness"] = str(
+            reconciled_graph.metadata.get("reconciliation_completeness", "not_established")
+        )
+        new_state.params["causal_inference_admissibility"] = str(
+            reconciled_graph.metadata.get("causal_inference_admissibility", "not_established")
+        )
         new_state.params["reconciliation_diagnostics"] = diagnostics.model_dump(mode="json")
         new_state.params["reconciliation_warnings"] = [
             str(item) for item in result.get("warnings", [])

@@ -16,6 +16,7 @@ __all__ = [
     "FairnessAuditInput",
     "FairnessAuditResult",
     "FairnessAuditRunner",
+    "FairnessIntersectionRequirement",
     "FairnessThreshold",
     "FamilyErrorSummary",
     "FamilyScope",
@@ -142,6 +143,10 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "FairnessAuditRunner": (
         "polisyos.scientist.validation.fairness_audit",
         "FairnessAuditRunner",
+    ),
+    "FairnessIntersectionRequirement": (
+        "polisyos.scientist.validation.fairness_audit",
+        "FairnessIntersectionRequirement",
     ),
     "FairnessThreshold": ("polisyos.scientist.validation.fairness_audit", "FairnessThreshold"),
     "GroupMetricBreakdownEstimator": (

@@ -45,6 +45,34 @@ if TYPE_CHECKING:
     )
     from polisyos.ir.loading.loaders import load_trinity as load_trinity
     from polisyos.ir.loading.norm_pack import NormPack as NormPack
+    from polisyos.ir.loading.portfolio import (
+        DEFAULT_RESOURCE_ARITHMETIC_DIGIT_BUDGET as DEFAULT_RESOURCE_ARITHMETIC_DIGIT_BUDGET,
+    )
+    from polisyos.ir.loading.portfolio import MAX_PORTFOLIO_POLICIES as MAX_PORTFOLIO_POLICIES
+    from polisyos.ir.loading.portfolio import InteractionMode as InteractionMode
+    from polisyos.ir.loading.portfolio import PolicyPortfolio as PolicyPortfolio
+    from polisyos.ir.loading.portfolio import (
+        PortfolioBenefitValidationError as PortfolioBenefitValidationError,
+    )
+    from polisyos.ir.loading.portfolio import (
+        PortfolioCombinationAssessment as PortfolioCombinationAssessment,
+    )
+    from polisyos.ir.loading.portfolio import PortfolioResourceCapacity as PortfolioResourceCapacity
+    from polisyos.ir.loading.portfolio import PortfolioResourceDemand as PortfolioResourceDemand
+    from polisyos.ir.loading.portfolio import (
+        PortfolioResourceDimension as PortfolioResourceDimension,
+    )
+    from polisyos.ir.loading.portfolio import PortfolioResourcePlan as PortfolioResourcePlan
+    from polisyos.ir.loading.portfolio import PortfolioResourcePool as PortfolioResourcePool
+    from polisyos.ir.loading.portfolio import (
+        _assess_portfolio_roster as assess_portfolio_roster,  # noqa: F401
+    )
+    from polisyos.ir.loading.portfolio import (
+        _normalize_portfolio_benefits as normalize_portfolio_benefits,  # noqa: F401
+    )
+    from polisyos.ir.loading.portfolio import (
+        _resolve_resource_arithmetic_budget as resolve_resource_arithmetic_budget,  # noqa: F401
+    )
 
 __all__ = sorted(LOADING_FACADE_EXPORTS)
 

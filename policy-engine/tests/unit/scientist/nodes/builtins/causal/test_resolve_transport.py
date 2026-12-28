@@ -10,6 +10,10 @@ import pytest
 
 import polisyos.scientist.nodes.builtins.causal as causal_nodes
 from polisyos.core.artifacts import ensure_ir_artifact_store as _ensure_ir_artifact_store
+from polisyos.core.artifacts.manifest import (
+    ArtifactRef,
+    input_ref_from_artifact_ref,
+)
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.ir.analytics.causal import (
     CausalEffectReport,
@@ -17,7 +21,12 @@ from polisyos.ir.analytics.causal import (
     load_causal_effect_report,
     persist_causal_effect_report,
 )
-from polisyos.ir.analytics.causal_graph import CausalEdge, CausalGraphModel, GraphType
+from polisyos.ir.analytics.causal_graph import (
+    CausalEdge,
+    CausalGraphModel,
+    GraphType,
+    persist_causal_graph_model,
+)
 from polisyos.ir.analytics.context import ContextProfile
 from polisyos.ir.analytics.transportability import (
     TransportabilityStatus,
@@ -35,6 +44,7 @@ from polisyos.scientist.nodes.builtins.causal.resolve_transport import (
 )
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_CAUSAL_REPORT_REF,
+    ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF,
     ARTIFACT_TRANSPORTABILITY_RESULT_REF,
 )
 from polisyos.scientist.orchestration.engine.state_branching import (
@@ -257,6 +267,61 @@ def test_run_transportability_report_assertion_is_not_swallowed(
 
     with pytest.raises(AssertionError, match="causal report invariant"):
         RunTransportabilityNode().execute(execution_context, state)
+
+
+def test_run_transportability_refuses_limited_reconciled_graph(
+    execution_context,
+    minimal_state,
+) -> None:
+    store = _ensure_ir_artifact_store(execution_context.store)
+    report_ref = persist_causal_effect_report(
+        store,
+        _causal_report(),
+        return_selected_profile=True,
+    )
+    source_graph = CausalGraphModel(
+        graph_type=GraphType.ADMG,
+        nodes=["policy", "income"],
+        edges=[
+            CausalEdge(src="policy", dst="income"),
+            CausalEdge(src="income", dst="policy"),
+        ],
+    )
+    source_ref = persist_causal_graph_model(store, source_graph, return_selected_profile=True)
+    sanitized_graph = CausalGraphModel.model_validate(
+        CausalGraphModel(
+            graph_type=GraphType.DAG,
+            nodes=["policy", "income"],
+            edges=[CausalEdge(src="policy", dst="income")],
+        ).model_dump(mode="json")
+    )
+    graph_ref = persist_causal_graph_model(
+        store,
+        sanitized_graph,
+        inputs=[
+            input_ref_from_artifact_ref(
+                ArtifactRef.model_validate(source_ref.model_dump(mode="json")),
+                role="data_graph",
+            )
+        ],
+        return_selected_profile=True,
+    )
+    state = minimal_state.model_copy(deep=True)
+    state.artifacts_index[ARTIFACT_CAUSAL_REPORT_REF] = report_ref
+    state.artifacts_index[ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF] = graph_ref
+    state.params.update(
+        {
+            "source_context": {"context_id": "source"},
+            "target_context": {"context_id": "target"},
+        }
+    )
+
+    outcome = RunTransportabilityNode().execute(execution_context, state)
+
+    assert outcome.status == "fail"
+    assert outcome.error is not None
+    assert "cycle reconciliation" in outcome.error.message
+    assert "not established" in outcome.error.message
 
 
 def test_resolve_context_profile_assertion_is_not_swallowed(

@@ -29,6 +29,7 @@ from polisyos.foundry.methods.catalog import (
 )
 from polisyos.foundry.methods.catalog.causal.protocols import SCMQueryData
 from polisyos.ir import CausalQuery, CausalQueryResult, CausalResultKind
+from polisyos.ir.analytics import causal_graph_reconciliation_source_matches
 from polisyos.ir.analytics.causal_discovery import load_causal_discovery_report
 from polisyos.ir.analytics.causal_ensemble import (
     CausalModelEnsemble,
@@ -619,13 +620,22 @@ def _build_consensus_graph(
     selected_edges = [template_by_key[key] for key in selected_keys if key in template_by_key]
 
     removed_edges: list[str] = []
+    removed_edge_records: list[dict[str, Any]] = []
     while selected_edges and _has_directed_cycle(sorted(all_nodes), selected_edges):
         drop_key = min(
             (_edge_key(edge) for edge in selected_edges),
             key=lambda key: (frequencies.get(key, 0.0), key),
         )
+        removed_edge = next(edge for edge in selected_edges if _edge_key(edge) == drop_key)
         selected_edges = [edge for edge in selected_edges if _edge_key(edge) != drop_key]
         removed_edges.append(drop_key)
+        removed_edge_records.append(
+            {
+                "reason_code": "ensemble_consensus_cycle_resolution",
+                "edge_frequency": frequencies.get(drop_key, 0.0),
+                "edge": removed_edge.model_dump(mode="json"),
+            }
+        )
 
     if not all_nodes:
         return None, removed_edges
@@ -650,6 +660,18 @@ def _build_consensus_graph(
             "consensus_threshold": _CONSENSUS_THRESHOLD,
             "removed_cycle_edges": removed_edges,
             "member_count": len(resolved_members),
+            "reconciliation_completeness": "limited" if removed_edges else "complete",
+            "causal_inference_admissibility": ("not_established" if removed_edges else "candidate"),
+            "cycle_resolution": {
+                "schema_version": "policyos.causal.cycle_resolution.v1",
+                "status": "limited" if removed_edges else "complete",
+                "evidence_complete": not removed_edges,
+                "budget_exhausted": False,
+                "cycle_free": True,
+                "limits": {"consensus_threshold": _CONSENSUS_THRESHOLD},
+                "removed_edges": removed_edge_records,
+                "lagged_edges": [],
+            },
         },
     )
     return consensus_graph, removed_edges
@@ -793,6 +815,38 @@ class RunCausalEnsembleNode:
                 scm_spec=scm_spec,
                 member_index=idx,
             )
+            graph_manifest_has_data_source = False
+            try:
+                graph_manifest = ctx.store.get_manifest(graph_ref)
+                graph_manifest_has_data_source = any(
+                    item.role == "data_graph" for item in graph_manifest.inputs
+                )
+            except (KeyError, OSError, RuntimeError, TypeError, ValueError):
+                graph_manifest_has_data_source = graph.discovery_method == "reconciled_prior_graph"
+            source_verification_failed = (
+                graph_manifest_has_data_source or graph.discovery_method == "reconciled_prior_graph"
+            ) and not causal_graph_reconciliation_source_matches(
+                _ensure_ir_artifact_store(ctx.store),
+                CausalGraphModelRef.model_validate(graph_ref.model_dump(mode="json")),
+                graph,
+            )
+            if graph.reconciliation_is_limited() or source_verification_failed:
+                return NodeOutcome(
+                    status="fail",
+                    state=state,
+                    error=NodeError(
+                        code=node_errors.ERROR_INVALID_STATE,
+                        message=(
+                            f"ensemble member #{idx} causal graph has limited or unverified "
+                            "cycle reconciliation; its results cannot contribute to a causal ensemble"
+                        ),
+                        details={
+                            "member_index": idx,
+                            "graph_ref": str(graph_ref.artifact_id),
+                            "causal_inference_admissibility": "not_established",
+                        },
+                    ),
+                )
 
             member_seed: int | None = None
             if query is not None:

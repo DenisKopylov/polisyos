@@ -6,13 +6,14 @@ import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from itertools import combinations
+from itertools import chain, combinations
+from math import comb
 from statistics import NormalDist
 from typing import Literal, Protocol, Self
 
 import numpy as np
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from polisyos.ir.analytics.fairness_audit_report import FairnessAuditReport
 
@@ -57,8 +58,59 @@ class IntersectionalConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool = True
-    max_order: int = Field(default=2, ge=1, le=4)
+    max_order: int = Field(default=2, ge=1)
+    max_combinations: int = Field(default=10_000, ge=1)
+    max_row_groupings: int = Field(default=1_000_000, ge=1)
+    priority_intersections: list[list[str]] = Field(default_factory=list)
     min_group_n: int = Field(default=100, ge=1)
+
+    @field_validator("priority_intersections")
+    @classmethod
+    def _validate_priority_intersections(cls, value: list[list[str]]) -> list[list[str]]:
+        normalized: list[list[str]] = []
+        seen: set[tuple[str, ...]] = set()
+        for names in value:
+            if len(names) < 2 or any(not name for name in names):
+                raise ValueError("intersectional priorities must name at least two attributes")
+            if len(names) != len(set(names)):
+                raise ValueError("intersectional priorities must not repeat an attribute")
+            key = tuple(names)
+            if key in seen:
+                raise ValueError("intersectional priorities must be unique")
+            seen.add(key)
+            normalized.append(names)
+        return normalized
+
+
+class FairnessIntersectionRequirement(BaseModel):
+    """Typed requirement selecting a population intersection for priority review.
+
+    Requirements only order the audit work. They do not establish fairness, group
+    presence, or evidential authority.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: Literal["problem_statement", "population_requirement"]
+    requirement_id: str = Field(min_length=1)
+    source_ref: str = Field(min_length=1)
+    attribute_names: list[str] = Field(min_length=2)
+
+    @field_validator("requirement_id", "source_ref")
+    @classmethod
+    def _validate_nonblank_reference(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("requirement identifiers and source references must not be blank")
+        return value
+
+    @field_validator("attribute_names")
+    @classmethod
+    def _validate_attribute_names(cls, value: list[str]) -> list[str]:
+        if any(not name.strip() for name in value):
+            raise ValueError("intersection requirements must name nonblank attributes")
+        if len(value) != len(set(value)):
+            raise ValueError("intersection requirements must not repeat an attribute")
+        return value
 
 
 class FairnessThreshold(BaseModel):
@@ -188,6 +240,7 @@ class FairnessAuditInput:
     sample_weight: ArrayInput | None = None
     decision_threshold: float | dict[str, float] | None = None
     task_type: TaskType = "binary"
+    intersectional_requirements: tuple[FairnessIntersectionRequirement, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -241,6 +294,9 @@ class GroupMetricBreakdownEstimator:
         sample_weight: ArrayInput | None = None,
         causal_spec: CausalFairnessSpec | None = None,
         config: FairnessAuditConfig,
+        intersectional_requirements: Sequence[
+            FairnessIntersectionRequirement | Mapping[str, object]
+        ] = (),
     ) -> Self:
         del features, causal_spec
         self.config = config
@@ -251,6 +307,7 @@ class GroupMetricBreakdownEstimator:
             protected=protected,
             sample_weight=sample_weight,
             task_type=config.task_type,
+            intersectional_requirements=intersectional_requirements,
         )
         self.result = self._build()
         return self
@@ -277,10 +334,11 @@ class GroupMetricBreakdownEstimator:
         y_score = _score_array(audit_input.y_score)
         weights = _weight_array(audit_input.sample_weight, n)
         attribute_configs = _attribute_configs(config, audit_input.protected)
-        attribute_frames, diagnostics = _build_attribute_frames(
+        attribute_frames, diagnostics, intersectional_coverage = _build_attribute_frames(
             audit_input.protected,
             attribute_configs,
             config,
+            audit_input.intersectional_requirements,
         )
         missingness = _protected_missingness(audit_input.protected, attribute_configs)
         groups_summary: list[dict[str, object]] = []
@@ -374,6 +432,7 @@ class GroupMetricBreakdownEstimator:
                 "decision_threshold": audit_input.decision_threshold,
                 "protected_attribute_missingness": missingness,
                 "groups": groups_summary,
+                "intersectional_coverage": intersectional_coverage,
             },
             "group_metrics": group_metrics,
             "attribute_values": {key: values.tolist() for key, values in attribute_frames.items()},
@@ -840,6 +899,9 @@ class FairnessAuditEstimatorFamily:
         causal_spec: CausalFairnessSpec | Mapping[str, object] | None = None,
         sample_weight: ArrayInput | None = None,
         decision_threshold: float | dict[str, float] | None = None,
+        intersectional_requirements: Sequence[
+            FairnessIntersectionRequirement | Mapping[str, object]
+        ] = (),
     ) -> FairnessAuditResult:
         return FairnessAuditRunner(self.config).run(
             y_true=y_true,
@@ -850,6 +912,7 @@ class FairnessAuditEstimatorFamily:
             causal_spec=causal_spec,
             sample_weight=sample_weight,
             decision_threshold=decision_threshold,
+            intersectional_requirements=intersectional_requirements,
         )
 
 
@@ -870,6 +933,9 @@ class FairnessAuditRunner:
         causal_spec: CausalFairnessSpec | Mapping[str, object] | None = None,
         sample_weight: ArrayInput | None = None,
         decision_threshold: float | dict[str, float] | None = None,
+        intersectional_requirements: Sequence[
+            FairnessIntersectionRequirement | Mapping[str, object]
+        ] = (),
     ) -> FairnessAuditResult:
         config = self.config
         audit_id = config.audit_id or _audit_id()
@@ -896,6 +962,7 @@ class FairnessAuditRunner:
             sample_weight=sample_weight,
             causal_spec=causal,
             config=config,
+            intersectional_requirements=intersectional_requirements,
         )
         group_result = group_estimator.estimate()
         audit_input = _coerce_audit_input(
@@ -907,6 +974,7 @@ class FairnessAuditRunner:
             sample_weight=sample_weight,
             decision_threshold=decision_threshold,
             task_type=config.task_type,
+            intersectional_requirements=intersectional_requirements,
         )
         parity_result = (
             ParityGapTestEstimator()
@@ -1108,6 +1176,19 @@ def _coerce_causal_spec(
     return CausalFairnessSpec.model_validate(causal_spec)
 
 
+def _coerce_intersectional_requirements(
+    requirements: Sequence[FairnessIntersectionRequirement | Mapping[str, object]],
+) -> tuple[FairnessIntersectionRequirement, ...]:
+    if isinstance(requirements, (str, bytes)):
+        raise TypeError("intersectional_requirements must be a sequence of typed requirements")
+    return tuple(
+        requirement
+        if isinstance(requirement, FairnessIntersectionRequirement)
+        else FairnessIntersectionRequirement.model_validate(requirement)
+        for requirement in requirements
+    )
+
+
 def _coerce_audit_input(
     *,
     y_true: ArrayInput | None,
@@ -1118,6 +1199,9 @@ def _coerce_audit_input(
     sample_weight: ArrayInput | None = None,
     decision_threshold: float | dict[str, float] | None = None,
     task_type: TaskType,
+    intersectional_requirements: Sequence[
+        FairnessIntersectionRequirement | Mapping[str, object]
+    ] = (),
 ) -> FairnessAuditInput:
     if not isinstance(protected, pd.DataFrame):
         protected = pd.DataFrame(protected)
@@ -1141,6 +1225,9 @@ def _coerce_audit_input(
         sample_weight=sample_weight,
         decision_threshold=decision_threshold,
         task_type=task_type,
+        intersectional_requirements=_coerce_intersectional_requirements(
+            intersectional_requirements
+        ),
     )
 
 
@@ -1190,7 +1277,8 @@ def _build_attribute_frames(
     protected: pd.DataFrame,
     attribute_configs: Sequence[ProtectedAttributeConfig],
     config: FairnessAuditConfig,
-) -> tuple[dict[str, np.ndarray], list[dict[str, object]]]:
+    intersectional_requirements: Sequence[FairnessIntersectionRequirement] = (),
+) -> tuple[dict[str, np.ndarray], list[dict[str, object]], dict[str, object]]:
     frames: dict[str, np.ndarray] = {}
     diagnostics: list[dict[str, object]] = []
     declared_names = [attr.name for attr in attribute_configs]
@@ -1210,22 +1298,185 @@ def _build_attribute_frames(
         non_missing = series[~series.isna()].astype(str)
         frames[attr.name] = non_missing.reindex(protected.index, fill_value=np.nan).to_numpy()
 
-    if config.intersectional.enabled and len(declared_names) > 1:
-        max_order = min(config.intersectional.max_order, len(declared_names))
-        for order in range(2, max_order + 1):
-            for names in combinations(declared_names, order):
-                if any(name not in protected.columns for name in names):
-                    continue
-                key = " x ".join(names)
-                values = []
-                subset = protected.loc[:, list(names)]
-                for _, row in subset.iterrows():
-                    if row.isna().any():
-                        values.append(np.nan)
-                    else:
-                        values.append("|".join(f"{name}={row[name]}" for name in names))
-                frames[key] = np.asarray(values, dtype=object)
-    return frames, diagnostics
+    unique_names = list(dict.fromkeys(declared_names))
+    attribute_count = len(unique_names)
+    max_order = min(config.intersectional.max_order, attribute_count)
+    all_combinations = sum(comb(attribute_count, order) for order in range(2, attribute_count + 1))
+    configured_combinations = sum(comb(attribute_count, order) for order in range(2, max_order + 1))
+    priority: list[tuple[str, ...]] = []
+    priority_sources: dict[tuple[str, ...], list[dict[str, str]]] = {}
+    unresolved_requirements: list[dict[str, object]] = []
+    for source in ("population_requirement", "problem_statement"):
+        for requirement in intersectional_requirements:
+            if requirement.source != source:
+                continue
+            missing_names = [
+                name for name in requirement.attribute_names if name not in unique_names
+            ]
+            if missing_names:
+                unresolved_requirements.append(
+                    {
+                        **requirement.model_dump(mode="json"),
+                        "unavailable_attributes": missing_names,
+                    }
+                )
+                continue
+            canonical = tuple(name for name in unique_names if name in requirement.attribute_names)
+            if canonical not in priority:
+                priority.append(canonical)
+            priority_sources.setdefault(canonical, []).append(
+                {
+                    "source": requirement.source,
+                    "requirement_id": requirement.requirement_id,
+                    "source_ref": requirement.source_ref,
+                }
+            )
+
+    invalid_config_priorities: list[list[str]] = []
+    for requested in config.intersectional.priority_intersections:
+        if any(name not in unique_names for name in requested):
+            invalid_config_priorities.append(requested)
+            continue
+        canonical = tuple(name for name in unique_names if name in requested)
+        if canonical not in priority:
+            priority.append(canonical)
+        configured_source = {"source": "configured_priority"}
+        if configured_source not in priority_sources.setdefault(canonical, []):
+            priority_sources[canonical].append(configured_source)
+    priority_extra = sum(1 for names in priority if len(names) > max_order)
+    candidate_count = configured_combinations + priority_extra
+    ordered_candidates = chain(
+        priority,
+        (
+            names
+            for order in range(2, max_order + 1)
+            for names in combinations(unique_names, order)
+            if names not in priority
+        ),
+    )
+    evaluated = 0
+    unavailable = 0
+    budget_omitted = 0
+    row_groupings = 0
+    disabled_omitted = 0
+    stop_reasons: set[str] = set()
+    evaluated_by_order: dict[int, int] = {}
+    evaluated_intersections: set[tuple[str, ...]] = set()
+    unavailable_intersections: set[tuple[str, ...]] = set()
+    if config.intersectional.enabled:
+        considered = 0
+        for names in ordered_candidates:
+            if considered >= config.intersectional.max_combinations:
+                stop_reasons.add("maximum_combinations_reached")
+                budget_omitted = candidate_count - considered
+                break
+            if row_groupings + len(protected) > config.intersectional.max_row_groupings:
+                stop_reasons.add("maximum_row_groupings_reached")
+                budget_omitted = candidate_count - considered
+                break
+            considered += 1
+            if any(name not in protected.columns for name in names):
+                unavailable += 1
+                unavailable_intersections.add(names)
+                stop_reasons.add("protected_attribute_unavailable")
+                continue
+            key = " x ".join(names)
+            subset = protected.loc[:, list(names)]
+            missing = subset.isna().any(axis=1).to_numpy()
+            values = [
+                np.nan
+                if missing[index]
+                else "|".join(f"{name}={value}" for name, value in zip(names, row, strict=True))
+                for index, row in enumerate(subset.itertuples(index=False, name=None))
+            ]
+            frames[key] = np.asarray(values, dtype=object)
+            evaluated_intersections.add(names)
+            evaluated += 1
+            row_groupings += len(protected)
+            evaluated_by_order[len(names)] = evaluated_by_order.get(len(names), 0) + 1
+    else:
+        disabled_omitted = candidate_count
+    order_omitted = max(0, all_combinations - configured_combinations - priority_extra)
+    if order_omitted:
+        stop_reasons.add("configured_max_order_reached")
+    if disabled_omitted:
+        stop_reasons.add("intersectional_check_disabled")
+    if invalid_config_priorities:
+        stop_reasons.add("configured_priority_attribute_unavailable")
+    if unresolved_requirements:
+        stop_reasons.add("required_intersection_attribute_unavailable")
+    complete = (
+        config.intersectional.enabled
+        and not order_omitted
+        and not budget_omitted
+        and not disabled_omitted
+        and not unavailable
+        and not invalid_config_priorities
+        and not unresolved_requirements
+    )
+    priority_selection = {
+        "source_order": [
+            "population_requirement",
+            "problem_statement",
+            "configured_priority",
+            "remaining_configured_combinations",
+        ],
+        "requirements": [
+            requirement.model_dump(mode="json") for requirement in intersectional_requirements
+        ],
+        "prioritized_intersections": [
+            {
+                "attribute_names": list(names),
+                "sources": priority_sources[names],
+                "evaluation_status": (
+                    "evaluated"
+                    if names in evaluated_intersections
+                    else "protected_attribute_unavailable"
+                    if names in unavailable_intersections
+                    else "omitted_check_disabled"
+                    if not config.intersectional.enabled
+                    else "omitted_resource_budget"
+                    if budget_omitted
+                    else "not_evaluated"
+                ),
+            }
+            for names in priority
+        ],
+        "unresolved_requirements": unresolved_requirements,
+    }
+    coverage: dict[str, object] = {
+        "enabled": config.intersectional.enabled,
+        "attribute_count": attribute_count,
+        "configured_max_order": config.intersectional.max_order,
+        "maximum_combinations": config.intersectional.max_combinations,
+        "maximum_row_groupings": config.intersectional.max_row_groupings,
+        "all_possible_combinations": all_combinations,
+        "evaluated_combinations": evaluated,
+        "row_groupings": row_groupings,
+        "evaluated_by_order": {
+            str(order): evaluated_by_order[order] for order in sorted(evaluated_by_order)
+        },
+        "unavailable_combinations": unavailable,
+        "omitted_by_configured_order": order_omitted,
+        "omitted_by_resource_budget": budget_omitted,
+        "omitted_by_disabled_check": disabled_omitted,
+        "invalid_priority_intersections": invalid_config_priorities,
+        "priority_selection": priority_selection,
+        "stop_reasons": sorted(stop_reasons),
+        "complete": complete,
+    }
+    if (attribute_count > 1 or unresolved_requirements) and not complete:
+        diagnostics.append(
+            {
+                "code": "INTERSECTIONAL_COVERAGE_INCOMPLETE",
+                "status": "WARN",
+                "blocking": True,
+                "required": True,
+                "reason_code": "FAIRNESS_INTERSECTIONAL_COVERAGE_INCOMPLETE",
+                "coverage": coverage,
+            }
+        )
+    return frames, diagnostics, coverage
 
 
 def _protected_missingness(
@@ -2570,6 +2821,7 @@ def _blocking_checks(
         if diagnostic.get("code") in {
             "MISSING_PROTECTED_ATTRIBUTE_RATE",
             "PROTECTED_ATTRIBUTE_MISSING",
+            "INTERSECTIONAL_COVERAGE_INCOMPLETE",
             "MIN_GROUP_N",
             "MIN_EFFECTIVE_N",
             "CAUSAL_SPEC_REQUIRED",
@@ -2765,6 +3017,7 @@ __all__ = [
     "FairnessAuditInput",
     "FairnessAuditResult",
     "FairnessAuditRunner",
+    "FairnessIntersectionRequirement",
     "FairnessThreshold",
     "GroupMetricBreakdownEstimator",
     "IntersectionalConfig",

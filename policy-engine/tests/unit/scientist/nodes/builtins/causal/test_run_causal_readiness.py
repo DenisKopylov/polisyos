@@ -7,7 +7,11 @@ from unittest.mock import patch
 import pytest
 
 from polisyos.core.artifacts import ensure_ir_artifact_store as _ensure_ir_artifact_store
-from polisyos.core.artifacts.manifest import ArtifactRef, ProducerInfo
+from polisyos.core.artifacts.manifest import (
+    ArtifactRef,
+    ProducerInfo,
+    input_ref_from_artifact_ref,
+)
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.registry import build_default_registry_bundle
@@ -69,6 +73,63 @@ def _graph() -> CausalGraphModel:
             CausalEdge(src="X", dst="Y"),
         ],
     )
+
+
+def _persist_source_bound_graph(store, graph: CausalGraphModel) -> CausalGraphModelRef:
+    source_ref = persist_causal_graph_model(store, graph, return_selected_profile=True)
+    return persist_causal_graph_model(
+        store,
+        CausalGraphModel.model_validate(graph.model_dump(mode="json")),
+        inputs=[
+            input_ref_from_artifact_ref(
+                ArtifactRef.model_validate(source_ref.model_dump(mode="json")),
+                role="data_graph",
+            )
+        ],
+        return_selected_profile=True,
+    )
+
+
+def test_run_causal_readiness_refuses_cycle_budget_limited_graph(tmp_path) -> None:
+    ctx = _build_ctx(tmp_path, run_id="R_c4a_limited_cycle")
+    source_graph = CausalGraphModel(
+        graph_type=GraphType.ADMG,
+        nodes=["X", "Y", "C", "C_star"],
+        edges=[*_graph().edges, CausalEdge(src="Y", dst="X")],
+    )
+    sanitized_graph = CausalGraphModel.model_validate(_graph().model_dump(mode="json")).model_copy(
+        update={"metadata": {}, "discovery_method": ""}
+    )
+    store = _ensure_ir_artifact_store(ctx.store)
+    source_ref = persist_causal_graph_model(store, source_graph, return_selected_profile=True)
+    graph_ref = persist_causal_graph_model(
+        store,
+        CausalGraphModel.model_validate(sanitized_graph.model_dump(mode="json")),
+        inputs=[
+            input_ref_from_artifact_ref(
+                ArtifactRef.model_validate(source_ref.model_dump(mode="json")),
+                role="data_graph",
+            )
+        ],
+        return_selected_profile=True,
+    )
+    state = ExperimentState(
+        run_id="R_c4a_limited_cycle",
+        artifacts_index={
+            ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF: ArtifactRef.model_validate(
+                graph_ref.model_dump(mode="json")
+            )
+        },
+        params={"proxy_identification_bundle": {"channels": []}},
+    )
+
+    outcome = RunCausalReadinessNode().execute(ctx, state)
+
+    assert outcome.status == "fail"
+    assert outcome.error is not None
+    assert outcome.error.message.startswith("Causal readiness requires a selected graph artifact")
+    assert outcome.error.details["source_match"] is False
+    assert outcome.error.details["cycle_resolution"] is None
 
 
 def _strategic_payload() -> dict[str, object]:
@@ -190,7 +251,9 @@ def test_run_causal_readiness_spec_reads_performative_loop_spec() -> None:
 
 def test_run_causal_readiness_node_persists_bundle_and_leaf_refs(tmp_path) -> None:
     ctx = _build_ctx(tmp_path, run_id="R_c4a")
-    persisted_graph_ref = persist_causal_graph_model(_ensure_ir_artifact_store(ctx.store), _graph())
+    persisted_graph_ref = _persist_source_bound_graph(
+        _ensure_ir_artifact_store(ctx.store), _graph()
+    )
     graph_ref = CausalGraphModelRef.model_validate(
         _same_bytes_sibling_profile(ctx.store, persisted_graph_ref).model_dump(mode="json")
     )
@@ -328,7 +391,7 @@ def test_run_causal_readiness_node_persists_bundle_and_leaf_refs(tmp_path) -> No
 def test_run_causal_readiness_node_persists_privacy_transportability_metadata(tmp_path) -> None:
     ctx = _build_ctx(tmp_path, run_id="R_c4a_privacy")
     caller_store = ctx.store
-    graph_ref = persist_causal_graph_model(_ensure_ir_artifact_store(ctx.store), _graph())
+    graph_ref = _persist_source_bound_graph(_ensure_ir_artifact_store(ctx.store), _graph())
     state = ExperimentState(
         run_id="R_c4a_privacy",
         artifacts_index={
@@ -438,7 +501,7 @@ def test_run_causal_readiness_node_persists_privacy_transportability_metadata(tm
 
 def test_run_causal_readiness_graph_assertion_is_not_swallowed(tmp_path) -> None:
     ctx = _build_ctx(tmp_path, run_id="R_c4a_assert")
-    graph_ref = persist_causal_graph_model(_ensure_ir_artifact_store(ctx.store), _graph())
+    graph_ref = _persist_source_bound_graph(_ensure_ir_artifact_store(ctx.store), _graph())
     state = ExperimentState(
         run_id="R_c4a_assert",
         artifacts_index={
@@ -476,7 +539,9 @@ def test_run_causal_readiness_graph_assertion_is_not_swallowed(tmp_path) -> None
 
 def test_readiness_bundle_lineage_keeps_selected_graph_profile(tmp_path) -> None:
     ctx = _build_ctx(tmp_path, run_id="R_c4a_selected_profile")
-    persisted_graph_ref = persist_causal_graph_model(_ensure_ir_artifact_store(ctx.store), _graph())
+    persisted_graph_ref = _persist_source_bound_graph(
+        _ensure_ir_artifact_store(ctx.store), _graph()
+    )
     graph_ref = CausalGraphModelRef.model_validate(
         _same_bytes_sibling_profile(ctx.store, persisted_graph_ref).model_dump(mode="json")
     )

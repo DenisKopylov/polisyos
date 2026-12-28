@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from polisyos.core.artifacts import ensure_ir_artifact_store as _ensure_ir_artifact_store
+from polisyos.core.artifacts.manifest import ArtifactRef, input_ref_from_artifact_ref
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.foundry.methods.catalog.causal.graph_reconciliation import (
     MAX_RECON_EDGES,
@@ -14,6 +17,7 @@ from polisyos.foundry.methods.catalog.causal.protocols import (
     GraphReconciliationData,
     LLMStructuralHint,
 )
+from polisyos.ir.analytics import causal_graph as causal_graph_module
 from polisyos.ir.analytics.alignment_certification import (
     AlignmentOverallStatus,
     AlignmentVerificationConfig,
@@ -26,6 +30,9 @@ from polisyos.ir.analytics.causal_graph import (
     EdgeMark,
     EdgeSource,
     GraphType,
+    causal_graph_reconciliation_source_matches,
+    load_causal_graph_model,
+    persist_causal_graph_model,
 )
 from polisyos.ir.analytics.cross_graph import (
     CompositionPolicy,
@@ -49,9 +56,14 @@ from polisyos.ir.analytics.latent_bridge_synthesis import (
     LatentBridgeSynthesisMode,
     persist_latent_bridge_hypothesis,
 )
-from polisyos.ir.analytics.literature import LiteratureCausalPrior, LiteratureEdgePrior
+from polisyos.ir.analytics.literature import (
+    LiteratureCausalPrior,
+    LiteratureEdgePrior,
+    persist_literature_causal_prior,
+)
 from polisyos.ir.analytics.mgraph import MissingnessKind, build_mgraph
-from polisyos.ir.registry.refs import LatentBridgeHypothesisRef
+from polisyos.ir.artifacts import ArtifactID, InputRef
+from polisyos.ir.registry.refs import CausalGraphModelRef, LatentBridgeHypothesisRef
 from polisyos.scientist.cross_graph.compiler import (
     _verify_fragment_bundle_alignment_with_governance,
 )
@@ -80,6 +92,23 @@ def _graph(
     nodes: list[str], edges: list[CausalEdge], *, graph_type: GraphType = GraphType.DAG
 ) -> CausalGraphModel:
     return CausalGraphModel(graph_type=graph_type, nodes=nodes, edges=edges)
+
+
+def _reachable(edges: list[CausalEdge] | tuple[CausalEdge, ...], source: str, target: str) -> bool:
+    adjacency: dict[str, set[str]] = {}
+    for edge in edges:
+        adjacency.setdefault(edge.src, set()).add(edge.dst)
+    pending = [source]
+    visited: set[str] = set()
+    while pending:
+        current = pending.pop()
+        if current == target:
+            return True
+        if current in visited:
+            continue
+        visited.add(current)
+        pending.extend(adjacency.get(current, ()))
+    return False
 
 
 def _fragment(
@@ -289,6 +318,403 @@ def test_more_than_eight_cycles_triggers_fallback_removal_warning() -> None:
     assert any("fallback removal" in warning for warning in warnings)
 
 
+def test_cycle_budget_removals_preserve_original_edges_and_limit_inference() -> None:
+    edges = [
+        _data_edge("A", "B", confidence=0.9),
+        _data_edge("B", "A", confidence=0.2),
+        _data_edge("B", "C", confidence=0.8),
+        _data_edge("C", "B", confidence=0.1),
+    ]
+    payload = GraphReconciliationData(
+        data_graph=_graph(["A", "B", "C"], edges, graph_type=GraphType.ADMG),
+        min_edge_confidence=0.0,
+        max_lag_depth=0,
+        max_lagged_edges=0,
+        max_cycles_to_resolve=1,
+    )
+
+    result = ReconcileCausalGraph.pure_step(payload, params={})
+    reversed_result = ReconcileCausalGraph.pure_step(
+        payload.model_copy(
+            update={
+                "data_graph": payload.data_graph.model_copy(update={"edges": list(reversed(edges))})
+            }
+        ),
+        params={},
+    )
+    lagged_result = ReconcileCausalGraph.pure_step(
+        payload.model_copy(
+            update={
+                "max_lag_depth": 2,
+                "max_lagged_edges": 2,
+                "max_cycles_to_resolve": 8,
+            }
+        ),
+        params={},
+    )
+
+    resolution = result["cycle_resolution"]
+    graph = result["reconciled_graph"]
+    assert resolution["status"] == "limited"
+    assert resolution["budget_exhausted"] is True
+    assert resolution["cycle_free"] is True
+    assert [item["reason_code"] for item in resolution["removed_edges"]] == [
+        "lag_constraints_exhausted",
+        "cycle_resolution_budget_exhausted",
+    ]
+    assert {
+        item["edge"]["src"] + "->" + item["edge"]["dst"] for item in resolution["removed_edges"]
+    } == {"B->A", "C->B"}
+    assert all(item["cycle_size"] == 2 for item in resolution["removed_edges"])
+    assert graph.metadata["reconciliation_completeness"] == "limited"
+    assert graph.metadata["causal_inference_admissibility"] == "not_established"
+    assert result["needs_expert_review"] is True
+    assert reversed_result["cycle_resolution"] == resolution
+    assert reversed_result["reconciled_graph"].edges == graph.edges
+
+    lagged_resolution = lagged_result["cycle_resolution"]
+    lagged_graph = lagged_result["reconciled_graph"]
+    assert lagged_resolution["removed_edges"] == []
+    assert lagged_resolution["status"] == "limited"
+    assert [
+        item["source_edge"]["src"] + "->" + item["source_edge"]["dst"]
+        for item in lagged_resolution["lagged_edges"]
+    ] == ["B->A", "C->B"]
+    assert any(edge.src == "B_t-1" and edge.dst == "A" for edge in lagged_graph.edges)
+    assert _reachable(payload.data_graph.edges, "B", "A") is True
+    assert _reachable(graph.edges, "B", "A") is False
+    assert _reachable(lagged_graph.edges, "B", "A") is False
+    assert lagged_graph.metadata["causal_inference_admissibility"] == "not_established"
+
+
+def test_source_reconciliation_match_survives_serialization_and_detects_removed_edge(
+    tmp_path,
+) -> None:
+    store = _ensure_ir_artifact_store(FileSystemCAS(tmp_path))
+    source_graph = _graph(
+        ["A", "B", "C"],
+        [
+            _data_edge("A", "B", confidence=0.9),
+            _data_edge("B", "C", confidence=0.8),
+            _data_edge("C", "A", confidence=0.2),
+        ],
+        graph_type=GraphType.ADMG,
+    )
+    source_ref = persist_causal_graph_model(store, source_graph, return_selected_profile=True)
+    source_input = input_ref_from_artifact_ref(
+        ArtifactRef.model_validate(source_ref.model_dump(mode="json")),
+        role="data_graph",
+    )
+
+    incomplete = CausalGraphModel(
+        graph_type=GraphType.DAG,
+        nodes=["A", "B", "C"],
+        edges=[
+            _data_edge("A", "B", confidence=0.9),
+            _data_edge("B", "C", confidence=0.8),
+        ],
+    )
+    serialized_incomplete = CausalGraphModel.model_validate(incomplete.model_dump(mode="json"))
+    incomplete_ref = persist_causal_graph_model(
+        store,
+        serialized_incomplete,
+        inputs=[source_input],
+        return_selected_profile=True,
+    )
+    loaded_incomplete = load_causal_graph_model(store, incomplete_ref)
+
+    assert loaded_incomplete.metadata == {}
+    assert loaded_incomplete.discovery_method == ""
+    assert not causal_graph_reconciliation_source_matches(
+        store,
+        incomplete_ref,
+        loaded_incomplete,
+    )
+
+    positive_source = _graph(
+        ["X", "Y"],
+        [_data_edge("X", "Y", confidence=0.9)],
+        graph_type=GraphType.DAG,
+    )
+    unbound_ref = persist_causal_graph_model(
+        store,
+        positive_source,
+        return_selected_profile=True,
+    )
+    assert not causal_graph_reconciliation_source_matches(store, unbound_ref, positive_source)
+    positive_source_ref = persist_causal_graph_model(
+        store,
+        positive_source,
+        return_selected_profile=True,
+    )
+    positive_source_input = input_ref_from_artifact_ref(
+        ArtifactRef.model_validate(positive_source_ref.model_dump(mode="json")),
+        role="data_graph",
+    )
+    complete = CausalGraphModel.model_validate(positive_source.model_dump(mode="json")).model_copy(
+        update={
+            "metadata": {},
+            "edges": [edge.model_copy(update={"metadata": {}}) for edge in positive_source.edges],
+        }
+    )
+    serialized_complete = CausalGraphModel.model_validate(complete.model_dump(mode="json"))
+    complete_ref = persist_causal_graph_model(
+        store,
+        serialized_complete,
+        inputs=[positive_source_input],
+        return_selected_profile=True,
+    )
+    loaded_complete = load_causal_graph_model(store, complete_ref)
+
+    assert loaded_complete.metadata == {}
+    assert causal_graph_reconciliation_source_matches(store, complete_ref, loaded_complete)
+
+
+def test_source_reconciliation_canonicalizes_endpoint_marks_without_reversing_meaning(
+    tmp_path,
+) -> None:
+    store = _ensure_ir_artifact_store(FileSystemCAS(tmp_path))
+    source_edge = CausalEdge(
+        src="B",
+        dst="A",
+        mark_src=EdgeMark.ARROW,
+        mark_dst=EdgeMark.CIRCLE,
+        sources=[EdgeSource.DATA],
+    )
+    source_graph = _graph(["A", "B"], [source_edge], graph_type=GraphType.PAG)
+    source_ref = persist_causal_graph_model(store, source_graph, return_selected_profile=True)
+    source_input = input_ref_from_artifact_ref(
+        ArtifactRef.model_validate(source_ref.model_dump(mode="json")),
+        role="data_graph",
+    )
+
+    equivalent_edge = source_edge.model_copy(
+        update={
+            "src": "A",
+            "dst": "B",
+            "mark_src": EdgeMark.CIRCLE,
+            "mark_dst": EdgeMark.ARROW,
+        }
+    )
+    equivalent_graph = _graph(["A", "B"], [equivalent_edge], graph_type=GraphType.PAG)
+    equivalent_ref = persist_causal_graph_model(
+        store,
+        equivalent_graph,
+        inputs=[source_input],
+        return_selected_profile=True,
+    )
+    assert causal_graph_reconciliation_source_matches(store, equivalent_ref, equivalent_graph)
+
+    opposite_edge = source_edge.model_copy(
+        update={"mark_src": EdgeMark.CIRCLE, "mark_dst": EdgeMark.ARROW}
+    )
+    opposite_graph = _graph(["A", "B"], [opposite_edge], graph_type=GraphType.PAG)
+    opposite_ref = persist_causal_graph_model(
+        store,
+        opposite_graph,
+        inputs=[source_input],
+        return_selected_profile=True,
+    )
+    assert not causal_graph_reconciliation_source_matches(store, opposite_ref, opposite_graph)
+
+
+def test_source_reconciliation_lineage_depth_is_iterative_and_rejects_cycles(monkeypatch) -> None:
+    graph = _graph(["A", "B"], [])
+    depth = 1_100
+    refs = [
+        CausalGraphModelRef(
+            artifact_id=ArtifactID(f"sha256:{index:064x}"),
+            manifest_profile_sha256=f"sha256:{index + depth:064x}",
+        )
+        for index in range(depth)
+    ]
+    manifests: dict[tuple[str, str | None], SimpleNamespace] = {}
+    for index, ref in enumerate(refs):
+        inputs = (
+            [
+                InputRef(
+                    artifact_id=refs[index + 1].artifact_id,
+                    role="data_graph",
+                    manifest_profile_sha256=refs[index + 1].manifest_profile_sha256,
+                )
+            ]
+            if index + 1 < depth
+            else []
+        )
+        manifests[(str(ref.artifact_id), ref.manifest_profile_sha256)] = SimpleNamespace(
+            kind="ir.causal_graph_model",
+            inputs=inputs,
+        )
+
+    class FakeStore:
+        def get_manifest(self, ref: CausalGraphModelRef) -> SimpleNamespace:
+            return manifests[(str(ref.artifact_id), ref.manifest_profile_sha256)]
+
+    monkeypatch.setattr(causal_graph_module, "load_causal_graph_model", lambda _store, _ref: graph)
+    store = FakeStore()
+
+    assert causal_graph_reconciliation_source_matches(store, refs[0], graph)
+
+    manifests[(str(refs[-1].artifact_id), refs[-1].manifest_profile_sha256)].inputs = [
+        InputRef(
+            artifact_id=refs[0].artifact_id,
+            role="data_graph",
+            manifest_profile_sha256=refs[0].manifest_profile_sha256,
+        )
+    ]
+    assert not causal_graph_reconciliation_source_matches(store, refs[0], graph)
+
+
+def test_source_reconciliation_added_literature_edge_requires_exact_prior_and_citations(
+    tmp_path,
+) -> None:
+    store = _ensure_ir_artifact_store(FileSystemCAS(tmp_path))
+    source_graph = _graph(["A", "B", "C", "D"], [_data_edge("A", "B", confidence=0.8)])
+    source_ref = persist_causal_graph_model(store, source_graph, return_selected_profile=True)
+    source_input = input_ref_from_artifact_ref(
+        ArtifactRef.model_validate(source_ref.model_dump(mode="json")),
+        role="data_graph",
+    )
+    prior = LiteratureCausalPrior(
+        edges=[
+            LiteratureEdgePrior(
+                src="C",
+                dst="D",
+                confidence=0.65,
+                article_refs=["article:study-17", "article:study-29"],
+            )
+        ]
+    )
+    prior_ref = persist_literature_causal_prior(store, prior)
+    prior_input = input_ref_from_artifact_ref(
+        ArtifactRef.model_validate(prior_ref.model_dump(mode="json")),
+        role="literature_prior",
+    )
+
+    def persist_output(
+        evidence_refs: list[str],
+        *,
+        include_prior: bool = True,
+        selected_prior_ref=prior_ref,
+    ) -> tuple[CausalGraphModelRef, CausalGraphModel]:
+        added_edge = CausalEdge(
+            src="C",
+            dst="D",
+            sources=[EdgeSource.LITERATURE],
+            literature_confidence=0.65,
+            combined_confidence=0.65,
+            evidence_refs=evidence_refs,
+        )
+        output_graph = CausalGraphModel(
+            graph_type=GraphType.DAG,
+            nodes=["A", "B", "C", "D"],
+            edges=[*source_graph.edges, added_edge],
+            discovery_method="reconciled_prior_graph",
+        )
+        inputs = [source_input]
+        if include_prior:
+            selected_prior_input = input_ref_from_artifact_ref(
+                ArtifactRef.model_validate(selected_prior_ref.model_dump(mode="json")),
+                role="literature_prior",
+            )
+            inputs.append(selected_prior_input)
+        selected_ref = persist_causal_graph_model(
+            store,
+            output_graph,
+            inputs=inputs,
+            return_selected_profile=True,
+        )
+        return selected_ref, output_graph
+
+    exact_ref, exact_graph = persist_output(["article:study-17", "article:study-29"])
+    assert causal_graph_reconciliation_source_matches(store, exact_ref, exact_graph)
+
+    missing_prior_ref, missing_prior_graph = persist_output(
+        ["article:study-17", "article:study-29"], include_prior=False
+    )
+    assert not causal_graph_reconciliation_source_matches(
+        store, missing_prior_ref, missing_prior_graph
+    )
+
+    unrelated_prior_ref = persist_literature_causal_prior(
+        store,
+        LiteratureCausalPrior(
+            edges=[
+                LiteratureEdgePrior(
+                    src="C",
+                    dst="A",
+                    confidence=0.65,
+                    article_refs=["article:study-17", "article:study-29"],
+                )
+            ]
+        ),
+    )
+    unrelated_ref, unrelated_graph = persist_output(
+        ["article:study-17", "article:study-29"], selected_prior_ref=unrelated_prior_ref
+    )
+    assert not causal_graph_reconciliation_source_matches(store, unrelated_ref, unrelated_graph)
+
+    missing_citation_ref, missing_citation_graph = persist_output([])
+    assert not causal_graph_reconciliation_source_matches(
+        store, missing_citation_ref, missing_citation_graph
+    )
+
+    unrelated_citation_ref, unrelated_citation_graph = persist_output(["article:unrelated"])
+    assert not causal_graph_reconciliation_source_matches(
+        store, unrelated_citation_ref, unrelated_citation_graph
+    )
+
+
+def test_reconciliation_does_not_promote_an_inherited_limited_graph() -> None:
+    source_graph = _graph(["A", "B"], [_data_edge("A", "B", confidence=0.9)]).model_copy(
+        update={
+            "metadata": {
+                "reconciliation_completeness": "limited",
+                "causal_inference_admissibility": "not_established",
+                "reconciliation_warnings": [],
+                "cycle_resolution": {
+                    "schema_version": "policyos.causal.cycle_resolution.v1",
+                    "status": "limited",
+                    "evidence_complete": False,
+                    "budget_exhausted": True,
+                    "cycle_free": True,
+                    "limits": {"max_cycles_to_resolve": 1},
+                    "removed_edges": [{"reason_code": "cycle_resolution_budget_exhausted"}],
+                    "lagged_edges": [],
+                },
+            }
+        }
+    )
+
+    result = ReconcileCausalGraph.pure_step(
+        GraphReconciliationData(data_graph=source_graph), params={}
+    )
+
+    assert result["cycle_resolution"]["local_evidence_complete"] is True
+    assert result["cycle_resolution"]["inherited_reconciliation_limited"] is True
+    assert result["cycle_resolution"]["evidence_complete"] is False
+    assert result["reconciled_graph"].metadata["reconciliation_completeness"] == "limited"
+    assert (
+        result["reconciled_graph"].metadata["causal_inference_admissibility"] == "not_established"
+    )
+
+
+def test_legacy_cycle_lag_metadata_marks_graph_limited_without_warning() -> None:
+    graph = _graph(
+        ["A_t-1", "B"],
+        [
+            CausalEdge(
+                src="A_t-1",
+                dst="B",
+                lag=1,
+                metadata={"cycle_resolved_via_lag": True},
+            )
+        ],
+    )
+
+    assert graph.reconciliation_is_limited() is True
+
+
 def test_cycle_edge_with_lag_depth_limit_is_removed() -> None:
     data_graph = _graph(
         ["A", "B", "C"],
@@ -479,6 +905,79 @@ def test_compose_scm_fragments_preserves_exact_observed_interface() -> None:
         "dag_adjustment_complete",
     ]
     assert metadata["non_completeness_reason"] is None
+
+
+def test_compose_scm_fragments_keeps_limited_source_from_becoming_inference_ready() -> None:
+    fragment_a = _fragment(
+        "a",
+        interface_variables=["X"],
+        outputs=["X"],
+        definitions={"X": "X"},
+        units={"X": "count"},
+    )
+    fragment_b = _fragment(
+        "b",
+        interface_variables=["X"],
+        inputs=["X"],
+        definitions={"X": "X"},
+        units={"X": "count"},
+    )
+    fragments = [fragment_a, fragment_b]
+    report, mapping = verify_fragment_alignment(fragment_a, fragment_b)
+    source_a = _graph(["X", "Y"], [_data_edge("X", "Y", confidence=0.9)])
+    source_b = _graph(["X", "Z"], [_data_edge("X", "Z", confidence=0.8)])
+    baseline = ComposeSCMFragments.pure_step(
+        FragmentCompositionData(
+            fragments=fragments,
+            fragment_graphs={"a": source_a, "b": source_b},
+            alignment_report=report,
+            interface_mapping=mapping,
+        ),
+        params={},
+    )
+    assert baseline["composition_certificate"].status == "preserved"
+
+    limited_source = _graph(["X", "Y"], [_data_edge("X", "Y", confidence=0.9)]).model_copy(
+        update={
+            "metadata": {
+                "reconciliation_completeness": "limited",
+                "causal_inference_admissibility": "not_established",
+                "reconciliation_warnings": [],
+                "cycle_resolution": {
+                    "schema_version": "policyos.causal.cycle_resolution.v1",
+                    "status": "limited",
+                    "evidence_complete": False,
+                    "budget_exhausted": True,
+                    "cycle_free": True,
+                    "limits": {"max_cycles_to_resolve": 1},
+                    "removed_edges": [{"reason_code": "cycle_resolution_budget_exhausted"}],
+                    "lagged_edges": [],
+                },
+            }
+        }
+    )
+
+    result = ComposeSCMFragments.pure_step(
+        FragmentCompositionData(
+            fragments=fragments,
+            fragment_graphs={
+                "a": limited_source,
+                "b": source_b,
+            },
+            alignment_report=report,
+            interface_mapping=mapping,
+        ),
+        params={},
+    )
+
+    assert result["composition_certificate"].status == "deferred"
+    assert result["needs_expert_review"] is True
+    assert result["composed_graph"] is not None
+    assert result["composed_graph"].metadata[
+        "source_graph_reconciliation_limited_fragment_ids"
+    ] == ["a"]
+    assert result["composed_graph"].metadata["reconciliation_completeness"] == "limited"
+    assert result["composed_graph"].reconciliation_is_limited() is True
 
 
 def test_compose_scm_fragments_defers_when_cycle_contract_requires_review() -> None:

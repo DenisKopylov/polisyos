@@ -39,6 +39,7 @@ from polisyos.scientist.validation.phase5_preflight import (
     Phase5PublicationResult,
     Phase5ValidationBlocked,
     enforce_phase5_publication,
+    fairness_intersection_requirements_for_state,
     reissue_phase5_artifact_preflight,
     selected_phase5_validation_report_for_target,
 )
@@ -69,7 +70,14 @@ _METADATA = ComponentMetadata(
 
 _SPEC = NodeSpec(
     metadata=_METADATA,
-    state_reads=list(VERIFIED_POLICY_REPORT_SOURCE_READ_PATHS),
+    state_reads=list(
+        dict.fromkeys(
+            [
+                *VERIFIED_POLICY_REPORT_SOURCE_READ_PATHS,
+                "params.fairness_intersection_requirements",
+            ]
+        )
+    ),
     state_writes=list(
         dict.fromkeys(
             [
@@ -255,6 +263,7 @@ def _reissue_verified_policy_report_phase5(
             generated_for="scientist.verified_policy_report",
             analyst_facing=True,
             base_readiness="ready",
+            fairness_intersection_requirements=fairness_intersection_requirements_for_state(state),
         ),
         previous_ref=previous_ref,
     )

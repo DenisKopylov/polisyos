@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from itertools import product
+
 import pandas as pd
 
 from polisyos.core.artifacts import ensure_ir_artifact_store as _ensure_ir_artifact_store
@@ -9,9 +11,11 @@ from polisyos.ir.analytics.fairness_audit_report import (
     persist_fairness_audit_report,
 )
 from polisyos.ir.governance.validation import ValidationReport
+from polisyos.scientist.validation import FairnessIntersectionRequirement
 from polisyos.scientist.validation.fairness_audit import (
     CausalFairnessSpec,
     FairnessAuditConfig,
+    FairnessAuditEstimatorFamily,
     FairnessAuditRunner,
     FairnessThreshold,
     IntersectionalConfig,
@@ -207,6 +211,279 @@ def test_intersectional_sparsity_refuses_high_impact_automation() -> None:
         for group in audit["input_summary"]["groups"]
     )
     assert "FAIRNESS_AUDIT_UNDERPOWERED" in audit["refusal_policy"]["reason_codes"]
+
+
+def test_intersectional_coverage_warns_until_configured_fifth_order_is_checked() -> None:
+    names = ["gender", "race", "age_band", "disability", "region"]
+    cells = list(product((0, 1), repeat=len(names)))
+    rows = [cell for cell in cells for _ in range(24)]
+    protected = pd.DataFrame(rows, columns=names)
+    outcomes = [sum(row) % 2 for row in rows]
+    config = _config().model_copy(
+        update={
+            "protected_attributes": [ProtectedAttributeConfig(name=name) for name in names],
+            "intersectional": IntersectionalConfig(
+                enabled=True,
+                max_order=4,
+                max_combinations=100,
+                min_group_n=5,
+            ),
+            "min_effective_n": 5,
+            "statistical_tests": StatisticalTestsConfig(
+                bootstrap_resamples=0,
+                random_seed=7,
+                multiple_comparison_correction="holm",
+            ),
+        }
+    )
+
+    limited = (
+        FairnessAuditRunner(config)
+        .run(
+            y_true=[1] * len(rows),
+            y_pred=outcomes,
+            y_score=[0.8 if outcome else 0.2 for outcome in outcomes],
+            protected=protected,
+        )
+        .to_validation_report()
+    )
+
+    coverage = limited["input_summary"]["intersectional_coverage"]
+    assert coverage["all_possible_combinations"] == 26
+    assert coverage["evaluated_combinations"] == 25
+    assert coverage["omitted_by_configured_order"] == 1
+    assert coverage["stop_reasons"] == ["configured_max_order_reached"]
+    assert coverage["complete"] is False
+    assert limited["status"] == "WARN"
+    assert limited["deployable"] is False
+    assert (
+        "FAIRNESS_INTERSECTIONAL_COVERAGE_INCOMPLETE" in limited["refusal_policy"]["reason_codes"]
+    )
+    assert fairness_gate_response(limited) is not None
+
+    complete_config = config.model_copy(
+        update={"intersectional": config.intersectional.model_copy(update={"max_order": 5})}
+    )
+    complete = (
+        FairnessAuditRunner(complete_config)
+        .run(
+            y_true=[1] * len(rows),
+            y_pred=outcomes,
+            y_score=[0.8 if outcome else 0.2 for outcome in outcomes],
+            protected=protected,
+        )
+        .to_validation_report()
+    )
+
+    complete_coverage = complete["input_summary"]["intersectional_coverage"]
+    assert complete_coverage["evaluated_combinations"] == 26
+    assert complete_coverage["complete"] is True
+    assert complete["status"] == "REFUSE"
+    assert any(
+        entry["attribute"] == "gender x race x age_band x disability x region"
+        for entry in complete["group_metrics"]
+    )
+    assert any(
+        test["test_id"].startswith("gender x race x age_band x disability x region.selection_rate.")
+        and test["status"] == "FAIL"
+        for test in complete["parity_tests"]
+    )
+
+
+def test_intersectional_priority_consumes_budget_before_lower_order_search() -> None:
+    protected = pd.DataFrame(
+        {
+            "gender": [0, 0, 0, 0, 1, 1, 1, 1],
+            "age_band": [0, 0, 1, 1, 0, 0, 1, 1],
+            "region": [0, 1, 0, 1, 0, 1, 0, 1],
+        }
+    )
+    config = _config().model_copy(
+        update={
+            "protected_attributes": [
+                ProtectedAttributeConfig(name=name) for name in ("gender", "age_band", "region")
+            ],
+            "intersectional": IntersectionalConfig(
+                enabled=True,
+                max_order=2,
+                max_combinations=100,
+                max_row_groupings=8,
+                min_group_n=1,
+            ),
+            "min_group_n": 1,
+            "min_effective_n": 1,
+            "statistical_tests": StatisticalTestsConfig(
+                bootstrap_resamples=0,
+                random_seed=7,
+                multiple_comparison_correction="none",
+            ),
+        }
+    )
+
+    audit = (
+        FairnessAuditEstimatorFamily(config)
+        .run(
+            y_true=[1] * len(protected),
+            y_pred=[0, 1] * 4,
+            y_score=[0.3, 0.7] * 4,
+            protected=protected,
+            intersectional_requirements=[
+                FairnessIntersectionRequirement(
+                    source="problem_statement",
+                    requirement_id="statement-impact",
+                    source_ref="problem-frame:issue#distributional-impact",
+                    attribute_names=["gender", "region"],
+                ),
+                FairnessIntersectionRequirement(
+                    source="population_requirement",
+                    requirement_id="population-eligibility",
+                    source_ref="population:affected#eligibility",
+                    attribute_names=["gender", "age_band", "region"],
+                ),
+            ],
+        )
+        .to_validation_report()
+    )
+
+    coverage = audit["input_summary"]["intersectional_coverage"]
+    assert coverage["evaluated_combinations"] == 1
+    assert coverage["omitted_by_resource_budget"] == 3
+    assert coverage["row_groupings"] == 8
+    assert coverage["stop_reasons"] == ["maximum_row_groupings_reached"]
+    assert coverage["complete"] is False
+    priority_selection = coverage["priority_selection"]
+    assert priority_selection["source_order"][:2] == [
+        "population_requirement",
+        "problem_statement",
+    ]
+    assert priority_selection["prioritized_intersections"][0] == {
+        "attribute_names": ["gender", "age_band", "region"],
+        "sources": [
+            {
+                "source": "population_requirement",
+                "requirement_id": "population-eligibility",
+                "source_ref": "population:affected#eligibility",
+            }
+        ],
+        "evaluation_status": "evaluated",
+    }
+    assert any(
+        entry["attribute"] == "gender x age_band x region" for entry in audit["group_metrics"]
+    )
+    assert audit["status"] != "PASS"
+
+
+def test_missing_required_population_attribute_blocks_complete_intersection_claim() -> None:
+    protected = pd.DataFrame(
+        [cell for cell in product((0, 1), repeat=3) for _ in range(24)],
+        columns=["gender", "age_band", "region"],
+    )
+    config = _config().model_copy(
+        update={
+            "protected_attributes": [
+                ProtectedAttributeConfig(name=name) for name in ("gender", "age_band", "region")
+            ],
+            "intersectional": IntersectionalConfig(
+                enabled=True,
+                max_order=3,
+                max_combinations=100,
+                max_row_groupings=1_000,
+                min_group_n=1,
+            ),
+            "min_group_n": 1,
+            "min_effective_n": 1,
+            "statistical_tests": StatisticalTestsConfig(
+                bootstrap_resamples=0,
+                random_seed=7,
+                multiple_comparison_correction="none",
+            ),
+        }
+    )
+
+    audit = (
+        FairnessAuditEstimatorFamily(config)
+        .run(
+            y_true=[label for _ in range(8) for label in [0, 1] * 12],
+            y_pred=[0] * len(protected),
+            y_score=[0.3] * len(protected),
+            protected=protected,
+            intersectional_requirements=[
+                FairnessIntersectionRequirement(
+                    source="population_requirement",
+                    requirement_id="population-disability-inclusion",
+                    source_ref="population:affected#disability-inclusion",
+                    attribute_names=["gender", "disability"],
+                )
+            ],
+        )
+        .to_validation_report()
+    )
+
+    coverage = audit["input_summary"]["intersectional_coverage"]
+    assert coverage["evaluated_combinations"] == 4
+    assert coverage["omitted_by_configured_order"] == 0
+    assert coverage["complete"] is False
+    assert "required_intersection_attribute_unavailable" in coverage["stop_reasons"]
+    assert coverage["priority_selection"]["unresolved_requirements"] == [
+        {
+            "source": "population_requirement",
+            "requirement_id": "population-disability-inclusion",
+            "source_ref": "population:affected#disability-inclusion",
+            "attribute_names": ["gender", "disability"],
+            "unavailable_attributes": ["disability"],
+        }
+    ]
+    assert audit["status"] == "WARN"
+    assert audit["deployable"] is False
+    assert fairness_gate_response(audit) is not None
+
+
+def test_intersectional_combination_limit_reports_unchecked_groups() -> None:
+    protected = pd.DataFrame(
+        {
+            "gender": [0, 0, 1, 1, 0, 0, 1, 1],
+            "age_band": [0, 1, 0, 1, 0, 1, 0, 1],
+            "region": [0, 0, 0, 0, 1, 1, 1, 1],
+        }
+    )
+    config = _config().model_copy(
+        update={
+            "protected_attributes": [
+                ProtectedAttributeConfig(name=name) for name in ("gender", "age_band", "region")
+            ],
+            "intersectional": IntersectionalConfig(
+                enabled=True,
+                max_order=2,
+                max_combinations=1,
+                max_row_groupings=1_000,
+                min_group_n=1,
+            ),
+            "min_group_n": 1,
+            "min_effective_n": 1,
+            "statistical_tests": StatisticalTestsConfig(
+                bootstrap_resamples=0,
+                random_seed=7,
+                multiple_comparison_correction="none",
+            ),
+        }
+    )
+
+    audit = (
+        FairnessAuditRunner(config)
+        .run(
+            y_true=[1] * len(protected),
+            y_pred=[0, 1] * 4,
+            y_score=[0.3, 0.7] * 4,
+            protected=protected,
+        )
+        .to_validation_report()
+    )
+
+    coverage = audit["input_summary"]["intersectional_coverage"]
+    assert coverage["evaluated_combinations"] == 1
+    assert coverage["omitted_by_resource_budget"] == 2
+    assert coverage["complete"] is False
+    assert audit["status"] != "PASS"
 
 
 def test_counterfactual_residual_scm_fallback_runs_from_features() -> None:

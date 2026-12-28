@@ -174,6 +174,23 @@ def test_shift_report_round_trips_through_artifact_store(tmp_path) -> None:
     assert restored.report_id == report.report_id
     assert restored.concept_shift.status == "unassessable_until_labels"
     assert readiness_downgrade(restored) == 0
+    assert restored.schema_version == "foundry.shift_diagnostic.v1"
+    assert "multivariate_shift" not in restored.model_dump(mode="json")
+
+
+def test_joint_moderate_signal_cannot_mask_high_stakes_power_limitation() -> None:
+    class View:
+        schema_shift = _component()
+        concept_shift = _component(status="unassessable_until_labels", bucket="unassessable")
+        support_shift = _component()
+        harmful_shift_risk = _component()
+        marginal_shift = _component(status="detected", bucket="moderate", score=0.4)
+        multivariate_shift = _component(status="suspected", bucket="moderate", score=0.4)
+        label_prior_shift = _component()
+        power_status = "insufficient"
+        decision_context = "high_stakes"
+
+    assert readiness_downgrade(View()) == 2
 
 
 def test_no_shift_detected_requires_power_statement() -> None:
@@ -249,3 +266,19 @@ def test_prediction_consumer_without_report_caps_high_stakes_readiness() -> None
 
     assert consumer_input.resulting_readiness() == "monitor"
     assert consumer_input.refuses_automated_action() is False
+
+
+@pytest.mark.parametrize(("high_stakes", "expected"), [(False, "monitor"), (True, "restricted")])
+def test_prediction_consumer_does_not_promote_unverified_power_claim(
+    high_stakes: bool, expected: str
+) -> None:
+    self_declared_report = _report()
+    assert self_declared_report.readiness_impact.resulting_readiness == "ready"
+    consumer = PredictionResultConsumerInput(
+        prediction_result_id="prediction-1",
+        prediction_result_payload={"predictions": [0.3]},
+        shift_diagnostic_report=self_declared_report,
+        high_stakes=high_stakes,
+    )
+    assert consumer.resulting_readiness() == expected
+    assert consumer.refuses_automated_action() is high_stakes

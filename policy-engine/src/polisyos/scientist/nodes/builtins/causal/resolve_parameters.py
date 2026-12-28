@@ -31,6 +31,7 @@ from polisyos.data_forge.read_api.academic import (
 )
 from polisyos.foundry.methods.catalog.causal.parameter_transfer import ParameterTransfer
 from polisyos.foundry.methods.catalog.causal.protocols import ParameterTransferData
+from polisyos.ir.analytics import causal_graph_reconciliation_source_matches
 from polisyos.ir.analytics.causal_graph import load_causal_graph_model
 from polisyos.ir.analytics.context import ContextProfile
 from polisyos.ir.analytics.cross_graph import (
@@ -276,11 +277,23 @@ class ResolveParametersNode:
             )
 
         try:
-            causal_graph = load_causal_graph_model(_ensure_ir_artifact_store(ctx.store), graph_ref)
+            graph_store = _ensure_ir_artifact_store(ctx.store)
+            causal_graph = load_causal_graph_model(graph_store, graph_ref)
         except _RESOLVE_PARAMETERS_LOAD_ERRORS:
             return _skip(
                 state,
                 "Failed to load causal graph artifact; parameter resolution skipped.",
+            )
+        if not causal_graph_reconciliation_source_matches(graph_store, graph_ref, causal_graph):
+            causal_graph = causal_graph.model_copy(
+                update={
+                    "metadata": {
+                        **causal_graph.metadata,
+                        "reconciliation_completeness": "limited",
+                        "causal_inference_admissibility": "not_established",
+                        "reconciliation_source_match": False,
+                    }
+                }
             )
 
         has_selected_snapshot = SNAPSHOT_INPUT_KEY in state.inputs

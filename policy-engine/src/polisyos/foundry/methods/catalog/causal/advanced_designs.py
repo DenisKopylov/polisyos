@@ -20,8 +20,12 @@ from polisyos.foundry.methods.base import (
     Unit,
     foundry_method,
 )
+from polisyos.foundry.methods.catalog.causal._permutation_importance import (
+    DEFAULT_FEATURE_IMPORTANCE_ROWS,
+)
 from polisyos.foundry.methods.catalog.causal.ci_backends import BootstrapExecutionCounter
 from polisyos.foundry.methods.catalog.causal.nuisance_layer import (
+    DEFAULT_NUISANCE_IMPORTANCE_REPEATS,
     CrossFitNuisanceOutputs,
     bootstrap_mean_interval,
     build_nuisance_config,
@@ -671,6 +675,16 @@ class DRLearnerEstimator:
             ParameterSpec(name="random_seed", default=None),
             ParameterSpec(name="random_seed_manifest", default=()),
             ParameterSpec(name="feature_importance_mode", default="permutation"),
+            ParameterSpec(
+                name="feature_importance_rows",
+                default=DEFAULT_FEATURE_IMPORTANCE_ROWS,
+                is_static=True,
+            ),
+            ParameterSpec(
+                name="feature_importance_repeats",
+                default=DEFAULT_NUISANCE_IMPORTANCE_REPEATS,
+                is_static=True,
+            ),
         ),
         fidelity=FidelityLevel.HIGH,
         complexity=ComplexityClass.O_N2,
@@ -798,6 +812,14 @@ class DRLearnerEstimator:
                     "feature_importances": feature_importance_payload,
                     "n_obs": n,
                     "nuisance_diagnostics": nuisance.diagnostics(),
+                    "feature_importance_evaluation": {
+                        "method": config.feature_importance_mode,
+                        "model_runs": list(tau_fit.feature_importance_evaluations),
+                        "coverage": "recorded"
+                        if tau_fit.feature_importance_evaluations
+                        else "not_established",
+                        "rankings_available": bool(feature_importance_payload),
+                    },
                     "nuisance_config": {
                         "nuisance_model_family": config.nuisance_model_family,
                         "crossfit_folds": config.crossfit_folds,
@@ -809,6 +831,8 @@ class DRLearnerEstimator:
                         "inference_backend": config.inference_backend,
                         "bootstrap_draws": config.bootstrap_draws,
                         "feature_importance_mode": config.feature_importance_mode,
+                        "feature_importance_rows": config.feature_importance_rows,
+                        "feature_importance_repeats": config.feature_importance_repeats,
                     },
                     **(
                         {
@@ -901,6 +925,16 @@ class RLearnerEstimator:
             ParameterSpec(name="random_seed", default=None),
             ParameterSpec(name="random_seed_manifest", default=()),
             ParameterSpec(name="feature_importance_mode", default="permutation"),
+            ParameterSpec(
+                name="feature_importance_rows",
+                default=DEFAULT_FEATURE_IMPORTANCE_ROWS,
+                is_static=True,
+            ),
+            ParameterSpec(
+                name="feature_importance_repeats",
+                default=DEFAULT_NUISANCE_IMPORTANCE_REPEATS,
+                is_static=True,
+            ),
         ),
         fidelity=FidelityLevel.HIGH,
         complexity=ComplexityClass.O_N2,
@@ -1007,6 +1041,14 @@ class RLearnerEstimator:
                 "lambda_reg": float(params.get("lambda_reg", 0.01)),
                 "n_obs": n,
                 "nuisance_diagnostics": nuisance.diagnostics(),
+                "feature_importance_evaluation": {
+                    "method": config.feature_importance_mode,
+                    "model_runs": list(tau_fit.feature_importance_evaluations),
+                    "coverage": "recorded"
+                    if tau_fit.feature_importance_evaluations
+                    else "not_established",
+                    "rankings_available": bool(feature_importance_payload),
+                },
                 "nuisance_config": {
                     "nuisance_model_family": config.nuisance_model_family,
                     "crossfit_folds": config.crossfit_folds,
@@ -1018,6 +1060,8 @@ class RLearnerEstimator:
                     "inference_backend": config.inference_backend,
                     "bootstrap_draws": config.bootstrap_draws,
                     "feature_importance_mode": config.feature_importance_mode,
+                    "feature_importance_rows": config.feature_importance_rows,
+                    "feature_importance_repeats": config.feature_importance_repeats,
                 },
                 **(
                     {

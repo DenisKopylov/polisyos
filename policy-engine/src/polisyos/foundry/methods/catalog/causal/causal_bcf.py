@@ -28,6 +28,12 @@ from polisyos.foundry.methods.catalog.causal._econml_adapter import (
     build_cate_quantile_subgroups,
     build_hte_data,
 )
+from polisyos.foundry.methods.catalog.causal._permutation_importance import (
+    DEFAULT_FEATURE_IMPORTANCE_REPEATS,
+    DEFAULT_FEATURE_IMPORTANCE_ROWS,
+    permutation_feature_importances,
+    permutation_profile,
+)
 from polisyos.foundry.methods.catalog.causal.ci_backends import (
     bootstrap_mean_interval,
     robust_standard_error,
@@ -171,53 +177,12 @@ def _feature_importances_from_array(
     return out
 
 
-def _permute_importance_from_predictor(
-    predict_fn: Callable[[np.ndarray], np.ndarray],
-    X: np.ndarray,
-    *,
-    seed: int,
-    repeats: int,
-    max_rows: int,
-) -> np.ndarray | None:
-    X = np.asarray(X, dtype=float)
-    if X.ndim != 2 or X.shape[1] == 0 or X.shape[0] == 0:
-        return None
+class _TauPredictor:
+    def __init__(self, predict: Callable[[np.ndarray], np.ndarray]) -> None:
+        self.predict = predict
 
-    rng = np.random.default_rng(seed)
-    if X.shape[0] > max_rows:
-        subset = np.sort(rng.choice(X.shape[0], size=max_rows, replace=False))
-        X_eval = X[subset]
-    else:
-        X_eval = X
-
-    try:
-        baseline = np.asarray(predict_fn(X_eval), dtype=float).reshape(-1)
-    except Exception:
-        return None
-    if baseline.shape[0] != X_eval.shape[0] or not np.isfinite(baseline).all():
-        return None
-
-    importances = np.zeros(X_eval.shape[1], dtype=float)
-    n_repeats = max(1, int(repeats))
-    for column_idx in range(X_eval.shape[1]):
-        scores: list[float] = []
-        for _ in range(n_repeats):
-            permuted = np.array(X_eval, copy=True)
-            permuted[:, column_idx] = permuted[rng.permutation(permuted.shape[0]), column_idx]
-            try:
-                permuted_pred = np.asarray(predict_fn(permuted), dtype=float).reshape(-1)
-            except Exception:
-                continue
-            if permuted_pred.shape[0] != baseline.shape[0] or not np.isfinite(permuted_pred).all():
-                continue
-            scores.append(float(np.mean((permuted_pred - baseline) ** 2)))
-        if scores:
-            importances[column_idx] = max(0.0, float(np.mean(scores)))
-
-    total = float(np.sum(importances))
-    if total <= 1e-12:
-        return None
-    return importances / total
+    def effect(self, values: np.ndarray) -> np.ndarray:
+        return self.predict(values)
 
 
 def _fit_two_stage_linear_bcf(
@@ -533,8 +498,14 @@ class CausalBCF:
             ParameterSpec(name="confidence_level", default=0.95),
             ParameterSpec(name="bootstrap_runs", default=100),
             ParameterSpec(name="feature_importance_mode", default="permutation"),
-            ParameterSpec(name="permutation_repeats", default=5),
-            ParameterSpec(name="permutation_rows", default=256),
+            ParameterSpec(
+                name="permutation_repeats",
+                default=DEFAULT_FEATURE_IMPORTANCE_REPEATS,
+                is_static=True,
+            ),
+            ParameterSpec(
+                name="permutation_rows", default=DEFAULT_FEATURE_IMPORTANCE_ROWS, is_static=True
+            ),
             ParameterSpec(name="heterogeneity_threshold", default=1e-8),
             ParameterSpec(name="num_gfr", default=100),
             ParameterSpec(name="num_mcmc", default=200),
@@ -597,9 +568,17 @@ class CausalBCF:
         confidence_level = float(params.get("confidence_level", 0.95))
         backend = str(params.get("backend", "auto")).lower()
         bootstrap_runs = int(params.get("bootstrap_runs", 100))
-        feature_importance_mode = str(params.get("feature_importance_mode", "permutation")).lower()
-        permutation_repeats = max(1, int(params.get("permutation_repeats", 5)))
-        permutation_rows = max(64, int(params.get("permutation_rows", 256)))
+        feature_importance_mode = (
+            str(params.get("feature_importance_mode", "permutation")).strip().lower()
+        )
+        if feature_importance_mode not in {"permutation", "model_based"}:
+            raise ValueError("unknown_feature_importance_mode")
+        permutation_rows, permutation_repeats = permutation_profile(
+            params.get("permutation_rows", DEFAULT_FEATURE_IMPORTANCE_ROWS),
+            params.get("permutation_repeats", DEFAULT_FEATURE_IMPORTANCE_REPEATS),
+            row_name="permutation_rows",
+            repeat_name="permutation_repeats",
+        )
         heterogeneity_threshold = max(0.0, float(params.get("heterogeneity_threshold", 1e-8)))
         ridge_alpha = float(params.get("ridge_alpha", 1.0))
 
@@ -673,26 +652,47 @@ class CausalBCF:
         )
         feature_names = list(hte.feature_names)
         feature_importances: list[dict[str, Any]] = []
+        importance_evaluation: dict[str, Any] = {
+            "method": feature_importance_mode,
+            "status": "not_evaluated",
+            "reason": "homogeneous_effect",
+            "input_rows": int(hte.x.shape[0]),
+            "evaluated_rows": None,
+        }
         if heterogeneity_signal > heterogeneity_threshold:
-            if feature_importance_mode == "permutation" and predict_tau is not None:
-                perm_scores = _permute_importance_from_predictor(
-                    predict_tau,
-                    hte.x,
-                    seed=seed_int + 907,
-                    repeats=permutation_repeats,
-                    max_rows=permutation_rows,
-                )
-                if perm_scores is not None:
-                    feature_importances = _feature_importances_from_array(
-                        perm_scores,
-                        feature_names,
-                        method="permutation",
+            if feature_importance_mode == "permutation":
+                if predict_tau is None:
+                    importance_evaluation.update(
+                        status="unavailable", reason="treatment_effect_predictor_missing"
                     )
-            if not feature_importances:
+                else:
+                    feature_importances, importance_evaluation = permutation_feature_importances(
+                        _TauPredictor(predict_tau),
+                        hte.x,
+                        seed=seed_int + 907,
+                        repeats=permutation_repeats,
+                        max_rows=permutation_rows,
+                        feature_names=feature_names,
+                        minimum_total=1e-12,
+                    )
+                    total = sum(float(item["importance_score"]) for item in feature_importances)
+                    if total:
+                        for item in feature_importances:
+                            item["importance_score"] /= total
+                if importance_evaluation.get("sampling") == "uniform_without_replacement":
+                    warnings.append(
+                        "Permutation feature importance is sample-scoped and may omit rare subgroups"
+                    )
+                if importance_evaluation["status"] != "complete":
+                    warnings.append("Permutation feature importance is incomplete or unavailable")
+            else:
                 feature_importances = _feature_importances_from_array(
                     coef[1:] if coef.size > 1 else coef,
                     feature_names,
                     method=f"{backend_used}:model_based",
+                )
+                importance_evaluation.update(
+                    status="model_specific", reason="model_coefficients", backend=backend_used
                 )
 
         hte_result = HTEResult(
@@ -726,6 +726,7 @@ class CausalBCF:
                 "backend_used": backend_used,
                 "warnings": list(warnings),
                 "feature_importance_method": feature_importance_mode,
+                "feature_importance_evaluation": importance_evaluation,
                 "heterogeneity_signal": heterogeneity_signal,
                 "permutation_repeats": permutation_repeats,
             },
@@ -757,6 +758,7 @@ class CausalBCF:
             metadata={
                 "hte_result_present": True,
                 "backend_used": backend_used,
+                "feature_importance_evaluation": importance_evaluation,
                 "warnings": list(warnings),
             },
         )

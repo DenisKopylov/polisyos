@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -11,6 +12,10 @@ from polisyos.core.artifacts import ensure_ir_artifact_store
 from polisyos.core.artifacts.manifest import ArtifactRef, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.canon import CanonSpec
+from polisyos.ir.analytics.fairness_audit_report import (
+    FairnessAuditReport,
+    persist_fairness_audit_report,
+)
 from polisyos.ir.analytics.sensitivity import (
     EValueResult,
     SensitivityAnalysisBundle,
@@ -36,16 +41,47 @@ from polisyos.scientist.nodes.builtins.state_keys import (
 )
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.state import ExperimentState
+from polisyos.scientist.validation import FairnessIntersectionRequirement
+from polisyos.scientist.validation.fairness_audit import (
+    FairnessAuditConfig,
+    FairnessAuditRunner,
+    IntersectionalConfig,
+    ProtectedAttributeConfig,
+    StatisticalTestsConfig,
+)
 from polisyos.scientist.validation.phase5_preflight import (
     Phase5ArtifactPreflightInput,
     Phase5PublicationResult,
     Phase5ValidationBlocked,
+    _shift_component,
     build_phase5_validation_report,
     enforce_phase5_validation_report,
+    fairness_intersection_requirements_for_state,
     reissue_phase5_artifact_preflight,
     run_phase5_artifact_preflight,
     selected_phase5_validation_report_for_target,
 )
+
+
+@pytest.mark.parametrize("verdict", ["no_shift_detected", "marginal_shift"])
+def test_shift_gate_does_not_promote_self_asserted_power(verdict: str) -> None:
+    report = {
+        "global_verdict": verdict,
+        "power_status": "sufficient",
+        "calibration": {"power_summary": {"verified": True}},
+        "readiness_impact": {"resulting_readiness": "ready"},
+    }
+    gate = _shift_component({}, [{"shift_diagnostic_report": report}])
+    assert gate.status == "warn"
+    assert gate.warnings
+
+
+def test_shift_gate_preserves_a_confirmed_severe_block() -> None:
+    gate = _shift_component(
+        {},
+        [{"shift_diagnostic_report": {"status": "confirmed", "severity": "severe"}}],
+    )
+    assert gate.status == "blocked"
 
 
 def _ctx() -> ExecutionContext:
@@ -54,6 +90,18 @@ def _ctx() -> ExecutionContext:
 
 def _state(**params: object) -> ExperimentState:
     return ExperimentState(run_id="phase5-test", params=dict(params))
+
+
+def _persist_fairness_report(
+    store: FileSystemCAS,
+    report: dict[str, object],
+) -> ArtifactRef:
+    selected = persist_fairness_audit_report(
+        ensure_ir_artifact_store(store),
+        FairnessAuditReport.model_validate(report),
+    )
+    assert selected.manifest_profile_sha256 is not None
+    return selected
 
 
 def _passing_judge_verdict() -> dict[str, object]:
@@ -215,6 +263,465 @@ def test_preflight_blocks_required_fairness_refusal() -> None:
 
     assert report.verdict == "blocked"
     assert any(failure == "Fairness audit status is refuse." for failure in report.gate_failures)
+
+
+def _complete_fairness_audit(
+    requirements: tuple[FairnessIntersectionRequirement, ...],
+) -> dict[str, object]:
+    cells = list(product((0, 1), repeat=3))
+    rows = [cell for cell in cells for _ in range(24)]
+    protected = {
+        name: [row[index] for row in rows]
+        for index, name in enumerate(("gender", "age_band", "region"))
+    }
+    config = FairnessAuditConfig(
+        protected_attributes=[
+            ProtectedAttributeConfig(name=name) for name in ("gender", "age_band", "region")
+        ],
+        intersectional=IntersectionalConfig(
+            enabled=True,
+            max_order=3,
+            max_combinations=100,
+            max_row_groupings=10_000,
+            min_group_n=5,
+        ),
+        min_group_n=5,
+        min_effective_n=5,
+        causal_spec_required=False,
+        require_pass_to_deploy=False,
+        statistical_tests=StatisticalTestsConfig(
+            bootstrap_resamples=0,
+            random_seed=7,
+            multiple_comparison_correction="none",
+        ),
+    )
+    return (
+        FairnessAuditRunner(config)
+        .run(
+            y_true=[label for _ in cells for label in [0, 1] * 12],
+            y_pred=[0] * len(rows),
+            y_score=[0.3] * len(rows),
+            protected=protected,
+            intersectional_requirements=requirements,
+        )
+        .to_validation_report()
+    )
+
+
+def _budget_limited_decisive_fairness_audit(
+    requirements: tuple[FairnessIntersectionRequirement, ...],
+) -> dict[str, object]:
+    cells = list(product((0, 1), repeat=3))
+    rows = [cell for cell in cells for _ in range(24)]
+    outcomes = [sum(cell) % 2 for cell in rows]
+    protected = {
+        name: [row[index] for row in rows]
+        for index, name in enumerate(("gender", "age_band", "region"))
+    }
+    config = FairnessAuditConfig(
+        protected_attributes=[
+            ProtectedAttributeConfig(name=name) for name in ("gender", "age_band", "region")
+        ],
+        intersectional=IntersectionalConfig(
+            enabled=True,
+            max_order=3,
+            max_combinations=100,
+            max_row_groupings=len(rows),
+            min_group_n=5,
+        ),
+        min_group_n=5,
+        min_effective_n=5,
+        causal_spec_required=False,
+        statistical_tests=StatisticalTestsConfig(
+            bootstrap_resamples=0,
+            random_seed=7,
+            multiple_comparison_correction="none",
+        ),
+    )
+    return (
+        FairnessAuditRunner(config)
+        .run(
+            y_true=[label for _ in cells for label in [0, 1] * 12],
+            y_pred=outcomes,
+            y_score=[0.8 if outcome else 0.2 for outcome in outcomes],
+            protected=protected,
+            intersectional_requirements=requirements,
+        )
+        .to_validation_report()
+    )
+
+
+def _multi_group_decisive_fairness_audit(
+    requirement: FairnessIntersectionRequirement,
+) -> dict[str, object]:
+    rows = [
+        *(("A", "North") for _ in range(12)),
+        *(("A", "South") for _ in range(8)),
+        *(("B", "North") for _ in range(8)),
+        *(("B", "South") for _ in range(8)),
+    ]
+    protected = {
+        name: [row[index] for row in rows] for index, name in enumerate(("gender", "region"))
+    }
+    predictions = [int(row != ("B", "South")) for row in rows]
+    config = FairnessAuditConfig(
+        protected_attributes=[
+            ProtectedAttributeConfig(name="gender"),
+            ProtectedAttributeConfig(name="region"),
+        ],
+        intersectional=IntersectionalConfig(
+            enabled=True,
+            max_order=2,
+            max_combinations=20,
+            max_row_groupings=10_000,
+            min_group_n=1,
+        ),
+        min_group_n=1,
+        min_effective_n=1,
+        causal_spec_required=False,
+        require_pass_to_deploy=False,
+        statistical_tests=StatisticalTestsConfig(
+            bootstrap_resamples=0,
+            random_seed=13,
+            multiple_comparison_correction="none",
+        ),
+    )
+    return (
+        FairnessAuditRunner(config)
+        .run(
+            y_true=[index % 2 for index in range(len(rows))],
+            y_pred=predictions,
+            y_score=[0.8 if value else 0.2 for value in predictions],
+            protected=protected,
+            intersectional_requirements=(requirement,),
+        )
+        .report.model_dump(mode="json")
+    )
+
+
+def _run_required_fairness_gate(
+    tmp_path: Path,
+    requirement: FairnessIntersectionRequirement,
+    report: dict[str, object],
+) -> Phase5GateComponent:
+    store = FileSystemCAS(tmp_path)
+    state = _state(high_impact=True)
+    state.artifacts_index[ARTIFACT_FAIRNESS_AUDIT_REPORT_REF] = _persist_fairness_report(
+        store, report
+    )
+    ctx = cast("ExecutionContext", SimpleNamespace(store=store))
+    result = run_phase5_artifact_preflight(
+        ctx,
+        state,
+        Phase5ArtifactPreflightInput(
+            artifact_kind="scientist.decision_packet",
+            artifact_payload={"fairness_audit": report},
+            analyst_facing=False,
+            fairness_intersection_requirements=(requirement,),
+        ),
+    )
+    return next(
+        component
+        for component in result.validation_report.phase5_components
+        if component.name == "fairness"
+    )
+
+
+def test_phase5_consumes_case_and_population_intersection_requirements(tmp_path: Path) -> None:
+    requirements = (
+        FairnessIntersectionRequirement(
+            source="problem_statement",
+            requirement_id="case-impact",
+            source_ref="problem-frame:case-1#distributional-impact",
+            attribute_names=["gender", "age_band"],
+        ),
+        FairnessIntersectionRequirement(
+            source="population_requirement",
+            requirement_id="population-inclusion",
+            source_ref="population:case-1#inclusion",
+            attribute_names=["gender", "region"],
+        ),
+    )
+    audit_with_both = _complete_fairness_audit(requirements)
+    audit_with_case_only = _complete_fairness_audit(requirements[:1])
+    store = FileSystemCAS(tmp_path)
+    ctx = cast("ExecutionContext", SimpleNamespace(store=store))
+    complete_state = _state(high_impact=True)
+    complete_state.artifacts_index[ARTIFACT_FAIRNESS_AUDIT_REPORT_REF] = _persist_fairness_report(
+        store, audit_with_both
+    )
+    missing_state = _state(high_impact=True)
+    missing_state.artifacts_index[ARTIFACT_FAIRNESS_AUDIT_REPORT_REF] = _persist_fairness_report(
+        store, audit_with_case_only
+    )
+
+    complete = run_phase5_artifact_preflight(
+        ctx,
+        complete_state,
+        Phase5ArtifactPreflightInput(
+            artifact_kind="scientist.decision_packet",
+            artifact_payload={"fairness_audit": audit_with_both},
+            analyst_facing=False,
+            fairness_intersection_requirements=requirements,
+        ),
+    )
+    missing_scope = run_phase5_artifact_preflight(
+        ctx,
+        missing_state,
+        Phase5ArtifactPreflightInput(
+            artifact_kind="scientist.decision_packet",
+            artifact_payload={"fairness_audit": audit_with_case_only},
+            analyst_facing=False,
+            fairness_intersection_requirements=requirements,
+        ),
+    )
+
+    complete_fairness = next(
+        component
+        for component in complete.validation_report.phase5_components
+        if component.name == "fairness"
+    )
+    missing_scope_fairness = next(
+        component
+        for component in missing_scope.validation_report.phase5_components
+        if component.name == "fairness"
+    )
+    assert complete_fairness.status in {"pass", "warn"}
+    assert not complete_fairness.blockers
+    assert missing_scope_fairness.status == "blocked"
+    assert any(
+        "did not consume every case and population" in blocker
+        for blocker in missing_scope_fairness.blockers
+    )
+    assert any(
+        "could not reconcile every observed group" in blocker
+        for blocker in missing_scope_fairness.blockers
+    )
+
+
+def test_phase5_does_not_accept_self_reported_evaluated_intersection(tmp_path: Path) -> None:
+    requirement = FairnessIntersectionRequirement(
+        source="population_requirement",
+        requirement_id="population-inclusion",
+        source_ref="population:case-3#inclusion",
+        attribute_names=["gender", "region"],
+    )
+    requirement_payload = requirement.model_dump(mode="json")
+    report = FairnessAuditReport(
+        status="PASS",
+        deployable=True,
+        auto_decision_allowed=True,
+        audit_id="declared-only-audit",
+        input_summary={
+            "intersectional_coverage": {
+                "complete": True,
+                "priority_selection": {
+                    "requirements": [requirement_payload],
+                    "prioritized_intersections": [
+                        {
+                            "attribute_names": ["gender", "region"],
+                            "sources": [
+                                {
+                                    "source": "population_requirement",
+                                    "requirement_id": "population-inclusion",
+                                    "source_ref": "population:case-3#inclusion",
+                                }
+                            ],
+                            "evaluation_status": "evaluated",
+                        }
+                    ],
+                },
+            }
+        },
+    )
+    store = FileSystemCAS(tmp_path)
+    state = _state(high_impact=True)
+    state.artifacts_index[ARTIFACT_FAIRNESS_AUDIT_REPORT_REF] = persist_fairness_audit_report(
+        ensure_ir_artifact_store(store), report
+    )
+    ctx = cast("ExecutionContext", SimpleNamespace(store=store))
+
+    result = run_phase5_artifact_preflight(
+        ctx,
+        state,
+        Phase5ArtifactPreflightInput(
+            artifact_kind="scientist.decision_packet",
+            artifact_payload={},
+            analyst_facing=False,
+            fairness_intersection_requirements=(requirement,),
+        ),
+    )
+
+    fairness = next(
+        component
+        for component in result.validation_report.phase5_components
+        if component.name == "fairness"
+    )
+    assert fairness.status == "blocked"
+    assert any(
+        "could not reconcile every observed group" in blocker for blocker in fairness.blockers
+    )
+
+
+def test_explicit_fairness_requirements_resolve_from_workflow_state() -> None:
+    case_requirement = FairnessIntersectionRequirement(
+        source="problem_statement",
+        requirement_id="case-impact",
+        source_ref="problem-frame:case-1#distributional-impact",
+        attribute_names=["gender", "age_band"],
+    )
+    population_requirement = FairnessIntersectionRequirement(
+        source="population_requirement",
+        requirement_id="population-inclusion",
+        source_ref="population:case-1#inclusion",
+        attribute_names=["gender", "region"],
+    )
+
+    resolved = fairness_intersection_requirements_for_state(
+        _state(
+            fairness_intersection_requirements=[
+                case_requirement.model_dump(mode="json"),
+                population_requirement.model_dump(mode="json"),
+            ]
+        )
+    )
+
+    assert resolved == (case_requirement, population_requirement)
+    assert fairness_intersection_requirements_for_state(_state()) == ()
+    with pytest.raises(ValueError, match="source_identity_duplicated"):
+        fairness_intersection_requirements_for_state(
+            _state(
+                fairness_intersection_requirements=[
+                    case_requirement.model_dump(mode="json"),
+                    case_requirement.model_dump(mode="json"),
+                ]
+            )
+        )
+
+
+def test_phase5_distinguishes_conclusive_adverse_group_pair(tmp_path: Path) -> None:
+    requirement = FairnessIntersectionRequirement(
+        source="population_requirement",
+        requirement_id="four-cell-population",
+        source_ref="population:case-4#four-cell-inclusion",
+        attribute_names=["gender", "region"],
+    )
+    report = _multi_group_decisive_fairness_audit(requirement)
+    decisive_tests = [
+        test
+        for test in report["parity_tests"]
+        if test["attribute"] == "gender x region"
+        and test["metric"] == "selection_rate"
+        and test["status"] == "FAIL"
+    ]
+    assert len(decisive_tests) == 1
+    fairness = _run_required_fairness_gate(tmp_path, requirement, report)
+
+    assert fairness.status == "blocked"
+    assert any("conclusive blocking adverse" in blocker for blocker in fairness.blockers)
+    assert not any(
+        "could not reconcile every observed group" in blocker for blocker in fairness.blockers
+    )
+    assert fairness.summary is not None
+    assert "original protected rows are not available" in fairness.summary
+
+
+@pytest.mark.parametrize("mutation", ["remove_decisive_pair", "replace_with_duplicate"])
+def test_phase5_requires_every_observed_group_reference_pair(
+    tmp_path: Path,
+    mutation: str,
+) -> None:
+    requirement = FairnessIntersectionRequirement(
+        source="population_requirement",
+        requirement_id="four-cell-population",
+        source_ref=f"population:case-5#{mutation}",
+        attribute_names=["gender", "region"],
+    )
+    report = _multi_group_decisive_fairness_audit(requirement)
+    decisive = next(
+        test
+        for test in report["parity_tests"]
+        if test["attribute"] == "gender x region"
+        and test["metric"] == "selection_rate"
+        and test["status"] == "FAIL"
+    )
+    original_tests = list(report["parity_tests"])
+    report["parity_tests"] = [
+        test for test in original_tests if test["test_id"] != decisive["test_id"]
+    ]
+    if mutation == "replace_with_duplicate":
+        duplicate = next(
+            test
+            for test in original_tests
+            if test["attribute"] == "gender x region"
+            and test["metric"] == "selection_rate"
+            and test["group"] != decisive["group"]
+        )
+        report["parity_tests"].append(dict(duplicate))
+    report["status"] = "PASS"
+    report["deployable"] = True
+    report["auto_decision_allowed"] = True
+
+    fairness = _run_required_fairness_gate(tmp_path, requirement, report)
+
+    assert fairness.status == "blocked"
+    assert any(
+        "could not reconcile every observed group" in blocker for blocker in fairness.blockers
+    )
+    assert not any("conclusive blocking adverse" in blocker for blocker in fairness.blockers)
+
+
+def test_phase5_blocks_when_budget_drops_decisive_case_intersection(tmp_path: Path) -> None:
+    requirements = (
+        FairnessIntersectionRequirement(
+            source="problem_statement",
+            requirement_id="case-parity-risk",
+            source_ref="problem-frame:case-2#parity-risk",
+            attribute_names=["gender", "age_band", "region"],
+        ),
+        FairnessIntersectionRequirement(
+            source="population_requirement",
+            requirement_id="population-coverage",
+            source_ref="population:case-2#coverage",
+            attribute_names=["gender", "age_band"],
+        ),
+    )
+    audit = _budget_limited_decisive_fairness_audit(requirements)
+    coverage = audit["input_summary"]["intersectional_coverage"]
+    case_intersection = next(
+        item
+        for item in coverage["priority_selection"]["prioritized_intersections"]
+        if item["attribute_names"] == ["gender", "age_band", "region"]
+    )
+    assert all(test["status"] != "FAIL" for test in audit["parity_tests"])
+    assert case_intersection["evaluation_status"] == "omitted_resource_budget"
+    assert coverage["complete"] is False
+
+    store = FileSystemCAS(tmp_path)
+    ctx = cast("ExecutionContext", SimpleNamespace(store=store))
+    state = _state(high_impact=True)
+    state.artifacts_index[ARTIFACT_FAIRNESS_AUDIT_REPORT_REF] = _persist_fairness_report(
+        store, audit
+    )
+    result = run_phase5_artifact_preflight(
+        ctx,
+        state,
+        Phase5ArtifactPreflightInput(
+            artifact_kind="scientist.decision_packet",
+            artifact_payload={"fairness_audit": audit},
+            analyst_facing=False,
+            fairness_intersection_requirements=requirements,
+        ),
+    )
+    fairness = next(
+        component
+        for component in result.validation_report.phase5_components
+        if component.name == "fairness"
+    )
+    assert fairness.status == "blocked"
+    assert any(
+        "could not reconcile every observed group" in blocker for blocker in fairness.blockers
+    )
 
 
 def test_preflight_blocks_sensitivity_indices_without_uncertainty() -> None:

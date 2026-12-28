@@ -20,6 +20,7 @@ from polisyos.ir.analytics import (
 )
 from polisyos.ir.analytics.network_embedding import NetworkEmbeddingFidelityCertificate
 from polisyos.ir.analytics.shift_diagnostics import (
+    READINESS_ORDER,
     ReadinessBand,
     ShiftDiagnosticReport,
     readiness_after_downgrade,
@@ -211,15 +212,25 @@ class PredictionResultConsumerInput(BaseModel):
         """Return the readiness band the consumer must enforce."""
 
         if self.shift_diagnostic_report is not None:
-            return self.shift_diagnostic_report.readiness_impact.resulting_readiness
+            report = self.shift_diagnostic_report
+            result = max(
+                (self.base_readiness, report.readiness_impact.resulting_readiness),
+                key=READINESS_ORDER.index,
+            )
+            # This input has no resolved proof of the claimed calibration.
+            # A report can make readiness more restrictive. It cannot restore
+            # ready status without a separately verified evidence bridge.
+            minimum = readiness_after_downgrade(self.base_readiness, 2 if self.high_stakes else 1)
+            result = max((result, minimum), key=READINESS_ORDER.index)
+            return result
         if self.high_stakes or self.externally_deployed:
             return readiness_after_downgrade(self.base_readiness, 1)
         return self.base_readiness
 
     def refuses_automated_action(self) -> bool:
-        """True when automated decisions must be refused."""
+        """True when an automated decision needs review or must be blocked."""
 
-        return self.resulting_readiness() == "blocked"
+        return self.resulting_readiness() in {"restricted", "blocked"}
 
     def audit_shift_report_id(self) -> str | None:
         """Return the attached report id that downstream audit logs should persist."""

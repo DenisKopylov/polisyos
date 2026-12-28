@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from polisyos.core.artifacts import ensure_ir_artifact_store
-from polisyos.core.artifacts.manifest import InputRef
+from polisyos.core.artifacts.manifest import ArtifactRef, InputRef
 from polisyos.ir.analytics.causal_graph import (
     CausalEdge,
     CausalGraphModel,
@@ -40,24 +40,40 @@ def test_identified_marginal_keeps_coupling_scenario_and_persists_proofs(
 ) -> None:
     source_ref = artifact_ref_factory(kind="scientist.distributional_source")
     inputs = [InputRef(artifact_id=source_ref.artifact_id, role="distributional_source")]
+    graph_store = ensure_ir_artifact_store(cas_store)
+    source_graph = CausalGraphModel(
+        graph_type=GraphType.DAG,
+        nodes=["policy_shock", "income"],
+        edges=[
+            CausalEdge(
+                src="policy_shock",
+                dst="income",
+                mark_src=EdgeMark.TAIL,
+                mark_dst=EdgeMark.ARROW,
+            )
+        ],
+    )
+    source_graph_ref = persist_causal_graph_model(
+        graph_store,
+        source_graph,
+        return_selected_profile=True,
+    )
     graph_ref = persist_causal_graph_model(
-        ensure_ir_artifact_store(cas_store),
-        CausalGraphModel(
-            graph_type=GraphType.DAG,
-            nodes=["policy_shock", "income"],
-            edges=[
-                CausalEdge(
-                    src="policy_shock",
-                    dst="income",
-                    mark_src=EdgeMark.TAIL,
-                    mark_dst=EdgeMark.ARROW,
-                )
-            ],
-        ),
-        inputs=inputs,
+        graph_store,
+        CausalGraphModel.model_validate(source_graph.model_dump(mode="json")),
+        inputs=[
+            InputRef(
+                artifact_id=source_graph_ref.artifact_id,
+                role="data_graph",
+                manifest_profile_sha256=source_graph_ref.manifest_profile_sha256,
+            )
+        ],
+        return_selected_profile=True,
     )
     state = minimal_state.model_copy(deep=True)
-    state.artifacts_index[ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF] = graph_ref
+    state.artifacts_index[ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF] = ArtifactRef.model_validate(
+        graph_ref.model_dump(mode="json")
+    )
     state.params["distributional_treatment_variable"] = "policy_shock"
 
     resolution = _resolve_distributional_justification(
@@ -172,3 +188,65 @@ def test_missing_treatment_or_graph_never_upgrades_to_identified(
     assert unresolved_graph.marginal_justification is DistributionalJustification.SCENARIO
     assert unresolved_graph.proof_bundle is None
     assert unresolved_graph.metadata["proof_kernel"]["reason"] == "missing_reconciled_causal_graph"
+
+
+def test_cycle_budget_limited_graph_cannot_produce_identified_marginal(
+    execution_context,
+    minimal_state,
+    cas_store,
+) -> None:
+    graph_ref = persist_causal_graph_model(
+        ensure_ir_artifact_store(cas_store),
+        CausalGraphModel(
+            graph_type=GraphType.DAG,
+            nodes=["policy_shock", "income"],
+            edges=[
+                CausalEdge(
+                    src="policy_shock",
+                    dst="income",
+                    mark_src=EdgeMark.TAIL,
+                    mark_dst=EdgeMark.ARROW,
+                )
+            ],
+            metadata={
+                "reconciliation_completeness": "limited",
+                "causal_inference_admissibility": "not_established",
+                "cycle_resolution": {
+                    "schema_version": "policyos.causal.cycle_resolution.v1",
+                    "status": "limited",
+                    "evidence_complete": False,
+                    "budget_exhausted": True,
+                    "cycle_free": True,
+                    "limits": {"max_cycles_to_resolve": 1},
+                    "removed_edges": [
+                        {
+                            "reason_code": "cycle_resolution_budget_exhausted",
+                            "edge": {"src": "income", "dst": "policy_shock"},
+                        }
+                    ],
+                    "lagged_edges": [],
+                },
+            },
+        ),
+    )
+    state = minimal_state.model_copy(deep=True)
+    state.artifacts_index[ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF] = graph_ref
+    state.params["distributional_treatment_variable"] = "policy_shock"
+
+    resolution = _resolve_distributional_justification(
+        execution_context,
+        state,
+        outcome_name="income",
+        weighting_mode="uniform",
+    )
+
+    assert resolution.marginal_justification is DistributionalJustification.SCENARIO
+    assert resolution.proof_bundle is None
+    assert resolution.metadata["proof_kernel"]["status"] == "unavailable"
+    assert resolution.metadata["proof_kernel"]["reason"] == (
+        "causal_graph_reconciliation_not_established"
+    )
+    assert (
+        resolution.metadata["proof_kernel"]["cycle_resolution"]["removed_edges"][0]["reason_code"]
+        == "cycle_resolution_budget_exhausted"
+    )

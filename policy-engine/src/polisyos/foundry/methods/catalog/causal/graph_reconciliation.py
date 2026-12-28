@@ -612,33 +612,71 @@ def _edge_confidence(edge: CausalEdge) -> float:
     return 0.0
 
 
+@dataclass(frozen=True)
+class _CycleResolution:
+    """Record the exact edge changes used to produce a cycle-free candidate."""
+
+    edges: tuple[CausalEdge, ...]
+    warnings: tuple[str, ...]
+    removed_edges: tuple[dict[str, Any], ...]
+    lagged_edges: tuple[dict[str, Any], ...]
+    budget_exhausted: bool
+
+    def as_metadata(self, *, limits: Mapping[str, int]) -> dict[str, Any]:
+        """Return a JSON-safe account of cycle repairs and their evidence limits."""
+        evidence_complete = not self.removed_edges and not self.lagged_edges
+        return {
+            "schema_version": "policyos.causal.cycle_resolution.v1",
+            "status": "complete" if evidence_complete else "limited",
+            "evidence_complete": evidence_complete,
+            "budget_exhausted": self.budget_exhausted,
+            "cycle_free": True,
+            "limits": dict(limits),
+            "removed_edges": list(self.removed_edges),
+            "lagged_edges": list(self.lagged_edges),
+        }
+
+
 def _break_cycles(
     edges: list[CausalEdge],
     *,
     max_lag_depth: int = MAX_LAG_DEPTH,
     max_lagged_edges: int = MAX_LAGGED_EDGES,
     max_cycles_to_resolve: int = MAX_CYCLES_TO_RESOLVE,
-) -> tuple[list[CausalEdge], list[str]]:
+) -> _CycleResolution:
     working = [edge.model_copy(deep=True) for edge in edges]
     warnings: list[str] = []
-    lagged_edges = 0
+    removed_edges: list[dict[str, Any]] = []
+    lagged_edges: list[dict[str, Any]] = []
+    lagged_edge_count = 0
     resolved_cycles = 0
+    cycles_seen = 0
     overflow_warned = False
+    budget_exhausted = False
 
     while True:
         cycle = _find_cycle(working)
         if cycle is None:
             break
+        cycles_seen += 1
         idx = min(cycle, key=lambda item: _edge_confidence(working[item]))
         target = working[idx]
-
         if resolved_cycles >= max_cycles_to_resolve:
+            budget_exhausted = True
             if not overflow_warned:
                 warnings.append(
                     "Cycle resolution budget exceeded; switching to fallback edge removals."
                 )
                 overflow_warned = True
             removed = working.pop(idx)
+            removed_edges.append(
+                {
+                    "cycle_index": cycles_seen,
+                    "cycle_size": len(cycle),
+                    "reason_code": "cycle_resolution_budget_exhausted",
+                    "edge": removed.model_dump(mode="json"),
+                }
+            )
             warnings.append(
                 f"Removed edge {removed.src}->{removed.dst} during cycle fallback removal."
             )
@@ -652,32 +690,65 @@ def _break_cycles(
         current_lag = int(target.lag or 0)
         if "time-series" in source_tags:
             removed = working.pop(idx)
+            removed_edges.append(
+                {
+                    "cycle_index": cycles_seen,
+                    "cycle_size": len(cycle),
+                    "reason_code": "time_series_lag_not_applicable",
+                    "edge": removed.model_dump(mode="json"),
+                }
+            )
             warnings.append(
                 f"Skipped lagging for time-series edge {removed.src}->{removed.dst}; removed edge instead."
             )
             continue
 
-        if current_lag >= max_lag_depth or lagged_edges >= max_lagged_edges:
+        if current_lag >= max_lag_depth or lagged_edge_count >= max_lagged_edges:
+            budget_exhausted = True
             removed = working.pop(idx)
+            removed_edges.append(
+                {
+                    "cycle_index": cycles_seen,
+                    "cycle_size": len(cycle),
+                    "reason_code": "lag_constraints_exhausted",
+                    "edge": removed.model_dump(mode="json"),
+                }
+            )
             warnings.append(
                 f"Removed edge {removed.src}->{removed.dst} because lag constraints were exhausted."
             )
             continue
 
         new_lag = current_lag + 1
-        lagged_edges += 1
+        lagged_edge_count += 1
         updated_metadata = dict(target.metadata)
         updated_metadata["lagged_src"] = f"{target.src}_t-{new_lag}"
         updated_metadata["cycle_resolved_via_lag"] = True
-        working[idx] = target.model_copy(
+        resolved_edge = target.model_copy(
             update={
                 "src": f"{target.src}_t-{new_lag}",
                 "lag": new_lag,
                 "metadata": updated_metadata,
             }
         )
+        working[idx] = resolved_edge
+        lagged_edges.append(
+            {
+                "cycle_index": cycles_seen,
+                "cycle_size": len(cycle),
+                "reason_code": "cycle_resolved_via_lag",
+                "source_edge": target.model_dump(mode="json"),
+                "resolved_edge": resolved_edge.model_dump(mode="json"),
+            }
+        )
 
-    return working, warnings
+    return _CycleResolution(
+        edges=tuple(working),
+        warnings=tuple(warnings),
+        removed_edges=tuple(removed_edges),
+        lagged_edges=tuple(lagged_edges),
+        budget_exhausted=budget_exhausted,
+    )
 
 
 def _connected_components(nodes: list[str], edges: list[CausalEdge]) -> list[list[str]]:
@@ -998,14 +1069,17 @@ class ReconcileCausalGraph:
         assumptions={
             "merge_policy": "LITERATURE_FIRST with data override on directional conflicts.",
             "llm_calibration": "LLM hints are capped and discounted against existing evidence.",
-            "cycle_handling": "Cycles are resolved via lagging first, removal as fallback.",
+            "cycle_handling": (
+                "Cycle rewrites retain edge-level traces; removals and lag transforms leave "
+                "causal inference not established."
+            ),
         },
         when_to_use="Merge data-driven causal discovery with literature priors and LLM structural hints; build reconciled DAG for SCM fitting",
         citations=(
             "Triantafillou, S. & Tsamardinos, I. (2015). Constraint-based causal discovery from multiple interventions over overlapping variable sets. JMLR, 16, 2147-2205.",
         ),
         when_not_to_use="Purely data-driven discovery without prior knowledge; single evidence source only",
-        output_interpretation="Reconciled DAG with combined edge confidences. Diagnostics: cyclic inconsistency norm and irreducible conflict norm indicate evidence quality. needs_expert_review flag triggers human review.",
+        output_interpretation="Reconciled graph is a candidate. Cycle-repair removals or lag transformations are recorded in metadata and set reconciliation_completeness=limited, causal_inference_admissibility=not_established, and needs_expert_review=True.",
     )
 
     @staticmethod
@@ -1039,16 +1113,43 @@ class ReconcileCausalGraph:
         _add_llm_hints(merged=merged, llm_hints=payload.llm_hints, warnings=warnings)
 
         materialized = _materialize_edges(merged=merged, min_edge_confidence=min_edge_confidence)
-        resolved_edges, cycle_warnings = _break_cycles(
+        cycle_resolution = _break_cycles(
             materialized,
             max_lag_depth=max_lag_depth,
             max_lagged_edges=max_lagged_edges,
             max_cycles_to_resolve=max_cycles_to_resolve,
         )
-        warnings.extend(cycle_warnings)
+        resolved_edges = list(cycle_resolution.edges)
+        warnings.extend(cycle_resolution.warnings)
 
         diagnostics = compute_reconciliation_diagnostics(resolved_edges)
-        needs_expert_review = diagnostics.irreducible_conflict_norm > 0.5
+        cycle_resolution_metadata = cycle_resolution.as_metadata(
+            limits={
+                "max_lag_depth": max_lag_depth,
+                "max_lagged_edges": max_lagged_edges,
+                "max_cycles_to_resolve": max_cycles_to_resolve,
+            }
+        )
+        local_evidence_complete = bool(cycle_resolution_metadata["evidence_complete"])
+        inherited_reconciliation_limited = payload.data_graph.reconciliation_is_limited()
+        cycle_resolution_metadata.update(
+            {
+                "local_evidence_complete": local_evidence_complete,
+                "inherited_reconciliation_limited": inherited_reconciliation_limited,
+                "evidence_complete": (
+                    local_evidence_complete and not inherited_reconciliation_limited
+                ),
+                "status": (
+                    "complete"
+                    if local_evidence_complete and not inherited_reconciliation_limited
+                    else "limited"
+                ),
+            }
+        )
+        cycle_resolution_limited = not cycle_resolution_metadata["evidence_complete"]
+        needs_expert_review = (
+            diagnostics.irreducible_conflict_norm > 0.5 or cycle_resolution_limited
+        )
 
         node_set = set(payload.data_graph.nodes)
         node_set |= {edge.src for edge in resolved_edges}
@@ -1059,6 +1160,13 @@ class ReconcileCausalGraph:
                 "reconciliation_warnings": warnings,
                 "reconciliation_diagnostics": diagnostics.model_dump(mode="json"),
                 "needs_expert_review": needs_expert_review,
+                "reconciliation_completeness": (
+                    "limited" if cycle_resolution_limited else "complete"
+                ),
+                "causal_inference_admissibility": (
+                    "not_established" if cycle_resolution_limited else "candidate"
+                ),
+                "cycle_resolution": cycle_resolution_metadata,
                 "llm_prior_constants": {
                     "LLM_PRIOR_CEILING": LLM_PRIOR_CEILING,
                     "LLM_OVERLAP_DISCOUNT": LLM_OVERLAP_DISCOUNT,
@@ -1090,6 +1198,7 @@ class ReconcileCausalGraph:
             "reconciled_graph": graph,
             "diagnostics": diagnostics,
             "needs_expert_review": needs_expert_review,
+            "cycle_resolution": cycle_resolution_metadata,
             "warnings": warnings,
         }
 
@@ -1344,6 +1453,17 @@ class ComposeSCMFragments:
         warnings = list(payload.alignment_report.ontology_mismatch_warnings)
         blocking_reasons: list[str] = []
         needs_expert_review = False
+        limited_source_fragment_ids = sorted(
+            fragment_id
+            for fragment_id, graph in payload.fragment_graphs.items()
+            if graph.reconciliation_is_limited()
+        )
+        if limited_source_fragment_ids:
+            needs_expert_review = True
+            warnings.append(
+                "Source fragment graphs have limited causal reconciliation: "
+                + ", ".join(limited_source_fragment_ids)
+            )
         selected_stitch_pairs = [
             tuple(pair)
             for pair in payload.alignment_report.metadata.get("selected_stitch_pairs", [])
@@ -1564,6 +1684,25 @@ class ComposeSCMFragments:
             if review_status == "pending_review"
             else "preserved"
         )
+
+        if composed_graph is not None:
+            inference_limited = certificate_status != "preserved" or bool(
+                limited_source_fragment_ids
+            )
+            graph_metadata = dict(composed_graph.metadata)
+            graph_metadata.update(
+                {
+                    "composition_certificate_status": certificate_status,
+                    "source_graph_reconciliation_limited_fragment_ids": (
+                        limited_source_fragment_ids
+                    ),
+                    "reconciliation_completeness": ("limited" if inference_limited else "complete"),
+                    "causal_inference_admissibility": (
+                        "not_established" if inference_limited else "candidate"
+                    ),
+                }
+            )
+            composed_graph = composed_graph.model_copy(update={"metadata": graph_metadata})
 
         completeness_fields = completeness_scope_for_composition(
             graph_type_value=graph_type.value,

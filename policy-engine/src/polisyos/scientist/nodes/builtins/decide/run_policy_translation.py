@@ -59,6 +59,7 @@ from polisyos.scientist.validation.phase5_preflight import (
     Phase5PublicationResult,
     Phase5ValidationBlocked,
     enforce_phase5_publication,
+    fairness_intersection_requirements_for_state,
     reissue_phase5_artifact_preflight,
     selected_phase5_validation_report_for_target,
 )
@@ -87,6 +88,7 @@ _SPEC = NodeSpec(
         "params.policy_promotion_result",
         "params.judge_verdict",
         "params.policy_brief",
+        "params.fairness_intersection_requirements",
         *(f"params.{key}" for key in _CURRENT_POLICY_PROMOTION_PARAM_KEYS),
         "params.reported_policy_promotion_history",
         f"artifacts_index.{ARTIFACT_DECISION_READINESS_CONTRACT_REF}",
@@ -363,6 +365,7 @@ def _reissue_policy_brief_phase5(
             generated_for="scientist.policy_brief",
             analyst_facing=True,
             base_readiness="ready",
+            fairness_intersection_requirements=fairness_intersection_requirements_for_state(state),
         ),
         previous_ref=previous_ref,
     )

@@ -1,11 +1,14 @@
-"""Run calibrated distribution-shift diagnostics for Phase-5 prediction readiness."""
+"""Run distribution-shift diagnostics for Phase-5 prediction readiness."""
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
-from math import erf, exp, sqrt
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from math import erf, erfc, exp, fsum, lgamma, log, sqrt
+from numbers import Integral, Real
 from types import SimpleNamespace
 from typing import Any, ClassVar, Literal, cast
 
@@ -69,6 +72,8 @@ _COMPONENT_ORDER: tuple[SeverityBucket, ...] = (
     "severe",
     "unassessable",
 )
+_DEFAULT_MMD_MAX_ROWS = 256
+_DEFAULT_C2ST_TEST_FRACTION = 0.35
 
 
 class ShiftDiagnosticInput(BaseModel):
@@ -192,11 +197,15 @@ class FeatureEvidence:
 
 @dataclass(frozen=True)
 class C2STEvidence:
-    auc: float
-    p_value: float
+    auc: float | None
+    p_value: float | None
     severity_score: float
     feature_importance: dict[str, float]
     reference_density_ratio: np.ndarray | None
+    holdout_reference_rows: int | None = None
+    holdout_current_rows: int | None = None
+    ratio_origin: str = "unavailable"
+    encoding_summary: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -215,10 +224,17 @@ def _validate_group_lengths(groups: Mapping[str, Any], n_rows: int, field_name: 
 
 
 def _as_2d_object(value: Any, field_name: str) -> np.ndarray:
-    array = np.asarray(value, dtype=object)
+    # Avoid copying a numeric window into an object array merely to inspect its
+    # shape or individual columns. Mixed columns already retain object dtype.
+    array = np.asarray(value)
     if array.ndim != 2:
         raise ValueError(f"{field_name} must be a 2D array")
     return array
+
+
+def _column_as_object(array: np.ndarray, index: int) -> np.ndarray:
+    """Retain the original object-scalar semantics without copying all columns."""
+    return np.asarray(array[:, index], dtype=object)
 
 
 def _as_optional_vector(value: Any, field_name: str) -> np.ndarray | None:
@@ -241,11 +257,13 @@ def _infer_feature_types(data: ShiftDiagnosticInput) -> tuple[FeatureType, ...]:
     if data.feature_types is not None:
         return tuple(data.feature_types)
     reference = _as_2d_object(data.reference_features, "reference_features")
+    current = _as_2d_object(data.current_features, "current_features")
     inferred: list[FeatureType] = []
     for j in range(reference.shape[1]):
-        numeric = _numeric_column(reference[:, j])
+        values = np.concatenate([_column_as_object(reference, j), _column_as_object(current, j)])
+        numeric = _numeric_column(values)
         finite = numeric[np.isfinite(numeric)]
-        if finite.size == reference.shape[0]:
+        if finite.size and np.all(np.isfinite(numeric) | _missing_mask(values)):
             unique = np.unique(finite)
             inferred.append("binary" if unique.size <= 2 else "numeric")
         else:
@@ -321,14 +339,35 @@ def _ks_test(reference: np.ndarray, current: np.ndarray) -> tuple[float, float]:
         return statistic, _clip01(p_value)
 
 
+def _chi_square_survival(statistic: float, degrees: int) -> float:
+    """Calculate the chi-square survival function for integer degrees of freedom."""
+    if degrees < 1 or statistic < 0 or not np.isfinite(statistic):
+        raise ValueError("chi-square statistic and degrees of freedom are invalid")
+    if statistic == 0.0:
+        return 1.0
+    x = statistic / 2.0
+    if x == 0.0:
+        return 1.0
+    log_x = log(x)
+    if degrees % 2 == 0:
+        probability = fsum(exp(-x + k * log_x - lgamma(k + 1)) for k in range(degrees // 2))
+    else:
+        probability = erfc(sqrt(x)) + fsum(
+            exp(-x + (k + 0.5) * log_x - lgamma(k + 1.5)) for k in range((degrees - 1) // 2)
+        )
+    return _clip01(probability)
+
+
 def _categorical_test(reference: np.ndarray, current: np.ndarray) -> tuple[float, float, float]:
-    ref_values = np.asarray([_category_key(value) for value in reference], dtype=object)
-    cur_values = np.asarray([_category_key(value) for value in current], dtype=object)
-    categories = tuple(dict.fromkeys([*ref_values.tolist(), *cur_values.tolist()]))
+    ref_values = Counter(_category_token(value) for value in reference)
+    cur_values = Counter(_category_token(value) for value in current)
+    categories = tuple(dict.fromkeys([*ref_values, *cur_values]))
     if not categories:
         return 0.0, 1.0, 0.0
-    ref_counts = np.asarray([np.sum(ref_values == cat) for cat in categories], dtype=float)
-    cur_counts = np.asarray([np.sum(cur_values == cat) for cat in categories], dtype=float)
+    if len(categories) == 1:
+        return 0.0, 1.0, 0.0
+    ref_counts = np.asarray([ref_values[cat] for cat in categories], dtype=float)
+    cur_counts = np.asarray([cur_values[cat] for cat in categories], dtype=float)
     ref_dist = ref_counts / max(float(np.sum(ref_counts)), 1.0)
     cur_dist = cur_counts / max(float(np.sum(cur_counts)), 1.0)
     total_variation = float(0.5 * np.sum(np.abs(ref_dist - cur_dist)))
@@ -345,17 +384,60 @@ def _categorical_test(reference: np.ndarray, current: np.ndarray) -> tuple[float
         expected = row_totals @ col_totals / max(grand, 1.0)
         valid = expected > 0.0
         statistic = float(np.sum(((table - expected) ** 2)[valid] / expected[valid]))
-        p_value = exp(-0.5 * statistic)
+        p_value = _chi_square_survival(statistic, len(categories) - 1)
         return statistic, _clip01(p_value), total_variation
 
 
-def _category_key(value: Any) -> str:
+def _category_token(value: Any) -> tuple[str, str]:
+    """Represent a category without equating distinct labels or window identities."""
+    if isinstance(value, np.generic):
+        value = value.item()
     if value is None:
+        return ("missing", "")
+    if isinstance(value, str):
+        return ("string", value)
+    if isinstance(value, bool):
+        return ("boolean", "true" if value else "false")
+    if isinstance(value, Integral):
+        return ("number", f"{int(value)}/1")
+    if isinstance(value, Decimal):
+        if value.is_nan():
+            return ("missing", "")
+        if not value.is_finite():
+            return ("number", str(value))
+        numerator, denominator = value.as_integer_ratio()
+        return ("number", f"{numerator}/{denominator}")
+    if isinstance(value, Real):
+        number = float(value)
+        if np.isnan(number):
+            return ("missing", "")
+        if not np.isfinite(number):
+            return ("number", str(number))
+        numerator, denominator = number.as_integer_ratio()
+        return ("number", f"{numerator}/{denominator}")
+    if isinstance(value, bytes):
+        return ("bytes", value.hex())
+    if isinstance(value, datetime):
+        return ("datetime", value.isoformat())
+    if isinstance(value, date):
+        return ("date", value.isoformat())
+    raise ValueError(f"unsupported_category_value_type: {type(value).__name__}")
+
+
+def _category_display(token: tuple[str, str]) -> str:
+    """Render a typed category without confusing it with missing or another type."""
+    kind, value = token
+    if kind == "missing":
         return "<missing>"
-    if isinstance(value, float) and np.isnan(value):
-        return "<missing>"
-    text = str(value).strip()
-    return text if text else "<missing>"
+    if kind == "string":
+        return repr(value)
+    return f"{kind}:{value}"
+
+
+def _feature_missing_mask(values: np.ndarray, feature_type: FeatureType) -> np.ndarray:
+    if feature_type in {"binary", "categorical", "text"}:
+        return np.asarray([_category_token(value)[0] == "missing" for value in values], dtype=bool)
+    return _missing_mask(values)
 
 
 def _benjamini_hochberg(p_values: Sequence[float]) -> tuple[float, ...]:
@@ -392,9 +474,7 @@ def _detected_status(bucket: SeverityBucket) -> ShiftStatus:
 
 
 def _score_from_p_effect(p_value: float, effect_size: float, effect_scale: float) -> float:
-    p_signal = _clip01((0.05 - p_value) / 0.05) if p_value > 1e-6 else 1.0
-    effect_signal = _clip01(abs(effect_size) / max(effect_scale, 1e-12))
-    return _clip01(0.35 * p_signal + 0.65 * effect_signal)
+    return ShiftComponent.heuristic_score(p_value, effect_size, effect_scale)
 
 
 def _weighted_effective_n(weights: np.ndarray | None, n_rows: int) -> float:
@@ -477,8 +557,8 @@ def _univariate_detectors(
     missing_raw: list[tuple[str, FeatureType, float, float, float, str, tuple[str, ...]]] = []
 
     for idx, (name, feature_type) in enumerate(zip(names, types, strict=True)):
-        ref_col = reference[:, idx]
-        cur_col = current[:, idx]
+        ref_col = _column_as_object(reference, idx)
+        cur_col = _column_as_object(current, idx)
         if feature_type in {"numeric", "embedding"}:
             ref_numeric = _numeric_column(ref_col)
             cur_numeric = _numeric_column(cur_col)
@@ -497,8 +577,8 @@ def _univariate_detectors(
             examples = _top_category_changes(ref_col, cur_col)
         raw.append((name, feature_type, statistic, p_value, effect, direction, examples))
 
-        ref_missing = _missing_mask(ref_col).astype(float)
-        cur_missing = _missing_mask(cur_col).astype(float)
+        ref_missing = _feature_missing_mask(ref_col, feature_type).astype(float)
+        cur_missing = _feature_missing_mask(cur_col, feature_type).astype(float)
         missing_delta = abs(float(np.mean(cur_missing) - np.mean(ref_missing)))
         if missing_delta > 0.0:
             statistic, p_value, _ = _categorical_test(ref_missing, cur_missing)
@@ -549,7 +629,7 @@ def _univariate_detectors(
         severity_bucket=bucket,
         q_value=min_q,
         effect_size=feature_burden,
-        power=0.80 if reference.shape[0] >= 100 and current.shape[0] >= 100 else 0.45,
+        power=None,
         notes=(
             f"{len(shifted)} of {len(evidence)} feature or missingness diagnostics shifted",
             "feature-wise q-values use benjamini_hochberg",
@@ -566,7 +646,10 @@ def _univariate_detectors(
         calibrated_threshold=0.30,
         operating_characteristic_key=key,
         implicated_features=tuple(item.name for item in shifted[:12]),
-        limitations=("misses_dependence_shift_without_multivariate_layers",),
+        limitations=(
+            "misses_dependence_shift_without_multivariate_layers",
+            "categorical_chi_square_assumes_independent_samples_and_adequate_expected_counts",
+        ),
     )
     features = tuple(
         FeatureShiftDiagnostic(
@@ -591,39 +674,99 @@ def _univariate_detectors(
 
 
 def _mode_label(values: np.ndarray) -> str:
-    counts: dict[str, int] = {}
-    for value in values:
-        key = _category_key(value)
-        counts[key] = counts.get(key, 0) + 1
+    counts = Counter(_category_token(value) for value in values)
     if not counts:
         return "<none>"
-    return max(counts.items(), key=lambda item: item[1])[0]
+    return _category_display(max(counts.items(), key=lambda item: item[1])[0])
 
 
 def _top_category_changes(reference: np.ndarray, current: np.ndarray) -> tuple[str, ...]:
-    ref_keys = np.asarray([_category_key(value) for value in reference], dtype=object)
-    cur_keys = np.asarray([_category_key(value) for value in current], dtype=object)
-    categories = tuple(dict.fromkeys([*ref_keys.tolist(), *cur_keys.tolist()]))
+    ref_keys = Counter(_category_token(value) for value in reference)
+    cur_keys = Counter(_category_token(value) for value in current)
+    categories = tuple(dict.fromkeys([*ref_keys, *cur_keys]))
     changes: list[tuple[float, str]] = []
     for category in categories:
-        ref_share = float(np.mean(ref_keys == category))
-        cur_share = float(np.mean(cur_keys == category))
+        ref_share = ref_keys[category] / max(len(reference), 1)
+        cur_share = cur_keys[category] / max(len(current), 1)
         delta = cur_share - ref_share
         if abs(delta) >= 0.02:
-            changes.append((abs(delta), f"{category}: {ref_share:.3f}->{cur_share:.3f}"))
+            changes.append(
+                (abs(delta), f"{_category_display(category)}: {ref_share:.3f}->{cur_share:.3f}")
+            )
     return tuple(item[1] for item in sorted(changes, reverse=True)[:4])
 
 
-def _encoded_matrix(data: ShiftDiagnosticInput) -> tuple[np.ndarray, np.ndarray]:
+def _encoded_matrix(
+    data: ShiftDiagnosticInput,
+    *,
+    reference_indices: np.ndarray | slice = slice(None),
+    current_indices: np.ndarray | slice = slice(None),
+    max_encoded_bytes: int | None = None,
+    feature_columns_out: list[str] | None = None,
+    encoding_summary: dict[str, Any] | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
     reference = _as_2d_object(data.reference_features, "reference_features")
     current = _as_2d_object(data.current_features, "current_features")
+    selected_reference = (
+        len(range(*reference_indices.indices(reference.shape[0])))
+        if isinstance(reference_indices, slice)
+        else len(reference_indices)
+    )
+    selected_current = (
+        len(range(*current_indices.indices(current.shape[0])))
+        if isinstance(current_indices, slice)
+        else len(current_indices)
+    )
     types = _infer_feature_types(data)
-    ref_cols: list[np.ndarray] = []
-    cur_cols: list[np.ndarray] = []
+    names = _feature_names(data)
+    numeric_types = {"numeric", "embedding"}
+    # Reserve numeric value/missingness and categorical missingness columns.
+    # The exact category dimension is then counted, with early refusal before
+    # either encoded matrix is allocated.
+    column_count = sum(2 if kind in numeric_types else 1 for kind in types)
+    bytes_per_column = (selected_reference + selected_current) * np.dtype(float).itemsize
+
+    def check_capacity(count: int) -> None:
+        required = count * bytes_per_column
+        if max_encoded_bytes is not None and required > max_encoded_bytes:
+            raise ValueError(
+                f"encoded_matrix_exceeds_limit: requires at least {required} bytes, "
+                f"allowed {max_encoded_bytes}"
+            )
+
+    check_capacity(column_count)
+    categorical_tokens: dict[int, tuple[tuple[str, str], ...]] = {}
+    categorical_summary: list[dict[str, Any]] = []
     for idx, feature_type in enumerate(types):
-        ref_col = reference[:, idx]
-        cur_col = current[:, idx]
-        if feature_type in {"numeric", "binary", "embedding"}:
+        if feature_type in numeric_types:
+            continue
+        flags: dict[tuple[str, str], int] = {}
+        for window_flag, window in ((1, reference), (2, current)):
+            for value in _column_as_object(window, idx):
+                token = _category_token(value)
+                previous = flags.get(token, 0)
+                if not previous:
+                    check_capacity(column_count + len(flags) + 1)
+                flags[token] = previous | window_flag
+        tokens = tuple(sorted(flags))
+        column_count += len(tokens)
+        categorical_tokens[idx] = tokens
+        categorical_summary.append(
+            {
+                "feature_name": names[idx],
+                "pooled_levels": len(tokens),
+                "current_only_levels": sum(flag == 2 for flag in flags.values()),
+                "reference_only_levels": sum(flag == 1 for flag in flags.values()),
+            }
+        )
+    encoded_bytes = column_count * bytes_per_column
+    ref_encoded = np.zeros((selected_reference, column_count), dtype=float)
+    cur_encoded = np.zeros((selected_current, column_count), dtype=float)
+    offset = 0
+    for idx, feature_type in enumerate(types):
+        ref_col = _column_as_object(reference, idx)
+        cur_col = _column_as_object(current, idx)
+        if feature_type in numeric_types:
             ref_num = _numeric_column(ref_col)
             cur_num = _numeric_column(cur_col)
             combined = np.concatenate([ref_num, cur_num])
@@ -635,24 +778,35 @@ def _encoded_matrix(data: ShiftDiagnosticInput) -> tuple[np.ndarray, np.ndarray]
             if scale <= 1e-9:
                 scale = 1.0
             center = float(np.mean(np.concatenate([ref_filled, cur_filled])))
-            ref_cols.append(((ref_filled - center) / scale)[:, None])
-            cur_cols.append(((cur_filled - center) / scale)[:, None])
+            ref_encoded[:, offset] = (ref_filled[reference_indices] - center) / scale
+            cur_encoded[:, offset] = (cur_filled[current_indices] - center) / scale
+            ref_encoded[:, offset + 1] = _missing_mask(ref_col[reference_indices])
+            cur_encoded[:, offset + 1] = _missing_mask(cur_col[current_indices])
+            width = 2
         else:
-            ref_keys = np.asarray([_category_key(value) for value in ref_col], dtype=object)
-            cur_keys = np.asarray([_category_key(value) for value in cur_col], dtype=object)
-            ref_counts = {key: int(np.sum(ref_keys == key)) for key in np.unique(ref_keys)}
-            ref_total = max(float(ref_keys.size), 1.0)
-            encoded_ref = np.asarray([ref_counts.get(key, 0) / ref_total for key in ref_keys])
-            encoded_cur = np.asarray([ref_counts.get(key, 0) / ref_total for key in cur_keys])
-            scale = float(np.std(np.concatenate([encoded_ref, encoded_cur])))
-            if scale <= 1e-9:
-                scale = 1.0
-            center = float(np.mean(np.concatenate([encoded_ref, encoded_cur])))
-            ref_cols.append(((encoded_ref - center) / scale)[:, None])
-            cur_cols.append(((encoded_cur - center) / scale)[:, None])
-        ref_cols.append(_missing_mask(ref_col).astype(float)[:, None])
-        cur_cols.append(_missing_mask(cur_col).astype(float)[:, None])
-    return np.hstack(ref_cols), np.hstack(cur_cols)
+            tokens = categorical_tokens[idx]
+            lookup = {token: position for position, token in enumerate(tokens)}
+            width = len(tokens) + 1
+            for output, selected in (
+                (ref_encoded, ref_col[reference_indices]),
+                (cur_encoded, cur_col[current_indices]),
+            ):
+                for row, value in enumerate(selected):
+                    token = _category_token(value)
+                    output[row, offset + lookup[token]] = 1.0
+                    output[row, offset + width - 1] = float(token[0] == "missing")
+        if feature_columns_out is not None:
+            feature_columns_out.extend([names[idx]] * width)
+        offset += width
+    if encoding_summary is not None:
+        encoding_summary.update(
+            algorithm_version="pooled_unlabeled_identity_one_hot.v1",
+            fit_scope="complete_pooled_windows_without_window_labels",
+            encoded_columns=column_count,
+            combined_encoded_output_bytes=encoded_bytes,
+            categorical_features=categorical_summary,
+        )
+    return ref_encoded, cur_encoded
 
 
 def _mmd_detector(
@@ -661,36 +815,84 @@ def _mmd_detector(
     *,
     permutations: int,
     random_state: int,
-) -> tuple[ShiftComponent, DetectorResult]:
-    reference, current = _encoded_matrix(data)
+    max_rows: int | None,
+    max_encoded_bytes: int | None,
+    max_pairwise_bytes: int | None,
+) -> tuple[ShiftComponent, DetectorResult, dict[str, Any]]:
+    reference_rows = _as_2d_object(data.reference_features, "reference_features").shape[0]
+    current_rows = _as_2d_object(data.current_features, "current_features").shape[0]
     rng = np.random.default_rng(random_state)
-    max_rows = 256
-    if reference.shape[0] > max_rows:
-        reference = reference[rng.choice(reference.shape[0], size=max_rows, replace=False)]
-    if current.shape[0] > max_rows:
-        current = current[rng.choice(current.shape[0], size=max_rows, replace=False)]
-    statistic = _mmd2_biased(reference, current)
-    p_value = 1.0
+    reference_indices: np.ndarray | slice = slice(None)
+    current_indices: np.ndarray | slice = slice(None)
+    if max_rows is not None and reference_rows > max_rows:
+        reference_indices = rng.choice(reference_rows, size=max_rows, replace=False)
+    if max_rows is not None and current_rows > max_rows:
+        current_indices = rng.choice(current_rows, size=max_rows, replace=False)
+    selected_reference = (
+        reference_rows if isinstance(reference_indices, slice) else len(reference_indices)
+    )
+    selected_current = current_rows if isinstance(current_indices, slice) else len(current_indices)
+    distance_matrix_bytes = (selected_reference + selected_current) ** 2 * 8
+    if max_pairwise_bytes is not None and distance_matrix_bytes > max_pairwise_bytes:
+        raise ValueError(
+            f"mmd_distance_matrix_exceeds_limit: requires {distance_matrix_bytes} bytes, "
+            f"allowed {max_pairwise_bytes}"
+        )
+    # The representation is fitted on the pooled feature values without
+    # window labels. Only the selected rows enter the MMD matrices.
+    encoding: dict[str, Any] = {}
+    reference, current = _encoded_matrix(
+        data,
+        reference_indices=reference_indices,
+        current_indices=current_indices,
+        max_encoded_bytes=max_encoded_bytes,
+        encoding_summary=encoding,
+    )
+    sampled = reference.shape[0] != reference_rows or current.shape[0] != current_rows
+    coverage = {
+        "algorithm_version": "rbf_mmd_pooled_one_hot_sample_scope.v3",
+        "numpy_version": np.__version__,
+        "input_reference_rows": reference_rows,
+        "input_current_rows": current_rows,
+        "evaluated_reference_rows": int(reference.shape[0]),
+        "evaluated_current_rows": int(current.shape[0]),
+        "max_rows_per_window": max_rows,
+        "permutations_requested": permutations,
+        "selection": "uniform_without_replacement" if sampled else "all_rows",
+        "random_state": random_state,
+        "normalization_scope": "complete_input_windows",
+        "regime_key_feature_statistics_scope": "complete_input_windows",
+        "encoding": encoding,
+        "distance_matrix_bytes": distance_matrix_bytes,
+        "distance_matrix_limit_bytes": max_pairwise_bytes,
+        "distance_matrix_limit_scope": "single_distance_matrix_only",
+        "encoded_matrix_limit_bytes": max_encoded_bytes,
+        "encoded_matrix_limit_scope": "combined_encoded_outputs_only",
+        "limitation": "sample_may_omit_rare_subgroups" if sampled else None,
+    }
+    kernel = _mmd_kernel(reference, current)
+    n_reference = reference.shape[0]
+    reference_positions = np.arange(n_reference)
+    current_positions = np.arange(n_reference, n_reference + current.shape[0])
+    statistic = _mmd_from_kernel(kernel, reference_positions, current_positions)
+    p_value: float | None = None
     if permutations > 0:
-        combined = np.vstack([reference, current])
-        n_reference = reference.shape[0]
         exceed = 1
         for _ in range(int(permutations)):
-            order = rng.permutation(combined.shape[0])
-            perm_ref = combined[order[:n_reference]]
-            perm_cur = combined[order[n_reference:]]
-            if _mmd2_biased(perm_ref, perm_cur) >= statistic:
+            order = rng.permutation(kernel.shape[0])
+            if _mmd_from_kernel(kernel, order[:n_reference], order[n_reference:]) >= statistic:
                 exceed += 1
         p_value = exceed / float(permutations + 1)
-    score = _score_from_p_effect(p_value, statistic, 0.05)
+    coverage["permutations"] = permutations if p_value is not None else 0
+    score = _score_from_p_effect(p_value, statistic, 0.05) if p_value is not None else None
     bucket = _severity_bucket(score)
     component = ShiftComponent(
-        status=_detected_status(bucket),
+        status=_detected_status(bucket) if p_value is not None else "insufficient_power",
         severity_score=score,
         severity_bucket=bucket,
         p_value=p_value,
         effect_size=statistic,
-        power=0.75 if min(reference.shape[0], current.shape[0]) >= 100 else 0.40,
+        power=None,
         notes=("rbf_mmd_on_mixed_type_encoded_features",),
     )
     detector = DetectorResult(
@@ -701,33 +903,64 @@ def _mmd_detector(
         p_value=p_value,
         effect_size=statistic,
         null_percentile=score,
-        calibrated_threshold=0.30,
+        calibrated_threshold=0.30 if p_value is not None else None,
         operating_characteristic_key=key,
-        limitations=("kernel_bandwidth_uses_median_heuristic",),
+        limitations=("kernel_bandwidth_uses_median_heuristic",)
+        + (("mmd_no_permutation_calibration",) if permutations == 0 else ())
+        + (
+            ("sample_may_omit_rare_subgroups", "sample_specific_calibration_not_established")
+            if sampled
+            else ()
+        ),
     )
-    return component, detector
+    return component, detector, coverage
 
 
 def _mmd2_biased(reference: np.ndarray, current: np.ndarray) -> float:
-    combined = np.vstack([reference, current])
-    if combined.shape[0] < 2:
+    """Compute the same full-sample RBF statistic used by the detector."""
+    if reference.shape[0] + current.shape[0] < 2:
         return 0.0
-    diffs = combined[:, None, :] - combined[None, :, :]
-    distances = np.sum(diffs * diffs, axis=2)
+    kernel = _mmd_kernel(reference, current)
+    return _mmd_from_kernel(
+        kernel,
+        np.arange(reference.shape[0]),
+        np.arange(reference.shape[0], reference.shape[0] + current.shape[0]),
+    )
+
+
+def _mmd_kernel(reference: np.ndarray, current: np.ndarray) -> np.ndarray:
+    """Compute the permutation-invariant kernel once from the complete selected windows."""
+    combined = np.vstack([reference, current])
+    distances = _squared_distances(combined, combined)
     nonzero = distances[distances > 1e-12]
     bandwidth = float(np.median(nonzero)) if nonzero.size else 1.0
     if bandwidth <= 1e-12:
         bandwidth = 1.0
     gamma = 1.0 / (2.0 * bandwidth)
-    kxx = np.exp(-gamma * _squared_distances(reference, reference))
-    kyy = np.exp(-gamma * _squared_distances(current, current))
-    kxy = np.exp(-gamma * _squared_distances(reference, current))
-    return max(float(np.mean(kxx) + np.mean(kyy) - 2.0 * np.mean(kxy)), 0.0)
+    # Reuse the same full distance matrix, including for the median bandwidth.
+    # Do not use dot-product distance identities, which lose small differences
+    # between vectors with large, nearly equal components.
+    np.multiply(distances, -gamma, out=distances)
+    np.exp(distances, out=distances)
+    return distances
+
+
+def _mmd_from_kernel(
+    kernel: np.ndarray, reference_positions: np.ndarray, current_positions: np.ndarray
+) -> float:
+    reference_mean = float(np.mean(kernel[np.ix_(reference_positions, reference_positions)]))
+    current_mean = float(np.mean(kernel[np.ix_(current_positions, current_positions)]))
+    cross_mean = float(np.mean(kernel[np.ix_(reference_positions, current_positions)]))
+    return max(reference_mean + current_mean - 2.0 * cross_mean, 0.0)
 
 
 def _squared_distances(left: np.ndarray, right: np.ndarray) -> np.ndarray:
-    diff = left[:, None, :] - right[None, :, :]
-    return np.sum(diff * diff, axis=2)
+    distances = np.empty((left.shape[0], right.shape[0]), dtype=float)
+    for index, row in enumerate(left):
+        difference = right - row
+        np.square(difference, out=difference)
+        distances[index] = np.sum(difference, axis=1)
+    return distances
 
 
 def _c2st_detector(
@@ -735,38 +968,49 @@ def _c2st_detector(
     key: str,
     *,
     random_state: int,
+    max_encoded_bytes: int | None,
+    test_fraction: float,
 ) -> tuple[ShiftComponent, DetectorResult, C2STEvidence]:
-    reference, current = _encoded_matrix(data)
-    names = _feature_names(data)
-    feature_columns = tuple(name for name in names for _ in (0, 1))
-    if reference.shape == current.shape and np.allclose(reference, current, equal_nan=True):
+    feature_columns: list[str] = []
+    encoding: dict[str, Any] = {}
+    reference, current = _encoded_matrix(
+        data,
+        max_encoded_bytes=max_encoded_bytes,
+        feature_columns_out=feature_columns,
+        encoding_summary=encoding,
+    )
+    if reference.shape == current.shape and np.array_equal(
+        data.reference_features, data.current_features
+    ):
         evidence = C2STEvidence(
-            auc=0.5,
-            p_value=1.0,
+            auc=None,
+            p_value=None,
             severity_score=0.0,
             feature_importance={},
             reference_density_ratio=np.ones(reference.shape[0], dtype=float),
+            ratio_origin="identical_raw_windows",
+            encoding_summary=encoding,
         )
         component = ShiftComponent(
             status="not_detected",
             severity_score=0.0,
             severity_bucket="none",
-            p_value=1.0,
+            p_value=None,
             effect_size=0.0,
-            power=0.45 if min(reference.shape[0], current.shape[0]) < 100 else 0.80,
-            notes=("classifier_two_sample_skipped_for_identical_encoded_windows",),
+            power=None,
+            notes=("classifier_two_sample_skipped_for_identical_raw_windows",),
         )
         detector = DetectorResult(
             detector_name="domain_classifier_two_sample",
             detector_family="classifier_two_sample",
             data_view="encoded_features",
-            statistic=0.5,
-            p_value=1.0,
+            statistic=None,
+            p_value=None,
             effect_size=0.0,
             null_percentile=0.0,
             calibrated_threshold=0.30,
             operating_characteristic_key=key,
-            limitations=("identical_encoded_windows",),
+            limitations=("identical_raw_windows_classifier_not_run",),
         )
         return component, detector, evidence
     x = np.vstack([reference, current])
@@ -779,12 +1023,18 @@ def _c2st_detector(
         from sklearn.metrics import roc_auc_score
         from sklearn.model_selection import StratifiedShuffleSplit
 
-        split = StratifiedShuffleSplit(n_splits=1, test_size=0.35, random_state=random_state)
+        split = StratifiedShuffleSplit(
+            n_splits=1, test_size=test_fraction, random_state=random_state
+        )
         train_idx, test_idx = next(split.split(x, y))
         model = LogisticRegression(max_iter=1000, solver="lbfgs")
         model.fit(x[train_idx], y[train_idx])
         probabilities = model.predict_proba(x)[:, 1]
         auc = float(roc_auc_score(y[test_idx], probabilities[test_idx]))
+        holdout_reference_rows = int(np.count_nonzero(y[test_idx] == 0))
+        holdout_current_rows = int(np.count_nonzero(y[test_idx] == 1))
+        if not holdout_reference_rows or not holdout_current_rows:
+            raise ValueError("classifier holdout must include both windows")
         coefs = np.abs(np.ravel(model.coef_))
         for name, coef in zip(feature_columns, coefs, strict=False):
             importances[name] = importances.get(name, 0.0) + float(coef)
@@ -792,20 +1042,35 @@ def _c2st_detector(
         if total > 0.0:
             importances = {key_: value / total for key_, value in importances.items()}
     except Exception:
-        mean_diff = np.mean(current, axis=0) - np.mean(reference, axis=0)
-        norm = float(np.linalg.norm(mean_diff) / max(sqrt(reference.shape[1]), 1.0))
-        auc = 0.5 + 0.5 * np.tanh(norm / 2.0)
-        probabilities = None
-        abs_diff = np.abs(mean_diff)
-        total = float(np.sum(abs_diff))
-        if total > 0.0:
-            for name, value in zip(feature_columns, abs_diff, strict=False):
-                importances[name] = importances.get(name, 0.0) + float(value / total)
+        # A mean-difference heuristic is not a classifier AUC or a valid
+        # density ratio. Keep independent detectors available with this gap.
+        evidence = C2STEvidence(
+            auc=None,
+            p_value=None,
+            severity_score=0.0,
+            feature_importance={},
+            reference_density_ratio=None,
+            encoding_summary=encoding,
+        )
+        component = ShiftComponent(
+            status="insufficient_power",
+            severity_score=None,
+            severity_bucket="unassessable",
+            notes=("classifier_two_sample_backend_unavailable_or_failed",),
+        )
+        detector = DetectorResult(
+            detector_name="domain_classifier_two_sample",
+            detector_family="classifier_two_sample",
+            data_view="encoded_features",
+            operating_characteristic_key=key,
+            limitations=("classifier_two_sample_backend_unavailable_or_failed",),
+        )
+        return component, detector, evidence
 
     auc = max(auc, 1.0 - auc)
     se = sqrt(
-        (reference.shape[0] + current.shape[0] + 1.0)
-        / (12.0 * reference.shape[0] * current.shape[0])
+        (holdout_reference_rows + holdout_current_rows + 1.0)
+        / (12.0 * holdout_reference_rows * holdout_current_rows)
     )
     p_value = _normal_two_sided_p((auc - 0.5) / max(se, 1e-12))
     score = _score_from_p_effect(p_value, abs(auc - 0.5), 0.18)
@@ -821,6 +1086,10 @@ def _c2st_detector(
         severity_score=score,
         feature_importance=importances,
         reference_density_ratio=density_ratio,
+        holdout_reference_rows=holdout_reference_rows,
+        holdout_current_rows=holdout_current_rows,
+        ratio_origin="classifier_fit" if density_ratio is not None else "unavailable",
+        encoding_summary=encoding,
     )
     detector = DetectorResult(
         detector_name="domain_classifier_two_sample",
@@ -841,7 +1110,14 @@ def _c2st_detector(
             )[:8]
             if importances[name] > 0.0
         ),
-        limitations=("domain_separability_can_be_benign_without_performance_degradation",),
+        limitations=(
+            "domain_separability_can_be_benign_without_performance_degradation",
+            "single_stratified_holdout",
+            "density_ratio_predictions_include_classifier_training_rows",
+            "auc_normal_approximation_not_calibrated_for_ties_or_dependence",
+            "pooled_unlabeled_encoding_is_transductive",
+            "holdout_only_categories_have_no_fitted_classifier_weight",
+        ),
     )
     component = ShiftComponent(
         status=_detected_status(bucket),
@@ -849,8 +1125,8 @@ def _c2st_detector(
         severity_bucket=bucket,
         p_value=p_value,
         effect_size=auc - 0.5,
-        power=0.80 if min(reference.shape[0], current.shape[0]) >= 100 else 0.45,
-        notes=("classifier_two_sample_auc_is_cross_validated_when_sklearn_available",),
+        power=None,
+        notes=("classifier_two_sample_auc_from_single_stratified_holdout",),
     )
     return component, detector, evidence
 
@@ -866,9 +1142,9 @@ def _support_detector(
     row_out = np.zeros(current.shape[0], dtype=bool)
     cat_indices: list[int] = []
     for idx, feature_type in enumerate(types):
-        ref_col = reference[:, idx]
-        cur_col = current[:, idx]
-        if feature_type in {"numeric", "binary", "embedding"}:
+        ref_col = _column_as_object(reference, idx)
+        cur_col = _column_as_object(current, idx)
+        if feature_type in {"numeric", "embedding"}:
             ref_num = _numeric_column(ref_col)
             cur_num = _numeric_column(cur_col)
             finite = ref_num[np.isfinite(ref_num)]
@@ -876,15 +1152,16 @@ def _support_detector(
                 lower, upper = float(np.min(finite)), float(np.max(finite))
                 row_out |= np.isfinite(cur_num) & ((cur_num < lower) | (cur_num > upper))
         else:
-            ref_categories = {_category_key(value) for value in ref_col}
-            row_out |= np.asarray([_category_key(value) not in ref_categories for value in cur_col])
+            ref_categories = {_category_token(value) for value in ref_col}
+            row_out |= np.asarray(
+                [_category_token(value) not in ref_categories for value in cur_col]
+            )
             cat_indices.append(idx)
 
     rare_combination_rate = 0.0
     if cat_indices:
-        selected = cat_indices[:5]
-        ref_combos = {tuple(_category_key(row[idx]) for idx in selected) for row in reference}
-        cur_combos = [tuple(_category_key(row[idx]) for idx in selected) for row in current]
+        ref_combos = {tuple(_category_token(row[idx]) for idx in cat_indices) for row in reference}
+        cur_combos = [tuple(_category_token(row[idx]) for idx in cat_indices) for row in current]
         rare_combination_rate = float(np.mean([combo not in ref_combos for combo in cur_combos]))
 
     ess_ratio: float | None = None
@@ -917,7 +1194,7 @@ def _support_detector(
         severity_score=score,
         severity_bucket=bucket,
         effect_size=out_fraction,
-        power=0.75 if current.shape[0] >= 100 else 0.40,
+        power=None,
         notes=(
             f"out_of_support_fraction={out_fraction:.4f}",
             f"rare_combination_rate={rare_combination_rate:.4f}",
@@ -935,6 +1212,7 @@ def _support_detector(
         limitations=(
             "density_ratio_ess_uses_domain_classifier_weights_when_available",
             "support_uses_numeric_ranges_and_categorical_novelty",
+            "rare_combination_evidence_uses_all_categorical_features",
         ),
     )
     return component, detector, evidence
@@ -966,7 +1244,7 @@ def _prediction_output_detector(
         severity_bucket=bucket,
         p_value=p_value,
         effect_size=effect,
-        power=0.80 if min(ref.size, cur.size) >= 100 else 0.45,
+        power=None,
         notes=(f"prediction_mean {np.nanmean(ref):.4g} -> {np.nanmean(cur):.4g}",),
     )
     detector = DetectorResult(
@@ -1014,7 +1292,7 @@ def _label_prior_detector(
         severity_bucket=bucket,
         p_value=p_value,
         effect_size=abs(delta),
-        power=0.80 if min(ref.size, cur.size) >= 100 else 0.45,
+        power=None,
         notes=(f"label_prevalence {ref_mean:.4g} -> {cur_mean:.4g}",),
     )
     detector = DetectorResult(
@@ -1068,10 +1346,22 @@ def _concept_detector(
         data.task_type, np.asarray(cur_y, dtype=float), np.asarray(cur_pred, dtype=float)
     )
     weights = c2st.reference_density_ratio
-    if weights is None or weights.shape[0] != ref_loss.shape[0]:
-        weights = np.ones_like(ref_loss)
+    if (
+        weights is None
+        or weights.shape[0] != ref_loss.shape[0]
+        or not np.all(np.isfinite(weights))
+        or np.any(weights <= 0.0)
+    ):
+        return (
+            ShiftComponent(
+                status="insufficient_power",
+                severity_score=None,
+                severity_bucket="unassessable",
+                notes=("concept_shift_requires_valid_reference_density_ratio",),
+            ),
+            None,
+        )
     weights = np.asarray(weights, dtype=float)
-    weights = np.where(np.isfinite(weights) & (weights > 0.0), weights, 1.0)
     expected_loss = float(np.sum(weights * ref_loss) / max(float(np.sum(weights)), 1e-12))
     observed_loss = float(np.mean(cur_loss))
     delta = observed_loss - expected_loss
@@ -1080,8 +1370,11 @@ def _concept_detector(
     p_value = _normal_two_sided_p(delta / max(se, 1e-12))
     score = _score_from_p_effect(p_value, max(delta, 0.0), 0.10)
     bucket = _severity_bucket(score)
+    # A loss increase may follow a changed predictor or an invalid density
+    # ratio. This input does not bind the same model and a verified alignment,
+    # so the high-severity observation supports suspicion only.
     status: ShiftStatus = (
-        "confirmed" if bucket in {"high", "severe"} and delta > 0.0 else _detected_status(bucket)
+        "suspected" if bucket in {"high", "severe"} and delta > 0.0 else _detected_status(bucket)
     )
     component = ShiftComponent(
         status=status,
@@ -1089,10 +1382,11 @@ def _concept_detector(
         severity_bucket=bucket,
         p_value=p_value,
         effect_size=max(delta, 0.0),
-        power=0.80 if min(ref_loss.size, cur_loss.size) >= 100 else 0.45,
+        power=None,
         notes=(
             f"reweighted_reference_loss={expected_loss:.4g}",
             f"current_loss={observed_loss:.4g}",
+            "concept_confirmation_requires_bound_model_and_verified_reweighting",
         ),
     )
     detector = DetectorResult(
@@ -1126,11 +1420,13 @@ def _harmful_shift_component(
     support_shift: ShiftComponent,
     concept_shift: ShiftComponent,
     marginal_shift: ShiftComponent,
+    multivariate_shift: ShiftComponent,
 ) -> ShiftComponent:
     scores = [
         _safe_float(prediction_shift.severity_score),
         _safe_float(support_shift.severity_score),
         _safe_float(marginal_shift.severity_score) * 0.6,
+        _safe_float(multivariate_shift.severity_score) * 0.6,
     ]
     if concept_shift.status == "confirmed":
         scores.append(1.0)
@@ -1157,26 +1453,23 @@ def _subgroup_diagnostics(
     for group_name, ref_values in data.reference_subgroups.items():
         if group_name not in data.current_subgroups:
             continue
-        ref = np.asarray([_category_key(value) for value in np.asarray(ref_values, dtype=object)])
-        cur = np.asarray(
-            [
-                _category_key(value)
-                for value in np.asarray(data.current_subgroups[group_name], dtype=object)
-            ]
-        )
-        _, p_value, tv = _categorical_test(ref, cur)
+        ref_values_array = np.asarray(ref_values, dtype=object)
+        cur_values_array = np.asarray(data.current_subgroups[group_name], dtype=object)
+        ref = Counter(_category_token(value) for value in ref_values_array)
+        cur = Counter(_category_token(value) for value in cur_values_array)
+        _, p_value, tv = _categorical_test(ref_values_array, cur_values_array)
         score = _score_from_p_effect(p_value, tv, 0.20)
         bucket = _severity_bucket(score)
-        categories = tuple(dict.fromkeys([*ref.tolist(), *cur.tolist()]))
+        categories = tuple(dict.fromkeys([*ref, *cur]))
         top_changes = []
         for category in categories:
-            ref_share = float(np.mean(ref == category))
-            cur_share = float(np.mean(cur == category))
+            ref_share = ref[category] / max(len(ref_values_array), 1)
+            cur_share = cur[category] / max(len(cur_values_array), 1)
             delta = cur_share - ref_share
             if abs(delta) >= 0.03:
                 top_changes.append(
                     {
-                        "value": category,
+                        "value": _category_display(category),
                         "reference_share": ref_share,
                         "current_share": cur_share,
                         "delta": delta,
@@ -1191,7 +1484,8 @@ def _subgroup_diagnostics(
                 "p_value": p_value,
                 "effect_size": tv,
                 "top_changes": top_changes,
-                "power": 0.80 if min(ref.size, cur.size) >= 100 else 0.40,
+                "power": None,
+                "power_evidence": "not_established",
             }
         )
         if bucket in {"moderate", "high", "severe"}:
@@ -1207,58 +1501,34 @@ def _subgroup_diagnostics(
                     calibrated_threshold=0.30,
                     operating_characteristic_key=key,
                     implicated_subgroups=(group_name,),
-                    limitations=("small_subgroup_power_is_reported_not_silently_green",),
+                    limitations=(
+                        "small_subgroup_power_is_reported_not_silently_green",
+                        "categorical_chi_square_assumes_independent_samples_and_adequate_expected_counts",
+                    ),
                 )
             )
     return tuple(diagnostics), tuple(detectors)
 
 
-def _power_status(data: ShiftDiagnosticInput) -> Literal["sufficient", "insufficient", "unknown"]:
+def _sample_count_heuristic(data: ShiftDiagnosticInput) -> tuple[int, bool]:
     n_reference = _as_2d_object(data.reference_features, "reference_features").shape[0]
     n_current = _as_2d_object(data.current_features, "current_features").shape[0]
-    min_n = 80
-    if data.modality == "sparse_survey":
-        min_n = 150
-    if data.modality == "longitudinal_panel":
-        min_n = 100
-    return "sufficient" if min(n_reference, n_current) >= min_n else "insufficient"
+    threshold = (
+        150
+        if data.modality == "sparse_survey"
+        else 100
+        if data.modality == "longitudinal_panel"
+        else 80
+    )
+    return threshold, min(n_reference, n_current) >= threshold
 
 
-def _global_verdict(
-    *,
-    power_status: Literal["sufficient", "insufficient", "unknown"],
-    schema_shift: ShiftComponent,
-    marginal_shift: ShiftComponent,
-    support_shift: ShiftComponent,
-    label_prior_shift: ShiftComponent,
-    concept_shift: ShiftComponent,
-) -> ShiftGlobalVerdict:
-    if schema_shift.severity_bucket in {"high", "severe"}:
-        return "schema_shift"
-    concept_material = concept_shift.status == "confirmed"
-    marginal_material = marginal_shift.severity_bucket in {"moderate", "high", "severe"}
-    support_material = support_shift.severity_bucket in {"moderate", "high", "severe"}
-    if concept_material and (marginal_material or support_material):
-        return "mixed_shift"
-    if concept_material:
-        return "concept_shift"
-    if support_material and marginal_material:
-        return "mixed_shift"
-    if support_material:
-        return "support_shift"
-    if label_prior_shift.severity_bucket in {"high", "severe"}:
-        return "label_prior_shift"
-    if marginal_material:
-        return "marginal_shift"
-    if power_status == "insufficient":
-        return "insufficient_power"
-    return "no_shift_detected"
-
-
-def _component_max(left: ShiftComponent, right: ShiftComponent) -> ShiftComponent:
-    left_score = _safe_float(left.severity_score)
-    right_score = _safe_float(right.severity_score)
-    return left if left_score >= right_score else right
+def _power_status() -> Literal["sufficient", "insufficient", "unknown"]:
+    # The current producer has no resolved and independently verified operating
+    # characteristic record for the requested test, effect and population.
+    # In the legacy readiness lattice, insufficient means the required proof
+    # of power is insufficient; it is not a measured numeric power value.
+    return "insufficient"
 
 
 def _readiness_reasons_and_actions(
@@ -1279,12 +1549,17 @@ def _readiness_reasons_and_actions(
     if report_like.marginal_shift.severity_bucket in {"moderate", "high", "severe"}:
         reasons.append(f"marginal_shift_{report_like.marginal_shift.severity_bucket}")
         actions.append("review_top_shifted_features_and_cohorts")
+    if report_like.multivariate_shift.severity_bucket in {"moderate", "high", "severe"}:
+        reasons.append(
+            f"multivariate_shift_suspected_{report_like.multivariate_shift.severity_bucket}"
+        )
+        actions.append("investigate_joint_distribution_and_validate_detector")
     if report_like.label_prior_shift.severity_bucket in {"high", "severe"}:
         reasons.append("label_prior_shift_high_or_severe")
         actions.append("check_prevalence_and_threshold_policy")
     if report_like.power_status == "insufficient":
-        reasons.append("insufficient_power_for_declared_mde")
-        actions.append("collect_more_current_window_data_or_pool_windows")
+        reasons.append("power_not_established_for_declared_regime")
+        actions.append("independently_calibrate_power_for_declared_regime")
     if not reasons:
         reasons.append("no_material_shift_detected_with_power_statement")
         actions.append("continue_normal_monitoring")
@@ -1313,6 +1588,8 @@ def _key(
     family: DetectorFamily,
     *,
     reference_comparison_type: ReferenceComparisonType | None = None,
+    n_reference: int | None = None,
+    n_current: int | None = None,
 ) -> str:
     reference = _as_2d_object(data.reference_features, "reference_features")
     current = _as_2d_object(data.current_features, "current_features")
@@ -1320,21 +1597,25 @@ def _key(
     cat_cardinality = 0
     missing_count = 0
     for idx, feature_type in enumerate(types):
-        if feature_type in {"categorical", "text"}:
+        reference_column = _column_as_object(reference, idx)
+        current_column = _column_as_object(current, idx)
+        if feature_type in {"binary", "categorical", "text"}:
             categories = {
-                _category_key(value)
-                for value in np.concatenate([reference[:, idx], current[:, idx]])
+                _category_token(value)
+                for value in np.concatenate([reference_column, current_column])
             }
             cat_cardinality += len(categories)
-        missing_count += int(np.sum(_missing_mask(reference[:, idx])))
-        missing_count += int(np.sum(_missing_mask(current[:, idx])))
+        missing_count += int(np.sum(_feature_missing_mask(reference_column, feature_type)))
+        missing_count += int(np.sum(_feature_missing_mask(current_column, feature_type)))
     total_cells = max(reference.size + current.size, 1)
     missing_rate = missing_count / total_cells
     return OperatingCharacteristicKey(
         modality=data.modality,
         task_type=data.task_type,
-        n_reference_bucket=_n_bucket(reference.shape[0], "n_ref"),
-        n_current_bucket=_n_bucket(current.shape[0], "n_cur"),
+        n_reference_bucket=_n_bucket(
+            reference.shape[0] if n_reference is None else n_reference, "n_ref"
+        ),
+        n_current_bucket=_n_bucket(current.shape[0] if n_current is None else n_current, "n_cur"),
         feature_count_bucket=_feature_bucket(reference.shape[1]),
         categorical_cardinality_bucket=_cardinality_bucket(cat_cardinality),
         sparsity_missingness_bucket=_missing_bucket(missing_rate),
@@ -1400,6 +1681,7 @@ def _calibration(data: ShiftDiagnosticInput, power_status: str) -> CalibrationIn
     n_reference = _as_2d_object(data.reference_features, "reference_features").shape[0]
     n_current = _as_2d_object(data.current_features, "current_features").shape[0]
     mde = 2.8 * sqrt(1.0 / max(n_reference, 1) + 1.0 / max(n_current, 1))
+    heuristic_threshold, sample_count_passes = _sample_count_heuristic(data)
     return CalibrationInfo(
         operating_characteristic_library_version=data.calibration_version,
         calibration_id=f"{data.modality}:{data.reference_comparison_type}:{data.windowing_strategy}",
@@ -1408,15 +1690,22 @@ def _calibration(data: ShiftDiagnosticInput, power_status: str) -> CalibrationIn
         multiplicity_method="benjamini_hochberg",
         null_regime=data.null_regime,
         min_detectable_effect_summary={
-            "standardized_mean_difference": round(float(mde), 6),
+            "heuristic_standardized_mean_difference": round(float(mde), 6),
+            "heuristic_assumptions": "normal_mean_difference_only_not_detector_calibration",
+            "heuristic_reference_count": heuristic_threshold,
+            "heuristic_is_calibrated": False,
             "feature_q_value_threshold": 0.05,
-            "minimum_current_n_for_power": 150 if data.modality == "sparse_survey" else 80,
         },
         power_summary={
             "power_status": power_status,
             "n_reference": n_reference,
             "n_current": n_current,
             "declared_power_target": 0.80,
+            "target_is_measured": False,
+            "power_evidence_status": "not_established",
+            "library_record_status": "not_resolved",
+            "sample_count_heuristic_passes": sample_count_passes,
+            "status_interpretation": "insufficient_evidence_for_claimed_power",
             "no_silent_green_state": True,
         },
     )
@@ -1432,6 +1721,16 @@ def _summary(
             "No material observable distribution shift was detected with a declared power "
             "statement; concept shift remains unassessable until labels or a proxy arrive."
         )
+    if verdict == "insufficient_power":
+        return (
+            "No material shift was established, but the available evidence does not "
+            "establish sufficient power for an absence-of-shift conclusion."
+        )
+    if verdict == "multivariate_shift":
+        return (
+            "A multivariate distribution-shift signal is suspected; the detector severity "
+            "and its operating characteristics are not independently calibrated."
+        )
     top = ", ".join(feature.feature_name for feature in features[:3]) or "no localized feature"
     return (
         f"{verdict.replace('_', ' ')} detected for {data.reference_comparison_type}; "
@@ -1441,6 +1740,8 @@ def _summary(
 
 def _limitations(data: ShiftDiagnosticInput, power_status: str) -> tuple[str, ...]:
     limitations: list[str] = []
+    if data.feature_types is None:
+        limitations.append("feature_types_inferred_without_an_explicit_semantic_schema")
     if data.label_availability == "none":
         limitations.append("concept_shift_unassessable_without_labels_or_validated_proxy")
     if data.modality == "longitudinal_panel":
@@ -1450,18 +1751,23 @@ def _limitations(data: ShiftDiagnosticInput, power_status: str) -> tuple[str, ..
     if data.modality == "sparse_survey":
         limitations.append("survey_design_weights_or_replicate_bootstrap_may_be_required")
     if power_status == "insufficient":
-        limitations.append("insufficient_power_for_small_or_moderate_shift")
+        limitations.append("statistical_power_not_established_for_declared_regime")
     return tuple(dict.fromkeys(limitations))
 
 
 def _next_checks(report_like: Any, data: ShiftDiagnosticInput) -> tuple[str, ...]:
-    checks: list[str] = ["persist_report_id_with_prediction_recommendation"]
+    checks: list[str] = [
+        "persist_report_id_with_prediction_recommendation",
+        "independently_calibrate_power_and_false_alert_rate_for_declared_regime",
+    ]
     if data.label_availability == "none":
         checks.append("attach_delayed_outcomes_or_proxy_labels_when_available")
     if report_like.support_shift.severity_bucket in {"moderate", "high", "severe"}:
         checks.append("run_support_overlap_review_and_reweighting_feasibility")
     if report_like.marginal_shift.severity_bucket in {"moderate", "high", "severe"}:
         checks.append("review_top_shifted_features_cohorts_and_schema_lineage")
+    if report_like.multivariate_shift.severity_bucket in {"moderate", "high", "severe"}:
+        checks.append("investigate_joint_distribution_and_independently_calibrate_detector")
     if data.modality == "longitudinal_panel":
         checks.append("rerun_with_entity_blocked_permutation_or_bootstrap")
     if data.modality == "sparse_survey":
@@ -1469,11 +1775,20 @@ def _next_checks(report_like: Any, data: ShiftDiagnosticInput) -> tuple[str, ...
     return tuple(dict.fromkeys(checks))
 
 
+def _optional_positive_int(value: Any, name: str) -> int | None:
+    """Validate an optional per-operation limit without silently clamping it."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, Integral) or value < 1:
+        raise ValueError(f"{name} must be a positive integer or None")
+    return int(value)
+
+
 def build_shift_diagnostic_report(
     data: ShiftDiagnosticInput | Mapping[str, Any],
     params: Mapping[str, Any] | None = None,
 ) -> ShiftDiagnosticReport:
-    """Build one calibrated shift report for a declared reference comparison."""
+    """Build a shift report and expose unresolved calibration for the comparison."""
 
     merged = _merge_params(data, params)
     diagnostic_input = (
@@ -1482,8 +1797,37 @@ def build_shift_diagnostic_report(
         else ShiftDiagnosticInput.model_validate(merged)
     )
     alpha = _safe_float((params or {}).get("feature_q_threshold", 0.05), 0.05)
-    permutations = max(0, int((params or {}).get("mmd_permutations", 39)))
+    raw_permutations = (params or {}).get("mmd_permutations", 39)
+    if (
+        isinstance(raw_permutations, bool)
+        or not isinstance(raw_permutations, Integral)
+        or raw_permutations < 0
+    ):
+        raise ValueError("mmd_permutations must be a nonnegative integer")
+    permutations = int(raw_permutations)
     random_state = int((params or {}).get("random_state", 0))
+    mmd_max_rows = _optional_positive_int(
+        (params or {}).get("mmd_max_rows", _DEFAULT_MMD_MAX_ROWS), "mmd_max_rows"
+    )
+    max_encoded_bytes = _optional_positive_int(
+        (params or {}).get("max_encoded_bytes"), "max_encoded_bytes"
+    )
+    max_pairwise_bytes = _optional_positive_int(
+        (params or {}).get("max_pairwise_bytes"), "max_pairwise_bytes"
+    )
+    raw_test_fraction = (params or {}).get("c2st_test_fraction", _DEFAULT_C2ST_TEST_FRACTION)
+    if (
+        isinstance(raw_test_fraction, bool)
+        or not isinstance(raw_test_fraction, Real)
+        or not np.isfinite(raw_test_fraction)
+        or not 0.0 < raw_test_fraction < 1.0
+    ):
+        raise ValueError("c2st_test_fraction must be a finite number between zero and one")
+    test_fraction = float(raw_test_fraction)
+    reference_rows = diagnostic_input.reference_features.shape[0]
+    current_rows = diagnostic_input.current_features.shape[0]
+    mmd_reference_rows = min(reference_rows, mmd_max_rows) if mmd_max_rows else reference_rows
+    mmd_current_rows = min(current_rows, mmd_max_rows) if mmd_max_rows else current_rows
     model_relevance = _model_relevance(diagnostic_input)
 
     schema_component, schema_detector, schema_limitations = _schema_detector(
@@ -1496,19 +1840,33 @@ def build_shift_diagnostic_report(
         alpha,
         model_relevance,
     )
-    mmd_component, mmd_detector = _mmd_detector(
+    _, mmd_detector, mmd_coverage = _mmd_detector(
         diagnostic_input,
-        _key(diagnostic_input, "mmd"),
+        _key(
+            diagnostic_input,
+            "mmd",
+            n_reference=mmd_reference_rows,
+            n_current=mmd_current_rows,
+        ),
         permutations=permutations,
         random_state=random_state,
+        max_rows=mmd_max_rows,
+        max_encoded_bytes=max_encoded_bytes,
+        max_pairwise_bytes=max_pairwise_bytes,
     )
-    c2st_component, c2st_detector, c2st_evidence = _c2st_detector(
+    _, c2st_detector, c2st_evidence = _c2st_detector(
         diagnostic_input,
         _key(diagnostic_input, "classifier_two_sample"),
         random_state=random_state,
+        max_encoded_bytes=max_encoded_bytes,
+        test_fraction=test_fraction,
     )
-    marginal_component = _component_max(
-        uni_component, _component_max(mmd_component, c2st_component)
+    # A joint-distribution detector may fire while every marginal is unchanged.
+    # Keep those findings distinct and derive the joint component from the
+    # actual detector records, which the report validator recomputes.
+    marginal_component = uni_component
+    multivariate_component = ShiftComponent.from_multivariate_detectors(
+        (mmd_detector, c2st_detector)
     )
     support_component, support_detector, support_evidence = _support_detector(
         diagnostic_input,
@@ -1533,16 +1891,22 @@ def build_shift_diagnostic_report(
         support_shift=support_component,
         concept_shift=concept_component,
         marginal_shift=marginal_component,
+        multivariate_shift=multivariate_component,
     )
     subgroup_diagnostics, subgroup_detectors = _subgroup_diagnostics(
         diagnostic_input,
         _key(diagnostic_input, "subgroup"),
     )
-    power_status = _power_status(diagnostic_input)
-    verdict = _global_verdict(
+    power_status = _power_status()
+    if mmd_coverage["selection"] != "all_rows" or not permutations:
+        # An omitted rare subgroup can change a joint-distribution finding.
+        # Other, full-window detectors retain their own positive findings.
+        power_status = "insufficient"
+    verdict = ShiftDiagnosticReport.derive_global_verdict(
         power_status=power_status,
         schema_shift=schema_component,
         marginal_shift=marginal_component,
+        multivariate_shift=multivariate_component,
         support_shift=support_component,
         label_prior_shift=label_component,
         concept_shift=concept_component,
@@ -1561,6 +1925,7 @@ def build_shift_diagnostic_report(
         support_shift=support_component,
         harmful_shift_risk=harmful_component,
         marginal_shift=marginal_component,
+        multivariate_shift=multivariate_component,
         label_prior_shift=label_component,
         power_status=power_status,
         decision_context=diagnostic_input.decision_context,
@@ -1578,15 +1943,70 @@ def build_shift_diagnostic_report(
         *([concept_detector] if concept_detector is not None else []),
         *subgroup_detectors,
     ]
+    # Thresholds produced above are operational heuristics. Keep their values
+    # visible while preventing the DTO from presenting them as calibrated.
+    detector_results = [
+        detector.model_copy(
+            update={
+                "calibrated_threshold": None,
+                "null_percentile": None,
+                "limitations": tuple(
+                    dict.fromkeys(
+                        (
+                            *detector.limitations,
+                            *(
+                                (f"uncalibrated_heuristic_signal={detector.null_percentile}",)
+                                if detector.null_percentile is not None
+                                else ()
+                            ),
+                            *(
+                                (
+                                    f"uncalibrated_heuristic_threshold={detector.calibrated_threshold}",
+                                )
+                                if detector.calibrated_threshold is not None
+                                else ()
+                            ),
+                            "empirical_detector_calibration_not_established",
+                        )
+                    )
+                ),
+            }
+        )
+        for detector in detector_results
+    ]
     limitations = tuple(
         dict.fromkeys(
             [
                 *schema_limitations,
                 *_limitations(diagnostic_input, power_status),
+                *(("mmd_no_permutation_calibration",) if not permutations else ()),
+                *(
+                    ("classifier_two_sample_backend_unavailable_or_failed",)
+                    if "classifier_two_sample_backend_unavailable_or_failed"
+                    in c2st_detector.limitations
+                    else ()
+                ),
+                *(
+                    ("mmd_random_sample_may_omit_rare_subgroups",)
+                    if mmd_coverage["selection"] != "all_rows"
+                    else ()
+                ),
             ]
         )
     )
     calibration = _calibration(diagnostic_input, power_status)
+    calibration = calibration.model_copy(
+        update={
+            "power_summary": {
+                **calibration.power_summary,
+                "power_rule_version": "shift_sample_scope.v2",
+                "threshold_evidence_status": "not_established",
+                "mmd_evaluated_reference": mmd_coverage["evaluated_reference_rows"],
+                "mmd_evaluated_current": mmd_coverage["evaluated_current_rows"],
+                "mmd_sampling": mmd_coverage["selection"],
+            }
+        }
+    )
     generated_at = (
         diagnostic_input.generated_at or datetime.now(UTC).replace(microsecond=0).isoformat()
     )
@@ -1595,6 +2015,7 @@ def build_shift_diagnostic_report(
         f"{diagnostic_input.reference_comparison_type}"
     )
     return ShiftDiagnosticReport(
+        schema_version="foundry.shift_diagnostic.v2",
         report_id=report_id,
         generated_at=generated_at,
         prediction_result_id=diagnostic_input.prediction_result_id,
@@ -1630,6 +2051,7 @@ def build_shift_diagnostic_report(
         calibration=calibration,
         schema_shift=schema_component,
         marginal_shift=marginal_component,
+        multivariate_shift=multivariate_component,
         support_shift=support_component,
         label_prior_shift=label_component,
         concept_shift=concept_component,
@@ -1655,6 +2077,14 @@ def build_shift_diagnostic_report(
                 "max_density_ratio": support_evidence.max_density_ratio,
             },
             "classifier_two_sample_auc": c2st_evidence.auc,
+            "classifier_two_sample_evaluation": {
+                "holdout_reference_rows": c2st_evidence.holdout_reference_rows,
+                "holdout_current_rows": c2st_evidence.holdout_current_rows,
+                "requested_test_fraction": test_fraction,
+                "density_ratio_origin": c2st_evidence.ratio_origin,
+                "encoding": c2st_evidence.encoding_summary,
+            },
+            "mmd_coverage": mmd_coverage,
             "top_features": [feature.feature_name for feature in feature_diagnostics[:5]],
         },
         limitations=limitations,
@@ -1737,11 +2167,11 @@ def _merge_params(
 
 @foundry_method(
     namespace="ml.diagnostics",
-    version="1.0.0",
+    version="2.0.0",
     tags={"ml", "diagnostics", "distribution-shift", "phase-5"},
 )
 class ShiftDiagnosticEstimator:
-    """Build a calibrated shift report; do not use as a label-free proof of concept drift."""
+    """Build a shift report without treating label-free data as proof of concept drift."""
 
     determinism_tier: ClassVar[DeterminismTier] = DeterminismTier.STATISTICAL
     runtime_stack: ClassVar[tuple[str, ...]] = ("numpy", "scipy", "scikit-learn")
@@ -1774,6 +2204,12 @@ class ShiftDiagnosticEstimator:
             ParameterSpec(name="report_mode", default="single", is_static=True),
             ParameterSpec(name="feature_q_threshold", default=0.05),
             ParameterSpec(name="mmd_permutations", default=39, is_static=True),
+            ParameterSpec(name="mmd_max_rows", default=_DEFAULT_MMD_MAX_ROWS, is_static=True),
+            ParameterSpec(name="max_encoded_bytes", default=None, is_static=True),
+            ParameterSpec(name="max_pairwise_bytes", default=None, is_static=True),
+            ParameterSpec(
+                name="c2st_test_fraction", default=_DEFAULT_C2ST_TEST_FRACTION, is_static=True
+            ),
             ParameterSpec(name="random_state", default=0, is_static=True),
         ),
         fidelity=FidelityLevel.HIGH,
@@ -1786,8 +2222,8 @@ class ShiftDiagnosticEstimator:
 
     metadata: ClassVar[MethodMetadata] = MethodMetadata(
         description=(
-            "Calibrated distribution-shift diagnostic ensemble producing "
-            "ShiftDiagnosticReport readiness evidence."
+            "Distribution-shift diagnostic ensemble producing "
+            "ShiftDiagnosticReport with explicit unresolved calibration."
         ),
         required_deps=("numpy",),
         optional_deps=("scipy", "scikit-learn"),

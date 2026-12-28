@@ -60,6 +60,8 @@ class ParameterSelector:
         if not candidates:
             return None, self._no_evidence(parameter_name, target_context)
 
+        reconciliation_limited = causal_graph.reconciliation_is_limited()
+
         scored: list[
             tuple[
                 float,
@@ -90,6 +92,10 @@ class ParameterSelector:
                     confidence = 0.95
                     status = TransportabilityStatus.IDENTIFIED
                     mode = TransportMode.DIRECT
+                elif reconciliation_limited:
+                    confidence = 0.0
+                    status = TransportabilityStatus.UNSUPPORTED
+                    mode = TransportMode.NONE
                 else:
                     selection_diagram = build_selection_diagram(
                         source_context,
@@ -132,6 +138,8 @@ class ParameterSelector:
             )
             notes = list(candidate.transport_notes)
             notes.extend(profile_notes)
+            if reconciliation_limited and source_context is not None and distance >= 0.1:
+                notes.append("causal_graph_reconciliation_limited")
             if (
                 parameter.confidence_interval is None
                 and parameter.std_error is None

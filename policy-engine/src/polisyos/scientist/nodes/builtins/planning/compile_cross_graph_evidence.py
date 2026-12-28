@@ -30,7 +30,10 @@ from polisyos.core.components import (
 )
 from polisyos.data_forge.read_api.academic import SKGQuery
 from polisyos.ir import CausalGraphModelRef
-from polisyos.ir.analytics.causal_graph import load_causal_graph_model
+from polisyos.ir.analytics import causal_graph_reconciliation_source_matches
+from polisyos.ir.analytics.causal_graph import (
+    load_causal_graph_model,
+)
 from polisyos.ir.analytics.context import ContextProfile
 from polisyos.ir.analytics.cross_graph import (
     CrossGraphDiagnostic,
@@ -323,6 +326,13 @@ class CompileCrossGraphEvidenceNode:
                     details={"input": ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF},
                 ),
             )
+        causal_graph_not_established = (
+            causal_graph is not None
+            and causal_graph_ref is not None
+            and not causal_graph_reconciliation_source_matches(
+                _ensure_ir_artifact_store(ctx.store), causal_graph_ref, causal_graph
+            )
+        )
 
         try:
             from polisyos.scientist.cross_graph.compiler import CrossGraphEvidenceConfig
@@ -459,7 +469,7 @@ class CompileCrossGraphEvidenceNode:
                 profile = CrossGraphEvidenceCompiler(config).compile(
                     trinity_bundle,
                     target_context=target_context,
-                    causal_graph=causal_graph,
+                    causal_graph=None if causal_graph_not_established else causal_graph,
                     literature_prior=literature_prior,
                     literature_prior_ref=(
                         str(literature_prior_ref.artifact_id)
@@ -493,6 +503,38 @@ class CompileCrossGraphEvidenceNode:
         finally:
             if owned_prepared_read is not None:
                 owned_prepared_read.close()
+
+        if causal_graph_not_established:
+            profile = profile.model_copy(
+                update={
+                    "summary": profile.summary.model_copy(
+                        update={
+                            "status": (
+                                "warning"
+                                if profile.summary.status == "ok"
+                                else profile.summary.status
+                            )
+                        }
+                    ),
+                    "diagnostics": [
+                        *profile.diagnostics,
+                        CrossGraphDiagnostic(
+                            code="cross_graph.causal_graph_reconciliation_limited",
+                            severity="warn",
+                            message=(
+                                "Causal graph edges were excluded because the selected artifact "
+                                "does not prove that reconciliation preserved its source edges."
+                            ),
+                            details={
+                                "input": ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF,
+                                "causal_inference_admissibility": "not_established",
+                                "reconciliation_source_match": False,
+                            },
+                        ),
+                    ],
+                    "notes": [*profile.notes, "limited_causal_graph_excluded"],
+                }
+            )
 
         try:
             profile = _augment_with_graph_prior(ctx, profile, state)

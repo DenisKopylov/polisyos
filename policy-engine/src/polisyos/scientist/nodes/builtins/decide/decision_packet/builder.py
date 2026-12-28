@@ -163,6 +163,7 @@ from polisyos.scientist.validation.phase5_preflight import (
     Phase5PublicationNode,
     Phase5ValidationBlocked,
     enforce_phase5_publication,
+    fairness_intersection_requirements_for_state,
     reissue_phase5_artifact_preflight,
     selected_phase5_validation_report_for_target,
 )
@@ -435,6 +436,7 @@ _SPEC = NodeSpec(
         "params.workflow_id",
         "params.policy_mode",
         "params.completed_hte_source_run_id",
+        "params.fairness_intersection_requirements",
         *(f"params.{key}" for key in _CURRENT_POLICY_PROMOTION_PARAM_KEYS),
         "params.reported_policy_promotion_history",
         "execution_profile",
@@ -605,6 +607,9 @@ class BuildDecisionPacketNode(Phase5PublicationNode):
                     generated_for="scientist.decision_packet",
                     analyst_facing=True,
                     base_readiness="ready",
+                    fairness_intersection_requirements=fairness_intersection_requirements_for_state(
+                        state
+                    ),
                 ),
                 previous_ref=previous_phase5_ref,
             )

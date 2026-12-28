@@ -8,13 +8,22 @@ import pytest
 
 import polisyos.scientist.nodes.builtins.causal.reconcile_causal_graph as reconcile_causal_graph_module
 from polisyos.core.artifacts import ensure_ir_artifact_store
-from polisyos.ir.analytics.causal_graph import CausalGraphModel, persist_causal_graph_model
+from polisyos.core.artifacts.manifest import ArtifactRef as CoreArtifactRef
+from polisyos.ir.analytics.causal_graph import (
+    CausalGraphModel,
+    load_causal_graph_model,
+    persist_causal_graph_model,
+)
 from polisyos.ir.analytics.cross_graph import SCMFragment
+from polisyos.ir.registry.refs import CausalGraphModelRef
 from polisyos.scientist.nodes.builtins import errors as node_errors
 from polisyos.scientist.nodes.builtins.causal.reconcile_causal_graph import (
     ReconcileCausalGraphNode,
 )
 from polisyos.scientist.nodes.builtins.state_keys import (
+    ARTIFACT_ALIGNMENT_REPORT_REF,
+    ARTIFACT_COMPOSITION_CERTIFICATE_REF,
+    ARTIFACT_INTERFACE_MAPPING_REF,
     ARTIFACT_LITERATURE_PRIOR_REF,
     ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF,
 )
@@ -225,6 +234,8 @@ def test_reconcile_causal_graph_uses_branch_state_for_declared_outputs(
         "artifacts_index.composition_certificate_ref",
         "artifacts_index.composition_failure_card_bundle_ref",
         "params.needs_expert_review",
+        "params.reconciliation_completeness",
+        "params.causal_inference_admissibility",
         "params.reconciliation_diagnostics",
         "params.reconciliation_warnings",
         "params.composition_blocking_reasons",
@@ -232,6 +243,62 @@ def test_reconcile_causal_graph_uses_branch_state_for_declared_outputs(
     assert state.params["nested"] == {"baseline": True}
     assert ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF not in state.artifacts_index
     assert ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF in outcome.state.artifacts_index
+
+
+def test_reconcile_node_persists_cycle_budget_limit_for_consumers(
+    execution_context,
+    minimal_state,
+) -> None:
+    state = minimal_state.model_copy(
+        update={
+            "params": {
+                "data_causal_graph": {
+                    "graph_type": "admg",
+                    "nodes": ["A", "B", "C"],
+                    "edges": [
+                        {"src": "A", "dst": "B", "data_confidence": 0.9},
+                        {"src": "B", "dst": "A", "data_confidence": 0.2},
+                        {"src": "B", "dst": "C", "data_confidence": 0.8},
+                        {"src": "C", "dst": "B", "data_confidence": 0.1},
+                    ],
+                },
+                "reconciliation_min_edge_confidence": 0.0,
+                "reconciliation_max_lag_depth": 0,
+                "reconciliation_max_lagged_edges": 0,
+                "reconciliation_max_cycles_to_resolve": 1,
+            }
+        }
+    )
+
+    outcome = ReconcileCausalGraphNode().execute(execution_context, state)
+
+    assert outcome.status == "ok"
+    assert outcome.state.params["needs_expert_review"] is True
+    assert outcome.state.params["reconciliation_completeness"] == "limited"
+    assert outcome.state.params["causal_inference_admissibility"] == "not_established"
+    state_round_trip = type(outcome.state).model_validate(outcome.state.model_dump(mode="json"))
+    selected_ref = state_round_trip.artifacts_index[ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF]
+    assert isinstance(selected_ref, CoreArtifactRef)
+    ref = CausalGraphModelRef.model_validate(selected_ref.model_dump(mode="json"))
+    graph = load_causal_graph_model(ensure_ir_artifact_store(execution_context.store), ref)
+    assert graph.metadata["cycle_resolution"]["budget_exhausted"] is True
+    assert len(graph.metadata["cycle_resolution"]["removed_edges"]) == 2
+    manifest = execution_context.store.get_manifest(ref)
+    source_inputs = [item for item in manifest.inputs if item.role == "data_graph"]
+    assert len(source_inputs) == 1
+    source_ref = CausalGraphModelRef.model_validate(
+        {
+            "artifact_id": source_inputs[0].artifact_id,
+            "kind": "ir.causal_graph_model",
+            "media_type": "application/json",
+            "manifest_profile_sha256": source_inputs[0].manifest_profile_sha256,
+        }
+    )
+    source_graph = load_causal_graph_model(
+        ensure_ir_artifact_store(execution_context.store), source_ref
+    )
+    assert len(source_graph.edges) == 4
+    assert any(edge.src == "C" and edge.dst == "B" for edge in source_graph.edges)
 
 
 def test_reconcile_node_passes_configured_ontology_to_warning_consumer(
@@ -305,6 +372,16 @@ def test_reconcile_node_passes_configured_ontology_to_warning_consumer(
     outcome = ReconcileCausalGraphNode().execute(execution_context, state)
 
     assert outcome.status == "ok"
+    state_round_trip = type(outcome.state).model_validate(outcome.state.model_dump(mode="json"))
+    for key in (
+        ARTIFACT_ALIGNMENT_REPORT_REF,
+        ARTIFACT_INTERFACE_MAPPING_REF,
+        ARTIFACT_COMPOSITION_CERTIFICATE_REF,
+    ):
+        assert isinstance(state_round_trip.artifacts_index[key], CoreArtifactRef)
+    graph_ref = state_round_trip.artifacts_index.get(ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF)
+    if graph_ref is not None:
+        assert isinstance(graph_ref, CoreArtifactRef)
     warnings = outcome.state.params["reconciliation_warnings"]
     assert any(
         "Ontology mismatch for alignment pair" in warning

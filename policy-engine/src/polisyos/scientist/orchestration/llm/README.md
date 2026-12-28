@@ -82,7 +82,9 @@ An approval lasts at most 15 minutes. The ledger consumes each selection
 under its writer lock, including attempts with unknown outcomes.
 
 The connection stage allows up to two profiles and one POST per profile,
-with a ceiling of 64 completion tokens. It cannot publish capability evidence.
+with a default ceiling of 64 completion tokens. A separately bound `large`
+chat trial permits 2,048 completion tokens. The
+connection stage cannot publish capability evidence.
 Issue a separate functional grant after the measured connection and before
 its expiry. Each functional selection names that attempt on the same ledger
 and spends from a different account. A consumer on another account must
@@ -105,6 +107,13 @@ cannot grant this capability. The observed context size is a lower bound.
 The prompt estimate budgets one token per UTF-8 byte of messages, requested
 tools and format, plus framing and the requested completion. It can refuse
 a request that would fit. Serialized body bytes have their own limit.
+The context schema trials select 384, 2,560 or 32,768 completion tokens for
+`standard`, `extended` or `large`. The largest trial sends 36,864 repeats of
+synthetic padding to measure actual context headroom. A short valid answer
+does not demonstrate production of 32,768 useful output tokens. The observed
+context, requested ceiling, exact format and budget must all cover the next
+request. A larger tariff alone cannot promote a smaller trial. The candidate
+reader still enforces its separate concise explanation and citation contract.
 Other JSON formats, tool use and streaming require separate evidence.
 
 Read the event's selected operation, physical attempt and payload digest

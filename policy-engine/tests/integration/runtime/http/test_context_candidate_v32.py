@@ -2463,13 +2463,13 @@ def test_local_policy_target_get_uses_live_review_authorization_and_case_scope(
             assert foreign_tenant.status_code == 404
 
 
-def test_extended_context_schema_probe_receipt_reopens_for_larger_exact_operation(
+def test_context_schema_probe_receipt_reopens_only_with_matching_large_profile(
     authenticated_runtime: SimpleNamespace,
     context_origin: tuple[str, _CapturedPrompts],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Reuse an exact extended JSON-schema probe and refuse smaller or changed evidence."""
+    """Bind larger completions to the exact matching schema, input, and token probe."""
     from contextlib import nullcontext
 
     from polisyos.scientist.orchestration.llm.factory import verify_selected_chat
@@ -2632,3 +2632,154 @@ def test_extended_context_schema_probe_receipt_reopens_for_larger_exact_operatio
     assert reading.authoritative_for == ()
     assert reading.independent_calculation is not None
     assert reading.independent_calculation.difference == "7"
+
+    large_with_extended_proof = _bound_case(
+        local,
+        tmp_path / "large-with-extended-proof",
+        monkeypatch,
+        rights,
+        store,
+        config,
+        _BOUND_MODEL,
+        _READERS[0],
+        selection,
+        ceiling=32768,
+        verification_profile="extended",
+    )
+    large_with_extended_budget = large_with_extended_proof.route_budgets[model_url]
+    assert large_with_extended_budget.tariff.max_completion_tokens == 32768
+    assert large_with_extended_budget.tariff.max_request_bytes == 16384
+    provider_attempts_before_large = len(received.request_paths)
+    with tenant_scope(None, tenant_id=local.tenant, cell_id=local.cell):
+        refused_large_ref = asyncio.run(
+            produce_context_candidate(
+                cas=store,
+                rights=rights,
+                scope=scope,
+                selection=selection,
+                config=config,
+                model_name=_BOUND_MODEL,
+                operation_binding=large_with_extended_budget.operation_binding,
+                route_budgets=large_with_extended_proof.route_budgets,
+            )
+        )
+    refused_large = read_context_candidate(
+        cas=FileSystemCAS(library),
+        rights=reader,
+        scope=scope,
+        selection=selection,
+        record_ref=refused_large_ref,
+        expected_operation_binding=large_with_extended_budget.operation_binding,
+    )
+    assert refused_large.status == "blocked"
+    assert refused_large.reason == "model_context_dispatch_refused"
+    assert refused_large.explanation is None and refused_large.authoritative_for == ()
+    assert len(received.request_paths) == provider_attempts_before_large
+
+    received.include_usage = True
+    large_dir = tmp_path / "large-profile"
+    large_dir.mkdir()
+    large_probe_bindings = []
+    large_case = _bound_case(
+        local,
+        large_dir,
+        monkeypatch,
+        rights,
+        store,
+        config,
+        _BOUND_MODEL,
+        _READERS[0],
+        selection,
+        ceiling=32768,
+        verification_profile="large",
+        verification_binding_sink=large_probe_bindings,
+    )
+    assert len(large_probe_bindings) == 1
+    large_probe_binding = large_probe_bindings[0]
+    large_probe_wire = json.loads(received.probes[-1])
+    large_probe_prompt = json.loads(large_probe_wire["messages"][-1]["content"])
+    assert len(large_probe_prompt["padding"].split()) == 36864
+    assert large_probe_wire["max_tokens"] == 32768
+    assert 147_456 < len(received.probes[-1]) <= 163_840
+    large_schema = json.loads(
+        store.for_tenant(local.tenant, local.cell).get_bytes(large_probe_binding.result_schema_ref)
+    )
+    assert large_probe_wire["response_format"] == large_schema
+
+    large_budget = large_case.route_budgets[model_url]
+    assert large_budget.tariff.max_request_bytes == 16384
+    assert large_budget.tariff.max_completion_tokens == 32768
+    changed_large_binding = large_probe_binding.model_copy(
+        update={"input_sha256": "sha256:" + "e" * 64}
+    )
+    changed_large_budget = replace(
+        large_budget,
+        tariff=large_budget.tariff.model_copy(update={"max_request_bytes": 163840}),
+        operation_binding=changed_large_binding,
+    )
+    request_count_before_mutation = len(received.request_paths)
+    with pytest.raises(
+        LLMSettlementOwnershipError, match="gateway_operation_payload_binding_mismatch"
+    ):
+        asyncio.run(
+            verify_selected_chat(
+                config=config,
+                budget=changed_large_budget,
+                dispatch_admission=lambda _dispatch: nullcontext(),
+            )
+        )
+    assert len(received.request_paths) == request_count_before_mutation
+
+    with tenant_scope(None, tenant_id=local.tenant, cell_id=local.cell):
+        large_record_ref = asyncio.run(
+            produce_context_candidate(
+                cas=store,
+                rights=rights,
+                scope=scope,
+                selection=selection,
+                config=config,
+                model_name=_BOUND_MODEL,
+                operation_binding=large_budget.operation_binding,
+                route_budgets=large_case.route_budgets,
+            )
+        )
+    assert len(received) == 2
+    large_live_request = received[-1]
+    assert large_live_request["max_tokens"] == 32768
+    assert large_live_request["payload_sha256"] == (
+        large_budget.operation_binding.input_sha256.removeprefix("sha256:")
+    )
+    large_reading = read_context_candidate(
+        cas=FileSystemCAS(library),
+        rights=reader,
+        scope=scope,
+        selection=selection,
+        record_ref=large_record_ref,
+        expected_operation_binding=large_budget.operation_binding,
+    )
+    assert large_reading.status == "candidate_unverified"
+    assert large_reading.authoritative_for == ()
+    assert large_reading.independent_calculation is not None
+    assert large_reading.independent_calculation.difference == "7"
+    assert large_reading.audit is not None
+    assert large_reading.audit.physical_attempt_id == large_live_request["attempt_id"]
+    large_saved_record = _ContextCandidateRecord.model_validate_json(
+        FileSystemCAS(library).for_tenant(local.tenant, local.cell).get_bytes(large_record_ref)
+    )
+    assert large_saved_record.producer_event is not None
+    assert large_saved_record.reported_usage is not None
+    assert large_saved_record.reported_usage.status == "known"
+    assert large_saved_record.reported_usage.prompt_tokens == 80
+    assert large_saved_record.reported_usage.total_tokens == (
+        large_saved_record.reported_usage.prompt_tokens
+        + large_saved_record.reported_usage.completion_tokens
+    )
+    assert (
+        large_saved_record.producer_event.physical_attempt_id == (large_live_request["attempt_id"])
+    )
+    assert large_saved_record.producer_event.physical_payload_sha256 == (
+        large_budget.operation_binding.input_sha256.removeprefix("sha256:")
+    )
+    assert large_saved_record.producer_event.operation_binding_digest == (
+        producer_operation_binding_digest(large_budget.operation_binding)
+    )

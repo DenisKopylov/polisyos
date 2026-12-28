@@ -73,6 +73,7 @@ _RULE_VERSION = "context_candidate.v1"
 _MAX_OUTPUT_CHARS = 12_000
 _MAX_EXPLANATION_CHARS = 500
 _DEFAULT_COMPLETION_TOKENS = 384
+_MAX_COMPLETION_TOKENS = 32_768
 _OPERATION_BINDING_OPERATION_KIND = "runtime.model_context.operation_binding.operation"
 _OPERATION_BINDING_INPUT_KIND = "runtime.model_context.operation_binding.input"
 _OPERATION_BINDING_SCHEMA_KIND = "runtime.model_context.operation_binding.result_schema"
@@ -452,7 +453,10 @@ def _completion_request(
     *,
     max_completion_tokens: int,
 ) -> dict[str, object]:
-    if type(max_completion_tokens) is not int or not 1 <= max_completion_tokens <= 4096:
+    if (
+        type(max_completion_tokens) is not int
+        or not 1 <= max_completion_tokens <= _MAX_COMPLETION_TOKENS
+    ):
         raise ValueError("model_context_completion_token_limit_invalid")
     return {
         "system": _CONTEXT_CANDIDATE_SYSTEM_PROMPT,
@@ -714,7 +718,10 @@ def _check_bound_operation_artifacts(
         cell=cell,
     )
     max_completion_tokens = operation.get("max_completion_tokens")
-    if type(max_completion_tokens) is not int or not 1 <= max_completion_tokens <= 4096:
+    if (
+        type(max_completion_tokens) is not int
+        or not 1 <= max_completion_tokens <= _MAX_COMPLETION_TOKENS
+    ):
         raise ValueError("model_context_operation_token_limit_changed")
     selection_sha256 = _digest(selection.model_dump_json().encode())
     expected_operation = _operation_artifact_payload(
@@ -844,7 +851,10 @@ def prepare_context_operation_binding(
     tenant, cell, actor = _scope_identity(scope)
     if config.default_provider is None:
         raise ValueError("model_context_operation_provider_not_established")
-    if type(max_completion_tokens) is not int or not 1 <= max_completion_tokens <= 4096:
+    if (
+        type(max_completion_tokens) is not int
+        or not 1 <= max_completion_tokens <= _MAX_COMPLETION_TOKENS
+    ):
         raise ValueError("model_context_completion_token_limit_invalid")
     pack = _assemble_context(
         cas=cas, rights=rights, scope=scope, selection=selection, effect="model"

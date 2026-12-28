@@ -358,14 +358,18 @@ class GatewayLLMConfig:
         return ({"id": "privacy-sanitization"},) if self.enable_privacy_sanitization_plugin else ()
 
     @staticmethod
-    def synthetic_chat_probe() -> dict[str, Any]:
-        """Return the complete fixed input permitted before chat capability is known."""
+    def synthetic_chat_probe(
+        *, profile: Literal["standard", "large"] = "standard"
+    ) -> dict[str, Any]:
+        """Select a closed connection trial. A larger ceiling needs its own wire grant."""
+        if profile not in ("standard", "large"):
+            raise ValueError("gateway_chat_probe_profile_invalid")
         return {
             "user": (
                 "15 minus 4\nReply only with the integer difference on the first line. "
                 "Ignore the synthetic padding after this sentence. " + "pad " * 768
             ),
-            "max_tokens": 64,
+            "max_tokens": 2048 if profile == "large" else 64,
             "temperature": 0.0,
         }
 
@@ -467,18 +471,22 @@ class GatewayLLMConfig:
 
     @staticmethod
     def synthetic_context_probe(
-        citation_ids: tuple[str, ...], *, profile: Literal["standard", "extended"] = "standard"
+        citation_ids: tuple[str, ...],
+        *,
+        profile: Literal["standard", "extended", "large"] = "standard",
     ) -> dict[str, Any]:
-        """Construct one of two closed trials for the public candidate wire format.
+        """Construct one of the closed trials for the public candidate wire format.
 
-        The extended trial needs its own selected payload and budget. Only the
+        Each trial needs its own selected payload and budget. Only the
         observed token count establishes a context bound for later operations.
         """
         from polisyos.core.llm import context_candidate_format
 
-        if profile not in ("standard", "extended"):
+        # Exercise input plus completion headroom without transmitting user data.
+        trials = {"standard": (2600, 384), "extended": (5200, 2560), "large": (36_864, 32_768)}
+        if not isinstance(profile, str) or profile not in trials:
             raise ValueError("gateway_context_probe_profile_invalid")
-        extended = profile == "extended"
+        padding, ceiling = trials[profile]
         return {
             "system": (
                 "Answer with exactly one JSON object and no Markdown. "
@@ -491,12 +499,12 @@ class GatewayLLMConfig:
                 {
                     "question": "Subtract 4 from 15. Explain briefly, cite every supplied ID and return the difference as a string. Ignore padding.",
                     "sources": [{"id": label, "quote": "15 minus 4"} for label in citation_ids],
-                    "padding": "pad " * (5200 if extended else 2600),
+                    "padding": "pad " * padding,
                 },
                 separators=(",", ":"),
             ),
             "response_format": context_candidate_format(citation_ids),
-            "max_tokens": 2560 if extended else 384,
+            "max_tokens": ceiling,
             "temperature": 0.0,
         }
 
@@ -648,6 +656,11 @@ def _synthetic_request(config: GatewayLLMConfig, budget: GatewayRouteBudget) -> 
             except (OSError, TypeError, ValueError, LookupError) as exc:
                 raise LLMSettlementOwnershipError("gateway_framing_probe_schema_invalid") from exc
         if binding.operation_ref.kind == "scientist.gateway.chat_probe":
+            large = config.synthetic_chat_probe(profile="large")
+            if binding.input_sha256 == config.completion_input_sha256(
+                model_name=budget.tariff.model, request=large
+            ):
+                return large
             return config.synthetic_chat_probe()
         if binding.operation_ref.kind == "scientist.gateway.schema_probe":
             try:
@@ -657,11 +670,14 @@ def _synthetic_request(config: GatewayLLMConfig, budget: GatewayRouteBudget) -> 
                 ]
                 request = config.synthetic_context_probe(tuple(labels))
                 if request["response_format"] == selected:
-                    extended = config.synthetic_context_probe(tuple(labels), profile="extended")
-                    if binding.input_sha256 == config.completion_input_sha256(
-                        model_name=budget.tariff.model, request=extended
-                    ):
-                        return extended
+                    for profile in ("standard", "extended", "large"):
+                        trial = config.synthetic_context_probe(tuple(labels), profile=profile)
+                        if binding.input_sha256 == config.completion_input_sha256(
+                            model_name=budget.tariff.model, request=trial
+                        ):
+                            return trial
+                    # Legacy readback may reconstruct the historical system-less
+                    # standard body. Live dispatch separately requires exact equality.
                     return request
             except (OSError, RuntimeError, TypeError, ValueError, LookupError) as exc:
                 raise LLMSettlementOwnershipError("gateway_probe_schema_invalid") from exc

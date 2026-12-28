@@ -133,6 +133,8 @@ def _serve_metered_model(root: Path) -> None:
                     "computed_result": result,
                 },
             )
+            # Exercise a measured reasoning completion beyond the old 64-token cap.
+            completion_units = 80 if request.get("max_tokens") == 2048 else len(str(result))
             receipt = {
                 "attempt_id": attempt,
                 "payload_sha256": received_digest,
@@ -140,7 +142,7 @@ def _serve_metered_model(root: Path) -> None:
                 "model": _MODEL,
                 "provider_request_id": provider_id,
                 "prompt_tokens": prompt_units,
-                "completion_tokens": len(str(result)),
+                "completion_tokens": completion_units,
                 "cost_usd": str(Decimal(charged_micros) / _SCALE),
             }
             _publish(
@@ -191,8 +193,8 @@ def _serve_metered_model(root: Path) -> None:
                     "choices": [{"message": message, "finish_reason": finish_reason}],
                     "usage": {
                         "prompt_tokens": prompt_units,
-                        "completion_tokens": len(str(result)),
-                        "total_tokens": prompt_units + len(str(result)),
+                        "completion_tokens": completion_units,
+                        "total_tokens": prompt_units + completion_units,
                     },
                 }
             )
@@ -1332,8 +1334,12 @@ async def test_selected_tool_probe_uses_independent_bounded_budget(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("large_chat", [False, True])
 async def test_two_stage_probe_grant_is_reopened_before_each_physical_send(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    large_chat: bool,
 ) -> None:
     """Exercise both permission stages through actual HTTP and a fresh ledger owner."""
     from polisyos.core.artifacts import (
@@ -1408,9 +1414,12 @@ async def test_two_stage_probe_grant_is_reopened_before_each_physical_send(
         def prepare(*, prior: str | None = None, **override: object) -> GatewayRouteBudget:
             account = _ACCOUNT if prior is None else _TOOL_ACCOUNT
             request = (
-                config.synthetic_chat_probe() if prior is None else config.synthetic_tool_probe()
+                config.synthetic_chat_probe(profile="large" if large_chat else "standard")
+                if prior is None
+                else config.synthetic_tool_probe()
             )
             op = "scientist.gateway.chat_probe" if prior is None else "scientist.gateway.tool_probe"
+            operation_id = op + ("-large" if large_chat else "")
             tariff = _route_tariff("primary", endpoints["primary"]).model_copy(
                 update={
                     "max_charge_usd": Decimal("0.01"),
@@ -1423,7 +1432,7 @@ async def test_two_stage_probe_grant_is_reopened_before_each_physical_send(
             digest = config.completion_input_sha256(model_name=_MODEL, request=request)
             row = ProbeSelection(
                 operation_kind=op,
-                operation_id=op,
+                operation_id=operation_id,
                 profile_id="primary",
                 input_sha256=digest,
                 profile_fingerprint=fp,
@@ -1465,7 +1474,7 @@ async def test_two_stage_probe_grant_is_reopened_before_each_physical_send(
                 result_schema_ref=_operation_ref(cas, "test.schema", "synthetic"),
                 consumer_ref=_operation_ref(cas, "test.consumer", op),
                 permission_ref=active,
-                operation_id=op,
+                operation_id=operation_id,
                 profile_id="primary",
                 profile_fingerprint=fp,
                 endpoint_fingerprint=ep,
@@ -1523,9 +1532,36 @@ async def test_two_stage_probe_grant_is_reopened_before_each_physical_send(
                 completion_ceiling=64,
             )
         assert config.synthetic_chat_probe()["max_tokens"] == 64
+        assert config.synthetic_chat_probe(profile="large")["max_tokens"] == 2048
+        selected_ceiling = 2048 if large_chat else 64
+        wrong_digest = replace(
+            budget,
+            operation_binding=budget.operation_binding.model_copy(
+                update={"input_sha256": "sha256:" + "9" * 64}
+            ),
+        )
+        with pytest.raises(
+            LLMSettlementOwnershipError, match="gateway_operation_payload_binding_mismatch"
+        ):
+            await verify_selected_chat(config=config, budget=wrong_digest, dispatch_admission=admit)
+        with pytest.raises(LLMSettlementOwnershipError, match="gateway_probe_grant_not_admitted"):
+            require_probe_grant(
+                budget,
+                budget.operation_binding,
+                current=budget.operation_binding.permission_ref,
+                completion_ceiling=64 if large_chat else 2048,
+            )
+        assert count() == 0
         reply = await verify_selected_chat(config=config, budget=budget, dispatch_admission=admit)
         attempt = reply.settlement.event.physical_attempt_id
         assert attempt and count() == 1
+        assert reply.content == "11"
+        assert reply.usage.completion_tokens == (80 if large_chat else 2)
+        assert reply.settlement.event.operation_binding == budget.operation_binding
+        assert reply.settlement.event.physical_payload_sha256 == (
+            budget.operation_binding.input_sha256.removeprefix("sha256:")
+        )
+        assert budget.tariff.max_completion_tokens == selected_ceiling
         assert (
             load_provider_verification(provider="primary", model_id=_MODEL, profile_id="primary")
             is None

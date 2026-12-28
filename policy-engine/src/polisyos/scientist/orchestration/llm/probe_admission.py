@@ -134,6 +134,20 @@ def reopen_probe_grant(
     return grant, row
 
 
+def _connection_ceiling(budget: GatewayRouteBudget, binding: LLMProducerOperationBinding) -> int:
+    """Recover the limit from an exact selected chat payload, never from the tariff."""
+    from .factory import GatewayLLMConfig
+
+    config = GatewayLLMConfig(base_url=budget.tariff.provider_route, api_key="")
+    for profile in ("standard", "large"):
+        request = config.synthetic_chat_probe(profile=profile)
+        if binding.input_sha256 == config.completion_input_sha256(
+            model_name=budget.tariff.model, request=request
+        ):
+            return int(request["max_tokens"])
+    raise ValueError("gateway_connection_probe_selection_mismatch")
+
+
 def require_probe_grant(
     budget: GatewayRouteBudget,
     binding: LLMProducerOperationBinding,
@@ -155,8 +169,12 @@ def require_probe_grant(
         grant, row = reopen_probe_grant(budget, binding, tariff_sha256=budget._profile())
         if (
             not Decimal(0) < budget.tariff.max_charge_usd <= grant.max_usd
+            or type(completion_ceiling) is not int
             or not 0 < completion_ceiling <= budget.tariff.max_completion_tokens
-            or (grant.purpose == "connection" and completion_ceiling > 64)
+            or (
+                grant.purpose == "connection"
+                and completion_ceiling != _connection_ceiling(budget, binding)
+            )
         ):
             raise ValueError("gateway_probe_grant_bounds_mismatch")
         if row.connection_attempt is not None:

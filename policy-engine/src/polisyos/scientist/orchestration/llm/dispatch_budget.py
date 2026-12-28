@@ -319,7 +319,7 @@ class GatewayRouteBudget:
             and "sha256:" + sha256(body).hexdigest() != binding.input_sha256
         ):
             # Retained receipts for the earlier, larger synthetic body remain
-            # readable. The live dispatch path always constructs the 64-token cap.
+            # readable. Live requests must match a currently selected payload.
             request = {**request, "max_tokens": 256}
             body = config._completion_bytes(self.tariff.model, request)
         fmt = request.get("response_format")
@@ -478,7 +478,7 @@ class GatewayRouteBudget:
         self, attempt_id: str, binding: LLMProducerOperationBinding, *, issued_at: datetime
     ) -> None:
         """Reopen a prior measured connection on its own stage account."""
-        from .probe_admission import GRANT_KIND, reopen_probe_grant
+        from .probe_admission import GRANT_KIND, _connection_ceiling, reopen_probe_grant
         from .provider_verification import ProviderCapabilityVerification
 
         record = self.ledger.resolve_compute(self._event_id(attempt_id))
@@ -507,7 +507,10 @@ class GatewayRouteBudget:
         if (
             not grant.issued_at <= verification.checked_at <= issued_at
             or observed.event.physical_attempt_id != attempt_id
-            or observed.completion_tokens > 64
+            or (
+                observed.completion_tokens > 64
+                and observed.completion_tokens > _connection_ceiling(source, prior)
+            )
             or not source._reconcile_observation(verification, allow_connection=True)
         ):
             raise ValueError("gateway_probe_connection_unverified")

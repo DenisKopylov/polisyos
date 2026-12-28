@@ -793,20 +793,49 @@ def test_extended_context_probe_preserves_the_closed_schema_and_changes_the_bind
     labels = ("span-1", "span-2")
     standard = config.synthetic_context_probe(labels)
     extended = config.synthetic_context_probe(labels, profile="extended")
+    large = config.synthetic_context_probe(labels, profile="large")
     assert standard == config.synthetic_context_probe(labels, profile="standard")
-    assert (standard["max_tokens"], extended["max_tokens"]) == (384, 2560)
-    assert standard["response_format"] == extended["response_format"]
-    old_body, new_body = (json.loads(item["user"]) for item in (standard, extended))
-    assert old_body.pop("padding") * 2 == new_body.pop("padding")
-    assert old_body == new_body
-    assert config.completion_input_sha256(
-        model_name="example", request=standard
-    ) != config.completion_input_sha256(model_name="example", request=extended)
-    for request in (standard, extended):
+    assert large == config.synthetic_context_probe(labels, profile="large")
+    assert (standard["max_tokens"], extended["max_tokens"], large["max_tokens"]) == (
+        384,
+        2560,
+        32768,
+    )
+    assert standard["response_format"] == extended["response_format"] == large["response_format"]
+    old_body, extended_body, large_body = (
+        json.loads(item["user"]) for item in (standard, extended, large)
+    )
+    assert old_body.pop("padding") * 2 == extended_body.pop("padding")
+    assert large_body.pop("padding") == "pad " * 36864
+    assert old_body == extended_body == large_body
+    digests = {
+        config.completion_input_sha256(model_name="example", request=request)
+        for request in (standard, extended, large)
+    }
+    assert len(digests) == 3
+    for request in (standard, extended, large):
         assert _probe_answer_failure(request, "") == "json_syntax"
         assert _probe_answer_failure(request, '{"explanation": "truncated') == "json_syntax"
     with pytest.raises(ValueError, match="profile_invalid"):
         config.synthetic_context_probe(labels, profile="unbounded")  # type: ignore[arg-type]
+
+
+def test_large_chat_probe_is_explicit_and_preserves_default_binding() -> None:
+    """The expanded chat ceiling requires a distinct, explicitly selected wire profile."""
+    config = GatewayLLMConfig(base_url="https://example.invalid/v1", api_key="")
+
+    standard = config.synthetic_chat_probe()
+    explicit_standard = config.synthetic_chat_probe(profile="standard")
+    large = config.synthetic_chat_probe(profile="large")
+
+    assert standard == explicit_standard
+    assert standard["max_tokens"] == 64
+    assert large["max_tokens"] == 2048
+    digests = {
+        config.completion_input_sha256(model_name="example", request=request)
+        for request in (standard, large)
+    }
+    assert len(digests) == 2
 
 
 def test_framing_probe_cannot_forward_an_arbitrary_schema() -> None:

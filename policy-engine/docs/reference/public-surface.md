@@ -7500,7 +7500,7 @@ write_model_scalar_state_slot
 | `polisyos.scientist.replay.deterministic` | `src/polisyos/scientist/replay/deterministic.py` | `eager_exports` | 20 |
 | `polisyos.scientist.validation.policy_verified` | `src/polisyos/scientist/validation/policy_verified/__init__.py` | `eager_exports` | 28 |
 | `polisyos.scientist.agent` | `src/polisyos/scientist/agent/__init__.py` | `lazy_facade` | 108 |
-| `polisyos.scientist.policy_design` | `src/polisyos/scientist/policy_design/__init__.py` | `lazy_facade` | 164 |
+| `polisyos.scientist.policy_design` | `src/polisyos/scientist/policy_design/__init__.py` | `lazy_facade` | 165 |
 | `polisyos.scientist.publishing` | `src/polisyos/scientist/publishing/__init__.py` | `lazy_facade` | 23 |
 
 #### `polisyos.scientist`
@@ -8767,7 +8767,7 @@ register_worker_tool
 - Facade: `lazy_facade`
 - Summary: Policy design typed schema and objective stack.
 
-<details><summary>Entrypoint exports (164)</summary>
+<details><summary>Entrypoint exports (165)</summary>
 
 ```text
 AdversarialScenarioBundle
@@ -8928,6 +8928,7 @@ read_measured_decision
 read_program_options
 read_program_review
 resolve_measurement_source_ancestry
+resolve_policy_portfolio
 run_finite_program_search
 select_current_policy_rule
 select_program_for_analysis

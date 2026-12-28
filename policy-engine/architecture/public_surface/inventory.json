@@ -19631,8 +19631,8 @@
         {
           "module": "polisyos.scientist.policy_design",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 164,
-          "known_export_count": 164,
+          "export_count": 165,
+          "known_export_count": 165,
           "exports": [
             "AdversarialScenarioBundle",
             "AdversarialScenarioProposal",
@@ -19792,6 +19792,7 @@
             "read_program_options",
             "read_program_review",
             "resolve_measurement_source_ancestry",
+            "resolve_policy_portfolio",
             "run_finite_program_search",
             "select_current_policy_rule",
             "select_program_for_analysis",
@@ -19823,8 +19824,8 @@
                 "path": "src/polisyos/scientist/policy_design/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 13953,
-                "sha256": "248bf74979571af352ac8c3296e4d1072b21dbc864e0589a43e6cbc866167f39"
+                "bytes": 14043,
+                "sha256": "5b7974325b659badbc91903c3f25641fe9f646d40c958f017a809e3f18dd9a0e"
               },
               {
                 "path": "src/polisyos/scientist/policy_design",

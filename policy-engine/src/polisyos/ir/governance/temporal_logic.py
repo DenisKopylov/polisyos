@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from enum import Enum
+from functools import partial
 from typing import TYPE_CHECKING, Annotated, Literal, assert_never
 
 from pydantic import Field, model_validator
@@ -23,6 +25,97 @@ else:
 
 MAX_TEMPORAL_FORMULA_DEPTH = 24
 MAX_TEMPORAL_FORMULA_NODES = 128
+MAX_TEMPORAL_SELECTOR_DEPTH = 16
+MAX_TEMPORAL_SELECTOR_NODES = 128
+
+
+def _preflight_raw_tree(
+    value: object,
+    *,
+    label: str,
+    depth_limit: int,
+    node_limit: int,
+    selector: bool = False,
+) -> None:
+    """Refuse oversized or cyclic input before recursive model parsing."""
+    pending: list[tuple[object, int, bool]] = [(value, 1, False)]
+    active: set[int] = set()
+    nodes = 0
+    while pending:
+        node, depth, leaving = pending.pop()
+        if not isinstance(node, (Mapping, KernelModel)):
+            continue  # The typed parser reports malformed or missing children.
+        identity = id(node)
+        if leaving:
+            active.remove(identity)
+            continue
+        if identity in active:
+            raise ValueError(f"{label} contains a cycle")
+        active.add(identity)
+        pending.append((node, depth, True))
+        nodes += 1
+        if depth > depth_limit:
+            if selector:
+                raise ValueError(
+                    f"Selector depth {depth} in temporal atom selector exceeds limit "
+                    f"{depth_limit} (at least this depth)"
+                )
+            raise ValueError(
+                f"temporal formula depth {depth} exceeds limit {depth_limit} (at least this depth)"
+            )
+        if nodes > node_limit:
+            if selector:
+                raise ValueError(
+                    f"Selector nodes {nodes} in temporal atom selector exceeds limit "
+                    f"{node_limit} (at least this many nodes)"
+                )
+            raise ValueError(
+                f"temporal formula nodes {nodes} exceeds limit {node_limit} "
+                "(at least this many nodes)"
+            )
+        get = node.get if isinstance(node, Mapping) else partial(getattr, node)
+        kind = get("kind", None)
+        if not isinstance(kind, str):
+            continue
+        kind = str(kind)
+        if not selector and kind == "atom":
+            selected = get("selector", None)
+            if selected is not None:
+                _preflight_raw_tree(
+                    selected,
+                    label="Selector",
+                    depth_limit=MAX_TEMPORAL_SELECTOR_DEPTH,
+                    node_limit=MAX_TEMPORAL_SELECTOR_NODES,
+                    selector=True,
+                )
+        child_nodes: tuple[object, ...] | list[object] = ()
+        if kind in {"all_of", "any_of"}:
+            clauses = get("clauses", None)
+            if isinstance(clauses, (tuple, list)):
+                if len(clauses) > node_limit - nodes:
+                    if selector:
+                        raise ValueError(
+                            f"Selector nodes {node_limit + 1} in temporal atom selector exceeds "
+                            f"limit {node_limit} (at least this many nodes)"
+                        )
+                    raise ValueError(
+                        f"temporal formula nodes {node_limit + 1} exceeds limit {node_limit} "
+                        "(at least this many nodes)"
+                    )
+                child_nodes = clauses
+        elif kind in ({"not", "quantifier", "temporal"} if selector else {"not", "unary", "path"}):
+            child_nodes = (get("clause", None),)
+        elif selector and kind == "aggregate":
+            child_nodes = (get("where", None),)
+        elif not selector and kind == "binary":
+            child_nodes = (get("left", None), get("right", None))
+        elif not selector and kind == "bounded":
+            child_nodes = (
+                (get("left", None), get("right", None))
+                if get("operator", None) == "until"
+                else (get("clause", None),)
+            )
+        pending.extend((child, depth + 1, False) for child in reversed(child_nodes))
 
 
 class TemporalLogicFamily(str, Enum):
@@ -91,6 +184,20 @@ class TemporalAtom(KernelModel):
     value: SelectorValue | None = None
     description: str | None = Field(None, max_length=240)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _preflight_selector(cls, value: object) -> object:
+        """Reject oversized raw selectors before recursive model construction."""
+        if isinstance(value, Mapping) and value.get("selector") is not None:
+            _preflight_raw_tree(
+                value["selector"],
+                label="Selector",
+                depth_limit=MAX_TEMPORAL_SELECTOR_DEPTH,
+                node_limit=MAX_TEMPORAL_SELECTOR_NODES,
+                selector=True,
+            )
+        return value
+
     @model_validator(mode="after")
     def validate_atom(self) -> TemporalAtom:
         if self.proposition_id is None and self.selector is None and self.metric_path is None:
@@ -99,8 +206,8 @@ class TemporalAtom(KernelModel):
             validate_selector_expr(
                 self.selector,
                 label="temporal atom selector",
-                max_depth=16,
-                max_nodes=128,
+                max_depth=MAX_TEMPORAL_SELECTOR_DEPTH,
+                max_nodes=MAX_TEMPORAL_SELECTOR_NODES,
             )
         if self.metric_path is None:
             if self.operator is not None or self.value is not None:
@@ -222,6 +329,19 @@ class TemporalPolicyConstraint(KernelModel):
     finite_horizon: Annotated[int, Field(ge=1)] | None = None
     notes: list[str] = Field(default_factory=list, max_length=20)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _preflight_formula(cls, value: object) -> object:
+        """Bound raw formula construction using the same versioned v1 limits."""
+        if isinstance(value, Mapping) and value.get("formula") is not None:
+            _preflight_raw_tree(
+                value["formula"],
+                label="temporal formula",
+                depth_limit=MAX_TEMPORAL_FORMULA_DEPTH,
+                node_limit=MAX_TEMPORAL_FORMULA_NODES,
+            )
+        return value
+
     @model_validator(mode="after")
     def validate_constraint(self) -> TemporalPolicyConstraint:
         expected_semantics = {
@@ -267,44 +387,39 @@ class TemporalPolicyConstraint(KernelModel):
 
 
 def _temporal_formula_stats(node: TemporalLogicExpr | None) -> tuple[int, int, int]:
-    if node is None:
-        return 1, 1, 0
-    if isinstance(node, TemporalAtom):
-        return 1, 1, 0
-    if isinstance(node, TemporalNot):
-        depth, nodes, paths = _temporal_formula_stats(node.clause)
-        return depth + 1, nodes + 1, paths
+    pending: list[tuple[TemporalLogicExpr | None, int, bool]] = [(node, 1, False)]
+    active: set[int] = set()
+    max_depth = nodes = paths = 0
+    while pending:
+        current, depth, leaving = pending.pop()
+        if current is not None:
+            identity = id(current)
+            if leaving:
+                active.remove(identity)
+                continue
+            if identity in active:
+                raise ValueError("temporal formula contains a cycle")
+            active.add(identity)
+            pending.append((current, depth, True))
+        max_depth = max(max_depth, depth)
+        nodes += 1
+        if isinstance(current, TemporalPathFormula):
+            paths += 1
+        pending.extend((child, depth + 1, False) for child in reversed(_formula_children(current)))
+    return max_depth, nodes, paths
+
+
+def _formula_children(node: TemporalLogicExpr | None) -> tuple[TemporalLogicExpr | None, ...]:
+    if node is None or isinstance(node, TemporalAtom):
+        return ()
+    if isinstance(node, (TemporalNot, TemporalUnaryFormula, TemporalPathFormula)):
+        return (node.clause,)
     if isinstance(node, (TemporalAll, TemporalAny)):
-        child_stats = [_temporal_formula_stats(clause) for clause in node.clauses]
-        depth = max(stat[0] for stat in child_stats) + 1
-        nodes = sum(stat[1] for stat in child_stats) + 1
-        paths = sum(stat[2] for stat in child_stats)
-        return depth, nodes, paths
-    if isinstance(node, TemporalUnaryFormula):
-        depth, nodes, paths = _temporal_formula_stats(node.clause)
-        return depth + 1, nodes + 1, paths
+        return tuple(node.clauses)
     if isinstance(node, TemporalBinaryFormula):
-        left_depth, left_nodes, left_paths = _temporal_formula_stats(node.left)
-        right_depth, right_nodes, right_paths = _temporal_formula_stats(node.right)
-        return (
-            max(left_depth, right_depth) + 1,
-            left_nodes + right_nodes + 1,
-            left_paths + right_paths,
-        )
+        return (node.left, node.right)
     if isinstance(node, TemporalBoundedFormula):
-        if node.operator == "until":
-            left_depth, left_nodes, left_paths = _temporal_formula_stats(node.left)
-            right_depth, right_nodes, right_paths = _temporal_formula_stats(node.right)
-            return (
-                max(left_depth, right_depth) + 1,
-                left_nodes + right_nodes + 1,
-                left_paths + right_paths,
-            )
-        depth, nodes, paths = _temporal_formula_stats(node.clause)
-        return depth + 1, nodes + 1, paths
-    if isinstance(node, TemporalPathFormula):
-        depth, nodes, paths = _temporal_formula_stats(node.clause)
-        return depth + 1, nodes + 1, paths + 1
+        return (node.left, node.right) if node.operator == "until" else (node.clause,)
     assert_never(node)
 
 
@@ -312,39 +427,14 @@ def _validate_formula_family(
     node: TemporalLogicExpr | None,
     family: TemporalLogicFamily,
 ) -> None:
-    if node is None:
-        return
-    if isinstance(node, TemporalAtom):
-        return
-    if isinstance(node, TemporalBoundedFormula):
-        if family is not TemporalLogicFamily.MTL:
+    pending = [node]
+    while pending:
+        current = pending.pop()
+        if isinstance(current, TemporalBoundedFormula) and family is not TemporalLogicFamily.MTL:
             raise ValueError("bounded temporal operators are only allowed for MTL")
-        if node.operator == "until":
-            _validate_formula_family(node.left, family)
-            _validate_formula_family(node.right, family)
-        else:
-            _validate_formula_family(node.clause, family)
-        return
-    if isinstance(node, TemporalPathFormula):
-        if family is not TemporalLogicFamily.CTL:
+        if isinstance(current, TemporalPathFormula) and family is not TemporalLogicFamily.CTL:
             raise ValueError("path quantifiers are only allowed for CTL")
-        _validate_formula_family(node.clause, family)
-        return
-    if isinstance(node, TemporalNot):
-        _validate_formula_family(node.clause, family)
-        return
-    if isinstance(node, (TemporalAll, TemporalAny)):
-        for clause in node.clauses:
-            _validate_formula_family(clause, family)
-        return
-    if isinstance(node, TemporalUnaryFormula):
-        _validate_formula_family(node.clause, family)
-        return
-    if isinstance(node, TemporalBinaryFormula):
-        _validate_formula_family(node.left, family)
-        _validate_formula_family(node.right, family)
-        return
-    assert_never(node)
+        pending.extend(reversed(_formula_children(current)))
 
 
 __all__ = [

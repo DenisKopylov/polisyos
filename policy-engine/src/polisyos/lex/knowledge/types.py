@@ -3,14 +3,22 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 from polisyos.core import artifacts, contracts
 from polisyos.data_forge.read_api.legal import LegalSourceScope
 
 epoch_contract = contracts.epoch
+
+
+def _normalize_optional_jurisdiction(value: Any) -> Any:
+    """Keep absent jurisdiction unknown instead of assigning a corpus default."""
+    if isinstance(value, str):
+        return value.strip() or None
+    return value
+
 
 # Lex owns enumeration of the amendment-window denominator.  Re-export the
 # shared wire DTOs from its native read surface so chronology consumes an
@@ -108,7 +116,7 @@ class LegalFact(BaseModel):
     doc_status: str = ""
     provision_anchor: str = ""
     provision_citation: str = ""
-    jurisdiction: str = "UA"
+    jurisdiction: str | None = None
     top_domain: str = ""
     doc_family_id: str = ""
     version_id: str = ""
@@ -126,6 +134,11 @@ class LegalFact(BaseModel):
     subject_uk: str = ""
     object_en: str = ""
     object_uk: str = ""
+
+    @field_validator("jurisdiction", mode="before")
+    @classmethod
+    def _normalize_jurisdiction(cls, value: Any) -> Any:
+        return _normalize_optional_jurisdiction(value)
 
     def embedding_text(self) -> str:
         """Bilingual structured template with rule clauses."""
@@ -233,7 +246,7 @@ class LegalFactResult(BaseModel):
     doc_id: str = ""
     doc_family_id: str = ""
     version_id: str = ""
-    jurisdiction: str = "UA"
+    jurisdiction: str | None = None
     top_domain: str = ""
     effective_from: str = ""
     effective_to: str = ""
@@ -248,6 +261,11 @@ class LegalFactResult(BaseModel):
     provision_anchor: str = ""
     provision_citation: str
     similarity: float
+
+    @field_validator("jurisdiction", mode="before")
+    @classmethod
+    def _normalize_jurisdiction(cls, value: Any) -> Any:
+        return _normalize_optional_jurisdiction(value)
 
 
 class LegalProvisionResult(BaseModel):
@@ -431,7 +449,7 @@ class LegalRuleThresholdRow(BaseModel):
     provision_anchor: str = ""
     provision_citation: str = ""
     provision_ref: str = ""
-    jurisdiction: str = "UA"
+    jurisdiction: str | None = None
     top_domain: str = ""
     norm_type: str = ""
     norm_type_canon: str = ""
@@ -442,6 +460,11 @@ class LegalRuleThresholdRow(BaseModel):
     review_basis: LegalThresholdReviewBasis | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+
+    @field_validator("jurisdiction", mode="before")
+    @classmethod
+    def _normalize_jurisdiction(cls, value: Any) -> Any:
+        return _normalize_optional_jurisdiction(value)
 
 
 class LegalThresholdEvaluation(BaseModel):

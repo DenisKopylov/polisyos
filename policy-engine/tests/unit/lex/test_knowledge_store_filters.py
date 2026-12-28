@@ -16,7 +16,181 @@ from polisyos.data_forge.domains.legal.source_relation import (
     LegalSourceRelationVerificationMissingError,
 )
 from polisyos.lex.knowledge.store import LegalKnowledgeStore
+from polisyos.lex.knowledge.types import LegalFact, LegalFactResult, LegalRuleThresholdRow
 from polisyos.runtime.quality import semantic_epoch
+
+
+def test_lex_fact_and_threshold_dtos_keep_unselected_jurisdiction_unknown() -> None:
+    fact = LegalFact(
+        fact_id="fact-unknown",
+        subject_id="subject",
+        predicate="requires",
+        object_id="permit",
+        fact_text="A permit is required.",
+        confidence=0.8,
+        norm_type="obligation",
+        doc_id="doc-unknown",
+        doc_reestr_code="doc-unknown",
+    )
+    fact_result = LegalFactResult(
+        fact_id="fact-unknown",
+        subject_name="Agency",
+        predicate="requires",
+        object_name="permit",
+        fact_text="A permit is required.",
+        confidence=0.8,
+        norm_type="obligation",
+        doc_name="Unknown scope act",
+        doc_reestr_code="doc-unknown",
+        provision_citation="Article 1",
+        similarity=1.0,
+    )
+    threshold = LegalRuleThresholdRow(
+        threshold_id="threshold-unknown",
+        fact_id="fact-unknown",
+        metric="permit_rate",
+        operator="<=",
+    )
+
+    assert fact.jurisdiction is None
+    assert fact_result.jurisdiction is None
+    assert threshold.jurisdiction is None
+    explicit = LegalFactResult.model_validate(
+        {
+            **fact_result.model_dump(),
+            "fact_id": "fact-explicit",
+            "doc_name": "UA act",
+            "doc_reestr_code": "ua-act",
+            "jurisdiction": " UA ",
+        }
+    )
+    blank = LegalFactResult.model_validate({**fact_result.model_dump(), "jurisdiction": "   "})
+    assert explicit.jurisdiction == "UA"
+    assert blank.jurisdiction is None
+
+
+@pytest.mark.parametrize(
+    ("schema_has_jurisdiction", "jurisdiction_value", "expected"),
+    [
+        (True, None, None),  # Fresh nullable schema, scope not supplied.
+        (True, "", None),  # Legacy blank is still unresolved.
+        (True, "UA", "UA"),  # Explicit historical scope remains intact.
+        (False, None, None),  # Old schema with no scope column stays unknown.
+    ],
+)
+def test_direct_lex_fact_read_preserves_unknown_and_explicit_jurisdiction(
+    tmp_path: Path,
+    schema_has_jurisdiction: bool,
+    jurisdiction_value: str | None,
+    expected: str | None,
+) -> None:
+    db_path = tmp_path / "jurisdiction-projection.duckdb"
+    jurisdiction_column = ", jurisdiction VARCHAR" if schema_has_jurisdiction else ""
+    with duckdb.connect(str(db_path)) as con:
+        con.execute(
+            f"""
+            CREATE TABLE lex_facts (
+                fact_id VARCHAR,
+                subject_en VARCHAR,
+                predicate VARCHAR,
+                object_en VARCHAR,
+                fact_text VARCHAR,
+                confidence DOUBLE,
+                norm_type VARCHAR,
+                trust_tier VARCHAR,
+                condition_text_uk VARCHAR,
+                exception_text_uk VARCHAR,
+                source_quote_uk VARCHAR
+                {jurisdiction_column}
+            )
+            """
+        )
+        if schema_has_jurisdiction:
+            con.execute(
+                "INSERT INTO lex_facts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    "fact-1",
+                    "Agency",
+                    "requires",
+                    "permit",
+                    "A permit is required.",
+                    0.9,
+                    "obligation",
+                    "search_candidate",
+                    "",
+                    "",
+                    "",
+                    jurisdiction_value,
+                ],
+            )
+        else:
+            con.execute(
+                "INSERT INTO lex_facts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    "fact-1",
+                    "Agency",
+                    "requires",
+                    "permit",
+                    "A permit is required.",
+                    0.9,
+                    "obligation",
+                    "search_candidate",
+                    "",
+                    "",
+                    "",
+                ],
+            )
+
+    store = LegalKnowledgeStore(db_path=db_path, index_dir=tmp_path / "index")
+    try:
+        rows = store.text_search_facts("permit", trust_tier="search_candidate")
+    finally:
+        store.close()
+
+    assert len(rows) == 1
+    assert rows[0].jurisdiction == expected
+
+
+@pytest.mark.parametrize(("jurisdiction", "expected"), [(None, None), ("UA", "UA")])
+def test_direct_threshold_row_read_does_not_invent_jurisdiction(
+    tmp_path: Path,
+    jurisdiction: str | None,
+    expected: str | None,
+) -> None:
+    db_path = tmp_path / "threshold-jurisdiction.duckdb"
+    with duckdb.connect(str(db_path)):
+        pass
+    store = LegalKnowledgeStore(db_path=db_path, index_dir=tmp_path / "index")
+    try:
+        threshold = store._to_rule_threshold_row(
+            (
+                "threshold-1",
+                "fact-1",
+                "permit_rate",
+                "<=",
+                0.5,
+                "0.5",
+                "ratio",
+                "operators",
+                "",
+                "",
+                "",
+                "",
+                "Article 1",
+                jurisdiction,
+                "",
+                "obligation",
+                "obligation",
+                "",
+                "",
+                "unknown",
+                "search_candidate",
+            )
+        )
+    finally:
+        store.close()
+
+    assert threshold.jurisdiction == expected
 
 
 def _seed_provision_search_db(db_path: Path) -> None:

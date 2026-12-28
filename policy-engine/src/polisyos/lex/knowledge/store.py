@@ -168,7 +168,9 @@ _FACT_SELECT_FIELDS: tuple[tuple[str, str], ...] = (
     ("doc_id", "''"),
     ("doc_family_id", "''"),
     ("version_id", "''"),
-    ("jurisdiction", "'UA'"),
+    # Older source tables may not carry jurisdiction. Preserve that as an
+    # unknown scope; only stored values can establish a concrete jurisdiction.
+    ("jurisdiction", "NULL"),
     ("top_domain", "''"),
     ("effective_from", "''"),
     ("effective_to", "''"),
@@ -657,7 +659,7 @@ class LegalKnowledgeStore:
             provision_anchor=provision_anchor,
             provision_citation=str(row[12] or ""),
             provision_ref=provision_ref,
-            jurisdiction=str(row[13] or "UA"),
+            jurisdiction=row[13] or None,
             top_domain=str(row[14] or ""),
             norm_type=str(row[15] or ""),
             norm_type_canon=str(row[16] or ""),
@@ -1375,7 +1377,7 @@ class LegalKnowledgeStore:
             doc_id=row[31] or "",
             doc_family_id=row[32] or "",
             version_id=row[33] or "",
-            jurisdiction=row[34] or "UA",
+            jurisdiction=row[34] or None,
             top_domain=row[35] or "",
             effective_from=row[36] or "",
             effective_to=row[37] or "",

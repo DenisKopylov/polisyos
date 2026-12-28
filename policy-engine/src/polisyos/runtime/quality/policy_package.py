@@ -13,6 +13,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, FiniteFloat, m
 from polisyos.core.artifacts import (
     ArtifactOwnershipError,
     ArtifactRef,
+    CoreJsonReadLimits,
     Ed25519Verifier,
     ProducerInfo,
     PutOptions,
@@ -22,7 +23,12 @@ from polisyos.core.artifacts import (
     input_ref_from_artifact_ref,
     validate_core_model_json_artifact,
 )
-from polisyos.core.contracts import ExecuteRequest, ProgramGraph, ProgramGraphActuationSelection
+from polisyos.core.contracts import (
+    ExecuteRequest,
+    ProgramGraph,
+    ProgramGraphActuationSelection,
+    ResolvedLimit,
+)
 from polisyos.fabric import SourceAccessRefusal
 from polisyos.foundry.execute import (
     admit_execution_source,
@@ -33,16 +39,20 @@ from polisyos.foundry.execute import (
 from polisyos.ir.governance import schedule_range
 from polisyos.ir.trinity import load_trinity_bundle_artifact
 from polisyos.runtime.quality.design_axes.executed_composition import (
+    CompositionEvidenceReading,
     ExecutedComposition,
+    composition_evidence_reading,
     execute_composed_program,
     read_executed_composition,
 )
 from polisyos.runtime.quality.design_search_portfolio import (
     DesignSearchMetric,
+    JointPortfolioComparisonRead,
     _checks,
     _measure_program,
     _prepare,
     read_design_search_portfolio,
+    read_joint_portfolio_comparison,
 )
 from polisyos.runtime.quality.legal_action_applicability import (
     LegalActionApplicabilityRead,
@@ -55,6 +65,10 @@ from polisyos.runtime.quality.policy_package_exchange import (
     PackageHolderCapacityProfile,
     PackageHolderCapacityReader,
     PackageHolderExchangeTrust,
+)
+from polisyos.runtime.quality.policy_package_work import (
+    LEGACY_MAX_PACKAGE_MEASURES,
+    require_package_work_profile,
 )
 from polisyos.scientist.policy_design import (
     CurrentPolicyTrust,
@@ -73,9 +87,13 @@ if TYPE_CHECKING:
 
 _LEGACY_RULE = "local_selected_package.v1"
 _RULE = "local_selected_package.v2"
-type _PackageRule = Literal["local_selected_package.v1", "local_selected_package.v2"]
+_EXTENDED_RULE = "local_selected_package.v3"
+type _PackageRule = Literal[
+    "local_selected_package.v1", "local_selected_package.v2", "local_selected_package.v3"
+]
 type _CapacityEvaluation = Literal["physical_slots_only.v1", "slots_and_operator_minutes.v2"]
 _PACKAGE_PRODUCER = ProducerInfo(component=__name__, version="2.0")
+_EXTENDED_PACKAGE_PRODUCER = ProducerInfo(component=__name__, version="3.0")
 _PRODUCER = ProducerInfo(component=__name__, version="1.0")
 _MANDATE_KIND = "runtime.quality.policy_package_mandate"
 _MANDATE_PRODUCER = ProducerInfo(component=__name__, version="1.0")
@@ -149,7 +167,11 @@ class PackageMandateProfile(_Record):
 
 
 class PolicyPackageTrust(_Record):
-    """Select the independently pinned design, legal and mandate contexts."""
+    """Select independently pinned review contexts and an executor work profile.
+
+    The package-work profile is chosen by the trusted executor, not by the
+    policy candidate. It does not grant legal or publication authority.
+    """
 
     search_trust: CurrentPolicyTrust
     legal_trust: LegalActionTrust
@@ -157,6 +179,13 @@ class PolicyPackageTrust(_Record):
     mandate_profile_identity: _Name | None = None
     mandate_profile_public_key_pem: str | None = None
     holder_exchange: PackageHolderExchangeTrust | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    package_work: ResolvedLimit | None = Field(default=None, exclude_if=lambda value: value is None)
+    composition_limit: ResolvedLimit | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    composition_direct_read_limits: CoreJsonReadLimits | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
@@ -297,7 +326,7 @@ class PolicyPackageRequest(_Record):
     resource_metric_id: _Name
     as_of: date
     known_at: AwareDatetime
-    removed_measures: tuple[_Name, ...] = Field(default=(), max_length=6)
+    removed_measures: tuple[_Name, ...] = ()
 
     @model_validator(mode="after")
     def _selected_inputs(self) -> Self:
@@ -344,6 +373,13 @@ class PackageArmReading(_Record):
 
     measures: _Selection
     status: _Status
+    modeled_status: _Status | None = Field(
+        default=None,
+        description=(
+            "Prior local model, legal, and capacity assessment before the independently "
+            "versioned native scope guard; it is not authorization."
+        ),
+    )
     service_slots_used: _Count | None
     resource_state: Literal["within_limit", "exceeded", "unavailable"]
     hard_bounds: tuple[MeasuredBoundReading, ...]
@@ -353,6 +389,7 @@ class PackageArmReading(_Record):
     reasons: tuple[str, ...]
     composition_ref: ArtifactRef | None = None
     active_plan_nodes: _Selection = ()
+    composition_evidence: CompositionEvidenceReading | None = None
 
 
 class PackageInteraction(_Record):
@@ -368,6 +405,7 @@ class PolicyPackageRead(_Record):
     result_ref: ArtifactRef
     rule_version: _PackageRule
     purpose: Literal["candidate_local_package_review"] = "candidate_local_package_review"
+    authority_guard_rule: Literal["native_scope_guard.v1"] = "native_scope_guard.v1"
     request: PolicyPackageRequest
     case_id: str
     district: str
@@ -393,6 +431,27 @@ class PolicyPackageRead(_Record):
     lost_service_slots: _Count | None
     gained_service_slots: _Count | None
     recalculation_required: bool
+    work_profile: ResolvedLimit | None = Field(default=None, exclude_if=lambda value: value is None)
+    higher_order_coverage: Literal["not_applicable", "not_established"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    composition_read_limit: ResolvedLimit | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class PolicyPackageWithPortfolioRead(_Record):
+    """One package and matching candidate-resource and joint-model comparison."""
+
+    package: PolicyPackageRead
+    comparison_ref: ArtifactRef
+    comparison: JointPortfolioComparisonRead
+    model_id: str
+    status: Literal["limited", "contested", "blocked", "excluded", "open"]
+    purpose: Literal["candidate_local_package_review"] = "candidate_local_package_review"
+    currentness: Literal["rechecked_before_return_not_an_atomic_snapshot"] = (
+        "rechecked_before_return_not_an_atomic_snapshot"
+    )
 
 
 class PolicyPackageChoiceModelReading(_Record):
@@ -529,12 +588,19 @@ class _Receipt(_Record):
     ARTIFACT_KIND: ClassVar[str] = "runtime.quality.policy_package"
     ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.runtime.PolicyPackage"
     ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "2.0"
-    ARTIFACT_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.0", "2.0")
+    ARTIFACT_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.0", "2.0", "3.0")
     ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
 
     request: PolicyPackageRequest
     rule_version: _PackageRule
     arms: tuple[_NativeArm, ...]
+    work_profile: ResolvedLimit | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def _work_profile_binding(self) -> Self:
+        if (self.rule_version == _EXTENDED_RULE) != (self.work_profile is not None):
+            raise ValueError("package_extended_work_receipt_profile_mismatch")
+        return self
 
 
 class _MandatedReceipt(_Record):
@@ -583,6 +649,8 @@ class _Basis:
     capacity: int | None
     capacity_limitation: str | None
     legal: tuple[PackageLegalReading, ...]
+    composition_limit: ResolvedLimit | None
+    composition_direct_read_limits: CoreJsonReadLimits | None
 
 
 def _exact(left: ArtifactRef, right: ArtifactRef) -> bool:
@@ -701,12 +769,14 @@ def _read_package_receipt(store: FileSystemCAS, ref: ArtifactRef) -> _Receipt:
     receipt = validate_core_model_json_artifact(_Receipt, store, ref)
     manifest = store.get_manifest(ref)
     legacy = receipt.rule_version == _LEGACY_RULE
+    extended = receipt.rule_version == _EXTENDED_RULE
     if (
-        manifest.producer != (_PRODUCER if legacy else _PACKAGE_PRODUCER)
+        manifest.producer
+        != (_PRODUCER if legacy else _EXTENDED_PACKAGE_PRODUCER if extended else _PACKAGE_PRODUCER)
         or manifest.artifact_schema
         != SchemaInfo(
             name=receipt.ARTIFACT_SCHEMA_NAME,
-            version="1.0" if legacy else receipt.ARTIFACT_SCHEMA_VERSION,
+            version="1.0" if legacy else "3.0" if extended else "2.0",
         )
         or list(manifest.inputs) != _inputs(receipt)
     ):
@@ -742,6 +812,8 @@ def persist_mandated_policy_package(
     elif prior_ref.kind != _Receipt.ARTIFACT_KIND:
         raise ValueError("package_mandate_requires_selected_policy_package")
     source = _read_package_receipt(store, source_package_ref)
+    if source.rule_version == _EXTENDED_RULE:
+        raise ValueError("package_extended_work_mandate_consumer_not_supported")
     if source.rule_version != _RULE:
         raise ValueError("package_historical_capacity_requires_reissue")
     if len({artifact_ref_identity_key(ref) for ref in mandate_refs}) != len(mandate_refs):
@@ -869,7 +941,13 @@ def _basis(
     historical_read: bool = False,
     package_rule: _PackageRule = _RULE,
 ) -> _Basis:
-    search = read_design_search_portfolio(store, request.search_ref, trust=trust.search_trust)
+    search = read_design_search_portfolio(
+        store,
+        request.search_ref,
+        trust=trust.search_trust,
+        composition_limit=trust.composition_limit,
+        direct_read_limits=trust.composition_direct_read_limits,
+    )
     if not historical_read:
         search.require_current_comparison()
     ref = search.native_result_refs.get(request.candidate_id, {}).get(request.model_id)
@@ -908,7 +986,7 @@ def _basis(
     actions = {row.intervention_id: row for row in policy.interventions if row.enabled}
     measure_ids = tuple(sorted(actions))
     if (
-        not 2 <= len(actions) <= 6
+        len(actions) < 2
         or not set(request.removed_measures).union(request.legal_refs) <= actions.keys()
         or any(schedule_range(row.schedule) != (0, 0) for row in actions.values())
         or any(
@@ -921,6 +999,13 @@ def _basis(
         or (policy.global_schedule is not None and schedule_range(policy.global_schedule) != (0, 0))
     ):
         raise ValueError("package_requires_finite_single_step_intervention_scope")
+    if historical_read:
+        if len(actions) > LEGACY_MAX_PACKAGE_MEASURES and package_rule != _EXTENDED_RULE:
+            raise ValueError("package_historical_measure_limit_exceeded")
+        if package_rule == _EXTENDED_RULE:
+            require_package_work_profile(trust.package_work, len(actions))
+    elif trust.package_work is not None or len(actions) > LEGACY_MAX_PACKAGE_MEASURES:
+        require_package_work_profile(trust.package_work, len(actions))
     requirements = {name: row.lex_provision_ref for name, row in actions.items()}
     needs = {name: tuple(sorted(row.execution_prerequisites)) for name, row in actions.items()}
     capacity, limitation = _capacity(
@@ -944,6 +1029,8 @@ def _basis(
         capacity=capacity,
         capacity_limitation=limitation,
         legal=_legal(store, request, graph.ir_ref, requirements, trust.legal_trust),
+        composition_limit=trust.composition_limit,
+        composition_direct_read_limits=trust.composition_direct_read_limits,
     )
 
 
@@ -1003,7 +1090,12 @@ def _observation(
 ) -> tuple[ExecutedComposition, StateSnapshotRef] | None:
     if arm.composition_ref is None:
         return None
-    composition = read_executed_composition(store, arm.composition_ref)
+    composition = read_executed_composition(
+        store,
+        arm.composition_ref,
+        composition_limit=basis.composition_limit,
+        direct_read_limits=basis.composition_direct_read_limits,
+    )
     admitted = admit_execution_source(store, composition.result_ref)
     actual = admitted.basis
     snapshot = admitted.simulation_result.state_snapshot_ref
@@ -1088,7 +1180,9 @@ def _arm_reading(
     objective_values: dict[str, float] = {}
     nodes = ()
     counts: dict[str, tuple[int, int]] = {}
+    composition_evidence: CompositionEvidenceReading | None = None
     limits = []
+    authority_limits = []
     if (
         basis.search_rule == "policyos.runtime.design_search_portfolio.v1"
         or basis.prepared.protected_cohort_scope == "historical_unbound"
@@ -1100,6 +1194,20 @@ def _arm_reading(
         limits.append("selected_native_recalculation_required")
     else:
         composition, snapshot = actual
+        composition_evidence = composition_evidence_reading(
+            composition, direct_read_limits=basis.composition_direct_read_limits
+        )
+        if composition.participants:
+            authority_limits.append("native_selected_rows_consumer_asserted")
+        if composition_evidence.interaction_coverage == "not_established":
+            authority_limits.append("native_causal_interaction_coverage_not_established")
+        if composition_evidence.certificate_verdict in {
+            "composable_with_limits",
+            "not_composable",
+        }:
+            authority_limits.append(
+                f"native_composition_authority:{composition_evidence.certificate_verdict}"
+            )
         nodes = tuple(row.node_id for row in composition.participants)
         measured, counts = _measure_program(
             store, basis.world, snapshot, basis.metrics, rule_version=basis.search_rule
@@ -1122,7 +1230,8 @@ def _arm_reading(
         resource = "exceeded" if demand > basis.capacity else "within_limit"
     return PackageArmReading(
         measures=arm.measures,
-        status=_status(obligations, checks, missing, resource, tuple(limits)),
+        modeled_status=_status(obligations, checks, missing, resource, tuple(limits)),
+        status=_status(obligations, checks, missing, resource, (*limits, *authority_limits)),
         service_slots_used=demand,
         resource_state=resource,
         hard_bounds=checks,
@@ -1131,8 +1240,10 @@ def _arm_reading(
         unresolved_prerequisites=missing,
         composition_ref=arm.composition_ref,
         active_plan_nodes=nodes,
+        composition_evidence=composition_evidence,
         reasons=(
             *limits,
+            *authority_limits,
             *(
                 f"{row.measure_id}:{row.reason}"
                 for row in obligations
@@ -1166,6 +1277,12 @@ def execute_policy_package(
     request = PolicyPackageRequest.model_validate(request)
     trust = PolicyPackageTrust.model_validate(trust)
     basis = _basis(store, request, trust)
+    extended = trust.package_work is not None
+    work_profile = (
+        require_package_work_profile(trust.package_work, len(basis.measure_ids))
+        if extended
+        else None
+    )
     arms = []
     for selected in sorted(
         _denominator(basis, request) | {_residual(basis, request)}, key=lambda row: (len(row), row)
@@ -1186,23 +1303,32 @@ def execute_policy_package(
                 }
             )
             execution, composition = execute_composed_program(
-                store, native, candidate_ref=request.candidate_id
+                store,
+                native,
+                candidate_ref=request.candidate_id,
+                composition_limit=trust.composition_limit,
+                direct_read_limits=trust.composition_direct_read_limits,
             )
             if not execution.ok or composition is None:
                 raise ValueError(
                     f"package_native_trial_did_not_establish_composition:{selected}:{execution.notes}"
                 )
         arms.append(_NativeArm(measures=selected, composition_ref=composition))
-    receipt = _Receipt(request=request, arms=tuple(arms), rule_version=_RULE)
+    receipt = _Receipt(
+        request=request,
+        arms=tuple(arms),
+        rule_version=_EXTENDED_RULE if extended else _RULE,
+        work_profile=work_profile,
+    )
     return store.put_json(
         receipt.model_dump(mode="json"),
         PutOptions(
             kind=receipt.ARTIFACT_KIND,
             media_type=receipt.ARTIFACT_MEDIA_TYPE,
             schema=SchemaInfo(
-                name=receipt.ARTIFACT_SCHEMA_NAME, version=receipt.ARTIFACT_SCHEMA_VERSION
+                name=receipt.ARTIFACT_SCHEMA_NAME, version="3.0" if extended else "2.0"
             ),
-            producer=_PACKAGE_PRODUCER,
+            producer=_EXTENDED_PACKAGE_PRODUCER if extended else _PACKAGE_PRODUCER,
             inputs=_inputs(receipt),
         ),
         return_selected_profile=True,
@@ -1215,6 +1341,10 @@ def read_policy_package(
     """Reopen exact legal and native sources and recompute package, interactions, and residue."""
     trust = PolicyPackageTrust.model_validate(trust)
     receipt = _read_package_receipt(store, ref)
+    if receipt.rule_version == _EXTENDED_RULE and (
+        trust.package_work is None or receipt.work_profile != trust.package_work
+    ):
+        raise ValueError("package_extended_work_profile_mismatch")
     request = receipt.request
     basis = _basis(store, request, trust, historical_read=True, package_rule=receipt.rule_version)
     arms = {row.measures: row for row in receipt.arms}
@@ -1283,6 +1413,64 @@ def read_policy_package(
         gained_service_slots=gained_slots,
         recalculation_required=residual.composition_ref is None
         or receipt.rule_version == _LEGACY_RULE,
+        work_profile=receipt.work_profile,
+        higher_order_coverage=(
+            ("not_applicable" if len(basis.measure_ids) < 3 else "not_established")
+            if receipt.rule_version == _EXTENDED_RULE
+            else None
+        ),
+        composition_read_limit=trust.composition_limit,
+    )
+
+
+def read_policy_package_with_portfolio(
+    store: FileSystemCAS,
+    ref: ArtifactRef,
+    comparison_ref: ArtifactRef,
+    *,
+    trust: PolicyPackageTrust,
+) -> PolicyPackageWithPortfolioRead:
+    """Reopen the matching package and portfolio without promoting candidate evidence."""
+    trust = PolicyPackageTrust.model_validate(trust)
+    package = read_policy_package(store, ref, trust=trust)
+    comparison = read_joint_portfolio_comparison(
+        store,
+        comparison_ref,
+        trust=trust.search_trust,
+        composition_limit=trust.composition_limit,
+        direct_read_limits=trust.composition_direct_read_limits,
+    )
+    if (
+        not _exact(package.request.search_ref, comparison.request.search_ref)
+        or package.request.candidate_id != comparison.request.joint_candidate_id
+        or package.request.model_id not in comparison.model_comparisons
+        or package.request.resource_metric_id != comparison.request.metric_id
+    ):
+        raise ValueError("package_joint_portfolio_scope_mismatch")
+    # Replaying the native comparison can take substantial time. Do not
+    # return the earlier package's legal and capacity readings if their
+    # selected basis changed while that replay was in progress.
+    if read_policy_package(store, ref, trust=trust) != package:
+        raise ValueError("package_joint_portfolio_basis_changed_during_read")
+    # The new comparison still contains consumer-asserted resource inputs.
+    # Preserve a stronger existing refusal, and cap an admissible package.
+    status: Literal["limited", "contested", "blocked", "excluded", "open"]
+    if package.full.status == "blocked":
+        status = "blocked"
+    elif package.full.status == "contested":
+        status = "contested"
+    elif comparison.candidate_status == "excluded":
+        status = "excluded"
+    elif comparison.candidate_status == "open":
+        status = "open"
+    else:
+        status = "limited"
+    return PolicyPackageWithPortfolioRead(
+        package=package,
+        comparison_ref=comparison_ref,
+        comparison=comparison,
+        model_id=package.request.model_id,
+        status=status,
     )
 
 
@@ -1371,7 +1559,13 @@ def read_restricted_policy_package_choice(
     """
     request = PolicyPackageChoiceRequest.model_validate(request)
     trust = PolicyPackageTrust.model_validate(trust)
-    search = read_design_search_portfolio(store, request.search_ref, trust=trust.search_trust)
+    search = read_design_search_portfolio(
+        store,
+        request.search_ref,
+        trust=trust.search_trust,
+        composition_limit=trust.composition_limit,
+        direct_read_limits=trust.composition_direct_read_limits,
+    )
     search.require_current_comparison()
     prepared = _prepare(store, search.request, trust.search_trust)
     declared_weights = {item.metric_id: str(item.weight) for item in prepared.decision.objectives}
@@ -1394,7 +1588,11 @@ def read_restricted_policy_package_choice(
     for package_ref in sorted(
         request.package_refs, key=lambda ref: str(artifact_ref_identity_key(ref))
     ):
+        if _read_package_receipt(store, package_ref).rule_version == _EXTENDED_RULE:
+            raise ValueError("package_extended_work_choice_consumer_not_supported")
         package = read_policy_package(store, package_ref, trust=trust)
+        if package.rule_version == _EXTENDED_RULE:
+            raise ValueError("package_extended_work_choice_consumer_not_supported")
         if package.rule_version != _RULE:
             raise ValueError("package_historical_capacity_requires_reissue")
         if not _exact(package.request.search_ref, request.search_ref):
@@ -1925,6 +2123,9 @@ def _mandate_review(
     }
     candidates = []
     separate = set()
+    limited_native_arm = False
+    contested_native_arm = False
+    contested_seen = False
     for arm in arms.values():
         selected = set(arm.measures)
         if not selected or not selected <= owners_by_measure.keys():
@@ -1932,6 +2133,7 @@ def _mandate_review(
         owners = set().union(*(owners_by_measure[measure] for measure in selected))
         if not owners:
             continue
+        contested_seen = contested_seen or arm.status == "contested"
         selected_order = tuple(arm.active_plan_nodes)
         position = {measure: index for index, measure in enumerate(selected_order)}
         order_ok = True
@@ -1942,39 +2144,63 @@ def _mandate_review(
                 ):
                     order_ok = False
         resource_ok = True
+        resource_rejected = False
         marginal_by_party = dict.fromkeys(owners, 0)
         prefix: list[str] = []
         previous_total = 0
+        allocation_complete = True
+        prefix_owners: set[str] = set()
         for measure in selected_order:
             prefix.append(measure)
+            prefix_owners.update(owners_by_measure.get(measure, ()))
             prefix_arm = arms.get(tuple(sorted(prefix)))
             if prefix_arm is None or prefix_arm.service_slots_used is None:
                 resource_ok = False
+                allocation_complete = False
                 continue
             current_total = prefix_arm.service_slots_used
             if current_total < previous_total:
                 resource_ok = False
+                allocation_complete = False
+                continue
+            if not allocation_complete:
                 continue
             marginal = current_total - previous_total
             previous_total = current_total
-            for party_id in owners_by_measure.get(measure, ()):
-                if party_id in marginal_by_party:
-                    marginal_by_party[party_id] += marginal
+            # Preserve every independently established overrun before a later
+            # missing prefix makes subsequent marginal attribution unknown.
+            if allocation_complete:
+                for party_id in owners_by_measure.get(measure, ()):
+                    if party_id in marginal_by_party:
+                        marginal_by_party[party_id] += marginal
+            for party_id in prefix_owners:
+                party_rows = active_by_party[party_id]
+                caps = [row.max_service_slots for row in party_rows]
+                if not caps or any(cap is None for cap in caps):
+                    resource_ok = False
+                    continue
+                if marginal_by_party[party_id] > min(cap for cap in caps if cap is not None):
+                    resource_ok = False
+                    resource_rejected = True
         for party_id in owners:
             party_rows = active_by_party[party_id]
             caps = [row.max_service_slots for row in party_rows]
             if not caps or any(cap is None for cap in caps):
                 resource_ok = False
-                continue
-            if marginal_by_party[party_id] > min(cap for cap in caps if cap is not None):
-                resource_ok = False
-        feasible = (
-            arm.status == "admissible"
-            and arm.resource_state == "within_limit"
+        plausibly_eligible = (
+            arm.resource_state != "exceeded"
             and not arm.unresolved_prerequisites
             and order_ok
-            and resource_ok
+            and not resource_rejected
         )
+        structurally_eligible = (
+            arm.resource_state == "within_limit" and plausibly_eligible and resource_ok
+        )
+        if arm.status == "limited" and plausibly_eligible:
+            limited_native_arm = True
+        if arm.status == "contested" and plausibly_eligible:
+            contested_native_arm = True
+        feasible = arm.status == "admissible" and structurally_eligible
         if feasible and len(owners) == 1:
             separate.add(selected_order)
         if feasible and len(owners) >= 2 and common_scope is not None:
@@ -1988,15 +2214,22 @@ def _mandate_review(
         reasons = ()
     else:
         joint_stage = ()
-        joint_status = "limited" if separate else "blocked"
+        joint_status = (
+            "limited" if separate or limited_native_arm or contested_native_arm else "blocked"
+        )
         joint_slots = None
         reasons = (
             "two_active_party_mandates_not_established"
             if len(party_ids) < 2
             else "party_scope_or_validity_intersection_not_established"
             if common_scope is None
+            else "native_arm_scope_or_authority_not_established"
+            if limited_native_arm
             else "no_joint_native_arm_within_order_and_resource_limits",
         )
+    contested_reason = (
+        ("native_arm_contested_review_required",) if joint is None and contested_seen else ()
+    )
     return PackageMandateReview(
         package_ref=result_ref,
         policy_ref=package.policy_ref,
@@ -2009,7 +2242,7 @@ def _mandate_review(
         joint_service_slots=joint_slots,
         separately_executable=tuple(sorted(separate)),
         parties=parties,
-        reasons=(*reasons, *holder_exclusions),
+        reasons=(*reasons, *contested_reason, *holder_exclusions),
     )
 
 
@@ -2043,7 +2276,11 @@ def read_mandated_policy_package(
             raise ValueError("mandated_package_history_not_append_only")
         successor = previous
         predecessor_ref = previous.predecessor_ref
+    if _read_package_receipt(store, receipt.source_package_ref).rule_version == _EXTENDED_RULE:
+        raise ValueError("package_extended_work_mandate_consumer_not_supported")
     package = read_policy_package(store, receipt.source_package_ref, trust=trust)
+    if package.rule_version == _EXTENDED_RULE:
+        raise ValueError("package_extended_work_mandate_consumer_not_supported")
     loaded: dict[tuple[str, str, str, str | None], PolicyPackageMandate] = {}
     mandates = []
     for mandate_ref in receipt.mandate_refs:

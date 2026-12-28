@@ -406,9 +406,17 @@ def test_holder_exchange_changes_native_mandate_composition_and_scoped_reads(
         return PolicyPackageMandatedRead.model_validate_json(result.stdout)
 
     initial = compose("initial", original_trust, (a_grant, b_grant))
-    assert initial.mandate_review.joint_stage == tuple(oracle["joint"])
-    assert initial.mandate_review.joint_service_slots == oracle["joint_slots"]
-    assert initial.mandate_review.joint_status == "admissible"
+    assert initial.mandate_review.joint_stage == ()
+    assert initial.mandate_review.joint_service_slots is None
+    assert initial.mandate_review.joint_status == "limited"
+    assert "native_arm_scope_or_authority_not_established" in initial.mandate_review.reasons
+    joint_arm = next(arm for arm in initial.package.pairs if arm.measures == tuple(oracle["joint"]))
+    assert joint_arm.service_slots_used == oracle["joint_slots"]
+    assert joint_arm.modeled_status == "admissible" and joint_arm.status == "limited"
+    single_party = next(
+        arm for arm in initial.package.pairs if arm.measures == tuple(oracle["residue"])
+    )
+    assert single_party.modeled_status == "admissible" and single_party.status == "limited"
     evidence = os.environ.get("POLISYOS_L1102_FEDERATED_EVIDENCE_DIR")
     out = Path(evidence) if evidence is not None else None
     if out is not None:
@@ -495,7 +503,7 @@ def test_holder_exchange_changes_native_mandate_composition_and_scoped_reads(
         assert received.returncode == 0, received.stderr
         view = PolicyPackagePartyView.model_validate_json(received.stdout)
         assert view.result_ref == initial.result_ref
-        assert view.joint_stage == tuple(oracle["joint"])
+        assert view.joint_stage == ()
         assert view.basis_refs == tuple(source_request.legal_refs[part] for part in allowed[party])
         second_view[party] = view.model_dump(mode="json")
 
@@ -522,7 +530,7 @@ def test_holder_exchange_changes_native_mandate_composition_and_scoped_reads(
     for result in (revised, *denied.values()):
         assert result.mandate_review.joint_status == "limited"
         assert result.mandate_review.joint_stage == ()
-        assert tuple(oracle["residue"]) in result.mandate_review.separately_executable
+        assert not result.mandate_review.separately_executable
     for party, scoped in role_views().items():
         if party == "a":
             assert scoped.returncode == 0, scoped.stderr

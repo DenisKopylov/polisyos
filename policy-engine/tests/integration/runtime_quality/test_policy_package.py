@@ -155,7 +155,11 @@ def _assert_operator_budgets(
     assert dedicated.residual.service_slots_used == 80
     assert dedicated.residual.resource_state == "exceeded"
     assert dedicated.residual.status == "blocked"
-    assert all(arm.status == "admissible" for arm in dedicated.singletons)
+    assert all(arm.status == "limited" for arm in dedicated.singletons)
+    assert all(arm.modeled_status == "admissible" for arm in dedicated.singletons)
+    assert all(
+        "native_selected_rows_consumer_asserted" in arm.reasons for arm in dedicated.singletons
+    )
 
     from polisyos.runtime.quality.policy_package import _PRODUCER, _inputs, _read_package_receipt
 
@@ -260,8 +264,11 @@ def _lose_notice(
         parked.rename(path)
     assert reread.result_ref == original.result_ref
     assert (reread.full.status, reread.full.service_slots_used) == ("limited", 1)
+    assert original.full.modeled_status == "admissible"
+    assert reread.full.modeled_status == "limited"
     assert reread.residual.measures == ("a", "c")
-    assert (reread.residual.status, reread.residual.service_slots_used) == ("admissible", 0)
+    assert (reread.residual.status, reread.residual.service_slots_used) == ("limited", 0)
+    assert "native_selected_rows_consumer_asserted" in reread.residual.reasons
     assert reread.held_measures == ("b",)
     assert reread.lost_service_slots == 1
     assert reread.legal[1].status in ("conditional", "unavailable")
@@ -333,14 +340,21 @@ def test_fresh_package_review_binds_capacity_hidden_orders_and_executable_residu
 
     assert tuple(arm.service_slots_used for arm in main.singletons) == (40,) * 3
     assert tuple(arm.service_slots_used for arm in main.pairs) == (80,) * 3
-    assert all(arm.status == "admissible" for arm in (*main.singletons, *main.pairs))
+    assert main.baseline.status == "admissible"
+    assert all(arm.status == "limited" for arm in (*main.singletons, *main.pairs))
+    assert all(arm.modeled_status == "admissible" for arm in (*main.singletons, *main.pairs))
+    assert main.authority_guard_rule == "native_scope_guard.v1"
+    assert all(
+        "native_selected_rows_consumer_asserted" in arm.reasons
+        for arm in (*main.singletons, *main.pairs)
+    )
     assert (main.full.status, main.full.service_slots_used, main.full.resource_state) == (
         "blocked",
         120,
         "exceeded",
     )
     assert (main.residual.status, main.residual.service_slots_used, main.lost_service_slots) == (
-        "admissible",
+        "limited",
         80,
         40,
     )
@@ -370,7 +384,9 @@ def test_fresh_package_review_binds_capacity_hidden_orders_and_executable_residu
         for subset, arm in _arms(outcome).items():
             selected_order = tuple(item for item in order if item in subset)
             assert arm.service_slots_used == oracle[selected_order]
-        assert outcome.full.status == "admissible"
+        assert outcome.full.status == "limited"
+        assert outcome.full.modeled_status == "admissible"
+        assert "native_causal_interaction_coverage_not_established" in outcome.full.reasons
         assert (
             tuple(row.additional_service_slots for row in outcome.pairwise_interactions) == (0,) * 3
         )
@@ -778,10 +794,11 @@ def test_independent_mandates_compose_with_role_scoped_cli_reads(tmp_path: Path)
     assert initial.mandate_profile_ref == profile_ref
     assert initial.package == base
     assert initial.package.policy_ref == base.policy_ref
-    assert initial.mandate_review.joint_stage == ("a", "b")
-    assert initial.mandate_review.joint_status == "admissible"
-    assert initial.mandate_review.joint_service_slots == 80
-    assert ("a", "c") in initial.mandate_review.separately_executable
+    assert initial.mandate_review.joint_stage == ()
+    assert initial.mandate_review.joint_status == "limited"
+    assert initial.mandate_review.joint_service_slots is None
+    assert not initial.mandate_review.separately_executable
+    assert "native_arm_scope_or_authority_not_established" in initial.mandate_review.reasons
     a_reading = next(row for row in initial.mandate_review.parties if row.party_id == party_a_id)
     b_reading = next(row for row in initial.mandate_review.parties if row.party_id == party_b_id)
     assert a_reading.basis_refs == (base.request.legal_refs["a"], base.request.legal_refs["c"])
@@ -858,7 +875,7 @@ def test_independent_mandates_compose_with_role_scoped_cli_reads(tmp_path: Path)
     assert a_view.result_ref == b_view.result_ref == initial.result_ref
     assert a_view.policy_ref == b_view.policy_ref == base.policy_ref
     assert a_view.mandate_profile_ref == b_view.mandate_profile_ref == profile_ref
-    assert a_view.joint_stage == b_view.joint_stage == ("a", "b")
+    assert a_view.joint_stage == b_view.joint_stage == ()
     assert a_view.basis_refs == (
         base.request.legal_refs["a"],
         base.request.legal_refs["c"],
@@ -927,7 +944,7 @@ def test_independent_mandates_compose_with_role_scoped_cli_reads(tmp_path: Path)
     assert after_withdrawal.package == initial.package
     assert after_withdrawal.mandate_review.joint_stage == ()
     assert after_withdrawal.mandate_review.joint_status == "limited"
-    assert ("a", "c") in after_withdrawal.mandate_review.separately_executable
+    assert not after_withdrawal.mandate_review.separately_executable
     after_a = next(
         row for row in after_withdrawal.mandate_review.parties if row.party_id == party_a_id
     )
@@ -1178,7 +1195,7 @@ def test_signed_grant_deadline_expires_only_dependent_branch_with_fresh_reader(
         base.request.legal_refs["c"],
     )
     assert party_b.status == "withdrawn" and party_b.basis_refs == ()
-    assert ("a", "c") in revised.mandate_review.separately_executable
+    assert not revised.mandate_review.separately_executable
 
     reader_request = PolicyPackageReaderRequest(
         package_ref=revised_ref,

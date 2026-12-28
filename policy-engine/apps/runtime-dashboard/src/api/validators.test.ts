@@ -4710,6 +4710,12 @@ describe("runtime API validators", () => {
         .success,
     ).toBe(true);
 
+    const partialFramingBinding = structuredClone(availableHumanDecisionGate());
+    partialFramingBinding.decision_request!.framing_scope_ref = null;
+    expect(
+      humanDecisionGateResponseSchema.safeParse(partialFramingBinding).success,
+    ).toBe(false);
+
     const counterexamples: Array<() => unknown> = [
       () => {
         const candidate = structuredClone(availableHumanDecisionGate());

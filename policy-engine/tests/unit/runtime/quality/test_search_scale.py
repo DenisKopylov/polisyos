@@ -24,15 +24,21 @@ from polisyos.runtime.quality.search_scale import (
     _CANON,
     _PRODUCER,
     ScaleOutcomePoint,
+    ScalePopulationOutcome,
     ScaleProfile,
     ScaleProposal,
+    ScaleTrajectory,
     SearchScaleRequest,
     _bundle,
     _edges,
+    _graph,
+    _key,
     _kind,
     _put,
     _read,
+    _read_trajectory,
     _ScaleOutput,
+    _trajectory,
     execute_search_scale,
     read_search_scale,
 )
@@ -146,6 +152,203 @@ def scale_oracle(proposal: ScaleProposal) -> tuple[tuple[float, float], tuple[fl
             3 * desk + 4 * outreach + 2 * center + 3 * remote,
         ),
     )
+
+
+def test_scale_population_outcome_bindings_are_explicit_stable_and_unbounded(
+    tmp_path: Path,
+) -> None:
+    import pytest
+
+    request = make_scale_case(FileSystemCAS(tmp_path), side=(1, 1))
+    original = request.profile.model_dump(mode="python")
+    assert all(not point.population_outcomes for point in request.profile.outcome_path)
+    assert all("population_outcomes" not in point for point in original["outcome_path"])
+
+    bindings = tuple(
+        ScalePopulationOutcome(metric_id=f"output_{index}", population_id=f"district_{index}")
+        for index in range(4)
+    )
+    populated = {
+        **original,
+        "outcome_path": [
+            {
+                **point.model_dump(mode="python"),
+                "population_outcomes": bindings,
+            }
+            for point in request.profile.outcome_path
+        ],
+    }
+    profile = ScaleProfile.model_validate(populated)
+    assert len(profile.outcome_path[0].population_outcomes) == 4
+    reordered = ScaleProfile.model_validate(
+        {
+            **populated,
+            "outcome_path": [
+                {
+                    **point.model_dump(mode="python"),
+                    "population_outcomes": tuple(reversed(bindings)),
+                }
+                for point in request.profile.outcome_path
+            ],
+        }
+    )
+    assert reordered == profile
+    assert _key(reordered, "candidate") == _key(profile, "candidate")
+
+    duplicate_population = (*bindings[:-1], bindings[0])
+    with pytest.raises(ValueError, match="scale_outcome_population_outputs_must_be_distinct"):
+        ScaleOutcomePoint(
+            period=1,
+            overall="total_first",
+            protected="group_first",
+            population_outcomes=duplicate_population,
+        )
+    with pytest.raises(ValueError, match="scale_outcome_population_outputs_must_be_distinct"):
+        ScaleOutcomePoint(
+            period=1,
+            overall="total_first",
+            protected="group_first",
+            population_outcomes=(
+                ScalePopulationOutcome(metric_id="total_first", population_id="district_0"),
+            ),
+        )
+
+    period_specific_metrics = {
+        **populated,
+        "outcome_path": [
+            populated["outcome_path"][0],
+            {
+                **request.profile.outcome_path[1].model_dump(mode="python"),
+                "population_outcomes": tuple(
+                    ScalePopulationOutcome(
+                        metric_id=f"period_two_output_{index}", population_id=f"district_{index}"
+                    )
+                    for index in range(4)
+                ),
+            },
+        ],
+    }
+    assert (
+        len(
+            ScaleProfile.model_validate(period_specific_metrics).outcome_path[1].population_outcomes
+        )
+        == 4
+    )
+
+    changed_bindings = (
+        *bindings[:-1],
+        ScalePopulationOutcome(metric_id="output_3", population_id="changed_district"),
+    )
+    inconsistent = {
+        **populated,
+        "outcome_path": [
+            populated["outcome_path"][0],
+            {
+                **request.profile.outcome_path[1].model_dump(mode="python"),
+                "population_outcomes": changed_bindings,
+            },
+        ],
+    }
+    with pytest.raises(
+        ValueError, match="scale_outcome_population_outputs_must_be_stable_across_periods"
+    ):
+        ScaleProfile.model_validate(inconsistent)
+
+
+def test_legacy_trajectory_read_does_not_change_the_historical_bytes(tmp_path: Path) -> None:
+    from hashlib import sha256
+
+    store = FileSystemCAS(tmp_path)
+    request = make_scale_case(store, side=(1, 1))
+    proposal = request.proposals[0]
+    candidate = f"sha256:{'a' * 64}"
+    model, _, _ = _graph(store, request.profile)
+    payload = _trajectory(request.profile, model, proposal, candidate).model_dump(mode="json")
+    assert "population_values" not in payload
+    kind = _kind("trajectory")
+    ref = store.put_json(
+        payload,
+        PutOptions(
+            kind=kind,
+            media_type="application/json",
+            schema=SchemaInfo(name=kind, version="1.0"),
+            producer=ProducerInfo(component=_PRODUCER.component, version="1.0"),
+            inputs=[input_ref_from_artifact_ref(request.profile.model_ref, role="model")],
+        ),
+        canon_spec=_CANON,
+        return_selected_profile=True,
+    )
+    before = store.get_bytes(ref)
+
+    parsed = _read_trajectory(
+        store,
+        ref,
+        request.profile,
+        model,
+        candidate,
+        proposal,
+    )
+
+    after = store.get_bytes(ref)
+    assert "population_values" not in json.loads(after)
+    assert parsed.population_values == ()
+    assert "population_values" not in parsed.model_dump(mode="json")
+    assert sha256(before).digest() == sha256(after).digest()
+
+
+def test_trajectory_reader_recomputes_population_values_with_current_manifest(
+    tmp_path: Path,
+) -> None:
+    import pytest
+
+    store = FileSystemCAS(tmp_path)
+    request = make_scale_case(store, side=(1, 1))
+    raw_profile = request.profile.model_dump(mode="python")
+    bindings = (
+        ScalePopulationOutcome(metric_id="matched", population_id="north"),
+        ScalePopulationOutcome(metric_id="screened", population_id="south"),
+    )
+    raw_profile["outcome_path"] = [
+        {
+            **point.model_dump(mode="python"),
+            "population_outcomes": bindings,
+        }
+        for point in request.profile.outcome_path
+    ]
+    profile = ScaleProfile.model_validate(raw_profile)
+    model, _, _ = _graph(store, profile)
+    proposal = request.proposals[0]
+    candidate = f"sha256:{'b' * 64}"
+    correct = _trajectory(profile, model, proposal, candidate)
+    valid_ref = _put(store, "trajectory", correct, {"model": profile.model_ref})
+    assert store.verify(valid_ref).ok
+    reordered_values = tuple(
+        dict(reversed(tuple(values.items()))) for values in correct.population_values
+    )
+    same_semantics = correct.model_copy(update={"population_values": reordered_values})
+    reordered_ref = _put(store, "trajectory", same_semantics, {"model": profile.model_ref})
+    assert reordered_ref == valid_ref
+    assert _read_trajectory(store, reordered_ref, profile, model, candidate, proposal) == correct
+
+    tampered_values = tuple(
+        {"north": values["south"], "south": values["north"]} for values in correct.population_values
+    )
+    assert all(values["north"] != values["south"] for values in correct.population_values)
+    tampered = correct.model_copy(update={"population_values": tampered_values})
+    tampered_ref = _put(store, "trajectory", tampered, {"model": profile.model_ref})
+    manifest = store.get_manifest(tampered_ref)
+    assert manifest.artifact_schema.version == manifest.producer.version == "2.0"
+    assert store.verify(tampered_ref).ok
+    loaded = _read(store, "trajectory", tampered_ref, ScaleTrajectory, {"model": profile.model_ref})
+    assert loaded.population_values == tampered_values
+    assert tuple(tuple(values) for values in loaded.population_values) == tuple(
+        tuple(values) for values in correct.population_values
+    )
+    assert tuple(set(values) for values in loaded.population_values) == tuple(
+        set(values) for values in correct.population_values
+    )
+    with pytest.raises(ValueError, match="scale_trajectory_values_changed"):
+        _read_trajectory(store, tampered_ref, profile, model, candidate, proposal)
 
 
 def _terminal_ids(

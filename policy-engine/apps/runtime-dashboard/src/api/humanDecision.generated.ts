@@ -96,6 +96,17 @@ export const FiveRightsRequirementStructure = z
   })
   .strict();
 
+export const HumanDecisionFramingRevisionReferenceSurfaceStructure = z
+  .object({
+    artifact_id: z.string().regex(new RegExp("^sha256:[0-9a-f]{64}$")),
+    kind: z.literal("runtime.quality.problem_framing_revision"),
+    manifest_profile_sha256: z
+      .string()
+      .regex(new RegExp("^sha256:[0-9a-f]{64}$")),
+    media_type: z.literal("application/json"),
+  })
+  .strict();
+
 export const HumanDecisionRequestSurfaceStructure = z
   .object({
     available_actions: z.array(
@@ -114,6 +125,14 @@ export const HumanDecisionRequestSurfaceStructure = z
     delegation_contract_ref: z.string().min(1).max(300),
     five_rights_binding: HumanDecisionFiveRightsBindingStructure,
     five_rights_requirements: FiveRightsRequirementStructure,
+    framing_frame_id: z.string().min(1).max(120).nullable().optional(),
+    framing_revision_ref:
+      HumanDecisionFramingRevisionReferenceSurfaceStructure.nullable().optional(),
+    framing_scope_ref: z
+      .string()
+      .regex(new RegExp("^sha256:[0-9a-f]{64}$"))
+      .nullable()
+      .optional(),
     requested_at: z.iso.datetime({ offset: true }),
     required_role: z.enum([
       "principal",

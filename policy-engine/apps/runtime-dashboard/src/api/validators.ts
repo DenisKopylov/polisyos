@@ -9088,6 +9088,24 @@ export const humanDecisionGateResponseSchema =
         path: ["reason_codes"],
       });
     }
+    if (value.decision_request) {
+      const framingValues = [
+        value.decision_request.framing_revision_ref,
+        value.decision_request.framing_frame_id,
+        value.decision_request.framing_scope_ref,
+      ];
+      const hasAnyFramingValue = framingValues.some((item) => item != null);
+      const hasCompleteFramingValue = framingValues.every(
+        (item) => item != null,
+      );
+      if (hasAnyFramingValue !== hasCompleteFramingValue) {
+        context.addIssue({
+          code: "custom",
+          message: "human-decision framing selector must be complete",
+          path: ["decision_request", "framing_revision_ref"],
+        });
+      }
+    }
     if (value.status === "available" && !value.submission) {
       context.addIssue({
         code: "custom",

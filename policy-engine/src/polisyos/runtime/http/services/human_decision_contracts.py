@@ -506,6 +506,15 @@ class HumanDecisionGateResult(Layer2ReadinessModel):
         return self
 
 
+class HumanDecisionFramingRevisionReferenceSurface(Layer2ReadinessModel):
+    """Manifest-bound framing revision reference safe for the public projection."""
+
+    artifact_id: Annotated[str, Field(pattern=_SHA256_PATTERN)]
+    kind: Literal["runtime.quality.problem_framing_revision"]
+    media_type: Literal["application/json"]
+    manifest_profile_sha256: Annotated[str, Field(pattern=_SHA256_PATTERN)]
+
+
 class HumanDecisionRequestSurface(Layer2ReadinessModel):
     """Signed request fields required to understand the offered action."""
 
@@ -519,6 +528,22 @@ class HumanDecisionRequestSurface(Layer2ReadinessModel):
     decidable_until: AwareDatetime | None = None
     five_rights_requirements: FiveRightsRequirement
     five_rights_binding: HumanDecisionFiveRightsBinding
+    framing_revision_ref: HumanDecisionFramingRevisionReferenceSurface | None = None
+    framing_frame_id: str | None = Field(default=None, min_length=1, max_length=120)
+    framing_scope_ref: str | None = Field(default=None, pattern=_SHA256_PATTERN)
+
+    @model_validator(mode="after")
+    def _complete_framing_binding(self) -> Self:
+        framing_values = (
+            self.framing_revision_ref,
+            self.framing_frame_id,
+            self.framing_scope_ref,
+        )
+        if any(value is not None for value in framing_values) and not all(
+            value is not None for value in framing_values
+        ):
+            raise ValueError("human-decision surface framing binding must be complete")
+        return self
 
 
 class HumanDecisionMandateSurface(Layer2ReadinessModel):
@@ -836,7 +861,6 @@ class HumanDecisionPositionProjection(Layer2ReadinessModel):
     """Text-redacted summary of one authenticated participant position."""
 
     record_ref: str = Field(pattern=_SHA256_PATTERN)
-    actor_ref: str = Field(min_length=1, max_length=300)
     actor_role: DecisionRole
     position: Literal["support", "advice", "objection", "recusal"]
     ordinal: int = Field(ge=1, le=40)

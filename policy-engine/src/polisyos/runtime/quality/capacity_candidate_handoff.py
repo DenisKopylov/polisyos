@@ -22,6 +22,7 @@ from polisyos.runtime.quality.problem_framing import (
 from polisyos.runtime.quality.search_scale import (
     ScaleObservation,
     ScaleOutcomePoint,
+    ScalePopulationOutcome,
     ScaleProfile,
     ScaleProposal,
     ScaleTrajectory,
@@ -45,8 +46,10 @@ _SEARCH_KIND = "runtime.quality.search_scale.selection"
 _PROPOSAL_KIND = "runtime.quality.n4_candidate_proposal"
 _LEGACY_SCHEMA = artifacts.SchemaInfo(name=CAPACITY_CANDIDATE_HANDOFF_KIND, version="1")
 _LEGACY_PRODUCER = artifacts.ProducerInfo(component=__name__, version="1")
-_SCHEMA = artifacts.SchemaInfo(name=CAPACITY_CANDIDATE_HANDOFF_KIND, version="2")
-_PRODUCER = artifacts.ProducerInfo(component=__name__, version="2")
+_PREVIOUS_SCHEMA = artifacts.SchemaInfo(name=CAPACITY_CANDIDATE_HANDOFF_KIND, version="2")
+_PREVIOUS_PRODUCER = artifacts.ProducerInfo(component=__name__, version="2")
+_SCHEMA = artifacts.SchemaInfo(name=CAPACITY_CANDIDATE_HANDOFF_KIND, version="3")
+_PRODUCER = artifacts.ProducerInfo(component=__name__, version="3")
 _CANON = canon.CanonSpec(forbid_floats=False)
 _Text = Annotated[str, Field(min_length=1)]
 _Digest = Annotated[str, Field(pattern=r"^sha256:[a-f0-9]{64}$")]
@@ -277,6 +280,30 @@ def _require_declared_profile(frame: ProblemFramingDraft, profile: ScaleProfile)
     declared = frame.capacity_profile
     if declared is None:
         raise ValueError("capacity_candidate_frame_parameters_missing")
+    population_ids = {population.population_id for population in frame.target_population}
+    declared_population_outcomes = tuple(
+        sorted(
+            (item.period, item.metric_id, item.population_id)
+            for item in declared.population_outcomes
+        )
+    )
+    profile_population_outcomes = tuple(
+        sorted(
+            (point.period, item.metric_id, item.population_id)
+            for point in profile.outcome_path
+            for item in point.population_outcomes
+        )
+    )
+    if len(population_ids) > 1 or declared_population_outcomes or profile_population_outcomes:
+        bound_population_ids = {
+            population_id for _, _, population_id in profile_population_outcomes
+        }
+        if (
+            bound_population_ids != population_ids
+            or not declared_population_outcomes
+            or declared_population_outcomes != profile_population_outcomes
+        ):
+            raise ValueError("capacity_candidate_population_outcome_binding_required")
     if (
         profile.world_scope != declared.world_scope
         or profile.known_at != declared.known_at
@@ -391,7 +418,18 @@ def prepare_measured_capacity_candidate(
         protected_minimum=float(declared.protected_minimum),
         seed=preparation.seed,
         outcome_path=tuple(
-            ScaleOutcomePoint(period=period, overall=overall, protected=protected)
+            ScaleOutcomePoint(
+                period=period,
+                overall=overall,
+                protected=protected,
+                population_outcomes=tuple(
+                    ScalePopulationOutcome(
+                        metric_id=item.metric_id, population_id=item.population_id
+                    )
+                    for item in declared.population_outcomes
+                    if item.period == period
+                ),
+            )
             for period, overall, protected in declared.outcome_path
         ),
         budget=FiniteProgramBudget(
@@ -622,9 +660,24 @@ def read_capacity_candidate_binding(
     _require_exact(ref, CAPACITY_CANDIDATE_HANDOFF_KIND)
     manifest, _ = artifacts.read_core_manifest_profile(store, ref)
     legacy = manifest.artifact_schema == _LEGACY_SCHEMA and manifest.producer == _LEGACY_PRODUCER
-    if not legacy and (manifest.artifact_schema != _SCHEMA or manifest.producer != _PRODUCER):
+    previous = (
+        manifest.artifact_schema == _PREVIOUS_SCHEMA and manifest.producer == _PREVIOUS_PRODUCER
+    )
+    current = manifest.artifact_schema == _SCHEMA and manifest.producer == _PRODUCER
+    if not (legacy or previous or current):
         raise ValueError("capacity_candidate_receipt_owner_changed")
     record = artifacts.validate_core_model_json_artifact(CapacityCandidateHandoffRecord, store, ref)
+    population_fields_declared = any(
+        "population_values" in trajectory.model_fields_set
+        for trajectory in (
+            record.comparison.selected,
+            *record.comparison.alternatives,
+        )
+    ) or any(
+        "population_outcomes" in point.model_fields_set for point in record.comparison.outcome_path
+    )
+    if not current and population_fields_declared:
+        raise ValueError("capacity_candidate_legacy_population_outcomes_forbidden")
     if record.comparison.limits != (_LEGACY_LIMITS if legacy else _LIMITS):
         raise ValueError("capacity_candidate_retained_limits_changed")
     if (

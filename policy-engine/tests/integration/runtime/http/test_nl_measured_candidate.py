@@ -16,6 +16,7 @@ from polisyos.core.artifacts import (
     ArtifactRef,
     FileSystemCAS,
     artifact_ref_identity_key,
+    ensure_ir_artifact_store,
     input_ref_from_artifact_ref,
 )
 from polisyos.core.security import (
@@ -31,6 +32,8 @@ from polisyos.core.security import (
 )
 from polisyos.data_forge.read_api.catalog import build_slice0_fixture_catalog_graph
 from polisyos.fabric.ingestion.source_rights import SourceHolder, SourceRightsJournal
+from polisyos.ir import NCMSpec, persist_ncm_spec
+from polisyos.ir.analytics.ncm import ExogenousSpec, StructuralEquation
 from polisyos.runtime.http.app import create_runtime_api_app
 from polisyos.runtime.http.services.adapters.core_run import load_terminal_core_run_source
 from polisyos.runtime.http.services.control_plane_store import ControlJobRecord
@@ -68,19 +71,81 @@ _LAUNCH = "/api/v1/control/runs/nl"
 _SEARCH_KIND = "runtime.quality.search_scale.selection"
 _WORLD_SCOPE = "fictional treasury balance"
 _KNOWN_AT = datetime(2099, 1, 1, tzinfo=UTC)
-_QUESTION = (
-    "For this fictional treasury, compare a transfer of one unit with a transfer of two units. "
-    "The selected frame evaluates the two-unit transfer against the annual opening balance."
-)
 _EXCERPT = (
-    "For this fictional treasury, compare a transfer of one unit with a transfer of two units."
+    "For this fictional treasury, compare a transfer of one unit with a transfer of two units "
+    "across North and South, with a protected cohort spanning both districts."
 )
+_QUESTION = (
+    f"{_EXCERPT} The selected frame evaluates the two-unit transfer against the annual opening "
+    "balance."
+)
+
+
+def _population_ncm(
+    store: FileSystemCAS,
+    snapshot_ref: ArtifactRef,
+    *,
+    framing_ref: ArtifactRef | None = None,
+    ports_ref: ArtifactRef | None = None,
+) -> ArtifactRef:
+    """Persist a small assumed model with aggregate, protected, and district outputs."""
+    nodes = (
+        "balance",
+        "transfer",
+        "overall_capacity",
+        "protected_floor",
+        "north_capacity",
+        "south_capacity",
+    )
+    equations = {
+        "balance": ([], {}, 0.0),
+        "transfer": ([], {}, 0.0),
+        "overall_capacity": (["balance", "transfer"], {"balance": 1.0, "transfer": 1.0}, 0.0),
+        "protected_floor": (["balance"], {"balance": 1.0}, 0.0),
+        "north_capacity": (["transfer"], {"transfer": 1.0}, 9.0),
+        "south_capacity": (["transfer"], {"transfer": 1.0}, 4.0),
+    }
+    selected = persist_ncm_spec(
+        ensure_ir_artifact_store(store),
+        NCMSpec(
+            endogenous_vars=list(nodes),
+            exogenous_specs=[
+                ExogenousSpec(variable=f"u_{node}", associated_endogenous=node) for node in nodes
+            ],
+            structural_equations=[
+                StructuralEquation(
+                    variable=node,
+                    parents=parents,
+                    exogenous=f"u_{node}",
+                    equation_type="linear",
+                    equation_params={"coefficients": coefficients, "intercept": intercept},
+                )
+                for node, (parents, coefficients, intercept) in equations.items()
+            ],
+            independence_model="dag_markov",
+            fit_method="symbolic_controlled_local",
+        ),
+        inputs=[
+            input_ref_from_artifact_ref(snapshot_ref, role="fabric_stock_snapshot"),
+            *(
+                [input_ref_from_artifact_ref(framing_ref, role="frame_0")]
+                if framing_ref is not None
+                else []
+            ),
+            *(
+                [input_ref_from_artifact_ref(ports_ref, role="model_input_ports")]
+                if ports_ref is not None
+                else []
+            ),
+        ],
+    )
+    return ArtifactRef.model_validate(selected.model_dump(mode="python"))
 
 
 def _frame_payload(
     model_id: str, occurrence_ref: ArtifactRef, ports_ref: ArtifactRef | None = None
 ) -> dict[str, object]:
-    """Declare a single explicit balance frame and its selected historical cell."""
+    """Declare overall, protected-cohort, and two district outputs from the selected cell."""
     return {
         "question": _QUESTION,
         "language": "en",
@@ -92,18 +157,27 @@ def _frame_payload(
                 "domain": "fictional_treasury",
                 "objectives": [
                     {
-                        "objective_id": "balance",
-                        "description": "Maintain a sufficient annual treasury balance",
-                        "metric_id": "balance",
+                        "objective_id": "overall_capacity",
+                        "description": "Maintain overall capacity across the framed districts",
+                        "metric_id": "overall_capacity",
                         "direction": "maximize",
                     }
                 ],
                 "target_population": [
                     {
-                        "population_id": "treasury",
-                        "name": "Fictional treasury",
-                        "eligibility": "The single treasury account in the candidate year",
-                    }
+                        "population_id": "north",
+                        "name": "North",
+                        "eligibility": (
+                            "North district capacity; the protected cohort spans North and South"
+                        ),
+                    },
+                    {
+                        "population_id": "south",
+                        "name": "South",
+                        "eligibility": (
+                            "South district capacity; the protected cohort spans North and South"
+                        ),
+                    },
                 ],
                 "jurisdiction_time": {
                     "region": "fictional treasury",
@@ -113,9 +187,9 @@ def _frame_payload(
                     "data_time": "2022 annual opening balance",
                 },
                 "outcome": {
-                    "target_variable": "balance",
-                    "metric_id": "balance",
-                    "estimand": "Balance after the declared candidate transfer",
+                    "target_variable": "overall_capacity",
+                    "metric_id": "overall_capacity",
+                    "estimand": "Overall capacity after the declared candidate transfer",
                     "direction": "maximize",
                 },
                 "measurement_version": "annual_opening_treasury_balance_v1",
@@ -136,14 +210,24 @@ def _frame_payload(
                     "world_scope": _WORLD_SCOPE,
                     "known_at": _KNOWN_AT.isoformat(),
                     "protected_minimum": "9",
-                    "evidence": {"transfer": "0"},
+                    "evidence": {
+                        "transfer": "0",
+                        "overall_capacity": "17.25",
+                        "protected_floor": "17.25",
+                        "north_capacity": "9",
+                        "south_capacity": "4",
+                    },
                     "observed_inputs": {"balance": occurrence_ref.model_dump(mode="json")},
                     **(
                         {"input_ports_ref": ports_ref.model_dump(mode="json")}
                         if ports_ref is not None
                         else {}
                     ),
-                    "outcome_path": [[1, "balance", "balance"]],
+                    "outcome_path": [[1, "overall_capacity", "protected_floor"]],
+                    "population_outcomes": [
+                        {"period": 1, "metric_id": "north_capacity", "population_id": "north"},
+                        {"period": 1, "metric_id": "south_capacity", "population_id": "south"},
+                    ],
                 },
             }
         ],
@@ -370,7 +454,7 @@ def exercise_measured_capacity_candidate(
             assert (policy.original_source_use(snapshot_ref, scope=scope_owner) is not None) == (
                 source_use == "private_original"
             )
-            base_model_ref = measured_fixture._ncm(store, snapshot_ref)
+            base_model_ref = _population_ncm(store, snapshot_ref)
             ports_ref = (
                 measured_fixture._scale_ports(store, port) if source_use == "port_bound" else None
             )
@@ -389,7 +473,7 @@ def exercise_measured_capacity_candidate(
             frame_scope_ref=frame.frame_scope_refs["treasury_balance"],
         )
         with tenant_scope(None, tenant_id=tenant, cell_id=cell):
-            model_ref = measured_fixture._ncm(
+            model_ref = _population_ncm(
                 store, snapshot_ref, framing_ref=frame.revision_ref, ports_ref=ports_ref
             )
             model_manifest = store.get_manifest(model_ref)
@@ -494,7 +578,7 @@ def exercise_measured_capacity_candidate(
                     None,
                     measured_fixture._scale_ports(store, port, variable="transfer"),
                 ):
-                    wrong_model = measured_fixture._ncm(
+                    wrong_model = _population_ncm(
                         store, snapshot_ref, framing_ref=frame.revision_ref, ports_ref=other
                     )
                     assert wrong_model.artifact_id == model_ref.artifact_id
@@ -571,9 +655,17 @@ def exercise_measured_capacity_candidate(
             ) == artifact_ref_identity_key(model_ref)
             assert request.profile.evidence["transfer"] == 0.0
             (point,) = request.profile.outcome_path
-            assert (point.period, point.overall, point.protected) == (1, "balance", "balance")
+            assert (point.period, point.overall, point.protected) == (
+                1,
+                "overall_capacity",
+                "protected_floor",
+            )
+            assert tuple(
+                (item.metric_id, item.population_id) for item in point.population_outcomes
+            ) == (("north_capacity", "north"), ("south_capacity", "south"))
             assert handoff.comparison.selected.do == {"transfer": 2.0}
-            assert handoff.comparison.selected.values == ((19.25, 19.25),)
+            assert handoff.comparison.selected.values == ((19.25, 17.25),)
+            assert handoff.comparison.selected.population_values == ({"north": 11, "south": 6},)
             assert len(handoff.comparison.alternatives) == 1
             assert "snapshot_derivation_not_established" in handoff.comparison.limits
             assert "no_causal_effect" in handoff.comparison.limits
@@ -685,7 +777,7 @@ def exercise_measured_capacity_candidate(
                 assert reopened_case["measurement_basis"] == {
                     "mode": "declared_inputs_matched",
                     "measured_input_count": 1,
-                    "assumed_input_count": 1,
+                    "assumed_input_count": 5,
                     "equation_derivation": "not_established",
                     "source_currentness": "not_established",
                 }
@@ -751,7 +843,7 @@ def exercise_measured_capacity_candidate(
             assert case["measurement_basis"] == {
                 "mode": "declared_inputs_matched" if ports_ref is not None else "author_assignment",
                 "measured_input_count": 1,
-                "assumed_input_count": 1,
+                "assumed_input_count": 5,
                 "equation_derivation": "not_established",
                 "source_currentness": "not_established",
             }

@@ -65,7 +65,13 @@ from tests._helpers.runtime_http import build_runtime_api_env, close_runtime_api
 
 _INTAKE = "/api/v1/control/runs/nl/framing"
 _LAUNCH = "/api/v1/control/runs/nl"
-_VALUES = {"staffed_hours": 50, "roads_capacity": 66, "parks_capacity": 34}
+_VALUES = {
+    "staffed_hours": 50,
+    "overall_capacity": 100,
+    "protected_floor": 30,
+    "north_capacity": 60,
+    "south_capacity": 34,
+}
 _KNOWN_AT = datetime(2026, 12, 6, tzinfo=UTC)
 _WORLD_SCOPE = "fictional records office"
 
@@ -75,11 +81,14 @@ def _frame(
     hours: int,
     model_id: str,
     previous: ArtifactRef | None = None,
+    protected_minimum: int = 31,
+    district_ids: tuple[str, ...] = ("north", "south"),
 ) -> ProblemFramingReadback:
     excerpt = f"The fictional QA office has {hours} staffed hours for the candidate week."
     measurement_excerpt = "Record completed checks per eligible batch in the trial."
     question = (
-        f"{excerpt} Compare the conditional Parks allocation, with Roads protected. "
+        f"{excerpt} Compare overall capacity and a protected-cohort minimum "
+        "spanning North and South. "
         f"{measurement_excerpt}"
     )
     payload: dict[str, object] = {
@@ -93,18 +102,22 @@ def _frame(
                 "domain": "records_office_qa",
                 "objectives": [
                     {
-                        "objective_id": "parks",
-                        "description": "Reach 36 Parks slots",
-                        "metric_id": "parks_capacity",
+                        "objective_id": "overall_service_capacity",
+                        "description": "Estimate overall service slots across the framed districts",
+                        "metric_id": "overall_capacity",
                         "direction": "maximize",
                     }
                 ],
                 "target_population": [
                     {
-                        "population_id": "parks",
-                        "name": "Parks",
-                        "eligibility": "QA-ready batches during the candidate week",
+                        "population_id": district_id,
+                        "name": district_id.title(),
+                        "eligibility": (
+                            "QA-ready batches in this district during the candidate week; "
+                            "the protected cohort spans both districts and is not a third district"
+                        ),
                     }
+                    for district_id in district_ids
                 ],
                 "jurisdiction_time": {
                     "region": "fictional office",
@@ -114,9 +127,9 @@ def _frame(
                     "data_time": "2026-11-22",
                 },
                 "outcome": {
-                    "target_variable": "parks_capacity",
-                    "metric_id": "parks_capacity",
-                    "estimand": "Allocated slots under declared staffing",
+                    "target_variable": "overall_capacity",
+                    "metric_id": "overall_capacity",
+                    "estimand": "Overall service slots under declared staffing",
                     "direction": "maximize",
                 },
                 "measurement_version": "allocated_slots_v1",
@@ -150,9 +163,21 @@ def _frame(
                     "model_artifact_id": model_id,
                     "world_scope": _WORLD_SCOPE,
                     "known_at": _KNOWN_AT.isoformat(),
-                    "protected_minimum": "36",
+                    "protected_minimum": str(protected_minimum),
                     "evidence": {key: str(value) for key, value in _VALUES.items()},
-                    "outcome_path": [[1, "roads_capacity", "parks_capacity"]],
+                    "outcome_path": [[1, "overall_capacity", "protected_floor"]],
+                    "population_outcomes": [
+                        {
+                            "period": 1,
+                            "metric_id": "north_capacity",
+                            "population_id": "north",
+                        },
+                        {
+                            "period": 1,
+                            "metric_id": "south_capacity",
+                            "population_id": "south",
+                        },
+                    ],
                 },
             }
         ],
@@ -181,7 +206,7 @@ def _frame(
 
 def _snapshot(tmp_path: Path, store: FileSystemCAS) -> ArtifactRef:
     source = tmp_path / "weekly-ledger.csv"
-    source.write_text("group,eligible,completed\nRoads,75,66\nParks,45,30\n", encoding="utf-8")
+    source.write_text("group,eligible,completed\nNorth,75,66\nSouth,45,30\n", encoding="utf-8")
     capture = run_orchestrated_ingestion(
         connector_manifest={
             "datasets": [{"connector_id": "files.tabular", "dataset_id": source.stem}]
@@ -207,21 +232,27 @@ def _capacity_model(*, slots_per_hour: int = 2) -> NCMSpec:
             "structural_equations": [
                 {
                     "variable": name,
-                    "parents": ["staffed_hours", "roads_capacity"]
-                    if name == "parks_capacity"
-                    else [],
+                    "parents": [] if name == "staffed_hours" else ["staffed_hours"],
                     "exogenous": f"u_{name}",
                     "equation_type": "linear",
                     "equation_params": (
-                        {
+                        {"coefficients": {}, "intercept": value}
+                        if name == "staffed_hours"
+                        else {
                             "coefficients": {
-                                "staffed_hours": slots_per_hour,
-                                "roads_capacity": -1,
+                                "staffed_hours": (
+                                    slots_per_hour
+                                    if name in {"overall_capacity", "south_capacity"}
+                                    else 1
+                                )
                             },
-                            "intercept": 0,
+                            "intercept": {
+                                "overall_capacity": 0,
+                                "protected_floor": -20,
+                                "north_capacity": 10,
+                                "south_capacity": -66,
+                            }[name],
                         }
-                        if name == "parks_capacity"
-                        else {"coefficients": {}, "intercept": value}
                     ),
                 }
                 for name, value in values.items()
@@ -237,9 +268,13 @@ def _search(
     snapshot: ArtifactRef,
     frames: tuple[ProblemFramingReadback, ...],
     *,
-    protected_minimum: int = 36,
+    protected_minimum: int = 31,
     extra_input: ArtifactRef | None = None,
     slots_per_hour: int = 2,
+    district_bindings: tuple[tuple[str, str], ...] = (
+        ("north_capacity", "north"),
+        ("south_capacity", "south"),
+    ),
 ) -> tuple[ArtifactRef, dict[float, str]]:
     model = persist_ncm_spec(
         ensure_ir_artifact_store(store),
@@ -263,7 +298,15 @@ def _search(
                     "known_at": _KNOWN_AT,
                     "evidence": _VALUES,
                     "outcome_path": [
-                        {"period": 1, "overall": "roads_capacity", "protected": "parks_capacity"}
+                        {
+                            "period": 1,
+                            "overall": "overall_capacity",
+                            "protected": "protected_floor",
+                            "population_outcomes": [
+                                {"metric_id": metric_id, "population_id": population_id}
+                                for metric_id, population_id in district_bindings
+                            ],
+                        }
                     ],
                     "protected_minimum": protected_minimum,
                     "seed": 23,
@@ -331,6 +374,17 @@ def test_exact_capacity_handoff_survives_revision_and_withdraws_after_source_los
             )
         first = _frame(client, 50, model_id)
         second = _frame(client, 51, model_id, first.revision_ref)
+        restriction_changed = _frame(
+            client, 50, model_id, second.revision_ref, protected_minimum=30
+        )
+        deleted_district = _frame(
+            client,
+            50,
+            model_id,
+            restriction_changed.revision_ref,
+            protected_minimum=30,
+            district_ids=("north",),
+        )
         independent = _frame(client, 50, model_id)
         assert independent.revision_ref != first.revision_ref
         assert independent.revision.original_question == first.revision.original_question
@@ -340,6 +394,25 @@ def test_exact_capacity_handoff_survives_revision_and_withdraws_after_source_los
         with tenant_scope(None, tenant_id=tenant, cell_id=cell):
             snapshot = _snapshot(tmp_path, store)
             search_ref, programs = _search(store, snapshot, (first, second))
+            threshold_changed_search, threshold_changed_programs = _search(
+                store,
+                snapshot,
+                (first, second, restriction_changed),
+                protected_minimum=30,
+            )
+            original_counts = read_search_scale(store, search_ref).counts
+            relaxed_counts = read_search_scale(store, threshold_changed_search).counts
+            assert original_counts is not None and relaxed_counts is not None
+            assert (
+                original_counts.proposals,
+                original_counts.confirmed_infeasible,
+                original_counts.confirmed_feasible,
+            ) == (2, 1, 1)
+            assert (
+                relaxed_counts.proposals,
+                relaxed_counts.confirmed_infeasible,
+                relaxed_counts.confirmed_feasible,
+            ) == (2, 0, 2)
             request_frame = ProblemFramingSelectionRequest(
                 revision_ref=second.revision_ref,
                 frame_id="allocation",
@@ -398,6 +471,31 @@ def test_exact_capacity_handoff_survives_revision_and_withdraws_after_source_los
                         selected_program_id=other_programs[51],
                     ),
                 )
+            deleted_source_search, deleted_source_programs = _search(
+                store,
+                snapshot,
+                (first, second, restriction_changed, deleted_district),
+                protected_minimum=30,
+            )
+            with pytest.raises(
+                ValueError,
+                match="capacity_candidate_population_outcome_binding_required",
+            ):
+                resolve_capacity_candidate_comparison(
+                    store,
+                    framing=ProblemFramingSelectionRequest(
+                        revision_ref=deleted_district.revision_ref,
+                        frame_id="allocation",
+                        frame_scope_ref=deleted_district.frame_scope_refs["allocation"],
+                    ),
+                    snapshot_ref=snapshot,
+                    tenant_id=tenant,
+                    cell_id=cell,
+                    selection=CapacityCandidateSelection(
+                        search_ref=deleted_source_search,
+                        selected_program_id=deleted_source_programs[50],
+                    ),
+                )
             unapproved = validate_core_model_json_artifact(DataSnapshot, store, snapshot).data_ref
             extra_input_ref, extra_programs = _search(
                 store,
@@ -420,7 +518,13 @@ def test_exact_capacity_handoff_survives_revision_and_withdraws_after_source_los
                     ),
                 )
 
-        def dispatch(frame: ProblemFramingReadback, hours: int | None) -> Any:
+        def dispatch(
+            frame: ProblemFramingReadback,
+            hours: int | None,
+            *,
+            selected_search: ArtifactRef = search_ref,
+            selected_programs: dict[float, str] = programs,
+        ) -> Any:
             context = {
                 FRAMING_CONTEXT_KEY: {
                     "revision_ref": frame.revision_ref.model_dump(mode="json"),
@@ -430,8 +534,8 @@ def test_exact_capacity_handoff_survives_revision_and_withdraws_after_source_los
             }
             if hours is not None:
                 context[CAPACITY_CANDIDATE_CONTEXT_KEY] = {
-                    "search_ref": search_ref.model_dump(mode="json"),
-                    "selected_program_id": programs[hours],
+                    "search_ref": selected_search.model_dump(mode="json"),
+                    "selected_program_id": selected_programs[hours],
                 }
             response = client.post(
                 _LAUNCH,
@@ -481,8 +585,20 @@ def test_exact_capacity_handoff_survives_revision_and_withdraws_after_source_los
         assert "candidate_proposal_ref" not in wrong_arm.progress
         original = dispatch(first, 50)
         changed = dispatch(second, 51)
+        threshold_changed = dispatch(
+            restriction_changed,
+            50,
+            selected_search=threshold_changed_search,
+            selected_programs=threshold_changed_programs,
+        )
         legacy = dispatch(first, None)
-        assert original.state == changed.state == legacy.state == "completed", (original, changed)
+        assert (
+            original.state
+            == changed.state
+            == threshold_changed.state
+            == legacy.state
+            == "completed"
+        ), (original, changed, threshold_changed, legacy)
         assert "capacity_candidate_handoff_ref" not in legacy.progress
         served_job = client.get(f"/api/v1/control/jobs/{changed.job_id}")
         assert served_job.status_code == 200, served_job.text
@@ -562,33 +678,45 @@ def test_exact_capacity_handoff_survives_revision_and_withdraws_after_source_los
                     core_runs_root=service._core_runs_root,
                     run_id=job.progress["core_run_id"],
                 )
-                for job in (original, changed, legacy)
+                for job in (original, changed, threshold_changed, legacy)
             ]
             refs = [
                 ArtifactRef.model_validate(job.progress["capacity_candidate_handoff_ref"])
-                for job in (original, changed)
+                for job in (original, changed, threshold_changed)
             ]
             assert all(ref.kind == CAPACITY_CANDIDATE_HANDOFF_KIND for ref in refs)
-            assert len(terminals[2].manifest.outputs) == 1
-            old, new = [
+            assert len(terminals[3].manifest.outputs) == 1
+            old, new, relaxed = [
                 read_capacity_candidate_handoff(fresh, terminal, ref)
-                for terminal, ref in zip(terminals[:2], refs, strict=True)
+                for terminal, ref in zip(terminals[:3], refs, strict=True)
             ]
             current_manifest = fresh.get_manifest(refs[0])
             assert (
-                current_manifest.artifact_schema.version == current_manifest.producer.version == "2"
+                current_manifest.artifact_schema.version == current_manifest.producer.version == "3"
             )
             retained = old.model_dump(mode="json")
             retained["comparison"]["limits"].remove("snapshot_derivation_not_established")
 
-            def write_retained(*, historical: bool) -> tuple[TerminalCoreRunSource, ArtifactRef]:
+            def write_retained(
+                *, version: str = "3", payload: dict[str, Any] | None = None
+            ) -> tuple[TerminalCoreRunSource, ArtifactRef]:
+                schema = (
+                    _LEGACY_SCHEMA
+                    if version == "1"
+                    else current_manifest.artifact_schema.model_copy(update={"version": version})
+                )
+                producer = (
+                    _LEGACY_PRODUCER
+                    if version == "1"
+                    else current_manifest.producer.model_copy(update={"version": version})
+                )
                 selected = fresh.put_json(
-                    retained,
+                    retained if payload is None else payload,
                     ArtifactWriteOptions(
                         kind=refs[0].kind,
                         media_type=refs[0].media_type,
-                        schema=_LEGACY_SCHEMA if historical else current_manifest.artifact_schema,
-                        producer=_LEGACY_PRODUCER if historical else current_manifest.producer,
+                        schema=schema,
+                        producer=producer,
                         inputs=list(current_manifest.inputs),
                         tenant_context=current_manifest.tenant_context,
                     ),
@@ -602,19 +730,39 @@ def test_exact_capacity_handoff_survives_revision_and_withdraws_after_source_los
                 return replace(source, manifest=manifest), selected
 
             with pytest.raises(ValueError, match="capacity_candidate_retained_limits_changed"):
-                read_capacity_candidate_handoff(fresh, *write_retained(historical=False))
-            historical = write_retained(historical=True)
-            assert (
-                "snapshot_derivation_not_established"
-                not in read_capacity_candidate_binding(fresh, *historical).comparison.limits
+                read_capacity_candidate_handoff(fresh, *write_retained())
+            with pytest.raises(
+                ValueError, match="capacity_candidate_legacy_population_outcomes_forbidden"
+            ):
+                read_capacity_candidate_binding(fresh, *write_retained(version="2"))
+            with pytest.raises(
+                ValueError, match="capacity_candidate_legacy_population_outcomes_forbidden"
+            ):
+                read_capacity_candidate_binding(fresh, *write_retained(version="1"))
+            old_shaped = old.model_dump(mode="json")
+            for trajectory_payload in (
+                old_shaped["comparison"]["selected"],
+                *old_shaped["comparison"]["alternatives"],
+            ):
+                trajectory_payload.pop("population_values", None)
+            for point_payload in old_shaped["comparison"]["outcome_path"]:
+                point_payload.pop("population_outcomes", None)
+            previous = read_capacity_candidate_binding(
+                fresh, *write_retained(version="2", payload=old_shaped)
             )
-            assert read_capacity_candidate_handoff(fresh, *historical) == old
-            retained["comparison"]["selected"]["values"][0][1] = 37
-            with pytest.raises(ValueError, match="capacity_candidate_comparison_changed"):
-                read_capacity_candidate_handoff(fresh, *write_retained(historical=True))
+            assert not previous.comparison.selected.population_values
 
-            assert old.comparison.selected.values == ((66, 34),)
-            assert new.comparison.selected.values == ((66, 36),)
+            assert old.comparison.selected.values == ((100, 30),)
+            assert new.comparison.selected.values == ((102, 31),)
+            assert relaxed.comparison.selected.values == ((100, 30),)
+            assert old.comparison.selected.population_values == ({"north": 60, "south": 34},)
+            assert new.comparison.selected.population_values == ({"north": 61, "south": 36},)
+            assert relaxed.comparison.selected.population_values == ({"north": 60, "south": 34},)
+            assert (
+                sum(old.comparison.selected.population_values[0].values())
+                != old.comparison.selected.values[0][0]
+            )
+            assert old.comparison.selected.values[0][1] == 30
             assert old.authority_purpose == new.authority_purpose == "candidate_only"
             assert old.frame_scope_ref != new.frame_scope_ref
             assert old.data_snapshot_ref == new.data_snapshot_ref == snapshot

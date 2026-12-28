@@ -64,6 +64,12 @@ function runRuntimeProbe(generatedPath) {
     "const gate = generated.humanDecisionGateStructure;",
     "const available = availableHumanDecisionGate();",
     "assert.equal(gate.safeParse(available).success, true);",
+    "const missingProfile = structuredClone(available);",
+    "delete missingProfile.decision_request.framing_revision_ref.manifest_profile_sha256;",
+    "assert.equal(gate.safeParse(missingProfile).success, false);",
+    "const wrongKind = structuredClone(available);",
+    'wrongKind.decision_request.framing_revision_ref.kind = "runtime.unrelated";',
+    "assert.equal(gate.safeParse(wrongKind).success, false);",
     "assert.equal(gate.safeParse(producerMissingHumanDecisionGate()).success, true);",
     "assert.equal(generated.humanDecisionReplaySelectorStructure.safeParse(available.continuation).success, true);",
     "assert.equal(generated.humanDecisionReplaySelectorStructure.safeParse(null).success, false);",
@@ -82,7 +88,7 @@ function runRuntimeProbe(generatedPath) {
     "const missingSelectorAuthority = structuredClone(available); delete missingSelectorAuthority.continuation.operational_authority; delete missingSelectorAuthority.submission.selector.operational_authority;",
     "assert.equal(gate.safeParse(missingSelectorAuthority).success, false);",
     'const componentExports = Object.keys(generated).filter((name) => name.endsWith("Structure") && name[0] === name[0].toUpperCase()).sort();',
-    'assert.deepEqual(componentExports, ["FiveRightsRequirementStructure", "HumanDecisionAllowedDecisionStructure", "HumanDecisionContestabilitySurfaceStructure", "HumanDecisionExposureSurfaceStructure", "HumanDecisionFiveRightsBindingStructure", "HumanDecisionGateReasonStructure", "HumanDecisionMandateSurfaceStructure", "HumanDecisionPA2ReplaySelectorStructure", "HumanDecisionProductionReplaySelectorStructure", "HumanDecisionRequestSurfaceStructure", "HumanDecisionSubmissionSurfaceStructure"]);',
+    'assert.deepEqual(componentExports, ["FiveRightsRequirementStructure", "HumanDecisionAllowedDecisionStructure", "HumanDecisionContestabilitySurfaceStructure", "HumanDecisionExposureSurfaceStructure", "HumanDecisionFiveRightsBindingStructure", "HumanDecisionFramingRevisionReferenceSurfaceStructure", "HumanDecisionGateReasonStructure", "HumanDecisionMandateSurfaceStructure", "HumanDecisionPA2ReplaySelectorStructure", "HumanDecisionProductionReplaySelectorStructure", "HumanDecisionRequestSurfaceStructure", "HumanDecisionSubmissionSurfaceStructure"]);',
   ].join("\n");
   return spawnSync(
     process.execPath,

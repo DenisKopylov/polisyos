@@ -50,7 +50,8 @@ FRAMING_SELECTION_KIND = "runtime.quality.problem_framing_selection"
 _LEGACY_RULE_VERSION = "polisyos.problem_framing.explicit_scope.v1"
 _RULE_VERSION = "polisyos.problem_framing.explicit_scope.v2"
 _LEGACY_REVISION_SCHEMA = "polisyos.problem_framing.revision.v1"
-_REVISION_SCHEMA = "polisyos.problem_framing.revision.v2"
+_PREVIOUS_REVISION_SCHEMA = "polisyos.problem_framing.revision.v2"
+_REVISION_SCHEMA = "polisyos.problem_framing.revision.v3"
 _LEGACY_SELECTION_SCHEMA = "polisyos.problem_framing.selection.v1"
 _SELECTION_SCHEMA = "polisyos.problem_framing.selection.v2"
 _PRODUCER = artifacts.ProducerInfo(
@@ -183,6 +184,14 @@ class CapacityInputPortsSelection(SelectedVariableBindingRef):
     media_type: Literal["application/json"] = Field(...)
 
 
+class CapacityPopulationOutcome(_Model):
+    """Declare a candidate model output for one framed population and period."""
+
+    period: int = Field(strict=True, gt=0)
+    metric_id: _ID
+    population_id: _ID
+
+
 class CapacityFramingProfile(_Model):
     """Declare the bounded model assumptions selected with a capacity frame."""
 
@@ -203,6 +212,11 @@ class CapacityFramingProfile(_Model):
         description="Explicit candidate assignments to selected historical cells. Verified on use.",
     )
     outcome_path: tuple[tuple[int, _ID, _ID], ...] = Field(min_length=1)
+    population_outcomes: tuple[CapacityPopulationOutcome, ...] = Field(
+        default_factory=tuple,
+        exclude_if=lambda value: not value,
+        description="Candidate output bindings to framed populations, checked on use.",
+    )
 
     @model_validator(mode="after")
     def _separate_observations(self) -> Self:
@@ -214,6 +228,37 @@ class CapacityFramingProfile(_Model):
             self.observed_inputs
         ):
             raise ValueError("pdc_framing_duplicate_observation")
+        if self.population_outcomes:
+            outcome_periods = tuple(period for period, _, _ in self.outcome_path)
+            binding_periods = tuple(item.period for item in self.population_outcomes)
+            if set(binding_periods) != set(outcome_periods):
+                raise ValueError("pdc_framing_population_outcome_periods_mismatch")
+            by_period: dict[int, tuple[CapacityPopulationOutcome, ...]] = {
+                period: tuple(item for item in self.population_outcomes if item.period == period)
+                for period in outcome_periods
+            }
+            population_ids_by_period = []
+            for period, overall, protected in self.outcome_path:
+                rows = by_period[period]
+                metric_ids = tuple(item.metric_id for item in rows)
+                population_ids = tuple(item.population_id for item in rows)
+                if (
+                    len(set(metric_ids)) != len(metric_ids)
+                    or len(set(population_ids)) != len(population_ids)
+                    or set(metric_ids).intersection({overall, protected})
+                ):
+                    raise ValueError("pdc_framing_population_outcomes_must_be_distinct")
+                population_ids_by_period.append(tuple(sorted(population_ids)))
+            if any(ids != population_ids_by_period[0] for ids in population_ids_by_period[1:]):
+                raise ValueError("pdc_framing_population_outcomes_must_be_stable_across_periods")
+            ordered_population_outcomes = tuple(
+                sorted(
+                    self.population_outcomes,
+                    key=lambda item: (item.period, item.metric_id, item.population_id),
+                )
+            )
+            if ordered_population_outcomes != self.population_outcomes:
+                return self.model_copy(update={"population_outcomes": ordered_population_outcomes})
         return self
 
 
@@ -634,7 +679,9 @@ class ProblemFramingRevision(_Model):
     """Retain original words, candidate frames, author and the exact predecessor."""
 
     schema_version: Literal[
-        "polisyos.problem_framing.revision.v1", "polisyos.problem_framing.revision.v2"
+        "polisyos.problem_framing.revision.v1",
+        "polisyos.problem_framing.revision.v2",
+        "polisyos.problem_framing.revision.v3",
     ] = _REVISION_SCHEMA
     rule_version: Literal[
         "polisyos.problem_framing.explicit_scope.v1",
@@ -653,6 +700,13 @@ class ProblemFramingRevision(_Model):
     @model_validator(mode="after")
     def _validate_schema_evolution(self) -> Self:
         is_legacy = self.schema_version == _LEGACY_REVISION_SCHEMA
+        population_outcomes_declared = any(
+            frame.capacity_profile is not None
+            and "population_outcomes" in frame.capacity_profile.model_fields_set
+            for frame in self.submission.frames
+        )
+        if self.schema_version != _REVISION_SCHEMA and population_outcomes_declared:
+            raise ValueError("pdc_framing_legacy_population_outcomes_forbidden")
         if is_legacy != (self.rule_version == _LEGACY_RULE_VERSION):
             raise ValueError("pdc_framing_revision_rule_schema_mismatch")
         if is_legacy:
@@ -1417,7 +1471,7 @@ class ProblemFramingRepository:
     @staticmethod
     def _accepted_schema_names(kind: str, current_schema: str) -> frozenset[str]:
         if kind == FRAMING_REVISION_KIND:
-            return frozenset({_LEGACY_REVISION_SCHEMA, current_schema})
+            return frozenset({_LEGACY_REVISION_SCHEMA, _PREVIOUS_REVISION_SCHEMA, current_schema})
         if kind == FRAMING_SELECTION_KIND:
             return frozenset({_LEGACY_SELECTION_SCHEMA, current_schema})
         return frozenset({current_schema})

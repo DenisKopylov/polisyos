@@ -16,7 +16,10 @@ from polisyos.runtime.http.services.human_decision_contracts import (
     HumanDecisionPositionProjection,
     HumanDecisionPositionRecord,
 )
-from polisyos.runtime.http.services.human_decisions import _position_option_summary
+from polisyos.runtime.http.services.human_decisions import (
+    _position_option_summary,
+    _PositionProjectionForAggregation,
+)
 
 NOW = datetime(2026, 8, 24, 12, tzinfo=UTC)
 
@@ -119,27 +122,58 @@ def _position_projection(
     option_id: str,
     currentness: str = "current",
     ordinal: int = 1,
-) -> HumanDecisionPositionProjection:
-    return HumanDecisionPositionProjection(
-        record_ref="sha256:" + sha256(actor_ref.encode()).hexdigest(),
+) -> _PositionProjectionForAggregation:
+    return _PositionProjectionForAggregation(
         actor_ref=actor_ref,
-        actor_role="mandate_owner",
-        position=position,
-        ordinal=ordinal,
-        unknown_id="allocation",
-        option_id=option_id,
-        framing_revision_ref=ArtifactRef(
-            artifact_id=ArtifactID.model_validate("sha256:" + "a" * 64),
-            kind="runtime.quality.problem_framing_revision",
-            media_type="application/json",
-            manifest_profile_sha256="sha256:" + "b" * 64,
+        projection=HumanDecisionPositionProjection(
+            record_ref="sha256:" + sha256(actor_ref.encode()).hexdigest(),
+            actor_role="mandate_owner",
+            position=position,
+            ordinal=ordinal,
+            unknown_id="allocation",
+            option_id=option_id,
+            framing_revision_ref=ArtifactRef(
+                artifact_id=ArtifactID.model_validate("sha256:" + "a" * 64),
+                kind="runtime.quality.problem_framing_revision",
+                media_type="application/json",
+                manifest_profile_sha256="sha256:" + "b" * 64,
+            ),
+            framing_frame_id="budget_case",
+            framing_scope_ref="sha256:" + "c" * 64,
+            recorded_at=NOW,
+            valid_until=NOW + timedelta(hours=1),
+            currentness=currentness,
         ),
-        framing_frame_id="budget_case",
-        framing_scope_ref="sha256:" + "c" * 64,
-        recorded_at=NOW,
-        valid_until=NOW + timedelta(hours=1),
-        currentness=currentness,
     )
+
+
+def _position_copy(
+    position: _PositionProjectionForAggregation,
+    update: dict[str, object],
+) -> _PositionProjectionForAggregation:
+    return _PositionProjectionForAggregation(
+        actor_ref=position.actor_ref,
+        projection=position.projection.model_copy(update=update),
+    )
+
+
+def test_aggregate_projection_rejects_raw_actor_identity() -> None:
+    projection = _position_projection(
+        actor_ref="participant@example.test",
+        position="objection",
+        option_id="spending",
+    ).projection
+    wire_bytes = projection.model_dump_json().encode("utf-8")
+
+    assert b'"actor_ref"' not in wire_bytes
+    assert b"participant@example.test" not in wire_bytes
+    with pytest.raises(ValidationError, match="actor_ref"):
+        HumanDecisionPositionProjection.model_validate(
+            {
+                **projection.model_dump(mode="json"),
+                "actor_ref": "participant@example.test",
+            }
+        )
 
 
 def test_objection_contests_only_its_option_and_silence_is_not_consent() -> None:
@@ -166,7 +200,7 @@ def test_objection_contests_only_its_option_and_silence_is_not_consent() -> None
     assert no_spending.current_support_count == 0
     assert no_spending.participant_denominator_status == "not_established"
     assert spending.operational_authority is False
-    assert all("statement" not in row.model_dump() for row in positions)
+    assert all("statement" not in row.projection.model_dump() for row in positions)
 
 
 def test_expired_objection_remains_visible_but_cannot_become_current_consensus() -> None:
@@ -190,33 +224,39 @@ def test_expired_objection_remains_visible_but_cannot_become_current_consensus()
 
 
 def test_position_summary_applies_edits_per_actor_and_option_target() -> None:
-    prior_support = _position_projection(
-        actor_ref="agency:health", position="support", option_id="spending"
-    ).model_copy(update={"recorded_at": NOW})
-    later_other_target = _position_projection(
-        actor_ref="agency:health", position="objection", option_id="no_spending"
-    ).model_copy(
-        update={"record_ref": "sha256:" + "d" * 64, "recorded_at": NOW + timedelta(seconds=1)}
+    prior_support = _position_copy(
+        _position_projection(actor_ref="agency:health", position="support", option_id="spending"),
+        {"recorded_at": NOW},
     )
-    latest_recusal = _position_projection(
-        actor_ref="agency:health", position="recusal", option_id="spending"
-    ).model_copy(
-        update={"record_ref": "sha256:" + "1" * 64, "recorded_at": NOW + timedelta(seconds=2)}
+    later_other_target = _position_copy(
+        _position_projection(
+            actor_ref="agency:health", position="objection", option_id="no_spending"
+        ),
+        {"record_ref": "sha256:" + "d" * 64, "recorded_at": NOW + timedelta(seconds=1)},
     )
-    other_support = _position_projection(
-        actor_ref="agency:transport", position="support", option_id="spending"
-    ).model_copy(update={"recorded_at": NOW + timedelta(seconds=1)})
-    expired_latest = _position_projection(
-        actor_ref="office:budget",
-        position="objection",
-        option_id="spending",
-        currentness="expired",
-    ).model_copy(
-        update={"record_ref": "sha256:" + "e" * 64, "recorded_at": NOW + timedelta(seconds=2)}
+    latest_recusal = _position_copy(
+        _position_projection(actor_ref="agency:health", position="recusal", option_id="spending"),
+        {"record_ref": "sha256:" + "1" * 64, "recorded_at": NOW + timedelta(seconds=2)},
     )
-    prior_budget_support = _position_projection(
-        actor_ref="office:budget", position="support", option_id="spending"
-    ).model_copy(update={"recorded_at": NOW})
+    other_support = _position_copy(
+        _position_projection(
+            actor_ref="agency:transport", position="support", option_id="spending"
+        ),
+        {"recorded_at": NOW + timedelta(seconds=1)},
+    )
+    expired_latest = _position_copy(
+        _position_projection(
+            actor_ref="office:budget",
+            position="objection",
+            option_id="spending",
+            currentness="expired",
+        ),
+        {"record_ref": "sha256:" + "e" * 64, "recorded_at": NOW + timedelta(seconds=2)},
+    )
+    prior_budget_support = _position_copy(
+        _position_projection(actor_ref="office:budget", position="support", option_id="spending"),
+        {"recorded_at": NOW},
+    )
 
     summary = _position_option_summary(
         "allocation",
@@ -247,12 +287,14 @@ def test_position_summary_applies_edits_per_actor_and_option_target() -> None:
 
 
 def test_position_summary_excludes_actor_with_ambiguous_latest_event_order() -> None:
-    first = _position_projection(
-        actor_ref="agency:health", position="support", option_id="spending"
-    ).model_copy(update={"recorded_at": NOW})
-    second = _position_projection(
-        actor_ref="agency:health", position="objection", option_id="spending"
-    ).model_copy(update={"record_ref": "sha256:" + "f" * 64, "recorded_at": NOW})
+    first = _position_copy(
+        _position_projection(actor_ref="agency:health", position="support", option_id="spending"),
+        {"recorded_at": NOW},
+    )
+    second = _position_copy(
+        _position_projection(actor_ref="agency:health", position="objection", option_id="spending"),
+        {"record_ref": "sha256:" + "f" * 64, "recorded_at": NOW},
+    )
 
     summary = _position_option_summary("allocation", "spending", (first, second))
 

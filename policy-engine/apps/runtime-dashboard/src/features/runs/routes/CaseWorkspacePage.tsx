@@ -40,6 +40,7 @@ import {
   EpochStalenessView,
 } from "@/features/runs/components/EpochStalenessView";
 import { HumanDecisionGate } from "@/features/runs/components/HumanDecisionGate";
+import { HumanDecisionPositionsPanel } from "@/features/runs/components/HumanDecisionPositionsPanel";
 import { HumanDecisionReviewEffectivenessPanel } from "@/features/runs/components/HumanDecisionReviewEffectivenessPanel";
 import { RunPaperStatusProjectionView } from "@/features/runs/components/RunPaperStatusProjection";
 import {
@@ -420,10 +421,12 @@ function CaseWorkspaceDocument({ packet }: { packet: RunPaperPacket }) {
 
 function HumanDecisionWorkspace({
   canCreateHumanDecision,
+  currentCaseId,
   createDecision,
   runId,
 }: Readonly<{
   canCreateHumanDecision: boolean;
+  currentCaseId: string | null;
   createDecision: HumanDecisionCreateController<HumanDecisionRecoveryContext>;
   runId: string;
 }>) {
@@ -728,6 +731,14 @@ function HumanDecisionWorkspace({
           }}
         />
       ) : null}
+      {capturedGate ? (
+        <HumanDecisionPositionsPanel
+          currentCaseId={currentCaseId}
+          decisionRequest={capturedGate.packet.decision_request}
+          runId={runId}
+          tenantId={capturedGate.packet.tenant_id}
+        />
+      ) : null}
     </div>
   );
 }
@@ -748,6 +759,11 @@ function AuthorizedCaseWorkspace({
     !query.isError && !query.isPaused && query.data?.packet.run.run_id === runId
       ? query.data
       : undefined;
+  const currentCaseRecord = inspectedCase?.packet.case_record;
+  const currentCaseId =
+    currentCaseRecord && "case_id" in currentCaseRecord
+      ? currentCaseRecord.case_id
+      : null;
   const decisionPackets = inspectedCase?.packet.artifact_links.filter(
     ({ artifact_ref }) => artifact_ref.kind === "scientist.decision_packet",
   );
@@ -856,6 +872,7 @@ function AuthorizedCaseWorkspace({
         ) : (
           <HumanDecisionWorkspace
             canCreateHumanDecision={canCreateHumanDecision}
+            currentCaseId={currentCaseId}
             createDecision={createDecision}
             key={runId}
             runId={runId}

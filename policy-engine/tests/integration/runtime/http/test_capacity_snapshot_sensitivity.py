@@ -34,7 +34,7 @@ from tests.integration.runtime.http import test_nl_capacity_candidate_handoff as
 
 
 @pytest.mark.integration
-def test_changed_park_completion_is_bound_but_does_not_change_candidate_numbers(
+def test_changed_south_completion_is_bound_but_does_not_change_candidate_numbers(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -86,7 +86,7 @@ def test_changed_park_completion_is_bound_but_does_not_change_candidate_numbers(
             original_snapshot = capacity_fixture._snapshot(tmp_path, store)
             source = tmp_path / "weekly-ledger.csv"
             source.write_text(
-                "group,eligible,completed\nRoads,75,66\nParks,45,31\n",
+                "group,eligible,completed\nNorth,75,66\nSouth,45,31\n",
                 encoding="utf-8",
             )
             changed_capture = run_orchestrated_ingestion(
@@ -180,6 +180,11 @@ def test_changed_park_completion_is_bound_but_does_not_change_candidate_numbers(
             comparison.require_current_limits()
         assert original_comparison.selected.do == changed_comparison.selected.do
         assert original_comparison.selected.values == changed_comparison.selected.values
-        assert original_comparison.selected.values == ((66, 36),)
+        assert original_comparison.selected.values == ((102, 31),)
+        assert (
+            original_comparison.selected.population_values
+            == changed_comparison.selected.population_values
+        )
+        assert original_comparison.selected.population_values == ({"north": 61, "south": 36},)
     finally:
         close_runtime_api_env(env)

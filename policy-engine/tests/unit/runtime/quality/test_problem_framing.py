@@ -86,6 +86,7 @@ def test_capacity_frame_keeps_the_selected_input_contract_in_scope() -> None:
     }
     legacy = ProblemFramingSubmission.model_validate(payload).frames[0]
     assert "input_ports_ref" not in legacy.capacity_profile.model_dump(mode="json")
+    assert "population_outcomes" not in legacy.capacity_profile.model_dump(mode="json")
     profile["input_ports_ref"] = selection
     selected = ProblemFramingSubmission.model_validate(payload).frames[0]
     selection["manifest_profile_sha256"] = "sha256:" + "5" * 64
@@ -101,6 +102,83 @@ def test_capacity_frame_keeps_the_selected_input_contract_in_scope() -> None:
         }
         with pytest.raises(ValidationError, match="input_ports_ref"):
             ProblemFramingSubmission.model_validate(payload)
+
+
+def test_capacity_profile_binds_population_outputs_to_each_declared_period() -> None:
+    payload = _single_frame_payload()
+    frame = payload["frames"][0]
+    frame["capacity_parameters"] = {"resources": "10"}
+    frame["target_population"] = [
+        {
+            "population_id": population_id,
+            "name": population_id.title(),
+            "eligibility": "Named district output; the protected cohort may overlap both districts",
+        }
+        for population_id in ("north", "south")
+    ]
+    profile = frame["capacity_profile"] = {
+        "model_artifact_id": "sha256:" + "1" * 64,
+        "world_scope": "Controlled district",
+        "known_at": "2026-01-01T00:00:00Z",
+        "protected_minimum": "5",
+        "evidence": {"resources": "0"},
+        "outcome_path": [[1, "overall_capacity", "protected_floor"]],
+        "population_outcomes": [
+            {"period": 1, "metric_id": "north_capacity", "population_id": "north"},
+            {"period": 1, "metric_id": "south_capacity", "population_id": "south"},
+        ],
+    }
+    accepted = ProblemFramingSubmission.model_validate(payload).frames[0]
+    assert tuple(
+        (item.period, item.metric_id, item.population_id)
+        for item in accepted.capacity_profile.population_outcomes
+    ) == (
+        (1, "north_capacity", "north"),
+        (1, "south_capacity", "south"),
+    )
+    reversed_profile = deepcopy(payload)
+    reversed_profile["frames"][0]["capacity_profile"]["population_outcomes"].reverse()
+    reordered = ProblemFramingSubmission.model_validate(reversed_profile).frames[0]
+    assert reordered.scope_ref() == accepted.scope_ref()
+
+    revision_payload = {
+        "tenant_id": "fixture-tenant",
+        "cell_id": "fixture-cell",
+        "actor_subject": "fixture-author",
+        "created_at": "2026-12-28T00:00:00Z",
+        "revision_number": 1,
+        "change": "initial",
+        "original_question": payload["question"],
+        "original_language": payload["language"],
+        "submission": payload,
+    }
+    current_revision = ProblemFramingRevision.model_validate(revision_payload)
+    assert current_revision.schema_version == "polisyos.problem_framing.revision.v3"
+    for schema_version, rule_version in (
+        ("polisyos.problem_framing.revision.v1", "polisyos.problem_framing.explicit_scope.v1"),
+        ("polisyos.problem_framing.revision.v2", "polisyos.problem_framing.explicit_scope.v2"),
+    ):
+        with pytest.raises(
+            ValidationError, match="pdc_framing_legacy_population_outcomes_forbidden"
+        ):
+            ProblemFramingRevision.model_validate(
+                {
+                    **revision_payload,
+                    "schema_version": schema_version,
+                    "rule_version": rule_version,
+                }
+            )
+
+    profile["population_outcomes"][0]["period"] = 2
+    with pytest.raises(ValidationError, match="pdc_framing_population_outcome_periods_mismatch"):
+        ProblemFramingSubmission.model_validate(payload)
+
+    profile["population_outcomes"] = [
+        {"period": 1, "metric_id": "overall_capacity", "population_id": "north"},
+        {"period": 1, "metric_id": "south_capacity", "population_id": "south"},
+    ]
+    with pytest.raises(ValidationError, match="pdc_framing_population_outcomes_must_be_distinct"):
+        ProblemFramingSubmission.model_validate(payload)
 
 
 def test_capacity_scope_ignores_decimal_context_and_retains_amounts() -> None:

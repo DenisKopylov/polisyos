@@ -3093,7 +3093,7 @@ def _position_documentation_examples(operation: str) -> dict[str, Any]:
                 **scope,
                 "positions": [
                     {
-                        **identity,
+                        "actor_role": identity["actor_role"],
                         "record_ref": record_ref,
                         "position": "advice",
                         "ordinal": 1,

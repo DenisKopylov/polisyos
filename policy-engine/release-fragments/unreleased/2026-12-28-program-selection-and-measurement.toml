@@ -3,7 +3,7 @@ title = "Preserve reviewed programs and distinguish measured capacity inputs fro
 type = "changed"
 component = "runtime"
 owner = "team-runtime"
-summary = "Capacity reports expose the basis of their inputs, and a search can reopen several explicit program selections from one review."
+summary = "Capacity reports expose the basis of their inputs and outcomes for selected populations. A search can reopen several explicit program selections from one review."
 evidence = [
   "schemas/runtime_api_v1.openapi.json",
   "packages/runtime-api-client/types.ts",
@@ -11,11 +11,17 @@ evidence = [
   "architecture/public_surface/inventory.json",
   "tests/unit/runtime/http/test_run_paper_api.py",
   "tests/integration/runtime/http/test_nl_capacity_candidate_handoff.py",
+  "tests/integration/runtime/http/test_capacity_snapshot_sensitivity.py",
+  "tests/unit/runtime/quality/test_search_scale.py",
   "tests/integration/runtime/http/test_nl_program_review_job.py",
   "tests/integration/runtime_quality/test_selected_program_mechanism_registry.py",
   "tests/unit/runtime/quality/test_forecast_profile_binding.py",
+  "tests/unit/runtime/http/test_human_decision_service.py",
+  "tests/integration/runtime/http/test_context_candidate_v32.py",
+  "tests/unit/runtime/quality/test_problem_framing.py",
+  "apps/runtime-dashboard/src/features/runs/routes/CaseWorkspacePage.test.tsx",
 ]
-compatibility = "Strict clients can reject the new measurement_basis field. New readers require that field for a capacity case and limits on its comparison. Earlier registry readers restricted to 1.1 cannot reopen a 1.4 menu."
+compatibility = "Strict clients can reject the new measurement_basis field. New readers require that field for a capacity case and limits on its comparison. Positions list clients must drop their requirement for actor_ref. Earlier registry readers restricted to 1.1 cannot reopen a 1.4 menu."
 surface_classification = "public_stable: Runtime API v1 and supported Python entrypoints in polisyos.core, polisyos.ir and polisyos.scientist. public_experimental: polisyos.foundry.agent_sim.world."
 migration = "Regenerate both TypeScript contracts and coordinate server, client and dashboard activation. Reopen each selected program from the original review. Preserve a verified previous application and state together for recovery."
 api = "Check capacity details on paper and case inspection, predictive calibration associations v8 and v9 and optional capability result digests. API path names are unchanged."
@@ -28,11 +34,11 @@ runbook_docs = ["docs/runbooks/migration-release-promotion.md"]
 id = "capacity-case-measurement-response"
 change_class = "schema-openapi-abi"
 impact = "breaking"
-surface = "Runtime API v1 capacity comparison and run paper case"
+surface = "Runtime API v1 capacity comparison, run paper case, human decision request and position summaries"
 owner = "team-runtime"
 version_owner = "team-runtime"
 deprecation_window = "No parallel response shape. Coordinate strict clients before activation."
-release_note = "Keep measurement_basis and limits on capacity reports. Verify both the response and the behavior on missing evidence."
+release_note = "Keep measurement_basis and limits on capacity reports. Preserve population_outcomes and population_values when supplied. Group breakdowns require explicit bindings for every selected population."
 generated_client_compatibility = "breaking_requires_consumer_action"
 
 [[compatibility_change]]
@@ -43,8 +49,19 @@ surface = "Runtime API TypeScript client and dashboard transport types"
 owner = "team-runtime"
 version_owner = "team-runtime"
 deprecation_window = "No parallel client shape. Use the matching OpenAPI generation."
-release_note = "Regenerate clients, update strict decoders and remove assumptions that missing limits imply unrestricted use."
+release_note = "Regenerate clients, preserve population references by period, and query human positions only from a complete framing_revision_ref with its matching frame and scope. Identify each entry by record reference and ordinal. The positions list omits actor_ref."
 generated_client_compatibility = "breaking_requires_consumer_action"
+
+[[compatibility_change]]
+id = "capacity-population-and-context-usage-bindings"
+change_class = "persisted-artifact-format"
+impact = "breaking"
+surface = "Problem framing, capacity handoff, scale trajectories and model context candidates"
+owner = "team-runtime"
+version_owner = "team-runtime"
+deprecation_window = "Retain previous views for historical readback. Upgrade readers before writing new versions."
+release_note = "Use framing and handoff v3 for population mappings and scale v2 for group trajectories. Context candidate v3 preserves reported token usage even for an empty answer. Preserve the original evidence on rollback."
+generated_client_compatibility = "not_applicable"
 
 [[compatibility_change]]
 id = "reviewed-program-registry-menu"

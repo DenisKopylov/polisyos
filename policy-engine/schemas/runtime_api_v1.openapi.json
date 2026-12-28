@@ -10252,6 +10252,14 @@
             "title": "Outcome Path",
             "type": "array"
           },
+          "population_outcomes": {
+            "description": "Candidate output bindings to framed populations, checked on use.",
+            "items": {
+              "$ref": "#/components/schemas/CapacityPopulationOutcome"
+            },
+            "title": "Population Outcomes",
+            "type": "array"
+          },
           "protected_minimum": {
             "anyOf": [
               {
@@ -10350,6 +10358,14 @@
             },
             "minItems": 1,
             "title": "Outcome Path",
+            "type": "array"
+          },
+          "population_outcomes": {
+            "description": "Candidate output bindings to framed populations, checked on use.",
+            "items": {
+              "$ref": "#/components/schemas/CapacityPopulationOutcome"
+            },
+            "title": "Population Outcomes",
             "type": "array"
           },
           "protected_minimum": {
@@ -10547,6 +10563,34 @@
           "manifest_profile_sha256"
         ],
         "title": "CapacityMeasurementSelection",
+        "type": "object"
+      },
+      "CapacityPopulationOutcome": {
+        "additionalProperties": false,
+        "description": "Declare a candidate model output for one framed population and period.",
+        "properties": {
+          "metric_id": {
+            "pattern": "^[a-z][a-z0-9_]{0,127}$",
+            "title": "Metric Id",
+            "type": "string"
+          },
+          "period": {
+            "exclusiveMinimum": 0.0,
+            "title": "Period",
+            "type": "integer"
+          },
+          "population_id": {
+            "pattern": "^[a-z][a-z0-9_]{0,127}$",
+            "title": "Population Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "period",
+          "metric_id",
+          "population_id"
+        ],
+        "title": "CapacityPopulationOutcome",
         "type": "object"
       },
       "CausalEstimate": {
@@ -31484,6 +31528,40 @@
         "title": "HumanDecisionFiveRightsBinding",
         "type": "object"
       },
+      "HumanDecisionFramingRevisionReferenceSurface": {
+        "additionalProperties": false,
+        "description": "Manifest-bound framing revision reference safe for the public projection.",
+        "properties": {
+          "artifact_id": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Artifact Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "runtime.quality.problem_framing_revision",
+            "title": "Kind",
+            "type": "string"
+          },
+          "manifest_profile_sha256": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Manifest Profile Sha256",
+            "type": "string"
+          },
+          "media_type": {
+            "const": "application/json",
+            "title": "Media Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "kind",
+          "media_type",
+          "manifest_profile_sha256"
+        ],
+        "title": "HumanDecisionFramingRevisionReferenceSurface",
+        "type": "object"
+      },
       "HumanDecisionGateReason": {
         "additionalProperties": false,
         "description": "One surfaced, typed reason contributing to a gate status.",
@@ -32508,12 +32586,6 @@
         "additionalProperties": false,
         "description": "Text-redacted summary of one authenticated participant position.",
         "properties": {
-          "actor_ref": {
-            "maxLength": 300,
-            "minLength": 1,
-            "title": "Actor Ref",
-            "type": "string"
-          },
           "actor_role": {
             "enum": [
               "principal",
@@ -32625,7 +32697,6 @@
         },
         "required": [
           "record_ref",
-          "actor_ref",
           "actor_role",
           "position",
           "ordinal",
@@ -34339,6 +34410,41 @@
           },
           "five_rights_requirements": {
             "$ref": "#/components/schemas/FiveRightsRequirement"
+          },
+          "framing_frame_id": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Framing Frame Id"
+          },
+          "framing_revision_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HumanDecisionFramingRevisionReferenceSurface"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "framing_scope_ref": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Framing Scope Ref"
           },
           "requested_at": {
             "format": "date-time",
@@ -48438,10 +48544,11 @@
             "type": "string"
           },
           "schema_version": {
-            "default": "polisyos.problem_framing.revision.v2",
+            "default": "polisyos.problem_framing.revision.v3",
             "enum": [
               "polisyos.problem_framing.revision.v1",
-              "polisyos.problem_framing.revision.v2"
+              "polisyos.problem_framing.revision.v2",
+              "polisyos.problem_framing.revision.v3"
             ],
             "title": "Schema Version",
             "type": "string"
@@ -65169,7 +65276,7 @@
       },
       "ScaleOutcomePoint": {
         "additionalProperties": false,
-        "description": "Map a declared period to selected numerical outcomes in the model.",
+        "description": "Map one period to aggregate, protected, and population-bound outcomes.",
         "properties": {
           "overall": {
             "maxLength": 200,
@@ -65181,6 +65288,13 @@
             "exclusiveMinimum": 0.0,
             "title": "Period",
             "type": "integer"
+          },
+          "population_outcomes": {
+            "items": {
+              "$ref": "#/components/schemas/ScalePopulationOutcome"
+            },
+            "title": "Population Outcomes",
+            "type": "array"
           },
           "protected": {
             "maxLength": 200,
@@ -65195,6 +65309,30 @@
           "protected"
         ],
         "title": "ScaleOutcomePoint",
+        "type": "object"
+      },
+      "ScalePopulationOutcome": {
+        "additionalProperties": false,
+        "description": "Declare one numerical output for one framed population.\n\nThe binding records a candidate author's mapping. It does not independently\nprove that a model output measures the named population.",
+        "properties": {
+          "metric_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Metric Id",
+            "type": "string"
+          },
+          "population_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Population Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "metric_id",
+          "population_id"
+        ],
+        "title": "ScalePopulationOutcome",
         "type": "object"
       },
       "ScaleTrajectory": {
@@ -65232,6 +65370,20 @@
             "minLength": 1,
             "title": "Engine",
             "type": "string"
+          },
+          "population_values": {
+            "items": {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "propertyNames": {
+                "maxLength": 200,
+                "minLength": 1
+              },
+              "type": "object"
+            },
+            "title": "Population Values",
+            "type": "array"
           },
           "request_key": {
             "pattern": "^sha256:[a-f0-9]{64}$",
@@ -92085,7 +92237,7 @@
                         "original_question": "How could the district improve access to appointment services?",
                         "revision_number": 1,
                         "rule_version": "polisyos.problem_framing.explicit_scope.v2",
-                        "schema_version": "polisyos.problem_framing.revision.v2",
+                        "schema_version": "polisyos.problem_framing.revision.v3",
                         "submission": {
                           "frames": [
                             {
@@ -92511,7 +92663,7 @@
                         "original_question": "How could the district improve access to appointment services?",
                         "revision_number": 1,
                         "rule_version": "polisyos.problem_framing.explicit_scope.v2",
-                        "schema_version": "polisyos.problem_framing.revision.v2",
+                        "schema_version": "polisyos.problem_framing.revision.v3",
                         "submission": {
                           "frames": [
                             {
@@ -92937,7 +93089,7 @@
                         "original_question": "How could the district improve access to appointment services?",
                         "revision_number": 1,
                         "rule_version": "polisyos.problem_framing.explicit_scope.v2",
-                        "schema_version": "polisyos.problem_framing.revision.v2",
+                        "schema_version": "polisyos.problem_framing.revision.v3",
                         "submission": {
                           "frames": [
                             {
@@ -93361,7 +93513,7 @@
                         "original_question": "How could the district improve access to appointment services?",
                         "revision_number": 1,
                         "rule_version": "polisyos.problem_framing.explicit_scope.v2",
-                        "schema_version": "polisyos.problem_framing.revision.v2",
+                        "schema_version": "polisyos.problem_framing.revision.v3",
                         "submission": {
                           "frames": [
                             {
@@ -122544,7 +122696,6 @@
                       "participant_denominator_status": "not_established",
                       "positions": [
                         {
-                          "actor_ref": "actor://fixture-analyst",
                           "actor_role": "domain_expert",
                           "currentness": "current",
                           "framing_frame_id": "waiting_time",

@@ -256,6 +256,12 @@ field missing. The API path version alone cannot establish compatibility.
    `measurement_basis`. Preserve the measured and assumed counts, how the
    inputs were assigned, and the unresolved source and equation checks.
    Never default a missing basis to zero measurements or verified data.
+   For a comparison covering multiple populations, preserve the mapping in
+   each period's `population_outcomes` and read `population_values` by
+   population ID. Compare the IDs with the complete framing selection before
+   showing group results. Neither the overall count nor the protected minimum
+   identifies a district. An older aggregate-only record has no group breakdown.
+   Test a removed population binding and a change to one group's threshold.
 2. Supply `observed_inputs` only for selected historical cells. Keep those
    references separate from ordinary evidence. To check an assignment against
    a model, supply its exact `input_ports_ref`. Test a missing cell, a changed
@@ -267,6 +273,29 @@ field missing. The API path version alone cannot establish compatibility.
 4. Resume a saved choice before and after delivery. Reopen the original question,
    review and selected program. If the saved scope or source changed, show the
    refusal and retain history. Do not submit a replacement automatically.
+5. Read the optional `framing_revision_ref` on a human decision request as
+   a reference to a particular view. Use the returned artifact ID, kind,
+   media type and manifest profile with the selected frame and scope. If
+   those inputs are incomplete, leave positions unavailable. Never infer a
+   person's view from the current proposal or from a later revision.
+6. The positions list omits `actor_ref`. Key an entry by its record reference
+   and ordinal. Display the role and currentness without guessing the person's
+   identity. Distinct entries do not establish the participant count. Original
+   signed records and the author's receipt retain their separate access rules.
+
+### Stored selections and model usage
+
+Keep framing revisions v1 and v2 and capacity handoffs v1 and v2 under their original
+rules. A population binding needs framing v3 and a matching v3 handoff.
+Scale requests with population mappings and trajectories with population
+values use v2. Do not add group fields to an older record. Recompute from a
+newly selected frame and keep the original aggregate history accessible.
+
+Context candidate v3 binds reported token usage to the selected attempt and
+response. An empty answer can have measured usage and no displayable text.
+Keep any unresolved reservation until independent reconciliation. Earlier
+v1 and v2 records retain their own checks. Never infer a bill or a missing
+measurement from the absence of a candidate.
 
 For recovery, follow the [release runbook](../../runbooks/migration-release-promotion.md#capacity-and-program-recovery).
 

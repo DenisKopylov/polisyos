@@ -7265,6 +7265,11 @@ export interface components {
                 string,
                 string
             ][];
+            /**
+             * Population Outcomes
+             * @description Candidate output bindings to framed populations, checked on use.
+             */
+            population_outcomes?: _RuntimeApiRequestView_43_61_70_61_63_69_74_79_50_6f_70_75_6c_61_74_69_6f_6e_4f_75_74_63_6f_6d_65[];
             /** Protected Minimum */
             protected_minimum: number | string;
             /** World Scope */
@@ -7301,6 +7306,11 @@ export interface components {
                 string,
                 string
             ][];
+            /**
+             * Population Outcomes
+             * @description Candidate output bindings to framed populations, checked on use.
+             */
+            population_outcomes?: components["schemas"]["CapacityPopulationOutcome"][];
             /** Protected Minimum */
             protected_minimum: string;
             /** World Scope */
@@ -7406,6 +7416,18 @@ export interface components {
              * @constant
              */
             media_type: "application/json";
+        };
+        /**
+         * CapacityPopulationOutcome
+         * @description Declare a candidate model output for one framed population and period.
+         */
+        CapacityPopulationOutcome: {
+            /** Metric Id */
+            metric_id: string;
+            /** Period */
+            period: number;
+            /** Population Id */
+            population_id: string;
         };
         /**
          * CausalEstimate
@@ -15463,6 +15485,26 @@ export interface components {
             time_rule: "intersection_of_signed_validity_intervals_pre_action";
         };
         /**
+         * HumanDecisionFramingRevisionReferenceSurface
+         * @description Manifest-bound framing revision reference safe for the public projection.
+         */
+        HumanDecisionFramingRevisionReferenceSurface: {
+            /** Artifact Id */
+            artifact_id: string;
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "runtime.quality.problem_framing_revision";
+            /** Manifest Profile Sha256 */
+            manifest_profile_sha256: string;
+            /**
+             * Media Type
+             * @constant
+             */
+            media_type: "application/json";
+        };
+        /**
          * HumanDecisionGateReason
          * @description One surfaced, typed reason contributing to a gate status.
          */
@@ -15774,8 +15816,6 @@ export interface components {
          * @description Text-redacted summary of one authenticated participant position.
          */
         HumanDecisionPositionProjection: {
-            /** Actor Ref */
-            actor_ref: string;
             /**
              * Actor Role
              * @enum {string}
@@ -16478,6 +16518,11 @@ export interface components {
             delegation_contract_ref: string;
             five_rights_binding: components["schemas"]["HumanDecisionFiveRightsBinding"];
             five_rights_requirements: components["schemas"]["FiveRightsRequirement"];
+            /** Framing Frame Id */
+            framing_frame_id?: string | null;
+            framing_revision_ref?: components["schemas"]["HumanDecisionFramingRevisionReferenceSurface"] | null;
+            /** Framing Scope Ref */
+            framing_scope_ref?: string | null;
             /**
              * Requested At
              * Format: date-time
@@ -22319,10 +22364,10 @@ export interface components {
             rule_version: "polisyos.problem_framing.explicit_scope.v1" | "polisyos.problem_framing.explicit_scope.v2";
             /**
              * Schema Version
-             * @default polisyos.problem_framing.revision.v2
+             * @default polisyos.problem_framing.revision.v3
              * @enum {string}
              */
-            schema_version: "polisyos.problem_framing.revision.v1" | "polisyos.problem_framing.revision.v2";
+            schema_version: "polisyos.problem_framing.revision.v1" | "polisyos.problem_framing.revision.v2" | "polisyos.problem_framing.revision.v3";
             submission: components["schemas"]["ProblemFramingSubmission-Output"];
             /** Tenant Id */
             tenant_id: string;
@@ -28684,15 +28729,30 @@ export interface components {
         RuntimePermission: "analysis.execute" | "artifacts.batch.read" | "artifacts.render" | "artifacts.temporary_read" | "control.support_status.view" | "dashboard.view" | "decisions.validity.publish" | "evidence.acquire" | "evidence.discover" | "evidence.preview" | "evidence.promotions.approve" | "evidence.promotions.reject" | "evidence.resolve" | "evidence.review" | "evidence.sae.analyze" | "evidence.view" | "fabric.impact.analyze" | "fabric.quality.read" | "fabric.trust.read" | "knowledge.search" | "knowledge.trigger" | "knowledge.view" | "lineage.batch.read" | "mobility.analyze" | "mode.analyst" | "organization.emergency_revoke" | "organization.onboard" | "organization.operator_trial" | "organization.transfer" | "platform.admin" | "platform.view" | "public_counterexamples.participate" | "runs.batch.read" | "runs.feedback.evaluate" | "runs.human_decisions.create" | "jobs.cancel" | "runs.launch" | "runs.production_approval.create" | "runs.reissue" | "runs.review" | "runs.view" | "scenarios.create" | "sources.registered_sql.admit" | "sources.registered_sql.register" | "sources.registered_sql.withdraw";
         /**
          * ScaleOutcomePoint
-         * @description Map a declared period to selected numerical outcomes in the model.
+         * @description Map one period to aggregate, protected, and population-bound outcomes.
          */
         ScaleOutcomePoint: {
             /** Overall */
             overall: string;
             /** Period */
             period: number;
+            /** Population Outcomes */
+            population_outcomes?: components["schemas"]["ScalePopulationOutcome"][];
             /** Protected */
             protected: string;
+        };
+        /**
+         * ScalePopulationOutcome
+         * @description Declare one numerical output for one framed population.
+         *
+         *     The binding records a candidate author's mapping. It does not independently
+         *     prove that a model output measures the named population.
+         */
+        ScalePopulationOutcome: {
+            /** Metric Id */
+            metric_id: string;
+            /** Population Id */
+            population_id: string;
         };
         /**
          * ScaleTrajectory
@@ -28717,6 +28777,10 @@ export interface components {
             };
             /** Engine */
             engine: string;
+            /** Population Values */
+            population_values?: {
+                [key: string]: number;
+            }[];
             /** Request Key */
             request_key: string;
             /** Values */
@@ -48982,6 +49046,14 @@ type _RuntimeApiRequestView_43_61_70_61_62_69_6c_69_74_79_44_69_73_63_6f_76_65_7
             /** Resource Kinds */
             resource_kinds: ("method" | "dataset" | "source" | "legal_norm" | "case" | "agent")[];
             search: _RuntimeApiRequestView_53_65_61_72_63_68_52_65_71_75_65_73_74;
+        };
+type _RuntimeApiRequestView_43_61_70_61_63_69_74_79_50_6f_70_75_6c_61_74_69_6f_6e_4f_75_74_63_6f_6d_65 = {
+            /** Metric Id */
+            metric_id: string;
+            /** Period */
+            period: number;
+            /** Population Id */
+            population_id: string;
         };
 type _RuntimeApiRequestView_43_61_75_73_61_6c_45_73_74_69_6d_61_74_65 = {
             /** Applicability */

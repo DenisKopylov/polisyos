@@ -98,6 +98,14 @@ export function availableHumanDecisionGate(
         right_time: "before TTL",
         schema_version: "policyos.policy_design_case.layer2_s7_delegation.v1",
       },
+      framing_frame_id: "frame-private-fixture",
+      framing_revision_ref: {
+        artifact_id: humanDecisionDigest("8"),
+        kind: "runtime.quality.problem_framing_revision",
+        manifest_profile_sha256: humanDecisionDigest("7"),
+        media_type: "application/json",
+      },
+      framing_scope_ref: humanDecisionDigest("6"),
       requested_at: "2026-08-24T12:00:00Z",
       required_role: "data_steward",
     },
@@ -209,6 +217,74 @@ export function humanDecisionReviewEffectivenessFixture(
     trail_path_exists: true,
     unmatched_authorization_count: 2,
     unmatched_record_event_count: 0,
+    ...overrides,
+  };
+}
+
+export function humanDecisionPositionsFixture(
+  overrides: Partial<
+    components["schemas"]["HumanDecisionPositionSetReadback"]
+  > = {},
+): components["schemas"]["HumanDecisionPositionSetReadback"] {
+  const framingRevisionRef = {
+    artifact_id: humanDecisionDigest("8"),
+    kind: "runtime.quality.problem_framing_revision",
+    manifest_profile_sha256: humanDecisionDigest("7"),
+    media_type: "application/json",
+  };
+  const sharedPosition = {
+    actor_role: "domain_expert",
+    framing_frame_id: "frame-private-fixture",
+    framing_revision_ref: framingRevisionRef,
+    framing_scope_ref: humanDecisionDigest("6"),
+    operational_authority: false,
+    option_id: "option-private-fixture",
+    position: "objection",
+    record_ref: "record-private-fixture",
+    text_withheld: true,
+    unknown_id: "unknown-private-fixture",
+  } as const;
+  return {
+    artifact_inventory_status: "complete",
+    case_id: "case.fixture",
+    cell_id: "cell-a",
+    framing_frame_id: sharedPosition.framing_frame_id,
+    framing_revision_ref: framingRevisionRef,
+    framing_scope_ref: sharedPosition.framing_scope_ref,
+    operational_authority: false,
+    options: [
+      {
+        current_advice_count: 0,
+        current_objection_count: 1,
+        current_recusal_count: 0,
+        current_support_count: 0,
+        operational_authority: false,
+        option_id: sharedPosition.option_id,
+        participant_denominator_status: "not_established",
+        stale_position_count: 1,
+        status: "contested",
+        unknown_id: sharedPosition.unknown_id,
+      },
+    ],
+    participant_denominator_status: "not_established",
+    positions: [
+      {
+        ...sharedPosition,
+        currentness: "current",
+        ordinal: 0,
+        recorded_at: "2026-08-24T12:00:00Z",
+        valid_until: "2026-08-24T13:00:00Z",
+      },
+      {
+        ...sharedPosition,
+        currentness: "expired",
+        ordinal: 1,
+        recorded_at: "2026-08-23T12:00:00Z",
+        valid_until: "2026-08-24T11:00:00Z",
+      },
+    ],
+    run_id: "run-1",
+    tenant_id: "tenant-fixture",
     ...overrides,
   };
 }

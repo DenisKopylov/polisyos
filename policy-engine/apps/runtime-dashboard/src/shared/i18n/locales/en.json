@@ -2120,6 +2120,27 @@
               "escalate": "escalate"
             }
           },
+          "positions": {
+            "eyebrow": "Human decision positions",
+            "title": "Position readback",
+            "scopeNote": "This readback is limited to an exact selected case and framing scope. Participant statement text is withheld.",
+            "scopeMissing": "The checked decision request does not bind a complete framing scope to the current case. No position request was sent.",
+            "loading": "Checking the selected position inventory…",
+            "unavailable": "The position readback is unavailable. No conclusion can be drawn from it.",
+            "inventoryComplete": "The artifact inventory is complete for this framing scope.",
+            "inventoryNotEstablished": "Artifact inventory completeness is not established. Counts below are not complete totals.",
+            "option": "Option",
+            "currentSupport": "Current support",
+            "currentObjections": "Current objections",
+            "currentAdvice": "Current advice",
+            "currentRecusals": "Current recusals",
+            "expiredObjections": "Expired objections",
+            "revalidationObjections": "Objections requiring revalidation",
+            "noSupport": "No current support is recorded for this option; consent is not established.",
+            "noPositions": "No positions are recorded for this framing scope. Consent is not established.",
+            "denominatorNote": "The participant denominator is not established, so this readback cannot establish participant-wide consent.",
+            "noAuthority": "Position records are evidence only and do not authorize an action."
+          },
           "review": {
             "eyebrow": "Review telemetry",
             "title": "Review effectiveness",

@@ -65,12 +65,48 @@ class _ScaleModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+class ScalePopulationOutcome(_ScaleModel):
+    """Declare one numerical output for one framed population.
+
+    The binding records a candidate author's mapping. It does not independently
+    prove that a model output measures the named population.
+    """
+
+    metric_id: _Text
+    population_id: _Text
+
+
 class ScaleOutcomePoint(_ScaleModel):
-    """Map a declared period to selected numerical outcomes in the model."""
+    """Map one period to aggregate, protected, and population-bound outcomes."""
 
     period: _Positive
     overall: _Text
     protected: _Text
+    population_outcomes: tuple[ScalePopulationOutcome, ...] = Field(
+        default_factory=tuple, exclude_if=lambda value: not value
+    )
+
+    @model_validator(mode="after")
+    def _validate_population_bindings(self) -> Self:
+        """Keep an optional explicit mapping from outputs to framed populations."""
+        if not self.population_outcomes:
+            return self
+        metric_ids = tuple(item.metric_id for item in self.population_outcomes)
+        population_ids = tuple(item.population_id for item in self.population_outcomes)
+        if (
+            len(set(metric_ids)) != len(metric_ids)
+            or len(set(population_ids)) != len(population_ids)
+            or set(metric_ids).intersection({self.overall, self.protected})
+        ):
+            raise ValueError("scale_outcome_population_outputs_must_be_distinct_from_aggregate")
+        ordered = tuple(
+            sorted(self.population_outcomes, key=lambda item: (item.metric_id, item.population_id))
+        )
+        return (
+            self
+            if ordered == self.population_outcomes
+            else self.model_copy(update={"population_outcomes": ordered})
+        )
 
 
 class ScaleObservation(_ScaleModel):
@@ -124,6 +160,16 @@ class ScaleProfile(_ScaleModel):
         periods = tuple(point.period for point in self.outcome_path)
         if periods != tuple(sorted(set(periods))):
             raise ValueError("scale_outcome_periods_unordered")
+        population_outcomes = tuple(point.population_outcomes for point in self.outcome_path)
+        if any(population_outcomes):
+            if not all(population_outcomes):
+                raise ValueError("scale_outcome_population_outputs_must_be_stable_across_periods")
+            mapping_keys = tuple(
+                tuple(sorted(item.population_id for item in period_outcomes))
+                for period_outcomes in population_outcomes
+            )
+            if any(item != mapping_keys[0] for item in mapping_keys[1:]):
+                raise ValueError("scale_outcome_population_outputs_must_be_stable_across_periods")
         if self.budget.wall_seconds is None:
             raise ValueError("scale_wall_clock_limit_required")
         return self
@@ -164,6 +210,9 @@ class ScaleTrajectory(_ScaleModel):
     candidate_id: _Selector
     do: dict[_Text, FiniteFloat]
     values: tuple[tuple[FiniteFloat, FiniteFloat], ...]
+    population_values: tuple[dict[_Text, FiniteFloat], ...] = Field(
+        default_factory=tuple, exclude_if=lambda value: not value
+    )
     engine: _Text
     actual_worlds: Literal[1]
     actual_draws: Literal[1]
@@ -292,10 +341,21 @@ def _put(
     refs: dict[str, ArtifactRef],
 ) -> ArtifactRef:
     kind = _kind(role)
-    use_v2 = role == "received" or (
-        role == "request"
-        and isinstance(value, SearchScaleRequest)
-        and bool(value.profile.observations)
+    use_v2 = (
+        role == "received"
+        or (
+            role == "request"
+            and isinstance(value, SearchScaleRequest)
+            and (
+                bool(value.profile.observations)
+                or any(point.population_outcomes for point in value.profile.outcome_path)
+            )
+        )
+        or (
+            role == "trajectory"
+            and isinstance(value, ScaleTrajectory)
+            and bool(value.population_values)
+        )
     )
     version = _V2 if use_v2 else _VERSION
     producer = _PRODUCER_V2 if use_v2 else _PRODUCER
@@ -330,7 +390,7 @@ def _read[ValueT: BaseModel](
     manifest = store.get_manifest(ref)
     admitted_versions = (
         ((SchemaInfo(name=kind, version=_VERSION), _PRODUCER),)
-        if role not in {"received", "request"}
+        if role not in {"received", "request", "trajectory"}
         else (
             (SchemaInfo(name=kind, version=_VERSION), _PRODUCER),
             (SchemaInfo(name=kind, version=_V2), _PRODUCER_V2),
@@ -343,9 +403,13 @@ def _read[ValueT: BaseModel](
     )
     if role == "request":
         request = validate_core_model_json_artifact(model, store, ref)
+        needs_v2 = isinstance(request, SearchScaleRequest) and (
+            bool(request.profile.observations)
+            or any(point.population_outcomes for point in request.profile.outcome_path)
+        )
         _refuse(
             isinstance(request, SearchScaleRequest)
-            and bool(request.profile.observations) == (manifest.producer == _PRODUCER_V2),
+            and needs_v2 == (manifest.producer == _PRODUCER_V2),
             "scale_request_observation_version_mismatch",
         )
         return request
@@ -732,7 +796,15 @@ def _graph(
             ),
             "scale_model_numeric_profile_invalid",
         )
-    outcomes = {name for point in profile.outcome_path for name in (point.overall, point.protected)}
+    outcomes = {
+        name
+        for point in profile.outcome_path
+        for name in (
+            point.overall,
+            point.protected,
+            *(item.metric_id for item in point.population_outcomes),
+        )
+    }
     _refuse(outcomes <= variables, "scale_outcome_unavailable")
     target_slice: set[str] = set(outcomes)
     pending = list(target_slice)
@@ -837,7 +909,15 @@ def _trajectory(
     profile: ScaleProfile, model: NCMSpec, proposal: ScaleProposal, key: str
 ) -> ScaleTrajectory:
     variables = sorted(
-        {name for point in profile.outcome_path for name in (point.overall, point.protected)}
+        {
+            name
+            for point in profile.outcome_path
+            for name in (
+                point.overall,
+                point.protected,
+                *(item.metric_id for item in point.population_outcomes),
+            )
+        }
     )
     native = NCMEngineMethod.pure_step(
         {
@@ -866,6 +946,81 @@ def _trajectory(
         values=tuple(
             (row[point.overall]["mean"], row[point.protected]["mean"])
             for point in profile.outcome_path
+        ),
+        population_values=(
+            tuple(
+                {
+                    item.population_id: row[item.metric_id]["mean"]
+                    for item in point.population_outcomes
+                }
+                for point in profile.outcome_path
+            )
+            if profile.outcome_path[0].population_outcomes
+            else ()
+        ),
+        engine=NCMEngineMethod.signature.fqn,
+        actual_worlds=1,
+        actual_draws=1,
+    )
+
+
+def _recompute_singleton_trajectory(
+    profile: ScaleProfile, model: NCMSpec, proposal: ScaleProposal, key: str
+) -> ScaleTrajectory:
+    """Reconcile a persisted one-draw result from the declared linear equations."""
+    equations = {row.variable: row for row in model.structural_equations}
+    order = tuple(
+        TopologicalSorter(
+            {node: tuple(row.parents) for node, row in equations.items()}
+        ).static_order()
+    )
+    _refuse(set(order) == set(profile.evidence), "scale_model_numeric_profile_invalid")
+    abducted: dict[str, float] = {}
+    factual: dict[str, float] = {}
+    for node in order:
+        equation = equations[node]
+        coefficients = equation.equation_params.get("coefficients", {})
+        deterministic = float(equation.equation_params.get("intercept", 0.0)) + sum(
+            float(coefficients.get(parent, 0.0)) * factual[parent] for parent in equation.parents
+        )
+        factual[node] = float(profile.evidence[node])
+        abducted[node] = factual[node] - deterministic
+
+    counterfactual: dict[str, float] = {}
+    for node in order:
+        if node in proposal.do:
+            counterfactual[node] = float(proposal.do[node])
+            continue
+        equation = equations[node]
+        coefficients = equation.equation_params.get("coefficients", {})
+        counterfactual[node] = (
+            float(equation.equation_params.get("intercept", 0.0))
+            + sum(
+                float(coefficients.get(parent, 0.0)) * counterfactual[parent]
+                for parent in equation.parents
+            )
+            + abducted[node]
+        )
+        _refuse(isfinite(counterfactual[node]), "scale_native_trajectory_mismatch")
+
+    return ScaleTrajectory(
+        request_key=_key(profile, key),
+        candidate_id=key,
+        do=proposal.do,
+        values=tuple(
+            (counterfactual[point.overall], counterfactual[point.protected])
+            for point in profile.outcome_path
+        ),
+        population_values=(
+            tuple(
+                {
+                    item.population_id: counterfactual[item.metric_id]
+                    for item in point.population_outcomes
+                }
+                for point in profile.outcome_path
+            )
+            if profile.outcome_path[0].population_outcomes
+            else ()
         ),
         engine=NCMEngineMethod.signature.fqn,
         actual_worlds=1,
@@ -958,10 +1113,22 @@ def _read_trajectory(
     store: ArtifactStore,
     ref: ArtifactRef,
     profile: ScaleProfile,
+    model: NCMSpec,
     candidate: str,
     proposal: ScaleProposal,
 ) -> ScaleTrajectory:
     result = _read(store, "trajectory", ref, ScaleTrajectory, {"model": profile.model_ref})
+    population_bound = any(point.population_outcomes for point in profile.outcome_path)
+    manifest = store.get_manifest(ref)
+    expected_version = (
+        (SchemaInfo(name=_kind("trajectory"), version=_V2), _PRODUCER_V2)
+        if population_bound
+        else (SchemaInfo(name=_kind("trajectory"), version=_VERSION), _PRODUCER)
+    )
+    _refuse(
+        (manifest.artifact_schema, manifest.producer) == expected_version,
+        "scale_trajectory_population_binding_changed",
+    )
     _refuse(
         result.request_key == _key(profile, candidate)
         and result.candidate_id == candidate
@@ -970,6 +1137,18 @@ def _read_trajectory(
         and len(result.values) == len(profile.outcome_path),
         "scale_trajectory_subject_changed",
     )
+    population_ids = {
+        item.population_id for point in profile.outcome_path for item in point.population_outcomes
+    }
+    population_values_match = (
+        len(result.population_values) == len(profile.outcome_path)
+        and all(set(values) == population_ids for values in result.population_values)
+        if population_ids
+        else not result.population_values
+    )
+    _refuse(population_values_match, "scale_trajectory_population_binding_changed")
+    expected = _recompute_singleton_trajectory(profile, model, proposal, candidate)
+    _refuse(result == expected, "scale_trajectory_values_changed")
     return result
 
 
@@ -1062,7 +1241,9 @@ def execute_search_scale(store: ArtifactStore, request: SearchScaleRequest) -> A
         if key in cache:
             witness = cache[key]
             proposal = basis.programs[key]
-            trajectory = _read_trajectory(store, witness, request.profile, key, proposal)
+            trajectory = _read_trajectory(
+                store, witness, request.profile, basis.model, key, proposal
+            )
             cache_reads[key] = witness
             return _outcome(trajectory, witness, request.profile, proposal, attempts=0, cached=True)
         return _attempt_outcome(
@@ -1147,7 +1328,7 @@ def _observed(
             _refuse(cache.get(key) == result, "scale_cache_has_no_exact_predecessor")
         if result is not None:
             proposal = basis.programs[key]
-            value = _read_trajectory(store, result, profile, key, proposal)
+            value = _read_trajectory(store, result, profile, basis.model, key, proposal)
             expected = _outcome(value, result, profile, proposal, attempts=len(rows), cached=cached)
             _refuse(
                 trial.status == expected.status

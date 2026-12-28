@@ -2016,6 +2016,9 @@ def test_unbound_contestability_is_omitted_despite_signed_case_strings(
     assert response.source_ref is not None
     assert response.decision_request is not None
     assert response.decision_request.case_id
+    assert response.decision_request.framing_revision_ref is None
+    assert response.decision_request.framing_frame_id is None
+    assert response.decision_request.framing_scope_ref is None
     assert response.contestability is None
 
 
@@ -2059,6 +2062,71 @@ def test_available_gate_response_exposes_server_resolved_submission_binding(
     assert {row.action for row in response.submission.allowed_decisions} == set(
         response.decision_request.available_actions
     )
+
+
+def test_available_gate_response_projects_only_the_verified_request_framing_binding(
+    tmp_path: Path,
+) -> None:
+    fixture = _signed_current_gate_fixture(tmp_path)
+    contracts = _contracts()
+    from polisyos.core.artifacts import ArtifactRef
+
+    original_request = fixture.source_decision.human_decision_request
+    assert original_request is not None
+    framing_ref = ArtifactRef.model_validate(
+        {
+            "artifact_id": "sha256:" + "8" * 64,
+            "kind": "runtime.quality.problem_framing_revision",
+            "media_type": "application/json",
+            "manifest_profile_sha256": "sha256:" + "7" * 64,
+        }
+    )
+    request = type(original_request).model_validate(
+        original_request.model_copy(
+            update={
+                "framing_revision_ref": framing_ref,
+                "framing_frame_id": "frame-verified-request",
+                "framing_scope_ref": "sha256:" + "6" * 64,
+            }
+        ).model_dump(mode="json")
+    )
+    refreshed_selectors = fixture.resign_request_bundle(request)
+    response = fixture.service.resolve_gate_response(
+        fixture.adapter_input.model_copy(update=refreshed_selectors),
+        bound_permission=fixture.bound_permission,
+    )
+
+    assert response.status == "available"
+    assert response.decision_request is not None
+    assert response.decision_request.case_id == request.case_id
+    assert response.decision_request.framing_revision_ref is not None
+    assert response.decision_request.framing_revision_ref.model_dump(mode="json") == (
+        framing_ref.model_dump(mode="json")
+    )
+    assert response.decision_request.framing_frame_id == "frame-verified-request"
+    assert response.decision_request.framing_scope_ref == "sha256:" + "6" * 64
+    with pytest.raises(ValueError, match="framing binding must be complete"):
+        contracts.HumanDecisionRequestSurface.model_validate(
+            {
+                **response.decision_request.model_dump(mode="json"),
+                "framing_frame_id": None,
+            }
+        )
+
+    unsupported_request = type(original_request).model_validate(
+        request.model_copy(
+            update={"framing_revision_ref": framing_ref.model_copy(update={"kind": "other"})}
+        ).model_dump(mode="json")
+    )
+    unsupported_selectors = fixture.resign_request_bundle(unsupported_request)
+    unsupported_response = fixture.service.resolve_gate_response(
+        fixture.adapter_input.model_copy(update=unsupported_selectors),
+        bound_permission=fixture.bound_permission,
+    )
+    assert unsupported_response.decision_request is not None
+    assert unsupported_response.decision_request.framing_revision_ref is None
+    assert unsupported_response.decision_request.framing_frame_id is None
+    assert unsupported_response.decision_request.framing_scope_ref is None
 
 
 def test_nonavailable_gate_has_no_submission_binding(tmp_path: Path) -> None:

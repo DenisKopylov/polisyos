@@ -197,10 +197,16 @@ def test_position_route_binds_actor_body_and_returns_redacted_readback(
         )
         assert readback.status_code == 200, readback.text
         payload = readback.json()
+        raw_actor_ref = created.json()["record"]["actor_ref"]
         assert payload["participant_denominator_status"] == "not_established"
         assert payload["options"][0]["status"] == "contested"
         assert len(payload["positions"]) == 1
         assert payload["positions"][0]["text_withheld"] is True
+        assert payload["positions"][0]["actor_role"] == "mandate_owner"
+        assert payload["positions"][0]["record_ref"]
+        assert "actor_ref" not in payload["positions"][0]
+        assert b'"actor_ref"' not in readback.content
+        assert raw_actor_ref.encode("utf-8") not in readback.content
         assert "statement" not in payload["positions"][0]
 
         identity_scope["sub"] = "peer-reviewer-2"

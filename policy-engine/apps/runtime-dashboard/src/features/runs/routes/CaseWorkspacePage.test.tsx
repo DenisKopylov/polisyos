@@ -9,6 +9,7 @@ import {
   authorityAbstainingRunPaperPacketFixture,
   runPaperPacketFixture,
 } from "@/test/fixtures/runPaper";
+import { parseHumanDecisionPositionSetReadback } from "@/api/hooks/useHumanDecisionPositions";
 import { candidateCapacityPacketFixture } from "@/test/fixtures/candidateCapacity";
 import { evidenceArtifactRefKey } from "@/shared/lib/domain/evidence";
 import { server } from "@/test/msw/server";
@@ -20,6 +21,7 @@ import {
 import {
   availableHumanDecisionGate,
   humanDecisionReviewEffectivenessFixture,
+  humanDecisionPositionsFixture,
   humanDecisionSourceRef,
   producerMissingHumanDecisionGate,
 } from "@/test/fixtures/humanDecision";
@@ -181,6 +183,221 @@ describe("CaseWorkspacePage", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("reads the exact human-decision position scope without exposing participant text", async () => {
+    const packet = runPaperPacketFixture({
+      case_record: availableRunPaperCaseFixture(),
+    });
+    useCaseInspectionMock.mockReturnValue({
+      data: {
+        packet,
+        rawPacketBytes: new TextEncoder().encode(JSON.stringify(packet)),
+      },
+      isError: false,
+      isLoading: false,
+    });
+    const selector = {
+      case_id: "case.fixture",
+      framing_revision_id: `sha256:${"8".repeat(64)}`,
+      manifest_profile_sha256: `sha256:${"7".repeat(64)}`,
+      framing_frame_id: "frame-private-fixture",
+      framing_scope_ref: `sha256:${"6".repeat(64)}`,
+    };
+    expect(() =>
+      parseHumanDecisionPositionSetReadback(
+        humanDecisionPositionsFixture(),
+        "run-1",
+        "tenant-fixture",
+        selector,
+      ),
+    ).not.toThrow();
+    let requestedSelector: Record<string, string> | null = null;
+    let positionReads = 0;
+    server.use(
+      http.get("*/api/v1/runs/:runId/human-decision-gate", () =>
+        HttpResponse.json(availableHumanDecisionGate()),
+      ),
+      http.get(
+        "*/api/v1/runs/:runId/human-decision-positions",
+        ({ request }) => {
+          positionReads += 1;
+          const url = new URL(request.url);
+          requestedSelector = Object.fromEntries(url.searchParams.entries());
+          return HttpResponse.json(humanDecisionPositionsFixture());
+        },
+      ),
+    );
+
+    renderCase(
+      `/runs/run-1/case?${new URLSearchParams({
+        source_kind: "agent_action_authority",
+        source_ref: humanDecisionSourceRef,
+      }).toString()}`,
+    );
+
+    const panel = await screen.findByTestId("human-decision-positions");
+    await waitFor(() => expect(positionReads).toBe(1));
+    expect(requestedSelector).toEqual(selector);
+    await within(panel).findByText(
+      "pages.runs.report.humanDecision.positions.noAuthority",
+    );
+    expect(panel).toHaveTextContent(
+      "pages.runs.report.humanDecision.positions.currentObjections",
+    );
+    expect(panel).toHaveTextContent(
+      "pages.runs.report.humanDecision.positions.expiredObjections",
+    );
+    expect(panel).toHaveTextContent(
+      "pages.runs.report.humanDecision.positions.noSupport",
+    );
+    expect(panel).not.toHaveTextContent("actor-private-fixture");
+    expect(panel).not.toHaveTextContent("record-private-fixture");
+    expect(panel).not.toHaveTextContent("unknown-private-fixture");
+  });
+
+  it("rejects a readback that includes participant statement text", async () => {
+    const packet = runPaperPacketFixture({
+      case_record: availableRunPaperCaseFixture(),
+    });
+    useCaseInspectionMock.mockReturnValue({
+      data: {
+        packet,
+        rawPacketBytes: new TextEncoder().encode(JSON.stringify(packet)),
+      },
+      isError: false,
+      isLoading: false,
+    });
+    const selected = humanDecisionPositionsFixture();
+    const responseWithText = {
+      ...selected,
+      positions: selected.positions.map((position) => ({
+        ...position,
+        statement: "participant-private-statement",
+      })),
+    };
+    server.use(
+      http.get("*/api/v1/runs/:runId/human-decision-gate", () =>
+        HttpResponse.json(availableHumanDecisionGate()),
+      ),
+      http.get("*/api/v1/runs/:runId/human-decision-positions", () =>
+        HttpResponse.json(responseWithText),
+      ),
+    );
+
+    renderCase(
+      `/runs/run-1/case?${new URLSearchParams({
+        source_kind: "agent_action_authority",
+        source_ref: humanDecisionSourceRef,
+      }).toString()}`,
+    );
+
+    const panel = await screen.findByTestId("human-decision-positions");
+    await within(panel).findByText(
+      "pages.runs.report.humanDecision.positions.unavailable",
+    );
+    expect(panel).not.toHaveTextContent("participant-private-statement");
+  });
+
+  it("rejects aggregate readbacks that include a raw participant identity", async () => {
+    const packet = runPaperPacketFixture({
+      case_record: availableRunPaperCaseFixture(),
+    });
+    useCaseInspectionMock.mockReturnValue({
+      data: {
+        packet,
+        rawPacketBytes: new TextEncoder().encode(JSON.stringify(packet)),
+      },
+      isError: false,
+      isLoading: false,
+    });
+    const identity = "participant@example.test";
+    const selected = humanDecisionPositionsFixture();
+    const responseWithIdentity = {
+      ...selected,
+      positions: selected.positions.map((position) => ({
+        ...position,
+        actor_ref: identity,
+      })),
+    };
+    server.use(
+      http.get("*/api/v1/runs/:runId/human-decision-gate", () =>
+        HttpResponse.json(availableHumanDecisionGate()),
+      ),
+      http.get("*/api/v1/runs/:runId/human-decision-positions", () =>
+        HttpResponse.json(responseWithIdentity),
+      ),
+    );
+
+    renderCase(
+      `/runs/run-1/case?source_kind=agent_action_authority&source_ref=${encodeURIComponent(humanDecisionSourceRef)}`,
+    );
+
+    const panel = await screen.findByTestId("human-decision-positions");
+    await within(panel).findByText(
+      "pages.runs.report.humanDecision.positions.unavailable",
+    );
+    expect(panel).not.toHaveTextContent(identity);
+  });
+
+  it("uses only a complete framing selector for the current verified case", async () => {
+    const packet = runPaperPacketFixture({
+      case_record: availableRunPaperCaseFixture(),
+    });
+    useCaseInspectionMock.mockReturnValue({
+      data: {
+        packet,
+        rawPacketBytes: new TextEncoder().encode(JSON.stringify(packet)),
+      },
+      isError: false,
+      isLoading: false,
+    });
+    let positionReads = 0;
+    const incompleteGate = availableHumanDecisionGate();
+    incompleteGate.decision_request!.framing_frame_id = null;
+    incompleteGate.decision_request!.framing_revision_ref = null;
+    incompleteGate.decision_request!.framing_scope_ref = null;
+    server.use(
+      http.get("*/api/v1/runs/:runId/human-decision-gate", () =>
+        HttpResponse.json(incompleteGate),
+      ),
+      http.get("*/api/v1/runs/:runId/human-decision-positions", () => {
+        positionReads += 1;
+        return HttpResponse.json(humanDecisionPositionsFixture());
+      }),
+    );
+
+    const incomplete = renderCase(
+      `/runs/run-1/case?source_kind=agent_action_authority&source_ref=${encodeURIComponent(humanDecisionSourceRef)}`,
+    );
+
+    const panel = await screen.findByTestId("human-decision-positions");
+    expect(
+      await within(panel).findByText(
+        "pages.runs.report.humanDecision.positions.scopeMissing",
+      ),
+    ).toBeVisible();
+    expect(positionReads).toBe(0);
+
+    incomplete.unmount();
+    const wrongCaseGate = availableHumanDecisionGate();
+    wrongCaseGate.contestability!.case_id = "case.previous";
+    wrongCaseGate.decision_request!.case_id = "case.previous";
+    server.use(
+      http.get("*/api/v1/runs/:runId/human-decision-gate", () =>
+        HttpResponse.json(wrongCaseGate),
+      ),
+    );
+    renderCase(
+      `/runs/run-1/case?source_kind=agent_action_authority&source_ref=${encodeURIComponent(humanDecisionSourceRef)}`,
+    );
+    const reusedPanel = await screen.findByTestId("human-decision-positions");
+    expect(
+      await within(reusedPanel).findByText(
+        "pages.runs.report.humanDecision.positions.scopeMissing",
+      ),
+    ).toBeVisible();
+    expect(positionReads).toBe(0);
   });
 
   it("shows the same candidate comparison in the authorized case view", async () => {
@@ -450,9 +667,11 @@ describe("CaseWorkspacePage", () => {
 
   it("clears a selected gate on route denial and rereads it after regrant", async () => {
     const sourceRef = humanDecisionSourceRef;
-    const entry =
-      `/runs/run-1/case?source_kind=agent_action_authority&source_ref=` +
-      `${encodeURIComponent(sourceRef)}&action_kind=data_request`;
+    const entry = `/runs/run-1/case?${new URLSearchParams({
+      source_kind: "agent_action_authority",
+      source_ref: sourceRef,
+      action_kind: "data_request",
+    }).toString()}`;
     const gate = availableHumanDecisionGate();
     const regrantedGate = availableHumanDecisionGate({
       decision_request: {
@@ -474,7 +693,9 @@ describe("CaseWorkspacePage", () => {
     );
     useCaseInspectionMock.mockReturnValue({
       data: {
-        packet: runPaperPacketFixture(),
+        packet: runPaperPacketFixture({
+          case_record: availableRunPaperCaseFixture(),
+        }),
         rawPacketBytes: new TextEncoder().encode("{}"),
       },
       isError: false,
@@ -492,12 +713,17 @@ describe("CaseWorkspacePage", () => {
     useAuthzDecisionMock.mockReturnValue(sameAccountDecision);
 
     let gateReads = 0;
+    let positionReads = 0;
     const gateUrls: URL[] = [];
     server.use(
       http.get("*/api/v1/runs/:runId/human-decision-gate", ({ request }) => {
         gateReads += 1;
         gateUrls.push(new URL(request.url));
         return HttpResponse.json(gateReads === 1 ? gate : regrantedGate);
+      }),
+      http.get("*/api/v1/runs/:runId/human-decision-positions", () => {
+        positionReads += 1;
+        return HttpResponse.json(humanDecisionPositionsFixture());
       }),
     );
 
@@ -506,6 +732,13 @@ describe("CaseWorkspacePage", () => {
     await screen.findByTestId("human-decision-gate");
     const initialGate = screen.getByTestId("human-decision-gate");
     expect(initialGate).toBeVisible();
+    const initialPositions = await screen.findByTestId(
+      "human-decision-positions",
+    );
+    await within(initialPositions).findByText(
+      "pages.runs.report.humanDecision.positions.noAuthority",
+    );
+    await waitFor(() => expect(positionReads).toBe(1));
     const expectDisplayedDecisionDue = (
       gateElement: HTMLElement,
       dueAt: string,
@@ -534,19 +767,37 @@ describe("CaseWorkspacePage", () => {
     rendered.rerender(route());
     await screen.findByTestId("case-inspection-access-denied");
     expect(screen.queryByTestId("human-decision-gate")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("human-decision-positions"),
+    ).not.toBeInTheDocument();
     expect(screen.queryAllByText("pdc://s7/contract")).toHaveLength(0);
     await waitFor(() =>
       expect(
         queryClient.getQueryCache().findAll({ queryKey: gateQueryKey }),
       ).toHaveLength(0),
     );
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryCache().findAll({
+          queryKey: ["runtime", "run", "run-1", "human-decision-positions"],
+        }),
+      ).toHaveLength(0),
+    );
     expect(gateReads).toBe(1);
+    expect(positionReads).toBe(1);
 
     sameAccountPermissions.add("runs.review");
     sameAccountPermissions.add("runs.human_decisions.create");
     rendered.rerender(route());
     await waitFor(() => expect(gateReads).toBe(2));
     await screen.findByTestId("human-decision-gate");
+    const reloadedPositions = await screen.findByTestId(
+      "human-decision-positions",
+    );
+    await within(reloadedPositions).findByText(
+      "pages.runs.report.humanDecision.positions.noAuthority",
+    );
+    await waitFor(() => expect(positionReads).toBe(2));
     const reloadedGate = screen.getByTestId("human-decision-gate");
     expect(reloadedGate).toBeVisible();
     expectDisplayedDecisionDue(reloadedGate, "2026-08-24T12:21:00Z");

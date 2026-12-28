@@ -74,6 +74,16 @@ export const queryKeys = {
     ["runtime", "run", runId, "paper", { rawReplaySearch }] as const,
   humanDecisionGate: (runId: string, selectorKey: string) =>
     ["runtime", "run", runId, "human-decision-gate", { selectorKey }] as const,
+  humanDecisionPositions: (
+    runId: string,
+    selector: Readonly<{
+      case_id: string;
+      framing_revision_id: string;
+      manifest_profile_sha256: string;
+      framing_frame_id: string;
+      framing_scope_ref: string;
+    }> | null,
+  ) => ["runtime", "run", runId, "human-decision-positions", selector] as const,
   humanDecisionReviewEffectiveness: (runId: string) =>
     ["runtime", "run", runId, "human-decision-review-effectiveness"] as const,
   runTimeline: (runId: string, temporalScope?: TemporalScope | null) =>

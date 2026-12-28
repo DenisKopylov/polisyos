@@ -456,6 +456,9 @@ export type CapacityMeasurementSelectionInput =
 export type CapacityMeasurementSelectionOutput =
   RuntimeApiComponents["schemas"]["CapacityMeasurementSelection-Output"];
 
+export type CapacityPopulationOutcome =
+  RuntimeApiComponents["schemas"]["CapacityPopulationOutcome"];
+
 export type CausalEstimate = RuntimeApiComponents["schemas"]["CausalEstimate"];
 
 export type CausalFrontierAreaRecord =
@@ -1338,6 +1341,9 @@ export type HumanDecisionExposureSurface =
 
 export type HumanDecisionFiveRightsBinding =
   RuntimeApiComponents["schemas"]["HumanDecisionFiveRightsBinding"];
+
+export type HumanDecisionFramingRevisionReferenceSurface =
+  RuntimeApiComponents["schemas"]["HumanDecisionFramingRevisionReferenceSurface"];
 
 export type HumanDecisionGateReason =
   RuntimeApiComponents["schemas"]["HumanDecisionGateReason"];
@@ -2493,6 +2499,9 @@ export type RuntimePermission =
 
 export type ScaleOutcomePoint =
   RuntimeApiComponents["schemas"]["ScaleOutcomePoint"];
+
+export type ScalePopulationOutcome =
+  RuntimeApiComponents["schemas"]["ScalePopulationOutcome"];
 
 export type ScaleTrajectory =
   RuntimeApiComponents["schemas"]["ScaleTrajectory"];

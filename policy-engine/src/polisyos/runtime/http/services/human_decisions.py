@@ -49,6 +49,7 @@ from polisyos.runtime.http.services.human_decision_contracts import (
     HumanDecisionExposureAuditEvent,
     HumanDecisionExposureSession,
     HumanDecisionExposureSurface,
+    HumanDecisionFramingRevisionReferenceSurface,
     HumanDecisionGateInput,
     HumanDecisionGateReason,
     HumanDecisionGateResponse,
@@ -366,6 +367,14 @@ class _ResolvedGate:
     predicate_receipts: tuple[HumanDecisionPredicateReceipt, ...] = ()
     valid_from: datetime | None = None
     valid_until: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _PositionProjectionForAggregation:
+    """Projection plus an internal actor key used only to deduplicate counts."""
+
+    actor_ref: str
+    projection: HumanDecisionPositionProjection
 
 
 @dataclass(frozen=True, slots=True)
@@ -1035,6 +1044,26 @@ class HumanDecisionService:
         mandate_surface: HumanDecisionMandateSurface | None = None
         if resolved.request is not None:
             request = resolved.request
+            framing_reference = request.framing_revision_ref
+            framing_binding = (None, None, None)
+            if (
+                framing_reference is not None
+                and framing_reference.kind == "runtime.quality.problem_framing_revision"
+                and framing_reference.media_type == "application/json"
+                and framing_reference.manifest_profile_sha256 is not None
+                and request.framing_frame_id is not None
+                and request.framing_scope_ref is not None
+            ):
+                framing_binding = (
+                    HumanDecisionFramingRevisionReferenceSurface(
+                        artifact_id=str(framing_reference.artifact_id),
+                        kind="runtime.quality.problem_framing_revision",
+                        media_type="application/json",
+                        manifest_profile_sha256=framing_reference.manifest_profile_sha256,
+                    ),
+                    request.framing_frame_id,
+                    request.framing_scope_ref,
+                )
             request_surface = HumanDecisionRequestSurface(
                 case_id=request.case_id,
                 delegation_contract_ref=request.delegation_contract_ref,
@@ -1046,6 +1075,9 @@ class HumanDecisionService:
                 decidable_until=request.decidable_until,
                 five_rights_requirements=request.five_rights_requirements,
                 five_rights_binding=request.five_rights_binding,
+                framing_revision_ref=framing_binding[0],
+                framing_frame_id=framing_binding[1],
+                framing_scope_ref=framing_binding[2],
             )
         if resolved.contract is not None and resolved.source is not None:
             envelope = next(
@@ -2450,7 +2482,7 @@ class HumanDecisionService:
                     selected.clear()
                     break
 
-        projections: list[HumanDecisionPositionProjection] = []
+        projections: list[_PositionProjectionForAggregation] = []
         option_rows: list[HumanDecisionPositionOptionSummary] = []
         for artifact_id, (record, manifest, _event_id) in selected.items():
             currentness: Literal["current", "expired", "revalidation_required"]
@@ -2467,23 +2499,31 @@ class HumanDecisionService:
             recorded_at = manifest.created_at
             for entry in record.ordered_positions:
                 projections.append(
-                    HumanDecisionPositionProjection(
-                        record_ref=artifact_id,
+                    _PositionProjectionForAggregation(
                         actor_ref=record.actor_ref,
-                        actor_role=record.actor_role,
-                        position=entry.position,
-                        ordinal=entry.ordinal,
-                        unknown_id=entry.unknown_id,
-                        option_id=entry.option_id,
-                        framing_revision_ref=record.framing_revision_ref,
-                        framing_frame_id=record.framing_frame_id,
-                        framing_scope_ref=record.framing_scope_ref,
-                        recorded_at=recorded_at,
-                        valid_until=record.valid_until,
-                        currentness=currentness,
+                        projection=HumanDecisionPositionProjection(
+                            record_ref=artifact_id,
+                            actor_role=record.actor_role,
+                            position=entry.position,
+                            ordinal=entry.ordinal,
+                            unknown_id=entry.unknown_id,
+                            option_id=entry.option_id,
+                            framing_revision_ref=record.framing_revision_ref,
+                            framing_frame_id=record.framing_frame_id,
+                            framing_scope_ref=record.framing_scope_ref,
+                            recorded_at=recorded_at,
+                            valid_until=record.valid_until,
+                            currentness=currentness,
+                        ),
                     )
                 )
-        projections.sort(key=lambda row: (row.recorded_at, row.record_ref, row.ordinal))
+        projections.sort(
+            key=lambda row: (
+                row.projection.recorded_at,
+                row.projection.record_ref,
+                row.projection.ordinal,
+            )
+        )
         allowed_options = tuple(
             (unknown.unknown_id, option.option_id)
             for unknown in frame.unknowns
@@ -2500,7 +2540,7 @@ class HumanDecisionService:
             framing_revision_ref=framing_readback.revision_ref,
             framing_frame_id=frame.frame_id,
             framing_scope_ref=expected_scope,
-            positions=tuple(projections),
+            positions=tuple(row.projection for row in projections),
             options=tuple(option_rows),
             artifact_inventory_status=artifact_inventory_status,
         )
@@ -6234,7 +6274,7 @@ def _human_act_boundary(rule_version_ref: str) -> AuthorityBoundary:
 def _position_option_summary(
     unknown_id: str,
     option_id: str,
-    positions: Sequence[HumanDecisionPositionProjection],
+    positions: Sequence[_PositionProjectionForAggregation],
 ) -> HumanDecisionPositionOptionSummary:
     """Summarize each participant's latest submission for one option.
 
@@ -6246,14 +6286,16 @@ def _position_option_summary(
     """
 
     relevant = tuple(
-        row for row in positions if row.unknown_id == unknown_id and row.option_id == option_id
+        row
+        for row in positions
+        if row.projection.unknown_id == unknown_id and row.projection.option_id == option_id
     )
     latest_record_refs = _latest_position_record_refs(relevant)
-    relevant = tuple(row for row in relevant if row.record_ref in latest_record_refs)
-    current = tuple(row for row in relevant if row.currentness == "current")
+    relevant = tuple(row for row in relevant if row.projection.record_ref in latest_record_refs)
+    current = tuple(row for row in relevant if row.projection.currentness == "current")
     actors_by_position: dict[str, set[str]] = {}
     for row in current:
-        actors_by_position.setdefault(row.position, set()).add(row.actor_ref)
+        actors_by_position.setdefault(row.projection.position, set()).add(row.actor_ref)
     counts = Counter({position: len(actors) for position, actors in actors_by_position.items()})
     return HumanDecisionPositionOptionSummary(
         unknown_id=unknown_id,
@@ -6263,12 +6305,12 @@ def _position_option_summary(
         current_advice_count=counts["advice"],
         current_objection_count=counts["objection"],
         current_recusal_count=counts["recusal"],
-        stale_position_count=sum(row.currentness != "current" for row in relevant),
+        stale_position_count=sum(row.projection.currentness != "current" for row in relevant),
     )
 
 
 def _latest_position_record_refs(
-    target_positions: Sequence[HumanDecisionPositionProjection],
+    target_positions: Sequence[_PositionProjectionForAggregation],
 ) -> frozenset[str]:
     """Select the latest record per actor for one already-filtered option target."""
 
@@ -6276,8 +6318,8 @@ def _latest_position_record_refs(
     inconsistent_actors: set[str] = set()
     for row in target_positions:
         records = by_actor.setdefault(row.actor_ref, {})
-        prior_time = records.setdefault(row.record_ref, row.recorded_at)
-        if prior_time != row.recorded_at:
+        prior_time = records.setdefault(row.projection.record_ref, row.projection.recorded_at)
+        if prior_time != row.projection.recorded_at:
             # One immutable position record cannot have two custody timestamps.
             inconsistent_actors.add(row.actor_ref)
 

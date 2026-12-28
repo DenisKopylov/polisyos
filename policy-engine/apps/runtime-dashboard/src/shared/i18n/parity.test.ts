@@ -707,6 +707,26 @@ const CONDITIONAL_MODEL_COPY_RU = new Map<string, string>([
 
 const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   ...CONDITIONAL_MODEL_COPY_RU.keys(),
+  // Read-only human-decision position inventory and explicit non-consent states.
+  "pages.runs.report.humanDecision.positions.currentAdvice",
+  "pages.runs.report.humanDecision.positions.currentObjections",
+  "pages.runs.report.humanDecision.positions.currentRecusals",
+  "pages.runs.report.humanDecision.positions.currentSupport",
+  "pages.runs.report.humanDecision.positions.denominatorNote",
+  "pages.runs.report.humanDecision.positions.eyebrow",
+  "pages.runs.report.humanDecision.positions.expiredObjections",
+  "pages.runs.report.humanDecision.positions.inventoryComplete",
+  "pages.runs.report.humanDecision.positions.inventoryNotEstablished",
+  "pages.runs.report.humanDecision.positions.loading",
+  "pages.runs.report.humanDecision.positions.noAuthority",
+  "pages.runs.report.humanDecision.positions.noPositions",
+  "pages.runs.report.humanDecision.positions.noSupport",
+  "pages.runs.report.humanDecision.positions.option",
+  "pages.runs.report.humanDecision.positions.revalidationObjections",
+  "pages.runs.report.humanDecision.positions.scopeMissing",
+  "pages.runs.report.humanDecision.positions.scopeNote",
+  "pages.runs.report.humanDecision.positions.title",
+  "pages.runs.report.humanDecision.positions.unavailable",
   // Monitoring consent, review reasons and observations in the run inspector.
   "pages.runs.feedback.actions.authorize_reissue",
   "pages.runs.feedback.actions.evaluate_feedback",
@@ -4559,6 +4579,10 @@ describe("locale catalogs", () => {
     };
     expect(Object.keys(governanceCopy).sort()).toEqual(
       [
+        "pages.runs.report.humanDecision.positions.denominatorNote",
+        "pages.runs.report.humanDecision.positions.inventoryNotEstablished",
+        "pages.runs.report.humanDecision.positions.noAuthority",
+        "pages.runs.report.humanDecision.positions.noSupport",
         "pages.runs.report.humanDecision.review.title",
         ...MIGRATION_HISTORY_GOVERNANCE_KEYS,
         ...Object.keys(en.panels.governance.blockerStatus).map(

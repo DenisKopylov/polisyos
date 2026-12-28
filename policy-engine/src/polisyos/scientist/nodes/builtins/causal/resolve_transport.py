@@ -3042,7 +3042,7 @@ class RunTransportabilityNode:
             return None
         return privacy_context.model_copy(
             update={
-                "store": ctx.store,
+                "store": _ensure_ir_artifact_store(ctx.store),
                 "inputs": tuple([*privacy_context.inputs, *input_refs]),
             }
         )

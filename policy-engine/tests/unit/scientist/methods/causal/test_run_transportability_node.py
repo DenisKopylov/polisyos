@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import logging
+from datetime import date
 
 import pytest
 
@@ -18,6 +19,14 @@ from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.run.context import RunContext
 from polisyos.data_forge.domains.catalog.knowledge.proxy_resolver import ProxyCandidate, ProxyChain
 from polisyos.data_forge.domains.catalog.knowledge.types import PStarZResult
+from polisyos.data_forge.read_api.legal import (
+    LegalCitationTarget,
+    LegalSourceScope,
+    read_legal_source_relation,
+)
+from polisyos.fabric.docs import SourceHolder, SourceRecipient
+from polisyos.foundry.methods.catalog.causal.capabilities import build_causal_capability_contract
+from polisyos.foundry.methods.catalog.causal.transport_check import CheckTransportability
 from polisyos.ir.analytics.causal import (
     CausalEffectReport,
     CausalMethod,
@@ -25,6 +34,7 @@ from polisyos.ir.analytics.causal import (
     load_causal_effect_report,
     persist_causal_effect_report,
 )
+from polisyos.ir.analytics.causal_capabilities import CausalBackendId, CausalCapabilityContract
 from polisyos.ir.analytics.causal_ensemble import (
     CausalModelEnsemble,
     EnsembleMember,
@@ -49,6 +59,7 @@ from polisyos.ir.analytics.transportability import (
     TransportabilityStatus,
     TransportFormula,
     TransportMode,
+    build_selection_diagram,
     load_transportability_result,
 )
 from polisyos.ir.registry.refs import PrivacyAwareTransportCertificateRef
@@ -60,10 +71,13 @@ from polisyos.lex.legal_evaluation.transport_constraints import (
 from polisyos.scientist.nodes.builtins.causal.resolve_transport import (
     RunTransportabilityNode,
     TransportabilityResolutionLoop,
+    _run_transport_solver,
 )
 from polisyos.scientist.nodes.builtins.causal.transport_resolution_inputs import (
     InvalidTransportInput,
+    _resolve_allow_degraded_transport,
     _resolve_causal_graph,
+    _resolve_transport_solver_mode,
 )
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_CAUSAL_ENSEMBLE_REF,
@@ -73,6 +87,7 @@ from polisyos.scientist.nodes.builtins.state_keys import (
 )
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.state import ExperimentState
+from tests._helpers.legal_corpus_review import LegalCorpusSourceFixture
 
 _Y0_INSTALLED = importlib.util.find_spec("y0") is not None
 
@@ -408,7 +423,7 @@ def test_resolution_loop_data_gap_and_convergence(
     )
 
 
-def test_resolution_loop_without_privacy_context_does_not_crash() -> None:
+def test_resolution_loop_without_privacy_context_preserves_legal_source_refusal() -> None:
     loop = TransportabilityResolutionLoop(
         dataset_registry=_MissingDatasetRegistry(),
         legal_kg_db_path=None,
@@ -428,8 +443,70 @@ def test_resolution_loop_without_privacy_context_does_not_crash() -> None:
         query_outcome="gdp_growth",
     )
 
-    assert result.status is TransportabilityStatus.IDENTIFIED
+    assert result.status is TransportabilityStatus.UNSUPPORTED
+    assert result.unsupported_reason == "legal_source_relation_verification_not_established"
     assert result.metadata.get("privacy_observed_mode") is None
+
+
+def test_verified_source_text_receipt_stays_narrow_and_does_not_clear_relation_gate(
+    tmp_path,
+) -> None:
+    ctx = _build_ctx(tmp_path, run_id="R_transport_source_text_receipt_only")
+    source = LegalCorpusSourceFixture(
+        store=ctx.store,
+        path=tmp_path / "legal-source",
+        scope=LegalSourceScope(
+            domain="tax_policy",
+            jurisdiction="DE",
+            territory="national",
+            population="residents",
+            purpose="transportability-analysis",
+            audience="internal-review",
+        ),
+        holder=SourceHolder(
+            issuer_id="fixture-archive", tenant_id="fixture-publisher", cell_id="archive"
+        ),
+        recipient=SourceRecipient(tenant_id="local-research", cell_id="review", subject="analyst"),
+    )
+    version = source.version(
+        "tax-source",
+        target=LegalCitationTarget(
+            act_id="tax-act", version_id="2026", provision_id="section-1", language="en"
+        ),
+        level="statute",
+        quote="The published tax schedule applies to recorded residents.",
+        starts=date(2026, 1, 1),
+        known=date(2026, 1, 1),
+    )
+    receipt = read_legal_source_relation(
+        source.store, version.relation_ref, trust=source.trust.source_trust
+    )
+    assert receipt.relation_ref == version.relation_ref
+    assert receipt.source_class == "controlled_fixture"
+    assert receipt.source_grant_sha256.startswith("sha256:")
+    assert len(receipt.source_grant_sha256.removeprefix("sha256:")) == 64
+    assert receipt.authoritative_for == "selected_source_text"
+    assert {"complete_legal_claim", "legal_effect", "current_law"}.issubset(receipt.may_not_use_for)
+
+    profile = ContextProfile(
+        context_id="DE", income_level=IncomeLevel.HIGH, institutional_quality=0.8
+    )
+    result = TransportabilityResolutionLoop(
+        dataset_registry=_MissingDatasetRegistry(), legal_kg_db_path=None, skg_query=object()
+    ).resolve(
+        source_context=profile,
+        target_context=profile,
+        causal_graph=_mediator_graph(),
+        query_treatment="tax_rate",
+        query_outcome="gdp_growth",
+        policy_spec={
+            "domain": "tax_policy",
+            "source_relation_receipt": receipt.model_dump(mode="json"),
+        },
+    )
+
+    assert result.status is TransportabilityStatus.UNSUPPORTED
+    assert result.unsupported_reason == "legal_source_relation_verification_not_established"
 
 
 def test_run_transportability_node_updates_causal_report(tmp_path) -> None:
@@ -456,10 +533,25 @@ def test_run_transportability_node_updates_causal_report(tmp_path) -> None:
 
     assert outcome.status == "ok"
     assert ARTIFACT_TRANSPORTABILITY_RESULT_REF in outcome.state.artifacts_index
+    transport_ref = outcome.state.artifacts_index[ARTIFACT_TRANSPORTABILITY_RESULT_REF]
+    persisted_transport = load_transportability_result(
+        _ensure_ir_artifact_store(ctx.store), transport_ref
+    )
+    assert persisted_transport.query == "P*(gdp_growth|do(tax_rate))"
+    assert persisted_transport.source_context_id == "DE"
+    assert persisted_transport.target_context_id == "DE"
+    assert persisted_transport.metadata["legal_source_relation_refusal"] == {
+        "code": "legal_source_relation_verification_not_established",
+        "status": "verification_missing",
+    }
     updated_ref = outcome.state.artifacts_index[ARTIFACT_CAUSAL_REPORT_REF]
     updated = load_causal_effect_report(_ensure_ir_artifact_store(ctx.store), updated_ref)
     assert updated.transport_result is not None
-    assert updated.transport_result.status is TransportabilityStatus.IDENTIFIED
+    assert updated.transport_result.status is TransportabilityStatus.UNSUPPORTED
+    assert (
+        updated.transport_result.unsupported_reason
+        == "legal_source_relation_verification_not_established"
+    )
 
 
 def test_run_transportability_node_applies_store_backed_blocked_privacy_gate(tmp_path) -> None:
@@ -507,7 +599,7 @@ def test_run_transportability_node_applies_store_backed_blocked_privacy_gate(tmp
     assert loaded_privacy_certificate.blocking_reasons == ("privacy_transport_blocked",)
 
 
-def test_run_transportability_uses_ensemble_consensus_graph_when_available(
+def test_resolved_ensemble_graph_reaches_real_solver_behind_legal_boundary(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -555,7 +647,6 @@ def test_run_transportability_uses_ensemble_consensus_graph_when_available(
         ],
     )
 
-    captured_nodes: dict[str, list[str]] = {}
     loaded_graph_profiles: list[str | None] = []
     real_load_graph = load_causal_graph_model
 
@@ -566,23 +657,6 @@ def test_run_transportability_uses_ensemble_consensus_graph_when_available(
     monkeypatch.setattr(
         "polisyos.scientist.nodes.builtins.causal.transport_resolution_inputs.load_causal_graph_model",
         _capture_selected_graph,
-    )
-
-    def _fake_solver(**kwargs):
-        diagram = kwargs["diagram"]
-        captured_nodes["nodes"] = list(diagram.base_graph.nodes)
-        result = TransportabilityResult(
-            query="P*(Y|do(X))",
-            status=TransportabilityStatus.IDENTIFIED,
-            final_confidence=1.0,
-            source_context_id=diagram.source_context.context_id,
-            target_context_id=diagram.target_context.context_id,
-        )
-        return {"transport_result": result.model_dump(mode="json")}
-
-    monkeypatch.setattr(
-        "polisyos.scientist.nodes.builtins.causal.resolve_transport._run_transport_solver",
-        _fake_solver,
     )
 
     profile = {"context_id": "DE", "income_level": "high", "institutional_quality": 0.8}
@@ -601,11 +675,28 @@ def test_run_transportability_uses_ensemble_consensus_graph_when_available(
         },
     )
 
-    outcome = RunTransportabilityNode().execute(ctx, state)
+    resolved_graph = _resolve_causal_graph(ctx, state)
 
-    assert outcome.status == "ok"
-    assert captured_nodes["nodes"] == ["consensus_X", "consensus_Y"]
+    assert resolved_graph is not None
+    assert resolved_graph.nodes == ["consensus_X", "consensus_Y"]
     assert loaded_graph_profiles == [consensus_graph_ref.manifest_profile_sha256]
+
+    context = ContextProfile(context_id="DE", income_level=IncomeLevel.HIGH)
+    diagram = build_selection_diagram(context, context.model_copy(deep=True), resolved_graph)
+    assert not diagram.s_nodes
+    # This isolated pure step checks graph-to-solver math only. The node-level
+    # legal refusal is covered separately and is not overridden by this probe.
+    payload = CheckTransportability.pure_step(
+        {
+            "selection_diagram": diagram.model_dump(mode="json"),
+            "query_treatment": "consensus_X",
+            "query_outcome": "consensus_Y",
+        },
+        {"transport_solver_mode": "auto"},
+    )
+    mathematical_result = TransportabilityResult.model_validate(payload["transport_result"])
+    assert mathematical_result.status is TransportabilityStatus.IDENTIFIED
+    assert mathematical_result.identification_engine == "simplified_legacy"
 
 
 @pytest.mark.parametrize(
@@ -815,34 +906,10 @@ def test_invalid_supplied_ensemble_ref_does_not_fall_back(tmp_path) -> None:
         _resolve_causal_graph(ctx, state)
 
 
-def test_run_transportability_symbolic_mode_records_backend_issue(
-    tmp_path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_run_transportability_symbolic_mode_preserves_legal_source_refusal(tmp_path) -> None:
     ctx = _build_ctx(tmp_path, run_id="R_transport_symbolic_unavailable")
     report_ref = persist_causal_effect_report(_ensure_ir_artifact_store(ctx.store), _base_report())
     graph_ref = persist_causal_graph_model(_ensure_ir_artifact_store(ctx.store), _mediator_graph())
-
-    def _fake_solver(**kwargs):
-        diagram = kwargs["diagram"]
-        result = TransportabilityResult(
-            query="P*(gdp_growth|do(tax_rate))",
-            status=TransportabilityStatus.UNSUPPORTED,
-            transport_mode=TransportMode.NONE,
-            final_confidence=0.0,
-            source_context_id=diagram.source_context.context_id,
-            target_context_id=diagram.target_context.context_id,
-            identification_engine="y0",
-            identification_trace=["symbolic_backend_unavailable:y0_unavailable"],
-            unsupported_reason="y0_unavailable",
-            warnings=["Symbolic backend unavailable; y0 is not installed."],
-        )
-        return {"transport_result": result.model_dump(mode="json")}
-
-    monkeypatch.setattr(
-        "polisyos.scientist.nodes.builtins.causal.resolve_transport._run_transport_solver",
-        _fake_solver,
-    )
 
     profile = {"context_id": "DE", "income_level": "high", "institutional_quality": 0.8}
     state = ExperimentState(
@@ -866,9 +933,14 @@ def test_run_transportability_symbolic_mode_records_backend_issue(
     updated_ref = outcome.state.artifacts_index[ARTIFACT_CAUSAL_REPORT_REF]
     updated = load_causal_effect_report(_ensure_ir_artifact_store(ctx.store), updated_ref)
     assert updated.transport_result is not None
-    assert updated.transport_result.identification_engine == "y0"
-    assert updated.transport_result.unsupported_reason == "y0_unavailable"
-    assert outcome.state.params["transportability_identification_engine"] == "y0"
+    assert updated.transport_result.identification_engine == "legal_source_relation_gate"
+    assert (
+        updated.transport_result.unsupported_reason
+        == "legal_source_relation_verification_not_established"
+    )
+    assert outcome.state.params["transportability_identification_engine"] == (
+        "legal_source_relation_gate"
+    )
 
 
 @pytest.mark.parametrize(
@@ -879,37 +951,42 @@ def test_run_transportability_symbolic_mode_records_backend_issue(
         "auto",
     ],
 )
-def test_run_transportability_solver_mode_maps_symbolic_backend_params(
+def test_node_forwards_solver_inputs_after_explicit_test_only_legal_boundary(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
     solver_mode: str,
 ) -> None:
-    ctx = _build_ctx(tmp_path, run_id=f"R_transport_solver_mode_{solver_mode}")
-    report_ref = persist_causal_effect_report(_ensure_ir_artifact_store(ctx.store), _base_report())
-    graph_ref = persist_causal_graph_model(_ensure_ir_artifact_store(ctx.store), _mediator_graph())
-
-    captured_params: dict[str, object] = {}
-
-    def _fake_solver(**kwargs):
-        captured_params.update(kwargs)
-        diagram = kwargs["diagram"]
-        result = TransportabilityResult(
-            query="P*(gdp_growth|do(tax_rate))",
-            status=TransportabilityStatus.UNSUPPORTED,
-            transport_mode=TransportMode.NONE,
-            final_confidence=0.0,
-            source_context_id=diagram.source_context.context_id,
-            target_context_id=diagram.target_context.context_id,
-            identification_engine="y0",
-            identification_trace=["symbolic_backend_unavailable:test_probe"],
-            unsupported_reason="test_probe",
+    def _test_only_no_constraints(**kwargs):
+        del kwargs
+        return LegalConstraintSet(
+            jurisdiction="DE",
+            policy_domain="tax_policy",
+            hard_constraints=[],
+            soft_constraints=[],
+            data_license_constraints=[],
+            legal_dag_mappings=[],
         )
-        return {"transport_result": result.model_dump(mode="json")}
+
+    # This local premise isolates node-to-solver wiring past the admission boundary;
+    # the adjacent refusal tests continue to exercise the real fail-closed path.
+    monkeypatch.setattr(
+        "polisyos.scientist.nodes.builtins.causal.resolve_transport.evaluate_transport_constraints",
+        _test_only_no_constraints,
+    )
+    captured: dict[str, object] = {}
+    real_solver = _run_transport_solver
+
+    def _recording_solver(**kwargs):
+        captured.update(kwargs)
+        return real_solver(**kwargs)
 
     monkeypatch.setattr(
         "polisyos.scientist.nodes.builtins.causal.resolve_transport._run_transport_solver",
-        _fake_solver,
+        _recording_solver,
     )
+    ctx = _build_ctx(tmp_path, run_id=f"R_transport_solver_mode_{solver_mode}")
+    report_ref = persist_causal_effect_report(_ensure_ir_artifact_store(ctx.store), _base_report())
+    graph_ref = persist_causal_graph_model(_ensure_ir_artifact_store(ctx.store), _mediator_graph())
 
     profile = {"context_id": "DE", "income_level": "high", "institutional_quality": 0.8}
     state = ExperimentState(
@@ -924,14 +1001,114 @@ def test_run_transportability_solver_mode_maps_symbolic_backend_params(
             "query_treatment": "tax_rate",
             "query_outcome": "gdp_growth",
             "transport_solver_mode": solver_mode,
+            "allow_degraded_transport": False,
         },
     )
 
+    assert _resolve_transport_solver_mode(state) == solver_mode
+    assert _resolve_allow_degraded_transport(state) is False
     outcome = RunTransportabilityNode().execute(ctx, state)
     assert outcome.status == "ok"
-    assert captured_params["solver_mode"] == solver_mode
-    assert captured_params["allow_degraded_transport"] is False
-    assert captured_params["capability_contract"] is not None
+    assert captured["solver_mode"] == solver_mode
+    assert captured["allow_degraded_transport"] is False
+    capability_contract = captured["capability_contract"]
+    assert isinstance(capability_contract, CausalCapabilityContract)
+    assert outcome.state.params["transportability_capability_hash"] == (
+        capability_contract.dependency_fingerprint
+    )
+    updated_ref = outcome.state.artifacts_index[ARTIFACT_CAUSAL_REPORT_REF]
+    updated = load_causal_effect_report(_ensure_ir_artifact_store(ctx.store), updated_ref)
+    assert updated.transport_result is not None
+    assert f"solver_mode:{solver_mode}" in updated.transport_result.identification_trace
+    assert (
+        f"capability_fingerprint:{capability_contract.dependency_fingerprint}"
+        in updated.transport_result.identification_trace
+    )
+    assert "allow_degraded_transport:false" in updated.transport_result.identification_trace
+
+
+@pytest.mark.parametrize("solver_mode", ["symbolic_r", "full_auto", "auto"])
+def test_transport_solver_records_requested_mode_and_capability_inputs(solver_mode: str) -> None:
+    context = ContextProfile(context_id="DE", income_level=IncomeLevel.HIGH)
+    diagram = build_selection_diagram(context, context.model_copy(deep=True), _mediator_graph())
+    capability_contract = build_causal_capability_contract()
+
+    payload = _run_transport_solver(
+        diagram=diagram,
+        query_treatment="tax_rate",
+        query_outcome="gdp_growth",
+        solver_mode=solver_mode,
+        allow_degraded_transport=False,
+        capability_contract=capability_contract,
+        pag_identification_policy=None,
+        pag_max_dag_samples=100,
+        pag_threshold=0.5,
+        pag_seed=0,
+        surrogate_data_profile=None,
+        privacy_context=None,
+    )
+    result = TransportabilityResult.model_validate(payload["transport_result"])
+
+    assert f"solver_mode:{solver_mode}" in result.identification_trace
+    assert (
+        f"capability_fingerprint:{capability_contract.dependency_fingerprint}"
+        in result.identification_trace
+    )
+    assert "allow_degraded_transport:false" in result.identification_trace
+
+
+def test_transport_solver_records_y0_unavailable_without_fabricating_result() -> None:
+    context = ContextProfile(context_id="DE", income_level=IncomeLevel.HIGH)
+    diagram = build_selection_diagram(context, context.model_copy(deep=True), _mediator_graph())
+    actual_contract = build_causal_capability_contract()
+    y0 = actual_contract.backend(CausalBackendId.Y0)
+    assert y0 is not None
+    unavailable_y0 = y0.model_copy(
+        update={
+            "available": False,
+            "disabled_reason": "y0_unavailable",
+            "supported_families": [],
+        }
+    )
+    unavailable_contract = actual_contract.model_copy(
+        update={
+            "dependency_fingerprint": "controlled-y0-unavailable-test-contract",
+            "backends": [
+                unavailable_y0 if backend.backend_id is CausalBackendId.Y0 else backend
+                for backend in actual_contract.backends
+            ],
+            "supported_families": [
+                family for family in actual_contract.supported_families if family.value != "trso"
+            ],
+            "disabled_families": {
+                **actual_contract.disabled_families,
+                "trso": "y0_unavailable",
+            },
+        }
+    )
+
+    payload = _run_transport_solver(
+        diagram=diagram,
+        query_treatment="tax_rate",
+        query_outcome="gdp_growth",
+        solver_mode="symbolic_y0",
+        allow_degraded_transport=False,
+        capability_contract=unavailable_contract,
+        pag_identification_policy=None,
+        pag_max_dag_samples=100,
+        pag_threshold=0.5,
+        pag_seed=0,
+        surrogate_data_profile=None,
+        privacy_context=None,
+    )
+    result = TransportabilityResult.model_validate(payload["transport_result"])
+
+    assert result.status is TransportabilityStatus.BOUNDED_NON_IDENTIFIED
+    assert result.identification_engine == "bounds_only"
+    assert "backend_unavailable:y0:y0_unavailable" in result.identification_trace
+    assert result.partial_identification_result is not None
+    assert result.partial_identification_result.method.value == "transport_bounds"
+    assert "p3:manski" in result.partial_identification_result.discretization_method
 
 
 def test_resolution_loop_emits_outer_search_budget_events_when_truncated(
@@ -1136,42 +1313,7 @@ def test_resolution_loop_proxy_exclusion_violation_requires_expert_review(
     assert result.proxy_validity["tax_compliance"]["exclusion_check"] is False
 
 
-def test_resolution_loop_non_transportable_adds_manski_fallback(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def _no_constraints(**kwargs):
-        del kwargs
-        return LegalConstraintSet(
-            jurisdiction="UA",
-            policy_domain="tax_policy",
-            hard_constraints=[],
-            soft_constraints=[],
-            data_license_constraints=[],
-            legal_dag_mappings=[],
-        )
-
-    def _fake_solver(**kwargs):
-        diagram = kwargs["diagram"]
-        result = TransportabilityResult(
-            query="P*(gdp_growth|do(tax_rate))",
-            status=TransportabilityStatus.UNSUPPORTED,
-            transport_mode=TransportMode.NONE,
-            final_confidence=0.0,
-            source_context_id=diagram.source_context.context_id,
-            target_context_id=diagram.target_context.context_id,
-            unsupported_reason="synthetic_non_transportable",
-        )
-        return {"transport_result": result.model_dump(mode="json")}
-
-    monkeypatch.setattr(
-        "polisyos.scientist.nodes.builtins.causal.resolve_transport.evaluate_transport_constraints",
-        _no_constraints,
-    )
-    monkeypatch.setattr(
-        "polisyos.scientist.nodes.builtins.causal.resolve_transport._run_transport_solver",
-        _fake_solver,
-    )
-
+def test_resolution_loop_without_relation_verification_refuses_before_solver() -> None:
     loop = TransportabilityResolutionLoop(
         dataset_registry=_MissingDatasetRegistry(),
         legal_kg_db_path=None,
@@ -1189,6 +1331,6 @@ def test_resolution_loop_non_transportable_adds_manski_fallback(
     )
 
     assert result.status is TransportabilityStatus.UNSUPPORTED
-    assert result.partial_identification_result is not None
-    assert result.partial_identification_result.method.value == "manski_bounds"
-    assert "partial_identification_non_informative:manski_bounds" in result.warnings
+    assert result.identification_engine == "legal_source_relation_gate"
+    assert result.unsupported_reason == "legal_source_relation_verification_not_established"
+    assert result.partial_identification_result is None

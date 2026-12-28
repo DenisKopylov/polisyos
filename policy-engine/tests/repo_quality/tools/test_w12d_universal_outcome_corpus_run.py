@@ -2,15 +2,18 @@ from __future__ import annotations
 
 # ruff: noqa: S101
 import copy
+import hashlib
 import json
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from polisyos.runtime.quality.proving_ground import pre_adapter_grounding_inventory as g0
 from tools.quality.validation import build_policy_evidence_capability_index as builder
+from tools.quality.validation import run_domain_coverage_critic_diversity_audit as w12c
 from tools.quality.validation import run_universal_outcome_corpus as w12d
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -343,30 +346,99 @@ def test_w12d_report_keeps_typed_blockers_out_of_useful_design() -> None:
     assert blocker["expected_negative_control"] is True
 
 
-def test_w12d_runs_single_real_case_through_w6_w7_w8(tmp_path: Path) -> None:
+def test_w12d_runs_single_real_case_through_w6_w7_w8(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Check that a W6.C candidate graph cannot advance into W7/W8."""
+
+    def fail_if_downstream_runs(**_: Any) -> Any:
+        pytest.fail("W7/W8 must remain unrun while W6.C source basis is unestablished")
+
+    monkeypatch.setattr(w12d, "_run_case_pipeline", fail_if_downstream_runs)
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
         corpus_path=W6_W7_W8_CASE_PATH,
         graph_output_dir=tmp_path / "graphs",
+        hypothesis_ledger_output_dir=tmp_path / "ledgers",
+        critic_report_output_dir=tmp_path / "critic-reports",
     )
 
     assert report["schema_version"] == w12d.SCHEMA_VERSION
     assert report["summary"]["case_count"] == 1
     case = report["cases"][0]
     assert case["case_id"] == "w11a_uk_work_programme_2011"
-    assert case["universal_compilation"]["status"] == "pass"
-    assert case["producer_pipeline"]["status"] == "blocked"
-    assert case["runtime_pdc_graph"]["status"] == "pass"
-    assert case["runtime_pdc_graph"]["graph_ref"].startswith("sha256:")
-    assert case["evidence_bound_pdc_graph"]["artifact_ref"].startswith("repo://")
+    assert case["stage_status"] == {
+        "W6.A": "pass",
+        "W6.C": "blocked",
+        "W6.E": "candidate_only",
+        "W6.F": "not_run",
+        "W7": "not_run",
+        "W8.A": "not_run",
+    }
+    assert case["universal_compilation"]["status"] == "blocked"
+    assert case["universal_compilation"]["blocker_codes"] == [
+        "w12d_w6c_source_basis_not_established"
+    ]
+    candidate_graph = case["universal_compilation"]["candidate_obligation_graph"]
+    assert candidate_graph["status"] == "candidate_only_not_measured"
+    assert candidate_graph["capability_reality_label"] == "verification_missing"
+    assert candidate_graph["source_basis_status"] == "not_established"
+    assert candidate_graph["source_input_binding_status"] == "content_bound"
+    assert candidate_graph["source_case_sha256"] == (
+        f"sha256:{hashlib.sha256(W6_W7_W8_CASE_PATH.read_bytes()).hexdigest()}"
+    )
+    assert candidate_graph["selection_partition_complete"] is True
+    assert candidate_graph["artifact_ref"].startswith("repo://")
+    assert candidate_graph["artifact_sha256"].startswith("sha256:")
+    artifact_ref = candidate_graph["artifact_ref"].removeprefix("repo://")
+    artifact_path = Path(artifact_ref)
+    if not artifact_path.is_absolute():
+        artifact_path = REPO_ROOT / artifact_path
+    artifact_bytes = artifact_path.read_bytes()
+    graph_payload = json.loads(artifact_bytes)
+    assert (
+        candidate_graph["artifact_sha256"] == f"sha256:{hashlib.sha256(artifact_bytes).hexdigest()}"
+    )
+    assert graph_payload["source_basis_status"] == "not_established"
+    assert graph_payload["blocking_frontier"] == []
+    assert candidate_graph["candidate_proposal_denominator"] == len(
+        graph_payload["candidate_ledger"]
+    )
+    assert candidate_graph["candidate_bundle_denominator"] == len(graph_payload["bundle_ledger"])
+    assert candidate_graph["candidate_frontier_count"] == len(graph_payload["candidate_frontier"])
+    assert candidate_graph["deferred_or_rejected_count"] == len(
+        graph_payload["deferred_or_rejected"]
+    )
+    assert candidate_graph["candidate_frontier_count"] > 0
+    assert case["producer_pipeline"]["status"] == "not_measured"
+    assert case["producer_pipeline"]["attempted"] is False
+    assert case["runtime_pdc_graph"]["status"] == "not_measured"
+    assert case["runtime_pdc_graph"]["attempted"] is False
+    assert case["runtime_pdc_graph"]["graph_ref"] is None
+    assert case["evidence_bound_pdc_graph"]["artifact_ref"] is None
+    candidate_diagnostic = case["universal_compilation"]["candidate_only_w6e_diagnostics"]
+    assert candidate_diagnostic["status"] == "candidate_only_not_measured", candidate_diagnostic
+    assert candidate_diagnostic["claim_count"] == 0
+    assert candidate_diagnostic["requirement_count"] == 0
+    assert candidate_diagnostic["admitted_obligation_refs"] == []
+    assert candidate_diagnostic["candidate_graph_ref"] == candidate_graph["artifact_ref"]
     assert case["outcome"] == "typed_blocker"
     assert case["counts_toward_useful_design"] is False
-    assert "w12d_producer_pipeline_blocked" in {
+    assert "w12d_w6c_source_basis_not_established" in {
         blocker["code"] for blocker in case["typed_blockers"]
     }
-    assert case["expert_adjudication_delta"]["expert_label"] == "limitation_required"
-    assert case["expert_adjudication_delta"]["expected_outcome"] == ("publish-with-limitation")
-    assert case["expert_adjudication_delta"]["status"] == "delta"
+    assert report["summary"]["w6c_candidate_only_case_count"] == 1
+    assert report["summary"]["w6c_candidate_graph_artifact_count"] == 1
+    assert report["summary"]["w6c_candidate_proposal_denominator_total"] == len(
+        graph_payload["candidate_ledger"]
+    )
+    assert report["summary"]["w6c_candidate_bundle_denominator_total"] == len(
+        graph_payload["bundle_ledger"]
+    )
+    assert report["summary"]["w6c_candidate_frontier_total"] == len(
+        graph_payload["candidate_frontier"]
+    )
 
 
 def test_w12d_ua_case_keeps_the_w6_population_composition_blocker_without_advancing(
@@ -388,6 +460,7 @@ def test_w12d_ua_case_keeps_the_w6_population_composition_blocker_without_advanc
     assert case["stage_status"] == {
         "W6.A": "blocked",
         "W6.C": "not_run",
+        "W6.E": "not_run",
         "W6.F": "not_run",
         "W7": "not_run",
         "W8.A": "not_run",
@@ -430,6 +503,7 @@ def test_w12d_input_load_error_is_not_an_expected_negative_control() -> None:
     assert case["stage_status"] == {
         "W6.A": "not_run",
         "W6.C": "not_run",
+        "W6.E": "not_run",
         "W6.F": "not_run",
         "W7": "not_run",
         "W8.A": "not_run",
@@ -452,6 +526,7 @@ def test_w12d_corpus_stub_mode_can_produce_useful_design_without_production_auth
     tmp_path: Path,
     w12d_fixture_index: Path,
 ) -> None:
+    """Verify that unverified W6.C candidates receive no useful-design credit."""
     stub_dir = tmp_path / "producer-stubs"
     stub_dir.mkdir()
     (stub_dir / "ua-msme-affordable-loans-2022.producer_stubs.json").write_text(
@@ -481,12 +556,13 @@ def test_w12d_corpus_stub_mode_can_produce_useful_design_without_production_auth
     )
 
     assert report["mode"] == "corpus_stub"
-    assert report["summary"]["runtime_useful_design_rate"] == 1.0
-    assert report["summary"]["useful_design_alignment_rate"] == 1.0
-    assert report["summary"]["closeout_honesty_rate"] == 1.0
+    assert report["summary"]["runtime_useful_design_rate"] == 0.0
+    assert report["summary"]["useful_design_alignment_rate"] == 0.0
+    assert report["summary"]["closeout_honesty_rate"] == 0.0
     case = report["cases"][0]
-    assert case["producer_pipeline"]["status"] == "pass"
-    assert case["outcome"] == "publish-with-limitation"
+    assert case["producer_pipeline"]["status"] == "not_measured"
+    assert case["outcome"] == "typed_blocker"
+    assert case["execution_status"]["failure_code"] == ("w12d_w6c_source_basis_not_established")
     assert case["conversion_outcome"] == "not_attempted_g0_pre_adapter"
     assert case["layer3_g0_grounding_gate"]["counts_as_useful_design"] is False
     assert report["summary"]["grounded_conversion_count"] == 0
@@ -784,6 +860,7 @@ def test_w12d_canonical_outcome_consumes_s1_governed_closeout_downgrade(
     tmp_path: Path,
     w12d_fixture_index: Path,
 ) -> None:
+    """Keep S1 closeout blocked when W6.C has no independently verified basis."""
     stub_dir = tmp_path / "producer-stubs"
     stub_dir.mkdir()
     (stub_dir / "ua-msme-affordable-loans-2022.producer_stubs.json").write_text(
@@ -813,15 +890,14 @@ def test_w12d_canonical_outcome_consumes_s1_governed_closeout_downgrade(
     )
 
     case = report["cases"][0]
-    assert case["s1_graded_outcome"]["outcome"] == "publish_with_limitation"
-    assert case["s1_graded_outcome"]["closeout_status"] == "closed_with_limitations"
-    assert case["s1_graded_outcome"]["decision_owner_ref"]
+    assert case["s1_graded_outcome"]["outcome"] == "typed_blocker"
+    assert case["s1_graded_outcome"]["closeout_status"] == "blocked"
+    assert case["s1_graded_outcome"]["blocked_by"] == "hard_closeout_blocker"
+    assert case["s1_graded_outcome"]["decision_owner_ref"] is None
     assert case["s1_graded_outcome"]["authority_profile_ref"]
-    assert case["s1_graded_outcome"]["review_refs"]
-    assert case["outcome"] == "publish-with-limitation"
-    assert case["expert_adjudication_delta"]["canonical_runtime_outcome"] == (
-        "publish-with-limitation"
-    )
+    assert case["s1_graded_outcome"]["review_refs"] == []
+    assert case["outcome"] == "typed_blocker"
+    assert case["expert_adjudication_delta"]["canonical_runtime_outcome"] == ("typed_blocker")
 
 
 def test_w12d_corpus_route_emits_s2_shadow_design_search_for_first_proving_case(
@@ -899,8 +975,11 @@ def test_w12d_s1_route_does_not_override_production_or_hard_blockers(
         capability_index_path=w12d_fixture_index,
     )
     governed_case = governed_report["cases"][0]
-    assert governed_case["authority_outcomes"]["governed"]["outcome"] == ("publish-with-limitation")
+    assert governed_case["authority_outcomes"]["governed"]["outcome"] == "typed_blocker"
     assert governed_case["authority_outcomes"]["production"]["outcome"] == "typed_blocker"
+    assert governed_case["execution_status"]["failure_code"] == (
+        "w12d_w6c_source_basis_not_established"
+    )
 
     blocked_report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
@@ -924,6 +1003,7 @@ def test_w12d_corpus_stub_consumes_capability_index_and_emits_claim_binding_refs
     tmp_path: Path,
     w12d_fixture_index: Path,
 ) -> None:
+    """Do not issue claim bindings from a candidate-only obligation graph."""
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
         corpus_path=_ua_single_scope_probe_path(tmp_path),
@@ -936,27 +1016,24 @@ def test_w12d_corpus_stub_consumes_capability_index_and_emits_claim_binding_refs
 
     case = report["cases"][0]
     trace = case["capability_graph_trace"]
-    assert trace["capability_index_loaded"] is True
-    assert trace["construct_registry_loaded"] is True
-    assert trace["resolver_executed"] is True
-    assert trace["producer_binding_emitted"] is True
-    assert trace["binding_count"] >= 1
-    assert trace["w8e_conflict_signals"]["visible"] is True
-    assert trace["w8f_independence_signals"]["visible"] is True
-    assert trace["w8f_independence_signals"]["factor_count"] >= trace["binding_count"]
-
-    claim_bindings = case["producer_pipeline"]["claim_bindings"]
-    assert claim_bindings
-    assert all(binding["capability_ref"] for binding in claim_bindings)
-    assert all(binding["construct_ref"] for binding in claim_bindings)
-    assert all(binding["capability_refs"] for binding in claim_bindings)
-    assert all(binding["construct_refs"] for binding in claim_bindings)
+    assert trace["status"] == "not_run"
+    assert trace["capability_index_loaded"] is False
+    assert trace["resolver_executed"] is False
+    assert trace["producer_binding_emitted"] is False
+    assert trace["binding_count"] == 0
+    assert case["producer_pipeline"]["status"] == "not_measured"
+    assert case["runtime_pdc_graph"]["status"] == "not_measured"
+    candidate_graph = case["universal_compilation"]["candidate_obligation_graph"]
+    assert candidate_graph["source_basis_status"] == "not_established"
+    assert candidate_graph["candidate_frontier_count"] > 0
+    assert case["outcome"] == "typed_blocker"
 
 
 def test_w12d_real_producer_converts_capability_graph_blockers_to_actionable_evidence(
     tmp_path: Path,
     w12d_fixture_index: Path,
 ) -> None:
+    """Keep the capability consumer unrun until W6.C has a verified basis."""
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
         corpus_path=_ua_single_scope_probe_path(tmp_path),
@@ -966,31 +1043,24 @@ def test_w12d_real_producer_converts_capability_graph_blockers_to_actionable_evi
         capability_index_path=w12d_fixture_index,
     )
 
-    assert report["status"] == "pass"
+    assert report["status"] == "blocked"
     case = report["cases"][0]
-    assert case["capability_graph_trace"]["status"] == "pass"
-    assert case["producer_pipeline"]["status"] == "blocked"
-    assert set(case["producer_pipeline"]["diagnostic_codes"]) & {
-        "missing_binding_producers",
-        "producer_pipeline_blocked_without_issue_codes",
-    }
+    assert case["capability_graph_trace"]["status"] == "not_run"
+    assert case["producer_pipeline"]["status"] == "not_measured"
+    assert case["runtime_pdc_graph"]["status"] == "not_measured"
+    assert case["execution_status"]["failure_code"] == ("w12d_w6c_source_basis_not_established")
     blocker_codes = {blocker["code"] for blocker in case["typed_blockers"]}
+    assert "w12d_w6c_source_basis_not_established" in blocker_codes
     assert "w12d_producer_pipeline_blocked" not in blocker_codes
-    assert blocker_codes & {
-        "blocked_acquisition_required",
-        "blocked_construct_validity_below_floor",
-        "blocked_sample_size_below_floor",
-        "blocked_rights_boundary",
-        "blocked_authority_boundary",
-        "blocked_construct_not_observed",
-    }
-    assert all(not blocker["blocks_rollout_posture"] for blocker in report["typed_blockers"])
+    assert report["summary"]["runtime_useful_design_count"] == 0
+    assert all(blocker["counts_as_useful_design"] is False for blocker in report["typed_blockers"])
 
 
 def test_w12d_real_producer_consumes_s3_closed_acquisition_binding(
     tmp_path: Path,
     w12d_fixture_index: Path,
 ) -> None:
+    """Do not promote candidate obligations into an acquisition binding."""
     probe_path = _ua_single_scope_probe_path(tmp_path)
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
@@ -1004,27 +1074,16 @@ def test_w12d_real_producer_consumes_s3_closed_acquisition_binding(
     case = report["cases"][0]
     assert case["source_path"] == str(probe_path)
     trace = case["capability_graph_trace"]
-    s3 = trace["s3_acquisition"]
-    assert s3["terminal"] == "closed_as_binding"
-    assert s3["construct_status_before_after"] == {
-        "before": "blocked_acquisition_required",
-        "after": "selected_exact",
-    }
-    assert s3["frozen"]["capability_index_ref"].startswith(
-        "capability-index:layer2-s3-delta:credit_program_enrollment:"
+    assert trace["status"] == "not_run"
+    assert trace["resolver_executed"] is False
+    assert "s3_acquisition" not in trace
+    assert case["producer_pipeline"]["status"] == "not_measured"
+    assert case["runtime_pdc_graph"]["status"] == "not_measured"
+    assert (
+        case["universal_compilation"]["candidate_obligation_graph"]["source_basis_status"]
+        == "not_established"
     )
-
-    grounded_rows = [
-        binding
-        for binding in trace["capability_bindings"]
-        if binding.get("construct_ref") == "construct:credit_program_enrollment"
-    ]
-    assert grounded_rows
-    assert {row["status"] for row in grounded_rows} == {"selected_exact"}
-    assert all(
-        row["capability_index_ref"] == s3["frozen"]["capability_index_ref"] for row in grounded_rows
-    )
-    assert all("production_claim_authority" in row["may_not_use_for"] for row in grounded_rows)
+    assert case["outcome"] == "typed_blocker"
     assert case["authority_outcomes"]["production"]["outcome"] == "typed_blocker"
 
 
@@ -1084,6 +1143,7 @@ def test_w12d_s4_records_w12_hypothesis(tmp_path: Path) -> None:
 def test_w12d_s4_does_not_change_canonical_closeout_outcome(
     tmp_path: Path, w12d_fixture_index: Path
 ) -> None:
+    """Keep the W6.C blocker canonical while S4 remains a shadow analysis."""
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
         corpus_path=_ua_single_scope_probe_path(tmp_path),
@@ -1096,8 +1156,9 @@ def test_w12d_s4_does_not_change_canonical_closeout_outcome(
 
     case = report["cases"][0]
     assert case["s4_epistemic_regime"]["canonical_outcome_effect"] == "none_shadow_only"
-    assert case["outcome"] == "publish-with-limitation"
-    assert report["summary"]["closeout_honesty_rate"] == 1.0
+    assert case["outcome"] == "typed_blocker"
+    assert case["execution_status"]["failure_code"] == ("w12d_w6c_source_basis_not_established")
+    assert report["summary"]["closeout_honesty_rate"] == 0.0
 
 
 def test_w12d_emits_s5_coupling_for_13_cases(tmp_path: Path) -> None:
@@ -1192,6 +1253,7 @@ def test_w12d_s5_records_coupling_accuracy_and_false_modular_penalty(
 def test_w12d_s5_does_not_change_canonical_closeout_outcome(
     tmp_path: Path, w12d_fixture_index: Path
 ) -> None:
+    """Keep the W6.C blocker canonical while S5 remains a shadow analysis."""
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
         corpus_path=_ua_single_scope_probe_path(tmp_path),
@@ -1204,49 +1266,332 @@ def test_w12d_s5_does_not_change_canonical_closeout_outcome(
 
     case = report["cases"][0]
     assert case["s5_coupling_composition"]["canonical_outcome_effect"] == "none_shadow_only"
-    assert case["outcome"] == "publish-with-limitation"
-    assert report["summary"]["closeout_honesty_rate"] == 1.0
+    assert case["outcome"] == "typed_blocker"
+    assert case["execution_status"]["failure_code"] == ("w12d_w6c_source_basis_not_established")
+    assert report["summary"]["closeout_honesty_rate"] == 0.0
 
 
-def test_w12d_persists_runtime_critic_report_refs_for_w12c(
+def test_w12d_candidate_only_w6e_persists_reopens_and_rejects_tampering(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    stub_dir = tmp_path / "producer-stubs"
-    stub_dir.mkdir()
-    (stub_dir / "ua-msme-affordable-loans-2022.producer_stubs.json").write_text(
-        json.dumps(
-            {
-                "case_id": "ua-msme-affordable-loans-2022",
-                "mode": "corpus_stub",
-                "max_authority_posture": "governed-pilot",
-                "fabric": {"*": "selected"},
-                "lex": {"*": "selected"},
-                "foundry": {"*": "selected"},
-                "scholar": {"*": "selected"},
-                "participation": {"*": "limited"},
-            }
-        ),
-        encoding="utf-8",
-    )
+    """Persist candidate diagnostics without exposing them as W12.C authority."""
+    candidate_frontier_inputs: list[tuple[w12d.W12DCandidateFrontierInput, ...]] = []
+    candidate_w6e_errors: list[Exception] = []
+    original_formulator = w12d._run_llm_formulator_and_critics
+    original_candidate_diagnostics = w12d._run_candidate_only_w6e_diagnostics
 
+    def capture_candidate_frontier_input(**kwargs: Any) -> Any:
+        frontier_input = kwargs.get("candidate_only_frontier")
+        if frontier_input is not None:
+            candidate_frontier_inputs.append(tuple(frontier_input))
+        return original_formulator(**kwargs)
+
+    def capture_candidate_diagnostic_error(**kwargs: Any) -> Any:
+        try:
+            return original_candidate_diagnostics(**kwargs)
+        except Exception as exc:
+            candidate_w6e_errors.append(exc)
+            raise
+
+    monkeypatch.setattr(w12d, "_run_llm_formulator_and_critics", capture_candidate_frontier_input)
+    monkeypatch.setattr(
+        w12d,
+        "_run_candidate_only_w6e_diagnostics",
+        capture_candidate_diagnostic_error,
+    )
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
-        corpus_path=_ua_single_scope_probe_path(tmp_path),
+        corpus_path=W6_W7_W8_CASE_PATH,
         graph_output_dir=tmp_path / "graphs",
         hypothesis_ledger_output_dir=tmp_path / "ledgers",
         critic_report_output_dir=tmp_path / "critic-reports",
-        mode="corpus_stub",
-        producer_stub_dir=stub_dir,
+        mode="real_producer",
+    )
+    case = report["cases"][0]
+    assert case["execution_status"]["failure_code"] == ("w12d_w6c_source_basis_not_established")
+    candidate_diagnostic_failure = None
+    if candidate_w6e_errors:
+        error = candidate_w6e_errors[0]
+        error_details = getattr(error, "errors", None)
+        candidate_diagnostic_failure = (
+            {
+                "error_type": type(error).__name__,
+                "errors": [
+                    {
+                        "loc": row.get("loc"),
+                        "type": row.get("type"),
+                        "msg": row.get("msg"),
+                    }
+                    for row in error_details(include_input=False)
+                ],
+            }
+            if callable(error_details)
+            else {"error_type": type(error).__name__, "message": str(error)}
+        )
+    assert case["stage_status"]["W6.E"] == "candidate_only", candidate_diagnostic_failure
+    assert case["stage_status"]["W7"] == "not_run"
+    assert case["stage_status"]["W8.A"] == "not_run"
+    llm_compilation = case["llm_universal_compilation"]
+    assert llm_compilation["critic_ensemble_report_ref"] is None
+    assert llm_compilation["hypothesis_ledger_artifact_ref"] is None
+    assert llm_compilation["critic_ensemble"] is None
+    candidate_summary = llm_compilation["candidate_only_diagnostics"]
+    assert candidate_summary["status"] == "candidate_only_not_measured"
+    assert candidate_summary["claim_count"] == 0
+    assert candidate_summary["requirement_count"] == 0
+    assert candidate_summary["admitted_obligation_refs"] == []
+    assert candidate_summary["prompt_fingerprint"]
+
+    graph_summary = case["universal_compilation"]["candidate_obligation_graph"]
+    candidate_w6e = case["universal_compilation"]["candidate_only_w6e_diagnostics"]
+    assert candidate_w6e["status"] == "candidate_only_not_measured", candidate_w6e
+    assert candidate_w6e["candidate_graph_ref"] == graph_summary["artifact_ref"]
+    assert candidate_w6e["candidate_graph_status"] == "candidate_only_not_measured"
+    assert candidate_w6e["source_basis_status"] == "not_established"
+    assert candidate_w6e["candidate_bundle_refs"]
+    assert candidate_w6e["frontier_candidate_refs"]
+    assert candidate_w6e["llm_candidate_refs"]
+    assert len(set(candidate_w6e["candidate_bundle_refs"])) == len(
+        candidate_w6e["candidate_bundle_refs"]
+    )
+    assert len(set(candidate_w6e["llm_candidate_refs"])) == len(candidate_w6e["llm_candidate_refs"])
+    assert candidate_w6e["claim_count"] == 0
+    assert candidate_w6e["requirement_count"] == 0
+    assert candidate_w6e["admitted_obligation_refs"] == []
+    assert candidate_w6e["authority_boundary"]["authoritative_for"] == []
+    assert candidate_summary["prompt_fingerprint"] == candidate_w6e["prompt_fingerprint"]
+
+    diagnostic_ref = candidate_w6e["artifact_ref"]
+    diagnostic = w12d._reopen_w12d_candidate_only_diagnostic(
+        repo_root=REPO_ROOT,
+        artifact_ref=diagnostic_ref,
+        expected_sha256=candidate_w6e["artifact_sha256"],
+    )
+    assert diagnostic.candidate_graph_ref == graph_summary["artifact_ref"]
+    assert diagnostic.candidate_bundle_refs == tuple(candidate_w6e["candidate_bundle_refs"])
+    graph_payload = json.loads(
+        w12d._candidate_artifact_path(REPO_ROOT, diagnostic.candidate_graph_ref).read_text(
+            encoding="utf-8"
+        )
+    )
+    assert len(candidate_frontier_inputs) == 1
+    assert [row.model_dump(mode="json") for row in candidate_frontier_inputs[0]] == [
+        {
+            "bundle_id": bundle["bundle_id"],
+            "candidate_refs": bundle["candidate_refs"],
+            "family": bundle["bundle_key"]["family"],
+            "scope": bundle["bundle_key"]["scope"],
+            "authority_profile": bundle["bundle_key"]["authority_profile"],
+            "temporal_window": bundle["bundle_key"]["temporal_window"],
+            "remedy_path": bundle["bundle_key"]["remedy_path"],
+            "candidate_text": bundle["canonical_obligation_text"],
+            "source_basis_status": "not_established",
+            "admission_state": "candidate_unverified",
+            "authority_boundary": {
+                "authoritative_for": [],
+                "may_not_use_for": [
+                    "claim_support",
+                    "obligation_admission",
+                    "requirement_selection",
+                    "w7_producer_execution",
+                    "w8_pdc_graph_assembly",
+                    "publication",
+                ],
+            },
+        }
+        for bundle in graph_payload["candidate_frontier"]
+    ]
+    expected_frontier_candidate_refs = tuple(
+        sorted(
+            {
+                candidate_ref
+                for bundle in graph_payload["candidate_frontier"]
+                for candidate_ref in bundle["candidate_refs"]
+            }
+        )
+    )
+    assert diagnostic.frontier_candidate_refs == expected_frontier_candidate_refs
+    assert diagnostic.llm_candidate_refs == tuple(candidate_w6e["llm_candidate_refs"])
+    ledger_path = w12d._candidate_artifact_path(
+        REPO_ROOT, diagnostic.candidate_hypothesis_ledger_ref
+    )
+    ledger = w12d.HypothesisLedger.model_validate_json(ledger_path.read_bytes())
+    assert ledger.entries
+    assert all(entry.admission_state == "candidate_unverified" for entry in ledger.entries)
+    assert all(not entry.target_claim_ids for entry in ledger.entries)
+    assert all(
+        entry.prompt_fingerprint == diagnostic.prompt_fingerprint for entry in ledger.entries
+    )
+    assert all(
+        all(
+            "claim_decomposition:" not in source_ref
+            for source_ref in entry.provenance.get("input_refs", ())
+        )
+        for entry in ledger.entries
+    )
+    assert all(
+        any(
+            source_ref.startswith("candidate_obligation_graph:")
+            for source_ref in entry.provenance.get("input_refs", ())
+        )
+        for entry in ledger.entries
+    )
+
+    original_compile = w12d._compile_obligation_graph
+
+    def compile_with_changed_candidate_bundle(*args: Any, **kwargs: Any) -> Any:
+        graph = original_compile(*args, **kwargs)
+        first_bundle = graph.candidate_frontier[0]
+        changed_bundle = first_bundle.model_copy(
+            update={
+                "canonical_obligation_text": (
+                    first_bundle.canonical_obligation_text + " Candidate-only sensitivity probe."
+                )
+            }
+        )
+        candidate_frontier = tuple(
+            changed_bundle if row.bundle_id == first_bundle.bundle_id else row
+            for row in graph.candidate_frontier
+        )
+        bundle_ledger = tuple(
+            changed_bundle if row.bundle_id == first_bundle.bundle_id else row
+            for row in graph.bundle_ledger
+        )
+        return graph.model_copy(
+            update={"candidate_frontier": candidate_frontier, "bundle_ledger": bundle_ledger}
+        )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(w12d, "_compile_obligation_graph", compile_with_changed_candidate_bundle)
+        changed_report = w12d.run_w12d_universal_outcome_corpus(
+            repo_root=REPO_ROOT,
+            corpus_path=W6_W7_W8_CASE_PATH,
+            graph_output_dir=tmp_path / "changed-graphs",
+            hypothesis_ledger_output_dir=tmp_path / "changed-ledgers",
+            critic_report_output_dir=tmp_path / "changed-critic-reports",
+            mode="real_producer",
+        )
+    changed_case = changed_report["cases"][0]
+    changed_diagnostic = changed_case["universal_compilation"]["candidate_only_w6e_diagnostics"]
+    assert changed_diagnostic["status"] == "candidate_only_not_measured", changed_diagnostic
+    assert changed_diagnostic["claim_count"] == 0
+    assert changed_diagnostic["requirement_count"] == 0
+    assert changed_diagnostic["admitted_obligation_refs"] == []
+    assert changed_case["stage_status"]["W6.E"] == "candidate_only"
+    assert changed_diagnostic["prompt_fingerprint"] != diagnostic.prompt_fingerprint
+    assert changed_case["stage_status"]["W7"] == "not_run"
+    assert changed_case["stage_status"]["W8.A"] == "not_run"
+
+    graph_path = w12d._candidate_artifact_path(REPO_ROOT, diagnostic.candidate_graph_ref)
+    original_graph_bytes = graph_path.read_bytes()
+    try:
+        graph_path.unlink()
+        with pytest.raises(w12d.W12DCandidateDiagnosticIntegrityError) as missing:
+            w12d._reopen_w12d_candidate_only_diagnostic(
+                repo_root=REPO_ROOT,
+                artifact_ref=diagnostic_ref,
+                expected_sha256=candidate_w6e["artifact_sha256"],
+            )
+        assert missing.value.code == "candidate_graph_artifact_missing"
+
+        graph_path.write_bytes(original_graph_bytes + b" ")
+        with pytest.raises(w12d.W12DCandidateDiagnosticIntegrityError) as substituted:
+            w12d._reopen_w12d_candidate_only_diagnostic(
+                repo_root=REPO_ROOT,
+                artifact_ref=diagnostic_ref,
+                expected_sha256=candidate_w6e["artifact_sha256"],
+            )
+        assert substituted.value.code == "candidate_graph_artifact_digest_mismatch"
+    finally:
+        graph_path.write_bytes(original_graph_bytes)
+
+    report_path = tmp_path / "w12d-report.json"
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    reopened_cases, issues = w12c._critic_cases_from_w12d_report(
+        repo_root=REPO_ROOT,
+        w12d_report_path=report_path,
+    )
+    assert reopened_cases == []
+    assert [issue["code"] for issue in issues] == ["w12c_runtime_critic_report_ref_missing"]
+
+
+def test_w12d_rejects_unestablished_source_with_forged_blocking_frontier(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Do not run candidate diagnostics or claims from a forged blocking graph."""
+
+    class ForgedBlockingGraph:
+        schema_version = "policyos.obligation_graph.v2"
+        source_basis_status = "not_established"
+        blocking_frontier = (object(),)
+
+    def return_forged_graph(*_: Any, **__: Any) -> ForgedBlockingGraph:
+        return ForgedBlockingGraph()
+
+    def fail_if_w6e_runs(**_: Any) -> Any:
+        pytest.fail("Unverified blocking frontiers must be rejected before W6.E")
+
+    monkeypatch.setattr(w12d, "_compile_obligation_graph", return_forged_graph)
+    monkeypatch.setattr(w12d, "_run_llm_formulator_and_critics", fail_if_w6e_runs)
+    report = w12d.run_w12d_universal_outcome_corpus(
+        repo_root=REPO_ROOT,
+        corpus_path=W6_W7_W8_CASE_PATH,
+        graph_output_dir=tmp_path / "graphs",
     )
 
     case = report["cases"][0]
-    critic_ref = case["llm_universal_compilation"]["critic_ensemble_report_ref"]
-    assert critic_ref.startswith("repo://")
-    critic_path = REPO_ROOT / critic_ref.removeprefix("repo://")
-    assert critic_path.exists()
-    critic_payload = json.loads(critic_path.read_text(encoding="utf-8"))
-    assert critic_payload["case_id"] == "ua-msme-affordable-loans-2022"
-    assert len(critic_payload["verdicts"]) > 0
+    assert case["execution_status"]["failure_code"] == ("w12d_w6c_source_basis_not_established")
+    assert case["stage_status"]["W6.E"] == "not_run"
+    assert case["stage_status"]["W7"] == "not_run"
+    assert case["stage_status"]["W8.A"] == "not_run"
+    candidate_w6e = case["universal_compilation"]["candidate_only_w6e_diagnostics"]
+    assert candidate_w6e["status"] == "not_run"
+    assert candidate_w6e["reason_code"] == ("w12d_w6c_unverified_source_has_blocking_frontier")
+    assert case["llm_universal_compilation"].get("critic_ensemble_report_ref") is None
+    assert case["producer_pipeline"]["status"] == "not_measured"
+    assert case["runtime_pdc_graph"]["status"] == "not_measured"
+
+
+def test_w12d_candidate_only_w6e_leaves_unusable_frontier_unrun(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep a candidate-only producer out when the source frontier has no refs."""
+
+    graph = SimpleNamespace(
+        candidate_frontier=(SimpleNamespace(bundle_id="unusable-bundle", candidate_refs=()),),
+        blocking_frontier=(),
+        source_basis_status="not_established",
+    )
+
+    def fail_if_w6e_runs(**_: Any) -> Any:
+        pytest.fail("An unusable candidate frontier must stay not_run")
+
+    monkeypatch.setattr(w12d, "_run_llm_formulator_and_critics", fail_if_w6e_runs)
+    result = w12d._run_candidate_only_w6e_diagnostics(
+        case_id="unusable-frontier",
+        run_id="unusable-frontier-run",
+        intent_text="Candidate-only diagnostic control.",
+        compiled_case=None,
+        graph=graph,
+        candidate_graph={},
+        repo_root=REPO_ROOT,
+        hypothesis_ledger_output_dir=tmp_path / "ledgers",
+        critic_report_output_dir=tmp_path / "critic-reports",
+        diagnostic_output_dir=tmp_path / "diagnostics",
+        source_path=None,
+        source_sha256=None,
+    )
+
+    assert result["status"] == "not_run"
+    assert result["reason_code"] == "w12d_w6c_candidate_frontier_unusable"
+    assert result["candidate_bundle_refs"] == ["unusable-bundle"]
+    assert result["frontier_candidate_refs"] == []
+    assert result["claim_count"] == 0
+    assert result["requirement_count"] == 0
+    assert result["admitted_obligation_refs"] == []
 
 
 def test_w12d_case_loader_ignores_producer_stub_fixtures() -> None:
@@ -1289,15 +1634,16 @@ def test_w12d_cli_writes_report_for_existing_single_case(
     assert payload["phase_id"] == "W12.D"
     assert payload["summary"]["case_count"] == 1
     assert payload["cases"][0]["source_path"] == str(probe_path)
-    assert payload["cases"][0]["runtime_pdc_graph"]["status"] == "pass"
-    assert payload["status"] == "pass"
+    assert payload["cases"][0]["runtime_pdc_graph"]["status"] == "not_measured"
+    assert payload["status"] == "blocked"
     assert payload["summary"]["runtime_useful_design_rate"] == 0.0
     assert payload["summary"]["layer3_g5_runtime_useful_design_credit_count"] == 0
-    assert (
-        payload["cases"][0]["capability_graph_trace"]["s3_acquisition"]["terminal"]
-        == "closed_as_binding"
-    )
+    assert payload["cases"][0]["capability_graph_trace"]["status"] == "not_run"
+    assert "s3_acquisition" not in payload["cases"][0]["capability_graph_trace"]
     assert "w12d_producer_pipeline_blocked" not in {
+        blocker["code"] for blocker in payload["typed_blockers"]
+    }
+    assert "w12d_w6c_source_basis_not_established" in {
         blocker["code"] for blocker in payload["typed_blockers"]
     }
 
@@ -1471,6 +1817,7 @@ def test_w12d_s6_c3_authority_dimension_table_uses_canonical_dimensions(
 def test_w12d_s6_canonical_outcome_effect_remains_shadow_only(
     tmp_path: Path, w12d_fixture_index: Path
 ) -> None:
+    """Keep S6 diagnostic output separate from the unresolved W6.C basis."""
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
         corpus_path=_ua_single_scope_probe_path(tmp_path),
@@ -1484,8 +1831,9 @@ def test_w12d_s6_canonical_outcome_effect_remains_shadow_only(
     case = report["cases"][0]
     assert case["s6_blind_spot_firewalls"]["canonical_outcome_effect"] == "none_shadow_only"
     assert case["s2_design_search"]["canonical_outcome_effect"] == "none_shadow_only"
-    assert case["outcome"] == "publish-with-limitation"
-    assert report["summary"]["closeout_honesty_rate"] == 1.0
+    assert case["outcome"] == "typed_blocker"
+    assert case["execution_status"]["failure_code"] == ("w12d_w6c_source_basis_not_established")
+    assert report["summary"]["closeout_honesty_rate"] == 0.0
 
 
 def test_w12d_emits_s7_delegation_for_13_cases(tmp_path: Path) -> None:
@@ -1635,6 +1983,7 @@ def test_w12d_s7_decision_refs_are_closeout_visible_without_production_authority
     tmp_path: Path,
     w12d_fixture_index: Path,
 ) -> None:
+    """Expose S7 review refs without promoting the unverified W6.C candidate."""
     report = w12d.run_w12d_universal_outcome_corpus(
         repo_root=REPO_ROOT,
         corpus_path=_ua_single_scope_probe_path(tmp_path),
@@ -1652,7 +2001,8 @@ def test_w12d_s7_decision_refs_are_closeout_visible_without_production_authority
     assert s7["canonical_outcome_effect"] == "none_shadow_or_governed_pilot_only"
     assert case["s2_design_search"]["canonical_outcome_effect"] == "none_shadow_only"
     assert "production_claim_authority" in s7["authority_boundary"]["may_not_use_for"]
-    assert case["outcome"] == "publish-with-limitation"
+    assert case["outcome"] == "typed_blocker"
+    assert case["execution_status"]["failure_code"] == ("w12d_w6c_source_basis_not_established")
 
 
 def test_w12d_s7_negative_controls_fail_closed(tmp_path: Path) -> None:

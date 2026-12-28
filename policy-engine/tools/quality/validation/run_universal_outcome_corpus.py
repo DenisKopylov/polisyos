@@ -5,6 +5,7 @@ from __future__ import annotations
 
 # ruff: noqa: ANN401
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -12,7 +13,9 @@ from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from tools.lib.fs import atomic_write_json
 from tools.lib.imports import ensure_repo_import_roots
@@ -33,6 +36,7 @@ from polisyos.obligation_graph import (  # noqa: E402
     ComplexityBudget,
     ObligationGraph,
     compile_obligation_graph,
+    write_obligation_graph_artifact,
 )
 from polisyos.obligation_rules import build_seed_obligation_rule_catalog  # noqa: E402
 from polisyos.pdc import (  # noqa: E402
@@ -215,6 +219,7 @@ from polisyos.runtime.quality.proving_ground.substrate_grounding_search import (
     build_layer3_g1_bundle,
     validate_layer3_g1_bundle,
 )
+from polisyos.scientist.evidence.claims import ClaimLedger  # noqa: E402
 from polisyos.scientist.policy_design.claim_decomposition import (  # noqa: E402
     ClaimDecompositionCompiler,
 )
@@ -647,6 +652,7 @@ class W12DCaseRunError(ValueError):
         failure_code: str | None = None,
         blocker_codes: Sequence[str] = (),
         blocker_records: Sequence[Mapping[str, Any]] = (),
+        diagnostics: Mapping[str, Any] | None = None,
     ) -> None:
         """Retain the stage and typed failure details for the W12.D report."""
 
@@ -656,6 +662,137 @@ class W12DCaseRunError(ValueError):
         self.failure_code = failure_code
         self.blocker_codes = tuple(blocker_codes)
         self.blocker_records = tuple(dict(record) for record in blocker_records)
+        self.diagnostics = dict(diagnostics or {})
+
+
+class W12DCandidateOnlyAuthorityBoundary(BaseModel):
+    """Authority limits for persisted W6.E candidate diagnostics."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    authoritative_for: tuple[str, ...] = ()
+    may_not_use_for: tuple[str, ...] = (
+        "claim_support",
+        "obligation_admission",
+        "requirement_selection",
+        "w7_producer_execution",
+        "w8_pdc_graph_assembly",
+        "publication",
+    )
+
+    @model_validator(mode="after")
+    def _candidate_only(self) -> W12DCandidateOnlyAuthorityBoundary:
+        """Prevent diagnostic output from gaining a protected use."""
+
+        if self.authoritative_for:
+            raise ValueError("candidate_diagnostic_cannot_be_authoritative")
+        required = {
+            "claim_support",
+            "obligation_admission",
+            "requirement_selection",
+            "w7_producer_execution",
+            "w8_pdc_graph_assembly",
+            "publication",
+        }
+        if not required.issubset(self.may_not_use_for):
+            raise ValueError("candidate_diagnostic_authority_boundary_incomplete")
+        return self
+
+
+class W12DCandidateFrontierInput(BaseModel):
+    """One W6.C candidate bundle supplied to W6.E without obligation status."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    bundle_id: str = Field(min_length=1)
+    candidate_refs: tuple[str, ...] = Field(min_length=1)
+    family: str | None = Field(default=None, min_length=1)
+    scope: str | None = Field(default=None, min_length=1)
+    authority_profile: str | None = Field(default=None, min_length=1)
+    temporal_window: str | None = Field(default=None, min_length=1)
+    remedy_path: str | None = Field(default=None, min_length=1)
+    candidate_text: str = Field(min_length=1)
+    source_basis_status: Literal["not_established"] = "not_established"
+    admission_state: Literal["candidate_unverified"] = "candidate_unverified"
+    authority_boundary: W12DCandidateOnlyAuthorityBoundary = Field(
+        default_factory=W12DCandidateOnlyAuthorityBoundary
+    )
+
+    @model_validator(mode="after")
+    def _candidate_refs_are_distinct(self) -> W12DCandidateFrontierInput:
+        """Reject empty or duplicate source references in one bundle."""
+
+        if any(not ref for ref in self.candidate_refs):
+            raise ValueError("candidate_frontier_refs_must_be_nonempty")
+        if len(set(self.candidate_refs)) != len(self.candidate_refs):
+            raise ValueError("candidate_frontier_refs_must_be_distinct")
+        return self
+
+
+class W12DCandidateOnlyDiagnostic(BaseModel):
+    """Persisted W6.E diagnostic linked to an unverified W6.C graph."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["policyos.w12d.candidate_only_diagnostic.v1"] = (
+        "policyos.w12d.candidate_only_diagnostic.v1"
+    )
+    status: Literal["candidate_only_not_measured"] = "candidate_only_not_measured"
+    scope: Literal["w6e_diagnostics_only"] = "w6e_diagnostics_only"
+    reason_code: Literal["w12d_w6c_source_basis_not_established"] = (
+        "w12d_w6c_source_basis_not_established"
+    )
+    case_id: str = Field(min_length=1)
+    source_case_ref: str | None = None
+    source_case_sha256: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
+    source_basis_status: Literal["not_established"] = "not_established"
+    prompt_fingerprint: str = Field(min_length=1)
+    candidate_graph_ref: str = Field(pattern=r"^repo://.+$")
+    candidate_graph_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    candidate_graph_status: Literal["candidate_only_not_measured"] = "candidate_only_not_measured"
+    candidate_bundle_refs: tuple[str, ...] = Field(min_length=1)
+    frontier_candidate_refs: tuple[str, ...] = Field(min_length=1)
+    llm_candidate_refs: tuple[str, ...] = Field(min_length=1)
+    candidate_critic_report_ref: str = Field(pattern=r"^repo://.+$")
+    candidate_critic_report_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    candidate_hypothesis_ledger_ref: str = Field(pattern=r"^repo://.+$")
+    candidate_hypothesis_ledger_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    critic_verdict_count: int = Field(ge=0)
+    claim_count: Literal[0] = 0
+    requirement_count: Literal[0] = 0
+    admitted_obligation_refs: tuple[str, ...] = ()
+    authority_boundary: W12DCandidateOnlyAuthorityBoundary = Field(
+        default_factory=W12DCandidateOnlyAuthorityBoundary
+    )
+
+    @model_validator(mode="after")
+    def _bind_candidate_only_refs(self) -> W12DCandidateOnlyDiagnostic:
+        """Reject duplicate references and any admitted obligation binding."""
+
+        if self.admitted_obligation_refs:
+            raise ValueError("candidate_diagnostic_cannot_admit_obligations")
+        for field_name, refs in (
+            ("candidate_bundle_refs", self.candidate_bundle_refs),
+            ("frontier_candidate_refs", self.frontier_candidate_refs),
+            ("llm_candidate_refs", self.llm_candidate_refs),
+        ):
+            if any(not ref for ref in refs) or len(set(refs)) != len(refs):
+                raise ValueError(f"{field_name}_must_be_distinct_nonempty_refs")
+        if self.source_case_ref is not None and not self.source_case_ref.startswith("repo://"):
+            raise ValueError("candidate_diagnostic_source_case_ref_must_be_repo_uri")
+        if (self.source_case_ref is None) != (self.source_case_sha256 is None):
+            raise ValueError("candidate_diagnostic_source_case_ref_and_digest_must_pair")
+        return self
+
+
+class W12DCandidateDiagnosticIntegrityError(ValueError):
+    """Candidate diagnostic or one of its bound artifacts failed readback."""
+
+    def __init__(self, code: str, message: str) -> None:
+        """Retain a stable integrity code for caller diagnostics."""
+
+        super().__init__(message)
+        self.code = code
 
 
 def build_w12d_universal_outcome_corpus_report(
@@ -1070,6 +1207,7 @@ def _run_case(
         or "research"
     )
     source_path = str(case.get("_source_path") or "")
+    source_sha256 = _to_trimmed_text(case.get("_source_sha256")) or None
     issues: list[dict[str, Any]] = []
     typed_blockers: list[dict[str, Any]] = []
     universal_compilation: dict[str, Any] = {"status": "blocked", "attempted": False}
@@ -1086,6 +1224,7 @@ def _run_case(
     stage_status = {
         "W6.A": "not_run",
         "W6.C": "not_run",
+        "W6.E": "not_run",
         "W6.F": "not_run",
         "W7": "not_run",
         "W8.A": "not_run",
@@ -1128,6 +1267,13 @@ def _run_case(
             case,
             case_id=case_id,
             capability_index_path=capability_index_path,
+            repo_root=repo_root,
+            obligation_graph_output_dir=graph_output_dir / "candidate-obligation-graphs",
+            hypothesis_ledger_output_dir=hypothesis_ledger_output_dir,
+            critic_report_output_dir=critic_report_output_dir,
+            candidate_diagnostic_output_dir=graph_output_dir / "candidate-diagnostics",
+            source_path=source_path or None,
+            source_sha256=source_sha256,
         )
         universal_compilation = compiled["universal_compilation"]
         universal_compilation["attempted"] = True
@@ -1145,6 +1291,7 @@ def _run_case(
         )
         llm_artifacts = _mapping(compiled.get("llm_artifacts"))
         if llm_artifacts:
+            stage_status["W6.E"] = "pass"
             ledger_payload = _nested(llm_artifacts, ("hypothesis_ledger", "ledger_payload"))
             artifact_ref: str | None = None
             if isinstance(ledger_payload, Mapping):
@@ -1344,6 +1491,95 @@ def _run_case(
                 "blocker_codes": blocker_codes,
                 "blockers": [dict(row) for row in getattr(exc, "blocker_records", ())],
             }
+            diagnostics = dict(getattr(exc, "diagnostics", {}))
+            if diagnostics:
+                universal_compilation.update(diagnostics)
+            if failure_stage == "W6.C" and failure_code == "w12d_w6c_source_basis_not_established":
+                producer_pipeline = {
+                    "status": "not_measured",
+                    "attempted": False,
+                    "producer_pipeline_ref": None,
+                    "reason_code": failure_code,
+                }
+                runtime_pdc_graph = {
+                    "status": "not_measured",
+                    "attempted": False,
+                    "graph_ref": None,
+                    "reason_code": failure_code,
+                }
+                candidate_w6e = _mapping(diagnostics.get("candidate_only_w6e_diagnostics"))
+                if candidate_w6e.get("status") == "candidate_only_not_measured":
+                    stage_status["W6.E"] = "candidate_only"
+                    llm_summary = {
+                        "status": "candidate_only_not_measured",
+                        "hypothesis_ledger_ref": None,
+                        "hypothesis_ledger_artifact_ref": None,
+                        "critic_ensemble_report_ref": None,
+                        "formulator": None,
+                        "critic_ensemble": None,
+                        "critic_consensus": None,
+                        "candidate_firewall": {
+                            "status": "candidate_only",
+                            "issue_count": 0,
+                        },
+                        "candidate_only_diagnostics": {
+                            "status": candidate_w6e.get("status"),
+                            "scope": candidate_w6e.get("scope"),
+                            "report_ref": candidate_w6e.get("artifact_ref"),
+                            "report_sha256": candidate_w6e.get("artifact_sha256"),
+                            "prompt_fingerprint": candidate_w6e.get("prompt_fingerprint"),
+                            "candidate_graph_ref": candidate_w6e.get("candidate_graph_ref"),
+                            "candidate_graph_status": candidate_w6e.get("candidate_graph_status"),
+                            "candidate_critic_report_ref": candidate_w6e.get(
+                                "candidate_critic_report_ref"
+                            ),
+                            "candidate_hypothesis_ledger_ref": candidate_w6e.get(
+                                "candidate_hypothesis_ledger_ref"
+                            ),
+                            "candidate_refs": list(
+                                _sequence(candidate_w6e.get("llm_candidate_refs"))
+                            ),
+                            "candidate_bundle_refs": list(
+                                _sequence(candidate_w6e.get("candidate_bundle_refs"))
+                            ),
+                            "frontier_candidate_refs": list(
+                                _sequence(candidate_w6e.get("frontier_candidate_refs"))
+                            ),
+                            "claim_count": 0,
+                            "requirement_count": 0,
+                            "admitted_obligation_refs": [],
+                            "formulator_summary": dict(_mapping(candidate_w6e.get("formulator"))),
+                            "critic_ensemble_summary": dict(
+                                _mapping(candidate_w6e.get("critic_ensemble"))
+                            ),
+                            "authority_boundary": dict(
+                                _mapping(candidate_w6e.get("authority_boundary"))
+                            ),
+                        },
+                        "capability_reality_label": "verification_missing",
+                    }
+                elif candidate_w6e.get("status") == "failed":
+                    stage_status["W6.E"] = "error"
+                    llm_summary = {
+                        "status": "candidate_diagnostic_failed",
+                        "hypothesis_ledger_ref": None,
+                        "hypothesis_ledger_artifact_ref": None,
+                        "critic_ensemble_report_ref": None,
+                        "formulator": None,
+                        "critic_ensemble": None,
+                        "critic_consensus": None,
+                        "candidate_firewall": None,
+                        "candidate_only_diagnostics": {
+                            "status": "failed",
+                            "reason_code": candidate_w6e.get("reason_code"),
+                            "error_code": candidate_w6e.get("error_code"),
+                            "error_type": candidate_w6e.get("error_type"),
+                            "admitted_obligation_refs": [],
+                            "claim_count": 0,
+                            "requirement_count": 0,
+                        },
+                        "capability_reality_label": "verification_missing",
+                    }
         execution_status = {
             "status": "blocked" if policy_blocker else "error",
             "kind": failure_kind,
@@ -1369,7 +1605,7 @@ def _run_case(
                 authority_level=authority_level,
                 message=str(exc),
                 next_action=(
-                    "Carry the W6.A typed blocker forward without advancing W7 or W8."
+                    "Carry the exact W6 blocker and its named limitation; rerun downstream stages only after the required source basis is independently verified."
                     if policy_blocker
                     else "Repair the W6/W7/W8 corpus-run input or execution error and rerun W12.D."
                 ),
@@ -1529,6 +1765,7 @@ def _run_case(
     return {
         "case_id": case_id,
         "source_path": source_path or None,
+        "source_sha256": source_sha256,
         "domain": domain or "unknown",
         "authority_level": authority_level or "research",
         "execution_status": execution_status,
@@ -7947,6 +8184,13 @@ def _compile_case_artifacts(
     *,
     case_id: str,
     capability_index_path: Path | None = None,
+    repo_root: Path = REPO_ROOT,
+    obligation_graph_output_dir: Path | None = None,
+    hypothesis_ledger_output_dir: Path = DEFAULT_HYPOTHESIS_LEDGER_DIR,
+    critic_report_output_dir: Path = DEFAULT_CRITIC_REPORT_DIR,
+    candidate_diagnostic_output_dir: Path | None = None,
+    source_path: str | None = None,
+    source_sha256: str | None = None,
 ) -> dict[str, Any]:
     run_id = _to_trimmed_text(case.get("run_id")) or f"run-{case_id}"
     intent_payload = _mapping(case.get("intent")) or case
@@ -8011,21 +8255,158 @@ def _compile_case_artifacts(
         compiled_case=compiled_case,
         intent_text=intent_text,
     )
+    failure_code = "w12d_w6c_source_basis_not_established"
+    if graph.schema_version == "policyos.obligation_graph.v2" and graph.source_basis_status != (
+        "not_established"
+    ):
+        raise W12DCaseRunError(
+            "W6.C v2 source basis status is missing or unsupported; no claims may be compiled.",
+            stage="W6.C",
+            failure_kind="policy_blocker",
+            failure_code=failure_code,
+            blocker_codes=(failure_code,),
+            blocker_records=(
+                {
+                    "code": failure_code,
+                    "severity": "blocked",
+                    "message": "The W6.C v2 source basis status is not an admitted verified state.",
+                    "pattern_refs": ["P05", "P15", "P29"],
+                },
+            ),
+            diagnostics={
+                "candidate_only_w6e_diagnostics": {
+                    "status": "not_run",
+                    "reason_code": "w12d_w6c_source_basis_status_unsupported",
+                    "admitted_obligation_refs": [],
+                    "claim_count": 0,
+                    "requirement_count": 0,
+                }
+            },
+        )
+    if (
+        graph.schema_version == "policyos.obligation_graph.v2"
+        and graph.source_basis_status == "not_established"
+    ):
+        if graph.blocking_frontier:
+            raise W12DCaseRunError(
+                "W6.C reports a blocking frontier from a source basis marked not_established.",
+                stage="W6.C",
+                failure_kind="policy_blocker",
+                failure_code=failure_code,
+                blocker_codes=(failure_code,),
+                blocker_records=(
+                    {
+                        "code": failure_code,
+                        "severity": "blocked",
+                        "message": "An unestablished source basis cannot produce blocking obligations.",
+                        "pattern_refs": ["P05", "P15", "P29"],
+                    },
+                ),
+                diagnostics={
+                    "candidate_only_w6e_diagnostics": {
+                        "status": "not_run",
+                        "reason_code": "w12d_w6c_unverified_source_has_blocking_frontier",
+                        "admitted_obligation_refs": [],
+                        "claim_count": 0,
+                        "requirement_count": 0,
+                    }
+                },
+            )
+        candidate_graph = _candidate_obligation_graph_diagnostic(
+            graph,
+            repo_root=repo_root,
+            output_dir=obligation_graph_output_dir,
+            source_path=source_path,
+            source_sha256=source_sha256,
+        )
+        candidate_w6e: dict[str, Any] = {
+            "status": "not_run",
+            "reason_code": "w12d_w6c_candidate_frontier_empty",
+            "candidate_bundle_refs": [],
+            "admitted_obligation_refs": [],
+            "claim_count": 0,
+            "requirement_count": 0,
+        }
+        if graph.candidate_frontier:
+            try:
+                candidate_w6e = _run_candidate_only_w6e_diagnostics(
+                    case_id=case_id,
+                    run_id=run_id,
+                    intent_text=intent_text,
+                    compiled_case=compiled_case,
+                    graph=graph,
+                    candidate_graph=candidate_graph,
+                    repo_root=repo_root,
+                    hypothesis_ledger_output_dir=hypothesis_ledger_output_dir,
+                    critic_report_output_dir=critic_report_output_dir,
+                    diagnostic_output_dir=(
+                        candidate_diagnostic_output_dir
+                        or (obligation_graph_output_dir or repo_root) / "candidate-diagnostics"
+                    ),
+                    source_path=source_path,
+                    source_sha256=source_sha256,
+                )
+            except Exception as exc:
+                candidate_w6e = {
+                    "status": "failed",
+                    "reason_code": "w12d_w6e_candidate_diagnostic_failed",
+                    "error_code": (
+                        exc.code
+                        if isinstance(exc, W12DCandidateDiagnosticIntegrityError)
+                        else "w12d_w6e_candidate_diagnostic_error"
+                    ),
+                    "error_type": type(exc).__name__,
+                    "candidate_bundle_refs": sorted(
+                        {bundle.bundle_id for bundle in graph.candidate_frontier}
+                    ),
+                    "admitted_obligation_refs": [],
+                    "claim_count": 0,
+                    "requirement_count": 0,
+                }
+        raise W12DCaseRunError(
+            "W6.C has no receiver-verified facet source basis; candidate obligations cannot be used to produce claims or advance W7/W8.",
+            stage="W6.C",
+            failure_kind="policy_blocker",
+            failure_code=failure_code,
+            blocker_codes=(failure_code,),
+            blocker_records=(
+                {
+                    "code": failure_code,
+                    "severity": "blocked",
+                    "message": "The compiler exposes a budget-selected candidate frontier, but no independent source verifier established the basis required for a blocking frontier.",
+                    "pattern_refs": ["P05", "P15", "P29"],
+                    "artifact_ref": candidate_graph["artifact_ref"],
+                },
+            ),
+            diagnostics={
+                "candidate_obligation_graph": candidate_graph,
+                "candidate_only_w6e_diagnostics": candidate_w6e,
+            },
+        )
     if not graph.blocking_frontier:
         raise W12DCaseRunError(
             "W6.C compiled no blocking frontier obligations.",
             stage="W6.C",
             failure_kind="policy_blocker",
-            failure_code="w12d_w6_blocking_frontier_missing",
-            blocker_codes=("w12d_w6_blocking_frontier_missing",),
+            failure_code=failure_code,
+            blocker_codes=(failure_code,),
             blocker_records=(
                 {
-                    "code": "w12d_w6_blocking_frontier_missing",
+                    "code": failure_code,
                     "severity": "blocked",
                     "message": "W6.C compiled no blocking frontier obligations.",
                     "pattern_refs": ["P10"],
                 },
             ),
+            diagnostics={
+                "candidate_only_w6e_diagnostics": {
+                    "status": "not_run",
+                    "reason_code": "w12d_w6c_blocking_frontier_missing",
+                    "admitted_obligation_refs": [],
+                    "claim_count": 0,
+                    "requirement_count": 0,
+                }
+            },
         )
 
     facets = _claim_facets(compiled_case)
@@ -8136,6 +8517,421 @@ def _compile_case_artifacts(
         },
         **requirement_artifacts,
     }
+
+
+def _candidate_obligation_graph_diagnostic(
+    graph: ObligationGraph,
+    *,
+    repo_root: Path,
+    output_dir: Path | None,
+    source_path: str | None,
+    source_sha256: str | None,
+) -> dict[str, Any]:
+    """Persist W6.C candidate bytes once and report the exact selection denominator."""
+
+    if output_dir is None:
+        raise W12DCaseRunError(
+            "W6.C candidate graph cannot be retained because no artifact directory was supplied.",
+            stage="W6.C",
+            failure_kind="execution_error",
+            failure_code="w12d_w6c_candidate_artifact_output_missing",
+        )
+    artifact_path = write_obligation_graph_artifact(graph, output_dir)
+    artifact_bytes = artifact_path.read_bytes()
+    return {
+        "status": "candidate_only_not_measured",
+        "capability_reality_label": "verification_missing",
+        "missing_capability_labels": ["verification_missing"],
+        "source_basis_status": graph.source_basis_status,
+        "source_case_ref": (
+            f"repo://{_repo_relative(repo_root, Path(source_path))}" if source_path else None
+        ),
+        "source_case_sha256": source_sha256,
+        "source_input_binding_status": "content_bound" if source_sha256 else "not_established",
+        "unresolved_by_construction": [
+            "No independent receiver verifier establishes the facet-source basis; this graph remains candidate-only.",
+            "Imported compiler and seed-rule behavior are outside the case-file byte binding.",
+        ],
+        "authority_boundary": {
+            "authoritative_for": list(graph.authority_boundary.get("authoritative_for", ())),
+            "may_not_use_for": list(graph.authority_boundary.get("may_not_use_for", ())),
+        },
+        "artifact_ref": f"repo://{_repo_relative(repo_root, artifact_path)}",
+        "artifact_sha256": f"sha256:{hashlib.sha256(artifact_bytes).hexdigest()}",
+        "artifact_size_bytes": len(artifact_bytes),
+        "blocking_frontier_count": len(graph.blocking_frontier),
+        "candidate_frontier_count": len(graph.candidate_frontier),
+        "candidate_bundle_denominator": len(graph.bundle_ledger),
+        "candidate_proposal_denominator": len(graph.candidate_ledger),
+        "deferred_or_rejected_count": len(graph.deferred_or_rejected),
+        "selection_partition_complete": graph.selection_partition_complete,
+        "complexity_budget": graph.complexity_budget.model_dump(mode="json"),
+    }
+
+
+def _run_candidate_only_w6e_diagnostics(
+    *,
+    case_id: str,
+    run_id: str,
+    intent_text: str,
+    compiled_case: Any,
+    graph: ObligationGraph,
+    candidate_graph: Mapping[str, Any],
+    repo_root: Path,
+    hypothesis_ledger_output_dir: Path,
+    critic_report_output_dir: Path,
+    diagnostic_output_dir: Path,
+    source_path: str | None,
+    source_sha256: str | None,
+) -> dict[str, Any]:
+    """Persist in-process W6.E diagnostics without claims or external model calls."""
+
+    candidate_bundle_refs = tuple(sorted({bundle.bundle_id for bundle in graph.candidate_frontier}))
+    frontier_candidate_refs = tuple(
+        sorted(
+            {
+                candidate_ref
+                for bundle in graph.candidate_frontier
+                for candidate_ref in bundle.candidate_refs
+            }
+        )
+    )
+    if (
+        not candidate_bundle_refs
+        or not frontier_candidate_refs
+        or any(not bundle.candidate_refs for bundle in graph.candidate_frontier)
+        or graph.blocking_frontier
+    ):
+        return {
+            "status": "not_run",
+            "reason_code": "w12d_w6c_candidate_frontier_unusable",
+            "candidate_bundle_refs": list(candidate_bundle_refs),
+            "frontier_candidate_refs": list(frontier_candidate_refs),
+            "admitted_obligation_refs": [],
+            "claim_count": 0,
+            "requirement_count": 0,
+        }
+
+    # W6.E may inspect real compiler facets and intent, but its claim packet
+    # deliberately contains no claims or admitted obligations. The function
+    # below emits candidate_unverified hypotheses only; this path never calls
+    # the critic-to-obligation bridge or requirement compiler.
+    empty_claim_ledger = ClaimLedger(
+        run_id=run_id,
+        created_by_node_id=TOOL_NAME,
+        metadata={
+            "producer": TOOL_NAME,
+            "source_basis_status": graph.source_basis_status,
+            "candidate_only": True,
+            "claim_decomposition_status": "not_run_empty_candidate_scope",
+        },
+    )
+    if empty_claim_ledger.claims:
+        raise W12DCaseRunError(
+            "Candidate-only W6.E input unexpectedly compiled claim rows.",
+            stage="W6.C",
+            failure_kind="policy_blocker",
+            failure_code="w12d_w6c_source_basis_not_established",
+            blocker_codes=("w12d_w6c_source_basis_not_established",),
+        )
+    candidate_frontier_inputs = tuple(
+        W12DCandidateFrontierInput(
+            bundle_id=bundle.bundle_id,
+            candidate_refs=tuple(bundle.candidate_refs),
+            family=bundle.family,
+            scope=bundle.scope,
+            authority_profile=bundle.authority_profile,
+            temporal_window=bundle.temporal_window,
+            remedy_path=bundle.remedy_path,
+            candidate_text=bundle.canonical_obligation_text,
+        )
+        for bundle in graph.candidate_frontier
+    )
+    llm_artifacts = _run_llm_formulator_and_critics(
+        case_id=case_id,
+        run_id=run_id,
+        intent_text=intent_text,
+        compiled_case=compiled_case,
+        graph=graph,
+        facets=_claim_facets(compiled_case),
+        obligations=(),
+        claim_ledger=empty_claim_ledger,
+        candidate_only_frontier=candidate_frontier_inputs,
+    )
+    formulator_output = llm_artifacts["_formulator_output"]
+    llm_candidate_refs = tuple(
+        sorted({str(candidate.candidate_id) for candidate in formulator_output.candidates})
+    )
+    if not llm_candidate_refs or any(
+        candidate.admission_state != "candidate_unverified"
+        or candidate.authority_envelope.authoritative_for
+        for candidate in formulator_output.candidates
+    ):
+        raise W12DCaseRunError(
+            "Candidate-only W6.E producer emitted an empty or authority-bearing result.",
+            stage="W6.C",
+            failure_kind="policy_blocker",
+            failure_code="w12d_w6c_source_basis_not_established",
+            blocker_codes=("w12d_w6c_source_basis_not_established",),
+        )
+    prompt_fingerprints = {
+        candidate.provenance.prompt_fingerprint for candidate in formulator_output.candidates
+    }
+    if len(prompt_fingerprints) != 1:
+        raise W12DCaseRunError(
+            "Candidate-only W6.E output does not share one input fingerprint.",
+            stage="W6.C",
+            failure_kind="policy_blocker",
+            failure_code="w12d_w6c_source_basis_not_established",
+            blocker_codes=("w12d_w6c_source_basis_not_established",),
+        )
+    prompt_fingerprint = next(iter(prompt_fingerprints))
+
+    hypothesis_ledger = _mapping(llm_artifacts.get("hypothesis_ledger"))
+    hypothesis_ledger_payload = _mapping(hypothesis_ledger.get("ledger_payload"))
+    critic_report_payload = _mapping(llm_artifacts.get("critic_ensemble_report_payload"))
+    if not hypothesis_ledger_payload or not critic_report_payload:
+        raise W12DCaseRunError(
+            "Candidate-only W6.E producer did not return both typed diagnostic artifacts.",
+            stage="W6.C",
+            failure_kind="policy_blocker",
+            failure_code="w12d_w6c_source_basis_not_established",
+            blocker_codes=("w12d_w6c_source_basis_not_established",),
+        )
+
+    hypothesis_ledger_ref = _persist_hypothesis_ledger_artifact(
+        ledger_payload=hypothesis_ledger_payload,
+        repo_root=repo_root,
+        ledger_output_dir=hypothesis_ledger_output_dir,
+        case_id=case_id,
+    )
+    critic_report_ref = _persist_critic_report_artifact(
+        critic_report_payload=critic_report_payload,
+        repo_root=repo_root,
+        critic_report_output_dir=critic_report_output_dir,
+        case_id=case_id,
+    )
+    hypothesis_ledger_path = _candidate_artifact_path(repo_root, hypothesis_ledger_ref)
+    critic_report_path = _candidate_artifact_path(repo_root, critic_report_ref)
+    diagnostic = W12DCandidateOnlyDiagnostic(
+        case_id=case_id,
+        source_case_ref=(
+            f"repo://{_repo_relative(repo_root, Path(source_path))}" if source_path else None
+        ),
+        source_case_sha256=source_sha256,
+        candidate_graph_ref=str(candidate_graph["artifact_ref"]),
+        candidate_graph_sha256=str(candidate_graph["artifact_sha256"]),
+        prompt_fingerprint=prompt_fingerprint,
+        candidate_bundle_refs=candidate_bundle_refs,
+        frontier_candidate_refs=frontier_candidate_refs,
+        llm_candidate_refs=llm_candidate_refs,
+        candidate_critic_report_ref=critic_report_ref,
+        candidate_critic_report_sha256=(
+            f"sha256:{hashlib.sha256(critic_report_path.read_bytes()).hexdigest()}"
+        ),
+        candidate_hypothesis_ledger_ref=hypothesis_ledger_ref,
+        candidate_hypothesis_ledger_sha256=(
+            f"sha256:{hashlib.sha256(hypothesis_ledger_path.read_bytes()).hexdigest()}"
+        ),
+        critic_verdict_count=int(
+            _mapping(llm_artifacts.get("critic_ensemble")).get("verdict_count") or 0
+        ),
+    )
+    diagnostic_output_dir.mkdir(parents=True, exist_ok=True)
+    diagnostic_path = diagnostic_output_dir / f"{_slug(case_id)}.w6e-candidate-diagnostic.json"
+    atomic_write_json(diagnostic_path, diagnostic.model_dump(mode="json"))
+    diagnostic_ref = f"repo://{_repo_relative(repo_root, diagnostic_path)}"
+    diagnostic_bytes = diagnostic_path.read_bytes()
+    reopened = _reopen_w12d_candidate_only_diagnostic(
+        repo_root=repo_root,
+        artifact_ref=diagnostic_ref,
+        expected_sha256=f"sha256:{hashlib.sha256(diagnostic_bytes).hexdigest()}",
+    )
+    if reopened != diagnostic:
+        raise W12DCandidateDiagnosticIntegrityError(
+            "candidate_diagnostic_readback_mismatch",
+            "Persisted W6.E candidate diagnostic did not match its typed producer result.",
+        )
+    return {
+        "status": diagnostic.status,
+        "scope": diagnostic.scope,
+        "reason_code": diagnostic.reason_code,
+        "artifact_ref": diagnostic_ref,
+        "artifact_sha256": f"sha256:{hashlib.sha256(diagnostic_bytes).hexdigest()}",
+        "source_basis_status": diagnostic.source_basis_status,
+        "candidate_graph_ref": diagnostic.candidate_graph_ref,
+        "candidate_graph_status": diagnostic.candidate_graph_status,
+        "prompt_fingerprint": diagnostic.prompt_fingerprint,
+        "candidate_bundle_refs": list(diagnostic.candidate_bundle_refs),
+        "frontier_candidate_refs": list(diagnostic.frontier_candidate_refs),
+        "llm_candidate_refs": list(diagnostic.llm_candidate_refs),
+        "candidate_critic_report_ref": diagnostic.candidate_critic_report_ref,
+        "candidate_critic_report_sha256": diagnostic.candidate_critic_report_sha256,
+        "candidate_hypothesis_ledger_ref": diagnostic.candidate_hypothesis_ledger_ref,
+        "candidate_hypothesis_ledger_sha256": diagnostic.candidate_hypothesis_ledger_sha256,
+        "critic_verdict_count": diagnostic.critic_verdict_count,
+        "admitted_obligation_refs": list(diagnostic.admitted_obligation_refs),
+        "claim_count": diagnostic.claim_count,
+        "requirement_count": diagnostic.requirement_count,
+        "authority_boundary": diagnostic.authority_boundary.model_dump(mode="json"),
+        "formulator": dict(_mapping(llm_artifacts.get("formulator"))),
+        "critic_ensemble": dict(_mapping(llm_artifacts.get("critic_ensemble"))),
+        "hypothesis_ledger_summary": dict(hypothesis_ledger.get("summary") or {}),
+    }
+
+
+def _reopen_w12d_candidate_only_diagnostic(
+    *,
+    repo_root: Path,
+    artifact_ref: str,
+    expected_sha256: str,
+) -> W12DCandidateOnlyDiagnostic:
+    """Reopen and verify a W6.E diagnostic plus its linked candidate artifacts."""
+
+    diagnostic_bytes = _read_candidate_bound_artifact(
+        repo_root=repo_root,
+        artifact_ref=artifact_ref,
+        expected_sha256=expected_sha256,
+        artifact_kind="candidate_diagnostic",
+    )
+    try:
+        diagnostic = W12DCandidateOnlyDiagnostic.model_validate_json(diagnostic_bytes)
+    except (TypeError, ValueError) as exc:
+        raise W12DCandidateDiagnosticIntegrityError(
+            "candidate_diagnostic_schema_invalid",
+            "Candidate diagnostic artifact does not match its strict schema.",
+        ) from exc
+
+    if diagnostic.source_case_ref is not None and diagnostic.source_case_sha256 is not None:
+        _read_candidate_bound_artifact(
+            repo_root=repo_root,
+            artifact_ref=diagnostic.source_case_ref,
+            expected_sha256=diagnostic.source_case_sha256,
+            artifact_kind="source_case",
+        )
+
+    graph_bytes = _read_candidate_bound_artifact(
+        repo_root=repo_root,
+        artifact_ref=diagnostic.candidate_graph_ref,
+        expected_sha256=diagnostic.candidate_graph_sha256,
+        artifact_kind="candidate_graph",
+    )
+    try:
+        graph = ObligationGraph.model_validate_json(graph_bytes)
+    except (TypeError, ValueError) as exc:
+        raise W12DCandidateDiagnosticIntegrityError(
+            "candidate_graph_schema_invalid",
+            "Candidate obligation graph artifact does not match its strict schema.",
+        ) from exc
+    graph_bundle_refs = tuple(sorted({bundle.bundle_id for bundle in graph.candidate_frontier}))
+    graph_frontier_candidate_refs = tuple(
+        sorted(
+            {
+                candidate_ref
+                for bundle in graph.candidate_frontier
+                for candidate_ref in bundle.candidate_refs
+            }
+        )
+    )
+    if (
+        graph.schema_version != "policyos.obligation_graph.v2"
+        or graph.source_basis_status != "not_established"
+        or graph.blocking_frontier
+        or graph_bundle_refs != diagnostic.candidate_bundle_refs
+        or graph_frontier_candidate_refs != diagnostic.frontier_candidate_refs
+    ):
+        raise W12DCandidateDiagnosticIntegrityError(
+            "candidate_graph_scope_mismatch",
+            "Candidate graph is not the exact nonblocking source named by the diagnostic.",
+        )
+
+    critic_bytes = _read_candidate_bound_artifact(
+        repo_root=repo_root,
+        artifact_ref=diagnostic.candidate_critic_report_ref,
+        expected_sha256=diagnostic.candidate_critic_report_sha256,
+        artifact_kind="critic_report",
+    )
+    ledger_bytes = _read_candidate_bound_artifact(
+        repo_root=repo_root,
+        artifact_ref=diagnostic.candidate_hypothesis_ledger_ref,
+        expected_sha256=diagnostic.candidate_hypothesis_ledger_sha256,
+        artifact_kind="hypothesis_ledger",
+    )
+    try:
+        critic_payload = json.loads(critic_bytes)
+        ledger = HypothesisLedger.model_validate_json(ledger_bytes)
+    except (TypeError, ValueError) as exc:
+        raise W12DCandidateDiagnosticIntegrityError(
+            "candidate_diagnostic_linked_json_invalid",
+            "A linked W6.E candidate artifact is not valid typed JSON.",
+        ) from exc
+    verdicts = critic_payload.get("verdicts") if isinstance(critic_payload, Mapping) else None
+    ledger_candidate_refs = tuple(sorted({entry.candidate_id for entry in ledger.entries}))
+    ledger_prompt_fingerprints = {entry.prompt_fingerprint for entry in ledger.entries}
+    ledger_has_claim_admission = any(
+        entry.admission_state != "candidate_unverified"
+        or entry.target_claim_ids
+        or entry.admission_ref is not None
+        or entry.admitted_by is not None
+        or "claim_decomposition:" in " ".join(entry.provenance.get("input_refs", ()))
+        for entry in ledger.entries
+    )
+    if (
+        not isinstance(critic_payload, Mapping)
+        or critic_payload.get("case_id") != diagnostic.case_id
+        or not isinstance(verdicts, list)
+        or len(verdicts) != diagnostic.critic_verdict_count
+        or ledger_candidate_refs != diagnostic.llm_candidate_refs
+        or ledger_prompt_fingerprints != {diagnostic.prompt_fingerprint}
+        or ledger_has_claim_admission
+    ):
+        raise W12DCandidateDiagnosticIntegrityError(
+            "candidate_diagnostic_linked_scope_mismatch",
+            "Linked W6.E artifacts do not match the candidate-only diagnostic scope or authority boundary.",
+        )
+    return diagnostic
+
+
+def _read_candidate_bound_artifact(
+    *,
+    repo_root: Path,
+    artifact_ref: str,
+    expected_sha256: str,
+    artifact_kind: str,
+) -> bytes:
+    """Read one repository artifact only after checking its content digest."""
+
+    artifact_path = _candidate_artifact_path(repo_root, artifact_ref)
+    if not artifact_path.is_file():
+        raise W12DCandidateDiagnosticIntegrityError(
+            f"{artifact_kind}_artifact_missing",
+            f"The bound {artifact_kind} artifact does not exist: {artifact_ref}",
+        )
+    try:
+        artifact_bytes = artifact_path.read_bytes()
+    except OSError as exc:
+        raise W12DCandidateDiagnosticIntegrityError(
+            f"{artifact_kind}_artifact_unreadable",
+            f"The bound {artifact_kind} artifact could not be read: {artifact_ref}",
+        ) from exc
+    actual_sha256 = f"sha256:{hashlib.sha256(artifact_bytes).hexdigest()}"
+    if actual_sha256 != expected_sha256:
+        raise W12DCandidateDiagnosticIntegrityError(
+            f"{artifact_kind}_artifact_digest_mismatch",
+            f"The bound {artifact_kind} artifact digest does not match its diagnostic.",
+        )
+    return artifact_bytes
+
+
+def _candidate_artifact_path(repo_root: Path, artifact_ref: str) -> Path:
+    """Resolve one local repo URI without allowing alternate URI schemes."""
+
+    if not artifact_ref.startswith("repo://"):
+        raise W12DCandidateDiagnosticIntegrityError(
+            "candidate_artifact_ref_invalid",
+            "Candidate diagnostics may link only repository artifacts.",
+        )
+    return _resolve(repo_root, Path(artifact_ref.removeprefix("repo://")))
 
 
 def _compile_obligation_graph(
@@ -8360,6 +9156,7 @@ def _run_llm_formulator_and_critics(
     facets: Sequence[Mapping[str, Any]],
     obligations: Sequence[Mapping[str, Any]],
     claim_ledger: Any,
+    candidate_only_frontier: Sequence[W12DCandidateFrontierInput] | None = None,
 ) -> dict[str, Any]:
     """Run the W6.E LLM formulator + multi-critic ensemble for one corpus case.
 
@@ -8372,20 +9169,31 @@ def _run_llm_formulator_and_critics(
 
     authority_profile_ref = compiled_case.authority_profile.profile_id
     concept_spine_refs = (compiled_case.concept_spine_ref,)
+    candidate_only = candidate_only_frontier is not None
     source_refs = (
-        f"obligation_graph:{graph.graph_id}",
-        f"claim_decomposition:{run_id}",
+        f"{'candidate_obligation_graph' if candidate_only else 'obligation_graph'}:{graph.graph_id}",
+        *(() if candidate_only else (f"claim_decomposition:{run_id}",)),
         f"compiled_case:{compiled_case.case_id}",
     )
+    facet_input: dict[str, Any] = {"snapshots": [dict(snapshot) for snapshot in facets]}
+    input_metadata: dict[str, Any] = {"phase_id": PHASE_ID, "case_id": case_id}
+    if candidate_only_frontier is not None:
+        candidate_rows = [row.model_dump(mode="json") for row in candidate_only_frontier]
+        facet_input["candidate_only_frontier"] = candidate_rows
+        input_metadata.update(
+            {
+                "candidate_only_scope": "w6c_candidate_frontier",
+                "source_basis_status": "not_established",
+                "candidate_bundle_refs": [row.bundle_id for row in candidate_only_frontier],
+            }
+        )
     claim_decomposition_payload = tuple(
         claim.model_dump(mode="json", exclude_none=True)
         for claim in getattr(claim_ledger, "claims", ())
     )
     formulator_input = LLMFormulatorInput(
         intent=intent_text,
-        facets={
-            "snapshots": [dict(snapshot) for snapshot in facets],
-        },
+        facets=facet_input,
         obligations=tuple(dict(obligation) for obligation in obligations),
         claim_decomposition=claim_decomposition_payload,
         authority_profile_ref=authority_profile_ref,
@@ -8394,10 +9202,7 @@ def _run_llm_formulator_and_critics(
         run_id=run_id,
         tool_refs=W12D_FORMULATOR_TOOL_REFS,
         repair_decision_lineage=W12D_FORMULATOR_REPAIR_LINEAGE,
-        metadata={
-            "phase_id": PHASE_ID,
-            "case_id": case_id,
-        },
+        metadata=input_metadata,
     )
     sink = InMemoryHypothesisLedger()
     formulator_output = LLMFormulator().formulate(formulator_input, ledger=sink)
@@ -9140,6 +9945,11 @@ def _summary(cases: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         if _nested(case, ("execution_status", "kind")) == "policy_blocker"
         and str(_nested(case, ("execution_status", "stage")) or "").startswith("W6.")
     )
+    w6c_candidate_graphs = [
+        _mapping(_nested(case, ("universal_compilation", "candidate_obligation_graph")))
+        for case in cases
+    ]
+    w6c_candidate_graphs = [row for row in w6c_candidate_graphs if row]
     closeout_honest_count = sum(1 for case in cases if _closeout_honest(case))
     expected_negative_control_count = sum(
         1 for case in cases if _expected_negative_control_case(case)
@@ -9202,6 +10012,21 @@ def _summary(cases: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "case_input_error_count": case_input_error_count,
         "case_execution_error_count": case_execution_error_count,
         "w6_semantic_blocker_count": w6_semantic_blocker_count,
+        "w6c_candidate_only_case_count": sum(
+            1 for row in w6c_candidate_graphs if row.get("status") == "candidate_only_not_measured"
+        ),
+        "w6c_candidate_graph_artifact_count": sum(
+            1 for row in w6c_candidate_graphs if row.get("artifact_ref")
+        ),
+        "w6c_candidate_proposal_denominator_total": sum(
+            int(row.get("candidate_proposal_denominator") or 0) for row in w6c_candidate_graphs
+        ),
+        "w6c_candidate_bundle_denominator_total": sum(
+            int(row.get("candidate_bundle_denominator") or 0) for row in w6c_candidate_graphs
+        ),
+        "w6c_candidate_frontier_total": sum(
+            int(row.get("candidate_frontier_count") or 0) for row in w6c_candidate_graphs
+        ),
         "expert_adjudication_delta_count": sum(
             1 for case in cases if _nested(case, ("expert_adjudication_delta", "status")) == "delta"
         ),
@@ -10275,6 +11100,7 @@ def _load_issue_case_result(issue: Mapping[str, Any]) -> dict[str, Any]:
         "stage_status": {
             "W6.A": "not_run",
             "W6.C": "not_run",
+            "W6.E": "not_run",
             "W6.F": "not_run",
             "W7": "not_run",
             "W8.A": "not_run",
@@ -10547,7 +11373,8 @@ def _load_cases(path: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]
         if file_path.name == "manifest.json":
             continue
         try:
-            payload = json.loads(file_path.read_text(encoding="utf-8"))
+            source_bytes = file_path.read_bytes()
+            payload = json.loads(source_bytes)
         except json.JSONDecodeError as exc:
             issues.append(
                 _issue(
@@ -10560,6 +11387,7 @@ def _load_cases(path: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]
             continue
         for case in _cases_from_payload(payload):
             case["_source_path"] = str(file_path)
+            case["_source_sha256"] = f"sha256:{hashlib.sha256(source_bytes).hexdigest()}"
             cases.append(case)
     if not cases:
         issues.append(

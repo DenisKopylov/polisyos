@@ -120,6 +120,56 @@ def verify_limit(
     return expected
 
 
+CONSTRAINT_STORE_CAPACITY_OPERATION = "constraint_store_snapshot"
+CONSTRAINT_STORE_CAPACITY_UNIT = "constraint_records"
+CONSTRAINT_STORE_CAPACITY_PROFILE_VERSION = "policyos.gy.constraint_store_capacity.v1"
+CONSTRAINT_STORE_CAPACITY_DEFAULT_OWNER = "constraint_store_owner"
+CONSTRAINT_STORE_CAPACITY_DEFAULT = 40
+
+
+def resolve_constraint_store_capacity(
+    *,
+    constraints: Mapping[str, int | None] | None = None,
+    requested: int | None = None,
+    profile_version: str = CONSTRAINT_STORE_CAPACITY_PROFILE_VERSION,
+) -> ResolvedLimit:
+    """Resolve the shared row ceiling for constraint snapshots.
+
+    Both workspace and PDC producers use this operation, unit and profile
+    version. A caller can add independently owned ceilings or ask for a lower
+    limit. The request never raises the owner supplied limits.
+    """
+    return resolve_limit(
+        operation=CONSTRAINT_STORE_CAPACITY_OPERATION,
+        unit=CONSTRAINT_STORE_CAPACITY_UNIT,
+        constraints=(
+            {CONSTRAINT_STORE_CAPACITY_DEFAULT_OWNER: CONSTRAINT_STORE_CAPACITY_DEFAULT}
+            if constraints is None
+            else constraints
+        ),
+        requested=requested,
+        profile_version=profile_version,
+    )
+
+
+def verify_constraint_store_capacity(
+    record: ResolvedLimit,
+    *,
+    constraints: Mapping[str, int | None],
+    requested: int | None,
+    profile_version: str = CONSTRAINT_STORE_CAPACITY_PROFILE_VERSION,
+) -> ResolvedLimit:
+    """Recompute a constraint snapshot ceiling from the current owner inputs."""
+    return verify_limit(
+        record,
+        operation=CONSTRAINT_STORE_CAPACITY_OPERATION,
+        unit=CONSTRAINT_STORE_CAPACITY_UNIT,
+        constraints=constraints,
+        profile_version=profile_version,
+        requested=requested,
+    )
+
+
 def next_window(
     *,
     current: int,

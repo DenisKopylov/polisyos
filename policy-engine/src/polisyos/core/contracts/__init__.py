@@ -26,6 +26,11 @@ _MODULE_SYMBOLS: dict[str, tuple[str, ...]] = {
     ".cursor": ("StreamCheckpoint",),
     ".resource_policy": (
         "ARTIFACT_PREVIEW_MAX_BYTES",
+        "CONSTRAINT_STORE_CAPACITY_DEFAULT",
+        "CONSTRAINT_STORE_CAPACITY_DEFAULT_OWNER",
+        "CONSTRAINT_STORE_CAPACITY_OPERATION",
+        "CONSTRAINT_STORE_CAPACITY_PROFILE_VERSION",
+        "CONSTRAINT_STORE_CAPACITY_UNIT",
         "EFFECTIVE_INDEPENDENCE_PAIR_DETAILS",
         "JSON_SAFE_INTEGER_MAX",
         "MAX_NL_ITERATIONS",
@@ -34,7 +39,9 @@ _MODULE_SYMBOLS: dict[str, tuple[str, ...]] = {
         "NL_RESOURCE_EDITION_V1",
         "ResolvedLimit",
         "next_window",
+        "resolve_constraint_store_capacity",
         "resolve_limit",
+        "verify_constraint_store_capacity",
         "verify_limit",
     ),
     ".bounded_liveness": (
@@ -1783,6 +1790,21 @@ if TYPE_CHECKING:
         ARTIFACT_PREVIEW_MAX_BYTES as ARTIFACT_PREVIEW_MAX_BYTES,
     )
     from .resource_policy import (
+        CONSTRAINT_STORE_CAPACITY_DEFAULT as CONSTRAINT_STORE_CAPACITY_DEFAULT,
+    )
+    from .resource_policy import (
+        CONSTRAINT_STORE_CAPACITY_DEFAULT_OWNER as CONSTRAINT_STORE_CAPACITY_DEFAULT_OWNER,
+    )
+    from .resource_policy import (
+        CONSTRAINT_STORE_CAPACITY_OPERATION as CONSTRAINT_STORE_CAPACITY_OPERATION,
+    )
+    from .resource_policy import (
+        CONSTRAINT_STORE_CAPACITY_PROFILE_VERSION as CONSTRAINT_STORE_CAPACITY_PROFILE_VERSION,
+    )
+    from .resource_policy import (
+        CONSTRAINT_STORE_CAPACITY_UNIT as CONSTRAINT_STORE_CAPACITY_UNIT,
+    )
+    from .resource_policy import (
         EFFECTIVE_INDEPENDENCE_PAIR_DETAILS as EFFECTIVE_INDEPENDENCE_PAIR_DETAILS,
     )
     from .resource_policy import JSON_SAFE_INTEGER_MAX as JSON_SAFE_INTEGER_MAX
@@ -1803,7 +1825,13 @@ if TYPE_CHECKING:
         next_window as next_window,
     )
     from .resource_policy import (
+        resolve_constraint_store_capacity as resolve_constraint_store_capacity,
+    )
+    from .resource_policy import (
         resolve_limit as resolve_limit,
+    )
+    from .resource_policy import (
+        verify_constraint_store_capacity as verify_constraint_store_capacity,
     )
     from .resource_policy import (
         verify_limit as verify_limit,
@@ -2146,6 +2174,11 @@ _LAZY_IMPORTS.update(
 
 __all__ = [
     "ARTIFACT_PREVIEW_MAX_BYTES",
+    "CONSTRAINT_STORE_CAPACITY_DEFAULT",
+    "CONSTRAINT_STORE_CAPACITY_DEFAULT_OWNER",
+    "CONSTRAINT_STORE_CAPACITY_OPERATION",
+    "CONSTRAINT_STORE_CAPACITY_PROFILE_VERSION",
+    "CONSTRAINT_STORE_CAPACITY_UNIT",
     "EFFECTIVE_INDEPENDENCE_PAIR_DETAILS",
     "JSON_SAFE_INTEGER_MAX",
     "MAX_NL_ITERATIONS",
@@ -2154,7 +2187,9 @@ __all__ = [
     "NL_RESOURCE_EDITION_V1",
     "ResolvedLimit",
     "next_window",
+    "resolve_constraint_store_capacity",
     "resolve_limit",
+    "verify_constraint_store_capacity",
     "verify_limit",
     "StreamCheckpoint",
     "MIGRATION_RECEIPT_KIND",

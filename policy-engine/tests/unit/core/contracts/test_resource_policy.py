@@ -4,6 +4,13 @@ import json
 
 import pytest
 
+from polisyos.core.contracts import (
+    CONSTRAINT_STORE_CAPACITY_OPERATION,
+    CONSTRAINT_STORE_CAPACITY_PROFILE_VERSION,
+    CONSTRAINT_STORE_CAPACITY_UNIT,
+    resolve_constraint_store_capacity,
+    verify_constraint_store_capacity,
+)
 from polisyos.core.contracts.resource_policy import (
     ResolvedLimit,
     next_window,
@@ -108,3 +115,61 @@ def test_growth_requires_stability_and_shrinks_with_capacity():
         )
         path.append(current)
     assert path == [5, 5, 5, 6, 3, 0, 1]
+
+
+def test_constraint_store_capacity_is_one_versioned_owner_resolved_policy():
+    defaults = resolve_constraint_store_capacity()
+    assert (
+        defaults.operation,
+        defaults.unit,
+        defaults.profile_version,
+        defaults.effective,
+        defaults.limiting_sources,
+    ) == (
+        CONSTRAINT_STORE_CAPACITY_OPERATION,
+        CONSTRAINT_STORE_CAPACITY_UNIT,
+        CONSTRAINT_STORE_CAPACITY_PROFILE_VERSION,
+        40,
+        ("constraint_store_owner",),
+    )
+
+    narrowed = resolve_constraint_store_capacity(
+        constraints={"workspace_owner": 128, "runtime_capacity": 150}, requested=96
+    )
+    assert narrowed.effective == 96
+    assert narrowed.limiting_sources == ("request",)
+    assert (
+        verify_constraint_store_capacity(
+            narrowed,
+            constraints={"workspace_owner": 128, "runtime_capacity": 150},
+            requested=96,
+        )
+        == narrowed
+    )
+
+    wider_request = resolve_constraint_store_capacity(
+        constraints={"workspace_owner": 128, "runtime_capacity": 150}, requested=256
+    )
+    assert wider_request.effective == 128
+    assert wider_request.limiting_sources == ("workspace_owner",)
+    with pytest.raises(ValueError, match="mismatch"):
+        verify_constraint_store_capacity(
+            wider_request,
+            constraints={"workspace_owner": 256, "runtime_capacity": 150},
+            requested=256,
+        )
+
+    unestablished = resolve_constraint_store_capacity(
+        constraints={"workspace_owner": None, "runtime_capacity": 150},
+        requested=96,
+    )
+    assert unestablished.effective is None
+    assert unestablished.reason == "unknown"
+
+    tampered = narrowed.model_copy(update={"effective": 128})
+    with pytest.raises(ValueError, match="mismatch"):
+        verify_constraint_store_capacity(
+            tampered,
+            constraints={"workspace_owner": 128, "runtime_capacity": 150},
+            requested=96,
+        )

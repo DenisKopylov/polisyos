@@ -40,6 +40,7 @@ __all__ = [
     "BudgetLedgerReentryBudgetWindow",
     "BudgetLedger",
     "BudgetLedgerMutation",
+    "BudgetLedgerPhysicalAttemptPolicy",
     "BudgetLedgerCacheReuseAdmission",
     "BudgetLedgerProducerRecord",
     "BudgetLedgerProducerRunBinding",
@@ -490,6 +491,10 @@ _EXPORTS = {
     "BudgetLedgerMutation": (
         "polisyos.scientist.orchestration.engine.budget_ledger",
         "BudgetLedgerMutation",
+    ),
+    "BudgetLedgerPhysicalAttemptPolicy": (
+        "polisyos.scientist.orchestration.engine.budget_ledger",
+        "BudgetLedgerPhysicalAttemptPolicy",
     ),
     "BudgetLedgerCacheReuseAdmission": (
         "polisyos.scientist.orchestration.engine.budget_ledger",

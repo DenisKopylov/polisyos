@@ -656,7 +656,22 @@ class BudgetLedgerComputeProviderDispatch(BaseModel):
             raise ValueError("compute_provider_dispatch_binding_requires_body_digest")
         if self.physical_attempt_policy is not None and self.operation_binding is None:
             raise ValueError("physical_attempt_policy_requires_operation_binding")
+        _require_compute_scope_binding(self)
         return self
+
+
+def _require_compute_scope_binding(
+    provider_dispatch: BudgetLedgerComputeProviderDispatch | None,
+) -> None:
+    """Require a monetary LLM attempt to match its selected physical scope binding."""
+    if provider_dispatch is None or provider_dispatch.physical_attempt_policy is None:
+        return
+    selected = provider_dispatch.physical_attempt_policy.scope_binding_sha256
+    if selected is None:
+        return
+    binding = provider_dispatch.operation_binding
+    if binding is None or producer_operation_binding_digest(binding) != selected:
+        raise ValueError("physical_attempt_scope_binding_mismatch")
 
 
 class BudgetLedgerComputeReservation(BaseModel):
@@ -1366,6 +1381,7 @@ def _decode_snapshot(raw: str) -> BudgetLedgerSnapshot:
         if event_id in snapshot.producer_settlements:
             raise ValueError("compute reservation conflicts with producer event")
         dispatch = record.provider_dispatch
+        _require_compute_scope_binding(dispatch)
         policy = dispatch.physical_attempt_policy if dispatch is not None else None
         binding = dispatch.operation_binding if dispatch is not None else None
         if binding is not None:
@@ -1863,6 +1879,7 @@ def _enforce_physical_attempt_scope(
     provider_dispatch: BudgetLedgerComputeProviderDispatch | None,
 ) -> None:
     """Count durable physical admissions under the same lock as their cost reserve."""
+    _require_compute_scope_binding(provider_dispatch)
     if provider_dispatch is None:
         return
     policy = provider_dispatch.physical_attempt_policy
@@ -2633,6 +2650,7 @@ class FileBudgetLedger:
             BudgetLedgerComputeProviderDispatch
         ):
             raise TypeError("compute_reservation_requires_typed_provider_dispatch")
+        _require_compute_scope_binding(provider_dispatch)
         if (
             provider_dispatch is not None
             and provider_dispatch.operation_binding is not None
@@ -3014,7 +3032,10 @@ class FileBudgetLedger:
             ):
                 raise ValueError("budget_event_kind_conflict")
             self._confirm_snapshot_durability(event_id, snapshot)
-            return snapshot.compute_reservations.get(event_id)
+            record = snapshot.compute_reservations.get(event_id)
+            if record is not None:
+                _require_compute_scope_binding(record.provider_dispatch)
+            return record
 
     def _persist_invocation_update(
         self,

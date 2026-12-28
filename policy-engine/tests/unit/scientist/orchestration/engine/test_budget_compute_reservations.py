@@ -17,7 +17,7 @@ from _helpers.budget_ledger_process import reserve_in_process
 
 from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.contracts.owned_attempt_anchor import SelectedArtifactRef
-from polisyos.core.llm import LLMProducerOperationBinding
+from polisyos.core.llm import LLMProducerOperationBinding, producer_operation_binding_digest
 from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
 from polisyos.scientist.orchestration.engine.budget_ledger import (
     BudgetLedgerComputeProviderDispatch,
@@ -255,6 +255,68 @@ def test_physical_scope_refuses_expired_deadline_without_reservation(tmp_path: P
             "late", REQUEST, "run", Decimal("0.1"), provider_dispatch=dispatch
         )
     assert owner.snapshot().compute_reservations == {}
+
+
+def test_monetary_physical_scope_binding_is_checked_before_reservation(tmp_path: Path) -> None:
+    owner = _owner(tmp_path / "budget.json")
+    dispatch = _provider_dispatch("test.operation", operation_id="bound-operation")
+    binding = dispatch.operation_binding
+    assert binding is not None
+    policy = BudgetLedgerPhysicalAttemptPolicy(
+        scope_id="bound-monetary-operation",
+        max_attempts=2,
+        deadline_utc=datetime.now(UTC) + timedelta(hours=1),
+        scope_binding_sha256=producer_operation_binding_digest(binding),
+    )
+    matching = dispatch.model_copy(update={"physical_attempt_policy": policy})
+    owner.reserve_compute_once(
+        "bound-event", REQUEST, "run", Decimal("0.1"), provider_dispatch=matching
+    )
+
+    mismatched_policy = policy.model_copy(update={"scope_binding_sha256": "c" * 64})
+    mismatched_dispatch = dispatch.model_copy(update={"physical_attempt_policy": mismatched_policy})
+    with pytest.raises(ValueError, match="physical_attempt_scope_binding_mismatch"):
+        owner.reserve_compute_once(
+            "mismatched-event",
+            REQUEST,
+            "run",
+            Decimal("0.1"),
+            provider_dispatch=mismatched_dispatch,
+        )
+    snapshot = owner.snapshot()
+    assert set(snapshot.compute_reservations) == {"bound-event"}
+    assert snapshot.state.reserved["run"] == Decimal("0.1")
+
+
+def test_monetary_physical_scope_binding_tampering_fails_ledger_readback(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "budget.json"
+    owner = _owner(path)
+    dispatch = _provider_dispatch("test.operation", operation_id="tamper-bound-operation")
+    binding = dispatch.operation_binding
+    assert binding is not None
+    policy = BudgetLedgerPhysicalAttemptPolicy(
+        scope_id="bound-monetary-operation",
+        max_attempts=2,
+        deadline_utc=datetime.now(UTC) + timedelta(hours=1),
+        scope_binding_sha256=producer_operation_binding_digest(binding),
+    )
+    owner.reserve_compute_once(
+        "bound-event",
+        REQUEST,
+        "run",
+        Decimal("0.1"),
+        provider_dispatch=dispatch.model_copy(update={"physical_attempt_policy": policy}),
+    )
+    raw = json.loads(path.read_text())
+    raw["compute_reservations"]["bound-event"]["provider_dispatch"]["physical_attempt_policy"][
+        "scope_binding_sha256"
+    ] = "c" * 64
+    path.write_text(json.dumps(raw))
+
+    with pytest.raises(ValueError, match="physical_attempt_scope_binding_mismatch"):
+        FileBudgetLedger(path).resolve_compute("bound-event")
 
 
 def test_physical_scope_deadline_has_stable_utc_identity() -> None:

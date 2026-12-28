@@ -1,5 +1,6 @@
 """Tests for shared durable Gateway budget scopes."""
 
+import asyncio
 import json
 import threading
 from contextlib import nullcontext
@@ -10,6 +11,7 @@ from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 from pydantic import ValidationError
@@ -36,6 +38,7 @@ from polisyos.scientist.orchestration.llm.dispatch_budget import (
 )
 from polisyos.scientist.orchestration.llm.fallback_router import (
     EndpointConfig,
+    FallbackDispatchOutcomeUnknown,
     FallbackDispatchUnrun,
     FallbackRouter,
     GatewayDispatch,
@@ -354,6 +357,28 @@ def test_bound_request_digest_commits_to_the_exact_operation(tmp_path: Path) -> 
     assert first_digest != changed_digest
 
 
+def test_route_budget_rejects_mismatched_scope_binding(tmp_path: Path) -> None:
+    ledger = _bootstrap(tmp_path / "budget.json")
+    binding = _binding()
+    policy = BudgetLedgerPhysicalAttemptPolicy(
+        scope_id="bound-route",
+        max_attempts=1,
+        deadline_utc=datetime.now(UTC) + timedelta(minutes=1),
+        scope_binding_sha256="f" * 64,
+    )
+
+    with pytest.raises(ValueError, match="gateway_route_scope_binding_mismatch"):
+        GatewayRouteBudget(
+            ledger,
+            object(),
+            _tariff("https://primary.invalid/v1"),
+            _ACCOUNT,
+            1,
+            operation_binding=binding,
+            physical_attempt_policy=policy,
+        )  # type: ignore[arg-type]
+
+
 def test_shared_route_scope_rejects_binding_or_account_identity_mismatch(
     tmp_path: Path,
 ) -> None:
@@ -592,6 +617,72 @@ async def test_physical_scope_reaches_real_post_boundary_across_pages_and_routes
         server.shutdown()
         thread.join(timeout=5)
         server.server_close()
+
+
+@pytest.mark.asyncio
+async def test_route_deadline_cancels_inflight_send_and_retains_one_unknown_reservation(
+    tmp_path: Path,
+) -> None:
+    route = "https://primary.invalid/v1"
+    base_client = GatewayLLMClient(base_url=route, api_key="", model="fixture-model")
+    request = base_client.prepare_cache_request(user="deadline-bound", max_tokens=20)
+    assert request.wire_payload is not None
+    binding = _binding().model_copy(
+        update={"input_sha256": f"sha256:{sha256(request.wire_payload).hexdigest()}"}
+    )
+    ledger = _bootstrap(tmp_path / "budget.json")
+    policy = BudgetLedgerPhysicalAttemptPolicy(
+        scope_id="deadline-bound-operation",
+        max_attempts=1,
+        deadline_utc=datetime.now(UTC) + timedelta(milliseconds=250),
+    )
+    budget = GatewayRouteBudget(
+        ledger,
+        FileSystemCAS(tmp_path / "cas"),
+        _tariff(route),
+        _ACCOUNT,
+        1,
+        operation_binding=binding,
+        physical_attempt_policy=policy,
+    )
+
+    def admit(dispatch: GatewayDispatch):
+        budget.admit(dispatch)
+        return nullcontext()
+
+    router = FallbackRouter(
+        [EndpointConfig(url=route, model="fixture-model", timeout_s=10)],
+        operation_binding=binding,
+        dispatch_admission=admit,
+        dispatch_unknown=budget.mark_unknown,
+        operation_retry_budget=budget.operation_retry_budget(),
+    )
+    post_started = asyncio.Event()
+
+    async def slow_post(**kwargs):
+        before_dispatch = kwargs.get("_before_dispatch")
+        assert before_dispatch is not None
+        before_dispatch()
+        post_started.set()
+        await asyncio.sleep(1)
+        return {}
+
+    with patch(
+        "polisyos.scientist.orchestration.llm.fallback_router.GatewayLLMClient._post_json",
+        side_effect=slow_post,
+    ):
+        with pytest.raises(FallbackDispatchOutcomeUnknown):
+            await router.generate(user="deadline-bound", max_tokens=20)
+        assert post_started.is_set()
+        with pytest.raises(FallbackDispatchUnrun):
+            await router.generate(user="deadline-bound", max_tokens=20)
+
+    snapshot = ledger.snapshot()
+    assert len(snapshot.compute_reservations) == 1
+    record = next(iter(snapshot.compute_reservations.values()))
+    assert record.status == "unknown"
+    assert record.reserved_amount == Decimal("0.25")
+    assert snapshot.state.reserved[_ACCOUNT] == Decimal("0.25")
 
 
 def test_legacy_compute_dispatch_serialization_omits_new_optional_fields() -> None:

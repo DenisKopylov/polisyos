@@ -163,6 +163,13 @@ class GatewayRouteBudget:
             or self.operation_binding is None
         ):
             raise TypeError("gateway_route_physical_attempt_policy_unbound")
+        if (
+            self.physical_attempt_policy is not None
+            and self.physical_attempt_policy.scope_binding_sha256 is not None
+            and self._operation_binding_digest()
+            != self.physical_attempt_policy.scope_binding_sha256
+        ):
+            raise ValueError("gateway_route_scope_binding_mismatch")
 
     def _operation_binding_digest(self) -> str | None:
         if self.operation_binding is None:
@@ -236,6 +243,13 @@ class GatewayRouteBudget:
             or provider_dispatch.physical_attempt_policy != self.physical_attempt_policy
         ):
             return False
+        if (
+            self.physical_attempt_policy is not None
+            and self.physical_attempt_policy.scope_binding_sha256 is not None
+            and self._operation_binding_digest()
+            != self.physical_attempt_policy.scope_binding_sha256
+        ):
+            return False
         if provider_dispatch.payload_sha256 is None:
             return self.operation_binding is None
         return provider_dispatch.payload_sha256 == payload_sha256
@@ -257,6 +271,11 @@ class GatewayRouteBudget:
         if (
             (dispatch.url, dispatch.model) != (tariff.provider_route, tariff.model)
             or dispatch_binding_digest != expected_binding_digest
+            or (
+                self.physical_attempt_policy is not None
+                and self.physical_attempt_policy.scope_binding_sha256 is not None
+                and dispatch_binding_digest != self.physical_attempt_policy.scope_binding_sha256
+            )
             or (tariff.provider_receipt_public_key is None and self.operation_binding is None)
             or (
                 self.operation_binding is not None

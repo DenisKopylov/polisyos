@@ -577,6 +577,7 @@ class FallbackRouter:
         | None = None,
         dispatch_unknown: Callable[[GatewayDispatch], None] | None = None,
         operation_binding: LLMProducerOperationBinding | None = None,
+        operation_retry_budget: LLMOperationRetryBudget | None = None,
         profile_id: str | None = None,
         recipient_controller: AdaptiveRecipientController | None = None,
     ) -> None:
@@ -610,6 +611,11 @@ class FallbackRouter:
         self._dispatch_admission = dispatch_admission
         self._dispatch_unknown = dispatch_unknown
         self._operation_binding = operation_binding
+        if operation_retry_budget is not None and type(operation_retry_budget) is not (
+            LLMOperationRetryBudget
+        ):
+            raise TypeError("llm_retry_budget_untyped")
+        self._operation_retry_budget = operation_retry_budget
         self._profile_id = resolved_profile_id
         self._recipient_controller = recipient_controller
         self._lock = threading.Lock()
@@ -619,7 +625,7 @@ class FallbackRouter:
     ) -> PreparedLLMRequest:
         """Freeze the current ordered dispatch candidates; alternate success is not reused."""
         caller = thaw_wire_object(freeze_wire_object(kwargs))
-        operation_budget = _CURRENT_OPERATION_RETRY_BUDGET.get()
+        operation_budget = _CURRENT_OPERATION_RETRY_BUDGET.get() or self._operation_retry_budget
         candidates: list[tuple[_EndpointState, GatewayLLMClient, PreparedLLMRequest]] = []
         for state in self._available_endpoints():
             cfg = state.config

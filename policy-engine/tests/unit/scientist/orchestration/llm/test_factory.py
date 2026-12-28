@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager, nullcontext
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from hashlib import sha256
 
@@ -24,6 +25,15 @@ from polisyos.scientist.agent.critic import LLMCriticAgent
 from polisyos.scientist.agent.drafter_clients import LLMDrafterAgent
 from polisyos.scientist.agent.formalizer import LLMFormalizerAgent
 from polisyos.scientist.agent.pi import LLMPIAgent
+from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
+from polisyos.scientist.orchestration.engine.budget_ledger import (
+    BudgetLedgerPhysicalAttemptPolicy,
+    FileBudgetLedger,
+)
+from polisyos.scientist.orchestration.llm.dispatch_budget import (
+    GatewayRouteBudget,
+    GatewayRouteTariff,
+)
 from polisyos.scientist.orchestration.llm.factory import (
     GatewayLLMConfig,
     create_traced_gateway_client,
@@ -136,6 +146,84 @@ def test_create_traced_gateway_client_wires_fallback_router_when_urls_present(
         "https://primary.example/v1",
         "https://secondary.example/v1",
     ]
+
+
+def test_factory_installs_durable_route_attempt_budget(tmp_path, real_gateway_mode):
+    route = "https://route.example/v1"
+    spend_identity = "run:route-deadline"
+    ledger = FileBudgetLedger(tmp_path / "budget.json")
+    ledger.load_or_bootstrap(
+        BudgetState(
+            limits={spend_identity: BudgetLimit(key=spend_identity, max_usd=Decimal("1.00"))}
+        )
+    )
+
+    def selected_ref(kind: str, value: str) -> SelectedArtifactRef:
+        digest = sha256(f"{kind}:{value}".encode()).hexdigest()
+        return SelectedArtifactRef(
+            artifact_id=ArtifactID.from_sha256_hex(digest),
+            kind=kind,
+            media_type="application/json",
+            manifest_profile_sha256=f"sha256:{digest}",
+        )
+
+    binding = LLMProducerOperationBinding(
+        operation_ref=selected_ref("test.operation", "route-deadline"),
+        input_refs=(selected_ref("test.input", "route-deadline"),),
+        input_sha256=f"sha256:{'a' * 64}",
+        result_schema_ref=selected_ref("test.schema", "route-deadline"),
+        consumer_ref=selected_ref("test.consumer", "route-deadline"),
+        permission_ref=selected_ref("test.permission", "route-deadline"),
+        profile_id="fixture-profile",
+        profile_fingerprint=f"sha256:{'b' * 64}",
+        endpoint_fingerprint=f"sha256:{'c' * 64}",
+        operation_id="route-deadline",
+        spend_identity=spend_identity,
+    )
+    budget = GatewayRouteBudget(
+        ledger=ledger,
+        cas=object(),  # type: ignore[arg-type]
+        tariff=GatewayRouteTariff(
+            tariff_id="route-deadline-tariff",
+            provider_route=route,
+            model="fixture-model",
+            provider_receipt_public_key="d" * 64,
+            max_charge_usd=Decimal("0.25"),
+            max_request_bytes=2_000,
+            max_completion_tokens=100,
+            max_timeout_s=30,
+            tools_allowed=False,
+            response_format_allowed=False,
+        ),
+        budget_key=spend_identity,
+        attempt_number=1,
+        operation_binding=binding,
+        physical_attempt_policy=BudgetLedgerPhysicalAttemptPolicy(
+            scope_id="route-deadline",
+            max_attempts=3,
+            deadline_utc=datetime.now(UTC) + timedelta(minutes=10),
+        ),
+    )
+
+    client = create_traced_gateway_client(
+        model_name="fixture-model",
+        config=GatewayLLMConfig(
+            base_url=route,
+            api_key="fixture-key",
+            enable_prompt_sanitizer=False,
+        ),
+        allow_simulation=False,
+        dispatch_admission=lambda _dispatch: nullcontext(),
+        route_budgets={route: budget},
+        producer_operation_binding=binding,
+    )
+
+    assert isinstance(client, TracedLLMClient)
+    router = client.unwrap()
+    assert isinstance(router, FallbackRouter)
+    assert router._operation_retry_budget is not None
+    assert router._operation_retry_budget.max_physical_attempts == 3
+    assert 0 < router._operation_retry_budget.remaining_s <= 600
 
 
 def test_create_traced_gateway_client_accepts_injected_observability(

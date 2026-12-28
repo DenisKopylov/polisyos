@@ -1563,6 +1563,7 @@ def create_traced_gateway_client(
     resolved_provider = provider_hint or cfg.default_provider
     default_plugins = cfg._plugins()
     dispatch_unknown = None
+    operation_retry_budget = None
     if route_budgets is not None:
         if producer_settlement_store is not None and not managed_fixture:
             raise LLMSettlementOwnershipError("gateway_route_budget_spend_owner_conflict")
@@ -1579,6 +1580,9 @@ def create_traced_gateway_client(
                 or budget_by_route[cfg.base_url].operation_binding != producer_operation_binding
             ):
                 raise LLMSettlementOwnershipError("gateway_operation_budget_mismatch")
+            selected_budget = budget_by_route[cfg.base_url]
+            if selected_budget.physical_attempt_policy is not None:
+                operation_retry_budget = selected_budget.operation_retry_budget()
         source_admission = dispatch_admission
 
         def admit_budgeted_dispatch(
@@ -1654,6 +1658,7 @@ def create_traced_gateway_client(
             dispatch_admission=dispatch_admission,
             dispatch_unknown=dispatch_unknown,
             operation_binding=producer_operation_binding,
+            operation_retry_budget=operation_retry_budget,
         )
     else:
         raw_client = GatewayLLMClient(

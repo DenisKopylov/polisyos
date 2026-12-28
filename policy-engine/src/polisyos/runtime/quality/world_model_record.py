@@ -85,6 +85,7 @@ if TYPE_CHECKING:
     from polisyos.core.contracts import (
         DataSnapshot,
         FoundryInputBindingRule,
+        ModelStateResourceLimits,
         ResolvedInputBindingManifestRef,
         StateSnapshotRef,
     )
@@ -667,6 +668,7 @@ def build_world_model_record(
     model_scalar_state_slot_ids: Sequence[str] = (),
     model_scalar_state_initial_snapshot_ref: ArtifactRef | None = None,
     model_scalar_state_source_ref: ArtifactRef | None = None,
+    limits: ModelStateResourceLimits | None = None,
     data_forge_role: str = "academic",
     required_substrate_sources: Sequence[str] = (),
     required_substrate_families: Sequence[str] = (),
@@ -724,6 +726,7 @@ def build_world_model_record(
             this WMR's Foundry base snapshot and the selected source artifact.
         model_scalar_state_source_ref: Selected source artifact bound to the same data
             snapshot and registry bundle as the candidate scalar state.
+        limits: Environment-owner-selected finite model-state capacity profile.
         data_forge_role: Binding row role to select from the Data Forge report.
         required_substrate_sources: Source ids that must resolve in S0.
         required_substrate_families: Family ids that must resolve in S0.
@@ -960,20 +963,83 @@ def build_world_model_record(
         ),
     )
     if registered_boolean_slot_ids or registered_scalar_slot_ids:
-        from polisyos.core.contracts import ModelAgentBooleanStateSeedRef
+        from polisyos.core.contracts import (
+            ModelAgentBooleanStateSeedRef,
+            resolve_model_state_resource_limits,
+        )
         from polisyos.foundry import (
             bind_model_agent_boolean_state,
             load_model_agent_boolean_state_seed,
+            resolve_model_state_capacity,
             seed_model_agent_boolean_state,
         )
         from polisyos.foundry.execute import put_state_snapshot
 
         if input_bindings.bound_state_snapshot_ref.manifest_profile_sha256 is None:
             raise WorldModelRecordError("model_state_initial_snapshot_unselected")
+        selected_model_state_limits = resolve_model_state_resource_limits(limits)
+        try:
+            layout_admission = resolve_model_state_capacity(
+                limits=selected_model_state_limits,
+                scalar_slot_ids=registered_scalar_slot_ids,
+                agent_boolean_slot_ids=registered_boolean_slot_ids,
+            )
+        except (TypeError, ValueError) as exc:
+            raise WorldModelRecordError(
+                "model_state_layout_preload_capacity_not_admitted",
+                str(exc),
+            ) from exc
+        selected_model_state_limits = layout_admission.limits
         initial_state = load_state_snapshot(
             store,
             snapshot_ref=input_bindings.bound_state_snapshot_ref,
+            limits=selected_model_state_limits,
         )
+        try:
+            capacity_admission = resolve_model_state_capacity(
+                limits=selected_model_state_limits,
+                scalar_slot_ids=registered_scalar_slot_ids,
+                agent_boolean_slot_ids=registered_boolean_slot_ids,
+                agent_count=initial_state.agents.size,
+            )
+        except (TypeError, ValueError) as exc:
+            raise WorldModelRecordError(
+                "model_state_layout_capacity_not_admitted",
+                str(exc),
+            ) from exc
+        selected_model_state_limits = capacity_admission.limits
+        seed_ref = None
+        seed = None
+        if model_agent_boolean_state_seed_ref is not None:
+            try:
+                seed_ref = ModelAgentBooleanStateSeedRef.model_validate(
+                    model_agent_boolean_state_seed_ref.model_dump(mode="python")
+                )
+                seed = load_model_agent_boolean_state_seed(
+                    store,
+                    seed_ref=seed_ref,
+                    limits=selected_model_state_limits,
+                )
+            except (AttributeError, TypeError, ValueError) as exc:
+                raise WorldModelRecordError(
+                    "model_agent_boolean_state_seed_ref_invalid",
+                    str(exc),
+                ) from exc
+            try:
+                seed_capacity_admission = resolve_model_state_capacity(
+                    limits=selected_model_state_limits,
+                    scalar_slot_ids=registered_scalar_slot_ids,
+                    agent_boolean_slot_ids=registered_boolean_slot_ids,
+                    agent_count=initial_state.agents.size,
+                    agent_boolean_schema_version=seed.schema_version,
+                )
+                if seed_capacity_admission.limits != selected_model_state_limits:
+                    raise ValueError("model_state_seed_resource_profile_mismatch")
+            except (TypeError, ValueError) as exc:
+                raise WorldModelRecordError(
+                    "model_agent_boolean_state_seed_capacity_not_admitted",
+                    str(exc),
+                ) from exc
         bound_model_state: BoundModelState | None = None
         if registered_scalar_slot_ids:
             if (
@@ -988,6 +1054,7 @@ def build_world_model_record(
                 base_snapshot_ref=input_bindings.bound_state_snapshot_ref,
                 registry_bundle_ref=registry_bundle_ref,
                 slot_ids=registered_scalar_slot_ids,
+                limits=selected_model_state_limits,
             )
         # A scalar carrier was reopened and its entire non-model state was
         # reconciled with this input binding above. Keep that exact population
@@ -999,19 +1066,10 @@ def build_world_model_record(
                 selected_registry_bundle_ref=registry_bundle_ref,
                 store=store,
                 slot_ids=registered_boolean_slot_ids,
+                schema_version="auto" if seed is None else seed.schema_version,
+                limits=selected_model_state_limits,
             )
-        seed_ref = None
-        if model_agent_boolean_state_seed_ref is not None:
-            try:
-                seed_ref = ModelAgentBooleanStateSeedRef.model_validate(
-                    model_agent_boolean_state_seed_ref.model_dump(mode="python")
-                )
-                seed = load_model_agent_boolean_state_seed(store, seed_ref=seed_ref)
-            except (AttributeError, TypeError, ValueError) as exc:
-                raise WorldModelRecordError(
-                    "model_agent_boolean_state_seed_ref_invalid",
-                    str(exc),
-                ) from exc
+        if seed is not None:
             if (
                 artifact_ref_identity_key(seed.data_snapshot_ref)
                 != artifact_ref_identity_key(data_snapshot_ref)
@@ -1030,6 +1088,7 @@ def build_world_model_record(
                 seed=seed,
                 selected_data_snapshot_ref=data_snapshot_ref,
                 selected_base=selected_base,
+                limits=selected_model_state_limits,
             )
         if bound_model_state is None:
             raise WorldModelRecordError("model_state_initial_binding_missing")
@@ -1080,6 +1139,7 @@ def build_world_model_record(
                 step=int(initial_state.step),
                 inputs=snapshot_inputs,
                 return_selected_profile=True,
+                limits=selected_model_state_limits,
             )
         input_bindings = _rebind_input_bindings_snapshot(
             store,
@@ -1278,6 +1338,7 @@ def build_world_model_record(
         bound_state = load_bound_model_state_snapshot(
             store,
             snapshot_ref=input_bindings.bound_state_snapshot_ref,
+            limits=selected_model_state_limits,
         )
     else:
         bound_state = load_state_snapshot(
@@ -2365,6 +2426,7 @@ def _load_model_scalar_state_initial_snapshot(
     base_snapshot_ref: ArtifactRef,
     registry_bundle_ref: ArtifactRef,
     slot_ids: tuple[str, ...],
+    limits: ModelStateResourceLimits | None = None,
 ) -> BoundModelState:
     """Reopen an exact candidate state without assigning defaults or aggregating data."""
 
@@ -2408,6 +2470,7 @@ def _load_model_scalar_state_initial_snapshot(
         bound_state = load_bound_model_state_snapshot(
             store,
             snapshot_ref=selected_snapshot_ref,
+            limits=limits,
         )
     except WorldModelRecordError:
         raise
@@ -2435,7 +2498,7 @@ def _load_model_scalar_state_initial_snapshot(
     except (KeyError, ModelScalarStateAccessError) as exc:
         raise WorldModelRecordError("model_scalar_state_initial_slot_unknown") from exc
 
-    base_state = load_state_snapshot(store, snapshot_ref=base_snapshot_ref)
+    base_state = load_state_snapshot(store, snapshot_ref=base_snapshot_ref, limits=limits)
     if not _state_matches_selected_base(bound_state.state, base_state):
         raise WorldModelRecordError("model_scalar_state_initial_base_snapshot_mismatch")
     return bound_state

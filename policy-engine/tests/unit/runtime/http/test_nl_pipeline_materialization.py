@@ -4438,10 +4438,12 @@ def _simulated_policy_service(
     return service, captured
 
 
-def test_nl_pipeline_exposes_source_checked_resume_context_after_iteration_limit(
+def test_nl_pipeline_exposes_bounded_resume_summary_after_iteration_limit(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    monkeypatch.setenv("POLISYOS_RUNTIME_NL_RESUME_HISTORY_WINDOW", "3")
+    monkeypatch.setenv("POLISYOS_RUNTIME_NL_RESUME_PAGE_SIZE", "3")
     service, _captured = _simulated_policy_service(monkeypatch, tmp_path)
 
     async def _replan_with_objection(
@@ -4503,10 +4505,21 @@ def test_nl_pipeline_exposes_source_checked_resume_context_after_iteration_limit
         assessment = variant["iteration_resume_assessment"]
         assert assessment["status"] == "limited"
         assert assessment["reasons"] == ["refreshed_iteration_capacity_exhausted"]
-        assert assessment["working_context"][-1]["objections"][0]["objection_id"] == (
-            "preserve-this-objection"
-        )
-        assert assessment["working_context"][-1]["objections"][0]["authority"] == "candidate"
+        assert assessment["history_page_size"] == 3
+        assert assessment["decision_history_total"] == variant["iterations_completed"]
+        assert assessment["decision_history_remaining"] == 0
+        assert assessment["outstanding_objections_verified_total"] == 1
+        assert assessment["outstanding_objections_sources_complete"] is True
+        assert assessment["history_source_scan_complete"] is True
+        assert assessment["earlier_unresolved_objections_possible"] is False
+        assert "selected_state_ref" not in assessment
+        assert "working_context" not in assessment
+        assert "outstanding_objections" not in assessment
+        assert "missing_decision_refs" not in assessment
+        assert "read_profile_fingerprint" not in assessment
+        assert "decision_history_continuation" not in assessment
+        assert "outstanding_objections_continuation" not in assessment
+        assert "missing_decision_refs_continuation" not in assessment
     finally:
         service.close()
 

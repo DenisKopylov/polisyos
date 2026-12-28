@@ -38,7 +38,9 @@ def _validate_model_state_target(
     ):
         raise ValueError("method_patch_target_state_registry_mismatch")
     if layout.layout_sha256 != model_scalar_state_layout_digest(
-        registry_bundle_ref=layout.registry_bundle_ref, slots=layout.slots
+        registry_bundle_ref=layout.registry_bundle_ref,
+        slots=layout.slots,
+        schema_version=layout.schema_version,
     ):
         raise ValueError("method_patch_target_state_layout_mismatch")
     try:

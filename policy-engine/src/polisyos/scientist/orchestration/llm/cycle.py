@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import graphlib
+import hashlib
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -24,6 +25,7 @@ from polisyos.core.contracts import (
     verify_limit,
 )
 from polisyos.core.contracts.execution_plan import (
+    DEFAULT_ITERATION_RESUME_PAGE_SIZE,
     BudgetSpec,
     EvaluatorObjection,
     EvaluatorReport,
@@ -37,6 +39,9 @@ from polisyos.core.contracts.execution_plan import (
     IterationDecisionContext,
     IterationObjectionEntry,
     IterationResumeAssessment,
+    IterationResumePage,
+    IterationResumePageCursor,
+    IterationResumeReadProfile,
     IterationState,
     IterationStateRef,
     MethodCatalogEntry,
@@ -1084,6 +1089,8 @@ def assess_iteration_resume(
     trusted_original_parallel_models_limit_profile: ResolvedLimit | None,
     refreshed_iteration_limit_profile: ResolvedLimit | None,
     refreshed_parallel_models_limit_profile: ResolvedLimit | None,
+    missing_decision_refs_offset: int = 0,
+    missing_decision_refs_limit: int | None = None,
 ) -> IterationResumeAssessment:
     """Preserve unresolved history and require a new revision when the goal changes.
 
@@ -1095,6 +1102,14 @@ def assess_iteration_resume(
     refreshed profiles must be newly resolved from current runtime constraints.
     A caller must apply the returned effective counts to any resumed work.
     """
+    if type(missing_decision_refs_offset) is not int or missing_decision_refs_offset < 0:
+        raise ValueError("iteration_resume_missing_ref_offset_invalid")
+    if missing_decision_refs_limit is not None and (
+        type(missing_decision_refs_limit) is not int or missing_decision_refs_limit < 1
+    ):
+        raise ValueError("iteration_resume_missing_ref_limit_invalid")
+    if missing_decision_refs_limit is None and missing_decision_refs_offset != 0:
+        raise ValueError("iteration_resume_missing_ref_offset_without_limit")
     if len(current_objective_fingerprint) != 64 or any(
         char not in "0123456789abcdef" for char in current_objective_fingerprint
     ):
@@ -1171,21 +1186,29 @@ def assess_iteration_resume(
             run_id=state.run_id,
             reasons=["resume_position_not_established"],
         )
-    missing_refs = [
-        entry.evaluator_report_ref
-        for entry in state.decision_history
+    missing_refs: list[EvaluatorReportRef] = []
+    missing_refs_total = 0
+    for entry in state.decision_history:
         if (
             str(entry.evaluator_report_ref.artifact_id),
             str(entry.evaluator_report_ref.manifest_profile_sha256),
-        )
-        not in available_decision_profile_refs
-    ]
-    if missing_refs:
+        ) in available_decision_profile_refs:
+            continue
+        if (
+            missing_decision_refs_limit is None
+            or missing_decision_refs_offset
+            <= (missing_refs_total)
+            < missing_decision_refs_offset + missing_decision_refs_limit
+        ):
+            missing_refs.append(entry.evaluator_report_ref)
+        missing_refs_total += 1
+    if missing_refs_total:
         return IterationResumeAssessment(
             status="limited",
             run_id=state.run_id,
             next_iteration=state.resume_iteration,
             missing_decision_refs=missing_refs,
+            missing_decision_refs_total=missing_refs_total,
             refreshed_iteration_limit_profile=refreshed_iteration_limit_profile,
             refreshed_parallel_models_limit_profile=refreshed_parallel_models_limit_profile,
             reasons=["decision_history_source_unavailable"],
@@ -1291,8 +1314,8 @@ def _iteration_decision_history_is_complete(state: IterationState) -> bool:
         if state.decision_history
         else 0
     )
-    return [entry.iteration for entry in state.decision_history] == list(
-        range(1, expected_count + 1)
+    return len(state.decision_history) == expected_count and all(
+        entry.iteration == index for index, entry in enumerate(state.decision_history, start=1)
     )
 
 
@@ -1306,17 +1329,54 @@ def load_iteration_resume_assessment(
     refreshed_iteration_limit_profile: ResolvedLimit | None,
     refreshed_parallel_models_limit_profile: ResolvedLimit | None,
     history_window_size: int = 2,
+    history_page_size: int | None = None,
+    history_read_profile: IterationResumeReadProfile | None = None,
+    decision_history_offset: int = 0,
+    outstanding_objections_offset: int = 0,
+    missing_decision_refs_offset: int = 0,
 ) -> IterationResumeAssessment:
     """Read a selected state and reconcile its reports and resource snapshots.
 
     The caller supplies original profiles from the admitted request and newly
-    refreshed profiles from the current runtime owner. The result is an
-    assessment and bound, not an authorization to execute the resumed work.
+    refreshed profiles from the current runtime owner. With ``history_page_size``
+    unset, this keeps the legacy complete read. A bounded projection preserves
+    exact totals and exposes typed read-only continuation cursors. The result is
+    an assessment and bound, not an authorization to execute resumed work.
     """
     from polisyos.core.artifacts import read_core_json_artifact
 
     if type(history_window_size) is not int or history_window_size < 1:
         raise ValueError("iteration_resume_history_window_invalid")
+    if history_page_size is not None:
+        if (
+            type(history_page_size) is not int
+            or type(history_read_profile) is not IterationResumeReadProfile
+            or not 1 <= history_page_size <= history_read_profile.page_size
+            or history_window_size != history_read_profile.history_window_size
+        ):
+            raise ValueError("iteration_resume_read_profile_mismatch")
+    elif history_read_profile is not None:
+        raise ValueError("iteration_resume_read_profile_without_page_size")
+    read_profile_fingerprint = (
+        fingerprint(history_read_profile.model_dump(mode="json"))
+        if history_read_profile is not None
+        else None
+    )
+    for value, field in (
+        (decision_history_offset, "decision_history"),
+        (outstanding_objections_offset, "outstanding_objections"),
+        (missing_decision_refs_offset, "missing_decision_refs"),
+    ):
+        if type(value) is not int or value < 0:
+            raise ValueError(f"iteration_resume_{field}_offset_invalid")
+        if history_page_size is None and value != 0:
+            raise ValueError(f"iteration_resume_{field}_offset_without_page_size")
+    if (
+        type(current_objective_fingerprint) is not str
+        or len(current_objective_fingerprint) != 64
+        or any(char not in "0123456789abcdef" for char in current_objective_fingerprint)
+    ):
+        raise ValueError("iteration_resume_objective_fingerprint_invalid")
     if (
         state_ref.kind != "scientist.iteration_state"
         or state_ref.media_type != "application/json"
@@ -1334,6 +1394,8 @@ def load_iteration_resume_assessment(
             next_iteration=state.resume_iteration,
             reasons=["iteration_state_manifest_lineage_unverified"],
             history_window_size=history_window_size,
+            selected_state_ref=state_ref,
+            history_page_size=history_page_size,
         )
     if state.parent_state_ref is not None:
         history_complete = _iteration_decision_history_is_complete(state)
@@ -1356,6 +1418,8 @@ def load_iteration_resume_assessment(
                     ),
                     reasons=["parent_iteration_state_unavailable"],
                     history_window_size=history_window_size,
+                    selected_state_ref=state_ref,
+                    history_page_size=history_page_size,
                 )
         if parent is not None and parent.run_id != state.run_id:
             return IterationResumeAssessment(
@@ -1366,6 +1430,8 @@ def load_iteration_resume_assessment(
                 refreshed_parallel_models_limit_profile=refreshed_parallel_models_limit_profile,
                 reasons=["parent_iteration_state_run_mismatch"],
                 history_window_size=history_window_size,
+                selected_state_ref=state_ref,
+                history_page_size=history_page_size,
             )
         if parent is not None and parent.objective_fingerprint == state.objective_fingerprint:
             parent_by_iteration = {entry.iteration: entry for entry in parent.decision_history}
@@ -1386,6 +1452,8 @@ def load_iteration_resume_assessment(
                     ),
                     reasons=["decision_history_lineage_conflict"],
                     history_window_size=history_window_size,
+                    selected_state_ref=state_ref,
+                    history_page_size=history_page_size,
                 )
             recovered_history = sorted(
                 {**parent_by_iteration, **current_by_iteration}.values(),
@@ -1416,38 +1484,105 @@ def load_iteration_resume_assessment(
                 refreshed_parallel_models_limit_profile=refreshed_parallel_models_limit_profile,
                 reasons=["same_objective_decision_history_unavailable"],
                 history_window_size=history_window_size,
+                selected_state_ref=state_ref,
+                history_page_size=history_page_size,
             )
         else:
             recovered_from_parent = False
     else:
         recovered_from_parent = False
     available_refs: set[tuple[str, str]] = set()
-    loaded_reports: dict[tuple[str, str], EvaluatorReport] = {}
-    for entry in state.decision_history:
+    verified_objections: list[IterationObjectionEntry] = []
+    verified_objection_count = 0
+    earlier_objection_count = 0
+    earlier_missing_report_count = 0
+    missing_refs: list[EvaluatorReportRef] = []
+    missing_ref_count = 0
+    context_reports: dict[int, EvaluatorReport] = {}
+    context_start = max(0, len(state.decision_history) - history_window_size)
+    history_hasher = hashlib.sha256()
+    history_hasher.update(
+        fingerprint(
+            {
+                "selected_state_ref": state_ref.model_dump(mode="json"),
+                "run_id": state.run_id,
+                "source_objective_fingerprint": state.objective_fingerprint,
+            }
+        ).encode("ascii")
+    )
+    for index, entry in enumerate(state.decision_history):
         ref = entry.evaluator_report_ref
+        report: EvaluatorReport | None = None
         if (
             ref.kind != "scientist.evaluator_report"
             or ref.media_type != "application/json"
             or ref.manifest_profile_sha256 is None
         ):
+            report = None
+        else:
+            try:
+                report_read = read_core_json_artifact(store, ref)
+                candidate_report = EvaluatorReport.model_validate(report_read.value)
+            except (OSError, RuntimeError, TypeError, ValueError):
+                candidate_report = None
+            if candidate_report is not None:
+                report_objection_ids = [item.objection_id for item in candidate_report.objections]
+                if (
+                    candidate_report.verdict == entry.verdict
+                    and f"issue_count:{entry.issue_count}" in candidate_report.reasons
+                    and entry.objection_ids == report_objection_ids
+                    and candidate_report.run_id == state.run_id
+                    and candidate_report.iteration == entry.iteration
+                    and candidate_report.objective_fingerprint == state.objective_fingerprint
+                ):
+                    report = candidate_report
+        report_status = "verified" if report is not None else "unavailable"
+        history_hasher.update(
+            fingerprint(
+                {
+                    "iteration": entry.iteration,
+                    "artifact_id": str(ref.artifact_id),
+                    "manifest_profile_sha256": ref.manifest_profile_sha256,
+                    "report_status": report_status,
+                }
+            ).encode("ascii")
+        )
+        if report is None:
+            if index < context_start:
+                earlier_missing_report_count += 1
+            if history_page_size is None or missing_decision_refs_offset <= missing_ref_count < (
+                missing_decision_refs_offset + history_page_size
+            ):
+                missing_refs.append(ref)
+            missing_ref_count += 1
             continue
-        try:
-            report_read = read_core_json_artifact(store, ref)
-            report = EvaluatorReport.model_validate(report_read.value)
-        except (OSError, RuntimeError, TypeError, ValueError):
-            continue
-        report_objection_ids = [item.objection_id for item in report.objections]
-        if (
-            report.verdict == entry.verdict
-            and f"issue_count:{entry.issue_count}" in report.reasons
-            and entry.objection_ids == report_objection_ids
-            and report.run_id == state.run_id
-            and report.iteration == entry.iteration
-            and report.objective_fingerprint == state.objective_fingerprint
-        ):
-            key = (str(ref.artifact_id), str(ref.manifest_profile_sha256))
-            available_refs.add(key)
-            loaded_reports[key] = report
+
+        key = (str(ref.artifact_id), str(ref.manifest_profile_sha256))
+        available_refs.add(key)
+        if index >= context_start:
+            context_reports[index] = report
+        else:
+            earlier_objection_count += len(report.objections)
+        for objection in report.objections:
+            if (
+                history_page_size is None
+                or outstanding_objections_offset
+                <= (verified_objection_count)
+                < outstanding_objections_offset + history_page_size
+            ):
+                verified_objections.append(
+                    IterationObjectionEntry(
+                        iteration=entry.iteration,
+                        evaluator_report_ref=ref,
+                        objection=objection,
+                    )
+                )
+            verified_objection_count += 1
+
+    history_scan_complete = True
+    all_report_sources_available = missing_ref_count == 0
+    history_snapshot_fingerprint = history_hasher.hexdigest()
+    assessment_missing_refs = missing_refs
     assessment = assess_iteration_resume(
         state,
         current_objective_fingerprint=current_objective_fingerprint,
@@ -1458,55 +1593,216 @@ def load_iteration_resume_assessment(
         ),
         refreshed_iteration_limit_profile=refreshed_iteration_limit_profile,
         refreshed_parallel_models_limit_profile=refreshed_parallel_models_limit_profile,
+        missing_decision_refs_offset=missing_decision_refs_offset,
+        missing_decision_refs_limit=history_page_size,
     )
-    working_context: list[IterationDecisionContext] = []
-    outstanding_objections: list[IterationObjectionEntry] = []
-    if all(
-        (
-            str(entry.evaluator_report_ref.artifact_id),
-            str(entry.evaluator_report_ref.manifest_profile_sha256),
+    decision_history = (
+        state.decision_history
+        if history_page_size is None
+        else state.decision_history[
+            decision_history_offset : decision_history_offset + history_page_size
+        ]
+    )
+    if all_report_sources_available:
+        working_context = [
+            IterationDecisionContext(
+                iteration=entry.iteration,
+                evaluator_report_ref=entry.evaluator_report_ref,
+                verdict=entry.verdict,
+                objections=context_reports[index].objections,
+                objective_fingerprint=context_reports[index].objective_fingerprint,
+                budget_snapshot=context_reports[index].budget_snapshot,
+            )
+            for index, entry in enumerate(state.decision_history)
+            if index >= context_start
+        ]
+    else:
+        working_context = []
+    if history_page_size is None and not all_report_sources_available:
+        # Preserve the legacy all-or-empty objection read. Bounded projections
+        # expose the verified subset with an explicit incomplete-source status.
+        visible_objections: list[IterationObjectionEntry] = []
+        objection_total = 0
+    else:
+        visible_objections = verified_objections
+        objection_total = verified_objection_count
+    decision_remaining = max(
+        0, len(state.decision_history) - decision_history_offset - len(decision_history)
+    )
+    objection_remaining = max(
+        0, objection_total - outstanding_objections_offset - len(visible_objections)
+    )
+    missing_total = missing_ref_count
+    missing_remaining = max(
+        0, missing_total - missing_decision_refs_offset - len(assessment_missing_refs)
+    )
+
+    def continuation(
+        collection: str, offset: int, remaining: int
+    ) -> IterationResumePageCursor | None:
+        if history_page_size is None or remaining <= 0:
+            return None
+        return IterationResumePageCursor(
+            run_id=state.run_id,
+            selected_state_ref=state_ref,
+            current_objective_fingerprint=current_objective_fingerprint,
+            source_objective_fingerprint=state.objective_fingerprint,
+            history_snapshot_fingerprint=history_snapshot_fingerprint,
+            read_profile_fingerprint=read_profile_fingerprint,
+            collection=collection,
+            offset=offset,
+            page_size=history_page_size,
         )
-        in loaded_reports
-        for entry in state.decision_history
-    ):
-        for entry in state.decision_history[-history_window_size:]:
-            key = (
-                str(entry.evaluator_report_ref.artifact_id),
-                str(entry.evaluator_report_ref.manifest_profile_sha256),
-            )
-            report = loaded_reports[key]
-            working_context.append(
-                IterationDecisionContext(
-                    iteration=entry.iteration,
-                    evaluator_report_ref=entry.evaluator_report_ref,
-                    verdict=entry.verdict,
-                    objections=report.objections,
-                    objective_fingerprint=report.objective_fingerprint,
-                    budget_snapshot=report.budget_snapshot,
-                )
-            )
-        for entry in state.decision_history:
-            key = (
-                str(entry.evaluator_report_ref.artifact_id),
-                str(entry.evaluator_report_ref.manifest_profile_sha256),
-            )
-            report = loaded_reports[key]
-            outstanding_objections.extend(
-                IterationObjectionEntry(
-                    iteration=entry.iteration,
-                    evaluator_report_ref=entry.evaluator_report_ref,
-                    objection=objection,
-                )
-                for objection in report.objections
-            )
+
     return assessment.model_copy(
         update={
-            "recovered_decision_history": state.decision_history,
+            "recovered_decision_history": decision_history,
+            "missing_decision_refs": assessment_missing_refs,
             "working_context": working_context,
-            "outstanding_objections": outstanding_objections,
+            "outstanding_objections": visible_objections,
             "history_window_size": history_window_size,
             "recovered_from_parent": recovered_from_parent,
+            "selected_state_ref": state_ref,
+            "source_objective_fingerprint": state.objective_fingerprint,
+            "history_snapshot_fingerprint": history_snapshot_fingerprint,
+            "read_profile_fingerprint": read_profile_fingerprint,
+            "decision_history_offset": decision_history_offset,
+            "decision_history_total": len(state.decision_history),
+            "decision_history_remaining": decision_remaining,
+            "outstanding_objections_offset": outstanding_objections_offset,
+            "outstanding_objections_verified_total": objection_total,
+            "outstanding_objections_remaining": objection_remaining,
+            "outstanding_objections_sources_complete": all_report_sources_available,
+            "earlier_unresolved_objections_verified_total": earlier_objection_count,
+            "earlier_unresolved_objections_possible": (
+                earlier_objection_count > 0 or earlier_missing_report_count > 0
+            ),
+            "earlier_objection_sources_complete": earlier_missing_report_count == 0,
+            "missing_decision_refs_offset": missing_decision_refs_offset,
+            "missing_decision_refs_total": missing_total,
+            "missing_decision_refs_remaining": missing_remaining,
+            "history_source_scan_complete": history_scan_complete,
+            "history_page_size": history_page_size,
+            "decision_history_continuation": continuation(
+                "decision_history",
+                decision_history_offset + len(decision_history),
+                decision_remaining,
+            ),
+            "outstanding_objections_continuation": continuation(
+                "outstanding_objections",
+                outstanding_objections_offset + len(visible_objections),
+                objection_remaining,
+            ),
+            "missing_decision_refs_continuation": continuation(
+                "missing_decision_refs",
+                missing_decision_refs_offset + len(assessment_missing_refs),
+                missing_remaining,
+            ),
         }
+    )
+
+
+def read_iteration_resume_page(
+    store: ArtifactStore,
+    cursor: IterationResumePageCursor,
+    *,
+    current_objective_fingerprint: str,
+    current_read_profile: IterationResumeReadProfile,
+) -> IterationResumePage:
+    """Reopen a bounded historical page without granting resume authority."""
+    if (
+        cursor.reader != "polisyos.scientist.orchestration.llm.cycle.read_iteration_resume_page.v1"
+        or cursor.purpose != "read_only_history"
+        or cursor.collection
+        not in {"decision_history", "outstanding_objections", "missing_decision_refs"}
+    ):
+        raise ValueError("iteration_resume_page_cursor_purpose_invalid")
+    if current_objective_fingerprint != cursor.current_objective_fingerprint:
+        raise ValueError("iteration_resume_page_current_objective_changed")
+    if type(current_read_profile) is not IterationResumeReadProfile:
+        raise ValueError("iteration_resume_page_read_profile_not_trusted")
+    current_profile_fingerprint = fingerprint(current_read_profile.model_dump(mode="json"))
+    if (
+        cursor.page_size > current_read_profile.page_size
+        or cursor.read_profile_fingerprint != current_profile_fingerprint
+    ):
+        raise ValueError("iteration_resume_page_read_profile_changed")
+    offsets = {
+        "decision_history": 0,
+        "outstanding_objections": 0,
+        "missing_decision_refs": 0,
+    }
+    offsets[cursor.collection] = cursor.offset
+    assessment = load_iteration_resume_assessment(
+        store,
+        cursor.selected_state_ref,
+        current_objective_fingerprint=current_objective_fingerprint,
+        trusted_original_iteration_limit_profile=None,
+        trusted_original_parallel_models_limit_profile=None,
+        refreshed_iteration_limit_profile=None,
+        refreshed_parallel_models_limit_profile=None,
+        history_window_size=current_read_profile.history_window_size,
+        history_page_size=cursor.page_size,
+        history_read_profile=current_read_profile,
+        decision_history_offset=offsets["decision_history"],
+        outstanding_objections_offset=offsets["outstanding_objections"],
+        missing_decision_refs_offset=offsets["missing_decision_refs"],
+    )
+    if (
+        assessment.selected_state_ref != cursor.selected_state_ref
+        or assessment.run_id != cursor.run_id
+        or not assessment.history_source_scan_complete
+        or assessment.history_snapshot_fingerprint != cursor.history_snapshot_fingerprint
+        or assessment.source_objective_fingerprint != cursor.source_objective_fingerprint
+        or assessment.read_profile_fingerprint != cursor.read_profile_fingerprint
+    ):
+        raise ValueError("iteration_resume_page_history_snapshot_changed")
+    if cursor.collection == "decision_history":
+        items = assessment.recovered_decision_history
+        total_count = assessment.decision_history_total
+        next_cursor = assessment.decision_history_continuation
+    elif cursor.collection == "outstanding_objections":
+        items = assessment.outstanding_objections
+        total_count = assessment.outstanding_objections_verified_total
+        next_cursor = assessment.outstanding_objections_continuation
+    else:
+        items = assessment.missing_decision_refs
+        total_count = assessment.missing_decision_refs_total
+        next_cursor = assessment.missing_decision_refs_continuation
+    if total_count is None or cursor.offset >= total_count:
+        raise ValueError("iteration_resume_page_cursor_out_of_range")
+    visible_count = len(items)
+    remaining_count = max(0, total_count - cursor.offset - visible_count)
+    if cursor.collection == "decision_history":
+        decision_history = items
+        objections: list[IterationObjectionEntry] = []
+        missing_refs: list[EvaluatorReportRef] = []
+    elif cursor.collection == "outstanding_objections":
+        decision_history = []
+        objections = items
+        missing_refs = []
+    else:
+        decision_history = []
+        objections = []
+        missing_refs = items
+    return IterationResumePage(
+        run_id=cursor.run_id,
+        selected_state_ref=cursor.selected_state_ref,
+        current_objective_fingerprint=current_objective_fingerprint,
+        source_objective_fingerprint=cursor.source_objective_fingerprint,
+        history_snapshot_fingerprint=cursor.history_snapshot_fingerprint,
+        read_profile_fingerprint=cursor.read_profile_fingerprint,
+        collection=cursor.collection,
+        offset=cursor.offset,
+        page_size=cursor.page_size,
+        total_count=total_count,
+        remaining_count=remaining_count,
+        history_source_scan_complete=assessment.history_source_scan_complete,
+        all_report_sources_available=assessment.outstanding_objections_sources_complete,
+        decision_history=decision_history,
+        outstanding_objections=objections,
+        missing_decision_refs=missing_refs,
+        next_cursor=next_cursor,
     )
 
 
@@ -1648,11 +1944,13 @@ def persist_reproducibility_manifest(
 
 __all__ = [
     "assess_iteration_resume",
+    "DEFAULT_ITERATION_RESUME_PAGE_SIZE",
     "build_causal_execution_plan",
     "build_default_execution_plan",
     "build_reproducibility_manifest",
     "evaluate_iteration",
     "load_iteration_resume_assessment",
+    "read_iteration_resume_page",
     "persist_evaluator_report",
     "persist_execution_plan",
     "persist_iteration_state",

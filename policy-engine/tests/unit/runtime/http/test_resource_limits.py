@@ -24,6 +24,7 @@ from polisyos.runtime.http.resource_limits import (
     nl_execution_limits,
     nl_execution_profile,
     nl_resource_edition,
+    nl_resume_audit_read_profile,
     require_nl_request_within_edition,
     runtime_constraints,
 )
@@ -55,6 +56,40 @@ def test_live_ceilings_apply_to_discovery_and_execution(monkeypatch):
 
     with pytest.raises(RuntimeBootstrapError, match="capacity profile"):
         create_runtime_api_app()
+
+
+def test_nl_resume_audit_profile_is_independent_and_operator_configurable(monkeypatch):
+    window_setting = "POLISYOS_RUNTIME_NL_RESUME_HISTORY_WINDOW"
+    page_setting = "POLISYOS_RUNTIME_NL_RESUME_PAGE_SIZE"
+    monkeypatch.delenv(window_setting, raising=False)
+    monkeypatch.delenv(page_setting, raising=False)
+
+    default = nl_resume_audit_read_profile()
+    assert (default.history_window_size, default.page_size) == (2, 16)
+
+    monkeypatch.setenv(window_setting, "4")
+    monkeypatch.setenv(page_setting, "8")
+    configured = nl_resume_audit_read_profile()
+    assert (configured.history_window_size, configured.page_size) == (4, 8)
+    assert configured != default
+
+    monkeypatch.setenv(page_setting, "65")
+    monkeypatch.setenv(window_setting, "2")
+    wide_page = nl_resume_audit_read_profile()
+    assert (wide_page.history_window_size, wide_page.page_size) == (2, 65)
+
+    monkeypatch.setenv(page_setting, "8")
+    monkeypatch.setenv(window_setting, "70")
+    wide_window = nl_resume_audit_read_profile()
+    assert (wide_window.history_window_size, wide_window.page_size) == (70, 8)
+
+    monkeypatch.setenv(page_setting, str(JSON_SAFE_INTEGER_MAX + 1))
+    with pytest.raises(ValueError):
+        nl_resume_audit_read_profile()
+
+    monkeypatch.setenv(window_setting, "0")
+    with pytest.raises(ValueError, match="positive"):
+        nl_resume_audit_read_profile()
 
 
 def test_constraint_store_capacity_is_server_owned_and_versioned(monkeypatch, tmp_path):

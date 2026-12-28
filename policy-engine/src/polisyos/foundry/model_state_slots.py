@@ -9,22 +9,26 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Any
+from dataclasses import field as dataclass_field
+from typing import Any, Literal, cast
 
 import jax.numpy as jnp
 import numpy as np
 
 from polisyos.core.artifacts import (
     ArtifactRef,
+    CoreJSONArtifactBoundedMemberReader,
     CoreJSONArtifactStore,
+    CoreJsonReadLimits,
     PutOptions,
     SchemaInfo,
     artifact_manifest_profile_sha256,
     artifact_ref_identity_key,
     input_ref_from_artifact_ref,
-    load_core_json_artifact,
+    read_core_json_artifact_bounded,
 )
 from polisyos.core.contracts import (
+    DEFAULT_MODEL_STATE_RESOURCE_LIMITS,
     ModelAgentBooleanStateLayout,
     ModelAgentBooleanStateLayoutRef,
     ModelAgentBooleanStateSeed,
@@ -33,10 +37,12 @@ from polisyos.core.contracts import (
     ModelScalarStateLayout,
     ModelScalarStateLayoutRef,
     ModelScalarStateSlot,
+    ModelStateResourceLimits,
     StateSnapshotRef,
     model_agent_boolean_state_layout_digest,
     model_scalar_state_layout_digest,
     model_scalar_state_slot_spec_digest,
+    resolve_model_state_resource_limits,
 )
 from polisyos.core.registry import load_registry_bundle_content
 from polisyos.foundry.contracts.state import (
@@ -55,11 +61,110 @@ class ModelScalarStateAccessError(ValueError):
         self.code = code
 
 
+@dataclass(frozen=True, slots=True)
+class ModelStateCapacityAdmission:
+    """One pre-allocation decision bound to the selected operator resource limits."""
+
+    limits: ModelStateResourceLimits
+    scalar_slot_count: int
+    agent_boolean_slot_count: int
+    agent_count: int | None
+    scalar_layout_schema_version: Literal["1.0", "2.0"] | None
+    agent_boolean_layout_schema_version: Literal["1.0", "2.0"] | None
+    array_elements: int
+    carrier_bytes: int
+
+
+def resolve_model_state_capacity(
+    *,
+    limits: ModelStateResourceLimits | None = None,
+    scalar_slot_ids: tuple[str, ...] = (),
+    agent_boolean_slot_ids: tuple[str, ...] = (),
+    agent_count: int | None = None,
+    scalar_schema_version: Literal["auto", "1.0", "2.0"] = "auto",
+    agent_boolean_schema_version: Literal["auto", "1.0", "2.0"] = "auto",
+) -> ModelStateCapacityAdmission:
+    """Resolve layout versions and carrier capacity before allocating JAX arrays.
+
+    The caller supplies the resource profile selected for this operation. This
+    resolver applies it to the exact selected IDs and population shape; it does
+    not discover or invent host capacity.
+    """
+
+    try:
+        selected_limits = resolve_model_state_resource_limits(limits)
+    except ValueError as exc:
+        raise ModelScalarStateAccessError("model_state_resource_limits_invalid") from exc
+    for name, slot_ids in (
+        ("scalar", scalar_slot_ids),
+        ("agent_boolean", agent_boolean_slot_ids),
+    ):
+        if type(slot_ids) is not tuple or any(type(slot_id) is not str for slot_id in slot_ids):
+            raise ModelScalarStateAccessError(f"model_{name}_state_slot_selection_invalid")
+        if len(set(slot_ids)) != len(slot_ids):
+            raise ModelScalarStateAccessError(f"model_{name}_state_slot_selection_invalid")
+        if len(slot_ids) > selected_limits.max_layout_slots:
+            raise ModelScalarStateAccessError(f"model_{name}_state_slot_capacity_exceeded")
+    scalar_version = _resolve_layout_schema_version(
+        scalar_schema_version,
+        slot_count=len(scalar_slot_ids),
+        kind="model_scalar_state",
+    )
+    boolean_version = _resolve_layout_schema_version(
+        agent_boolean_schema_version,
+        slot_count=len(agent_boolean_slot_ids),
+        kind="model_agent_boolean_state",
+    )
+    if len(scalar_slot_ids) > 256 and scalar_version == "1.0":
+        raise ModelScalarStateAccessError("model_scalar_state_layout_v1_slot_limit_exceeded")
+    if len(agent_boolean_slot_ids) > 256 and boolean_version == "1.0":
+        raise ModelScalarStateAccessError("model_agent_boolean_state_layout_v1_slot_limit_exceeded")
+    if agent_count is not None and (type(agent_count) is not int or agent_count < 1):
+        code = (
+            "model_agent_boolean_state_agent_count_invalid"
+            if agent_boolean_slot_ids
+            else "model_state_agent_count_invalid"
+        )
+        raise ModelScalarStateAccessError(code)
+    boolean_agents = 0 if agent_count is None else agent_count
+    array_elements = 2 * len(scalar_slot_ids) + 2 * len(agent_boolean_slot_ids) * boolean_agents
+    carrier_bytes = 5 * len(scalar_slot_ids) + 2 * len(agent_boolean_slot_ids) * boolean_agents
+    if array_elements > selected_limits.max_array_elements:
+        raise ModelScalarStateAccessError("model_state_array_element_capacity_exceeded")
+    if carrier_bytes > selected_limits.max_blob_bytes:
+        raise ModelScalarStateAccessError("model_state_carrier_byte_capacity_exceeded")
+    return ModelStateCapacityAdmission(
+        limits=selected_limits,
+        scalar_slot_count=len(scalar_slot_ids),
+        agent_boolean_slot_count=len(agent_boolean_slot_ids),
+        agent_count=agent_count,
+        scalar_layout_schema_version=scalar_version,
+        agent_boolean_layout_schema_version=boolean_version,
+        array_elements=array_elements,
+        carrier_bytes=carrier_bytes,
+    )
+
+
+def _resolve_layout_schema_version(
+    requested: Literal["auto", "1.0", "2.0"],
+    *,
+    slot_count: int,
+    kind: str,
+) -> Literal["1.0", "2.0"] | None:
+    if type(requested) is not str or requested not in {"auto", "1.0", "2.0"}:
+        raise ModelScalarStateAccessError(f"{kind}_layout_schema_version_unsupported")
+    if slot_count == 0:
+        return None
+    return ("1.0" if slot_count <= 256 else "2.0") if requested == "auto" else requested
+
+
 def build_model_agent_boolean_state_layout(
     *,
     store: CoreJSONArtifactStore,
     registry_bundle_ref: ArtifactRef,
     slot_ids: tuple[str, ...],
+    schema_version: Literal["auto", "1.0", "2.0"] = "auto",
+    limits: ModelStateResourceLimits | None = None,
 ) -> ModelAgentBooleanStateLayout:
     """Build the exact layout for registered per-agent Boolean stock slots.
 
@@ -68,6 +173,11 @@ def build_model_agent_boolean_state_layout(
     recomputed from that registry; callers cannot provide layout descriptors.
     """
 
+    admission = resolve_model_state_capacity(
+        limits=limits,
+        agent_boolean_slot_ids=slot_ids,
+        agent_boolean_schema_version=schema_version,
+    )
     if (
         not slot_ids
         or any(type(slot_id) is not str for slot_id in slot_ids)
@@ -108,11 +218,13 @@ def build_model_agent_boolean_state_layout(
         )
     slot_tuple = tuple(descriptors)
     return ModelAgentBooleanStateLayout(
+        schema_version=admission.agent_boolean_layout_schema_version or "1.0",
         registry_bundle_ref=registry_bundle_ref,
         slots=slot_tuple,
         layout_sha256=model_agent_boolean_state_layout_digest(
             registry_bundle_ref=registry_bundle_ref,
             slots=slot_tuple,
+            schema_version=admission.agent_boolean_layout_schema_version or "1.0",
         ),
     )
 
@@ -122,6 +234,8 @@ def build_model_scalar_state_layout(
     store: CoreJSONArtifactStore,
     registry_bundle_ref: ArtifactRef,
     slot_ids: tuple[str, ...],
+    schema_version: Literal["auto", "1.0", "2.0"] = "auto",
+    limits: ModelStateResourceLimits | None = None,
 ) -> ModelScalarStateLayout:
     """Open a selected registry bundle and build its scalar GLOBAL stock layout.
 
@@ -130,6 +244,11 @@ def build_model_scalar_state_layout(
     supply independent slot descriptors or claim a registry-to-layout mapping.
     """
 
+    admission = resolve_model_state_capacity(
+        limits=limits,
+        scalar_slot_ids=slot_ids,
+        scalar_schema_version=schema_version,
+    )
     if (
         not slot_ids
         or any(type(slot_id) is not str for slot_id in slot_ids)
@@ -169,11 +288,13 @@ def build_model_scalar_state_layout(
         )
     slot_tuple = tuple(descriptors)
     return ModelScalarStateLayout(
+        schema_version=admission.scalar_layout_schema_version or "1.0",
         registry_bundle_ref=registry_bundle_ref,
         slots=slot_tuple,
         layout_sha256=model_scalar_state_layout_digest(
             registry_bundle_ref=registry_bundle_ref,
             slots=slot_tuple,
+            schema_version=admission.scalar_layout_schema_version or "1.0",
         ),
     )
 
@@ -194,12 +315,36 @@ class BoundModelState:
     source_snapshot_ref: StateSnapshotRef | None = None
     agent_boolean_layout: ModelAgentBooleanStateLayout | None = None
     agent_boolean_layout_ref: ModelAgentBooleanStateLayoutRef | None = None
+    resource_limits: ModelStateResourceLimits = dataclass_field(
+        default_factory=lambda: DEFAULT_MODEL_STATE_RESOURCE_LIMITS
+    )
 
     def __post_init__(self) -> None:
         if type(self.state) is not GlobalState:
             raise ModelScalarStateAccessError("model_scalar_state_global_state_required")
+        try:
+            selected_limits = resolve_model_state_resource_limits(self.resource_limits)
+        except ValueError as exc:
+            raise ModelScalarStateAccessError("model_state_resource_limits_invalid") from exc
+        object.__setattr__(self, "resource_limits", selected_limits)
         if self.layout is None and self.agent_boolean_layout is None:
             raise ModelScalarStateAccessError("model_state_selected_layout_required")
+        resolve_model_state_capacity(
+            limits=selected_limits,
+            scalar_slot_ids=()
+            if self.layout is None
+            else tuple(slot.slot_id for slot in self.layout.slots),
+            agent_boolean_slot_ids=()
+            if self.agent_boolean_layout is None
+            else tuple(slot.slot_id for slot in self.agent_boolean_layout.slots),
+            agent_count=self.state.agents.size if self.agent_boolean_layout is not None else None,
+            scalar_schema_version="auto" if self.layout is None else self.layout.schema_version,
+            agent_boolean_schema_version=(
+                "auto"
+                if self.agent_boolean_layout is None
+                else self.agent_boolean_layout.schema_version
+            ),
+        )
         if self.layout is not None:
             _validate_carrier_shape(self.state.model_scalar_state, len(self.layout.slots))
             _validate_carrier_values(self.state.model_scalar_state)
@@ -265,9 +410,18 @@ class BoundModelState:
         return self.state.agents.size
 
 
-def empty_model_scalar_state(layout: ModelScalarStateLayout) -> ModelScalarState:
+def empty_model_scalar_state(
+    layout: ModelScalarStateLayout,
+    *,
+    limits: ModelStateResourceLimits | None = None,
+) -> ModelScalarState:
     """Create the fixed-shape absent carrier for one selected verified layout."""
 
+    resolve_model_state_capacity(
+        limits=limits,
+        scalar_slot_ids=tuple(slot.slot_id for slot in layout.slots),
+        scalar_schema_version=layout.schema_version,
+    )
     return ModelScalarState.empty(len(layout.slots))
 
 
@@ -275,11 +429,18 @@ def empty_model_agent_boolean_state(
     layout: ModelAgentBooleanStateLayout,
     *,
     n_agents: int,
+    limits: ModelStateResourceLimits | None = None,
 ) -> ModelAgentBooleanState:
     """Create an absent carrier for one selected registered Boolean layout."""
 
     if type(layout) is not ModelAgentBooleanStateLayout:
         raise ModelScalarStateAccessError("model_agent_boolean_state_layout_required")
+    resolve_model_state_capacity(
+        limits=limits,
+        agent_boolean_slot_ids=tuple(slot.slot_id for slot in layout.slots),
+        agent_count=n_agents,
+        agent_boolean_schema_version=layout.schema_version,
+    )
     return ModelAgentBooleanState.empty(len(layout.slots), n_agents)
 
 
@@ -289,6 +450,8 @@ def bind_model_state(
     selected_registry_bundle_ref: ArtifactRef,
     store: CoreJSONArtifactStore,
     slot_ids: tuple[str, ...],
+    schema_version: Literal["auto", "1.0", "2.0"] = "auto",
+    limits: ModelStateResourceLimits | None = None,
 ) -> BoundModelState:
     """Initialize model state from an empty GlobalState and a selected CAS bundle.
 
@@ -296,10 +459,17 @@ def bind_model_state(
     provide an independently asserted layout at the initialization boundary.
     """
 
+    selected_limits = resolve_model_state_capacity(
+        limits=limits,
+        scalar_slot_ids=slot_ids,
+        scalar_schema_version=schema_version,
+    ).limits
     layout = build_model_scalar_state_layout(
         store=store,
         registry_bundle_ref=selected_registry_bundle_ref,
         slot_ids=slot_ids,
+        schema_version=schema_version,
+        limits=selected_limits,
     )
     _validate_selected_layout(
         layout,
@@ -310,9 +480,11 @@ def bind_model_state(
         raise ModelScalarStateAccessError("model_scalar_state_global_state_required")
     if state.model_scalar_state is not None:
         raise ModelScalarStateAccessError("model_scalar_state_initial_binding_requires_empty_state")
-    state = state.replace(model_scalar_state=empty_model_scalar_state(layout))
+    state = state.replace(
+        model_scalar_state=empty_model_scalar_state(layout, limits=selected_limits)
+    )
     _validate_carrier_shape(state.model_scalar_state, len(layout.slots))
-    return BoundModelState(state=state, layout=layout)
+    return BoundModelState(state=state, layout=layout, resource_limits=selected_limits)
 
 
 def bind_model_agent_boolean_state(
@@ -321,6 +493,8 @@ def bind_model_agent_boolean_state(
     selected_registry_bundle_ref: ArtifactRef,
     store: CoreJSONArtifactStore,
     slot_ids: tuple[str, ...],
+    schema_version: Literal["auto", "1.0", "2.0"] = "auto",
+    limits: ModelStateResourceLimits | None = None,
 ) -> BoundModelState:
     """Attach absent per-agent Boolean slots from the exact selected registry.
 
@@ -328,12 +502,24 @@ def bind_model_agent_boolean_state(
     operation does not infer a participant identity or value from another field.
     """
 
+    existing_bound = state if type(state) is BoundModelState else None
+    selected_limits = resolve_model_state_capacity(
+        limits=(
+            limits
+            if limits is not None or existing_bound is None
+            else existing_bound.resource_limits
+        ),
+        agent_boolean_slot_ids=slot_ids,
+        agent_count=(state.state.agents.size if existing_bound is not None else state.agents.size),
+        agent_boolean_schema_version=schema_version,
+    ).limits
     layout = build_model_agent_boolean_state_layout(
         store=store,
         registry_bundle_ref=selected_registry_bundle_ref,
         slot_ids=slot_ids,
+        schema_version=schema_version,
+        limits=selected_limits,
     )
-    existing_bound = state if type(state) is BoundModelState else None
     payload_state = existing_bound.state if existing_bound is not None else state
     if type(payload_state) is not GlobalState:
         raise ModelScalarStateAccessError("model_scalar_state_global_state_required")
@@ -349,6 +535,7 @@ def bind_model_agent_boolean_state(
         model_agent_boolean_state=empty_model_agent_boolean_state(
             layout,
             n_agents=payload_state.agents.size,
+            limits=selected_limits,
         )
     )
     return BoundModelState(
@@ -357,12 +544,15 @@ def bind_model_agent_boolean_state(
         layout_ref=None if existing_bound is None else existing_bound.layout_ref,
         source_snapshot_ref=None if existing_bound is None else existing_bound.source_snapshot_ref,
         agent_boolean_layout=layout,
+        resource_limits=selected_limits,
     )
 
 
 def reattach_model_state_after_execution(
     bound_state: BoundModelState,
     executed_state: GlobalState,
+    *,
+    limits: ModelStateResourceLimits | None = None,
 ) -> BoundModelState:
     """Reattach selected layouts after checking per-agent row identity.
 
@@ -374,6 +564,26 @@ def reattach_model_state_after_execution(
 
     if type(bound_state) is not BoundModelState or type(executed_state) is not GlobalState:
         raise ModelScalarStateAccessError("model_scalar_state_execution_binding_invalid")
+    selected_limits = resolve_model_state_capacity(
+        limits=bound_state.resource_limits if limits is None else limits,
+        scalar_slot_ids=()
+        if bound_state.layout is None
+        else tuple(slot.slot_id for slot in bound_state.layout.slots),
+        agent_boolean_slot_ids=()
+        if bound_state.agent_boolean_layout is None
+        else tuple(slot.slot_id for slot in bound_state.agent_boolean_layout.slots),
+        agent_count=(
+            executed_state.agents.size if bound_state.agent_boolean_layout is not None else None
+        ),
+        scalar_schema_version="auto"
+        if bound_state.layout is None
+        else bound_state.layout.schema_version,
+        agent_boolean_schema_version=(
+            "auto"
+            if bound_state.agent_boolean_layout is None
+            else bound_state.agent_boolean_layout.schema_version
+        ),
+    ).limits
     if bound_state.layout is not None:
         _validate_carrier_shape(executed_state.model_scalar_state, len(bound_state.layout.slots))
     if bound_state.agent_boolean_layout is not None:
@@ -393,6 +603,7 @@ def reattach_model_state_after_execution(
         source_snapshot_ref=bound_state.source_snapshot_ref,
         agent_boolean_layout=bound_state.agent_boolean_layout,
         agent_boolean_layout_ref=bound_state.agent_boolean_layout_ref,
+        resource_limits=selected_limits,
     )
 
 
@@ -491,6 +702,7 @@ def write_model_scalar_state_slot(
     value: Any,
     selected_registry_bundle_ref: ArtifactRef,
     selected_layout_sha256: str,
+    limits: ModelStateResourceLimits | None = None,
 ) -> BoundModelState:
     """Return state with one finite scalar slot present and written.
 
@@ -507,6 +719,7 @@ def write_model_scalar_state_slot(
     layout = bound_state.layout
     if layout is None:
         raise ModelScalarStateAccessError("model_scalar_state_layout_required")
+    selected_limits = _resolved_bound_state_limits(bound_state, limits)
     descriptor = _slot_descriptor(layout, slot_id)
     scalar = np.asarray(value)
     if scalar.shape != () or scalar.dtype.hasobject or scalar.dtype.kind not in {"i", "u", "f"}:
@@ -531,6 +744,7 @@ def write_model_scalar_state_slot(
         source_snapshot_ref=bound_state.source_snapshot_ref,
         agent_boolean_layout=bound_state.agent_boolean_layout,
         agent_boolean_layout_ref=bound_state.agent_boolean_layout_ref,
+        resource_limits=selected_limits,
     )
 
 
@@ -576,6 +790,7 @@ def write_model_agent_boolean_state_slot(
     present: Any,
     selected_registry_bundle_ref: ArtifactRef,
     selected_layout_sha256: str,
+    limits: ModelStateResourceLimits | None = None,
 ) -> BoundModelState:
     """Return state with one explicitly supplied Boolean vector and presence map."""
 
@@ -587,6 +802,7 @@ def write_model_agent_boolean_state_slot(
     layout = bound_state.agent_boolean_layout
     if layout is None:
         raise ModelScalarStateAccessError("model_agent_boolean_state_layout_required")
+    selected_limits = _resolved_bound_state_limits(bound_state, limits)
     descriptor = _boolean_slot_descriptor(layout, slot_id)
     values_array = np.asarray(values)
     present_array = np.asarray(present)
@@ -615,6 +831,7 @@ def write_model_agent_boolean_state_slot(
         source_snapshot_ref=bound_state.source_snapshot_ref,
         agent_boolean_layout=layout,
         agent_boolean_layout_ref=bound_state.agent_boolean_layout_ref,
+        resource_limits=selected_limits,
     )
 
 
@@ -626,6 +843,7 @@ def update_model_agent_boolean_state_slot(
     value: bool,
     selected_registry_bundle_ref: ArtifactRef,
     selected_layout_sha256: str,
+    limits: ModelStateResourceLimits | None = None,
 ) -> BoundModelState:
     """Set only selected state rows and preserve other values and knowledge bits."""
 
@@ -655,7 +873,44 @@ def update_model_agent_boolean_state_slot(
         present=present,
         selected_registry_bundle_ref=selected_registry_bundle_ref,
         selected_layout_sha256=selected_layout_sha256,
+        limits=limits,
     )
+
+
+def _resolved_bound_state_limits(
+    bound_state: BoundModelState,
+    limits: ModelStateResourceLimits | None,
+) -> ModelStateResourceLimits:
+    """Revalidate the selected profile and dimensions before a carrier write."""
+
+    if type(bound_state) is not BoundModelState:
+        raise ModelScalarStateAccessError("model_scalar_state_layout_binding_required")
+    try:
+        selected = resolve_model_state_resource_limits(
+            bound_state.resource_limits if limits is None else limits
+        )
+    except ValueError as exc:
+        raise ModelScalarStateAccessError("model_state_resource_limits_invalid") from exc
+    return resolve_model_state_capacity(
+        limits=selected,
+        scalar_slot_ids=()
+        if bound_state.layout is None
+        else tuple(slot.slot_id for slot in bound_state.layout.slots),
+        agent_boolean_slot_ids=()
+        if bound_state.agent_boolean_layout is None
+        else tuple(slot.slot_id for slot in bound_state.agent_boolean_layout.slots),
+        agent_count=(
+            bound_state.agent_row_count if bound_state.agent_boolean_layout is not None else None
+        ),
+        scalar_schema_version="auto"
+        if bound_state.layout is None
+        else bound_state.layout.schema_version,
+        agent_boolean_schema_version=(
+            "auto"
+            if bound_state.agent_boolean_layout is None
+            else bound_state.agent_boolean_layout.schema_version
+        ),
+    ).limits
 
 
 def _validate_bound_context(
@@ -800,16 +1055,36 @@ def persist_model_agent_boolean_state_seed(
     store: CoreJSONArtifactStore,
     *,
     seed: ModelAgentBooleanStateSeed,
+    limits: ModelStateResourceLimits | None = None,
 ) -> ModelAgentBooleanStateSeedRef:
     """Persist one candidate seed with exact data, registry, and source lineage."""
 
-    if type(seed) is not ModelAgentBooleanStateSeed:
-        raise ModelScalarStateAccessError("model_agent_boolean_state_seed_required")
+    seed = _validated_boolean_state_seed(seed)
+    try:
+        selected_limits = resolve_model_state_resource_limits(limits)
+    except ValueError as exc:
+        raise ModelScalarStateAccessError("model_state_resource_limits_invalid") from exc
+    slot_ids = tuple(item.slot_id for item in seed.slots)
+    if len(slot_ids) > selected_limits.max_seed_slots:
+        raise ModelScalarStateAccessError("model_agent_boolean_state_seed_slot_capacity_exceeded")
+    resolve_model_state_capacity(
+        limits=selected_limits,
+        agent_boolean_slot_ids=slot_ids,
+        agent_count=seed.agent_count,
+        agent_boolean_schema_version=seed.schema_version,
+    )
+    seed_nodes = 80 + sum(8 + len(slot.present_rows) + len(slot.true_rows) for slot in seed.slots)
+    if seed_nodes > selected_limits.max_seed_json_nodes:
+        raise ModelScalarStateAccessError("model_agent_boolean_state_seed_node_capacity_exceeded")
     build_model_agent_boolean_state_layout(
         store=store,
         registry_bundle_ref=seed.registry_bundle_ref,
-        slot_ids=tuple(item.slot_id for item in seed.slots),
+        slot_ids=slot_ids,
+        schema_version=seed.schema_version,
+        limits=selected_limits,
     )
+    if len(seed.model_dump_json().encode("utf-8")) > selected_limits.max_seed_payload_bytes:
+        raise ModelScalarStateAccessError("model_agent_boolean_state_seed_byte_capacity_exceeded")
     inputs = [
         input_ref_from_artifact_ref(seed.source_ref, role="source"),
         input_ref_from_artifact_ref(seed.data_snapshot_ref, role="data_snapshot"),
@@ -838,6 +1113,7 @@ def load_model_agent_boolean_state_seed(
     store: CoreJSONArtifactStore,
     *,
     seed_ref: ModelAgentBooleanStateSeedRef,
+    limits: ModelStateResourceLimits | None = None,
 ) -> ModelAgentBooleanStateSeed:
     """Reopen a seed only when its CAS identity and complete lineage match."""
 
@@ -847,13 +1123,32 @@ def load_model_agent_boolean_state_seed(
     ):
         raise ModelScalarStateAccessError("model_agent_boolean_state_seed_selected_ref_required")
     try:
-        manifest = store.get_manifest(seed_ref)
-        payload = load_core_json_artifact(store, seed_ref)
-        seed = ModelAgentBooleanStateSeed.model_validate_json(
-            json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        selected_limits = resolve_model_state_resource_limits(limits)
+    except ValueError as exc:
+        raise ModelScalarStateAccessError("model_state_resource_limits_invalid") from exc
+    try:
+        bounded_seed = read_core_json_artifact_bounded(
+            store,
+            ArtifactRef.model_validate(seed_ref.model_dump(mode="python")),
+            limits=CoreJsonReadLimits(
+                max_bytes=selected_limits.max_seed_payload_bytes,
+                max_depth=32,
+                max_elements=selected_limits.max_seed_json_nodes,
+                max_manifest_bytes=selected_limits.max_manifest_bytes,
+            ),
         )
+        manifest = bounded_seed.manifest
+        seed = ModelAgentBooleanStateSeed.model_validate_json(bounded_seed.raw_payload_bytes)
     except Exception as exc:
         raise ModelScalarStateAccessError("model_agent_boolean_state_seed_unavailable") from exc
+    if len(seed.slots) > selected_limits.max_seed_slots:
+        raise ModelScalarStateAccessError("model_agent_boolean_state_seed_slot_capacity_exceeded")
+    resolve_model_state_capacity(
+        limits=selected_limits,
+        agent_boolean_slot_ids=tuple(slot.slot_id for slot in seed.slots),
+        agent_count=seed.agent_count,
+        agent_boolean_schema_version=seed.schema_version,
+    )
     expected_inputs = [
         input_ref_from_artifact_ref(seed.source_ref, role="source"),
         input_ref_from_artifact_ref(seed.data_snapshot_ref, role="data_snapshot"),
@@ -863,12 +1158,24 @@ def load_model_agent_boolean_state_seed(
         manifest.kind != "foundry.model_agent_boolean_state_seed"
         or manifest.media_type != "application/json"
         or manifest.artifact_schema
-        != SchemaInfo(name="polisyos.core.ModelAgentBooleanStateSeed", version="1.0")
+        != SchemaInfo(name="polisyos.core.ModelAgentBooleanStateSeed", version=seed.schema_version)
         or manifest.inputs != expected_inputs
         or str(seed_ref.artifact_id) != str(manifest.artifact_id)
         or artifact_manifest_profile_sha256(manifest) != seed_ref.manifest_profile_sha256
+        or bounded_seed.effective_ref.artifact_id != seed_ref.artifact_id
+        or bounded_seed.effective_ref.kind != seed_ref.kind
+        or bounded_seed.effective_ref.media_type != seed_ref.media_type
+        or bounded_seed.effective_ref.manifest_profile_sha256 != seed_ref.manifest_profile_sha256
+        or not bounded_seed.payload_integrity_verified
     ):
         raise ModelScalarStateAccessError("model_agent_boolean_state_seed_lineage_mismatch")
+    build_model_agent_boolean_state_layout(
+        store=store,
+        registry_bundle_ref=seed.registry_bundle_ref,
+        slot_ids=tuple(slot.slot_id for slot in seed.slots),
+        schema_version=seed.schema_version,
+        limits=selected_limits,
+    )
     return seed
 
 
@@ -878,6 +1185,7 @@ def seed_model_agent_boolean_state(
     seed: ModelAgentBooleanStateSeed,
     selected_data_snapshot_ref: ArtifactRef,
     selected_base: GlobalState,
+    limits: ModelStateResourceLimits | None = None,
 ) -> BoundModelState:
     """Apply row positions only to the population selected by the input-binding owner.
 
@@ -885,6 +1193,7 @@ def seed_model_agent_boolean_state(
     The selected base is its materialized Foundry population. Its snapshot
     reference is a distinct artifact and cannot stand in for the data ref.
     """
+    seed = _validated_boolean_state_seed(seed)
     if artifact_ref_identity_key(seed.data_snapshot_ref) != artifact_ref_identity_key(
         selected_data_snapshot_ref
     ):
@@ -894,6 +1203,17 @@ def seed_model_agent_boolean_state(
     layout = bound_state.agent_boolean_layout
     if layout is None:
         raise ModelScalarStateAccessError("model_agent_boolean_state_layout_required")
+    selected_limits = _resolved_bound_state_limits(bound_state, limits)
+    if len(seed.slots) > selected_limits.max_seed_slots:
+        raise ModelScalarStateAccessError("model_agent_boolean_state_seed_slot_capacity_exceeded")
+    if seed.schema_version != layout.schema_version:
+        raise ModelScalarStateAccessError("model_agent_boolean_state_seed_layout_version_mismatch")
+    resolve_model_state_capacity(
+        limits=selected_limits,
+        agent_boolean_slot_ids=tuple(slot.slot_id for slot in layout.slots),
+        agent_count=bound_state.agent_row_count,
+        agent_boolean_schema_version=layout.schema_version,
+    )
     if seed.agent_count != bound_state.agent_row_count:
         raise ModelScalarStateAccessError("model_agent_boolean_state_seed_row_count_mismatch")
     if artifact_ref_identity_key(seed.registry_bundle_ref) != artifact_ref_identity_key(
@@ -915,8 +1235,20 @@ def seed_model_agent_boolean_state(
             present=present,
             selected_registry_bundle_ref=layout.registry_bundle_ref,
             selected_layout_sha256=layout.layout_sha256,
+            limits=selected_limits,
         )
     return seeded
+
+
+def _validated_boolean_state_seed(seed: object) -> ModelAgentBooleanStateSeed:
+    """Revalidate candidate seeds, including bypassed Pydantic copies."""
+
+    if type(seed) is not ModelAgentBooleanStateSeed:
+        raise ModelScalarStateAccessError("model_agent_boolean_state_seed_required")
+    try:
+        return ModelAgentBooleanStateSeed.model_validate(seed.model_dump(mode="python"))
+    except Exception as exc:
+        raise ModelScalarStateAccessError("model_agent_boolean_state_seed_invalid") from exc
 
 
 def _slot_descriptor(layout: ModelScalarStateLayout, slot_id: str):

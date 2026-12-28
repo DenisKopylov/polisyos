@@ -37,6 +37,9 @@ _MODULE_SYMBOLS: dict[str, tuple[str, ...]] = {
         "MAX_PARALLEL_MODELS",
         "NL_RESOURCE_EDITION_APPROVED_V2",
         "NL_RESOURCE_EDITION_V1",
+        "DEFAULT_MODEL_STATE_RESOURCE_LIMITS",
+        "ModelStateResourceLimits",
+        "resolve_model_state_resource_limits",
         "ResolvedLimit",
         "next_window",
         "resolve_constraint_store_capacity",
@@ -335,6 +338,7 @@ _MODULE_SYMBOLS: dict[str, tuple[str, ...]] = {
     ),
     ".execution_plan": (
         "BudgetSpec",
+        "DEFAULT_ITERATION_RESUME_PAGE_SIZE",
         "EvaluatorReport",
         "EvaluatorReportRef",
         "EvaluatorScores",
@@ -345,6 +349,9 @@ _MODULE_SYMBOLS: dict[str, tuple[str, ...]] = {
         "GraphIdentificationOutcome",
         "GovernanceConstraint",
         "IterationLifecycleState",
+        "IterationResumePage",
+        "IterationResumePageCursor",
+        "IterationResumeReadProfile",
         "IterationState",
         "IterationStateRef",
         "MethodCatalogEntry",
@@ -1490,6 +1497,7 @@ if TYPE_CHECKING:
         verify_l5_candidate_scope_assumption,
     )
     from .execution_plan import (
+        DEFAULT_ITERATION_RESUME_PAGE_SIZE,
         BudgetSpec,
         EvaluatorReport,
         EvaluatorReportRef,
@@ -1501,6 +1509,9 @@ if TYPE_CHECKING:
         GovernanceConstraint,
         GraphIdentificationOutcome,
         IterationLifecycleState,
+        IterationResumePage,
+        IterationResumePageCursor,
+        IterationResumeReadProfile,
         IterationState,
         IterationStateRef,
         MethodCatalogEntry,
@@ -1805,6 +1816,9 @@ if TYPE_CHECKING:
         CONSTRAINT_STORE_CAPACITY_UNIT as CONSTRAINT_STORE_CAPACITY_UNIT,
     )
     from .resource_policy import (
+        DEFAULT_MODEL_STATE_RESOURCE_LIMITS as DEFAULT_MODEL_STATE_RESOURCE_LIMITS,
+    )
+    from .resource_policy import (
         EFFECTIVE_INDEPENDENCE_PAIR_DETAILS as EFFECTIVE_INDEPENDENCE_PAIR_DETAILS,
     )
     from .resource_policy import JSON_SAFE_INTEGER_MAX as JSON_SAFE_INTEGER_MAX
@@ -1818,6 +1832,7 @@ if TYPE_CHECKING:
         NL_RESOURCE_EDITION_APPROVED_V2 as NL_RESOURCE_EDITION_APPROVED_V2,
     )
     from .resource_policy import NL_RESOURCE_EDITION_V1 as NL_RESOURCE_EDITION_V1
+    from .resource_policy import ModelStateResourceLimits as ModelStateResourceLimits
     from .resource_policy import (
         ResolvedLimit as ResolvedLimit,
     )
@@ -1829,6 +1844,9 @@ if TYPE_CHECKING:
     )
     from .resource_policy import (
         resolve_limit as resolve_limit,
+    )
+    from .resource_policy import (
+        resolve_model_state_resource_limits as resolve_model_state_resource_limits,
     )
     from .resource_policy import (
         verify_constraint_store_capacity as verify_constraint_store_capacity,
@@ -2185,6 +2203,9 @@ __all__ = [
     "MAX_PARALLEL_MODELS",
     "NL_RESOURCE_EDITION_APPROVED_V2",
     "NL_RESOURCE_EDITION_V1",
+    "DEFAULT_MODEL_STATE_RESOURCE_LIMITS",
+    "ModelStateResourceLimits",
+    "resolve_model_state_resource_limits",
     "ResolvedLimit",
     "next_window",
     "resolve_constraint_store_capacity",
@@ -2532,6 +2553,7 @@ __all__ = [
     "ExecuteResult",
     "ExecutionPlan",
     "ExecutionPlanRef",
+    "DEFAULT_ITERATION_RESUME_PAGE_SIZE",
     "ExecutionProfile",
     "ExpectedOutputSpec",
     "GraphIdentificationOutcome",
@@ -2591,6 +2613,9 @@ __all__ = [
     "InstitutionalAuthorityAbsenceView",
     "IssueSeverity",
     "IterationLifecycleState",
+    "IterationResumePage",
+    "IterationResumePageCursor",
+    "IterationResumeReadProfile",
     "IterationState",
     "IterationStateRef",
     "JudgeVerdictRef",

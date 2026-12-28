@@ -12,11 +12,13 @@ from polisyos.core.contracts import (
     CONSTRAINT_STORE_CAPACITY_DEFAULT,
     CONSTRAINT_STORE_CAPACITY_DEFAULT_OWNER,
     CONSTRAINT_STORE_CAPACITY_PROFILE_VERSION,
+    DEFAULT_ITERATION_RESUME_PAGE_SIZE,
     JSON_SAFE_INTEGER_MAX,
     MAX_NL_ITERATIONS,
     MAX_PARALLEL_MODELS,
     NL_RESOURCE_EDITION_APPROVED_V2,
     NL_RESOURCE_EDITION_V1,
+    IterationResumeReadProfile,
     ResolvedLimit,
     resolve_constraint_store_capacity,
     resolve_limit,
@@ -30,6 +32,8 @@ _BODY_SETTING = "POLISYOS_RUNTIME_AUTHZ_MAX_BODY_BYTES"
 _NL_EDITION_SETTING = "POLISYOS_RUNTIME_NL_LIMIT_EDITION"
 _NL_APPROVED_ITERATIONS_SETTING = "POLISYOS_RUNTIME_NL_APPROVED_MAX_ITERATIONS"
 _NL_APPROVED_PARALLEL_SETTING = "POLISYOS_RUNTIME_NL_APPROVED_MAX_PARALLEL_MODELS"
+_NL_RESUME_HISTORY_WINDOW_SETTING = "POLISYOS_RUNTIME_NL_RESUME_HISTORY_WINDOW"
+_NL_RESUME_PAGE_SIZE_SETTING = "POLISYOS_RUNTIME_NL_RESUME_PAGE_SIZE"
 _CONSTRAINT_STORE_CAPACITY_SETTING = "POLISYOS_RUNTIME_CONSTRAINT_STORE_MAX_RECORDS"
 
 
@@ -280,6 +284,16 @@ def nl_execution_limits(max_iterations: int, max_parallel_models: int) -> tuple[
     if iterations.effective is None or parallel.effective is None:
         raise ValueError("unknown NL capacity")
     return iterations.effective, parallel.effective
+
+
+def nl_resume_audit_read_profile() -> IterationResumeReadProfile:
+    """Resolve the separately configured local audit-read window and page size."""
+    history_window_size = _configured(_NL_RESUME_HISTORY_WINDOW_SETTING, 2)
+    page_size = _configured(_NL_RESUME_PAGE_SIZE_SETTING, DEFAULT_ITERATION_RESUME_PAGE_SIZE)
+    return IterationResumeReadProfile(
+        history_window_size=history_window_size,
+        page_size=page_size,
+    )
 
 
 def runtime_constraints() -> dict[str, int | str]:

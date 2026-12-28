@@ -13,6 +13,8 @@ from polisyos.core.contracts.execution_plan import (
     EvaluatorReport,
     ExecutionPlan,
     IterationDecisionRecord,
+    IterationResumePageCursor,
+    IterationResumeReadProfile,
     IterationState,
     MethodDagNode,
     PreflightReport,
@@ -33,6 +35,7 @@ from polisyos.scientist.orchestration.llm.cycle import (
     persist_preflight_report,
     persist_reproducibility_manifest,
     preflight_execution_plan,
+    read_iteration_resume_page,
 )
 
 _Y0_INSTALLED = importlib.util.find_spec("y0") is not None
@@ -555,6 +558,295 @@ def test_iteration_history_survives_windowed_resume_on_another_executor(
         )
         assert lost_source.status == "limited"
         assert evaluator_refs[0] in lost_source.missing_decision_refs
+
+
+def test_large_resume_projection_pages_history_and_preserves_early_objections(tmp_path) -> None:
+    store_root = tmp_path / "large-iteration-history"
+    writer = FileSystemCAS(store_root)
+    run_id = "run_large_dialog_projection"
+    turns = 20
+    objective = "c" * 64
+    original_iterations = resolve_limit(
+        operation="nl.iterations",
+        unit="iterations",
+        constraints={"deployment": turns, "protocol": 64},
+        requested=turns + 2,
+    )
+    original_parallel = resolve_limit(
+        operation="nl.parallel",
+        unit="models",
+        constraints={"deployment": 4, "protocol": 64},
+        requested=2,
+    )
+    refreshed_iterations = resolve_limit(
+        operation="nl.iterations",
+        unit="iterations",
+        constraints={"deployment": turns + 2, "protocol": 64},
+        requested=turns + 2,
+    )
+    refreshed_parallel = resolve_limit(
+        operation="nl.parallel",
+        unit="models",
+        constraints={"deployment": 6, "protocol": 64},
+        requested=4,
+    )
+    decisions: list[IterationDecisionRecord] = []
+    report_refs = []
+    for turn in range(1, turns + 1):
+        objections = (
+            [
+                EvaluatorObjection(
+                    objection_id=("early-blocker" if turn == 1 else f"objection-{turn}"),
+                    category="evidence_gap",
+                    severity="blocker" if turn == 1 else "warning",
+                    message=f"Review retained finding from iteration {turn}.",
+                    location=f"policy.claims[{turn - 1}]",
+                )
+            ]
+            if turn <= 9
+            else []
+        )
+        report = EvaluatorReport(
+            schema_version="1.1",
+            run_id=run_id,
+            iteration=turn,
+            objective_fingerprint=objective,
+            verdict="REPLAN_METHOD",
+            reasons=[f"issue_count:{len(objections)}"],
+            objections=objections,
+        )
+        report_ref = persist_evaluator_report(writer, report)
+        report_refs.append(report_ref)
+        decisions.append(
+            IterationDecisionRecord(
+                iteration=turn,
+                evaluator_report_ref=report_ref,
+                verdict="REPLAN_METHOD",
+                issue_count=len(objections),
+                objection_ids=[item.objection_id for item in objections],
+                disposition="iteration_limit_reached" if turn == turns else "replan_required",
+            )
+        )
+    final_state = IterationState(
+        run_id=run_id,
+        iteration=turns,
+        lifecycle_state="stopped_iteration_limit",
+        stop_reason="iteration_limit",
+        last_verdict="REPLAN_METHOD",
+        evaluator_report_ref=report_refs[-1],
+        decision_history=decisions,
+        objective_fingerprint=objective,
+        requested_max_iterations=turns + 2,
+        plan_max_iterations=turns + 2,
+        effective_max_iterations=turns,
+        requested_max_parallel_models=2,
+        effective_max_parallel_models=2,
+        iteration_limit_profile=original_iterations,
+        parallel_models_limit_profile=original_parallel,
+        resume_iteration=turns + 1,
+    )
+    state_ref = persist_iteration_state(writer, final_state)
+    read_profile = IterationResumeReadProfile(history_window_size=2, page_size=4)
+    late_blob, _late_manifest = writer._paths(report_refs[-1].artifact_id)
+    late_report_bytes = late_blob.read_bytes()
+    late_blob.unlink()
+
+    projected = load_iteration_resume_assessment(
+        FileSystemCAS(store_root),
+        state_ref,
+        current_objective_fingerprint=objective,
+        trusted_original_iteration_limit_profile=original_iterations,
+        trusted_original_parallel_models_limit_profile=original_parallel,
+        refreshed_iteration_limit_profile=refreshed_iterations,
+        refreshed_parallel_models_limit_profile=refreshed_parallel,
+        history_window_size=read_profile.history_window_size,
+        history_page_size=read_profile.page_size,
+        history_read_profile=read_profile,
+    )
+
+    assert projected.status == "limited"
+    assert projected.selected_state_ref == state_ref
+    assert projected.history_source_scan_complete is True
+    assert projected.outstanding_objections_sources_complete is False
+    assert projected.missing_decision_refs == [report_refs[-1]]
+    assert projected.missing_decision_refs_total == 1
+    assert projected.decision_history_total == turns
+    assert len(projected.recovered_decision_history) == 4
+    assert projected.decision_history_remaining == turns - 4
+    assert projected.outstanding_objections[0].objection.objection_id == "early-blocker"
+    assert projected.outstanding_objections_verified_total == 9
+    assert projected.outstanding_objections_remaining == 5
+    assert projected.earlier_unresolved_objections_verified_total == 9
+    assert projected.earlier_unresolved_objections_possible is True
+    assert projected.earlier_objection_sources_complete is True
+    assert projected.outstanding_objections_continuation is not None
+    assert projected.decision_history_continuation is not None
+    assert (
+        projected.decision_history_continuation.reader
+        == "polisyos.scientist.orchestration.llm.cycle.read_iteration_resume_page.v1"
+    )
+
+    all_decisions = list(projected.recovered_decision_history)
+    cursor = projected.decision_history_continuation
+    while cursor is not None:
+        page = read_iteration_resume_page(
+            FileSystemCAS(store_root),
+            cursor,
+            current_objective_fingerprint=objective,
+            current_read_profile=read_profile,
+        )
+        assert page.purpose == "read_only_history"
+        assert not hasattr(page, "status")
+        all_decisions.extend(page.decision_history)
+        cursor = page.next_cursor
+    assert [item.iteration for item in all_decisions] == list(range(1, turns + 1))
+
+    visible_objections = list(projected.outstanding_objections)
+    cursor = projected.outstanding_objections_continuation
+    while cursor is not None:
+        page = read_iteration_resume_page(
+            FileSystemCAS(store_root),
+            cursor,
+            current_objective_fingerprint=objective,
+            current_read_profile=read_profile,
+        )
+        assert page.all_report_sources_available is False
+        visible_objections.extend(page.outstanding_objections)
+        cursor = page.next_cursor
+    assert len(visible_objections) == 9
+    assert visible_objections[0].objection.objection_id == "early-blocker"
+
+    assert projected.decision_history_continuation is not None
+    with pytest.raises(ValueError, match="iteration_resume_page_current_objective_changed"):
+        read_iteration_resume_page(
+            FileSystemCAS(store_root),
+            projected.decision_history_continuation,
+            current_objective_fingerprint="d" * 64,
+            current_read_profile=read_profile,
+        )
+
+    oversized_cursor = projected.decision_history_continuation.model_copy(
+        update={"page_size": read_profile.page_size + 1}
+    )
+    with pytest.raises(ValueError, match="iteration_resume_page_read_profile_changed"):
+        read_iteration_resume_page(
+            FileSystemCAS(store_root),
+            oversized_cursor,
+            current_objective_fingerprint=objective,
+            current_read_profile=read_profile,
+        )
+
+    late_blob.write_bytes(late_report_bytes)
+    with pytest.raises(ValueError, match="iteration_resume_page_history_snapshot_changed"):
+        read_iteration_resume_page(
+            FileSystemCAS(store_root),
+            projected.decision_history_continuation,
+            current_objective_fingerprint=objective,
+            current_read_profile=read_profile,
+        )
+
+    wide_window_profile = IterationResumeReadProfile(history_window_size=70, page_size=4)
+    wide_window_projection = load_iteration_resume_assessment(
+        FileSystemCAS(store_root),
+        state_ref,
+        current_objective_fingerprint=objective,
+        trusted_original_iteration_limit_profile=original_iterations,
+        trusted_original_parallel_models_limit_profile=original_parallel,
+        refreshed_iteration_limit_profile=refreshed_iterations,
+        refreshed_parallel_models_limit_profile=refreshed_parallel,
+        history_window_size=wide_window_profile.history_window_size,
+        history_page_size=wide_window_profile.page_size,
+        history_read_profile=wide_window_profile,
+    )
+    assert wide_window_projection.history_page_size == 4
+    assert len(wide_window_projection.working_context) == turns
+
+    wide_page_profile = IterationResumeReadProfile(history_window_size=2, page_size=70)
+    wide_page_projection = load_iteration_resume_assessment(
+        FileSystemCAS(store_root),
+        state_ref,
+        current_objective_fingerprint=objective,
+        trusted_original_iteration_limit_profile=original_iterations,
+        trusted_original_parallel_models_limit_profile=original_parallel,
+        refreshed_iteration_limit_profile=refreshed_iterations,
+        refreshed_parallel_models_limit_profile=refreshed_parallel,
+        history_window_size=wide_page_profile.history_window_size,
+        history_page_size=wide_page_profile.page_size,
+        history_read_profile=wide_page_profile,
+    )
+    assert wide_page_projection.history_page_size == 70
+    wide_page_cursor = IterationResumePageCursor(
+        run_id=run_id,
+        selected_state_ref=state_ref,
+        current_objective_fingerprint=objective,
+        source_objective_fingerprint=objective,
+        history_snapshot_fingerprint=wide_page_projection.history_snapshot_fingerprint,
+        read_profile_fingerprint=wide_page_projection.read_profile_fingerprint,
+        collection="decision_history",
+        offset=0,
+        page_size=wide_page_profile.page_size,
+    )
+    wide_page = read_iteration_resume_page(
+        FileSystemCAS(store_root),
+        wide_page_cursor,
+        current_objective_fingerprint=objective,
+        current_read_profile=wide_page_profile,
+    )
+    assert len(wide_page.decision_history) == turns
+    assert wide_page.next_cursor is None
+
+    narrow_profile = IterationResumeReadProfile(history_window_size=2, page_size=3)
+    with pytest.raises(ValueError, match="iteration_resume_page_read_profile_changed"):
+        read_iteration_resume_page(
+            FileSystemCAS(store_root),
+            projected.decision_history_continuation,
+            current_objective_fingerprint=objective,
+            current_read_profile=narrow_profile,
+        )
+
+    damaged_decisions = list(final_state.decision_history)
+    damaged_decisions[0] = damaged_decisions[0].model_copy(
+        update={"objection_ids": [], "issue_count": 0}
+    )
+    damaged_state_ref = persist_iteration_state(
+        FileSystemCAS(store_root),
+        final_state.model_copy(update={"decision_history": damaged_decisions}),
+    )
+    damaged_projection = load_iteration_resume_assessment(
+        FileSystemCAS(store_root),
+        damaged_state_ref,
+        current_objective_fingerprint=objective,
+        trusted_original_iteration_limit_profile=original_iterations,
+        trusted_original_parallel_models_limit_profile=original_parallel,
+        refreshed_iteration_limit_profile=refreshed_iterations,
+        refreshed_parallel_models_limit_profile=refreshed_parallel,
+        history_window_size=read_profile.history_window_size,
+        history_page_size=read_profile.page_size,
+        history_read_profile=read_profile,
+    )
+    assert damaged_projection.status == "limited"
+    assert damaged_projection.earlier_unresolved_objections_possible is True
+    assert damaged_projection.earlier_objection_sources_complete is False
+    assert damaged_projection.missing_decision_refs_total == 1
+    damaged_summary = damaged_projection.model_dump(
+        mode="json",
+        exclude={
+            "recovered_decision_history",
+            "working_context",
+            "outstanding_objections",
+            "missing_decision_refs",
+            "selected_state_ref",
+            "source_objective_fingerprint",
+            "history_snapshot_fingerprint",
+            "read_profile_fingerprint",
+            "decision_history_continuation",
+            "outstanding_objections_continuation",
+            "missing_decision_refs_continuation",
+        },
+    )
+    assert damaged_summary["status"] == "limited"
+    assert damaged_summary["earlier_unresolved_objections_possible"] is True
+    assert damaged_summary["earlier_objection_sources_complete"] is False
 
 
 def test_preflight_returns_structured_diagnostics_for_cycle_and_missing_methods() -> None:

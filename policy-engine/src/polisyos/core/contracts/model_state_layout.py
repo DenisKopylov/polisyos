@@ -74,15 +74,17 @@ class ModelScalarStateLayout(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    schema_version: Literal["1.0"] = "1.0"
+    schema_version: Literal["1.0", "2.0"] = "1.0"
     registry_bundle_ref: ArtifactRef
-    slots: tuple[ModelScalarStateSlot, ...] = Field(min_length=1, max_length=256)
+    slots: tuple[ModelScalarStateSlot, ...] = Field(min_length=1)
     layout_sha256: str = Field(pattern=_SHA256.pattern, strict=True)
 
     @model_validator(mode="after")
     def validate_selected_layout(self) -> ModelScalarStateLayout:
         """Require exact selected identity, canonical ordering, and a complete digest."""
 
+        if self.schema_version == "1.0" and len(self.slots) > 256:
+            raise ValueError("model_scalar_state_layout_v1_slot_limit_exceeded")
         if self.registry_bundle_ref.manifest_profile_sha256 is None:
             raise ValueError("model_scalar_state_registry_bundle_profile_required")
         if (
@@ -101,6 +103,7 @@ class ModelScalarStateLayout(BaseModel):
         expected = model_scalar_state_layout_digest(
             registry_bundle_ref=self.registry_bundle_ref,
             slots=self.slots,
+            schema_version=self.schema_version,
         )
         if self.layout_sha256 != expected:
             raise ValueError("model_scalar_state_layout_digest_mismatch")
@@ -119,11 +122,12 @@ def model_scalar_state_layout_digest(
     *,
     registry_bundle_ref: ArtifactRef,
     slots: tuple[ModelScalarStateSlot, ...],
+    schema_version: Literal["1.0", "2.0"] = "1.0",
 ) -> str:
     """Hash the complete selected registry reference and slot-to-index mapping."""
 
     payload = {
-        "schema_version": "1.0",
+        "schema_version": schema_version,
         "registry_bundle_ref": {
             "artifact_id": str(registry_bundle_ref.artifact_id),
             "kind": registry_bundle_ref.kind,
@@ -197,15 +201,17 @@ class ModelAgentBooleanStateLayout(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    schema_version: Literal["1.0"] = "1.0"
+    schema_version: Literal["1.0", "2.0"] = "1.0"
     registry_bundle_ref: ArtifactRef
-    slots: tuple[ModelAgentBooleanStateSlot, ...] = Field(min_length=1, max_length=256)
+    slots: tuple[ModelAgentBooleanStateSlot, ...] = Field(min_length=1)
     layout_sha256: str = Field(pattern=_SHA256.pattern, strict=True)
 
     @model_validator(mode="after")
     def validate_selected_layout(self) -> ModelAgentBooleanStateLayout:
         """Require exact selected identity, canonical order, and complete digest."""
 
+        if self.schema_version == "1.0" and len(self.slots) > 256:
+            raise ValueError("model_agent_boolean_state_layout_v1_slot_limit_exceeded")
         if self.registry_bundle_ref.manifest_profile_sha256 is None:
             raise ValueError("model_agent_boolean_state_registry_bundle_profile_required")
         if (
@@ -224,6 +230,7 @@ class ModelAgentBooleanStateLayout(BaseModel):
         expected = model_agent_boolean_state_layout_digest(
             registry_bundle_ref=self.registry_bundle_ref,
             slots=self.slots,
+            schema_version=self.schema_version,
         )
         if self.layout_sha256 != expected:
             raise ValueError("model_agent_boolean_state_layout_digest_mismatch")
@@ -242,11 +249,12 @@ def model_agent_boolean_state_layout_digest(
     *,
     registry_bundle_ref: ArtifactRef,
     slots: tuple[ModelAgentBooleanStateSlot, ...],
+    schema_version: Literal["1.0", "2.0"] = "1.0",
 ) -> str:
     """Hash selected registry identity and slot-to-index mapping."""
 
     payload = {
-        "schema_version": "1.0",
+        "schema_version": schema_version,
         "registry_bundle_ref": {
             "artifact_id": str(registry_bundle_ref.artifact_id),
             "kind": registry_bundle_ref.kind,
@@ -297,7 +305,7 @@ class ModelAgentBooleanStateSeed(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    schema_version: Literal["1.0"] = "1.0"
+    schema_version: Literal["1.0", "2.0"] = "1.0"
     authority_status: Literal["candidate_unverified"] = "candidate_unverified"
     registry_bundle_ref: ArtifactRef
     data_snapshot_ref: ArtifactRef
@@ -305,12 +313,14 @@ class ModelAgentBooleanStateSeed(BaseModel):
     agent_count: int = Field(ge=1, strict=True)
     valid_time_scope: str = Field(min_length=1, strict=True)
     tx_time_scope: str = Field(min_length=1, strict=True)
-    slots: tuple[ModelAgentBooleanStateSeedSlot, ...] = Field(min_length=1, max_length=256)
+    slots: tuple[ModelAgentBooleanStateSeedSlot, ...] = Field(min_length=1)
 
     @model_validator(mode="after")
     def validate_selected_seed(self) -> ModelAgentBooleanStateSeed:
         """Bind the synthetic seed to exact selected source views and row count."""
 
+        if self.schema_version == "1.0" and len(self.slots) > 256:
+            raise ValueError("model_agent_boolean_state_seed_v1_slot_limit_exceeded")
         refs = (self.registry_bundle_ref, self.data_snapshot_ref, self.source_ref)
         if any(ref.manifest_profile_sha256 is None for ref in refs):
             raise ValueError("model_agent_boolean_state_seed_selected_refs_required")

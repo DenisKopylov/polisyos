@@ -15,7 +15,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
-from typing import Literal, Protocol, TypeVar, cast
+from typing import TYPE_CHECKING, Literal, Protocol, TypeVar, cast
 
 import numpy as np
 from pydantic import BaseModel
@@ -53,6 +53,7 @@ from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts import (
     DataSnapshot,
     DataSnapshotOwnerBound,
+    ModelStateResourceLimits,
     ProgramGraphInputInvocation,
     UncertaintyEnvelopeRef,
     data_snapshot_manifest_inputs_match,
@@ -177,6 +178,9 @@ from polisyos.ir.governance import ORDERED_POLICY_SPEC_SCHEMA_VERSION
 from polisyos.ir.trinity import load_trinity_bundle_artifact
 
 _ModelT = TypeVar("_ModelT", bound=BaseModel)
+
+if TYPE_CHECKING:
+    from polisyos.foundry.model_state_slots import BoundModelState
 type _ProfiledExecutionReader = ArtifactStore | _VerifiableCoreJSONArtifactProfileReader
 
 
@@ -790,6 +794,7 @@ def _admit_execution_source(
     *,
     read_session: _BoundedExecutionSourceReadSession | None = None,
     allow_semantic_horizon_step: bool = False,
+    limits: ModelStateResourceLimits | None = None,
 ) -> ExecutionSourceAdmission:
     """Admit a result's explicit source mode and, when selected, its exact basis.
 
@@ -1555,10 +1560,12 @@ def _admit_execution_source(
         # budget as input replay. Never reopen them on the unrestricted store.
         with read_session.semantic_input_view() as poststate_store:
             _verify_semantic_horizon_poststate(
-                poststate_store, basis, simulation_result, state_delta_ref
+                poststate_store, basis, simulation_result, state_delta_ref, limits=limits
             )
     elif semantic_step is not None or model_state_profile or feedback_basis:
-        _verify_semantic_horizon_poststate(store, basis, simulation_result, state_delta_ref)
+        _verify_semantic_horizon_poststate(
+            store, basis, simulation_result, state_delta_ref, limits=limits
+        )
 
     expected_inventory = _execution_input_basis_inventory(store, basis, read_session=read_session)
     if _execution_input_inventory_key(basis_manifest.inputs) != _execution_input_inventory_key(
@@ -1577,6 +1584,7 @@ def _admit_execution_source(
             simulation_result=simulation_result,
             basis_ref=basis_ref,
             basis=basis,
+            limits=limits,
         )
         semantic_input_limitation_codes = tuple(
             sorted({*(semantic_input_limitation_codes or ()), *feedback_limits})
@@ -1622,6 +1630,7 @@ def _reconcile_feedback_execution_source(
     simulation_result: SimulationResult,
     basis_ref: FoundryExecutionInputBasisRef,
     basis: FoundryExecutionInputBasis,
+    limits: ModelStateResourceLimits | None = None,
 ) -> tuple[str, ...]:
     """Reopen the actual final feedback call without recursive source admission."""
     from polisyos.foundry.execute._internal.snapshots import state_snapshot_value_projection
@@ -1737,6 +1746,7 @@ def _reconcile_feedback_execution_source(
         core_store,
         snapshot_ref=basis.base_state_snapshot_ref,
         registry_bundle_ref=basis.runtime_registry_ref,
+        limits=limits,
     )
     if model_context is not None:
         raise ValueError("foundry_model_state_feedback_basis_not_established")
@@ -1748,7 +1758,9 @@ def _reconcile_feedback_execution_source(
     if simulation_result.state_snapshot_ref is None:
         raise ValueError("execution_source_feedback_final_state_missing")
     actual_poststate = load_state_snapshot(
-        core_store, snapshot_ref=simulation_result.state_snapshot_ref
+        core_store,
+        snapshot_ref=simulation_result.state_snapshot_ref,
+        limits=limits,
     )
     metrics = _read_typed_model(Metrics, store, simulation_result.metrics_ref, read_session=None)
     actual_feedback_state = extract_feedback_state(
@@ -2173,6 +2185,7 @@ def load_stored_selected_method_input_occurrences(
     *,
     historical_execution_ref: ArtifactRef,
     input_bindings_ref: ArtifactRef,
+    limits: ModelStateResourceLimits | None = None,
 ) -> tuple[MethodExecutionOccurrence, ...]:
     """Open a selected execution's stored call facts without live ABI lookup.
 
@@ -2180,6 +2193,12 @@ def load_stored_selected_method_input_occurrences(
     execution admission or a reconstruction of the old full method signature.
     Source semantics and physical selected values remain the binding owner's
     separate replay; no call to ``admit_execution_source`` is made here.
+
+    Args:
+        store: Profiled reader for the selected execution artifacts.
+        historical_execution_ref: Exact persisted execution to inspect.
+        input_bindings_ref: The input bindings selected by the consumer.
+        limits: Optional resource profile for feedback state replay.
     """
     result_ref = SimulationResultRef.model_validate(
         historical_execution_ref.model_dump(mode="python")
@@ -2203,6 +2222,7 @@ def load_stored_selected_method_input_occurrences(
             simulation_result=result,
             basis_ref=basis_ref,
             basis=basis,
+            limits=limits,
         )
     if (
         _execution_ref_key(basis.input_bindings_ref) != _execution_ref_key(input_bindings_ref)
@@ -2278,14 +2298,21 @@ def load_stored_selected_method_input_occurrences(
 def admit_execution_source(
     store: ArtifactStore,
     simulation_result_ref: SimulationResultRef,
+    *,
+    limits: ModelStateResourceLimits | None = None,
 ) -> ExecutionSourceAdmission:
     """Recompute the selected execution-source mode and its complete CAS basis.
 
     Refusal text is the existing owner reason string; the subtype only adds a
     typed facade boundary. Only a single-step basis carries an inventory.
+
+    Args:
+        store: Artifact reader for the persisted execution source.
+        simulation_result_ref: Exact result to admit.
+        limits: Optional resource profile for selected state snapshot reads.
     """
     try:
-        return _admit_execution_source(store, simulation_result_ref)
+        return _admit_execution_source(store, simulation_result_ref, limits=limits)
     except ExecutionSourceAdmissionRefusal:
         raise
     except ValueError as exc:
@@ -2327,6 +2354,7 @@ def _load_execution_base_state(
     *,
     snapshot_ref: StateSnapshotRef,
     registry_bundle_ref: ArtifactRef,
+    limits: ModelStateResourceLimits | None = None,
 ) -> tuple[GlobalState, ModelStatePatchContext | None]:
     """Open the actual selected base with its format's canonical state owner."""
     if _is_model_state_snapshot_manifest(store.get_manifest(snapshot_ref)):
@@ -2334,9 +2362,12 @@ def _load_execution_base_state(
             store=store,
             base_ref=snapshot_ref,
             registry_bundle_ref=registry_bundle_ref,
+            limits=limits,
         )
         return context.bound_state.state, context
-    return load_state_snapshot(store, snapshot_ref=snapshot_ref), None
+    if limits is None:
+        return load_state_snapshot(store, snapshot_ref=snapshot_ref), None
+    return load_state_snapshot(store, snapshot_ref=snapshot_ref, limits=limits), None
 
 
 def _verify_semantic_horizon_poststate(
@@ -2344,6 +2375,8 @@ def _verify_semantic_horizon_poststate(
     basis: FoundryExecutionInputBasis,
     result: SimulationResult,
     delta_ref: ArtifactRef,
+    *,
+    limits: ModelStateResourceLimits | None = None,
 ) -> None:
     from polisyos.foundry.execute._internal.snapshots import _flatten_state
 
@@ -2357,7 +2390,6 @@ def _verify_semantic_horizon_poststate(
         if feedback is not None
         else basis.base_state_snapshot_ref
     )
-    poststate = _load_model(core_store, poststate_ref, StateSnapshot)
     _require_execution_edge_ref(
         store, poststate_ref, "state_delta", delta_ref, expected_kind=StateDelta.ARTIFACT_KIND
     )
@@ -2372,7 +2404,27 @@ def _verify_semantic_horizon_poststate(
         core_store,
         snapshot_ref=base_state_ref,
         registry_bundle_ref=basis.runtime_registry_ref,
+        limits=limits,
     )
+    bounded_poststate: BoundModelState | GlobalState | None = None
+    if limits is not None:
+        if model_state_context is None:
+            bounded_poststate = load_state_snapshot(
+                core_store,
+                snapshot_ref=poststate_ref,
+                limits=limits,
+            )
+        else:
+            from polisyos.foundry.execute._internal.snapshots import (
+                load_bound_model_state_snapshot,
+            )
+
+            bounded_poststate = load_bound_model_state_snapshot(
+                core_store,
+                snapshot_ref=poststate_ref,
+                limits=model_state_context.limits,
+            )
+    poststate = _load_model(core_store, poststate_ref, StateSnapshot)
     registry = (
         model_state_context.registry
         if model_state_context is not None
@@ -2397,11 +2449,20 @@ def _verify_semantic_horizon_poststate(
     ):
         raise ValueError("semantic_horizon_poststate_replay_mismatch")
     if model_state_context is None:
-        load_state_snapshot(core_store, snapshot_ref=poststate_ref)
+        if bounded_poststate is None:
+            load_state_snapshot(core_store, snapshot_ref=poststate_ref)
     else:
-        from polisyos.foundry.execute._internal.snapshots import load_bound_model_state_snapshot
+        if bounded_poststate is None:
+            from polisyos.foundry.execute._internal.snapshots import (
+                load_bound_model_state_snapshot,
+            )
 
-        actual = load_bound_model_state_snapshot(core_store, snapshot_ref=poststate_ref)
+            bounded_poststate = load_bound_model_state_snapshot(
+                core_store,
+                snapshot_ref=poststate_ref,
+                limits=model_state_context.limits,
+            )
+        actual = cast("BoundModelState", bounded_poststate)
         if (
             actual.layout != model_state_context.bound_state.layout
             or actual.layout_ref != model_state_context.bound_state.layout_ref
@@ -2442,14 +2503,25 @@ def _require_semantic_predecessor(
 
 
 def admit_semantic_horizon_step_chain(
-    store: ArtifactStore, result_refs: tuple[SimulationResultRef, ...]
+    store: ArtifactStore,
+    result_refs: tuple[SimulationResultRef, ...],
+    *,
+    limits: ModelStateResourceLimits | None = None,
 ) -> tuple[ExecutionSourceAdmission, ...]:
-    """Reopen each selected physical step and verify the complete predecessor chain."""
+    """Reopen selected physical steps and verify their complete predecessor chain.
+
+    Args:
+        store: Artifact reader for the selected physical steps.
+        result_refs: Exact ordered results in the chain.
+        limits: Optional resource profile for selected state snapshot reopens.
+    """
     if not result_refs or len(result_refs) > 64:
         raise ValueError("semantic_horizon_result_schedule_mismatch")
     admissions: list[ExecutionSourceAdmission] = []
     for index, ref in enumerate(result_refs):
-        admission = _admit_execution_source(store, ref, allow_semantic_horizon_step=True)
+        admission = _admit_execution_source(
+            store, ref, allow_semantic_horizon_step=True, limits=limits
+        )
         basis = admission.basis
         step = None if basis is None else basis.semantic_horizon_step
         if (
@@ -2468,7 +2540,10 @@ def admit_semantic_horizon_step_chain(
 
 
 def _admit_semantic_horizon_prefix(
-    store: ArtifactStore, step: SemanticHorizonStepContext
+    store: ArtifactStore,
+    step: SemanticHorizonStepContext,
+    *,
+    limits: ModelStateResourceLimits | None = None,
 ) -> ExecutionSourceAdmission:
     """Admit the exact bounded predecessor prefix before another physical step."""
     ref = step.previous_result_ref
@@ -2477,7 +2552,9 @@ def _admit_semantic_horizon_prefix(
     for index in range(step.step_index - 1, -1, -1):
         if ref is None:
             raise ValueError("semantic_horizon_predecessor_not_admitted")
-        admitted = _admit_execution_source(store, ref, allow_semantic_horizon_step=True)
+        admitted = _admit_execution_source(
+            store, ref, allow_semantic_horizon_step=True, limits=limits
+        )
         basis = admitted.basis
         selected_step = None if basis is None else basis.semantic_horizon_step
         if basis is None or selected_step is None or selected_step.step_index != index:
@@ -2703,6 +2780,7 @@ def execute(
     artifact_output_codec: Literal["legacy", "bounded_v3"] = "legacy",
     derived_tenant_context: ArtifactTenantContextInfo | None = None,
     observer: ProgramGraphExecutionObserver | None = None,
+    limits: ModelStateResourceLimits | None = None,
 ) -> ExecuteResult:
     """Execute a compiled Foundry plan from a bound state snapshot.
 
@@ -2733,6 +2811,9 @@ def execute(
             not activate other writers or establish installed/G acceptance.
         observer: Optional diagnostic observer of actual graph calls. It cannot
             replace numerical calls or confer execution/publication authority.
+        limits: Optional caller-selected bounded model-state profile. The
+            default preserves existing admission bounds; a larger profile only
+            changes resource ceilings and does not establish policy authority.
 
     Returns:
         `ExecuteResult` with `simulation_result_ref` and derived artifact refs
@@ -2767,6 +2848,7 @@ def execute(
         artifact_output_codec=artifact_output_codec,
         derived_tenant_context=derived_tenant_context,
         program_graph_observer=observer,
+        limits=limits,
     )
 
 
@@ -2778,8 +2860,14 @@ def execute_semantic_horizon_step(
     step: SemanticHorizonStepContext,
     observer: ProgramGraphExecutionObserver | None = None,
     derived_tenant_context: ArtifactTenantContextInfo | None = None,
+    limits: ModelStateResourceLimits | None = None,
 ) -> ExecuteResult:
-    """Execute one selected step from the opening binding or exact prior result."""
+    """Execute one selected step from the opening binding or exact prior result.
+
+    Args:
+        limits: Optional caller-selected bounded model-state profile. The
+            same limits govern selected base and poststate reopens.
+    """
     if type(expected_invocation) is not ProgramGraphInputInvocation:
         raise ValueError("semantic_horizon_expected_invocation_untyped")
     expected_invocation = ProgramGraphInputInvocation.model_validate(
@@ -2798,6 +2886,7 @@ def execute_semantic_horizon_step(
         expected_invocation=expected_invocation,
         derived_tenant_context=derived_tenant_context,
         program_graph_observer=observer,
+        limits=limits,
     )
 
 
@@ -2810,6 +2899,7 @@ def _execute(
     expected_invocation: ProgramGraphInputInvocation | None = None,
     derived_tenant_context: ArtifactTenantContextInfo | None = None,
     program_graph_observer: ProgramGraphExecutionObserver | None = None,
+    limits: ModelStateResourceLimits | None = None,
 ) -> ExecuteResult:
     # Recompute the new profile at actual intake, including model_copy callers.
     request.validate_actuation_profile()
@@ -2843,6 +2933,7 @@ def _execute(
         request,
         semantic_horizon_step=semantic_horizon_step,
         expected_invocation=expected_invocation,
+        limits=limits,
     )
     state_snapshot_ref = resolved_state.state_snapshot_ref
     registry_bundle_ref = request.registry_bundle_ref
@@ -2870,6 +2961,7 @@ def _execute(
         store,
         snapshot_ref=state_snapshot_ref,
         registry_bundle_ref=registry_bundle_ref,
+        limits=limits,
     )
 
     method_execution_capture = new_method_execution_capture(
@@ -3148,6 +3240,7 @@ def _resolve_state_snapshot(
     *,
     semantic_horizon_step: SemanticHorizonStepContext | None = None,
     expected_invocation: ProgramGraphInputInvocation | None = None,
+    limits: ModelStateResourceLimits | None = None,
 ) -> _ResolvedStateSource:
     """Load and validate the bound snapshot referenced by `request`."""
     bindings_ref = FoundryInputBindingsRef.model_validate(request.input_bindings_ref.model_dump())
@@ -3195,7 +3288,11 @@ def _resolve_state_snapshot(
     _ensure_readable(store, bindings.bound_state_snapshot_ref)
     base_ref = bindings.bound_state_snapshot_ref
     if semantic_horizon_step is not None and semantic_horizon_step.previous_result_ref is not None:
-        previous = _admit_semantic_horizon_prefix(store, semantic_horizon_step)
+        previous = _admit_semantic_horizon_prefix(
+            store,
+            semantic_horizon_step,
+            limits=limits,
+        )
         base_ref = _require_semantic_predecessor(previous, request, semantic_horizon_step)
     return _ResolvedStateSource(
         state_snapshot_ref=base_ref,

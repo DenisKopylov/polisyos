@@ -249,6 +249,7 @@ def apply_state_delta_and_snapshot(
             else []
         ),
         return_selected_profile=return_selected_profile,
+        limits=None if model_state_context is None else model_state_context.limits,
     )
     return state, ApplyArtifacts(state_snapshot_ref=snapshot_ref)
 

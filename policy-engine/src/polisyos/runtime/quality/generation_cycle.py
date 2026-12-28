@@ -6494,6 +6494,7 @@ class JointSimulationPort:
         physical_n5_budget_scope: VerifiedNLJobBudgetScope | None = None,
         cycle_substrate_context: CycleSubstrateContext | None = None,
         artifact_store: ArtifactStore | None = None,
+        model_state_limits: core_contracts.ModelStateResourceLimits | None = None,
         candidate_simulation_handoff: CandidateSimulationContextHandoff | None = None,
         generic_cycle_simulation_admission_owner: GenericCycleSimulationAdmissionOwner
         | None = None,
@@ -6523,6 +6524,7 @@ class JointSimulationPort:
         self._controller = controller or JointSimulationHorizonController(
             producer_budget_observer=producer_budget_observer,
             physical_n5_budget_scope=physical_n5_budget_scope,
+            model_state_limits=model_state_limits,
             _prepared_configuration=_prepared_n5_configuration,
         )
         self._physical_n5_budget_scope = physical_n5_budget_scope
@@ -8072,9 +8074,14 @@ class JointSimulationPort:
             program_base_state: Any = load_bound_model_state_snapshot(
                 store,
                 snapshot_ref=snapshot_ref,
+                limits=self._model_state_limits,
             )
         else:
-            program_base_state = load_state_snapshot(store, snapshot_ref=snapshot_ref)
+            program_base_state = load_state_snapshot(
+                store,
+                snapshot_ref=snapshot_ref,
+                limits=self._model_state_limits,
+            )
         registry_ref = CASArtifactRef.model_validate(
             selected_world_views.registry_bundle_ref.model_dump(mode="python")
         )
@@ -12578,6 +12585,7 @@ class GenerationCycleController:
         promotion_runtime: PromotionRuntime | None = None,
         measurement_root_execution_binding: MeasurementRootExecutionBinding | None = None,
         artifact_store: ArtifactStore | None = None,
+        model_state_limits: core_contracts.ModelStateResourceLimits | None = None,
         eval_safety_verifier: EvalSafetyVerifierPort | None = None,
         candidate_simulation_handoff: CandidateSimulationContextHandoff | None = None,
         candidate_simulation_currentness_resolver: Callable[[], bool] | None = None,
@@ -12629,6 +12637,9 @@ class GenerationCycleController:
             raise TypeError("generation_cycle_native_derivation_planning_selector_invalid")
         self._native_derivation_planning_selector = native_derivation_planning_selector
         self._artifact_store = artifact_store
+        self._model_state_limits = core_contracts.resolve_model_state_resource_limits(
+            model_state_limits
+        )
         if (
             measurement_root_execution_binding is not None
             and type(measurement_root_execution_binding) is not MeasurementRootExecutionBinding
@@ -12653,6 +12664,7 @@ class GenerationCycleController:
         self._simulation_port = simulation_port or JointSimulationPort(
             _prepared_n5_configuration=_prepared_n5_configuration,
             repo_root=repo_root,
+            model_state_limits=self._model_state_limits,
             producer_budget_observer=(
                 _producer_budget_reconciler
                 if type(_producer_budget_reconciler) is ProducerBudgetObserver

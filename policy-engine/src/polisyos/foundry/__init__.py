@@ -44,11 +44,13 @@ if TYPE_CHECKING:
     from polisyos.foundry.model_state_slots import (
         BoundModelState,
         ModelScalarStateAccessError,
+        ModelStateCapacityAdmission,
         bind_model_agent_boolean_state,
         bind_model_state,
         load_model_agent_boolean_state_seed,
         read_model_agent_boolean_state_slot,
         read_model_scalar_state_slot,
+        resolve_model_state_capacity,
         seed_model_agent_boolean_state,
         write_model_scalar_state_slot,
     )
@@ -77,6 +79,7 @@ __all__ = [
     "DependencyProfileResolutionFailure",
     "EmbedderProtocol",
     "BoundModelState",
+    "ModelStateCapacityAdmission",
     "LegalCorrespondenceRequest",
     "LegalCorrespondenceResult",
     "LegalSubjectAnnotationSource",
@@ -111,6 +114,7 @@ __all__ = [
     "read_legal_correspondence_result",
     "read_model_agent_boolean_state_slot",
     "read_model_scalar_state_slot",
+    "resolve_model_state_capacity",
     "recognize_legal_correspondence",
     "seed_model_agent_boolean_state",
     "select_method_candidates_for_requirements",
@@ -123,6 +127,10 @@ __all__ = [
 
 _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "BoundModelState": ("polisyos.foundry.model_state_slots", "BoundModelState"),
+    "ModelStateCapacityAdmission": (
+        "polisyos.foundry.model_state_slots",
+        "ModelStateCapacityAdmission",
+    ),
     "ModelScalarStateAccessError": (
         "polisyos.foundry.model_state_slots",
         "ModelScalarStateAccessError",
@@ -143,6 +151,10 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "read_model_scalar_state_slot": (
         "polisyos.foundry.model_state_slots",
         "read_model_scalar_state_slot",
+    ),
+    "resolve_model_state_capacity": (
+        "polisyos.foundry.model_state_slots",
+        "resolve_model_state_capacity",
     ),
     "seed_model_agent_boolean_state": (
         "polisyos.foundry.model_state_slots",

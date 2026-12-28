@@ -9,7 +9,12 @@ import pytest
 
 from polisyos.core.artifacts.manifest import ArtifactRef, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
-from polisyos.core.contracts import ModelAgentBooleanStateSeed, ModelAgentBooleanStateSeedSlot
+from polisyos.core.contracts import (
+    ModelAgentBooleanStateSeed,
+    ModelAgentBooleanStateSeedSlot,
+    ModelStateResourceLimits,
+    resolve_model_state_resource_limits,
+)
 from polisyos.core.registry.builder import build_registry_bundle
 from polisyos.foundry.contracts.state import GlobalState
 from polisyos.foundry.model_state_slots import (
@@ -458,6 +463,113 @@ def test_model_agent_boolean_seed_is_selected_and_reopened_from_source_lineage(t
     )
     assert np.array_equal(values, np.asarray([True, False, False, False], dtype=np.bool_))
     assert np.array_equal(present, np.asarray([True, True, True, False], dtype=np.bool_))
+
+
+def test_boolean_layout_v2_admits_257_slots_and_rejects_narrow_profile(tmp_path) -> None:
+    slot_ids = tuple(f"model.state_{index:03d}" for index in range(257))
+    store, bundle = _boolean_bundle(tmp_path, "boolean-v2-layout", slot_ids)
+    layout = build_model_agent_boolean_state_layout(
+        store=store,
+        registry_bundle_ref=bundle,
+        slot_ids=slot_ids,
+    )
+
+    assert layout.schema_version == "2.0"
+    with pytest.raises(ModelScalarStateAccessError, match="layout_v1_slot_limit_exceeded"):
+        build_model_agent_boolean_state_layout(
+            store=store,
+            registry_bundle_ref=bundle,
+            slot_ids=slot_ids,
+            schema_version="1.0",
+        )
+    with pytest.raises(ModelScalarStateAccessError, match="slot_capacity_exceeded"):
+        build_model_agent_boolean_state_layout(
+            store=store,
+            registry_bundle_ref=bundle,
+            slot_ids=slot_ids,
+            limits=ModelStateResourceLimits(max_layout_slots=256),
+        )
+
+
+def test_model_state_resource_profile_revalidates_copies_and_allows_operator_growth() -> None:
+    larger = resolve_model_state_resource_limits(
+        ModelStateResourceLimits(max_layout_slots=100_000, max_seed_slots=100_000)
+    )
+    assert larger.max_layout_slots == 100_000
+    assert larger.max_seed_slots == 100_000
+
+    copied = ModelStateResourceLimits().model_copy(update={"max_layout_slots": False})
+    with pytest.raises(ValueError, match="resource_limits_invalid"):
+        resolve_model_state_resource_limits(copied)
+
+    constructed = ModelStateResourceLimits.model_construct(max_array_elements=float("nan"))
+    with pytest.raises(ValueError, match="resource_limits_invalid"):
+        resolve_model_state_resource_limits(constructed)
+
+
+def test_boolean_seed_v2_roundtrips_and_applies_257_slots(tmp_path) -> None:
+    slot_ids = tuple(f"model.seed_{index:03d}" for index in range(257))
+    store, bundle = _boolean_bundle(tmp_path, "boolean-v2-seed", slot_ids)
+    data_ref = store.put_json(
+        {"purpose": "synthetic-data-snapshot"},
+        PutOptions(
+            kind="test.synthetic_data_snapshot",
+            media_type="application/json",
+            schema=SchemaInfo(name="test.SyntheticDataSnapshot", version="1.0"),
+        ),
+        return_selected_profile=True,
+    )
+    source_ref = store.put_json(
+        {"purpose": "synthetic-row-source"},
+        PutOptions(
+            kind="test.synthetic_row_source",
+            media_type="application/json",
+            schema=SchemaInfo(name="test.SyntheticRowSource", version="1.0"),
+        ),
+        return_selected_profile=True,
+    )
+    seed = ModelAgentBooleanStateSeed(
+        schema_version="2.0",
+        registry_bundle_ref=bundle,
+        data_snapshot_ref=data_ref,
+        source_ref=source_ref,
+        agent_count=2,
+        valid_time_scope="synthetic-window",
+        tx_time_scope="synthetic-run",
+        slots=tuple(
+            ModelAgentBooleanStateSeedSlot(
+                slot_id=slot_id,
+                present_rows=(0,) if index == 256 else (),
+                true_rows=(0,) if index == 256 else (),
+            )
+            for index, slot_id in enumerate(slot_ids)
+        ),
+    )
+    seed_ref = persist_model_agent_boolean_state_seed(store, seed=seed)
+    reopened = load_model_agent_boolean_state_seed(store, seed_ref=seed_ref)
+    assert reopened == seed
+
+    initial = GlobalState.empty(n_agents=2, n_firms=1)
+    bound = bind_model_agent_boolean_state(
+        initial,
+        store=store,
+        selected_registry_bundle_ref=bundle,
+        slot_ids=slot_ids,
+    )
+    seeded = seed_model_agent_boolean_state(
+        bound,
+        seed=reopened,
+        selected_data_snapshot_ref=data_ref,
+        selected_base=initial,
+    )
+    values, present = read_model_agent_boolean_state_slot(
+        seeded,
+        slot_id=slot_ids[256],
+        selected_registry_bundle_ref=bundle,
+        selected_layout_sha256=seeded.agent_boolean_layout.layout_sha256,
+    )
+    assert np.array_equal(values, np.asarray([True, False], dtype=np.bool_))
+    assert np.array_equal(present, np.asarray([True, False], dtype=np.bool_))
 
 
 def test_per_agent_boolean_layout_requires_explicit_nonphysical_registry_slot(tmp_path) -> None:

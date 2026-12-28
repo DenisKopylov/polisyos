@@ -18,6 +18,7 @@ from polisyos.core.artifacts.ir_adapter import matches_artifact_store_protocol
 from polisyos.core.artifacts.manifest import InputRef, SchemaInfo, WarningRecord
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.canon import CanonSpec
+from polisyos.core.contracts import ModelStateResourceLimits
 from polisyos.core.contracts.fabric import DataSnapshot
 from polisyos.core.contracts.foundry import CompileRequest
 from polisyos.core.registry import build_default_registry_bundle, build_registry_bundle
@@ -112,21 +113,29 @@ SNAPSHOT_ID = "snapshot-2026-05-24"
 _MODEL_SCALAR_SLOT = "finance.cash_stock"
 
 
-def _model_scalar_registry(store: FileSystemCAS, *, slot_id: str = _MODEL_SCALAR_SLOT):
-    """Extend the default slot registry with one generic registered scalar stock."""
+def _model_scalar_registry(
+    store: FileSystemCAS,
+    *,
+    slot_id: str = _MODEL_SCALAR_SLOT,
+    slot_ids: tuple[str, ...] = (),
+):
+    """Extend the default slot registry with selected generic scalar stocks."""
 
     slots = {
         **DEFAULT_SLOT_REGISTRY.slots,
-        slot_id: SlotSpec(
-            slot_id=slot_id,
-            scope=SlotScope.GLOBAL,
-            value_type=SlotValueType.DECIMAL,
-            unit=UnitRef(unit_id="usd"),
-            kind=SlotKind.STOCK,
-            merge_rule=MergeRuleRef(rule_id="sum"),
-            dtype="float32",
-            shape=[],
-        ),
+        **{
+            selected_slot_id: SlotSpec(
+                slot_id=selected_slot_id,
+                scope=SlotScope.GLOBAL,
+                value_type=SlotValueType.DECIMAL,
+                unit=UnitRef(unit_id="usd"),
+                kind=SlotKind.STOCK,
+                merge_rule=MergeRuleRef(rule_id="sum"),
+                dtype="float32",
+                shape=[],
+            )
+            for selected_slot_id in (slot_ids or (slot_id,))
+        },
     }
     return build_registry_bundle(
         store,
@@ -177,6 +186,8 @@ def _model_scalar_initial_snapshot(
     registry_bundle_ref: ArtifactRef,
     source_ref: ArtifactRef,
     initial_value: Decimal | None,
+    slot_ids: tuple[str, ...] = (_MODEL_SCALAR_SLOT,),
+    limits: ModelStateResourceLimits | None = None,
 ) -> ArtifactRef:
     """Persist a scalar state over Foundry's exact selected input-bound base state."""
 
@@ -197,17 +208,20 @@ def _model_scalar_initial_snapshot(
         base_state,
         selected_registry_bundle_ref=registry_bundle_ref,
         store=store,
-        slot_ids=(_MODEL_SCALAR_SLOT,),
+        slot_ids=slot_ids,
+        limits=limits,
     )
     assert selected_state.layout is not None
     if initial_value is not None:
-        selected_state = write_model_scalar_state_slot(
-            selected_state,
-            slot_id=_MODEL_SCALAR_SLOT,
-            value=float(initial_value),
-            selected_registry_bundle_ref=registry_bundle_ref,
-            selected_layout_sha256=selected_state.layout.layout_sha256,
-        )
+        for slot_id in slot_ids:
+            selected_state = write_model_scalar_state_slot(
+                selected_state,
+                slot_id=slot_id,
+                value=float(initial_value),
+                selected_registry_bundle_ref=registry_bundle_ref,
+                selected_layout_sha256=selected_state.layout.layout_sha256,
+                limits=limits,
+            )
     return put_state_snapshot(
         store,
         state=selected_state,
@@ -220,6 +234,7 @@ def _model_scalar_initial_snapshot(
             input_ref_from_artifact_ref(source_ref, role="model_scalar_state_source"),
         ],
         return_selected_profile=True,
+        limits=limits,
     )
 
 
@@ -894,6 +909,104 @@ def test_registered_global_scalar_candidate_reopens_through_ncm_and_n5(
     assert (
         observed_slot.model_state_slot_spec_sha256
         == bound.layout.slot(_MODEL_SCALAR_SLOT).slot_spec_sha256
+    )
+
+
+def test_world_model_record_admits_513_scalar_slots_under_selected_profile(
+    tmp_path: Path,
+) -> None:
+    """WMR selects v2 and N5 reopens it only with adequate trusted limits."""
+    from polisyos.core.contracts import StateSnapshotRef
+    from polisyos.foundry.execute import SnapshotStateLayoutError, load_bound_model_state_snapshot
+
+    slot_ids = tuple(f"finance.cash_stock_{index:03d}" for index in range(513))
+    limits = ModelStateResourceLimits(
+        max_layout_slots=600,
+        max_seed_slots=600,
+        max_layout_payload_bytes=512 * 1024,
+        max_layout_json_nodes=16_384,
+    )
+    store = FileSystemCAS(tmp_path / "cas")
+    _write_fabric_world_snapshot(tmp_path)
+    data_snapshot_ref = _data_snapshot_ref(store)
+    registry = _model_scalar_registry(store, slot_ids=slot_ids)
+    source_ref = _model_scalar_source_ref(
+        store,
+        data_snapshot_ref=data_snapshot_ref,
+        registry_bundle_ref=registry.bundle_ref,
+    )
+    initial_snapshot_ref = _model_scalar_initial_snapshot(
+        store,
+        data_snapshot_ref=data_snapshot_ref,
+        registry_bundle_ref=registry.bundle_ref,
+        source_ref=source_ref,
+        initial_value=Decimal("125.5"),
+        slot_ids=slot_ids,
+        limits=limits,
+    )
+    substrate = _substrate_registry()
+    substrate_ref = persist_substrate_registry(store, substrate)
+    built = build_world_model_record(
+        store,
+        fabric_world_ref=_fabric_ref(tmp_path),
+        data_forge_snapshot_binding_path=_write_data_forge_binding(tmp_path),
+        data_snapshot_ref=data_snapshot_ref,
+        model_spec=_model_spec(data_snapshot_ref, registry.bundle_ref),
+        skg_causal_prior_ref=_skg_ref(tmp_path),
+        substrate_registry=substrate,
+        substrate_registry_artifact_ref=substrate_ref,
+        registry_bundle_artifact_ref=registry.bundle_ref,
+        region_or_jurisdiction="UA-30",
+        population_scope="wartime_msme",
+        policy_domain="fiscal_credit",
+        valid_time_scope="2026-05-24/2026-12-31",
+        tx_time_scope="2026-05-24T12:00:00+00:00",
+        resolution="firm_month",
+        branch_mode=BranchMode.OBSERVED,
+        policy_slot_ids=slot_ids,
+        producer_ref="test.registered_model_scalar_layout_v2",
+        candidate_only=True,
+        limitations=WorldModelLimitations(
+            admissibility_blockers=("controlled_candidate_scalar_source",)
+        ),
+        model_scalar_state_slot_ids=slot_ids,
+        model_scalar_state_initial_snapshot_ref=initial_snapshot_ref,
+        model_scalar_state_source_ref=source_ref,
+        return_selected_profile=True,
+        limits=limits,
+    )
+
+    views = world_model_artifact_views(built.record)
+    reopened = load_bound_model_state_snapshot(
+        store,
+        snapshot_ref=StateSnapshotRef.model_validate(views.bound_state_snapshot_ref.model_dump()),
+        limits=limits,
+    )
+    assert reopened.layout is not None
+    assert reopened.layout.schema_version == "2.0"
+    assert tuple(slot.slot_id for slot in reopened.layout.slots) == slot_ids
+    assert len(reopened.state.model_scalar_state.values) == 513
+    with pytest.raises(
+        SnapshotStateLayoutError,
+        match="model_scalar_state_layout_resource_profile_mismatch",
+    ):
+        _read_slots(
+            store,
+            built.record,
+            StateSnapshotRef.model_validate(views.bound_state_snapshot_ref.model_dump()),
+            slot_ids,
+        )
+    assert (
+        len(
+            _read_slots(
+                store,
+                built.record,
+                StateSnapshotRef.model_validate(views.bound_state_snapshot_ref.model_dump()),
+                slot_ids,
+                limits=limits,
+            )
+        )
+        == 513
     )
 
 

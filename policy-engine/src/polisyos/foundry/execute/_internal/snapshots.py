@@ -10,7 +10,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from io import BytesIO
 from types import UnionType
-from typing import Any, NoReturn, Protocol, Union, get_args, get_origin, get_type_hints
+from typing import Any, NoReturn, Protocol, Union, cast, get_args, get_origin, get_type_hints
 from zipfile import ZIP_STORED, BadZipFile, ZipFile
 
 import jax
@@ -53,6 +53,8 @@ from polisyos.core.contracts import (
     ModelAgentBooleanStateLayoutRef,
     ModelScalarStateLayout,
     ModelScalarStateLayoutRef,
+    ModelStateResourceLimits,
+    resolve_model_state_resource_limits,
 )
 from polisyos.core.contracts.foundry import StateSnapshot, StateSnapshotRef
 from polisyos.core.contracts.value_outer_set import ValueOuterSet
@@ -64,6 +66,7 @@ from polisyos.foundry.model_state_slots import (
     ModelScalarStateAccessError,
     build_model_agent_boolean_state_layout,
     build_model_scalar_state_layout,
+    resolve_model_state_capacity,
 )
 
 __all__ = [
@@ -90,12 +93,8 @@ _MAX_BOUNDED_INPUT_SNAPSHOT_BYTES = 256 * 1024
 _MAX_BOUNDED_INPUT_STATE_BLOB_BYTES = 5 * 1024 * 1024
 _MAX_BOUNDED_INPUT_ENTRIES = 32
 _MAX_BOUNDED_INPUT_ELEMENTS = 1_000_000
-_MAX_MODEL_STATE_LAYOUT_BYTES = 64 * 1024
-_MAX_MODEL_STATE_SNAPSHOT_BYTES = 256 * 1024
-_MAX_MODEL_STATE_BLOB_BYTES = 64 * 1024 * 1024
-_MAX_MODEL_STATE_EXPANDED_BYTES = 256 * 1024 * 1024
-_MAX_MODEL_STATE_NPZ_ENTRIES = 4096
-_MAX_MODEL_STATE_ELEMENTS = 32_000_000
+# Preserve the execute-facing type name while sharing one dependency-safe profile.
+BoundedModelStateSnapshotReadLimits = ModelStateResourceLimits
 
 
 def _is_snapshot_slot_id(value: object) -> bool:
@@ -114,47 +113,6 @@ class _BoundedStateSnapshotStore(
     Protocol,
 ):
     """Store surface required for bounded selected snapshot reads."""
-
-
-@dataclass(frozen=True, slots=True)
-class BoundedModelStateSnapshotReadLimits:
-    """Caller-visible hard ceilings for one model-state snapshot reopen.
-
-    The selected NPZ bytes are capped at 64 MiB before reading and its full
-    stored-member inventory at 256 MiB before NumPy materialization. These
-    defaults leave room for ordinary Foundry states while refusing oversized
-    or adversarial archives before allocating their declared arrays.
-    """
-
-    max_manifest_bytes: int = _MAX_BOUNDED_INPUT_MANIFEST_BYTES
-    max_snapshot_payload_bytes: int = _MAX_MODEL_STATE_SNAPSHOT_BYTES
-    max_layout_payload_bytes: int = _MAX_MODEL_STATE_LAYOUT_BYTES
-    max_blob_bytes: int = _MAX_MODEL_STATE_BLOB_BYTES
-    max_expanded_bytes: int = _MAX_MODEL_STATE_EXPANDED_BYTES
-    max_archive_entries: int = _MAX_MODEL_STATE_NPZ_ENTRIES
-    max_array_elements: int = _MAX_MODEL_STATE_ELEMENTS
-
-    def __post_init__(self) -> None:
-        limits = (
-            ("max_manifest_bytes", self.max_manifest_bytes, _MAX_BOUNDED_INPUT_MANIFEST_BYTES),
-            (
-                "max_snapshot_payload_bytes",
-                self.max_snapshot_payload_bytes,
-                _MAX_MODEL_STATE_SNAPSHOT_BYTES,
-            ),
-            (
-                "max_layout_payload_bytes",
-                self.max_layout_payload_bytes,
-                _MAX_MODEL_STATE_LAYOUT_BYTES,
-            ),
-            ("max_blob_bytes", self.max_blob_bytes, _MAX_MODEL_STATE_BLOB_BYTES),
-            ("max_expanded_bytes", self.max_expanded_bytes, _MAX_MODEL_STATE_EXPANDED_BYTES),
-            ("max_archive_entries", self.max_archive_entries, _MAX_MODEL_STATE_NPZ_ENTRIES),
-            ("max_array_elements", self.max_array_elements, _MAX_MODEL_STATE_ELEMENTS),
-        )
-        for name, value, ceiling in limits:
-            if type(value) is not int or value < 1 or value > ceiling:
-                raise ValueError(f"{name}_outside_supported_bounds")
 
 
 @dataclass(frozen=True, slots=True)
@@ -833,10 +791,116 @@ class _SnapshotScalar:
 # ---------------------------------------------------------------------------
 
 
+def _require_selected_snapshot_ref(
+    snapshot_ref: ArtifactRef | ArtifactID | str,
+) -> ArtifactRef:
+    """Require one exact selected Core JSON snapshot view for bounded reads."""
+
+    if (
+        not isinstance(snapshot_ref, ArtifactRef)
+        or snapshot_ref.kind != "foundry.state_snapshot"
+        or snapshot_ref.media_type != "application/json"
+        or snapshot_ref.manifest_profile_sha256 is None
+    ):
+        raise _SnapshotStateLayoutError("state_snapshot_bounded_read_requires_selected_ref")
+    try:
+        return ArtifactRef.model_validate(snapshot_ref.model_dump(mode="python"))
+    except Exception as exc:
+        raise _SnapshotStateLayoutError("state_snapshot_bounded_read_selected_ref_invalid") from exc
+
+
+def _read_state_snapshot_metadata_bounded(
+    store: _BoundedStateSnapshotStore,
+    *,
+    snapshot_ref: ArtifactRef,
+    limits: ModelStateResourceLimits,
+) -> tuple[StateSnapshot, ArtifactManifest]:
+    """Resolve one exact snapshot view before using its state-blob lineage."""
+
+    try:
+        bounded_snapshot = read_core_json_artifact_bounded(
+            store,
+            snapshot_ref,
+            limits=CoreJsonReadLimits(
+                max_bytes=limits.max_snapshot_payload_bytes,
+                max_depth=32,
+                max_elements=limits.max_snapshot_json_nodes,
+                max_manifest_bytes=limits.max_manifest_bytes,
+            ),
+        )
+        manifest = bounded_snapshot.manifest
+        snapshot = StateSnapshot.model_validate_json(bounded_snapshot.raw_payload_bytes)
+        expected_schema_version = StateSnapshot.SCHEMA_MANIFEST_VERSION_BY_PAYLOAD_VERSION.get(
+            str(snapshot.schema_version)
+        )
+        if expected_schema_version is None:
+            raise _SnapshotStateLayoutError(
+                f"Unsupported StateSnapshot schema_version: {snapshot.schema_version}"
+            )
+        if (
+            bounded_snapshot.effective_ref.artifact_id != snapshot_ref.artifact_id
+            or bounded_snapshot.effective_ref.kind != snapshot_ref.kind
+            or bounded_snapshot.effective_ref.media_type != snapshot_ref.media_type
+            or bounded_snapshot.effective_ref.manifest_profile_sha256
+            != snapshot_ref.manifest_profile_sha256
+            or not bounded_snapshot.payload_integrity_verified
+            or manifest.artifact_id != snapshot_ref.artifact_id
+            or manifest.kind != "foundry.state_snapshot"
+            or manifest.media_type != "application/json"
+            or manifest.artifact_schema
+            != SchemaInfo(name="polisyos.core.StateSnapshot", version=expected_schema_version)
+            or artifact_manifest_profile_sha256(manifest) != snapshot_ref.manifest_profile_sha256
+        ):
+            raise _SnapshotStateLayoutError("state_snapshot_bounded_selected_view_mismatch")
+        return snapshot, manifest
+    except _SnapshotStateLayoutError:
+        raise
+    except Exception as exc:
+        raise _SnapshotStateLayoutError("state_snapshot_bounded_read_refused") from exc
+
+
 def load_state_snapshot(
-    store: CoreJSONArtifactStore, *, snapshot_ref: ArtifactRef | ArtifactID | str
+    store: CoreJSONArtifactStore,
+    *,
+    snapshot_ref: ArtifactRef | ArtifactID | str,
+    limits: BoundedModelStateSnapshotReadLimits | None = None,
 ) -> GlobalState:
-    """Load state snapshot."""
+    """Load a state snapshot, optionally under one selected resource profile.
+
+    Omitting ``limits`` preserves the historical reader. A supplied profile
+    requires an exact selected snapshot reference and uses bounded manifest and
+    member reads plus NPZ header admission before NumPy materialization.
+    """
+    if limits is not None:
+        try:
+            selected_limits = resolve_model_state_resource_limits(limits)
+        except ValueError as exc:
+            raise _SnapshotStateLayoutError("state_snapshot_read_limits_invalid") from exc
+        snapshot_ref = _require_selected_snapshot_ref(snapshot_ref)
+        snapshot, manifest = _read_state_snapshot_metadata_bounded(
+            cast("_BoundedStateSnapshotStore", store),
+            snapshot_ref=snapshot_ref,
+            limits=selected_limits,
+        )
+        if snapshot.schema_version != "2.2":
+            raise _SnapshotStateLayoutError("state_snapshot_selected_global_schema_unsupported")
+        if snapshot.layout is not None or "layout" in snapshot.model_fields_set:
+            raise _SnapshotStateLayoutError(
+                "Snapshot layout is explicit and cannot be reconstructed as canonical GlobalState"
+            )
+        _validate_snapshot_lineage(
+            store,
+            snapshot_ref=snapshot_ref,
+            snapshot=snapshot,
+            selected_manifest=manifest,
+        )
+        return _load_global_state_payload(
+            cast("_BoundedStateSnapshotStore", store),
+            snapshot_ref=snapshot_ref,
+            snapshot=snapshot,
+            bounded_limits=selected_limits,
+        )
+
     snapshot = load_model(store, snapshot_ref, StateSnapshot)
     if snapshot.layout is not None or "layout" in snapshot.model_fields_set:
         raise _SnapshotStateLayoutError(
@@ -860,12 +924,12 @@ def load_bound_model_state_snapshot(
         or snapshot_ref.media_type != "application/json"
         or snapshot_ref.manifest_profile_sha256 is None
     ):
-        raise _SnapshotStateLayoutError("model_state_snapshot_requires_selected_ref")
+        raise _SnapshotStateLayoutError("model_scalar_state_snapshot_requires_selected_ref")
     selected_snapshot_ref = StateSnapshotRef.model_validate(snapshot_ref.model_dump(mode="python"))
-    if limits is None:
-        limits = BoundedModelStateSnapshotReadLimits()
-    if type(limits) is not BoundedModelStateSnapshotReadLimits:
-        raise _SnapshotStateLayoutError("model_state_snapshot_read_limits_invalid")
+    try:
+        limits = resolve_model_state_resource_limits(limits)
+    except ValueError as exc:
+        raise _SnapshotStateLayoutError("model_state_snapshot_read_limits_invalid") from exc
     bounded_snapshot_ref = ArtifactRef.model_validate(snapshot_ref.model_dump(mode="python"))
     try:
         bounded_snapshot = read_core_json_artifact_bounded(
@@ -874,7 +938,7 @@ def load_bound_model_state_snapshot(
             limits=CoreJsonReadLimits(
                 max_bytes=limits.max_snapshot_payload_bytes,
                 max_depth=32,
-                max_elements=16_384,
+                max_elements=limits.max_snapshot_json_nodes,
                 max_manifest_bytes=limits.max_manifest_bytes,
             ),
         )
@@ -965,6 +1029,7 @@ def load_bound_model_state_snapshot(
             source_snapshot_ref=selected_snapshot_ref,
             agent_boolean_layout=boolean_layout,
             agent_boolean_layout_ref=snapshot.model_agent_boolean_state_layout_ref,
+            resource_limits=limits,
         )
     except Exception as exc:
         raise _SnapshotStateLayoutError("model_state_snapshot_binding_invalid") from exc
@@ -985,7 +1050,7 @@ def _load_model_scalar_state_layout(
             limits=CoreJsonReadLimits(
                 max_bytes=limits.max_layout_payload_bytes,
                 max_depth=16,
-                max_elements=4096,
+                max_elements=limits.max_layout_json_nodes,
                 max_manifest_bytes=limits.max_manifest_bytes,
             ),
         )
@@ -1000,8 +1065,8 @@ def _load_model_scalar_state_layout(
             or layout_manifest.artifact_id != layout_ref.artifact_id
             or layout_manifest.kind != "foundry.model_scalar_state_layout"
             or layout_manifest.media_type != "application/json"
-            or layout_manifest.artifact_schema
-            != SchemaInfo(name="polisyos.core.ModelScalarStateLayout", version="1.0")
+            or layout_manifest.artifact_schema.name != "polisyos.core.ModelScalarStateLayout"
+            or layout_manifest.artifact_schema.version not in {"1.0", "2.0"}
             or artifact_manifest_profile_sha256(layout_manifest)
             != layout_ref.manifest_profile_sha256
         ):
@@ -1011,6 +1076,11 @@ def _load_model_scalar_state_layout(
         raise
     except Exception as exc:
         raise _SnapshotStateLayoutError("model_scalar_state_layout_payload_invalid") from exc
+    if (
+        layout_manifest.artifact_schema.version != layout.schema_version
+        or len(layout.slots) > limits.max_layout_slots
+    ):
+        raise _SnapshotStateLayoutError("model_scalar_state_layout_resource_profile_mismatch")
     if layout_manifest.inputs != [
         artifact_input_ref(layout.registry_bundle_ref, role="registry_bundle")
     ]:
@@ -1020,6 +1090,8 @@ def _load_model_scalar_state_layout(
             store=store,
             registry_bundle_ref=layout.registry_bundle_ref,
             slot_ids=tuple(slot.slot_id for slot in layout.slots),
+            schema_version=layout.schema_version,
+            limits=limits,
         )
     except ModelScalarStateAccessError as exc:
         raise _SnapshotStateLayoutError(
@@ -1045,7 +1117,7 @@ def _load_model_agent_boolean_state_layout(
             limits=CoreJsonReadLimits(
                 max_bytes=limits.max_layout_payload_bytes,
                 max_depth=16,
-                max_elements=4096,
+                max_elements=limits.max_layout_json_nodes,
                 max_manifest_bytes=limits.max_manifest_bytes,
             ),
         )
@@ -1060,8 +1132,8 @@ def _load_model_agent_boolean_state_layout(
             or layout_manifest.artifact_id != layout_ref.artifact_id
             or layout_manifest.kind != "foundry.model_agent_boolean_state_layout"
             or layout_manifest.media_type != "application/json"
-            or layout_manifest.artifact_schema
-            != SchemaInfo(name="polisyos.core.ModelAgentBooleanStateLayout", version="1.0")
+            or layout_manifest.artifact_schema.name != "polisyos.core.ModelAgentBooleanStateLayout"
+            or layout_manifest.artifact_schema.version not in {"1.0", "2.0"}
             or artifact_manifest_profile_sha256(layout_manifest)
             != layout_ref.manifest_profile_sha256
         ):
@@ -1073,6 +1145,13 @@ def _load_model_agent_boolean_state_layout(
         raise
     except Exception as exc:
         raise _SnapshotStateLayoutError("model_agent_boolean_state_layout_payload_invalid") from exc
+    if (
+        layout_manifest.artifact_schema.version != layout.schema_version
+        or len(layout.slots) > limits.max_layout_slots
+    ):
+        raise _SnapshotStateLayoutError(
+            "model_agent_boolean_state_layout_resource_profile_mismatch"
+        )
     if layout_manifest.inputs != [
         artifact_input_ref(layout.registry_bundle_ref, role="registry_bundle")
     ]:
@@ -1084,6 +1163,8 @@ def _load_model_agent_boolean_state_layout(
             store=store,
             registry_bundle_ref=layout.registry_bundle_ref,
             slot_ids=tuple(slot.slot_id for slot in layout.slots),
+            schema_version=layout.schema_version,
+            limits=limits,
         )
     except ModelScalarStateAccessError as exc:
         raise _SnapshotStateLayoutError(
@@ -1112,13 +1193,19 @@ def _load_global_state_payload(
     state_blob_ref: ArtifactRef | ArtifactID = snapshot.state_ref
     if snapshot.schema_version in {"2.0", "2.1"}:
         state_blob_ref = snapshot.state_ref.artifact_id
-    if snapshot.schema_version in {
+    model_state_snapshot = snapshot.schema_version in {
         StateSnapshot.MODEL_SCALAR_STATE_SCHEMA_VERSION,
         StateSnapshot.MODEL_STATE_SCHEMA_VERSION,
-    }:
+    }
+    if model_state_snapshot or bounded_limits is not None:
         if bounded_limits is None:
             raise _SnapshotStateLayoutError("model_scalar_state_snapshot_bounded_reader_required")
-        if snapshot.state_ref.manifest_profile_sha256 is None:
+        if (
+            not isinstance(snapshot.state_ref, ArtifactRef)
+            or snapshot.state_ref.kind != "foundry.state_blob"
+            or snapshot.state_ref.media_type != "application/x-npz"
+            or snapshot.state_ref.manifest_profile_sha256 is None
+        ):
             raise _SnapshotStateLayoutError("model_scalar_state_blob_manifest_identity_mismatch")
         try:
             blob_manifest_read = read_core_manifest_profile_bounded(
@@ -1155,12 +1242,9 @@ def _load_global_state_payload(
         except ArtifactIntegrityError as exc:
             raise ValueError(f"Snapshot checksum mismatch: {exc}") from exc
     _validate_snapshot_blob(snapshot, data)
-    if snapshot.schema_version in {
-        StateSnapshot.MODEL_SCALAR_STATE_SCHEMA_VERSION,
-        StateSnapshot.MODEL_STATE_SCHEMA_VERSION,
-    }:
+    if bounded_limits is not None:
         entry_count = _validate_model_state_npz_bounds(data, limits=bounded_limits)
-        if snapshot.entry_count != entry_count:
+        if snapshot.entry_count is not None and snapshot.entry_count != entry_count:
             raise _SnapshotStateLayoutError("model_state_snapshot_entry_count_mismatch")
     with np.load(BytesIO(data), allow_pickle=False) as blob:
         nested = _nest_state_from_keys(blob.files)
@@ -1477,6 +1561,7 @@ def put_state_snapshot(
     step: int | None = None,
     inputs: list[InputRef] | None = None,
     return_selected_profile: bool = False,
+    limits: BoundedModelStateSnapshotReadLimits | None = None,
 ) -> StateSnapshotRef:
     """Persist dataclass state or a flat numeric slot map as an NPZ snapshot.
 
@@ -1487,6 +1572,45 @@ def put_state_snapshot(
     """
     bound_state = state if isinstance(state, BoundModelState) else None
     payload_state = bound_state.state if bound_state is not None else state
+    selected_limits: ModelStateResourceLimits | None = None
+    if bound_state is not None:
+        try:
+            selected_limits = resolve_model_state_resource_limits(
+                bound_state.resource_limits if limits is None else limits
+            )
+        except ValueError as exc:
+            raise _SnapshotStateLayoutError("model_state_snapshot_write_limits_invalid") from exc
+        assert selected_limits is not None
+        try:
+            resolve_model_state_capacity(
+                limits=selected_limits,
+                scalar_slot_ids=(
+                    ()
+                    if bound_state.layout is None
+                    else tuple(slot.slot_id for slot in bound_state.layout.slots)
+                ),
+                agent_boolean_slot_ids=(
+                    ()
+                    if bound_state.agent_boolean_layout is None
+                    else tuple(slot.slot_id for slot in bound_state.agent_boolean_layout.slots)
+                ),
+                agent_count=(
+                    payload_state.agents.size
+                    if bound_state.agent_boolean_layout is not None
+                    else None
+                ),
+                scalar_schema_version=(
+                    "auto" if bound_state.layout is None else bound_state.layout.schema_version
+                ),
+                agent_boolean_schema_version=(
+                    "auto"
+                    if bound_state.agent_boolean_layout is None
+                    else bound_state.agent_boolean_layout.schema_version
+                ),
+            )
+            _validate_state_array_capacity(payload_state, limits=selected_limits)
+        except ModelScalarStateAccessError as exc:
+            raise _SnapshotStateLayoutError(exc.code) from exc
     if bound_state is None and isinstance(payload_state, GlobalState):
         if payload_state.model_scalar_state is not None:
             raise _SnapshotStateLayoutError("model_scalar_state_snapshot_requires_bound_context")
@@ -1510,6 +1634,8 @@ def put_state_snapshot(
                     store=store,
                     registry_bundle_ref=bound_state.layout.registry_bundle_ref,
                     slot_ids=tuple(slot.slot_id for slot in bound_state.layout.slots),
+                    schema_version=bound_state.layout.schema_version,
+                    limits=selected_limits,
                 )
             except ModelScalarStateAccessError as exc:
                 raise _SnapshotStateLayoutError(
@@ -1523,6 +1649,7 @@ def put_state_snapshot(
                 store,
                 layout=bound_state.layout,
                 return_selected_profile=write_selected_profile,
+                limits=selected_limits,
             )
         if bound_state.agent_boolean_layout is not None:
             try:
@@ -1530,6 +1657,8 @@ def put_state_snapshot(
                     store=store,
                     registry_bundle_ref=bound_state.agent_boolean_layout.registry_bundle_ref,
                     slot_ids=tuple(slot.slot_id for slot in bound_state.agent_boolean_layout.slots),
+                    schema_version=bound_state.agent_boolean_layout.schema_version,
+                    limits=selected_limits,
                 )
             except ModelScalarStateAccessError as exc:
                 raise _SnapshotStateLayoutError(
@@ -1543,11 +1672,14 @@ def put_state_snapshot(
                 store,
                 layout=bound_state.agent_boolean_layout,
                 return_selected_profile=write_selected_profile,
+                limits=selected_limits,
             )
     flat = dict(_flatten_state(payload_state))
     buf = BytesIO()
     np.savez(buf, **flat)
     blob_bytes = buf.getvalue()
+    if selected_limits is not None:
+        _validate_model_state_npz_bounds(blob_bytes, limits=selected_limits)
     checksum = hashlib.sha256(blob_bytes).hexdigest()
     blob_ref = _put_snapshot_blob_two_phase(
         store,
@@ -1625,14 +1757,84 @@ def put_state_snapshot(
     return StateSnapshotRef.model_validate(snapshot_ref.model_dump(mode="python"))
 
 
+def _validate_layout_write_capacity(
+    layout: ModelScalarStateLayout | ModelAgentBooleanStateLayout,
+    *,
+    limits: ModelStateResourceLimits,
+) -> None:
+    """Reject an oversized selected layout before the CAS write."""
+
+    slots = layout.slots
+    if len(slots) > limits.max_layout_slots:
+        raise _SnapshotStateLayoutError("model_state_layout_slot_capacity_exceeded")
+    if len(layout.model_dump_json().encode("utf-8")) > limits.max_layout_payload_bytes:
+        raise _SnapshotStateLayoutError("model_state_layout_byte_capacity_exceeded")
+    if 32 + len(slots) * 18 > limits.max_layout_json_nodes:
+        raise _SnapshotStateLayoutError("model_state_layout_node_capacity_exceeded")
+
+
+def _validate_state_array_capacity(
+    state: GlobalState,
+    *,
+    limits: ModelStateResourceLimits,
+) -> None:
+    """Measure serialized state leaves by shape before flattening or copying them."""
+
+    stack: list[tuple[Any, str]] = [(state, "")]
+    entry_count = 0
+    total_elements = 0
+    total_bytes = 0
+    while stack:
+        current, prefix = stack.pop()
+        if current is None:
+            continue
+        if dataclasses.is_dataclass(current):
+            for field in dataclasses.fields(current):
+                stack.append((getattr(current, field.name), f"{prefix}{field.name}."))
+            continue
+        if isinstance(current, Mapping):
+            if prefix:
+                raise _SnapshotStateLayoutError("model_state_snapshot_nested_mapping_unsupported")
+            for name, value in current.items():
+                stack.append((value, f"{name}."))
+            continue
+        key = prefix[:-1]
+        if isinstance(current, BaseModel):
+            value = np.asarray(current.model_dump_json())
+        elif isinstance(current, (jax.Array, np.ndarray)):
+            value = current
+        elif isinstance(current, (bool, int, float, np.bool_, np.integer, np.floating)):
+            value = np.asarray(current)
+        else:
+            raise _SnapshotStateLayoutError("model_state_snapshot_value_unsupported")
+        if value.dtype.hasobject:
+            raise _SnapshotStateLayoutError("model_state_snapshot_object_array_refused")
+        entry_count += 1
+        total_elements += int(value.size)
+        total_bytes += int(value.nbytes)
+        if total_elements > limits.max_array_elements:
+            raise _SnapshotStateLayoutError("model_state_array_element_capacity_exceeded")
+        # NPZ entries are stored, so raw array bytes plus a conservative header
+        # allowance bound expanded and archive size before NumPy copies values.
+        if entry_count > limits.max_archive_entries:
+            raise _SnapshotStateLayoutError("model_state_archive_entry_capacity_exceeded")
+        estimated_bytes = total_bytes + entry_count * 512
+        if estimated_bytes > limits.max_expanded_bytes:
+            raise _SnapshotStateLayoutError("model_state_expanded_byte_capacity_exceeded")
+        if estimated_bytes > limits.max_blob_bytes:
+            raise _SnapshotStateLayoutError("model_state_blob_byte_capacity_exceeded")
+
+
 def _put_model_scalar_state_layout(
     store: ArtifactStore,
     *,
     layout: ModelScalarStateLayout,
     return_selected_profile: bool,
+    limits: ModelStateResourceLimits,
 ) -> ModelScalarStateLayoutRef:
     """Persist the exact layout with its selected registry as ordered lineage."""
 
+    _validate_layout_write_capacity(layout, limits=limits)
     registry_edge = artifact_input_ref(layout.registry_bundle_ref, role="registry_bundle")
     layout_ref = store.put_json(
         layout,
@@ -1658,9 +1860,11 @@ def _put_model_agent_boolean_state_layout(
     *,
     layout: ModelAgentBooleanStateLayout,
     return_selected_profile: bool,
+    limits: ModelStateResourceLimits,
 ) -> ModelAgentBooleanStateLayoutRef:
     """Persist the exact per-agent Boolean layout with its selected registry."""
 
+    _validate_layout_write_capacity(layout, limits=limits)
     registry_edge = artifact_input_ref(layout.registry_bundle_ref, role="registry_bundle")
     layout_ref = store.put_json(
         layout,

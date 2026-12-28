@@ -69,6 +69,8 @@ from polisyos.core.contracts import (
     DataSnapshot,
     DataSnapshotRef,
     ExploratoryQuestionSelection,
+    IterationResumePage,
+    IterationStateRef,
     ResolvedLimit,
     SearchRequest,
     WorkflowStressObjectiveAdmission,
@@ -124,7 +126,7 @@ from polisyos.core.contracts.decision_validity import (
 )
 from polisyos.core.contracts.runtime import CompletedMethodHTESource
 from polisyos.core.observability import get_metrics, get_tracer
-from polisyos.core.security import AccessScope, clear_tenant_context
+from polisyos.core.security import AccessScope, clear_tenant_context, tenant_scope
 from polisyos.ir.connectors import FetchRequest
 from polisyos.runtime.http.authorization import CANONICAL_ROLE_AUTHORIZATION_SOURCE
 from polisyos.runtime.http.errors import (
@@ -15519,6 +15521,187 @@ class ControlPlaneService(
         if record.state == "cancelled":
             record = self._control_store.get_cancelled_job_verified_record(job_id)
         return project_control_job_support_status(record, request_id=request_id)
+
+    def read_job_iteration_resume_page(
+        self,
+        job_id: str,
+        variant_id: str,
+        collection: Literal["decision_history", "outstanding_objections", "missing_decision_refs"],
+        offset: int,
+        *,
+        reader_scope: AccessScope,
+    ) -> IterationResumePage:
+        """Read one fresh, scoped iteration-history page from a durable NL job.
+
+        The caller identifies a job, variant, collection and offset. State refs,
+        objective identity, page bounds and snapshot bindings are re-derived from
+        the authorized job and current Core artifacts. Stored status fields and
+        portable cursors are not used as authority or accepted as inputs.
+        """
+        if (
+            type(job_id) is not str
+            or not job_id.strip()
+            or type(variant_id) is not str
+            or not variant_id.strip()
+            or not isinstance(collection, str)
+            or collection
+            not in {"decision_history", "outstanding_objections", "missing_decision_refs"}
+            or type(offset) is not int
+            or offset < 0
+        ):
+            raise ValueError("iteration_resume_job_page_request_invalid")
+        if (
+            not isinstance(reader_scope, AccessScope)
+            or reader_scope.principal_type != "user"
+            or not isinstance(reader_scope.tenant_id, str)
+            or not reader_scope.tenant_id.strip()
+            or not isinstance(reader_scope.cell_id, str)
+            or not reader_scope.cell_id.strip()
+            or not isinstance(reader_scope.user_sub, str)
+            or not reader_scope.user_sub.strip()
+        ):
+            raise KeyError(job_id)
+
+        record, evidence = self._control_job_record_for_reader(
+            job_id,
+            reader_scope=reader_scope,
+            allow_legacy_fixture_scope=False,
+        )
+        if (
+            evidence is None
+            or record.kind != "natural_language_run"
+            or record.state not in {"completed", "failed"}
+            or not record.run_id
+        ):
+            raise KeyError(job_id)
+        owner, _created = evidence
+        if (
+            owner.status != "established"
+            or owner.actor_authenticated is not True
+            or owner.actor_subject != reader_scope.user_sub
+            or owner.tenant_id != reader_scope.tenant_id
+            or owner.cell_id != reader_scope.cell_id
+            or record.submitted_by != owner.actor_subject
+        ):
+            raise KeyError(job_id)
+
+        def selected_variant_rows(
+            selected_record: ControlJobRecord,
+        ) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
+            """Require matching per-variant progress and terminal failure rows."""
+            progress = selected_record.progress
+            if (
+                progress.get("job_id") != selected_record.job_id
+                or progress.get("run_id") != selected_record.run_id
+                or type(progress.get("attempt")) is not int
+                or progress.get("attempt") != selected_record.attempt
+            ):
+                raise ValueError("iteration_resume_job_attempt_binding_not_established")
+            progress_variants = progress.get("variants")
+            if not isinstance(progress_variants, Mapping):
+                raise ValueError("iteration_resume_job_variant_progress_missing")
+            progress_variant = progress_variants.get(variant_id)
+            failure = progress.get("failure")
+            failure_variants = failure.get("variants") if isinstance(failure, Mapping) else None
+            if not isinstance(progress_variant, Mapping) or not isinstance(failure_variants, list):
+                raise ValueError("iteration_resume_job_variant_projection_missing")
+            matching_failure_rows = [
+                item
+                for item in failure_variants
+                if isinstance(item, Mapping) and item.get("model_variant_id") == variant_id
+            ]
+            if (
+                progress_variant.get("model_variant_id") != variant_id
+                or len(matching_failure_rows) != 1
+            ):
+                raise ValueError("iteration_resume_job_variant_selection_ambiguous")
+            return progress_variant, matching_failure_rows[0]
+
+        progress_variant, failure_variant = selected_variant_rows(record)
+        raw_state_refs = (
+            progress_variant.get("iteration_state_ref"),
+            failure_variant.get("iteration_state_ref"),
+        )
+        try:
+            if any(not isinstance(raw, Mapping) for raw in raw_state_refs):
+                raise ValueError("iteration_resume_job_selected_state_ref_missing")
+            state_refs = tuple(
+                IterationStateRef.model_validate(dict(raw))
+                for raw in raw_state_refs
+                if isinstance(raw, Mapping)
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError("iteration_resume_job_selected_state_ref_invalid") from exc
+        state_ref = state_refs[0]
+        if (
+            not _same_selected_artifact_ref(state_refs[0], state_refs[1])
+            or state_ref.kind != "scientist.iteration_state"
+            or state_ref.media_type != "application/json"
+            or state_ref.manifest_profile_sha256 is None
+        ):
+            raise ValueError("iteration_resume_job_selected_state_ref_mismatch")
+
+        stored_assessment = failure_variant.get("iteration_resume_assessment")
+        if (
+            not isinstance(stored_assessment, Mapping)
+            or stored_assessment.get("run_id") != record.run_id
+        ):
+            raise ValueError("iteration_resume_job_assessment_binding_not_established")
+
+        try:
+            with (
+                tenant_scope(
+                    None,
+                    tenant_id=reader_scope.tenant_id,
+                    cell_id=reader_scope.cell_id,
+                ),
+                self._hold_recorded_output(*evidence, reader_scope),
+            ):
+                payload = self._load_control_nl_job_payload(record)
+                if (
+                    payload.get("run_id") != record.run_id
+                    or payload.get("tenant_id") != owner.tenant_id
+                    or payload.get("cell_id") != owner.cell_id
+                ):
+                    raise ValueError("iteration_resume_job_payload_scope_mismatch")
+                request = payload.get("request")
+                domain_hint = payload.get("domain_hint")
+                if (
+                    not isinstance(request, str)
+                    or not request.strip()
+                    or (domain_hint is not None and not isinstance(domain_hint, str))
+                ):
+                    raise ValueError("iteration_resume_job_objective_not_established")
+                page = self._read_iteration_resume_page_for_control_job(
+                    run_id=record.run_id,
+                    selected_state_ref=state_ref,
+                    request=request,
+                    domain_hint=domain_hint,
+                    stored_assessment=stored_assessment,
+                    collection=collection,
+                    offset=offset,
+                )
+
+                current_record, current_evidence = self._control_job_record_for_reader(
+                    job_id,
+                    reader_scope=reader_scope,
+                    allow_legacy_fixture_scope=False,
+                )
+                current_progress_variant, current_failure_variant = selected_variant_rows(
+                    current_record
+                )
+                if (
+                    not record.same_execution_inputs(current_record)
+                    or current_evidence != evidence
+                    or to_canonical_bytes(current_progress_variant, CanonSpec(forbid_floats=False))
+                    != to_canonical_bytes(progress_variant, CanonSpec(forbid_floats=False))
+                    or to_canonical_bytes(current_failure_variant, CanonSpec(forbid_floats=False))
+                    != to_canonical_bytes(failure_variant, CanonSpec(forbid_floats=False))
+                ):
+                    raise ValueError("iteration_resume_job_selection_changed")
+                return page.model_copy(update={"next_cursor": None})
+        except ControlJobExecutionAdmissionError as exc:
+            raise KeyError(job_id) from exc
 
     def get_job_status(
         self,

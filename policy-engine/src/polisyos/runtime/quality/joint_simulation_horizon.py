@@ -57,6 +57,7 @@ from polisyos.core.contracts import (
     DataSnapshot,
     ExecuteRequest,
     FoundryInputBindingsRef,
+    ModelStateResourceLimits,
     ProgramGraphInputInvocation,
     SemanticHorizonStepContext,
     SimulationResult,
@@ -821,6 +822,7 @@ def bind_world_model_observation_to_ncm_evidence(
     *,
     target_slot_id: str,
     source_unit: str,
+    limits: ModelStateResourceLimits | None = None,
 ) -> JointSimulationRequest:
     """Bind one selected WMR state scalar to an explicitly named NCM evidence slot.
 
@@ -940,10 +942,15 @@ def bind_world_model_observation_to_ncm_evidence(
             bound_state = load_bound_model_state_snapshot(
                 store,
                 snapshot_ref=views.bound_state_snapshot_ref,
+                limits=limits,
             )
             state = bound_state.state
         else:
-            state = load_state_snapshot(store, snapshot_ref=views.bound_state_snapshot_ref)
+            state = load_state_snapshot(
+                store,
+                snapshot_ref=views.bound_state_snapshot_ref,
+                limits=limits,
+            )
 
         if slot.state_path is not None:
             value: object = state
@@ -4286,10 +4293,13 @@ class JointSimulationHorizonController:
         *,
         method_registry: MethodRegistry | None = None,
         policy: JointSimulationControllerPolicy | None = None,
+        model_state_limits: ModelStateResourceLimits | None = None,
         producer_budget_observer: ProducerBudgetObserver | None = None,
         physical_n5_budget_scope: VerifiedNLJobBudgetScope | None = None,
         _prepared_configuration: PreparedJointSimulationConfiguration | None = None,
     ) -> None:
+        from polisyos.core.contracts import resolve_model_state_resource_limits
+
         if policy is not None and not isinstance(policy, JointSimulationControllerPolicy):
             raise TypeError("policy must be a JointSimulationControllerPolicy")
         self._registry = (
@@ -4310,6 +4320,7 @@ class JointSimulationHorizonController:
             raise TypeError("n5_budget_observer_not_canonical")
         self._producer_budget_observer = producer_budget_observer
         self._physical_n5_budget_scope = physical_n5_budget_scope
+        self._model_state_limits = resolve_model_state_resource_limits(model_state_limits)
         self._settings = prepared.runtime_settings
         self._last_n5_implementation_capture: object | None = None
 

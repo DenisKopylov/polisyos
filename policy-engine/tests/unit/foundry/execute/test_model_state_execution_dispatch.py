@@ -6,6 +6,7 @@ import pytest
 from polisyos.core.artifacts.manifest import SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.contracts.foundry import StateSnapshot
+from polisyos.core.contracts.resource_policy import ModelStateResourceLimits
 from polisyos.core.registry import build_registry_bundle
 from polisyos.foundry.contracts.state import GlobalState
 from polisyos.foundry.execute._internal.snapshots import put_state_snapshot
@@ -57,6 +58,39 @@ def _registry(store: FileSystemCAS, *, boolean_slot_id: str = _BOOLEAN_SLOT):
             shape=[],
         ),
     }
+    return build_registry_bundle(
+        store,
+        slot_registry=SlotRegistry(slots=slots),
+        merge_registry=DEFAULT_MERGE_RULE_REGISTRY,
+        mechanism_registry=MechanismTypeRegistry(),
+        constraint_registry=ConstraintRegistry(),
+        return_selected_profile=True,
+    )
+
+
+def _large_mixed_registry(store: FileSystemCAS, scalar_slot_ids: tuple[str, ...]):
+    slots = {
+        slot_id: SlotSpec(
+            slot_id=slot_id,
+            scope=SlotScope.GLOBAL,
+            kind=SlotKind.STOCK,
+            value_type=SlotValueType.DECIMAL,
+            unit=UnitRef(unit_id="usd"),
+            merge_rule=MergeRuleRef(rule_id="sum"),
+            dtype="float32",
+            shape=[],
+        )
+        for slot_id in scalar_slot_ids
+    }
+    slots[_BOOLEAN_SLOT] = SlotSpec(
+        slot_id=_BOOLEAN_SLOT,
+        scope=SlotScope.PER_AGENT,
+        kind=SlotKind.STOCK,
+        value_type=SlotValueType.BOOL,
+        merge_rule=MergeRuleRef(rule_id="override"),
+        dtype="bool",
+        shape=[],
+    )
     return build_registry_bundle(
         store,
         slot_registry=SlotRegistry(slots=slots),
@@ -157,6 +191,137 @@ def test_execution_dispatch_reopens_each_typed_model_state_layout(
         values, present = context.read_agent_boolean_slot(_BOOLEAN_SLOT)
         np.testing.assert_array_equal(values, np.asarray([True, False, False], dtype=np.bool_))
         np.testing.assert_array_equal(present, np.asarray([True, True, False], dtype=np.bool_))
+
+
+def test_execution_dispatch_reopens_expanded_mixed_layout_with_selected_capacity(
+    tmp_path,
+) -> None:
+    scalar_slot_ids = tuple(f"model.reserve_{index:03d}" for index in range(257))
+    limits = ModelStateResourceLimits(max_layout_slots=512, max_seed_slots=512)
+    store = FileSystemCAS(tmp_path)
+    registry = _large_mixed_registry(store, scalar_slot_ids)
+    bound = bind_model_state(
+        GlobalState.empty(n_agents=3, n_firms=1),
+        store=store,
+        selected_registry_bundle_ref=registry.bundle_ref,
+        slot_ids=scalar_slot_ids,
+        limits=limits,
+    )
+    bound = bind_model_agent_boolean_state(
+        bound,
+        store=store,
+        selected_registry_bundle_ref=registry.bundle_ref,
+        slot_ids=(_BOOLEAN_SLOT,),
+        limits=limits,
+    )
+    assert bound.layout is not None and bound.agent_boolean_layout is not None
+    assert bound.layout.schema_version == "2.0"
+    assert bound.agent_boolean_layout.schema_version == "1.0"
+    selected_scalar = scalar_slot_ids[-1]
+    bound = write_model_scalar_state_slot(
+        bound,
+        slot_id=selected_scalar,
+        value=np.float32(6.5),
+        selected_registry_bundle_ref=registry.bundle_ref,
+        selected_layout_sha256=bound.layout.layout_sha256,
+        limits=limits,
+    )
+    bound = write_model_agent_boolean_state_slot(
+        bound,
+        slot_id=_BOOLEAN_SLOT,
+        values=np.asarray([True, False, False], dtype=np.bool_),
+        present=np.asarray([True, True, False], dtype=np.bool_),
+        selected_registry_bundle_ref=registry.bundle_ref,
+        selected_layout_sha256=bound.agent_boolean_layout.layout_sha256,
+        limits=limits,
+    )
+    snapshot_ref = put_state_snapshot(
+        store,
+        state=bound,
+        return_selected_profile=True,
+        limits=limits,
+    )
+
+    state, context = _load_execution_base_state(
+        store,
+        snapshot_ref=snapshot_ref,
+        registry_bundle_ref=registry.bundle_ref,
+        limits=limits,
+    )
+    assert context is not None
+    assert context.limits == limits
+    assert state is context.bound_state.state
+    assert context.bound_state.layout is not None
+    assert len(context.bound_state.layout.slots) == 257
+    assert context.bound_state.agent_boolean_layout is not None
+    assert len(context.bound_state.agent_boolean_layout.slots) == 1
+    assert (
+        _model_state_snapshot_payload_version(context) == StateSnapshot.MODEL_STATE_SCHEMA_VERSION
+    )
+    assert float(context.read_slot(selected_scalar)) == 6.5
+    values, present = context.read_agent_boolean_slot(_BOOLEAN_SLOT)
+    np.testing.assert_array_equal(values, np.asarray([True, False, False], dtype=np.bool_))
+    np.testing.assert_array_equal(present, np.asarray([True, True, False], dtype=np.bool_))
+
+    with pytest.raises(ValueError):
+        _load_execution_base_state(
+            store,
+            snapshot_ref=snapshot_ref,
+            registry_bundle_ref=registry.bundle_ref,
+            limits=ModelStateResourceLimits(max_layout_slots=256, max_seed_slots=256),
+        )
+    with pytest.raises(ValueError, match="model_state_resource_limits_invalid"):
+        _load_execution_base_state(
+            store,
+            snapshot_ref=snapshot_ref,
+            registry_bundle_ref=registry.bundle_ref,
+            limits=limits.model_copy(update={"max_layout_slots": 0}),
+        )
+
+    changed_state = context.write_slot(selected_scalar, np.float32(11.5))
+    changed_context = context.with_state(changed_state)
+    poststate_ref = put_state_snapshot(
+        store,
+        state=changed_context.bound_state,
+        return_selected_profile=True,
+        limits=changed_context.limits,
+    )
+    _, reopened = _load_execution_base_state(
+        store,
+        snapshot_ref=poststate_ref,
+        registry_bundle_ref=registry.bundle_ref,
+        limits=limits,
+    )
+    assert reopened is not None
+    assert float(reopened.read_slot(selected_scalar)) == 11.5
+    next_values, next_present = reopened.read_agent_boolean_slot(_BOOLEAN_SLOT)
+    np.testing.assert_array_equal(next_values, values)
+    np.testing.assert_array_equal(next_present, present)
+
+
+def test_execution_dispatch_applies_explicit_limits_to_legacy_v22_snapshot(tmp_path) -> None:
+    store = FileSystemCAS(tmp_path)
+    registry = _registry(store)
+    state = GlobalState.empty(n_agents=3, n_firms=1)
+    snapshot_ref = put_state_snapshot(store, state=state, return_selected_profile=True)
+
+    loaded, context = _load_execution_base_state(
+        store,
+        snapshot_ref=snapshot_ref,
+        registry_bundle_ref=registry.bundle_ref,
+        limits=ModelStateResourceLimits(max_array_elements=4096),
+    )
+    assert context is None
+    np.testing.assert_array_equal(loaded.agents.active, state.agents.active)
+    np.testing.assert_array_equal(loaded.firms.active, state.firms.active)
+
+    with pytest.raises(ValueError, match="model_scalar_state_blob_size_limit_exceeded"):
+        _load_execution_base_state(
+            store,
+            snapshot_ref=snapshot_ref,
+            registry_bundle_ref=registry.bundle_ref,
+            limits=ModelStateResourceLimits(max_blob_bytes=1),
+        )
 
 
 def test_execution_dispatch_keeps_legacy_snapshot_on_canonical_loader(tmp_path) -> None:

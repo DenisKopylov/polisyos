@@ -26,6 +26,7 @@ from polisyos.core.contracts import (
     ExecuteRequest,
     FoundryExecConfig,
     FoundryInputBindingsRef,
+    ModelStateResourceLimits,
     ProgramGraphActuationSelectionRef,
     ProgramGraphRef,
     SimulationResultRef,
@@ -324,6 +325,8 @@ def _read_compiled_arm(
     request: ModelwiseProgramRequest,
     sources: _Sources,
     witness: CompiledArmWitness,
+    *,
+    limits: ModelStateResourceLimits | None = None,
 ) -> _ArmValue:
     admitted = admit_execution_source(store, witness.result_ref)
     expected = _arm_request(request, sources, witness.actuation_ref)
@@ -356,8 +359,10 @@ def _read_compiled_arm(
         raise ValueError("modelwise_program_foundry_result_state_missing")
     if not ids:
         slots = tuple(request.variable_map)
-        initial = _read_slots(store, sources.world, admitted.basis.base_state_snapshot_ref, slots)
-        if _read_slots(store, sources.world, snapshot_ref, slots) != initial:
+        initial = _read_slots(
+            store, sources.world, admitted.basis.base_state_snapshot_ref, slots, limits=limits
+        )
+        if _read_slots(store, sources.world, snapshot_ref, slots, limits=limits) != initial:
             raise ValueError("modelwise_program_noop_changed_actuation_slots")
         return _ArmValue(arm=witness.arm, atom=None, writes={})
     (active,) = resolved.active_apply_node_ids
@@ -374,7 +379,7 @@ def _read_compiled_arm(
         or set(group.output_slot_ids) != set(request.variable_map)
     ):
         raise ValueError("modelwise_program_operating_profile_unsupported")
-    writes = _read_slots(store, sources.world, snapshot_ref, group.output_slot_ids)
+    writes = _read_slots(store, sources.world, snapshot_ref, group.output_slot_ids, limits=limits)
     do = NodeIntervention(
         assignments=tuple(
             VariableAssignment(variable=slot_id, value=value) for slot_id, value in writes.items()
@@ -415,6 +420,8 @@ def _read_slots(
     world: WorldModelRecord,
     snapshot_ref: StateSnapshotRef,
     slot_ids: tuple[str, ...],
+    *,
+    limits: ModelStateResourceLimits | None = None,
 ) -> dict[str, float]:
     snapshot_contract = StateSnapshot.model_validate(load_core_json_artifact(store, snapshot_ref))
     bound_state: BoundModelState | None = None
@@ -422,10 +429,14 @@ def _read_slots(
         StateSnapshot.MODEL_SCALAR_STATE_SCHEMA_VERSION,
         StateSnapshot.MODEL_STATE_SCHEMA_VERSION,
     }:
-        bound_state = load_bound_model_state_snapshot(store, snapshot_ref=snapshot_ref)
+        bound_state = load_bound_model_state_snapshot(
+            store,
+            snapshot_ref=snapshot_ref,
+            limits=limits,
+        )
         state = bound_state.state
     else:
-        state = load_state_snapshot(store, snapshot_ref=snapshot_ref)
+        state = load_state_snapshot(store, snapshot_ref=snapshot_ref, limits=limits)
     views = world_model_artifact_views(world)
     selected_registry = load_registry_bundle_content(store, views.registry_bundle_ref)
     values = {}
@@ -555,9 +566,15 @@ def _selected_trajectory(result: JointSimulationResult, atom: InterventionAtomBi
 
 
 def execute_modelwise_program(
-    store: ArtifactStore, request: ModelwiseProgramRequest
+    store: ArtifactStore,
+    request: ModelwiseProgramRequest,
+    *,
+    limits: ModelStateResourceLimits | None = None,
 ) -> ArtifactRef:
     """Execute both compiled arms, then each admitted SCM on the same question."""
+    from polisyos.core.contracts import resolve_model_state_resource_limits
+
+    limits = resolve_model_state_resource_limits(limits)
     request = ModelwiseProgramRequest.model_validate(request)
     sources = _open_sources(store, request)
     arms = []
@@ -569,19 +586,19 @@ def execute_modelwise_program(
             exec_plan_ref=sources.plan_ref,
             selected_intervention_ids=_arm_ids(request, arm),
         )
-        executed = execute(store, _arm_request(request, sources, actuation_ref))
+        executed = execute(store, _arm_request(request, sources, actuation_ref), limits=limits)
         if not executed.ok or executed.simulation_result_ref is None:
             raise ValueError("modelwise_program_compiled_execution_failed")
         witness = CompiledArmWitness(
             arm=arm, actuation_ref=actuation_ref, result_ref=executed.simulation_result_ref
         )
         arms.append(witness)
-        values.append(_read_compiled_arm(store, request, sources, witness))
+        values.append(_read_compiled_arm(store, request, sources, witness, limits=limits))
 
     runs = []
     for model_index, row_index, arm, atom in _denominator(request, tuple(values)):
         n5_request = _n5_request(request, sources, model_index, row_index, atom)
-        result = JointSimulationHorizonController().run(n5_request)
+        result = JointSimulationHorizonController(model_state_limits=limits).run(n5_request)
         _selected_trajectory(result, atom)
         runs.append(
             ModelwiseRunWitness(
@@ -621,8 +638,16 @@ def _denominator(
     )
 
 
-def read_modelwise_program(store: ArtifactStore, ref: ArtifactRef) -> ModelwiseComparisonRead:
+def read_modelwise_program(
+    store: ArtifactStore,
+    ref: ArtifactRef,
+    *,
+    limits: ModelStateResourceLimits | None = None,
+) -> ModelwiseComparisonRead:
     """Reopen the executed arms and derive the range from the complete N5 family."""
+    from polisyos.core.contracts import resolve_model_state_resource_limits
+
+    limits = resolve_model_state_resource_limits(limits)
     ref = _selected(ref, _KIND)
     value = ModelwiseProgramComparison.model_validate(load_core_json_artifact(store, ref))
     manifest = store.get_manifest(ref)
@@ -636,7 +661,10 @@ def read_modelwise_program(store: ArtifactStore, ref: ArtifactRef) -> ModelwiseC
     sources = _open_sources(store, request)
     if tuple(arm.arm for arm in value.compiled_arms) != _ARMS:
         raise ValueError("modelwise_program_arm_denominator_mismatch")
-    arms = tuple(_read_compiled_arm(store, request, sources, arm) for arm in value.compiled_arms)
+    arms = tuple(
+        _read_compiled_arm(store, request, sources, arm, limits=limits)
+        for arm in value.compiled_arms
+    )
     denominator = _denominator(request, arms)
     if tuple((run.model_index, run.row_index, run.arm) for run in value.n5_runs) != tuple(
         (model, row, arm) for model, row, arm, _ in denominator

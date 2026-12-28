@@ -35,6 +35,11 @@ from polisyos.core.artifacts import (
     read_core_json_artifact,
 )
 from polisyos.core.canon import to_canonical_bytes
+from polisyos.core.contracts import (
+    IterationResumePage,
+    IterationResumePageCursor,
+    IterationStateRef,
+)
 from polisyos.core.contracts.control import (
     DataNeed,
     DataResolveRequest,
@@ -4841,6 +4846,137 @@ class NaturalLanguageRunMixin:
 
         def _build_retrieval_providers(self) -> RetrievalProviders: ...
 
+    def _read_iteration_resume_page_for_control_job(
+        self,
+        *,
+        run_id: str,
+        selected_state_ref: IterationStateRef,
+        request: str,
+        domain_hint: str | None,
+        stored_assessment: Mapping[str, Any],
+        collection: Literal["decision_history", "outstanding_objections", "missing_decision_refs"],
+        offset: int,
+    ) -> IterationResumePage:
+        """Recompute a job-owned resume assessment before returning one bounded page."""
+        from polisyos.runtime.http.resource_limits import nl_resume_audit_read_profile
+        from polisyos.scientist.orchestration.llm.cycle import (
+            load_iteration_resume_assessment,
+            read_iteration_resume_page,
+        )
+
+        if (
+            type(run_id) is not str
+            or not run_id.strip()
+            or type(selected_state_ref) is not IterationStateRef
+            or type(request) is not str
+            or not request.strip()
+            or (domain_hint is not None and type(domain_hint) is not str)
+            or not isinstance(stored_assessment, Mapping)
+            or type(collection) is not str
+            or collection
+            not in {"decision_history", "outstanding_objections", "missing_decision_refs"}
+            or type(offset) is not int
+            or offset < 0
+        ):
+            raise ValueError("iteration_resume_job_page_request_invalid")
+
+        current_objective_fingerprint = _nl_objective_fingerprint(request, domain_hint)
+        read_profile = nl_resume_audit_read_profile()
+        if (
+            type(stored_assessment.get("history_window_size")) is not int
+            or stored_assessment.get("history_window_size") != read_profile.history_window_size
+            or type(stored_assessment.get("history_page_size")) is not int
+            or stored_assessment.get("history_page_size") != read_profile.page_size
+        ):
+            raise ValueError("iteration_resume_job_read_profile_changed")
+
+        fresh_assessment = load_iteration_resume_assessment(
+            self._artifact_store,
+            selected_state_ref,
+            current_objective_fingerprint=current_objective_fingerprint,
+            trusted_original_iteration_limit_profile=None,
+            trusted_original_parallel_models_limit_profile=None,
+            refreshed_iteration_limit_profile=None,
+            refreshed_parallel_models_limit_profile=None,
+            history_window_size=read_profile.history_window_size,
+            history_page_size=read_profile.page_size,
+            history_read_profile=read_profile,
+        )
+        if (
+            fresh_assessment.run_id != run_id
+            or fresh_assessment.selected_state_ref != selected_state_ref
+            or not fresh_assessment.history_source_scan_complete
+            or fresh_assessment.source_objective_fingerprint != current_objective_fingerprint
+            or fresh_assessment.history_page_size != read_profile.page_size
+            or fresh_assessment.history_window_size != read_profile.history_window_size
+            or fresh_assessment.read_profile_fingerprint is None
+        ):
+            raise ValueError("iteration_resume_job_history_not_current")
+
+        summary_bindings = (
+            ("history_source_scan_complete", fresh_assessment.history_source_scan_complete),
+            (
+                "outstanding_objections_sources_complete",
+                fresh_assessment.outstanding_objections_sources_complete,
+            ),
+            ("decision_history_total", fresh_assessment.decision_history_total),
+            ("decision_history_remaining", fresh_assessment.decision_history_remaining),
+            (
+                "outstanding_objections_verified_total",
+                fresh_assessment.outstanding_objections_verified_total,
+            ),
+            (
+                "outstanding_objections_remaining",
+                fresh_assessment.outstanding_objections_remaining,
+            ),
+            ("missing_decision_refs_total", fresh_assessment.missing_decision_refs_total),
+            (
+                "missing_decision_refs_remaining",
+                fresh_assessment.missing_decision_refs_remaining,
+            ),
+        )
+        if any(
+            key not in stored_assessment
+            or stored_assessment[key] != expected
+            or (type(expected) is bool and type(stored_assessment[key]) is not bool)
+            or (type(expected) is int and type(stored_assessment[key]) is not int)
+            for key, expected in summary_bindings
+        ):
+            raise ValueError("iteration_resume_job_projection_stale")
+
+        total_count = {
+            "decision_history": fresh_assessment.decision_history_total,
+            "outstanding_objections": fresh_assessment.outstanding_objections_verified_total,
+            "missing_decision_refs": fresh_assessment.missing_decision_refs_total,
+        }[collection]
+        if total_count is None or offset >= total_count:
+            raise ValueError("iteration_resume_job_page_offset_out_of_range")
+        if collection != "missing_decision_refs" and (
+            fresh_assessment.outstanding_objections_sources_complete is not True
+        ):
+            raise ValueError("iteration_resume_job_report_source_unavailable")
+
+        cursor = IterationResumePageCursor(
+            run_id=run_id,
+            selected_state_ref=selected_state_ref,
+            current_objective_fingerprint=current_objective_fingerprint,
+            source_objective_fingerprint=fresh_assessment.source_objective_fingerprint,
+            history_snapshot_fingerprint=fresh_assessment.history_snapshot_fingerprint,
+            read_profile_fingerprint=fresh_assessment.read_profile_fingerprint,
+            collection=collection,
+            offset=offset,
+            page_size=read_profile.page_size,
+        )
+        page = read_iteration_resume_page(
+            self._artifact_store,
+            cursor,
+            current_objective_fingerprint=current_objective_fingerprint,
+            current_read_profile=read_profile,
+        )
+        if page.run_id != run_id or page.selected_state_ref != selected_state_ref:
+            raise ValueError("iteration_resume_job_page_owner_mismatch")
+        return page.model_copy(update={"next_cursor": None})
+
     def _execute_nl_pipeline(
         self,
         run_id: str,
@@ -5001,6 +5137,7 @@ class NaturalLanguageRunMixin:
         from polisyos.common.async_tools import run_coro_sync
         from polisyos.runtime.http.resource_limits import (
             nl_execution_profile,
+            nl_resume_audit_read_profile,
             require_nl_request_within_edition,
         )
 
@@ -11403,6 +11540,7 @@ class NaturalLanguageRunMixin:
                                 requested_max_parallel_models,
                             )
                         )
+                        resume_read_profile = nl_resume_audit_read_profile()
                         iteration_resume_assessment = load_iteration_resume_assessment(
                             store,
                             iteration_state_ref,
@@ -11416,10 +11554,27 @@ class NaturalLanguageRunMixin:
                             ),
                             refreshed_iteration_limit_profile=refreshed_iteration_profile,
                             refreshed_parallel_models_limit_profile=refreshed_parallel_profile,
-                            history_window_size=2,
+                            history_window_size=resume_read_profile.history_window_size,
+                            history_page_size=resume_read_profile.page_size,
+                            history_read_profile=resume_read_profile,
                         )
                         iteration_resume_assessment_payload = (
-                            iteration_resume_assessment.model_dump(mode="json")
+                            iteration_resume_assessment.model_dump(
+                                mode="json",
+                                exclude={
+                                    "recovered_decision_history",
+                                    "working_context",
+                                    "outstanding_objections",
+                                    "missing_decision_refs",
+                                    "selected_state_ref",
+                                    "source_objective_fingerprint",
+                                    "history_snapshot_fingerprint",
+                                    "read_profile_fingerprint",
+                                    "decision_history_continuation",
+                                    "outstanding_objections_continuation",
+                                    "missing_decision_refs_continuation",
+                                },
+                            )
                         )
                     except (OSError, RuntimeError, TypeError, ValueError) as exc:
                         notes.append(f"iteration_resume_assessment_unavailable:{exc}")

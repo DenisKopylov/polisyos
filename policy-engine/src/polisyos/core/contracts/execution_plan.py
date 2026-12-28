@@ -15,7 +15,7 @@ from polisyos.core.contracts.method_input import (
     MethodInputPortSource,
     validate_method_input_port_name,
 )
-from polisyos.core.contracts.resource_policy import ResolvedLimit
+from polisyos.core.contracts.resource_policy import JSON_SAFE_INTEGER_MAX, ResolvedLimit
 from polisyos.core.contracts.scientist import (
     DiscoveryTaskProfileRef,
     GraphHypothesisRef,
@@ -61,6 +61,25 @@ StopReason = Literal[
     "cancelled",
     "guardrail_violation",
 ]
+
+DEFAULT_ITERATION_RESUME_PAGE_SIZE = 16
+
+
+class IterationResumeReadProfile(BaseModel):
+    """Trusted local audit-reader budget, independent of NL iteration capacity."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["polisyos.iteration.resume-read.v1"] = (
+        "polisyos.iteration.resume-read.v1"
+    )
+    history_window_size: int = Field(default=2, ge=1, le=JSON_SAFE_INTEGER_MAX, strict=True)
+    page_size: int = Field(
+        default=DEFAULT_ITERATION_RESUME_PAGE_SIZE,
+        ge=1,
+        le=JSON_SAFE_INTEGER_MAX,
+        strict=True,
+    )
 
 
 class ExecutionPlanRef(ArtifactRef):
@@ -1299,6 +1318,26 @@ class IterationState(BaseModel):
         return ensure_utc(value)
 
 
+class IterationResumePageCursor(BaseModel):
+    """Read-only continuation for one bounded view of selected iteration history."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    reader: Literal["polisyos.scientist.orchestration.llm.cycle.read_iteration_resume_page.v1"] = (
+        "polisyos.scientist.orchestration.llm.cycle.read_iteration_resume_page.v1"
+    )
+    purpose: Literal["read_only_history"] = "read_only_history"
+    run_id: StrictStr = Field(min_length=1)
+    selected_state_ref: IterationStateRef
+    current_objective_fingerprint: StrictStr = Field(pattern=r"^[a-f0-9]{64}$")
+    source_objective_fingerprint: StrictStr | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    history_snapshot_fingerprint: StrictStr = Field(pattern=r"^[a-f0-9]{64}$")
+    read_profile_fingerprint: StrictStr = Field(pattern=r"^[a-f0-9]{64}$")
+    collection: Literal["decision_history", "outstanding_objections", "missing_decision_refs"]
+    offset: int = Field(ge=0, strict=True)
+    page_size: int = Field(gt=0, le=JSON_SAFE_INTEGER_MAX, strict=True)
+
+
 class IterationResumeAssessment(BaseModel):
     """Fail-closed assessment of whether a saved iteration can be resumed."""
 
@@ -1313,6 +1352,30 @@ class IterationResumeAssessment(BaseModel):
     outstanding_objections: list[IterationObjectionEntry] = Field(default_factory=list)
     history_window_size: int = Field(default=2, ge=1, strict=True)
     recovered_from_parent: bool = False
+    selected_state_ref: IterationStateRef | None = None
+    source_objective_fingerprint: StrictStr | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    history_snapshot_fingerprint: StrictStr | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    decision_history_offset: int = Field(default=0, ge=0, strict=True)
+    decision_history_total: int | None = Field(default=None, ge=0, strict=True)
+    decision_history_remaining: int | None = Field(default=None, ge=0, strict=True)
+    outstanding_objections_offset: int = Field(default=0, ge=0, strict=True)
+    outstanding_objections_verified_total: int | None = Field(default=None, ge=0, strict=True)
+    outstanding_objections_remaining: int | None = Field(default=None, ge=0, strict=True)
+    outstanding_objections_sources_complete: bool = False
+    earlier_unresolved_objections_verified_total: int | None = Field(
+        default=None, ge=0, strict=True
+    )
+    earlier_unresolved_objections_possible: bool = False
+    earlier_objection_sources_complete: bool = False
+    missing_decision_refs_offset: int = Field(default=0, ge=0, strict=True)
+    missing_decision_refs_total: int | None = Field(default=None, ge=0, strict=True)
+    missing_decision_refs_remaining: int | None = Field(default=None, ge=0, strict=True)
+    history_source_scan_complete: bool = False
+    history_page_size: int | None = Field(default=None, gt=0, le=JSON_SAFE_INTEGER_MAX, strict=True)
+    read_profile_fingerprint: StrictStr | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    decision_history_continuation: IterationResumePageCursor | None = None
+    outstanding_objections_continuation: IterationResumePageCursor | None = None
+    missing_decision_refs_continuation: IterationResumePageCursor | None = None
     refreshed_iteration_limit_profile: ResolvedLimit | None = None
     refreshed_parallel_models_limit_profile: ResolvedLimit | None = None
     effective_max_iterations: int | None = Field(default=None, ge=1)
@@ -1321,6 +1384,72 @@ class IterationResumeAssessment(BaseModel):
 
     @model_validator(mode="after")
     def _resumable_limits_bound_new_work(self) -> IterationResumeAssessment:
+        if self.history_page_size is not None:
+            if (
+                len(self.recovered_decision_history) > self.history_page_size
+                or len(self.outstanding_objections) > self.history_page_size
+                or len(self.missing_decision_refs) > self.history_page_size
+                or (
+                    not self.history_source_scan_complete
+                    and any(
+                        cursor is not None
+                        for cursor in (
+                            self.decision_history_continuation,
+                            self.outstanding_objections_continuation,
+                            self.missing_decision_refs_continuation,
+                        )
+                    )
+                )
+            ):
+                raise ValueError("iteration_resume_page_projection_invalid")
+            count_bindings = (
+                (
+                    self.decision_history_total,
+                    self.decision_history_remaining,
+                    len(self.recovered_decision_history),
+                    self.decision_history_offset,
+                    self.decision_history_continuation,
+                    "decision_history",
+                ),
+                (
+                    self.outstanding_objections_verified_total,
+                    self.outstanding_objections_remaining,
+                    len(self.outstanding_objections),
+                    self.outstanding_objections_offset,
+                    self.outstanding_objections_continuation,
+                    "outstanding_objections",
+                ),
+                (
+                    self.missing_decision_refs_total,
+                    self.missing_decision_refs_remaining,
+                    len(self.missing_decision_refs),
+                    self.missing_decision_refs_offset,
+                    self.missing_decision_refs_continuation,
+                    "missing_decision_refs",
+                ),
+            )
+            for total, remaining, visible, offset, cursor, collection in count_bindings:
+                if total is None or remaining is None:
+                    if self.history_source_scan_complete:
+                        raise ValueError("iteration_resume_page_count_unavailable")
+                    continue
+                if remaining != max(0, total - offset - visible):
+                    raise ValueError("iteration_resume_page_remainder_mismatch")
+                if cursor is not None and (
+                    cursor.run_id != self.run_id
+                    or cursor.selected_state_ref != self.selected_state_ref
+                    or cursor.source_objective_fingerprint != self.source_objective_fingerprint
+                    or cursor.history_snapshot_fingerprint != self.history_snapshot_fingerprint
+                    or cursor.read_profile_fingerprint != self.read_profile_fingerprint
+                    or cursor.collection != collection
+                    or cursor.offset != offset + visible
+                    or cursor.page_size != self.history_page_size
+                ):
+                    raise ValueError("iteration_resume_page_cursor_binding_mismatch")
+            if self.outstanding_objections_sources_complete and (
+                not self.history_source_scan_complete or self.missing_decision_refs_total != 0
+            ):
+                raise ValueError("iteration_resume_objection_source_completeness_invalid")
         if self.status == "resumable":
             iteration_profile = self.refreshed_iteration_limit_profile
             parallel_profile = self.refreshed_parallel_models_limit_profile
@@ -1335,6 +1464,63 @@ class IterationResumeAssessment(BaseModel):
                 or self.effective_max_iterations < self.next_iteration
             ):
                 raise ValueError("iteration_resume_refreshed_limits_missing")
+        return self
+
+
+class IterationResumePage(BaseModel):
+    """One read-only page of records reopened from the selected iteration state."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    purpose: Literal["read_only_history"] = "read_only_history"
+    run_id: StrictStr = Field(min_length=1)
+    selected_state_ref: IterationStateRef
+    current_objective_fingerprint: StrictStr = Field(pattern=r"^[a-f0-9]{64}$")
+    source_objective_fingerprint: StrictStr | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    history_snapshot_fingerprint: StrictStr = Field(pattern=r"^[a-f0-9]{64}$")
+    read_profile_fingerprint: StrictStr = Field(pattern=r"^[a-f0-9]{64}$")
+    collection: Literal["decision_history", "outstanding_objections", "missing_decision_refs"]
+    offset: int = Field(ge=0, strict=True)
+    page_size: int = Field(gt=0, le=JSON_SAFE_INTEGER_MAX, strict=True)
+    total_count: int = Field(ge=0, strict=True)
+    remaining_count: int = Field(ge=0, strict=True)
+    history_source_scan_complete: bool
+    all_report_sources_available: bool
+    decision_history: list[IterationDecisionRecord] = Field(default_factory=list)
+    outstanding_objections: list[IterationObjectionEntry] = Field(default_factory=list)
+    missing_decision_refs: list[EvaluatorReportRef] = Field(default_factory=list)
+    next_cursor: IterationResumePageCursor | None = None
+
+    @model_validator(mode="after")
+    def _page_matches_its_collection(self) -> IterationResumePage:
+        collections = {
+            "decision_history": self.decision_history,
+            "outstanding_objections": self.outstanding_objections,
+            "missing_decision_refs": self.missing_decision_refs,
+        }
+        if any(values and key != self.collection for key, values in collections.items()):
+            raise ValueError("iteration_resume_page_collection_mismatch")
+        visible_count = len(collections[self.collection])
+        if visible_count > self.page_size or self.remaining_count != max(
+            0, self.total_count - self.offset - visible_count
+        ):
+            raise ValueError("iteration_resume_page_count_mismatch")
+        if self.all_report_sources_available and not self.history_source_scan_complete:
+            raise ValueError("iteration_resume_page_source_status_mismatch")
+        if self.next_cursor is not None and (
+            self.next_cursor.selected_state_ref != self.selected_state_ref
+            or self.next_cursor.current_objective_fingerprint != self.current_objective_fingerprint
+            or self.next_cursor.source_objective_fingerprint != self.source_objective_fingerprint
+            or self.next_cursor.history_snapshot_fingerprint != self.history_snapshot_fingerprint
+            or self.next_cursor.read_profile_fingerprint != self.read_profile_fingerprint
+            or self.next_cursor.run_id != self.run_id
+            or self.next_cursor.collection != self.collection
+            or self.next_cursor.offset != self.offset + visible_count
+            or self.next_cursor.page_size != self.page_size
+        ):
+            raise ValueError("iteration_resume_page_cursor_mismatch")
+        if self.next_cursor is not None and self.remaining_count <= 0:
+            raise ValueError("iteration_resume_page_cursor_without_remainder")
         return self
 
 
@@ -1366,6 +1552,7 @@ class ReproducibilityManifest(BaseModel):
 
 
 __all__ = [
+    "DEFAULT_ITERATION_RESUME_PAGE_SIZE",
     "BudgetSpec",
     "DiagnosticSeverity",
     "EvaluatorObjection",
@@ -1383,6 +1570,9 @@ __all__ = [
     "IterationLifecycleState",
     "IterationObjectionEntry",
     "IterationResumeAssessment",
+    "IterationResumePage",
+    "IterationResumePageCursor",
+    "IterationResumeReadProfile",
     "IterationState",
     "IterationStateRef",
     "MethodCatalogEntry",

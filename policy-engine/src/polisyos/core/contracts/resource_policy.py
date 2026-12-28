@@ -8,6 +8,75 @@ from typing import Literal, Self
 from pydantic import BaseModel, ConfigDict, model_validator
 
 
+class ModelStateResourceLimits(BaseModel):
+    """Operator-selected ceilings for registered model-state admission and replay.
+
+    The values are resource budgets, not policy authority. Defaults preserve the
+    existing bounded snapshot posture while allowing an operator to choose larger
+    limits explicitly for a selected run.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, revalidate_instances="always", strict=True
+    )
+
+    schema_version: Literal["policyos.foundry.model-state-resource-limits.v1"] = (
+        "policyos.foundry.model-state-resource-limits.v1"
+    )
+    max_manifest_bytes: int = 64 * 1024
+    max_snapshot_payload_bytes: int = 256 * 1024
+    max_snapshot_json_nodes: int = 16_384
+    max_layout_payload_bytes: int = 512 * 1024
+    max_layout_json_nodes: int = 16_384
+    max_layout_slots: int = 512
+    max_seed_payload_bytes: int = 64 * 1024 * 1024
+    max_seed_json_nodes: int = 16_384
+    max_seed_slots: int = 512
+    max_blob_bytes: int = 64 * 1024 * 1024
+    max_expanded_bytes: int = 256 * 1024 * 1024
+    max_archive_entries: int = 4_096
+    max_array_elements: int = 32_000_000
+
+    @model_validator(mode="after")
+    def _validate_limits(self) -> ModelStateResourceLimits:
+        """Require usable positive limits without a baked-in growth ceiling."""
+        for name in (
+            "max_manifest_bytes",
+            "max_snapshot_payload_bytes",
+            "max_snapshot_json_nodes",
+            "max_layout_payload_bytes",
+            "max_layout_json_nodes",
+            "max_layout_slots",
+            "max_seed_payload_bytes",
+            "max_seed_json_nodes",
+            "max_seed_slots",
+            "max_blob_bytes",
+            "max_expanded_bytes",
+            "max_archive_entries",
+            "max_array_elements",
+        ):
+            if getattr(self, name) < 1:
+                raise ValueError(f"model_state_resource_limit_must_be_positive:{name}")
+        return self
+
+
+DEFAULT_MODEL_STATE_RESOURCE_LIMITS = ModelStateResourceLimits()
+
+
+def resolve_model_state_resource_limits(
+    value: object | None = None,
+) -> ModelStateResourceLimits:
+    """Revalidate an operator profile, including unchecked Pydantic copies."""
+
+    candidate = DEFAULT_MODEL_STATE_RESOURCE_LIMITS if value is None else value
+    if type(candidate) is not ModelStateResourceLimits:
+        raise ValueError("model_state_resource_limits_type_invalid")
+    try:
+        return ModelStateResourceLimits.model_validate(candidate.model_dump(mode="python"))
+    except Exception as exc:
+        raise ValueError("model_state_resource_limits_invalid") from exc
+
+
 def _amount(value: int) -> int:
     if type(value) is not int or value < 0:
         raise ValueError("capacity must be a non-negative integer")

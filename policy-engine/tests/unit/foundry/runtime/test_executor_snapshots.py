@@ -20,6 +20,7 @@ from polisyos.core.artifacts.store import ArtifactIntegrityError, FileSystemCAS,
 from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts.foundry import StateSnapshot, StateSnapshotRef
 from polisyos.core.contracts.model_state_layout import (
+    ModelAgentBooleanStateLayout,
     ModelScalarStateLayout,
     model_scalar_state_layout_digest,
 )
@@ -48,11 +49,19 @@ from polisyos.foundry.execute._internal.snapshots import (
 )
 from polisyos.foundry.model_state_slots import (
     BoundModelState,
+    bind_model_agent_boolean_state,
     bind_model_state,
+    read_model_agent_boolean_state_slot,
     read_model_scalar_state_slot,
+    write_model_agent_boolean_state_slot,
     write_model_scalar_state_slot,
 )
-from polisyos.ir.kernel import ConstraintRegistry, MechanismTypeRegistry, MergeRuleRegistry
+from polisyos.ir.kernel import (
+    DEFAULT_MERGE_RULE_REGISTRY,
+    ConstraintRegistry,
+    MechanismTypeRegistry,
+    MergeRuleRegistry,
+)
 from polisyos.ir.kernel.merge_rules import MergeRuleRef
 from polisyos.ir.kernel.slots import SlotKind, SlotRegistry, SlotScope, SlotSpec, SlotValueType
 from polisyos.ir.kernel.units import UnitRef
@@ -397,6 +406,108 @@ def test_model_scalar_state_snapshot_2_4_roundtrips_in_fresh_bound_reader(tmp_pa
         assert float(value) == amount
 
 
+def test_model_scalar_and_boolean_layout_v2_roundtrip_reopens_257_slots(tmp_path) -> None:
+    store = FileSystemCAS(tmp_path)
+    scalar_ids = tuple(f"model.scalar_{index:03d}" for index in range(257))
+    boolean_ids = tuple(f"model.flag_{index:03d}" for index in range(257))
+    slots = {
+        slot_id: SlotSpec(
+            slot_id=slot_id,
+            scope=SlotScope.GLOBAL,
+            kind=SlotKind.STOCK,
+            value_type=SlotValueType.DECIMAL,
+            unit=UnitRef(unit_id="usd"),
+            merge_rule=MergeRuleRef(rule_id="sum"),
+            dtype="float32",
+            shape=[],
+        )
+        for slot_id in scalar_ids
+    }
+    slots.update(
+        {
+            slot_id: SlotSpec(
+                slot_id=slot_id,
+                scope=SlotScope.PER_AGENT,
+                kind=SlotKind.STOCK,
+                value_type=SlotValueType.BOOL,
+                merge_rule=MergeRuleRef(rule_id="override"),
+                dtype="bool",
+                shape=[],
+            )
+            for slot_id in boolean_ids
+        }
+    )
+    registry = build_registry_bundle(
+        store,
+        slot_registry=SlotRegistry(slots=slots),
+        merge_registry=DEFAULT_MERGE_RULE_REGISTRY,
+        mechanism_registry=MechanismTypeRegistry(),
+        constraint_registry=ConstraintRegistry(),
+        return_selected_profile=True,
+    )
+    initial = GlobalState.empty(n_agents=2, n_firms=1)
+    bound = bind_model_state(
+        initial,
+        store=store,
+        selected_registry_bundle_ref=registry.bundle_ref,
+        slot_ids=scalar_ids,
+    )
+    bound = bind_model_agent_boolean_state(
+        bound,
+        store=store,
+        selected_registry_bundle_ref=registry.bundle_ref,
+        slot_ids=boolean_ids,
+    )
+    bound = write_model_scalar_state_slot(
+        bound,
+        slot_id=scalar_ids[-1],
+        value=np.float32(17.5),
+        selected_registry_bundle_ref=registry.bundle_ref,
+        selected_layout_sha256=bound.layout.layout_sha256,
+    )
+    bound = write_model_agent_boolean_state_slot(
+        bound,
+        slot_id=boolean_ids[-1],
+        values=np.asarray([True, False], dtype=np.bool_),
+        present=np.asarray([True, True], dtype=np.bool_),
+        selected_registry_bundle_ref=registry.bundle_ref,
+        selected_layout_sha256=bound.agent_boolean_layout.layout_sha256,
+    )
+
+    snapshot_ref = put_state_snapshot(store, state=bound)
+    snapshot = load_model(store, snapshot_ref, StateSnapshot)
+    assert snapshot.schema_version == StateSnapshot.MODEL_STATE_SCHEMA_VERSION
+    scalar_manifest = store.get_manifest(snapshot.model_scalar_state_layout_ref)
+    boolean_manifest = store.get_manifest(snapshot.model_agent_boolean_state_layout_ref)
+    assert scalar_manifest.artifact_schema == SchemaInfo(
+        name="polisyos.core.ModelScalarStateLayout", version="2.0"
+    )
+    assert boolean_manifest.artifact_schema == SchemaInfo(
+        name="polisyos.core.ModelAgentBooleanStateLayout", version="2.0"
+    )
+
+    restored = load_bound_model_state_snapshot(store, snapshot_ref=snapshot_ref)
+    assert isinstance(restored.layout, ModelScalarStateLayout)
+    assert isinstance(restored.agent_boolean_layout, ModelAgentBooleanStateLayout)
+    assert restored.layout.schema_version == "2.0"
+    assert restored.agent_boolean_layout.schema_version == "2.0"
+    scalar_value = read_model_scalar_state_slot(
+        restored,
+        slot_id=scalar_ids[-1],
+        selected_registry_bundle_ref=registry.bundle_ref,
+        selected_layout_sha256=restored.layout.layout_sha256,
+    )
+    bool_values, bool_present = read_model_agent_boolean_state_slot(
+        restored,
+        slot_id=boolean_ids[-1],
+        selected_registry_bundle_ref=registry.bundle_ref,
+        selected_layout_sha256=restored.agent_boolean_layout.layout_sha256,
+    )
+    assert float(scalar_value) == 17.5
+    assert np.array_equal(bool_values, np.asarray([True, False], dtype=np.bool_))
+    assert np.array_equal(bool_present, np.asarray([True, True], dtype=np.bool_))
+
+
 def test_model_scalar_state_snapshot_refuses_oversized_blob_before_payload_read(tmp_path) -> None:
     store = FileSystemCAS(tmp_path)
     slot_id = "finance.reserve"
@@ -432,6 +543,64 @@ def test_model_scalar_state_snapshot_refuses_oversized_blob_before_payload_read(
         )
     assert bounded_reader.unbounded_selected_reads == []
     assert bounded_reader.blob_payload_bytes == 0
+
+
+def test_selected_legacy_state_snapshot_is_bounded_before_global_state_materialization(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = FileSystemCAS(tmp_path)
+    expected = GlobalState.empty(n_agents=3, n_firms=2)
+    snapshot_ref = put_state_snapshot(store, state=expected, return_selected_profile=True)
+    snapshot = load_model(store, snapshot_ref, StateSnapshot)
+    assert snapshot.schema_version == "2.2"
+    blob_bytes = store.get_bytes(snapshot.state_ref)
+    selected_ids = {str(snapshot_ref.artifact_id), str(snapshot.state_ref.artifact_id)}
+    with pytest.raises(SnapshotStateLayoutError, match="requires_selected_ref"):
+        load_state_snapshot(
+            store,
+            snapshot_ref=snapshot_ref.artifact_id,
+            limits=BoundedModelStateSnapshotReadLimits(),
+        )
+
+    bounded_reader = _BoundedOnlySnapshotReader(store, bounded_only_refs=selected_ids)
+    bounded_reader._state_blob_id = str(snapshot.state_ref.artifact_id)
+    restored = load_state_snapshot(
+        bounded_reader,
+        snapshot_ref=snapshot_ref,
+        limits=BoundedModelStateSnapshotReadLimits(),
+    )
+    assert bounded_reader.unbounded_selected_reads == []
+    assert bounded_reader.blob_payload_bytes == len(blob_bytes)
+    assert np.array_equal(
+        np.asarray(restored.agents.agent_id), np.asarray(expected.agents.agent_id)
+    )
+    assert np.array_equal(np.asarray(restored.firms.firm_id), np.asarray(expected.firms.firm_id))
+
+    narrow_reader = _BoundedOnlySnapshotReader(store, bounded_only_refs=selected_ids)
+    narrow_reader._state_blob_id = str(snapshot.state_ref.artifact_id)
+    with pytest.raises(SnapshotStateLayoutError, match="blob_size_limit_exceeded"):
+        load_state_snapshot(
+            narrow_reader,
+            snapshot_ref=snapshot_ref,
+            limits=BoundedModelStateSnapshotReadLimits(max_blob_bytes=len(blob_bytes) - 1),
+        )
+    assert narrow_reader.unbounded_selected_reads == []
+    assert narrow_reader.blob_payload_bytes == 0
+
+    def reject_materialization(*_args, **_kwargs):
+        raise AssertionError("unbounded_snapshot_reached_numpy_load")
+
+    monkeypatch.setattr(snapshots_module.np, "load", reject_materialization)
+    array_limited_reader = _BoundedOnlySnapshotReader(store, bounded_only_refs=selected_ids)
+    array_limited_reader._state_blob_id = str(snapshot.state_ref.artifact_id)
+    with pytest.raises(SnapshotStateLayoutError, match="npz_array_bounds_invalid"):
+        load_state_snapshot(
+            array_limited_reader,
+            snapshot_ref=snapshot_ref,
+            limits=BoundedModelStateSnapshotReadLimits(max_array_elements=1),
+        )
+    assert array_limited_reader.unbounded_selected_reads == []
+    assert array_limited_reader.blob_payload_bytes == len(blob_bytes)
 
 
 def test_model_scalar_state_snapshot_requires_bound_context_and_exact_snapshot_ref(
@@ -659,11 +828,14 @@ def test_state_snapshot_schema_registry_pins_historical_and_sparse_versions() ->
         "2.2": "2.2.0",
         "2.3": "2.3.0",
         "2.4": "2.4.0",
+        "2.5": "2.5.0",
     }
     assert StateSnapshot.METHOD_INPUT_SCHEMA_VERSION == "2.3"
     assert StateSnapshot.METHOD_INPUT_LAYOUT == "method_input_slots"
     assert StateSnapshot.MODEL_SCALAR_STATE_SCHEMA_VERSION == "2.4"
     assert StateSnapshot.MODEL_SCALAR_STATE_LAYOUT == "model_scalar_state_slots"
+    assert StateSnapshot.MODEL_STATE_SCHEMA_VERSION == "2.5"
+    assert StateSnapshot.MODEL_STATE_LAYOUT == "model_state_slots"
 
 
 def test_valid_legacy_global_state_uses_cpu_fallback_when_jax_discovery_fails(
@@ -1186,7 +1358,7 @@ def test_state_snapshot_2_1_readback_requires_lineage_payload(tmp_path) -> None:
         load_state_snapshot(store, snapshot_ref=incomplete_ref)
 
 
-@pytest.mark.parametrize("schema_version", ["2.5", "9.9"])
+@pytest.mark.parametrize("schema_version", ["2.6", "9.9"])
 def test_unknown_state_snapshot_schema_fails_closed_before_lineage_bypass(
     tmp_path, schema_version: str
 ) -> None:

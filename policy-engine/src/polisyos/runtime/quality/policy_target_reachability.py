@@ -28,6 +28,7 @@ from polisyos.core.artifacts import (
 from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts import (
     ExecuteRequest,
+    ModelStateResourceLimits,
     SimulationResultRef,
     StateSnapshot,
     VariableRepresentationRef,
@@ -707,6 +708,8 @@ def _measure(
     native: ExecuteRequest,
     world_id: str,
     ref: SimulationResultRef,
+    *,
+    limits: ModelStateResourceLimits | None = None,
 ) -> tuple[PolicyTargetWorldReading, int]:
     world = basis.worlds[world_id]
     views = world_model_artifact_views(world)
@@ -749,10 +752,14 @@ def _measure(
         StateSnapshot.MODEL_SCALAR_STATE_SCHEMA_VERSION,
         StateSnapshot.MODEL_STATE_SCHEMA_VERSION,
     }:
-        bound_state = load_bound_model_state_snapshot(store, snapshot_ref=snapshot)
+        bound_state = load_bound_model_state_snapshot(
+            store,
+            snapshot_ref=snapshot,
+            limits=limits,
+        )
         state = bound_state.state
     else:
-        state = load_state_snapshot(store, snapshot_ref=snapshot)
+        state = load_state_snapshot(store, snapshot_ref=snapshot, limits=limits)
     active = np.asarray(get_state_path(state, "agents.active"))
     outcomes = {}
     target_mask = None
@@ -847,8 +854,16 @@ def _measure(
     )
 
 
-def execute_policy_target(store: ArtifactStore, request: PolicyTargetRequest) -> ArtifactRef:
+def execute_policy_target(
+    store: ArtifactStore,
+    request: PolicyTargetRequest,
+    *,
+    limits: ModelStateResourceLimits | None = None,
+) -> ArtifactRef:
     """Freeze the denominator, then execute real program families within the search allowance."""
+    from polisyos.core.contracts import resolve_model_state_resource_limits
+
+    limits = resolve_model_state_resource_limits(limits)
     request = PolicyTargetRequest.model_validate(request)
     space = request.space
     basis = _basis(store, space)
@@ -865,12 +880,12 @@ def execute_policy_target(store: ArtifactStore, request: PolicyTargetRequest) ->
             if request.wall_seconds is not None and monotonic() - start >= request.wall_seconds:
                 stop = "wall_time"
                 break
-            result = execute(store, native)
+            result = execute(store, native, limits=limits)
             if not result.ok or result.simulation_result_ref is None:
                 stop = "native_execution_unavailable"
                 break
             ref = result.simulation_result_ref
-            _measure(store, space, basis, native, world_id, ref)
+            _measure(store, space, basis, native, world_id, ref, limits=limits)
             results[world_id] = ref
         if stop != "enumerated":
             break
@@ -1040,8 +1055,16 @@ def _target_gap(target: Fraction, observed: PolicyTargetLevel | None) -> Decimal
         return Decimal(gap.numerator) / gap.denominator
 
 
-def read_policy_target(store: ArtifactStore, ref: ArtifactRef) -> PolicyTargetRead:
+def read_policy_target(
+    store: ArtifactStore,
+    ref: ArtifactRef,
+    *,
+    limits: ModelStateResourceLimits | None = None,
+) -> PolicyTargetRead:
     """Reopen every terminal Foundry witness and independently determine coverage and bounds."""
+    from polisyos.core.contracts import resolve_model_state_resource_limits
+
+    limits = resolve_model_state_resource_limits(limits)
     receipt = _read(store, ref, _RESULT, _RunReceipt)
     request = receipt.request
     space = _read(store, receipt.space_ref, _SPACE, PolicyTargetSpace)
@@ -1066,7 +1089,15 @@ def read_policy_target(store: ArtifactStore, ref: ArtifactRef) -> PolicyTargetRe
             raise ValueError("policy_target_trial_denominator_invalid")
         measured = []
         for world, result_ref in sorted(trial.results.items()):
-            model, mask = _measure(store, space, basis, option.runs[world], world, result_ref)
+            model, mask = _measure(
+                store,
+                space,
+                basis,
+                option.runs[world],
+                world,
+                result_ref,
+                limits=limits,
+            )
             masks[world][trial.program_id] = mask
             measured.append(model)
         models = tuple(measured)

@@ -13,6 +13,7 @@ from polisyos.core.artifacts import validate_return_selected_profile
 from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.manifest import ArtifactRef, artifact_ref_identity_key
 from polisyos.core.artifacts.protocol import ArtifactStore
+from polisyos.core.contracts import ModelStateResourceLimits, resolve_model_state_resource_limits
 from polisyos.core.contracts.foundry import PatchOp
 from polisyos.foundry.execute._internal.models import put_tensor
 from polisyos.foundry.methods.components.merge_engine import MergeEngine, MergeRecord
@@ -49,6 +50,7 @@ class ModelStatePatchContext:
     store: CoreJSONArtifactStore
     base_ref: ArtifactRef
     registry_bundle_ref: ArtifactRef
+    limits: ModelStateResourceLimits | None = None
     bound_state: BoundModelState = field(init=False)
     registry: RegistryBundleContent = field(init=False)
     _opening_state: GlobalState = field(init=False, repr=False)
@@ -63,7 +65,12 @@ class ModelStatePatchContext:
         from polisyos.foundry.execute._internal.snapshots import load_bound_model_state_snapshot
         from polisyos.foundry.model_state_slots import ModelScalarStateAccessError
 
-        bound_state = load_bound_model_state_snapshot(self.store, snapshot_ref=self.base_ref)
+        limits = resolve_model_state_resource_limits(self.limits)
+        bound_state = load_bound_model_state_snapshot(
+            self.store,
+            snapshot_ref=self.base_ref,
+            limits=limits,
+        )
         if artifact_ref_identity_key(self.registry_bundle_ref) != artifact_ref_identity_key(
             bound_state.selected_registry_bundle_ref
         ):
@@ -74,6 +81,7 @@ class ModelStatePatchContext:
         ):
             raise ModelScalarStateAccessError("model_scalar_state_patch_registry_mismatch")
         object.__setattr__(self, "bound_state", bound_state)
+        object.__setattr__(self, "limits", limits)
         object.__setattr__(self, "registry", registry)
         object.__setattr__(self, "_opening_state", bound_state.state)
         object.__setattr__(self, "_base_identity", artifact_ref_identity_key(self.base_ref))
@@ -221,6 +229,7 @@ class ModelStatePatchContext:
             value=value,
             selected_registry_bundle_ref=self.registry_bundle_ref,
             selected_layout_sha256=self.bound_state.layout.layout_sha256,
+            limits=self.limits,
         ).state
 
     @property
@@ -326,6 +335,7 @@ class ModelStatePatchContext:
             value=value,
             selected_registry_bundle_ref=self.registry_bundle_ref,
             selected_layout_sha256=layout.layout_sha256,
+            limits=self.limits,
         ).state
 
 

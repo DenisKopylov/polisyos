@@ -12,7 +12,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 
 ## Summary
 
-- Total IR types: `1738`.
+- Total IR types: `1739`.
 - Public/root-or-package facade types: `726`.
 - ABI snapshot-backed types: `104`.
 - Export enumeration covers these public packages:
@@ -20,9 +20,9 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | Package | Export count |
 | ------- | ------------ |
 | `polisyos.ir` | 559 |
-| `polisyos.ir.analytics` | 352 |
+| `polisyos.ir.analytics` | 354 |
 | `polisyos.ir.kernel` | 84 |
-| `polisyos.ir.loading` | 27 |
+| `polisyos.ir.loading` | 28 |
 | `polisyos.ir.model_layer` | 6 |
 | `polisyos.ir.registry` | 130 |
 | `polisyos.ir.world` | 54 |
@@ -33,7 +33,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | ------- | ---------- | ------------ | ---------------- |
 | `analytics` | 1048 | 363 | 46 |
 | `artifacts` | 30 | 3 | 0 |
-| `governance` | 116 | 31 | 8 |
+| `governance` | 117 | 31 | 8 |
 | `kernel` | 63 | 57 | 0 |
 | `linker` | 7 | 2 | 0 |
 | `migrations` | 13 | 0 | 0 |
@@ -23273,6 +23273,23 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 
 ## Governance
 
+### `polisyos.ir.governance.domain_resolution.CandidateDomainSelection` { #polisyos-ir-governance-domain-resolution-candidatedomainselection }
+
+- Kind: `dataclass`
+- Public status: `internal`
+- Current version: `—`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: —
+- Summary: Selected candidate label and the unresolved source of that selection.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `name` | `str` | `yes` | `—` | — |
+| `status` | `Literal['unknown', 'candidate', 'contested']` | `yes` | `—` | — |
+| `source` | `Literal['unresolved', 'user_hint', 'llm_candidate']` | `yes` | `—` | — |
+
 ### `polisyos.ir.governance.game_design.BayesianTypeSpec` { #polisyos-ir-governance-game-design-bayesiantypespec }
 
 - Kind: `pydantic_model`
@@ -25984,7 +26001,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 - Exported from: `polisyos.ir.kernel:MethodMetricSemanticContract`
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
-- References: `polisyos.ir.kernel.method_metrics.MethodMetricInputRole`
+- References: `polisyos.ir.kernel.method_metrics.MethodMetricInputRole`, `polisyos.ir.kernel.units.UnitConversionContext`
 - Summary: Declared meaning of a method output, kept distinct from its numeric value.
 
 | Field | Type | Required | Default | IR refs |
@@ -25998,6 +26015,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `quantity_kind` | `str` | `yes` | `—` | — |
 | `quantity_role` | `str` | `yes` | `—` | — |
 | `time_role` | `str` | `yes` | `—` | — |
+| `unit_conversion_context` | `polisyos.ir.kernel.units.UnitConversionContext \| NoneType` | `no` | `—` | `polisyos.ir.kernel.units.UnitConversionContext` |
 
 ### `polisyos.ir.kernel.method_metrics.MethodMetricSourceUnit` { #polisyos-ir-kernel-method-metrics-methodmetricsourceunit }
 

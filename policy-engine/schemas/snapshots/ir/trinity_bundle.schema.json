@@ -2545,7 +2545,6 @@
           "type": "object"
         },
         "name": {
-          "maxLength": 512,
           "minLength": 1,
           "title": "Name",
           "type": "string"
@@ -2553,7 +2552,6 @@
         "namespace": {
           "anyOf": [
             {
-              "maxLength": 512,
               "minLength": 1,
               "type": "string"
             },
@@ -2567,7 +2565,6 @@
         "revision": {
           "anyOf": [
             {
-              "maxLength": 128,
               "minLength": 1,
               "type": "string"
             },

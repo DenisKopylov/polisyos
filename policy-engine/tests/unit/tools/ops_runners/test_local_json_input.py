@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import subprocess
@@ -271,3 +272,72 @@ def test_cli_control_refusal_and_broken_profile_precede_readback(tmp_path: Path)
     broken = _run_recompute_cli(tmp_path, profile_path=broken_profile, selected_path=expected_path)
     assert broken.returncode != 0
     assert "local_json_input_structure_bounds_exceeded" in broken.stderr
+
+
+def test_one_invocation_keeps_the_selected_limits_across_control_and_request(
+    tmp_path: Path,
+) -> None:
+    profile = _write_profile(tmp_path / "limits.json", control_bytes=32, data_bytes=8)
+    trust = tmp_path / "trust.json"
+    trust.write_bytes(b'{"issuer": 1}')
+    request = tmp_path / "request.json"
+    request.write_bytes(b'{"budget": 999}')
+    args = argparse.Namespace(local_json_input_limits=profile)
+    assert local_json.control_json_bytes(args, trust) == trust.read_bytes()
+    _write_profile(profile, control_bytes=8, data_bytes=32)
+    with pytest.raises(
+        local_json.LocalJsonInputRefusalError, match="local_json_input_max_bytes_exceeded"
+    ):
+        local_json.data_json_bytes(args, request)
+    later = argparse.Namespace(local_json_input_limits=profile)
+    assert local_json.data_json_bytes(later, request) == request.read_bytes()
+    with pytest.raises(
+        local_json.LocalJsonInputRefusalError, match="local_json_input_max_bytes_exceeded"
+    ):
+        local_json.control_json_bytes(later, trust)
+    later._local_json_input_limits = {}
+    with pytest.raises(
+        local_json.LocalJsonInputRefusalError, match="local_json_input_profile_binding_invalid"
+    ):
+        local_json.control_json_bytes(later, trust)
+
+
+@pytest.mark.parametrize(
+    ("verb", "flag", "reports_error"),
+    [
+        (("n5-original-producer",), "--action", False),
+        (("n5-blind-replay",), "--action", False),
+        (("n5-replay-profile-preflight",), "--action", False),
+        (("inspect-single-draw-binding",), "--binding-ref", True),
+        (("sensitivity", "run"), "--config", False),
+        (("stress-test",), "--config", False),
+        (("calibration-report",), "--config", False),
+        (("burn-in",), "--config", False),
+        (("reflexion-replay-eval",), "--input", True),
+    ],
+)
+def test_replay_and_experiment_inputs_refuse_oversized_files_before_decode(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    verb: tuple[str, ...],
+    flag: str,
+    reports_error: bool,
+) -> None:
+    from tools.ops_runners import runtime_cli
+
+    reference = flag == "--binding-ref"
+    profile = _write_profile(
+        tmp_path / "limits.json",
+        control_bytes=8 if reference else 2048,
+        data_bytes=2048 if reference else 8,
+    )
+    source = tmp_path / "in.json"
+    source.write_bytes(b'{"unclosed":')
+    argv = ["scientist", *verb, flag, str(source), "--local-json-input-limits", str(profile)]
+    reason = "local_json_input_max_bytes_exceeded"
+    if reports_error:
+        assert runtime_cli.main(argv) == 1
+        assert reason in capsys.readouterr().err
+    else:
+        with pytest.raises(local_json.LocalJsonInputRefusalError, match=reason):
+            runtime_cli.main(argv)

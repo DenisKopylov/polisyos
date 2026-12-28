@@ -12,15 +12,25 @@
   produce `status = failed` and a non-zero exit, never a zero-selector report.
 - Maintenance: production-impacting runners must document inputs and outputs; retired ops scripts belong in `tools/archive` or are removed.
 
-## Local JSON inputs for package and design-search CLIs
+## Local JSON inputs for policy commands
 
-The package review, native policy route, and design-search commands read local
-control files and business request files under separate byte, depth, and
-element profiles. Their default control profile is 128 KiB, depth 64, and
-20,000 JSON elements. Their default business-data profile is 32 MiB, depth
-128, and 1,000,000 JSON elements. These are finite defaults, not hard ceilings.
+Package and lifecycle reviews, native policy routes, design search, candidate
+generation, feedback, target, stress, scale, model comparisons, measured search,
+and current, historical and value comparisons select one profile per invocation.
+Trust files and references, including conditional model readback, use the control
+limits. Direct and conditional requests use the data limits. A subsequent
+invocation reopens the selected profile. Replacing the file between two reads
+in the same invocation cannot raise or lower the selected limits.
+
+The same reader handles single-draw binding references as controls and N5
+actions as data. Sensitivity, stress, burn-in and calibration inputs may include
+whole datasets. They use the data profile, as do reflection replay cases.
+
+The default control profile is 128 KiB, depth 64, and
+20,000 JSON elements. The default business-data profile is 32 MiB, depth
+128, and 1,000,000 JSON elements.
 An operator can select larger or smaller finite values with
-`--local-json-input-limits PATH`:
+`--local-json-input-limits PATH`. The following example shows the file format.
 
 ```json
 {
@@ -43,7 +53,7 @@ An operator can select larger or smaller finite values with
 The profile file itself is a control file admitted under the default control
 profile. Local readers open only regular files, read at most the selected byte
 limit plus one, and enforce JSON depth and element bounds before JSON or
-Pydantic parsing. Request and portfolio files use the data profile; trust,
+Pydantic parsing. Request and portfolio files use the data profile. Trust,
 reference, and resource-profile files use the control profile. A refusal
 occurs before a request is parsed or executed. These limits apply to local CLI
 JSON only. `--read-limits` and other Core JSON profiles continue to bound

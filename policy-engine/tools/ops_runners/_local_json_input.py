@@ -173,9 +173,12 @@ def read_local_json_bytes(
 def input_limits_for_args(args: argparse.Namespace) -> LocalJsonInputLimits:
     """Return the once-selected control/data limits attached to a CLI invocation."""
     selected = getattr(args, "_local_json_input_limits", None)
-    if type(selected) is LocalJsonInputLimits:
-        return selected
-    return local_json_input_limits(getattr(args, "local_json_input_limits", None))
+    if selected is None:
+        selected = local_json_input_limits(getattr(args, "local_json_input_limits", None))
+        args._local_json_input_limits = selected
+    if type(selected) is not LocalJsonInputLimits:
+        raise LocalJsonInputRefusalError("local_json_input_profile_binding_invalid")
+    return selected
 
 
 def control_json_bytes(args: argparse.Namespace, path: Path) -> bytes:

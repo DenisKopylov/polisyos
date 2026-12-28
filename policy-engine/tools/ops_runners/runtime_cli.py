@@ -27,6 +27,11 @@ from polisyos.core.canon import CanonSpec
 from polisyos.core.components import ComponentKind
 from polisyos.core.components._cli_store import build_cli_filesystem_cas
 from polisyos.core.security.rotation import DEFAULT_JWT_TRUST_ANCHORS_PATH
+from tools.ops_runners._local_json_input import (
+    add_local_json_input_limits_argument,
+    control_json_bytes,
+    data_json_bytes,
+)
 
 if TYPE_CHECKING:
     from pydantic import BaseModel
@@ -164,10 +169,10 @@ def main(argv: list[str] | None = None) -> int:
         )
 
         try:
-            store = FileSystemCAS.open_existing_read_only(Path(args.cas_root))
             binding_ref = SingleDrawExecutionBindingRef.model_validate_json(
-                args.binding_ref.read_bytes()
+                control_json_bytes(args, args.binding_ref)
             )
+            store = FileSystemCAS.open_existing_read_only(Path(args.cas_root))
             record = read_verified_single_draw_execution_binding(store, binding_ref)
         except (OSError, TypeError, ValueError, KeyError, RuntimeError) as exc:
             print(
@@ -181,6 +186,7 @@ def main(argv: list[str] | None = None) -> int:
         "n5-original-producer",
         "n5-replay-profile-preflight",
     }:
+        action_bytes = data_json_bytes(args, Path(args.action))
         for name in (
             "OMP_NUM_THREADS",
             "OPENBLAS_NUM_THREADS",
@@ -198,9 +204,7 @@ def main(argv: list[str] | None = None) -> int:
                 observe_n5_replay_native_preflight,
             )
 
-            action = N5ReplayNativePreflightAction.model_validate_json(
-                Path(args.action).read_bytes()
-            )
+            action = N5ReplayNativePreflightAction.model_validate_json(action_bytes)
             print(
                 _WORKER_RESULT_PREFIX + observe_n5_replay_native_preflight(action).model_dump_json()
             )
@@ -213,7 +217,7 @@ def main(argv: list[str] | None = None) -> int:
                 execute_original_n5_producer,
             )
 
-            action = N5OriginalProducerAction.model_validate_json(Path(args.action).read_bytes())
+            action = N5OriginalProducerAction.model_validate_json(action_bytes)
             execution, execution_ref = execute_original_n5_producer(action)
             print(
                 _WORKER_RESULT_PREFIX
@@ -230,7 +234,7 @@ def main(argv: list[str] | None = None) -> int:
             execute_blind_n5_replay,
         )
 
-        action = N5BlindReplayAction.model_validate_json(Path(args.action).read_bytes())
+        action = N5BlindReplayAction.model_validate_json(action_bytes)
         try:
             execution = execute_blind_n5_replay(action)
         except OSError:
@@ -554,7 +558,7 @@ def _cmd_scientist_sensitivity_run(args: Any) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
-    payload = json.loads(Path(args.config).read_text(encoding="utf-8"))
+    payload = json.loads(data_json_bytes(args, Path(args.config)).decode("utf-8"))
     doe_designs = importlib.import_module("polisyos.scientist.methods.doe.designs")
     doe_sampling = importlib.import_module("polisyos.scientist.methods.doe.sampling")
     doe_analysis = importlib.import_module("polisyos.scientist.methods.doe.analysis")
@@ -622,7 +626,7 @@ def _cmd_scientist_stress_test(args: Any) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
-    payload = json.loads(Path(args.config).read_text(encoding="utf-8"))
+    payload = json.loads(data_json_bytes(args, Path(args.config)).decode("utf-8"))
     doe_designs = importlib.import_module("polisyos.scientist.methods.doe.designs")
     search_objective = importlib.import_module("polisyos.scientist.methods.search.objective")
     search_adversarial = importlib.import_module("polisyos.scientist.methods.search.adversarial")
@@ -784,7 +788,7 @@ def _cmd_scientist_reflexion_replay_eval(args: Any) -> int:
     from polisyos.scientist.agent.reflexion_evaluator import evaluate_reflexion_replay_cases
 
     try:
-        payload = json.loads(Path(args.input).read_text(encoding="utf-8"))
+        payload = json.loads(data_json_bytes(args, Path(args.input)).decode("utf-8"))
         cases = payload.get("cases") if isinstance(payload, dict) else payload
         report = evaluate_reflexion_replay_cases(cases or [])
     except Exception as exc:
@@ -800,7 +804,7 @@ def _cmd_scientist_burn_in(args: Any) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
-    payload = json.loads(Path(args.config).read_text(encoding="utf-8"))
+    payload = json.loads(data_json_bytes(args, Path(args.config)).decode("utf-8"))
     search_cold_start = importlib.import_module("polisyos.scientist.methods.search.cold_start")
     search_lessons = importlib.import_module("polisyos.scientist.methods.search.lessons")
     search_sentinels = importlib.import_module("polisyos.scientist.methods.search.sentinels")
@@ -859,7 +863,7 @@ def _cmd_scientist_calibration_report(args: Any) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
-    payload = json.loads(Path(args.config).read_text(encoding="utf-8"))
+    payload = json.loads(data_json_bytes(args, Path(args.config)).decode("utf-8"))
     cas = build_cli_filesystem_cas(Path(args.cas_root))
     search_calibration = importlib.import_module(
         "polisyos.scientist.methods.search.calibration_report"
@@ -944,7 +948,7 @@ def _cmd_scientist_compare_models(args: argparse.Namespace) -> int:
             )
 
             comparison = _selected_scientist_comparison(
-                args.cas_root,
+                args,
                 args.conditional_request,
                 args.read_conditional,
                 ConditionalModelDecisionRequest,
@@ -960,7 +964,7 @@ def _cmd_scientist_compare_models(args: argparse.Namespace) -> int:
             )
 
             comparison = _selected_scientist_comparison(
-                args.cas_root,
+                args,
                 args.request,
                 args.read,
                 ModelwiseProgramRequest,
@@ -973,27 +977,23 @@ def _cmd_scientist_compare_models(args: argparse.Namespace) -> int:
 
 
 def _selected_scientist_comparison[Request: BaseModel, Ref: BaseModel, Readback: BaseModel](
-    cas_root: Path,
+    args: argparse.Namespace,
     request_path: Path | None,
     read_path: Path | None,
     request_type: type[Request],
     ref_type: type[Ref],
     execute: Callable[[FileSystemCAS, Request], Ref],
     read: Callable[[FileSystemCAS, Ref], Readback],
-    *,
-    request_bytes: bytes | None = None,
-    read_bytes: bytes | None = None,
 ) -> Readback:
     from polisyos.core.artifacts import FileSystemCAS
 
-    store = FileSystemCAS(cas_root)
     if request_path is not None:
-        payload = request_bytes if request_bytes is not None else request_path.read_bytes()
-        request = request_type.model_validate_json(payload)
+        request = request_type.model_validate_json(data_json_bytes(args, request_path))
+        store = FileSystemCAS(args.cas_root)
         ref = execute(store, request)
     elif read_path is not None:
-        payload = read_bytes if read_bytes is not None else read_path.read_bytes()
-        ref = ref_type.model_validate_json(payload)
+        ref = ref_type.model_validate_json(control_json_bytes(args, read_path))
+        store = FileSystemCAS(args.cas_root)
     else:
         raise ValueError("A request or selected artifact ref is required.")
     return read(store, ref)
@@ -1021,13 +1021,13 @@ def _read_generated_policy_candidates(args: argparse.Namespace) -> BaseModel:
     )
     from polisyos.scientist.policy_design import CurrentPolicyTrust
 
-    trust = CurrentPolicyTrust.model_validate_json(args.trust.read_bytes())
+    trust = CurrentPolicyTrust.model_validate_json(control_json_bytes(args, args.trust))
 
     def generate(store: FileSystemCAS, request: CandidateMechanismRegistryRequest) -> ArtifactRef:
         return asyncio.run(execute_candidate_mechanism_registry(store, request, trust=trust))
 
     return _selected_scientist_comparison(
-        args.cas_root,
+        args,
         args.request,
         args.read,
         CandidateMechanismRegistryRequest,
@@ -1048,9 +1048,9 @@ def _read_design_feedback(args: argparse.Namespace) -> BaseModel:
         read_design_feedback,
     )
 
-    trust = DesignFeedbackTrust.model_validate_json(args.trust.read_bytes())
+    trust = DesignFeedbackTrust.model_validate_json(control_json_bytes(args, args.trust))
     return _selected_scientist_comparison(
-        args.cas_root,
+        args,
         args.request,
         args.read,
         DesignFeedbackRequest,
@@ -1069,7 +1069,7 @@ def _read_policy_target(args: argparse.Namespace) -> BaseModel:
     )
 
     return _selected_scientist_comparison(
-        args.cas_root,
+        args,
         args.request,
         args.read,
         PolicyTargetRequest,
@@ -1088,7 +1088,7 @@ def _read_correlated_policy_stress(args: argparse.Namespace) -> BaseModel:
     )
 
     return _selected_scientist_comparison(
-        args.cas_root,
+        args,
         args.request,
         args.read,
         CorrelatedPolicyStressRequest,
@@ -1109,17 +1109,6 @@ def _read_design_search(args: argparse.Namespace) -> BaseModel:
         read_design_search_portfolio,
     )
     from polisyos.scientist.policy_design import CurrentPolicyTrust
-    from tools.ops_runners._local_json_input import (
-        control_json_bytes,
-        data_json_bytes,
-    )
-    from tools.ops_runners._local_json_input import (
-        local_json_input_limits as select_local_json_input_limits,
-    )
-
-    args._local_json_input_limits = select_local_json_input_limits(
-        getattr(args, "local_json_input_limits", None)
-    )
 
     trust = CurrentPolicyTrust.model_validate_json(control_json_bytes(args, args.trust))
     composition_path = getattr(args, "composition_limit", None)
@@ -1135,7 +1124,7 @@ def _read_design_search(args: argparse.Namespace) -> BaseModel:
         else None
     )
     return _selected_scientist_comparison(
-        args.cas_root,
+        args,
         args.request,
         args.read,
         DesignSearchRequest,
@@ -1152,8 +1141,6 @@ def _read_design_search(args: argparse.Namespace) -> BaseModel:
             composition_limit=composition_limit,
             direct_read_limits=direct_read_limits,
         ),
-        request_bytes=data_json_bytes(args, args.request) if args.request is not None else None,
-        read_bytes=control_json_bytes(args, args.read) if args.read is not None else None,
     )
 
 
@@ -1166,7 +1153,7 @@ def _read_search_scale(args: argparse.Namespace) -> BaseModel:
     )
 
     return _selected_scientist_comparison(
-        args.cas_root,
+        args,
         args.request,
         args.read,
         SearchScaleRequest,
@@ -1189,14 +1176,14 @@ def _cmd_scientist_compare_current_policy(args: argparse.Namespace) -> int:
             read_current_policy_comparison,
         )
 
-        trust = CurrentPolicyTrust.model_validate_json(args.trust.read_bytes())
+        trust = CurrentPolicyTrust.model_validate_json(control_json_bytes(args, args.trust))
         selected_rule_ref = (
-            ArtifactRef.model_validate_json(args.selected_rule_ref.read_bytes())
+            ArtifactRef.model_validate_json(control_json_bytes(args, args.selected_rule_ref))
             if args.selected_rule_ref is not None
             else None
         )
         comparison = _selected_scientist_comparison(
-            args.cas_root,
+            args,
             args.request,
             args.read,
             CurrentPolicyComparisonRequest,
@@ -1225,9 +1212,9 @@ def _cmd_scientist_compare_policy_history(args: argparse.Namespace) -> int:
         )
         from polisyos.scientist.policy_design import CurrentPolicyTrust
 
-        trust = CurrentPolicyTrust.model_validate_json(args.trust.read_bytes())
+        trust = CurrentPolicyTrust.model_validate_json(control_json_bytes(args, args.trust))
         comparison = _selected_scientist_comparison(
-            args.cas_root,
+            args,
             args.request,
             args.read,
             TemporalPolicyBaselineRequest,
@@ -1255,13 +1242,18 @@ def _cmd_scientist_search_measured_policy(args: argparse.Namespace) -> int:
             read_measured_decision,
         )
 
+        selected = (
+            MeasuredDecisionSelection.model_validate_json(data_json_bytes(args, args.request))
+            if args.request is not None
+            else MeasuredDecisionResultRef.model_validate_json(control_json_bytes(args, args.read))
+        )
         store = FileSystemCAS(args.cas_root)
         verify_framing = partial(verify_measured_decision_framing, store)
-        if args.request is not None:
-            request = MeasuredDecisionSelection.model_validate_json(args.request.read_bytes())
-            ref = materialize_measured_decision(store, request, verify_framing=verify_framing)
-        else:
-            ref = MeasuredDecisionResultRef.model_validate_json(args.read.read_bytes())
+        ref = (
+            materialize_measured_decision(store, selected, verify_framing=verify_framing)
+            if isinstance(selected, MeasuredDecisionSelection)
+            else selected
+        )
         comparison = read_measured_decision(store, ref, verify_framing=verify_framing)
     print(comparison.model_dump_json(indent=2))
     return 0
@@ -1287,13 +1279,18 @@ def _cmd_scientist_compare_policy_values(args: argparse.Namespace) -> int:
             verify_measured_decision_framing,
         )
 
-        store = FileSystemCAS(args.cas_root)
-        verify_framing = partial(verify_measured_decision_framing, store)
         trust = (
-            NormativeAuthorityTrust.model_validate_json(args.trust_config.read_bytes())
+            NormativeAuthorityTrust.model_validate_json(control_json_bytes(args, args.trust_config))
             if args.trust_config is not None
             else NormativeAuthorityTrust()
         )
+        selected = (
+            ValueComparisonBasis.model_validate_json(data_json_bytes(args, args.request))
+            if args.request is not None
+            else ArtifactRef.model_validate_json(control_json_bytes(args, args.basis_ref))
+        )
+        store = FileSystemCAS(args.cas_root)
+        verify_framing = partial(verify_measured_decision_framing, store)
         owner = NormativeValueScheduleOwner(
             store=store,
             trust=trust,
@@ -1301,13 +1298,13 @@ def _cmd_scientist_compare_policy_values(args: argparse.Namespace) -> int:
                 backend="filesystem", guarded_store=store
             ),
         )
-        if args.request is not None:
-            basis = ValueComparisonBasis.model_validate_json(args.request.read_bytes())
+        if isinstance(selected, ValueComparisonBasis):
+            basis = selected
             if (basis.case_id, basis.scope_ref) != (args.case_id, args.scope_ref):
                 raise ValueError("The requested value basis belongs to a different scope.")
             ref = produce_value_comparison_basis(store, basis=basis, verify_framing=verify_framing)
         else:
-            ref = ArtifactRef.model_validate_json(args.basis_ref.read_bytes())
+            ref = selected
         comparison = read_value_comparison(
             store,
             owner=owner,
@@ -1667,6 +1664,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "inspect-single-draw-binding",
         help="Reopen a verified single-draw Foundry execution binding",
     )
+    add_local_json_input_limits_argument(single_draw_binding)
     single_draw_binding.add_argument("--cas-root", type=Path, default=Path(".polisyos/cas"))
     single_draw_binding.add_argument("--binding-ref", type=Path, required=True)
 
@@ -1708,9 +1706,12 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     original_producer = scientist_sub.add_parser("n5-original-producer")
     original_producer.add_argument("--action", required=True, help="Candidate original action JSON")
+    for producer in (blind_replay, replay_profile_preflight, original_producer):
+        add_local_json_input_limits_argument(producer)
     compare_models = scientist_sub.add_parser(
         "n5-compare-models", help="Compare compiled policy arms across selected candidate SCMs"
     )
+    add_local_json_input_limits_argument(compare_models)
     compare_models.add_argument("--cas-root", type=Path, default=Path(".polisyos/cas"))
     comparison_source = compare_models.add_mutually_exclusive_group(required=True)
     comparison_source.add_argument("--request", type=Path, help="Exact compiled comparison JSON")
@@ -1735,6 +1736,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "search-measured-policy", help="Evaluate measured alternatives against hard policy limits"
     )
     for comparison in (compare_current_policy, compare_policy_history, search_measured_policy):
+        add_local_json_input_limits_argument(comparison)
         comparison.add_argument("--cas-root", type=Path, default=Path(".polisyos/cas"))
         source = comparison.add_mutually_exclusive_group(required=True)
         source.add_argument("--request", type=Path, help="Exact comparison request JSON")
@@ -1750,6 +1752,7 @@ def _build_parser() -> argparse.ArgumentParser:
     values_source = compare_values.add_mutually_exclusive_group(required=True)
     values_source.add_argument("--request", type=Path, help="Exact value comparison basis JSON")
     values_source.add_argument("--basis-ref", type=Path, help="Selected basis artifact ref JSON")
+    add_local_json_input_limits_argument(compare_values)
     compare_values.add_argument("--cas-root", type=Path, default=Path(".polisyos/cas"))
     compare_values.add_argument("--case-id", required=True)
     compare_values.add_argument("--scope-ref", required=True)
@@ -1805,10 +1808,8 @@ def _build_parser() -> argparse.ArgumentParser:
             design_parser.add_argument(
                 "--trust", type=Path, required=True, help="Local issuer trust JSON"
             )
+        add_local_json_input_limits_argument(design_parser)
         if command == "search-policy-designs":
-            from tools.ops_runners._local_json_input import add_local_json_input_limits_argument
-
-            add_local_json_input_limits_argument(design_parser)
             design_parser.add_argument(
                 "--composition-limit", type=Path, help="Trusted native-participant profile JSON"
             )
@@ -1910,6 +1911,14 @@ def _build_parser() -> argparse.ArgumentParser:
     agent_eval.add_argument("--format", choices=["json"], default="json")
 
     reflexion_replay_eval = scientist_sub.add_parser("reflexion-replay-eval")
+    for experiment in (
+        sensitivity_run,
+        stress_test,
+        calibration_report,
+        burn_in,
+        reflexion_replay_eval,
+    ):
+        add_local_json_input_limits_argument(experiment)
     reflexion_replay_eval.add_argument("--input", required=True, help="JSON file with replay cases")
     reflexion_replay_eval.add_argument("--output", default=None)
     reflexion_replay_eval.add_argument("--format", choices=["json"], default="json")

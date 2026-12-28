@@ -7,6 +7,12 @@ from contextlib import redirect_stdout
 from typing import TYPE_CHECKING
 
 from tools.ops_runners._cli_policy_package import _selected_input
+from tools.ops_runners._local_json_input import (
+    control_json_bytes,
+)
+from tools.ops_runners._local_json_input import (
+    local_json_input_limits as select_local_json_input_limits,
+)
 
 if TYPE_CHECKING:
     import argparse
@@ -24,7 +30,7 @@ def _compare_rollouts(args: argparse.Namespace, store: FileSystemCAS) -> BaseMod
         read_rollout_evaluation,
     )
 
-    trust = RolloutEvaluationTrust.model_validate_json(args.trust.read_bytes())
+    trust = RolloutEvaluationTrust.model_validate_json(control_json_bytes(args, args.trust))
     selected = _selected_input(args, RolloutEvaluationRequest)
     if isinstance(selected, RolloutEvaluationRequest):
         selected = execute_rollout_evaluation(store, selected, trust=trust)
@@ -39,7 +45,7 @@ def _review_study(args: argparse.Namespace, store: FileSystemCAS) -> BaseModel:
         read_study_protocol,
     )
 
-    trust = StudyProtocolTrust.model_validate_json(args.trust.read_bytes())
+    trust = StudyProtocolTrust.model_validate_json(control_json_bytes(args, args.trust))
     selected = _selected_input(args, StudyProtocolRequest)
     if isinstance(selected, StudyProtocolRequest):
         selected = execute_study_protocol(store, selected, trust=trust)
@@ -54,7 +60,7 @@ def _review_events(args: argparse.Namespace, store: FileSystemCAS) -> BaseModel:
         read_institutional_event_intake,
     )
 
-    trust = InstitutionalEventTrust.model_validate_json(args.trust.read_bytes())
+    trust = InstitutionalEventTrust.model_validate_json(control_json_bytes(args, args.trust))
     selected = _selected_input(args, InstitutionalEventIntakeRequest)
     if isinstance(selected, InstitutionalEventIntakeRequest):
         selected = execute_institutional_event_intake(store, selected, trust=trust)
@@ -69,7 +75,9 @@ def _review_signatures(args: argparse.Namespace, store: FileSystemCAS) -> BaseMo
         read_published_signature_currentness,
     )
 
-    trust = PublishedSignatureCurrentnessTrust.model_validate_json(args.trust.read_bytes())
+    trust = PublishedSignatureCurrentnessTrust.model_validate_json(
+        control_json_bytes(args, args.trust)
+    )
     selected = _selected_input(args, PublishedSignatureCurrentnessRequest)
     if isinstance(selected, PublishedSignatureCurrentnessRequest):
         selected = execute_published_signature_currentness(store, selected, trust=trust)
@@ -84,7 +92,7 @@ def _review_revision(args: argparse.Namespace, store: FileSystemCAS) -> BaseMode
         read_decision_basis_reissue,
     )
 
-    trust = DecisionBasisReissueTrust.model_validate_json(args.trust.read_bytes())
+    trust = DecisionBasisReissueTrust.model_validate_json(control_json_bytes(args, args.trust))
     selected = _selected_input(args, DecisionBasisReissueRequest)
     if isinstance(selected, DecisionBasisReissueRequest):
         selected = execute_decision_basis_reissue(store, selected, trust=trust)
@@ -99,7 +107,7 @@ def _review_confirmatory_feedback(args: argparse.Namespace, store: FileSystemCAS
         read_confirmatory_feedback,
     )
 
-    trust = ConfirmatoryFeedbackTrust.model_validate_json(args.trust.read_bytes())
+    trust = ConfirmatoryFeedbackTrust.model_validate_json(control_json_bytes(args, args.trust))
     selected = _selected_input(args, ConfirmatoryFeedbackRequest)
     if isinstance(selected, ConfirmatoryFeedbackRequest):
         selected = execute_confirmatory_feedback(store, selected, trust=trust)
@@ -114,7 +122,7 @@ def _evaluate_holdout(args: argparse.Namespace, store: FileSystemCAS) -> BaseMod
         read_diagnosis_holdout,
     )
 
-    trust = DiagnosisHoldoutTrust.model_validate_json(args.trust.read_bytes())
+    trust = DiagnosisHoldoutTrust.model_validate_json(control_json_bytes(args, args.trust))
     selected = _selected_input(args, DiagnosisHoldoutRequest)
     if isinstance(selected, DiagnosisHoldoutRequest):
         selected = execute_diagnosis_holdout(store, selected, trust=trust)
@@ -129,7 +137,7 @@ def _explore_policy_outcomes(args: argparse.Namespace, store: FileSystemCAS) -> 
         read_exploratory_monitoring,
     )
 
-    trust = ExploratoryMonitoringTrust.model_validate_json(args.trust.read_bytes())
+    trust = ExploratoryMonitoringTrust.model_validate_json(control_json_bytes(args, args.trust))
     selected = _selected_input(args, ExploratoryMonitoringRequest)
     if isinstance(selected, ExploratoryMonitoringRequest):
         selected = execute_exploratory_monitoring(store, selected, trust=trust)
@@ -144,7 +152,7 @@ def _review_world_learning(args: argparse.Namespace, store: FileSystemCAS) -> Ba
         read_world_learning,
     )
 
-    trust = WorldLearningTrust.model_validate_json(args.trust.read_bytes())
+    trust = WorldLearningTrust.model_validate_json(control_json_bytes(args, args.trust))
     selected = _selected_input(args, WorldLearningRequest)
     if isinstance(selected, WorldLearningRequest):
         selected = execute_world_learning(store, selected, trust=trust)
@@ -159,7 +167,7 @@ def _review_execution_handoff(args: argparse.Namespace, store: FileSystemCAS) ->
         read_execution_handoff,
     )
 
-    trust = ExecutionHandoffTrust.model_validate_json(args.trust.read_bytes())
+    trust = ExecutionHandoffTrust.model_validate_json(control_json_bytes(args, args.trust))
     selected = _selected_input(args, ExecutionHandoffRequest)
     if isinstance(selected, ExecutionHandoffRequest):
         return apply_execution_handoff(store, selected, trust=trust)
@@ -170,6 +178,9 @@ def run_lifecycle_review(args: argparse.Namespace) -> int:
     """Execute or reopen an exact selected review and return its typed JSON projection."""
     from polisyos.core.artifacts import FileSystemCAS
 
+    args._local_json_input_limits = select_local_json_input_limits(
+        getattr(args, "local_json_input_limits", None)
+    )
     store = FileSystemCAS(args.cas_root)
     with redirect_stdout(sys.stderr):
         match args.scientist_command:

@@ -56,13 +56,7 @@ def read_design_search_n6(args: argparse.Namespace) -> BaseModel:
         read_design_search_portfolio,
     )
     from polisyos.scientist.policy_design import CurrentPolicyTrust
-    from tools.ops_runners._local_json_input import (
-        control_json_bytes,
-        data_json_bytes,
-    )
-    from tools.ops_runners._local_json_input import (
-        local_json_input_limits as select_local_json_input_limits,
-    )
+    from tools.ops_runners._local_json_input import control_json_bytes
     from tools.ops_runners.runtime_cli import _selected_scientist_comparison
 
     profile_path = getattr(args, "candidate_expansion_profile", None)
@@ -70,9 +64,6 @@ def read_design_search_n6(args: argparse.Namespace) -> BaseModel:
     if profile_path is None or limits_path is None:
         raise ValueError("candidate_expansion_profile_and_read_limits_required_together")
 
-    args._local_json_input_limits = select_local_json_input_limits(
-        getattr(args, "local_json_input_limits", None)
-    )
     profile = CandidateMechanismExpansionProfile.model_validate_json(
         control_json_bytes(args, profile_path)
     )
@@ -93,7 +84,7 @@ def read_design_search_n6(args: argparse.Namespace) -> BaseModel:
 
     with candidate_mechanism_expansion_scope(profile, read_limits):
         return _selected_scientist_comparison(
-            args.cas_root,
+            args,
             args.request,
             args.read,
             _N6DesignSearchRequest,
@@ -110,6 +101,4 @@ def read_design_search_n6(args: argparse.Namespace) -> BaseModel:
                 composition_limit=composition_limit,
                 direct_read_limits=direct_read_limits,
             ),
-            request_bytes=data_json_bytes(args, args.request) if args.request is not None else None,
-            read_bytes=control_json_bytes(args, args.read) if args.read is not None else None,
         )

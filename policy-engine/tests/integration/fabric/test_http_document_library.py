@@ -33,6 +33,10 @@ from polisyos.fabric.docs import (
     DocValidationError,
     document_role_from_meta,
 )
+from polisyos.fabric.docs.backends.pdf import (
+    PDF_TEXT_CHARACTER_LIMIT_ENV,
+    PDF_TEXT_PAGE_LIMIT_ENV,
+)
 from polisyos.fabric.docs.library import (
     DocumentSpan,
     DocumentTransport,
@@ -684,6 +688,78 @@ def test_successful_http_exposes_unusable_pdf_to_the_real_reader(
             representation_ref=capture.representation_ref,
             span=span,
         )
+
+
+@pytest.mark.integration
+def test_host_profile_reads_page_186_and_replays_only_under_current_authorization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(PDF_TEXT_PAGE_LIMIT_ENV, "256")
+    monkeypatch.setenv(PDF_TEXT_CHARACTER_LIMIT_ENV, "2000000")
+    target_quote = "Page 186 allocation: 123.45"
+    pages = [((f"Page {page} ordinary allocation", 72, 720),) for page in range(1, 187)]
+    pages[185] = ((target_quote, 72, 720),)
+    data = _pdf(*pages)
+    cas = FileSystemCAS(tmp_path / "cas")
+    responses = {
+        "/long.pdf": (data, "application/pdf", '"long-v1"'),
+        "/over-limit.pdf": (data, "application/pdf", '"over-limit-v1"'),
+    }
+    with _serve(responses) as url:
+        capture = _capture(url=url + "/long.pdf", cas=cas, tmp_path=tmp_path)
+        monkeypatch.setenv(PDF_TEXT_PAGE_LIMIT_ENV, "185")
+        over_limit = _capture(url=url + "/over-limit.pdf", cas=cas, tmp_path=tmp_path)
+    monkeypatch.setenv(PDF_TEXT_PAGE_LIMIT_ENV, "256")
+
+    assert over_limit.status == "limited"
+    assert over_limit.representation.format_error == "pdf_page_limit"
+    assert over_limit.representation.normalized_ref is None
+    assert capture.status == "complete"
+    assert capture.representation.normalized_ref is not None
+    normalized = load_core_json_artifact(cas, capture.representation.normalized_ref)
+    assert normalized["schema_version"] == "2.0"
+    assert normalized["algorithm"] == "pdf_text_layout_v2"
+    assert normalized["page_limit"] == 256
+    assert len(normalized["page_offsets"]) == 186
+    assert normalized["page_offsets"][185]["page"] == 186
+
+    span = _span(cas, capture, page=186, quote=target_quote)
+    key, rights, holder, recipient, scope = _rights_fixture(tmp_path)
+    request = _request(capture, purpose="research", audience="review", grant="page-186")
+    with pytest.raises(SourceAccessRefusal, match="source_grant_unknown"):
+        read_document_span(
+            cas=cas,
+            rights=rights,
+            scope=scope,
+            request=request,
+            representation_ref=capture.representation_ref,
+            span=span,
+        )
+
+    _grant(request, key=key, rights=rights, holder=holder, recipient=recipient)
+    monkeypatch.setenv(PDF_TEXT_PAGE_LIMIT_ENV, "128")
+    with pytest.raises(SourceAccessRefusal, match="pdf_resource_profile_disallowed"):
+        read_document_span(
+            cas=cas,
+            rights=rights,
+            scope=scope,
+            request=request,
+            representation_ref=capture.representation_ref,
+            span=span,
+        )
+
+    monkeypatch.setenv(PDF_TEXT_PAGE_LIMIT_ENV, "256")
+    opened = read_document_span(
+        cas=cas,
+        rights=rights,
+        scope=scope,
+        request=request,
+        representation_ref=capture.representation_ref,
+        span=span,
+    )
+    assert opened.quote == target_quote
+    assert opened.locator.page_start == opened.locator.page_end == 186
+    assert target_quote in opened.context
 
 
 @pytest.mark.integration

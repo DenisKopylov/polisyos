@@ -10,6 +10,7 @@ from uuid import uuid4
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.core.artifacts import (
+    ArtifactManifest,
     ArtifactRef,
     PutOptions,
     SchemaInfo,
@@ -35,7 +36,7 @@ from polisyos.ir.world import DocMeta, EventKind, WorldEvent
 from .backends.pdf import DocPdfExtractionError
 from .errors import DocPipelineError, DocUnsupportedMimeError, DocValidationError
 from .ingestion import ingest_doc_bytes
-from .normalize import _normalized_document_payload, normalize_doc
+from .normalize import _replay_normalized_document_payload, normalize_doc
 from .types import DOCUMENT_ROLE_VALUES, DocNormalizeOptions, DocumentRole
 
 if TYPE_CHECKING:
@@ -337,6 +338,35 @@ def persist_http_document(
     )
 
 
+def _replay_normalized_member(
+    cas: FileSystemCAS,
+    ref: ArtifactRef,
+    raw: bytes,
+    mime: str,
+    manifest: ArtifactManifest,
+) -> dict[str, object]:
+    """Recompute normalized text from its stored profile and exact raw input."""
+    if ref.kind != "fabric.doc.normalized" or ref.media_type != "application/json":
+        raise SourceAccessRefusal("document_text_member_kind_mismatch")
+    persisted = load_core_json_artifact(cas, ref)
+    if not isinstance(persisted, dict):
+        raise SourceAccessRefusal("document_text_payload_invalid")
+    version = persisted.get("schema_version")
+    if not isinstance(version, str) or manifest.artifact_schema != SchemaInfo(
+        name=ref.kind, version=version
+    ):
+        raise SourceAccessRefusal("document_text_schema_binding_mismatch")
+    try:
+        normalized = _replay_normalized_document_payload(
+            raw, mime, DocNormalizeOptions(), persisted
+        )
+    except DocPdfExtractionError as exc:
+        raise SourceAccessRefusal(exc.reason) from exc
+    if to_canonical_bytes(normalized) != read_core_json_artifact_bytes(cas, ref):
+        raise SourceAccessRefusal("document_extraction_replay_mismatch")
+    return normalized
+
+
 def _validate_local_document_members(
     cas: FileSystemCAS,
     rep: LocalDocumentRepresentation,
@@ -349,11 +379,14 @@ def _validate_local_document_members(
             or rep.doc_meta_ref.kind != "fabric.world.doc_meta"
             or rep.source_event_ref.kind != "fabric.world.event"
             or rep.normalized_ref.kind != "fabric.doc.normalized"
-            or any(ref.media_type != "application/json" for ref in (
-                rep.doc_meta_ref,
-                rep.source_event_ref,
-                rep.normalized_ref,
-            ))
+            or any(
+                ref.media_type != "application/json"
+                for ref in (
+                    rep.doc_meta_ref,
+                    rep.source_event_ref,
+                    rep.normalized_ref,
+                )
+            )
         ):
             raise SourceAccessRefusal("local_document_member_kind_mismatch")
         meta = DocMeta.model_validate(load_core_json_artifact(cas, rep.doc_meta_ref))
@@ -370,9 +403,7 @@ def _validate_local_document_members(
             or meta.mime != rep.raw_ref.media_type
         ):
             raise SourceAccessRefusal("document_metadata_binding_mismatch")
-        source_event = WorldEvent.model_validate(
-            load_core_json_artifact(cas, rep.source_event_ref)
-        )
+        source_event = WorldEvent.model_validate(load_core_json_artifact(cas, rep.source_event_ref))
         if (
             source_event.event_kind != EventKind.FETCH_DOC
             or rep.doc_source_id not in {item.world_id for item in source_event.outputs}
@@ -382,15 +413,11 @@ def _validate_local_document_members(
         ):
             raise SourceAccessRefusal("document_fetch_provenance_mismatch")
         normalized_manifest = cas.get_manifest(rep.normalized_ref)
-        if normalized_manifest.inputs != [
-            input_ref_from_artifact_ref(rep.raw_ref, role="raw_ref")
-        ]:
+        if normalized_manifest.inputs != [input_ref_from_artifact_ref(rep.raw_ref, role="raw_ref")]:
             raise SourceAccessRefusal("document_text_source_binding_mismatch")
-        normalized = _normalized_document_payload(raw, meta.mime, DocNormalizeOptions())
-        if to_canonical_bytes(normalized) != read_core_json_artifact_bytes(
-            cas, rep.normalized_ref
-        ):
-            raise SourceAccessRefusal("document_extraction_replay_mismatch")
+        normalized = _replay_normalized_member(
+            cas, rep.normalized_ref, raw, meta.mime, normalized_manifest
+        )
     except SourceAccessRefusal:
         raise
     except (DocPipelineError, OSError, ValueError) as exc:
@@ -460,9 +487,7 @@ def _read_document(
     try:
         if ref.kind == _REPRESENTATION_KIND:
             rep: DocumentRepresentation | LocalDocumentRepresentation = (
-                DocumentRepresentation.model_validate_json(
-                    read_core_json_artifact_bytes(cas, ref)
-                )
+                DocumentRepresentation.model_validate_json(read_core_json_artifact_bytes(cas, ref))
             )
             schema = _REPRESENTATION_SCHEMA
         elif ref.kind == _LOCAL_REPRESENTATION_KIND:
@@ -515,9 +540,9 @@ def _read_document(
         normalized_manifest = cas.get_manifest(rep.normalized_ref)
         if normalized_manifest.inputs != [input_ref_from_artifact_ref(rep.raw_ref, role="raw_ref")]:
             raise SourceAccessRefusal("document_text_source_binding_mismatch")
-        normalized = _normalized_document_payload(raw, meta.mime, DocNormalizeOptions())
-        if to_canonical_bytes(normalized) != read_core_json_artifact_bytes(cas, rep.normalized_ref):
-            raise SourceAccessRefusal("document_extraction_replay_mismatch")
+        normalized = _replay_normalized_member(
+            cas, rep.normalized_ref, raw, meta.mime, normalized_manifest
+        )
     except SourceAccessRefusal:
         raise
     except (DocPipelineError, OSError, ValueError) as exc:

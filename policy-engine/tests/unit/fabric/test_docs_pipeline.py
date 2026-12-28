@@ -2,10 +2,16 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from io import BytesIO
 from pathlib import Path
+
+import pytest
+from pypdf import PdfWriter
+from pypdf.generic import ContentStream, DecodedStreamObject, DictionaryObject, NameObject
 
 from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.core.canon import content_hash, to_canonical_bytes
 from polisyos.fabric.docs import (
     DocChunkOptions,
     DocNormalizeOptions,
@@ -16,6 +22,15 @@ from polisyos.fabric.docs import (
     normalize_doc,
     structure_doc,
 )
+from polisyos.fabric.docs.backends.pdf import (
+    PDF_TEXT_CHARACTER_LIMIT_ENV,
+    PDF_TEXT_PAGE_LIMIT_ENV,
+    DocPdfExtractionError,
+    PdfExtractionProfile,
+    resolve_pdf_resource_profile,
+    verify_pdf_resource_profile,
+)
+from polisyos.fabric.docs.normalize import _normalized_document_payload
 from polisyos.fabric.io.db import SimulationDB
 from polisyos.fabric.world.materialize import materialize_world_duckdb_from_fact_log
 from polisyos.ir.world.abi import EdgeKind
@@ -26,6 +41,27 @@ def _load_json_artifact(cas: FileSystemCAS, artifact_id: str) -> dict:
     payload = json.loads(data)
     assert isinstance(payload, dict)
     return payload
+
+
+def _legacy_pdf_hash_fixture() -> bytes:
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    page[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
+    )
+    stream = DecodedStreamObject()
+    stream.set_data(b"BT /F1 12 Tf 1 0 0 1 72 720 Tm (Legacy profile hash fixture) Tj ET")
+    page.replace_contents(ContentStream(stream, writer))
+    output = BytesIO()
+    writer.write(output)
+    return output.getvalue()
 
 
 def _source_spec(retrieved_at: datetime) -> DocSourceSpec:
@@ -41,6 +77,45 @@ def _source_spec(retrieved_at: datetime) -> DocSourceSpec:
         title="Example Doc",
         publisher="Example Publisher",
     )
+
+
+def test_default_pdf_profile_preserves_the_historical_v1_payload_hash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(PDF_TEXT_PAGE_LIMIT_ENV, raising=False)
+    monkeypatch.delenv(PDF_TEXT_CHARACTER_LIMIT_ENV, raising=False)
+    payload = _normalized_document_payload(
+        _legacy_pdf_hash_fixture(), "application/pdf", DocNormalizeOptions()
+    )
+
+    assert payload["schema_version"] == "1.0"
+    assert payload["algorithm"] == "pdf_text_layout_v1"
+    assert content_hash(to_canonical_bytes(payload), prefix=True) == (
+        "sha256:cebd99c789ff6c7f2d7168cd9af897367c7dd6df9a67311ab21e28058499b956"
+    )
+
+
+def test_pdf_profile_uses_host_limits_and_rejects_a_broader_replay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(PDF_TEXT_PAGE_LIMIT_ENV, "256")
+    monkeypatch.setenv(PDF_TEXT_CHARACTER_LIMIT_ENV, "2000000")
+    profile = resolve_pdf_resource_profile()
+    assert profile.pages.effective == 256
+    assert profile.characters.effective == 2_000_000
+
+    monkeypatch.setenv(PDF_TEXT_PAGE_LIMIT_ENV, "128")
+    with pytest.raises(DocPdfExtractionError, match="pdf_resource_profile_disallowed"):
+        verify_pdf_resource_profile(profile)
+
+    monkeypatch.setenv(PDF_TEXT_PAGE_LIMIT_ENV, "not-an-integer")
+    with pytest.raises(DocPdfExtractionError, match="pdf_resource_profile_invalid"):
+        resolve_pdf_resource_profile()
+
+    monkeypatch.setenv(PDF_TEXT_PAGE_LIMIT_ENV, "256")
+    bypassed = PdfExtractionProfile.model_construct(pages=None, characters=None)
+    with pytest.raises(DocPdfExtractionError, match="pdf_resource_profile_invalid"):
+        verify_pdf_resource_profile(bypassed)
 
 
 def test_ingest_same_bytes_same_doc_version_id(tmp_path: Path) -> None:

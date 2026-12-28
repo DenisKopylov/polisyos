@@ -57,10 +57,17 @@ tenant, cell and canonical source. A later attempt fences an older in-flight
 writer. Historical representation references still resolve their original bytes.
 
 The digital PDF profile preserves one-based pages and layout text offsets for
-simple rows of digitally encoded tables. Its window is 25 pages. A PDF beyond
-the window, with a page lacking extractable text, or with a parser failure retains
-its successful HTTP receipt and an explicit format limitation. OCR and
-reconstruction of complex table semantics are outside this profile.
+simple rows of digitally encoded tables. Its historical defaults are 25 pages
+and 1,000,000 extracted characters. The host operator may raise or lower these
+ceilings with `POLISYOS_FABRIC_PDF_MAX_PAGES` and
+`POLISYOS_FABRIC_PDF_MAX_TEXT_CHARACTERS`; a source or capture caller cannot
+widen them. Non-default normalized artifacts bind the resolved page and text
+limits as a versioned profile. Reuse replays those exact limits and refuses if
+the current host authorization is narrower. A PDF over either limit, with a
+page lacking extractable text, or with a parser failure retains its successful
+HTTP receipt and an explicit format limitation. Partial page extraction is
+never persisted as complete. OCR and reconstruction of complex table semantics
+are outside this profile.
 
 Reuse checks the holder-signed grant for the exact selected representation
 profile, purpose, audience, recipient, and effect. The reader checks the

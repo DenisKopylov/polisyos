@@ -21,6 +21,7 @@ from polisyos.core.artifacts.manifest import (
 )
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.backends import BackendDispatcher, BackendNotAvailableError
+from polisyos.core.canon import to_canonical_bytes
 from polisyos.fabric.world import (
     append_world_segment_index,
     emit_doc_meta_facts,
@@ -44,7 +45,15 @@ from polisyos.ir.world.event import (
 )
 from polisyos.ir.world.ids import world_event_id_from_payload
 
-from .backends.pdf import PDF_TEXT_PAGE_LIMIT, DocPdfExtractionError, extract_pdf_pages
+from .backends.pdf import (
+    PDF_TEXT_PAGE_LIMIT,
+    DocPdfExtractionError,
+    PdfExtractionProfile,
+    extract_pdf_pages,
+    legacy_pdf_resource_profile,
+    resolve_pdf_resource_profile,
+    verify_pdf_resource_profile,
+)
 from .backends.text_html import normalize_html_visible_text_v1
 from .backends.text_plain import normalize_plain_text_v1
 from .errors import DocUnsupportedMimeError, DocValidationError
@@ -109,7 +118,11 @@ def _normalize_text(text: str, options: DocNormalizeOptions) -> str:
 
 
 def _normalized_document_payload(
-    raw_bytes: bytes, mime: str, options: DocNormalizeOptions
+    raw_bytes: bytes,
+    mime: str,
+    options: DocNormalizeOptions,
+    *,
+    pdf_profile: PdfExtractionProfile | None = None,
 ) -> dict[str, object]:
     payload: dict[str, object] = {
         "schema_version": "1.0",
@@ -118,7 +131,12 @@ def _normalized_document_payload(
         "options": asdict(options),
     }
     if mime == "application/pdf":
-        extracted = extract_pdf_pages(raw_bytes)
+        profile = (
+            resolve_pdf_resource_profile()
+            if pdf_profile is None
+            else verify_pdf_resource_profile(pdf_profile)
+        )
+        extracted = extract_pdf_pages(raw_bytes, profile=profile)
         if extracted.limit_code:
             raise DocPdfExtractionError(extracted.limit_code)
         pages = [_normalize_text(page, options) for page in extracted.pages]
@@ -128,12 +146,22 @@ def _normalized_document_payload(
             page_offsets.append({"page": page_number, "start": offset, "end": offset + len(page)})
             offset += len(page) + 1
         normalized_text = "\n".join(pages)
-        payload.update(
-            algorithm="pdf_text_layout_v1",
-            parser_version=extracted.parser_version,
-            page_limit=PDF_TEXT_PAGE_LIMIT,
-            page_offsets=page_offsets,
-        )
+        if profile.uses_legacy_v1_limits:
+            payload.update(
+                algorithm="pdf_text_layout_v1",
+                parser_version=extracted.parser_version,
+                page_limit=PDF_TEXT_PAGE_LIMIT,
+                page_offsets=page_offsets,
+            )
+        else:
+            payload.update(
+                schema_version="2.0",
+                algorithm="pdf_text_layout_v2",
+                parser_version=extracted.parser_version,
+                page_limit=profile.pages.effective,
+                page_offsets=page_offsets,
+                resource_profile=profile.model_dump(mode="json"),
+            )
     else:
         try:
             normalizer = _TEXT_NORMALIZER_DISPATCHER.resolve(mime)
@@ -146,6 +174,40 @@ def _normalized_document_payload(
         "line_count": normalized_text.count("\n") + (1 if normalized_text else 0),
     }
     return payload
+
+
+def _replay_normalized_document_payload(
+    raw_bytes: bytes,
+    mime: str,
+    options: DocNormalizeOptions,
+    persisted_payload: dict[str, object],
+) -> dict[str, object]:
+    """Replay the exact bound PDF profile, subject to the current host authorization."""
+    if mime != "application/pdf":
+        return _normalized_document_payload(raw_bytes, mime, options)
+    schema_version = persisted_payload.get("schema_version")
+    algorithm = persisted_payload.get("algorithm")
+    if schema_version == "1.0" and algorithm == "pdf_text_layout_v1":
+        profile = verify_pdf_resource_profile(legacy_pdf_resource_profile())
+    elif schema_version == "2.0" and algorithm == "pdf_text_layout_v2":
+        bound_profile = persisted_payload.get("resource_profile")
+        if not isinstance(bound_profile, dict):
+            raise DocPdfExtractionError("pdf_resource_profile_missing")
+        try:
+            profile = PdfExtractionProfile.model_validate_json(to_canonical_bytes(bound_profile))
+        except (TypeError, ValueError) as exc:
+            raise DocPdfExtractionError("pdf_resource_profile_invalid") from exc
+        profile = verify_pdf_resource_profile(profile)
+    else:
+        raise DocPdfExtractionError("pdf_resource_profile_mismatch")
+    return _normalized_document_payload(raw_bytes, mime, options, pdf_profile=profile)
+
+
+def _normalized_artifact_schema(payload: dict[str, object]) -> SchemaInfo:
+    version = payload.get("schema_version")
+    if not isinstance(version, str) or version not in {"1.0", "2.0"}:
+        raise DocValidationError("normalized_schema_version_invalid")
+    return SchemaInfo(name=_NORMALIZED_SCHEMA.name, version=version)
 
 
 def _load_json_artifact(cas: FileSystemCAS, artifact_id: str) -> dict[str, object]:
@@ -221,7 +283,7 @@ def normalize_doc(
         opts=PutOptions(
             kind=opts.normalized_kind,
             media_type="application/json",
-            schema=_NORMALIZED_SCHEMA,
+            schema=_normalized_artifact_schema(payload),
             inputs=inputs,
         ),
         return_selected_profile=True,

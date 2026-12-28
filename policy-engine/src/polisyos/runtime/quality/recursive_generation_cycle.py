@@ -46,6 +46,7 @@ from polisyos.runtime.quality.cycle_substrate import (
     VerifiedNLJobScope,
 )
 from polisyos.runtime.quality.design_axes.coupling_composition import (
+    RECURSIVE_DESIGN_GRAPH_SCALE_SCHEMA_VERSION,
     RecursiveDesignGraph,
     compose_subdesigns,
 )
@@ -1717,8 +1718,8 @@ class RecursiveLeafContextOwner:
 class RecursiveCycleBudget(_StrictModel):
     """Explicit recursion and leaf-cycle limits owned by the thin router."""
 
-    max_depth: int = Field(ge=0, le=99)
-    max_nodes: int = Field(ge=1, le=100)
+    max_depth: int = Field(ge=0)
+    max_nodes: int = Field(ge=1)
     min_cycles_per_leaf: int = Field(ge=1)
     max_cycles_per_leaf: int = Field(ge=1)
 
@@ -2911,11 +2912,20 @@ class RecursiveGenerationCycleRun(_StrictModel):
             raise ValueError("recursive_run_root_problem_mismatch")
         if (
             self.root_node_ref != self.recursive_graph.root_design_ref
+            or len(set(self.recursive_graph.node_refs)) != len(self.recursive_graph.node_refs)
             or set(by_ref) != set(self.recursive_graph.node_refs)
             or {(node.node_ref, child_ref) for node in self.nodes for child_ref in node.child_refs}
             != set(self.recursive_graph.parent_child_edges)
         ):
             raise ValueError("recursive_run_graph_topology_mismatch")
+        if self.recursive_graph.schema_version == RECURSIVE_DESIGN_GRAPH_SCALE_SCHEMA_VERSION:
+            ordered_children: dict[str, list[str]] = {node_ref: [] for node_ref in by_ref}
+            for parent_ref, child_ref in self.recursive_graph.parent_child_edges:
+                ordered_children[parent_ref].append(child_ref)
+            if any(
+                node.child_refs != tuple(ordered_children[node.node_ref]) for node in self.nodes
+            ):
+                raise ValueError("recursive_run_child_order_mismatch")
         if self.terminal != root.terminal:
             raise ValueError("recursive_run_terminal_not_root_derived")
         if self.observed_max_depth != max(node.depth for node in self.nodes):
@@ -3061,7 +3071,11 @@ def _validate_recursive_partial_graph(
 
     node_refs = tuple(recursive_graph.node_refs)
     by_ref = {node.node_ref: node for node in nodes}
-    if len(by_ref) != len(nodes) or set(by_ref) != set(node_refs):
+    if (
+        len(set(node_refs)) != len(node_refs)
+        or len(by_ref) != len(nodes)
+        or set(by_ref) != set(node_refs)
+    ):
         raise ValueError("recursive_partial_graph_denominator_mismatch")
     children_by_ref: dict[str, list[str]] = {ref: [] for ref in node_refs}
     parent_by_ref: dict[str, str] = {}
@@ -3087,14 +3101,13 @@ def _validate_recursive_partial_graph(
 
     depths: dict[str, int] = {}
 
-    def visit(node_ref: str, depth: int) -> None:
+    pending = [(root_node_ref, 0)]
+    while pending:
+        node_ref, depth = pending.pop()
         if node_ref in depths or depth > recursive_budget.max_depth:
             raise ValueError("recursive_partial_graph_topology_incoherent")
         depths[node_ref] = depth
-        for child_ref in children_by_ref[node_ref]:
-            visit(child_ref, depth + 1)
-
-    visit(root_node_ref, 0)
+        pending.extend((child_ref, depth + 1) for child_ref in reversed(children_by_ref[node_ref]))
     if (
         set(depths) != set(node_refs)
         or len(node_refs) > recursive_budget.max_nodes
@@ -3231,11 +3244,13 @@ class RecursiveGenerationCyclePartialRunV2(_StrictModel):
         frontier_subtrees: set[str] = set()
 
         def collect_frontier_subtree(node_ref: str) -> None:
-            if node_ref in frontier_subtrees:
-                return
-            frontier_subtrees.add(node_ref)
-            for child_ref in children_by_ref[node_ref]:
-                collect_frontier_subtree(child_ref)
+            pending = [node_ref]
+            while pending:
+                current = pending.pop()
+                if current in frontier_subtrees:
+                    continue
+                frontier_subtrees.add(current)
+                pending.extend(reversed(children_by_ref[current]))
 
         for frontier_ref in frontier_refs:
             if parent_by_ref.get(frontier_ref) not in stop_ancestors:
@@ -3255,10 +3270,12 @@ class RecursiveGenerationCyclePartialRunV2(_StrictModel):
         expected_frontier_refs: list[str] = []
 
         def require_pending_subtree(node_ref: str) -> None:
-            if not isinstance(by_ref[node_ref], RecursiveCyclePendingNode):
-                raise ValueError("recursive_partial_later_sibling_not_pending")
-            for child_ref in children_by_ref[node_ref]:
-                require_pending_subtree(child_ref)
+            pending = [node_ref]
+            while pending:
+                current = pending.pop()
+                if not isinstance(by_ref[current], RecursiveCyclePendingNode):
+                    raise ValueError("recursive_partial_later_sibling_not_pending")
+                pending.extend(reversed(children_by_ref[current]))
 
         path_child_ref = self.budget_stop_node_ref
         while path_child_ref != self.root_node_ref:
@@ -3373,10 +3390,12 @@ class RecursiveGenerationCyclePartialRunV3(_StrictModel):
             raise ValueError("recursive_partial_failure_without_completed_sibling")
 
         def require_pending_subtree(node_ref: str) -> None:
-            if not isinstance(by_ref[node_ref], RecursiveCyclePendingNode):
-                raise ValueError("recursive_partial_later_sibling_not_pending")
-            for child_ref in children_by_ref[node_ref]:
-                require_pending_subtree(child_ref)
+            pending = [node_ref]
+            while pending:
+                current = pending.pop()
+                if not isinstance(by_ref[current], RecursiveCyclePendingNode):
+                    raise ValueError("recursive_partial_later_sibling_not_pending")
+                pending.extend(reversed(children_by_ref[current]))
 
         path_child_ref = failed_node.node_ref
         while path_child_ref != self.root_node_ref:
@@ -3415,12 +3434,11 @@ class RecursiveGenerationCyclePartialRunV3(_StrictModel):
 
         failed_descendants: set[str] = set()
 
-        def collect_failed_descendants(node_ref: str) -> None:
-            for child_ref in children_by_ref[node_ref]:
-                failed_descendants.add(child_ref)
-                collect_failed_descendants(child_ref)
-
-        collect_failed_descendants(failed_node.node_ref)
+        pending = list(reversed(children_by_ref[failed_node.node_ref]))
+        while pending:
+            current = pending.pop()
+            failed_descendants.add(current)
+            pending.extend(reversed(children_by_ref[current]))
         if any(isinstance(by_ref[node_ref], RecursiveCycleNode) for node_ref in failed_descendants):
             raise ValueError("recursive_partial_failed_branch_contains_completed_descendant")
 
@@ -3525,13 +3543,15 @@ class RecursiveGenerationCyclePartialRunV4(_StrictModel):
         expected_pending_refs: set[str] = set()
 
         def require_pending_subtree(node_ref: str) -> None:
-            if not isinstance(by_ref[node_ref], RecursiveCyclePendingNode):
-                raise ValueError("recursive_capacity_partial_frontier_not_pending")
-            if node_ref in expected_pending_refs:
-                raise ValueError("recursive_capacity_partial_frontier_duplicate")
-            expected_pending_refs.add(node_ref)
-            for child_ref in children_by_ref[node_ref]:
-                require_pending_subtree(child_ref)
+            pending = [node_ref]
+            while pending:
+                current = pending.pop()
+                if not isinstance(by_ref[current], RecursiveCyclePendingNode):
+                    raise ValueError("recursive_capacity_partial_frontier_not_pending")
+                if current in expected_pending_refs:
+                    raise ValueError("recursive_capacity_partial_frontier_duplicate")
+                expected_pending_refs.add(current)
+                pending.extend(reversed(children_by_ref[current]))
 
         # The stop parent is still being expanded. Its first not-yet-visited
         # child and every later sibling subtree are the first frontier slice.
@@ -4637,20 +4657,24 @@ class RecursiveGenerationCycleController:
         depths: dict[str, int] = {}
         active: set[str] = set()
 
-        def visit(node_ref: str, depth: int) -> None:
+        pending: list[tuple[str, int, bool]] = [(recursive_graph.root_design_ref, 0, False)]
+        while pending:
+            node_ref, depth, leaving = pending.pop()
+            if leaving:
+                active.remove(node_ref)
+                continue
             if node_ref in active:
                 raise RecursiveGenerationCycleError("recursive_graph_cycle_detected")
             if node_ref in depths:
-                return
+                continue
             if depth > recursive_budget.max_depth:
                 raise RecursiveGenerationCycleError("recursive_depth_budget_exhausted")
             active.add(node_ref)
             depths[node_ref] = depth
-            for child_ref in children[node_ref]:
-                visit(child_ref, depth + 1)
-            active.remove(node_ref)
-
-        visit(recursive_graph.root_design_ref, 0)
+            pending.append((node_ref, depth, True))
+            pending.extend(
+                (child_ref, depth + 1, False) for child_ref in reversed(children[node_ref])
+            )
         if set(depths) != set(node_refs):
             raise RecursiveGenerationCycleError("recursive_graph_unreachable_node")
         leaf_refs = {node_ref for node_ref, child_refs in children.items() if not child_refs}
@@ -5056,7 +5080,7 @@ class RecursiveGenerationCycleController:
 
         node_results: dict[str, RecursiveCycleNode] = {}
 
-        async def route(node_ref: str) -> RecursiveCycleNode:
+        async def evaluate_node(node_ref: str) -> RecursiveCycleNode:
             problem = problems_by_node[node_ref]
             problem_ref = problem_refs_by_node[node_ref]
             child_refs = tuple(children[node_ref])
@@ -5266,71 +5290,7 @@ class RecursiveGenerationCycleController:
                     raise _RecursiveBudgetStopError(node_ref)
                 return result
 
-            routed_children_list: list[RecursiveCycleNode] = []
-            for child_index, child_ref in enumerate(child_refs):
-                try:
-                    routed_child = await route(child_ref)
-                except _RecursiveBudgetStopError as stop:
-                    frontier_node_refs = (
-                        *stop.frontier_node_refs,
-                        *child_refs[child_index + 1 :],
-                    )
-                    raise _RecursiveBudgetStopError(
-                        stop.budget_stop_node_ref,
-                        frontier_node_refs,
-                    ) from None
-                except _RecursiveStandardQuotaStopError as stop:
-                    frontier_node_refs = (
-                        *stop.frontier_node_refs,
-                        *child_refs[child_index + 1 :],
-                    )
-                    raise _RecursiveStandardQuotaStopError(
-                        stop_parent_node_ref=stop.stop_parent_node_ref,
-                        pending_child_node_ref=stop.pending_child_node_ref,
-                        pending_child_index=stop.pending_child_index,
-                        frontier_node_refs=frontier_node_refs,
-                        exhaustion_witness=stop.exhaustion_witness,
-                    ) from None
-                except _RecursiveSiblingFailureError:
-                    raise
-                except _RecursiveLeafExecutionError as failure:
-                    if not routed_children_list:
-                        raise
-                    raise _RecursiveSiblingFailureError(
-                        child_ref,
-                        failure.failure,
-                    ) from failure
-                except Exception as exc:
-                    if child_ref not in leaf_refs:
-                        raise
-                    failure = _RecursiveLeafExecutionError(child_ref, exc)
-                    if not routed_children_list:
-                        raise failure from exc
-                    raise _RecursiveSiblingFailureError(
-                        child_ref,
-                        failure.failure,
-                    ) from failure
-                routed_children_list.append(routed_child)
-                if child_index + 1 < len(child_refs):
-                    observer = invocation_joint_controller._producer_budget_observer
-                    witness = _observed_standard_exhaustion_witness(observer)
-                    if (
-                        witness is not None
-                        and self._artifact_store is not None
-                        and _recursive_capacity_prefix_work(
-                            completed_nodes=node_results,
-                            witness=witness,
-                            store=self._artifact_store,
-                        )
-                    ):
-                        raise _RecursiveStandardQuotaStopError(
-                            stop_parent_node_ref=node_ref,
-                            pending_child_node_ref=child_refs[child_index + 1],
-                            pending_child_index=child_index + 1,
-                            frontier_node_refs=child_refs[child_index + 1 :],
-                            exhaustion_witness=witness,
-                        )
-            routed_children = tuple(routed_children_list)
+            routed_children = tuple(node_results[child_ref] for child_ref in child_refs)
             if len(routed_children) != 1:
                 request = (joint_simulation_requests_by_node or {}).get(node_ref)
                 candidate_selection = (joint_candidate_selections_by_node or {}).get(node_ref)
@@ -5665,7 +5625,75 @@ class RecursiveGenerationCycleController:
 
         original_leaf_error: Exception | None = None
         try:
-            root = await route(recursive_graph.root_design_ref)
+            # Each frame records the next child to visit. Completed children
+            # remain in node_results in the same depth-first order as v1.
+            stack: list[tuple[str, int]] = [(recursive_graph.root_design_ref, 0)]
+            root: RecursiveCycleNode | None = None
+            while stack:
+                node_ref, next_child = stack[-1]
+                child_refs = children[node_ref]
+                if next_child < len(child_refs):
+                    stack[-1] = (node_ref, next_child + 1)
+                    stack.append((child_refs[next_child], 0))
+                    continue
+                try:
+                    result = await evaluate_node(node_ref)
+                except Exception as caught:
+                    if isinstance(caught, _RecursiveBudgetStopError):
+                        frontier = list(caught.frontier_node_refs)
+                        for parent_ref, next_index in reversed(stack[:-1]):
+                            frontier.extend(children[parent_ref][next_index:])
+                        raise _RecursiveBudgetStopError(
+                            caught.budget_stop_node_ref, tuple(frontier)
+                        ) from None
+                    failure: Exception = caught
+                    for parent_ref, next_index in reversed(stack[:-1]):
+                        siblings = children[parent_ref]
+                        child_ref = siblings[next_index - 1]
+                        if isinstance(failure, _RecursiveSiblingFailureError):
+                            break
+                        elif isinstance(failure, _RecursiveLeafExecutionError):
+                            if next_index > 1:
+                                failure = _RecursiveSiblingFailureError(child_ref, failure.failure)
+                                break
+                        elif child_ref in leaf_refs:
+                            failure = _RecursiveLeafExecutionError(child_ref, failure)
+                            if next_index > 1:
+                                failure = _RecursiveSiblingFailureError(child_ref, failure.failure)
+                                break
+                        else:
+                            break
+                    raise failure from caught if failure is not caught else None
+                stack.pop()
+                if not stack:
+                    root = result
+                    break
+                parent_ref, next_index = stack[-1]
+                siblings = children[parent_ref]
+                if next_index < len(siblings):
+                    observer = invocation_joint_controller._producer_budget_observer
+                    witness = _observed_standard_exhaustion_witness(observer)
+                    if (
+                        witness is not None
+                        and self._artifact_store is not None
+                        and _recursive_capacity_prefix_work(
+                            completed_nodes=node_results,
+                            witness=witness,
+                            store=self._artifact_store,
+                        )
+                    ):
+                        frontier = list(siblings[next_index:])
+                        for ancestor_ref, ancestor_index in reversed(stack[:-1]):
+                            frontier.extend(children[ancestor_ref][ancestor_index:])
+                        raise _RecursiveStandardQuotaStopError(
+                            stop_parent_node_ref=parent_ref,
+                            pending_child_node_ref=siblings[next_index],
+                            pending_child_index=next_index,
+                            frontier_node_refs=tuple(frontier),
+                            exhaustion_witness=witness,
+                        )
+            if root is None:  # pragma: no cover - validated graph always has a root
+                raise RecursiveGenerationCycleError("recursive_graph_root_missing")
         except _RecursiveStandardQuotaStopError as stop:
             return _build_capacity_stopped_recursive_run_v4(
                 recursive_graph=recursive_graph,

@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta  # Pydantic resolves at runtime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, model_validator
 
 from polisyos.core import artifacts, canon
 from polisyos.core.artifacts import (
@@ -29,6 +29,7 @@ from polisyos.runtime.quality.candidate_simulation import (
     CandidateSimulationContextHandoff,  # Pydantic model field
 )
 from polisyos.runtime.quality.design_axes.coupling_composition import (
+    RECURSIVE_DESIGN_GRAPH_SCALE_SCHEMA_VERSION,
     RecursiveDesignGraph,
     derive_recursive_design_graph,
 )
@@ -295,6 +296,51 @@ def _resolve_http_recursive_budget(
             else None
         ),
     )
+
+
+def _derive_budgeted_recursive_graph(
+    *,
+    root_ref: str,
+    child_refs: tuple[str, ...],
+    recursive_budget: RecursiveCycleBudget,
+    resolution: RecursiveBudgetResolution | None,
+) -> RecursiveDesignGraph:
+    """Bind graph representation to the already admitted complete N4 child set.
+
+    Small graphs retain their historical identity. Expansion is available only
+    after the existing source-owned child profile and its exact budget agree.
+    """
+
+    def derive(profile: Literal["legacy", "expanded"]) -> RecursiveDesignGraph:
+        return derive_recursive_design_graph(
+            design_ref=root_ref,
+            module_refs=child_refs,
+            parent_child_edges=tuple((root_ref, ref) for ref in child_refs),
+            rule_version_ref="polisyos.runtime.recursive_generation_cycle.v1",
+            scale_profile=profile,
+        )
+
+    try:
+        return derive("legacy")
+    except ValidationError as exc:
+        errors = exc.errors(include_url=False)
+        if len(errors) != 1 or str(errors[0].get("ctx", {}).get("error")) != (
+            "recursive_design_graph_legacy_capacity_exceeded"
+        ):
+            raise
+        if (
+            resolution is None
+            or resolution.child_budget_profile != "n4-source-complete-child-set.v1"
+            or resolution.requested_candidate_children != len(child_refs)
+            or resolution.effective_candidate_children != len(child_refs)
+            or resolution.recursive_budget.model_dump(mode="python")
+            != recursive_budget.model_dump(mode="python")
+            or resolution.effective_max_iterations != recursive_budget.max_cycles_per_leaf
+        ):
+            raise DesignProblemAuthorityError(
+                "recursive_expanded_graph_source_budget_not_established"
+            ) from exc
+        return derive("expanded")
 
 
 class CompiledN4ChildProfileBinding(BaseModel):
@@ -1115,6 +1161,24 @@ class CompiledRecursiveGenerationCycleRun(BaseModel):
             raise ValueError("compiled_recursive_design_problem_hash_mismatch")
         if self.recursive_run.root_design_problem_ref != self.design_problem_ref:
             raise ValueError("compiled_recursive_run_problem_binding_mismatch")
+        if (
+            self.recursive_run.recursive_graph.schema_version
+            == RECURSIVE_DESIGN_GRAPH_SCALE_SCHEMA_VERSION
+        ):
+            resolution = self.recursive_budget_resolution
+            child_count = len(self.recursive_run.recursive_graph.node_refs) - 1
+            if (
+                resolution is None
+                or self.generic_n4_child_profile_status != "resolved"
+                or resolution.child_budget_profile != "n4-source-complete-child-set.v1"
+                or resolution.requested_candidate_children != child_count
+                or resolution.effective_candidate_children != child_count
+                or resolution.recursive_budget.model_dump(mode="python")
+                != self.recursive_run.recursive_budget.model_dump(mode="python")
+                or resolution.effective_max_iterations
+                != self.recursive_run.recursive_budget.max_cycles_per_leaf
+            ):
+                raise ValueError("compiled_recursive_expanded_graph_budget_binding_mismatch")
         producer_events = (
             *self.nl_preflight_cost_events,
             *self.n4_generation_cost_events,
@@ -3969,11 +4033,11 @@ async def compile_and_run_recursive_generation_cycle(
                 min_diverse_candidates=generic_root_min_diverse_candidates,
             )
         }
-    recursive_graph = derive_recursive_design_graph(
-        design_ref=root_ref,
-        module_refs=tuple(problems_by_node or ()),
-        parent_child_edges=tuple((root_ref, child_ref) for child_ref in problems_by_node or ()),
-        rule_version_ref="polisyos.runtime.recursive_generation_cycle.v1",
+    recursive_graph = _derive_budgeted_recursive_graph(
+        root_ref=root_ref,
+        child_refs=tuple(problems_by_node or ()),
+        recursive_budget=recursive_budget,
+        resolution=recursive_budget_resolution,
     )
     parent_joint_requests = _parent_joint_simulation_requests_by_node(root_ref, problem)
     parent_joint_candidate_selections: dict[str, object] = {}

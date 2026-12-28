@@ -11,8 +11,9 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
+from polisyos.core.contracts import ResolvedLimit  # noqa: TC001  # Used by a Pydantic DTO.
 from polisyos.pdc import (
     ArtifactEnvelope,
     ArtifactRef,
@@ -34,6 +35,10 @@ from polisyos.pdc import (
     assert_ring2_verifier_provenance,
     gy_content_hash,
 )
+from polisyos.runtime.quality.design_axes.composition_capacity import (
+    COUPLING_GRAPH_WIRE_MODULES,
+    require_composition_capacity,
+)
 from polisyos.runtime.quality.evidence_independence import (
     EvidenceIndependenceError,
     validate_evidence_independence_map_record,
@@ -42,6 +47,10 @@ from polisyos.runtime.quality.evidence_independence import (
 LAYER2_S5_COUPLING_COMPOSITION_SCHEMA_VERSION = (
     "policyos.policy_design_case.layer2_s5_coupling_composition.v1"
 )
+RECURSIVE_DESIGN_GRAPH_SCALE_SCHEMA_VERSION = (
+    "policyos.policy_design_case.layer2_s5_recursive_design_graph.v2"
+)
+MODULE_DISCOVERY_SCALE_SCHEMA_VERSION = "policyos.policy_design_case.layer2_s5_module_discovery.v2"
 RULE_REF_FALLBACK = "policyos.layer2.s5.coupling_composition.v1"
 REPO_ROOT = Path(__file__).resolve().parents[5]
 GY_COMPOSITION_CERTIFICATES_PATH = Path(
@@ -186,6 +195,29 @@ class ModuleDiscoveryResult(Layer2ReadinessModel):
     rule_version_ref: str = Field(..., min_length=1, max_length=300)
 
 
+class ScaledModuleDiscoveryResult(ModuleDiscoveryResult):
+    """A candidate module roster bound to an explicit executor work profile.
+
+    The profile describes the admitted calculation, not proof that a module
+    split is independent or that any scientific or legal authority follows.
+    """
+
+    schema_version: str = MODULE_DISCOVERY_SCALE_SCHEMA_VERSION
+    user_supplied_module_refs: list[str] = Field(default_factory=list)
+    discovered_module_refs: list[str] = Field(default_factory=list)
+    composition_limit: ResolvedLimit
+
+    @model_validator(mode="after")
+    def _selected_capacity(self) -> ScaledModuleDiscoveryResult:
+        if self.schema_version != MODULE_DISCOVERY_SCALE_SCHEMA_VERSION:
+            raise ValueError("composition_scaled_discovery_schema_mismatch")
+        require_composition_capacity(
+            self.composition_limit,
+            max(len(self.user_supplied_module_refs), len(self.discovered_module_refs)),
+        )
+        return self
+
+
 class CouplingGraph(Layer2ReadinessModel):
     """Top-level S5 graph artifact over discovered design modules and interactions."""
 
@@ -193,7 +225,7 @@ class CouplingGraph(Layer2ReadinessModel):
     graph_id: str = Field(..., min_length=1, max_length=120)
     graph_ref: str = Field(..., min_length=1, max_length=300)
     design_ref: str = Field(..., min_length=1, max_length=300)
-    module_refs: list[str] = Field(default_factory=list, max_length=80)
+    module_refs: list[str] = Field(default_factory=list, max_length=COUPLING_GRAPH_WIRE_MODULES)
     module_discovery_ref: str | None = Field(default=None, max_length=300)
     interaction_edges: list[CouplingEdge] = Field(default_factory=list, max_length=200)
     evidence_state: Literal["observed", "absent", "candidate"] = "absent"
@@ -210,7 +242,7 @@ class CouplingRegimeClassification(Layer2ReadinessModel):
     classification_ref: str = Field(..., min_length=1, max_length=300)
     design_ref: str = Field(..., min_length=1, max_length=300)
     coupling_graph_ref: str | None = Field(default=None, max_length=300)
-    module_refs: list[str] = Field(default_factory=list, max_length=80)
+    module_refs: list[str] = Field(default_factory=list, max_length=COUPLING_GRAPH_WIRE_MODULES)
     coupling_regime: CouplingRegime
     boundary_classifications: list[BoundaryCouplingClassification] = Field(
         default_factory=list,
@@ -232,14 +264,30 @@ class RecursiveDesignGraph(Layer2ReadinessModel):
     graph_id: str = Field(..., min_length=1, max_length=120)
     graph_ref: str = Field(..., min_length=1, max_length=300)
     root_design_ref: str = Field(..., min_length=1, max_length=300)
-    node_refs: list[str] = Field(default_factory=list, max_length=100)
-    node_kinds: dict[str, str] = Field(default_factory=dict, max_length=100)
-    parent_child_edges: list[tuple[str, str]] = Field(default_factory=list, max_length=120)
-    typed_dependency_edges: list[dict[str, str]] = Field(default_factory=list, max_length=200)
-    critical_path_module_refs: list[str] = Field(default_factory=list, max_length=80)
-    interface_refs: list[str] = Field(default_factory=list, max_length=120)
+    node_refs: list[str] = Field(default_factory=list)
+    node_kinds: dict[str, str] = Field(default_factory=dict)
+    parent_child_edges: list[tuple[str, str]] = Field(default_factory=list)
+    typed_dependency_edges: list[dict[str, str]] = Field(default_factory=list)
+    critical_path_module_refs: list[str] = Field(default_factory=list)
+    interface_refs: list[str] = Field(default_factory=list)
     authority_boundary: AuthorityBoundary | None = None
     rule_version_ref: str = Field(..., min_length=1, max_length=300)
+
+    @model_validator(mode="after")
+    def _validate_graph_profile(self) -> RecursiveDesignGraph:
+        """Preserve the legacy shape while admitting the explicit scalable profile."""
+        if self.schema_version != RECURSIVE_DESIGN_GRAPH_SCALE_SCHEMA_VERSION:
+            limits = (
+                (self.node_refs, 100),
+                (self.node_kinds, 100),
+                (self.parent_child_edges, 120),
+                (self.typed_dependency_edges, 200),
+                (self.critical_path_module_refs, 80),
+                (self.interface_refs, 120),
+            )
+            if any(len(values) > limit for values, limit in limits):
+                raise ValueError("recursive_design_graph_legacy_capacity_exceeded")
+        return self
 
 
 class DesignInterfaceContract(Layer2ReadinessModel):
@@ -283,8 +331,10 @@ class DecompositionResult(Layer2ReadinessModel):
     design_ref: str = Field(..., min_length=1, max_length=300)
     coupling_graph_ref: str | None = Field(default=None, max_length=300)
     coupling_classification_ref: str = Field(..., min_length=1, max_length=300)
-    module_refs: list[str] = Field(default_factory=list, max_length=80)
-    critical_path_module_refs: list[str] = Field(default_factory=list, max_length=80)
+    module_refs: list[str] = Field(default_factory=list, max_length=COUPLING_GRAPH_WIRE_MODULES)
+    critical_path_module_refs: list[str] = Field(
+        default_factory=list, max_length=COUPLING_GRAPH_WIRE_MODULES
+    )
     interface_refs: list[str] = Field(default_factory=list, max_length=120)
     composition_disposition: CompositionDisposition
     residual_interaction_risk: ResidualInteractionRisk
@@ -367,8 +417,9 @@ def discover_design_modules(
     case_signal_refs: Sequence[str],
     rule_version_ref: str,
     treat_candidate_as_proof: bool = False,
+    composition_limit: ResolvedLimit | None = None,
 ) -> ModuleDiscoveryResult:
-    """Discover module boundaries while keeping user splits as candidate hypotheses."""
+    """Discover candidate boundaries under the selected executor's participant limit."""
 
     if treat_candidate_as_proof:
         raise P17BoundarySpoofError("candidate module split cannot be treated as proof")
@@ -384,21 +435,29 @@ def discover_design_modules(
     else:
         discovered = user_supplied
 
+    selected_limit = require_composition_capacity(
+        composition_limit, max(len(user_supplied), len(discovered))
+    )
     discovery_ref = f"pdc://layer2/s5/{_stable_token(design_ref, 'module-discovery')}/discovery"
-    return ModuleDiscoveryResult(
-        discovery_id=f"layer2.s5.module_discovery.{_stable_token(design_ref)}",
-        module_discovery_ref=discovery_ref,
-        design_ref=design_ref,
-        user_supplied_module_refs=user_supplied,
-        discovered_module_refs=discovered,
-        case_signal_refs=list(case_signal_refs),
-        authority_boundary=_authority_boundary(
+    values = {
+        "discovery_id": f"layer2.s5.module_discovery.{_stable_token(design_ref)}",
+        "module_discovery_ref": discovery_ref,
+        "design_ref": design_ref,
+        "user_supplied_module_refs": user_supplied,
+        "discovered_module_refs": discovered,
+        "case_signal_refs": list(case_signal_refs),
+        "authority_boundary": _authority_boundary(
             authoritative_for=["module_boundary_discovery"],
             may_not_use_for=["decomposition_proof_from_user_supplied_module_split"],
             rule_version_ref=rule_version_ref,
         ),
-        rule_version_ref=rule_version_ref,
-    )
+        "rule_version_ref": rule_version_ref,
+    }
+    if selected_limit is not None:
+        return ScaledModuleDiscoveryResult.model_validate(
+            {**values, "composition_limit": selected_limit}
+        )
+    return ModuleDiscoveryResult.model_validate(values)
 
 
 def derive_recursive_design_graph(
@@ -410,13 +469,21 @@ def derive_recursive_design_graph(
     typed_dependency_edges: Sequence[Mapping[str, str]] | None = None,
     critical_path_module_refs: Sequence[str] | None = None,
     interface_refs: Sequence[str] | None = None,
+    scale_profile: Literal["legacy", "expanded"] = "legacy",
 ) -> RecursiveDesignGraph:
     """Build a replayable recursive design graph without executing Foundry kernels."""
 
+    if scale_profile not in ("legacy", "expanded"):
+        raise ValueError("recursive_design_graph_scale_profile_unknown")
     modules = list(module_refs)
     graph_ref = f"pdc://layer2/s5/{_stable_token(design_ref, 'recursive')}/recursive-design-graph"
     node_kinds = {design_ref: "policy_program", **dict.fromkeys(modules, "design_candidate")}
     return RecursiveDesignGraph(
+        schema_version=(
+            RECURSIVE_DESIGN_GRAPH_SCALE_SCHEMA_VERSION
+            if scale_profile == "expanded"
+            else LAYER2_S5_COUPLING_COMPOSITION_SCHEMA_VERSION
+        ),
         graph_id=f"layer2.s5.recursive.{_stable_token(design_ref)}",
         graph_ref=graph_ref,
         root_design_ref=design_ref,

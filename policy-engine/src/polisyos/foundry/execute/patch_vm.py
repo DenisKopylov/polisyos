@@ -65,7 +65,7 @@ class ModelStatePatchContext:
 
         bound_state = load_bound_model_state_snapshot(self.store, snapshot_ref=self.base_ref)
         if artifact_ref_identity_key(self.registry_bundle_ref) != artifact_ref_identity_key(
-            bound_state.layout.registry_bundle_ref
+            bound_state.selected_registry_bundle_ref
         ):
             raise ModelScalarStateAccessError("model_scalar_state_patch_registry_mismatch")
         registry = load_registry_bundle_content(self.store, self.registry_bundle_ref)
@@ -80,7 +80,7 @@ class ModelStatePatchContext:
         object.__setattr__(
             self, "_registry_identity", artifact_ref_identity_key(self.registry_bundle_ref)
         )
-        object.__setattr__(self, "_layout_payload", bound_state.layout.model_dump_json())
+        object.__setattr__(self, "_layout_payload", bound_state.layout_fingerprint)
         object.__setattr__(
             self, "_slot_registry_payload", _registry_payload(registry.slot_registry)
         )
@@ -106,16 +106,19 @@ class ModelStatePatchContext:
         source_ref = self.bound_state.source_snapshot_ref
         if (
             source_ref is None
-            or self.bound_state.layout_ref is None
+            or (
+                self.bound_state.layout_ref is None
+                and self.bound_state.agent_boolean_layout_ref is None
+            )
             or artifact_ref_identity_key(self.base_ref) != self._base_identity
             or artifact_ref_identity_key(source_ref) != self._base_identity
         ):
             raise ModelScalarStateAccessError("model_scalar_state_patch_base_ref_mismatch")
         if (
             artifact_ref_identity_key(self.registry_bundle_ref) != self._registry_identity
-            or artifact_ref_identity_key(self.bound_state.layout.registry_bundle_ref)
+            or artifact_ref_identity_key(self.bound_state.selected_registry_bundle_ref)
             != self._registry_identity
-            or self.bound_state.layout.model_dump_json() != self._layout_payload
+            or self.bound_state.layout_fingerprint != self._layout_payload
         ):
             raise ModelScalarStateAccessError("model_scalar_state_patch_registry_mismatch")
         if (
@@ -157,16 +160,20 @@ class ModelStatePatchContext:
         if slot is None or slot.state_path == "":
             raise ModelScalarStateAccessError("model_scalar_state_input_source_unbound")
         physical = slot.state_path is not None
-        in_layout = any(
-            descriptor.slot_id == slot_id for descriptor in self.bound_state.layout.slots
-        )
+        in_layout = self.has_registered_model_slot(slot_id)
         count = int(physical) + int(in_layout) + int(external_selected)
         if count > 1:
             raise ModelScalarStateAccessError("model_scalar_state_input_source_ambiguous")
         if count == 0:
             raise ModelScalarStateAccessError("model_scalar_state_input_source_unbound")
         if in_layout:
-            self.read_slot(slot_id)
+            if self.is_agent_boolean_slot(slot_id):
+                _, present = self.read_agent_boolean_slot(slot_id)
+                active = np.asarray(self.bound_state.state.agents.active, dtype=np.bool_)
+                if not bool(np.all(present[active])):
+                    raise ModelScalarStateAccessError("model_agent_boolean_state_slot_absent")
+            else:
+                self.read_slot(slot_id)
             return "model_layout_slot"
         if physical:
             return "state_path"
@@ -185,8 +192,13 @@ class ModelStatePatchContext:
 
     def read_slot(self, slot_id: str) -> Any:
         """Read a present scalar through the canonical selected-layout accessor."""
-        from polisyos.foundry.model_state_slots import read_model_scalar_state_slot
+        from polisyos.foundry.model_state_slots import (
+            ModelScalarStateAccessError,
+            read_model_scalar_state_slot,
+        )
 
+        if self.bound_state.layout is None:
+            raise ModelScalarStateAccessError("model_scalar_state_layout_required")
         return read_model_scalar_state_slot(
             self.bound_state,
             slot_id=slot_id,
@@ -196,14 +208,124 @@ class ModelStatePatchContext:
 
     def write_slot(self, slot_id: str, value: Any) -> GlobalState:
         """Write a finite scalar after the caller validates its actual merge rule."""
-        from polisyos.foundry.model_state_slots import write_model_scalar_state_slot
+        from polisyos.foundry.model_state_slots import (
+            ModelScalarStateAccessError,
+            write_model_scalar_state_slot,
+        )
 
+        if self.bound_state.layout is None:
+            raise ModelScalarStateAccessError("model_scalar_state_layout_required")
         return write_model_scalar_state_slot(
             self.bound_state,
             slot_id=slot_id,
             value=value,
             selected_registry_bundle_ref=self.registry_bundle_ref,
             selected_layout_sha256=self.bound_state.layout.layout_sha256,
+        ).state
+
+    @property
+    def agent_row_count(self) -> int:
+        """Return row count from the exact admitted opening state."""
+
+        return self.bound_state.agent_row_count
+
+    def has_registered_model_slot(self, slot_id: str) -> bool:
+        """Check whether either exact selected model-state layout contains a slot."""
+
+        scalar_slots = () if self.bound_state.layout is None else self.bound_state.layout.slots
+        boolean_slots = (
+            ()
+            if self.bound_state.agent_boolean_layout is None
+            else self.bound_state.agent_boolean_layout.slots
+        )
+        return any(item.slot_id == slot_id for item in (*scalar_slots, *boolean_slots))
+
+    def is_agent_boolean_slot(self, slot_id: str) -> bool:
+        """Check exact registry type and selected Boolean layout membership."""
+
+        slot = self.registry.slot_registry.slots.get(slot_id)
+        return (
+            slot is not None
+            and slot.state_path is None
+            and getattr(slot.scope, "value", slot.scope) == "per_agent"
+            and getattr(slot.kind, "value", slot.kind) == "stock"
+            and getattr(slot.value_type, "value", slot.value_type) == "bool"
+            and self.has_registered_model_slot(slot_id)
+            and self.bound_state.agent_boolean_layout is not None
+            and any(item.slot_id == slot_id for item in self.bound_state.agent_boolean_layout.slots)
+        )
+
+    def read_agent_boolean_slot(self, slot_id: str) -> tuple[np.ndarray, np.ndarray]:
+        """Read aligned values and presence bits from the selected Boolean layout."""
+
+        from polisyos.foundry.model_state_slots import (
+            ModelScalarStateAccessError,
+            read_model_agent_boolean_state_slot,
+        )
+
+        if not self.is_agent_boolean_slot(slot_id):
+            raise ModelScalarStateAccessError("model_agent_boolean_state_slot_unbound")
+        layout = self.bound_state.agent_boolean_layout
+        assert layout is not None
+        return read_model_agent_boolean_state_slot(
+            self.bound_state,
+            slot_id=slot_id,
+            selected_registry_bundle_ref=self.registry_bundle_ref,
+            selected_layout_sha256=layout.layout_sha256,
+        )
+
+    def write_agent_boolean_slot(
+        self,
+        slot_id: str,
+        *,
+        values: Any,
+        present: Any,
+    ) -> GlobalState:
+        """Write an explicit selected Boolean vector and presence map."""
+
+        from polisyos.foundry.model_state_slots import (
+            ModelScalarStateAccessError,
+            write_model_agent_boolean_state_slot,
+        )
+
+        if not self.is_agent_boolean_slot(slot_id):
+            raise ModelScalarStateAccessError("model_agent_boolean_state_slot_unbound")
+        layout = self.bound_state.agent_boolean_layout
+        assert layout is not None
+        return write_model_agent_boolean_state_slot(
+            self.bound_state,
+            slot_id=slot_id,
+            values=values,
+            present=present,
+            selected_registry_bundle_ref=self.registry_bundle_ref,
+            selected_layout_sha256=layout.layout_sha256,
+        ).state
+
+    def update_agent_boolean_slot(
+        self,
+        slot_id: str,
+        *,
+        active: Any,
+        value: bool,
+    ) -> GlobalState:
+        """Set selected active rows while preserving unselected state and uncertainty."""
+
+        from polisyos.foundry.model_state_slots import (
+            ModelScalarStateAccessError,
+            update_model_agent_boolean_state_slot,
+        )
+
+        if not self.is_agent_boolean_slot(slot_id):
+            raise ModelScalarStateAccessError("model_agent_boolean_state_slot_unbound")
+        layout = self.bound_state.agent_boolean_layout
+        assert layout is not None
+        return update_model_agent_boolean_state_slot(
+            self.bound_state,
+            slot_id=slot_id,
+            active=active,
+            value=value,
+            selected_registry_bundle_ref=self.registry_bundle_ref,
+            selected_layout_sha256=layout.layout_sha256,
         ).state
 
 
@@ -218,7 +340,10 @@ def _validate_model_state_patch_context(
     from polisyos.foundry.model_state_slots import ModelScalarStateAccessError
 
     if context is None:
-        if getattr(base_state, "model_scalar_state", None) is not None:
+        if (
+            getattr(base_state, "model_scalar_state", None) is not None
+            or getattr(base_state, "model_agent_boolean_state", None) is not None
+        ):
             raise ModelScalarStateAccessError("model_scalar_state_patch_context_required")
         return
     if type(context) is not ModelStatePatchContext:
@@ -254,6 +379,8 @@ def _model_state_patch_base_values(
         if slot_spec is not None and slot_spec.state_path is None:
             if context is None:
                 raise ValueError("model_scalar_state_patch_context_required")
+            if context.is_agent_boolean_slot(slot_id):
+                continue
             actual_base = context.read_slot(slot_id)
             for record in records:
                 if "base_value" in record:
@@ -272,6 +399,69 @@ def _load_tensor(store: ArtifactStore, ref: ArtifactRef | str) -> np.ndarray:
     selector = ArtifactID.model_validate(ref) if isinstance(ref, str) else ref
     data = store.get_bytes(selector)
     return np.load(BytesIO(data), allow_pickle=False)
+
+
+def _merge_agent_boolean_patch_records(
+    patch_records: list[dict[str, Any]],
+    *,
+    slot_id: str,
+    slot_registry: SlotRegistry,
+    merge_registry: MergeRuleRegistry,
+    context: ModelStatePatchContext,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Resolve masked Boolean assignments per row under the registered merge rule."""
+
+    from polisyos.foundry.model_state_slots import ModelScalarStateAccessError
+
+    if not context.is_agent_boolean_slot(slot_id):
+        raise ModelScalarStateAccessError("model_agent_boolean_state_slot_unbound")
+    slot_spec = slot_registry.slots.get(slot_id)
+    if slot_spec is None:
+        raise ModelScalarStateAccessError("model_agent_boolean_state_slot_unregistered")
+    values, present = context.read_agent_boolean_slot(slot_id)
+    changed = np.zeros((context.agent_row_count,), dtype=np.bool_)
+    assignments: list[list[MergeRecord]] = [[] for _ in range(context.agent_row_count)]
+    active_world_rows = np.asarray(context.bound_state.state.agents.active)
+    for record in patch_records:
+        if type(record.get("value")) is not bool:
+            raise ModelScalarStateAccessError("model_agent_boolean_state_patch_value_invalid")
+        if "active" not in record:
+            raise ModelScalarStateAccessError("model_agent_boolean_state_patch_mask_required")
+        if any(key in record for key in ("delta", "new_value", "base_value")):
+            raise ModelScalarStateAccessError("model_agent_boolean_state_patch_shape_invalid")
+        mask = np.asarray(record["active"])
+        if mask.shape != (context.agent_row_count,) or mask.dtype != np.dtype(np.bool_):
+            raise ModelScalarStateAccessError("model_agent_boolean_state_patch_mask_invalid")
+        if bool(np.any(mask & ~active_world_rows)):
+            raise ModelScalarStateAccessError("model_agent_boolean_state_inactive_row_selected")
+        node_id = record.get("node_id") or record.get("intervention_id") or "unknown"
+        for row in np.flatnonzero(mask):
+            assignments[int(row)].append(
+                MergeRecord(
+                    node_id=str(node_id),
+                    slot_id=slot_id,
+                    value=record["value"],
+                    priority=record.get("priority"),
+                    timestamp=record.get("timestamp"),
+                )
+            )
+
+    engine = MergeEngine(slot_registry, merge_registry)
+    merged_values = values.copy()
+    merged_present = present.copy()
+    for row, row_records in enumerate(assignments):
+        if not row_records:
+            continue
+        base_value = bool(values[row]) if bool(present[row]) else None
+        report = engine.merge_records(row_records, {slot_id: base_value})
+        report.raise_if_conflicts()
+        merged_value = report.merged_values.get(slot_id)
+        if type(merged_value) is not bool:
+            raise ModelScalarStateAccessError("model_agent_boolean_state_merge_result_invalid")
+        merged_values[row] = merged_value
+        merged_present[row] = True
+        changed[row] = True
+    return merged_values, merged_present, changed
 
 
 def merge_patch_records(
@@ -304,6 +494,8 @@ def merge_patch_records(
             _require_model_state_base_value(effective_base_values[slot_id], actual_base)
         effective_base_values[slot_id] = actual_base
     for slot_id, slot_records in patch_records.items():
+        if model_state_context is not None and model_state_context.is_agent_boolean_slot(slot_id):
+            continue
         for record in slot_records:
             delta = record.get("delta")
             if delta is None and "new_value" in record and "base_value" in record:
@@ -326,6 +518,31 @@ def merge_patch_records(
     report.raise_if_conflicts()
 
     ops: list[PatchOp] = []
+    if model_state_context is not None:
+        for slot_id, slot_records in sorted(patch_records.items()):
+            if not model_state_context.is_agent_boolean_slot(slot_id):
+                continue
+            values, present, changed = _merge_agent_boolean_patch_records(
+                slot_records,
+                slot_id=slot_id,
+                slot_registry=slot_registry,
+                merge_registry=merge_registry,
+                context=model_state_context,
+            )
+            if not bool(changed.any()):
+                continue
+            values_ref = _put_tensor(store, values, return_selected_profile=selected_profile)
+            mask_ref = _put_tensor(store, changed, return_selected_profile=selected_profile)
+            ops.append(
+                PatchOp(
+                    slot_id=slot_id,
+                    op="set",
+                    value_ref=values_ref,
+                    mask_ref=mask_ref,
+                    mask_scope="per_agent",
+                    notes=["merge:registered_per_agent_boolean"],
+                )
+            )
     for slot_id, merged_value in sorted(report.merged_values.items()):
         slot_spec = slot_registry.slots.get(slot_id)
         if (
@@ -351,4 +568,4 @@ def merge_patch_records(
                 notes=[f"merge:{rule.kind.value}"],
             )
         )
-    return ops
+    return sorted(ops, key=lambda op: op.slot_id)

@@ -60,6 +60,14 @@ TRINITY_FIELD_COVERAGE: dict[str, dict[str, CoverageEntry]] = {
         "schema_version": CoverageEntry("compile_only", "compile.coverage_audit"),
         "problem_id": CoverageEntry("compile_only", "compile.coverage_audit"),
         "domain": CoverageEntry("compile_only", "compile.coverage_audit"),
+        "domain_identity": CoverageEntry("governance_only", "scientist.cross_graph.evidence_scope"),
+        "capacity_profile": CoverageEntry("compile_only", "ir.governance.problem_frame.capacity"),
+        "assembly_manifest_ref": CoverageEntry(
+            "governance_only", "scientist.cross_graph.evidence_scope"
+        ),
+        "assembly_coverage": CoverageEntry(
+            "governance_only", "scientist.cross_graph.evidence_scope"
+        ),
         "objectives": CoverageEntry("compile_only", "compile.coverage_audit"),
         "kpis": CoverageEntry("compile_only", "compile.coverage_audit"),
         "success_criteria": CoverageEntry("compile_only", "compile.coverage_audit"),

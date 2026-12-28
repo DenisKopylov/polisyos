@@ -7,14 +7,20 @@ from typing import NoReturn
 
 import pytest
 
-from polisyos.core.artifacts import ArtifactStore, CoreJSONArtifactStore
+from polisyos.core.artifacts import (
+    ArtifactRef,
+    ArtifactStore,
+    CoreJSONArtifactStore,
+    artifact_ref_identity_key,
+    input_ref_from_artifact_ref,
+)
 from polisyos.core.artifacts.ir_adapter import matches_artifact_store_protocol
 from polisyos.core.artifacts.manifest import InputRef, SchemaInfo, WarningRecord
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts.fabric import DataSnapshot
 from polisyos.core.contracts.foundry import CompileRequest
-from polisyos.core.registry import build_default_registry_bundle
+from polisyos.core.registry import build_default_registry_bundle, build_registry_bundle
 from polisyos.fabric.connectors.resilience.circuit_breaker import (
     CircuitBreaker,
     CircuitBreakerConfig,
@@ -40,7 +46,14 @@ from polisyos.ir.kernel import (
     DEFAULT_SLOT_REGISTRY,
     DEFAULT_UNITS_REGISTRY,
     ConstraintRegistry,
+    SlotKind,
+    SlotRegistry,
+    SlotScope,
+    SlotSpec,
+    SlotValueType,
 )
+from polisyos.ir.kernel.merge_rules import MergeRuleRef
+from polisyos.ir.kernel.units import UnitRef
 from polisyos.ir.linker import link_trinity
 from polisyos.ir.model_layer.model_spec import ModelSpec
 from polisyos.ir.model_layer.types import SelectorOperator
@@ -51,6 +64,13 @@ from polisyos.runtime.quality.intervention_atom_binding import (
     build_intervention_atom_binding,
     intervention_atom_target_selector_ref,
 )
+from polisyos.runtime.quality.joint_simulation_horizon import (
+    EnginePlan,
+    HorizonSpec,
+    JointSimulationRequest,
+    bind_world_model_observation_to_ncm_evidence,
+)
+from polisyos.runtime.quality.n5_modelwise_program_comparison import _read_slots
 from polisyos.runtime.quality.substrate_registry import (
     SubstrateCoverage,
     SubstrateLayer,
@@ -65,6 +85,7 @@ from polisyos.runtime.quality.substrate_registry import (
 from polisyos.runtime.quality.world_model_record import (
     BranchMode,
     SkgCausalPriorRef,
+    WorldModelLimitations,
     WorldModelRecord,
     WorldModelRecordError,
     build_world_model_record,
@@ -88,6 +109,118 @@ from tests._helpers.world_model_record import (
 )
 
 SNAPSHOT_ID = "snapshot-2026-05-24"
+_MODEL_SCALAR_SLOT = "finance.cash_stock"
+
+
+def _model_scalar_registry(store: FileSystemCAS, *, slot_id: str = _MODEL_SCALAR_SLOT):
+    """Extend the default slot registry with one generic registered scalar stock."""
+
+    slots = {
+        **DEFAULT_SLOT_REGISTRY.slots,
+        slot_id: SlotSpec(
+            slot_id=slot_id,
+            scope=SlotScope.GLOBAL,
+            value_type=SlotValueType.DECIMAL,
+            unit=UnitRef(unit_id="usd"),
+            kind=SlotKind.STOCK,
+            merge_rule=MergeRuleRef(rule_id="sum"),
+            dtype="float32",
+            shape=[],
+        ),
+    }
+    return build_registry_bundle(
+        store,
+        slot_registry=SlotRegistry(slots=slots),
+        merge_registry=DEFAULT_MERGE_RULE_REGISTRY,
+        mechanism_registry=DEFAULT_MECHANISM_REGISTRY,
+        constraint_registry=ConstraintRegistry(constraints={}),
+        selector_field_registry=DEFAULT_SELECTOR_FIELD_REGISTRY,
+        metric_registry=DEFAULT_METRIC_REGISTRY,
+        units_registry=DEFAULT_UNITS_REGISTRY,
+        return_selected_profile=True,
+    )
+
+
+def _model_scalar_source_ref(
+    store: FileSystemCAS,
+    *,
+    data_snapshot_ref: ArtifactRef,
+    registry_bundle_ref: ArtifactRef,
+) -> ArtifactRef:
+    """Persist an explicit source candidate bound to one data and registry view."""
+
+    return store.put_json(
+        {"candidate_values": {_MODEL_SCALAR_SLOT: "125.5"}},
+        PutOptions(
+            kind="test.model_scalar_state_source",
+            media_type="application/json",
+            schema=SchemaInfo(name="test.ModelScalarStateSource", version="1.0"),
+            inputs=[
+                input_ref_from_artifact_ref(
+                    data_snapshot_ref,
+                    role="model_scalar_state_data_snapshot",
+                ),
+                input_ref_from_artifact_ref(
+                    registry_bundle_ref,
+                    role="model_scalar_state_registry_bundle",
+                ),
+            ],
+        ),
+        return_selected_profile=True,
+    )
+
+
+def _model_scalar_initial_snapshot(
+    store: FileSystemCAS,
+    *,
+    data_snapshot_ref: ArtifactRef,
+    registry_bundle_ref: ArtifactRef,
+    source_ref: ArtifactRef,
+    initial_value: Decimal | None,
+) -> ArtifactRef:
+    """Persist a scalar state over Foundry's exact selected input-bound base state."""
+
+    from polisyos.foundry import bind_model_state, write_model_scalar_state_slot
+    from polisyos.foundry.data_plane import build_input_bindings
+    from polisyos.foundry.execute import load_state_snapshot, put_state_snapshot
+
+    bindings = build_input_bindings(
+        store,
+        data_snapshot_ref=data_snapshot_ref,
+        registry_bundle_ref=registry_bundle_ref,
+        rules=[],
+        notes=[f"world_model_record_snapshot_id:{SNAPSHOT_ID}"],
+        return_selected_profile=True,
+    )
+    base_state = load_state_snapshot(store, snapshot_ref=bindings.bound_state_snapshot_ref)
+    selected_state = bind_model_state(
+        base_state,
+        selected_registry_bundle_ref=registry_bundle_ref,
+        store=store,
+        slot_ids=(_MODEL_SCALAR_SLOT,),
+    )
+    assert selected_state.layout is not None
+    if initial_value is not None:
+        selected_state = write_model_scalar_state_slot(
+            selected_state,
+            slot_id=_MODEL_SCALAR_SLOT,
+            value=float(initial_value),
+            selected_registry_bundle_ref=registry_bundle_ref,
+            selected_layout_sha256=selected_state.layout.layout_sha256,
+        )
+    return put_state_snapshot(
+        store,
+        state=selected_state,
+        step=int(base_state.step),
+        inputs=[
+            input_ref_from_artifact_ref(
+                bindings.bound_state_snapshot_ref,
+                role="model_scalar_state_base_snapshot",
+            ),
+            input_ref_from_artifact_ref(source_ref, role="model_scalar_state_source"),
+        ],
+        return_selected_profile=True,
+    )
 
 
 def test_foundry_execute_facade_preserves_state_path_error_identity() -> None:
@@ -631,6 +764,269 @@ def test_world_model_record_builds_bound_global_state_and_executes_smoke(tmp_pat
     )
     assert exec_result.ok is True
     assert exec_result.simulation_result_ref is not None
+
+
+def test_registered_global_scalar_candidate_reopens_through_ncm_and_n5(
+    tmp_path: Path,
+) -> None:
+    """Reopen one explicit source-bound scalar through WMR, NCM, and N5 consumers."""
+    from polisyos.core.contracts import StateSnapshotRef
+    from polisyos.foundry import read_model_scalar_state_slot
+    from polisyos.foundry.execute import load_bound_model_state_snapshot
+    from polisyos.ir.analytics.ncm import NCMSpec
+
+    store = FileSystemCAS(tmp_path / "cas")
+    _write_fabric_world_snapshot(tmp_path)
+    data_snapshot_ref = _data_snapshot_ref(store)
+    registry = _model_scalar_registry(store)
+    source_ref = _model_scalar_source_ref(
+        store,
+        data_snapshot_ref=data_snapshot_ref,
+        registry_bundle_ref=registry.bundle_ref,
+    )
+    initial_snapshot_ref = _model_scalar_initial_snapshot(
+        store,
+        data_snapshot_ref=data_snapshot_ref,
+        registry_bundle_ref=registry.bundle_ref,
+        source_ref=source_ref,
+        initial_value=Decimal("125.5"),
+    )
+    substrate = _substrate_registry()
+    substrate_ref = persist_substrate_registry(store, substrate)
+    model_spec = _model_spec(data_snapshot_ref, registry.bundle_ref)
+
+    built = build_world_model_record(
+        store,
+        fabric_world_ref=_fabric_ref(tmp_path),
+        data_forge_snapshot_binding_path=_write_data_forge_binding(tmp_path),
+        data_snapshot_ref=data_snapshot_ref,
+        model_spec=model_spec,
+        skg_causal_prior_ref=_skg_ref(tmp_path),
+        substrate_registry=substrate,
+        substrate_registry_artifact_ref=substrate_ref,
+        registry_bundle_artifact_ref=registry.bundle_ref,
+        region_or_jurisdiction="UA-30",
+        population_scope="wartime_msme",
+        policy_domain="fiscal_credit",
+        valid_time_scope="2026-05-24/2026-12-31",
+        tx_time_scope="2026-05-24T12:00:00+00:00",
+        resolution="firm_month",
+        branch_mode=BranchMode.OBSERVED,
+        policy_slot_ids=(_MODEL_SCALAR_SLOT,),
+        producer_ref="test.registered_model_scalar_candidate",
+        candidate_only=True,
+        limitations=WorldModelLimitations(
+            admissibility_blockers=("controlled_candidate_scalar_source",)
+        ),
+        model_scalar_state_slot_ids=(_MODEL_SCALAR_SLOT,),
+        model_scalar_state_initial_snapshot_ref=initial_snapshot_ref,
+        model_scalar_state_source_ref=source_ref,
+        return_selected_profile=True,
+    )
+
+    assert built.record.authority_status == "limited"
+    assert "model_scalar_initial_state_semantic_grounding_not_established" in (
+        built.record.limitations.admissibility_blockers
+    )
+    assert built.record.artifact_views is not None
+    views = world_model_artifact_views(built.record)
+    assert artifact_ref_identity_key(views.bound_state_snapshot_ref) == artifact_ref_identity_key(
+        initial_snapshot_ref
+    )
+    snapshot_ref = StateSnapshotRef.model_validate(views.bound_state_snapshot_ref.model_dump())
+    bound = load_bound_model_state_snapshot(store, snapshot_ref=snapshot_ref)
+    assert bound.layout is not None
+    assert bound.layout.registry_bundle_ref == views.registry_bundle_ref
+    assert (
+        float(
+            read_model_scalar_state_slot(
+                bound,
+                slot_id=_MODEL_SCALAR_SLOT,
+                selected_registry_bundle_ref=views.registry_bundle_ref,
+                selected_layout_sha256=bound.layout.layout_sha256,
+            )
+        )
+        == 125.5
+    )
+    assert _read_slots(
+        store,
+        built.record,
+        snapshot_ref,
+        (_MODEL_SCALAR_SLOT,),
+    ) == {_MODEL_SCALAR_SLOT: 125.5}
+
+    request = JointSimulationRequest(
+        world_model_record_ref=built.record.world_model_record_id,
+        world_model_record=built.record,
+        intervention_atoms=(_atom_for_record(built.record),),
+        selected_outcomes=("firm_survival",),
+        horizon=HorizonSpec(start=0, end=1, step=1),
+        engine_plan=(
+            EnginePlan(
+                engine_kind="ncm_parallel_worlds",
+                objective_ref="objective://candidate-global-scalar",
+                ncm_spec=NCMSpec(
+                    endogenous_vars=["cash", "firm_survival"],
+                    is_acyclic=True,
+                    independence_model="dag_markov",
+                    fit_method="candidate_local",
+                ),
+                variable_map={_MODEL_SCALAR_SLOT: "cash"},
+            ),
+        ),
+        baseline_state={"cash": 0.0, "firm_survival": 1.0},
+    )
+    observed = bind_world_model_observation_to_ncm_evidence(
+        store,
+        request,
+        target_slot_id=_MODEL_SCALAR_SLOT,
+        source_unit="usd",
+    )
+    assert observed.evidence_state is not None
+    assert observed.evidence_state[_MODEL_SCALAR_SLOT] == 125.5
+    assert len(observed.observed_world_slot_inputs) == 1
+    observed_slot = observed.observed_world_slot_inputs[0]
+    assert observed_slot.schema_version == "policyos.runtime.ncm_observed_world_slot_input.v2"
+    assert observed_slot.state_path is None
+    assert artifact_ref_identity_key(
+        observed_slot.model_state_layout_ref
+    ) == artifact_ref_identity_key(bound.layout_ref)
+    assert (
+        observed_slot.model_state_slot_spec_sha256
+        == bound.layout.slot(_MODEL_SCALAR_SLOT).slot_spec_sha256
+    )
+
+
+def test_registered_global_scalar_candidate_refuses_missing_source_wrong_registry_and_scope(
+    tmp_path: Path,
+) -> None:
+    """Reject absent provenance and any registration outside the scalar contract."""
+    from polisyos.foundry.data_plane import build_input_bindings
+    from polisyos.runtime.quality.world_model_record import (
+        _load_model_scalar_state_initial_snapshot,
+        _policy_slot_map,
+        _validate_model_scalar_state_source,
+    )
+
+    store = FileSystemCAS(tmp_path / "cas")
+    _write_fabric_world_snapshot(tmp_path)
+    data_snapshot_ref = _data_snapshot_ref(store)
+    selected_registry = _model_scalar_registry(store)
+    other_registry = _model_scalar_registry(store, slot_id="finance.other_stock")
+    substrate = _substrate_registry()
+    substrate_ref = persist_substrate_registry(store, substrate)
+    with pytest.raises(
+        WorldModelRecordError,
+        match="model_scalar_state_initial_snapshot_required",
+    ):
+        build_world_model_record(
+            store,
+            fabric_world_ref=_fabric_ref(tmp_path),
+            data_forge_snapshot_binding_path=_write_data_forge_binding(tmp_path),
+            data_snapshot_ref=data_snapshot_ref,
+            model_spec=_model_spec(data_snapshot_ref, selected_registry.bundle_ref),
+            skg_causal_prior_ref=_skg_ref(tmp_path),
+            substrate_registry=substrate,
+            substrate_registry_artifact_ref=substrate_ref,
+            registry_bundle_artifact_ref=selected_registry.bundle_ref,
+            region_or_jurisdiction="UA-30",
+            population_scope="wartime_msme",
+            policy_domain="fiscal_credit",
+            valid_time_scope="2026-05-24/2026-12-31",
+            tx_time_scope="2026-05-24T12:00:00+00:00",
+            resolution="firm_month",
+            branch_mode=BranchMode.OBSERVED,
+            policy_slot_ids=(_MODEL_SCALAR_SLOT,),
+            producer_ref="test.registered_model_scalar_candidate",
+            model_scalar_state_slot_ids=(_MODEL_SCALAR_SLOT,),
+            model_scalar_state_initial_snapshot_ref=data_snapshot_ref,
+            candidate_only=True,
+            limitations=WorldModelLimitations(
+                admissibility_blockers=("controlled_candidate_scalar_source",)
+            ),
+        )
+
+    source_ref = _model_scalar_source_ref(
+        store,
+        data_snapshot_ref=data_snapshot_ref,
+        registry_bundle_ref=selected_registry.bundle_ref,
+    )
+    base_bindings = build_input_bindings(
+        store,
+        data_snapshot_ref=data_snapshot_ref,
+        registry_bundle_ref=selected_registry.bundle_ref,
+        rules=[],
+        notes=[f"world_model_record_snapshot_id:{SNAPSHOT_ID}"],
+        return_selected_profile=True,
+    )
+    absent_snapshot_ref = _model_scalar_initial_snapshot(
+        store,
+        data_snapshot_ref=data_snapshot_ref,
+        registry_bundle_ref=selected_registry.bundle_ref,
+        source_ref=source_ref,
+        initial_value=None,
+    )
+    with pytest.raises(
+        WorldModelRecordError,
+        match="model_scalar_state_initial_slot_unknown",
+    ):
+        _load_model_scalar_state_initial_snapshot(
+            store,
+            snapshot_ref=absent_snapshot_ref,
+            source_ref=source_ref,
+            base_snapshot_ref=base_bindings.bound_state_snapshot_ref,
+            registry_bundle_ref=selected_registry.bundle_ref,
+            slot_ids=(_MODEL_SCALAR_SLOT,),
+        )
+    wrong_layout_snapshot_ref = _model_scalar_initial_snapshot(
+        store,
+        data_snapshot_ref=data_snapshot_ref,
+        registry_bundle_ref=selected_registry.bundle_ref,
+        source_ref=source_ref,
+        initial_value=Decimal("1"),
+    )
+    with pytest.raises(
+        WorldModelRecordError,
+        match="model_scalar_state_initial_snapshot_layout_mismatch",
+    ):
+        _load_model_scalar_state_initial_snapshot(
+            store,
+            snapshot_ref=wrong_layout_snapshot_ref,
+            source_ref=source_ref,
+            base_snapshot_ref=base_bindings.bound_state_snapshot_ref,
+            registry_bundle_ref=other_registry.bundle_ref,
+            slot_ids=(_MODEL_SCALAR_SLOT,),
+        )
+    with pytest.raises(
+        WorldModelRecordError,
+        match="model_scalar_state_source_binding_mismatch",
+    ):
+        _validate_model_scalar_state_source(
+            store,
+            source_ref=source_ref,
+            data_snapshot_ref=data_snapshot_ref,
+            registry_bundle_ref=other_registry.bundle_ref,
+        )
+
+    wrong_scope = SlotSpec(
+        slot_id=_MODEL_SCALAR_SLOT,
+        scope=SlotScope.PER_AGENT,
+        value_type=SlotValueType.DECIMAL,
+        unit=UnitRef(unit_id="usd"),
+        kind=SlotKind.STOCK,
+        merge_rule=MergeRuleRef(rule_id="sum"),
+        dtype="float32",
+        shape=[],
+    )
+    with pytest.raises(
+        WorldModelRecordError,
+        match="world_model_scalar_state_slot_profile_unsupported",
+    ):
+        _policy_slot_map(
+            SlotRegistry(slots={_MODEL_SCALAR_SLOT: wrong_scope}),
+            policy_slot_ids=(_MODEL_SCALAR_SLOT,),
+            model_scalar_state_slot_ids=(_MODEL_SCALAR_SLOT,),
+        )
 
 
 def test_data_snapshot_manifest_inputs_are_consumed_and_reject_removed_or_mutated_edges(
@@ -1380,28 +1776,39 @@ def test_world_model_record_resolves_n2_atom_ref_and_binds_target_slots(
     one_slot_store = FileSystemCAS(tmp_path / "one-slot-cas")
     one_slot_data_snapshot_ref = _data_snapshot_ref(one_slot_store)
     one_slot_registry_bundle = build_default_registry_bundle(one_slot_store)
-    one_slot = build_world_model_record(
-        one_slot_store,
-        fabric_world_ref=_fabric_ref(tmp_path),
-        data_forge_snapshot_binding_path=_write_data_forge_binding(tmp_path),
-        data_snapshot_ref=one_slot_data_snapshot_ref,
-        model_spec=_model_spec(one_slot_data_snapshot_ref, one_slot_registry_bundle.bundle_ref),
-        skg_causal_prior_ref=_skg_ref(tmp_path),
-        substrate_registry=_substrate_registry(),
-        region_or_jurisdiction="UA-30",
-        population_scope="wartime_msme",
-        policy_domain="fiscal_credit",
-        valid_time_scope="2026-05-24/2026-12-31",
-        tx_time_scope="2026-05-24T12:00:00+00:00",
-        resolution="firm_month",
-        branch_mode=BranchMode.OBSERVED,
-        policy_slot_ids=("agents.income",),
-        producer_ref="test.world_model_record_builder",
-        required_substrate_families=("firm_fundamentals",),
-    )
+
+    def build_one_slot(slot_id: str):
+        return build_world_model_record(
+            one_slot_store,
+            fabric_world_ref=_fabric_ref(tmp_path),
+            data_forge_snapshot_binding_path=_write_data_forge_binding(tmp_path),
+            data_snapshot_ref=one_slot_data_snapshot_ref,
+            model_spec=_model_spec(one_slot_data_snapshot_ref, one_slot_registry_bundle.bundle_ref),
+            skg_causal_prior_ref=_skg_ref(tmp_path),
+            substrate_registry=_substrate_registry(),
+            region_or_jurisdiction="UA-30",
+            population_scope="wartime_msme",
+            policy_domain="fiscal_credit",
+            valid_time_scope="2026-05-24/2026-12-31",
+            tx_time_scope="2026-05-24T12:00:00+00:00",
+            resolution="firm_month",
+            branch_mode=BranchMode.OBSERVED,
+            policy_slot_ids=(slot_id,),
+            producer_ref="test.world_model_record_builder",
+            required_substrate_families=("firm_fundamentals",),
+        )
+
+    with pytest.raises(WorldModelRecordError, match="world_slot_state_path_missing") as absent:
+        build_one_slot("test.unregistered_position")
+    assert absent.value.code == "world_slot_state_path_missing"
+
+    one_slot = build_one_slot("agents.income")
     broken_atom = _atom_for_record(one_slot.record)
-    with pytest.raises(WorldModelRecordError, match="world_slot_state_path_missing"):
+    with pytest.raises(
+        WorldModelRecordError, match=r"slot 'government\.balance' has no binding"
+    ) as omitted:
         resolve_intervention_atom_world_binding(broken_atom, one_slot.record)
+    assert omitted.value.code == "world_slot_binding_missing"
 
 
 def test_world_model_record_missing_required_binding_fails_closed(tmp_path: Path) -> None:

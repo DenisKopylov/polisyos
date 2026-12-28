@@ -7,20 +7,34 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from polisyos.core.artifacts.manifest import ArtifactRef
-from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.core.artifacts.manifest import ArtifactRef, SchemaInfo
+from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
+from polisyos.core.contracts import ModelAgentBooleanStateSeed, ModelAgentBooleanStateSeedSlot
 from polisyos.core.registry.builder import build_registry_bundle
 from polisyos.foundry.contracts.state import GlobalState
 from polisyos.foundry.model_state_slots import (
     BoundModelState,
     ModelScalarStateAccessError,
+    bind_model_agent_boolean_state,
     bind_model_state,
+    build_model_agent_boolean_state_layout,
     build_model_scalar_state_layout,
+    load_model_agent_boolean_state_seed,
+    persist_model_agent_boolean_state_seed,
+    read_model_agent_boolean_state_slot,
     read_model_scalar_state_slot,
     reattach_model_state_after_execution,
+    seed_model_agent_boolean_state,
+    update_model_agent_boolean_state_slot,
+    write_model_agent_boolean_state_slot,
     write_model_scalar_state_slot,
 )
-from polisyos.ir.kernel import ConstraintRegistry, MechanismTypeRegistry, MergeRuleRegistry
+from polisyos.ir.kernel import (
+    DEFAULT_MERGE_RULE_REGISTRY,
+    ConstraintRegistry,
+    MechanismTypeRegistry,
+    MergeRuleRegistry,
+)
 from polisyos.ir.kernel.merge_rules import MergeRuleRef
 from polisyos.ir.kernel.slots import SlotKind, SlotRegistry, SlotScope, SlotSpec, SlotValueType
 from polisyos.ir.kernel.units import UnitRef
@@ -42,6 +56,38 @@ def _bundle(tmp_path, label: str, slot_id: str) -> tuple[FileSystemCAS, Artifact
         store,
         slot_registry=SlotRegistry(slots={slot_id: slot}),
         merge_registry=MergeRuleRegistry(),
+        mechanism_registry=MechanismTypeRegistry(),
+        constraint_registry=ConstraintRegistry(),
+        return_selected_profile=True,
+    )
+    return store, bundle.bundle_ref
+
+
+def _boolean_bundle(
+    tmp_path,
+    label: str,
+    slot_ids: tuple[str, ...],
+    *,
+    state_path: str | None = None,
+) -> tuple[FileSystemCAS, ArtifactRef]:
+    store = FileSystemCAS(tmp_path / label)
+    slots = {
+        slot_id: SlotSpec(
+            slot_id=slot_id,
+            scope=SlotScope.PER_AGENT,
+            kind=SlotKind.STOCK,
+            value_type=SlotValueType.BOOL,
+            merge_rule=MergeRuleRef(rule_id="override"),
+            state_path=state_path,
+            dtype="bool",
+            shape=[],
+        )
+        for slot_id in slot_ids
+    }
+    bundle = build_registry_bundle(
+        store,
+        slot_registry=SlotRegistry(slots=slots),
+        merge_registry=DEFAULT_MERGE_RULE_REGISTRY,
         mechanism_registry=MechanismTypeRegistry(),
         constraint_registry=ConstraintRegistry(),
         return_selected_profile=True,
@@ -195,3 +241,235 @@ def test_unknown_slot_dtype_nonfinite_and_nonempty_rebinding_fail_closed(tmp_pat
         _write(selected_state, slot_id="finance.cash_stock", value=np.float32(np.inf))
     with pytest.raises(ModelScalarStateAccessError, match="initial_binding_requires_empty_state"):
         _bind(selected_state.state, store, bundle, "finance.cash_stock")
+
+
+def test_registered_per_agent_boolean_slots_keep_unknown_distinct_from_false(tmp_path) -> None:
+    slot_ids = ("outcome.alpha", "outcome.zeta")
+    store, bundle = _boolean_bundle(tmp_path, "boolean-model", slot_ids)
+    layout = build_model_agent_boolean_state_layout(
+        store=store,
+        registry_bundle_ref=bundle,
+        slot_ids=slot_ids,
+    )
+    assert tuple(slot.slot_id for slot in layout.slots) == slot_ids
+    bound = bind_model_agent_boolean_state(
+        GlobalState.empty(n_agents=4, n_firms=1),
+        store=store,
+        selected_registry_bundle_ref=bundle,
+        slot_ids=slot_ids,
+    )
+    values, present = read_model_agent_boolean_state_slot(
+        bound,
+        slot_id="outcome.zeta",
+        selected_registry_bundle_ref=bundle,
+        selected_layout_sha256=layout.layout_sha256,
+    )
+    assert np.array_equal(values, np.zeros(4, dtype=np.bool_))
+    assert not present.any()
+
+    bound = update_model_agent_boolean_state_slot(
+        bound,
+        slot_id="outcome.zeta",
+        active=np.asarray([False, True, False, False], dtype=np.bool_),
+        value=False,
+        selected_registry_bundle_ref=bundle,
+        selected_layout_sha256=layout.layout_sha256,
+    )
+    values, present = read_model_agent_boolean_state_slot(
+        bound,
+        slot_id="outcome.zeta",
+        selected_registry_bundle_ref=bundle,
+        selected_layout_sha256=layout.layout_sha256,
+    )
+    assert np.array_equal(values, np.zeros(4, dtype=np.bool_))
+    assert np.array_equal(present, np.asarray([False, True, False, False], dtype=np.bool_))
+
+    with pytest.raises(ModelScalarStateAccessError, match="slot_not_in_selected_layout"):
+        read_model_agent_boolean_state_slot(
+            bound,
+            slot_id="outcome.unregistered",
+            selected_registry_bundle_ref=bundle,
+            selected_layout_sha256=layout.layout_sha256,
+        )
+
+
+def test_per_agent_boolean_reattachment_checks_the_ordered_agent_id_vector(tmp_path) -> None:
+    store, bundle = _boolean_bundle(
+        tmp_path,
+        "boolean-reattachment-identity",
+        ("outcome.service_completed",),
+    )
+    initial = GlobalState.empty(n_agents=3, n_firms=1)
+    initial = initial.replace(
+        agents=initial.agents.replace(agent_id=jnp.asarray([307, 101, 203], dtype=jnp.int32))
+    )
+    bound = bind_model_agent_boolean_state(
+        initial,
+        store=store,
+        selected_registry_bundle_ref=bundle,
+        slot_ids=("outcome.service_completed",),
+    )
+    assert bound.agent_boolean_layout is not None
+    bound = write_model_agent_boolean_state_slot(
+        bound,
+        slot_id="outcome.service_completed",
+        values=np.asarray([True, False, False], dtype=np.bool_),
+        present=np.asarray([True, True, False], dtype=np.bool_),
+        selected_registry_bundle_ref=bundle,
+        selected_layout_sha256=bound.agent_boolean_layout.layout_sha256,
+    )
+
+    same_rows = bound.state.replace(
+        agents=bound.state.agents.replace(age=jnp.asarray([21, 22, 23], dtype=jnp.int32))
+    )
+    reattached = reattach_model_state_after_execution(bound, same_rows)
+    values, present = read_model_agent_boolean_state_slot(
+        reattached,
+        slot_id="outcome.service_completed",
+        selected_registry_bundle_ref=bundle,
+        selected_layout_sha256=bound.agent_boolean_layout.layout_sha256,
+    )
+    assert np.array_equal(values, np.asarray([True, False, False], dtype=np.bool_))
+    assert np.array_equal(present, np.asarray([True, True, False], dtype=np.bool_))
+
+    reordered_rows = same_rows.replace(
+        agents=same_rows.agents.replace(agent_id=jnp.asarray([101, 307, 203], dtype=jnp.int32))
+    )
+    with pytest.raises(
+        ModelScalarStateAccessError,
+        match="model_agent_boolean_state_agent_identity_changed",
+    ):
+        reattach_model_state_after_execution(bound, reordered_rows)
+
+    duplicate_ids = same_rows.replace(
+        agents=same_rows.agents.replace(agent_id=jnp.asarray([307, 307, 203], dtype=jnp.int32))
+    )
+    with pytest.raises(
+        ModelScalarStateAccessError,
+        match="model_agent_boolean_state_agent_identity_not_unique",
+    ):
+        reattach_model_state_after_execution(bound, duplicate_ids)
+
+    grown_agents = GlobalState.empty(n_agents=4, n_firms=1).agents.replace(
+        agent_id=jnp.asarray([307, 101, 203, 409], dtype=jnp.int32)
+    )
+    grown_rows = bound.state.replace(agents=grown_agents)
+    with pytest.raises(
+        ModelScalarStateAccessError,
+        match="model_agent_boolean_state_agent_identity_changed",
+    ):
+        reattach_model_state_after_execution(bound, grown_rows)
+
+
+def test_per_agent_boolean_reattachment_without_ids_requires_the_same_agent_state_object(
+    tmp_path,
+) -> None:
+    store, bundle = _boolean_bundle(
+        tmp_path,
+        "boolean-reattachment-no-identity",
+        ("outcome.service_completed",),
+    )
+    bound = bind_model_agent_boolean_state(
+        GlobalState.empty(n_agents=2, n_firms=1),
+        store=store,
+        selected_registry_bundle_ref=bundle,
+        slot_ids=("outcome.service_completed",),
+    )
+
+    assert reattach_model_state_after_execution(bound, bound.state).state is bound.state
+    replaced_rows = bound.state.replace(
+        agents=bound.state.agents.replace(age=jnp.asarray([1, 2], dtype=jnp.int32))
+    )
+    with pytest.raises(
+        ModelScalarStateAccessError,
+        match="model_agent_boolean_state_agent_identity_unavailable",
+    ):
+        reattach_model_state_after_execution(bound, replaced_rows)
+
+
+def test_model_agent_boolean_seed_is_selected_and_reopened_from_source_lineage(tmp_path) -> None:
+    store, bundle = _boolean_bundle(tmp_path, "boolean-seed", ("outcome.service_completed",))
+    data_ref = store.put_json(
+        {"purpose": "synthetic-data-snapshot"},
+        PutOptions(
+            kind="test.synthetic_data_snapshot",
+            media_type="application/json",
+            schema=SchemaInfo(name="test.SyntheticDataSnapshot", version="1.0"),
+        ),
+        return_selected_profile=True,
+    )
+    source_ref = store.put_json(
+        {"purpose": "synthetic-row-source"},
+        PutOptions(
+            kind="test.synthetic_row_source",
+            media_type="application/json",
+            schema=SchemaInfo(name="test.SyntheticRowSource", version="1.0"),
+        ),
+        return_selected_profile=True,
+    )
+    seed = ModelAgentBooleanStateSeed(
+        registry_bundle_ref=bundle,
+        data_snapshot_ref=data_ref,
+        source_ref=source_ref,
+        agent_count=4,
+        valid_time_scope="synthetic-14-day-window",
+        tx_time_scope="synthetic-local-run",
+        slots=(
+            ModelAgentBooleanStateSeedSlot(
+                slot_id="outcome.service_completed",
+                present_rows=(0, 1, 2),
+                true_rows=(0,),
+            ),
+        ),
+    )
+    seed_ref = persist_model_agent_boolean_state_seed(store, seed=seed)
+    reopened = load_model_agent_boolean_state_seed(store, seed_ref=seed_ref)
+    assert reopened == seed
+
+    initial = GlobalState.empty(n_agents=4, n_firms=1)
+    initial = initial.replace(
+        agents=initial.agents.replace(agent_id=jnp.asarray([401, 99, 21, 7], dtype=jnp.int32))
+    )
+    bound = bind_model_agent_boolean_state(
+        initial,
+        store=store,
+        selected_registry_bundle_ref=bundle,
+        slot_ids=("outcome.service_completed",),
+    )
+    with pytest.raises(ModelScalarStateAccessError, match="seed_data_snapshot_mismatch"):
+        seed_model_agent_boolean_state(
+            bound, seed=reopened, selected_data_snapshot_ref=source_ref, selected_base=initial
+        )
+    reordered = initial.replace(
+        agents=initial.agents.replace(agent_id=jnp.asarray([99, 401, 21, 7], dtype=jnp.int32))
+    )
+    with pytest.raises(ModelScalarStateAccessError, match="agent_identity_changed"):
+        seed_model_agent_boolean_state(
+            bound, seed=reopened, selected_data_snapshot_ref=data_ref, selected_base=reordered
+        )
+    bound = seed_model_agent_boolean_state(
+        bound, seed=reopened, selected_data_snapshot_ref=data_ref, selected_base=initial
+    )
+    values, present = read_model_agent_boolean_state_slot(
+        bound,
+        slot_id="outcome.service_completed",
+        selected_registry_bundle_ref=bundle,
+        selected_layout_sha256=bound.agent_boolean_layout.layout_sha256,
+    )
+    assert np.array_equal(values, np.asarray([True, False, False, False], dtype=np.bool_))
+    assert np.array_equal(present, np.asarray([True, True, True, False], dtype=np.bool_))
+
+
+def test_per_agent_boolean_layout_requires_explicit_nonphysical_registry_slot(tmp_path) -> None:
+    store, physical_bundle = _boolean_bundle(
+        tmp_path,
+        "physical-bool",
+        ("outcome.already_physical",),
+        state_path="agents.is_employed",
+    )
+    with pytest.raises(ModelScalarStateAccessError, match="profile_unsupported"):
+        build_model_agent_boolean_state_layout(
+            store=store,
+            registry_bundle_ref=physical_bundle,
+            slot_ids=("outcome.already_physical",),
+        )

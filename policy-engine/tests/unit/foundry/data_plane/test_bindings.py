@@ -7,7 +7,12 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from polisyos.foundry.data_plane.bindings import InputBindingsBuildResult, _apply_transform
+from polisyos.foundry.data_plane.bindings import (
+    InputBindingsBuildResult,
+    _apply_transform,
+    _build_payload_base_state,
+)
+from polisyos.ir.kernel import SlotRegistry
 
 
 class TestInputBindingsBuildResult:
@@ -79,3 +84,28 @@ def test_apply_transform_decimal_slow_path_preserves_multidimensional_shape() ->
         [Decimal("1"), Decimal("2")],
         [Decimal("3"), Decimal("4")],
     ]
+
+
+def test_payload_base_state_binds_only_supplied_unique_agent_identity() -> None:
+    registry = SlotRegistry(slots={})
+
+    state = _build_payload_base_state(
+        payload={"agents": {"agent_id": [31, 8, 42]}}, rules=[], slot_registry=registry
+    )
+    assert state.agents.agent_id is not None
+    assert np.asarray(state.agents.agent_id).tolist() == [31, 8, 42]
+
+    legacy = _build_payload_base_state(
+        payload={"agents": {"age": [20, 30, 40]}}, rules=[], slot_registry=registry
+    )
+    assert legacy.agents.agent_id is None
+
+    with pytest.raises(ValueError, match="foundry_input_agent_identity_not_unique"):
+        _build_payload_base_state(
+            payload={"agents": {"agent_id": [31, 8, 31]}}, rules=[], slot_registry=registry
+        )
+
+    with pytest.raises(ValueError, match="foundry_input_agent_identity_vector_invalid"):
+        _build_payload_base_state(
+            payload={"agents": {"agent_id": [31.0, 8.0]}}, rules=[], slot_registry=registry
+        )

@@ -7,6 +7,7 @@ from polisyos.foundry.methods.catalog.mechanism.runtime import (
     IncomeTaxMechanismMethod,
     LaborMarketMechanismMethod,
     QueueMechanismMethod,
+    RegisteredAgentBooleanSlotSetMethod,
     TaxSubsidyMechanismMethod,
 )
 
@@ -18,6 +19,7 @@ def register_mechanism_methods() -> tuple[type, ...]:
         TaxSubsidyMechanismMethod,
         IncomeTaxMechanismMethod,
         LaborMarketMechanismMethod,
+        RegisteredAgentBooleanSlotSetMethod,
         QueueMechanismMethod,
     )
 

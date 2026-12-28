@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from polisyos.core.contracts import DataTrust, ValueOuterSet
 from polisyos.foundry.agent_sim.distributions import compute_gini_hard, compute_palma_ratio
@@ -19,6 +21,7 @@ from polisyos.foundry.contracts.state import (
     CellState,
     GlobalState,
     HouseholdCellState,
+    ModelAgentBooleanState,
     ProcurementGraphState,
 )
 from polisyos.ir.governance.policy_spec import CompiledLexIntervention, InterventionSpec
@@ -120,6 +123,104 @@ def test_population_executor_updates_cell_firm_count_from_firm_events() -> None:
     assert int(metrics["population/firm_exits"]) == 1
 
 
+def test_firm_slot_reuse_invalidates_incident_procurement_edges_and_preserves_survivors() -> None:
+    procurement_code = multiplex_layer_code(MultiplexGraphLayerId.PROCUREMENT)
+    state = _base_multiscale_state(n_agents=1, n_firms=4).replace(
+        firms=GlobalState.empty(n_agents=1, n_firms=4).firms.replace(
+            active=np.ones((4,), dtype=np.bool_),
+            firm_id=np.asarray([10, 20, 30, 40], dtype=np.int32),
+            cell_id=np.asarray([0, 1, 2, 3], dtype=np.int32),
+            cash=np.full((4,), 100.0, dtype=np.float32),
+        ),
+        agent_sim_runtime=AgentSimRuntimeState.empty(n_agents=1, n_firms=4).replace(
+            procurement_graph=ProcurementGraphState(
+                senders=np.asarray([0, 1, 2, 3, 2], dtype=np.int32),
+                receivers=np.asarray([2, 0, 3, 0, 0], dtype=np.int32),
+                weights=np.ones((5,), dtype=np.float32),
+                edge_types=np.full((5,), procurement_code, dtype=np.int32),
+                active=np.ones((5,), dtype=np.bool_),
+                n_nodes=np.asarray(4, dtype=np.int32),
+                last_update_step=np.asarray(-1, dtype=np.int32),
+            )
+        ),
+    )
+    events = FirmLifecycleEventBatch.from_records(
+        [
+            {"event_type": FirmLifecycleEventType.EXIT, "firm_id": 20},
+            {
+                "event_type": FirmLifecycleEventType.ENTRY,
+                "firm_id": 50,
+                "cell_id": 1,
+                "firm_type_id": 5,
+                "cash": 100.0,
+            },
+            {"event_type": FirmLifecycleEventType.EXIT, "firm_id": 40},
+        ]
+    )
+
+    next_state, metrics = ContractsPopulationAwareExecutor().apply(
+        state,
+        firm_events=events,
+        project=False,
+    )
+
+    assert int(metrics["population/firm_entries"]) == 1
+    assert int(metrics["population/firm_exits"]) == 2
+    np.testing.assert_array_equal(next_state.firms.active, np.asarray([True, True, True, False]))
+    np.testing.assert_array_equal(next_state.firms.firm_id, np.asarray([10, 50, 30, 40]))
+    assert next_state.agent_sim_runtime is not None
+    graph = next_state.agent_sim_runtime.procurement_graph
+    # Edges between unchanged slots 0 and 2 survive; edges touching the
+    # replaced slot 1 or departed slot 3 are retired.
+    np.testing.assert_array_equal(graph.active, np.asarray([True, False, False, False, True]))
+
+    new_firm_shock, _ = ContractsGraphAwareExecutor().apply(
+        next_state,
+        procurement_shocks=ProcurementShockBatch.from_records(
+            [{"origin_firm_id": 50, "magnitude": 4.0, "decay": 0.5, "max_hops": 1}]
+        ),
+        project=False,
+    )
+    survivor_shock, _ = ContractsGraphAwareExecutor().apply(
+        next_state,
+        procurement_shocks=ProcurementShockBatch.from_records(
+            [{"origin_firm_id": 30, "magnitude": 4.0, "decay": 0.5, "max_hops": 1}]
+        ),
+        project=False,
+    )
+    assert float(np.asarray(new_firm_shock.firms.cash[0])) == 100.0
+    assert float(np.asarray(survivor_shock.firms.cash[0])) == 98.0
+
+
+def test_population_without_firm_lifecycle_preserves_procurement_graph() -> None:
+    procurement_code = multiplex_layer_code(MultiplexGraphLayerId.PROCUREMENT)
+    state = _base_multiscale_state(n_agents=1, n_firms=3).replace(
+        firms=GlobalState.empty(n_agents=1, n_firms=3).firms.replace(
+            active=np.ones((3,), dtype=np.bool_),
+            firm_id=np.asarray([10, 20, 30], dtype=np.int32),
+        ),
+        agent_sim_runtime=AgentSimRuntimeState.empty(n_agents=1, n_firms=3).replace(
+            procurement_graph=ProcurementGraphState(
+                senders=np.asarray([0, 1], dtype=np.int32),
+                receivers=np.asarray([1, 2], dtype=np.int32),
+                weights=np.asarray([1.0, 0.5], dtype=np.float32),
+                edge_types=np.full((2,), procurement_code, dtype=np.int32),
+                active=np.ones((2,), dtype=np.bool_),
+                n_nodes=np.asarray(3, dtype=np.int32),
+                last_update_step=np.asarray(-1, dtype=np.int32),
+            )
+        ),
+    )
+
+    next_state, _ = ContractsPopulationAwareExecutor().apply(state, project=False)
+
+    assert next_state.agent_sim_runtime is not None
+    graph = next_state.agent_sim_runtime.procurement_graph
+    np.testing.assert_array_equal(graph.senders, np.asarray([0, 1]))
+    np.testing.assert_array_equal(graph.receivers, np.asarray([1, 2]))
+    np.testing.assert_array_equal(graph.active, np.asarray([True, True]))
+
+
 def test_population_executor_updates_household_counts_for_births_and_migration() -> None:
     state = _base_multiscale_state(n_agents=3, n_firms=1).replace(
         agents=GlobalState.empty(n_agents=3, n_firms=1).agents.replace(
@@ -143,6 +244,143 @@ def test_population_executor_updates_household_counts_for_births_and_migration()
     assert np.allclose(np.asarray(next_state.cells.population), np.asarray([1.0, 2.0, 0.0]))
     assert int(metrics["population/births_applied"]) == 1
     assert int(np.asarray(next_state.agents.age[0])) == 11
+
+
+def test_population_births_allocate_ids_and_clear_new_and_inactive_registered_rows() -> None:
+    state = _base_multiscale_state(n_agents=4, n_firms=1)
+    agents = GlobalState.empty(n_agents=4, n_firms=1).agents.replace(
+        active=np.asarray([True, True, False, False], dtype=np.bool_),
+        household_cell_id=np.asarray([0, 1, -1, -1], dtype=np.int32),
+        agent_id=np.asarray([7, 13, 37, 99], dtype=np.int32),
+    )
+    state = state.replace(
+        agents=agents,
+        model_agent_boolean_state=ModelAgentBooleanState(
+            values=jnp.asarray([[True, False, True, True], [False, True, True, False]]),
+            present=jnp.ones((2, 4), dtype=jnp.bool_),
+        ),
+    )
+    executor = ContractsPopulationAwareExecutor()
+
+    first, first_metrics = executor.step(
+        state,
+        births_by_household_cell=np.asarray([1, 0], dtype=np.int32),
+    )
+    first_replay, replay_metrics = executor.step(
+        state,
+        births_by_household_cell=np.asarray([1, 0], dtype=np.int32),
+    )
+    assert int(first_metrics["population/births_applied"]) == 1
+    assert int(replay_metrics["population/births_applied"]) == 1
+    np.testing.assert_array_equal(first.agents.agent_id, np.asarray([7, 13, 100, 99]))
+    np.testing.assert_array_equal(first.agents.active, np.asarray([True, True, True, False]))
+    assert first.model_agent_boolean_state is not None
+    assert first_replay.model_agent_boolean_state is not None
+    np.testing.assert_array_equal(
+        first.model_agent_boolean_state.values,
+        np.asarray([[True, False, False, False], [False, True, False, False]]),
+    )
+    np.testing.assert_array_equal(
+        first.model_agent_boolean_state.present,
+        np.asarray([[True, True, False, False], [True, True, False, False]]),
+    )
+    np.testing.assert_array_equal(
+        first_replay.agents.agent_id,
+        first.agents.agent_id,
+    )
+    np.testing.assert_array_equal(
+        first_replay.model_agent_boolean_state.values,
+        first.model_agent_boolean_state.values,
+    )
+    np.testing.assert_array_equal(
+        first_replay.model_agent_boolean_state.present,
+        first.model_agent_boolean_state.present,
+    )
+
+    second, second_metrics = executor.step(
+        first,
+        births_by_household_cell=np.asarray([1, 0], dtype=np.int32),
+    )
+    second_replay, second_replay_metrics = executor.step(
+        first,
+        births_by_household_cell=np.asarray([1, 0], dtype=np.int32),
+    )
+    assert int(second_metrics["population/births_applied"]) == 1
+    assert int(second_replay_metrics["population/births_applied"]) == 1
+    np.testing.assert_array_equal(second.agents.agent_id, np.asarray([7, 13, 100, 101]))
+    np.testing.assert_array_equal(second.agents.active, np.ones((4,), dtype=np.bool_))
+    assert second.model_agent_boolean_state is not None
+    assert second_replay.model_agent_boolean_state is not None
+    np.testing.assert_array_equal(
+        second.model_agent_boolean_state.values,
+        np.asarray([[True, False, False, False], [False, True, False, False]]),
+    )
+    np.testing.assert_array_equal(
+        second.model_agent_boolean_state.present,
+        np.asarray([[True, True, False, False], [True, True, False, False]]),
+    )
+    np.testing.assert_array_equal(
+        second_replay.agents.agent_id,
+        second.agents.agent_id,
+    )
+    np.testing.assert_array_equal(
+        second_replay.model_agent_boolean_state.values,
+        second.model_agent_boolean_state.values,
+    )
+    np.testing.assert_array_equal(
+        second_replay.model_agent_boolean_state.present,
+        second.model_agent_boolean_state.present,
+    )
+
+
+def test_population_births_without_ids_leave_identity_unknown_and_registered_state_absent() -> None:
+    state = _base_multiscale_state(n_agents=3, n_firms=1)
+    agents = GlobalState.empty(n_agents=3, n_firms=1).agents.replace(
+        active=np.asarray([True, False, False], dtype=np.bool_),
+        household_cell_id=np.asarray([0, -1, -1], dtype=np.int32),
+    )
+    state = state.replace(
+        agents=agents,
+        model_agent_boolean_state=ModelAgentBooleanState(
+            values=jnp.ones((1, 3), dtype=jnp.bool_),
+            present=jnp.ones((1, 3), dtype=jnp.bool_),
+        ),
+    )
+
+    next_state, metrics = ContractsPopulationAwareExecutor().apply(
+        state,
+        births_by_household_cell=np.asarray([1, 0], dtype=np.int32),
+        project=False,
+    )
+
+    assert int(metrics["population/births_applied"]) == 1
+    assert next_state.agents.agent_id is None
+    assert next_state.model_agent_boolean_state is not None
+    np.testing.assert_array_equal(
+        next_state.model_agent_boolean_state.values,
+        np.asarray([[True, False, False]]),
+    )
+    np.testing.assert_array_equal(
+        next_state.model_agent_boolean_state.present,
+        np.asarray([[True, False, False]]),
+    )
+
+
+def test_population_birth_refuses_agent_identity_overflow() -> None:
+    state = _base_multiscale_state(n_agents=2, n_firms=1)
+    agents = GlobalState.empty(n_agents=2, n_firms=1).agents.replace(
+        active=np.asarray([True, False], dtype=np.bool_),
+        household_cell_id=np.asarray([0, -1], dtype=np.int32),
+        agent_id=np.asarray([7, np.iinfo(np.int32).max], dtype=np.int32),
+    )
+    state = state.replace(agents=agents)
+
+    with pytest.raises(OverflowError, match="contracts_population_agent_identity_overflow"):
+        ContractsPopulationAwareExecutor().apply(
+            state,
+            births_by_household_cell=np.asarray([1, 0], dtype=np.int32),
+            project=False,
+        )
 
 
 def test_graph_executor_propagates_procurement_shock_only_through_procurement_layer() -> None:

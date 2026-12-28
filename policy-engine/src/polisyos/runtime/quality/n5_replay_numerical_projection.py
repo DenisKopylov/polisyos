@@ -630,6 +630,7 @@ _DIAGNOSTIC_WORLD_STATE_FIELDS = frozenset(
         "state_blob_content_hash",
         "state_slot_digest",
         "selected_slot_paths",
+        "selected_state_slots",
         "program_graph_ref",
         "exec_plan_ref",
         "exec_plan_manifest_profile_sha256",

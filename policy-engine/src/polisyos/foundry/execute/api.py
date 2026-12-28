@@ -2297,12 +2297,29 @@ def admit_execution_source(
 
 
 def _is_model_state_snapshot_manifest(manifest: ArtifactManifest) -> bool:
-    return manifest.artifact_schema == SchemaInfo(
-        name="polisyos.core.StateSnapshot",
-        version=StateSnapshot.SCHEMA_MANIFEST_VERSION_BY_PAYLOAD_VERSION[
-            StateSnapshot.MODEL_SCALAR_STATE_SCHEMA_VERSION
-        ],
+    schema = manifest.artifact_schema
+    model_state_manifest_versions = {
+        StateSnapshot.SCHEMA_MANIFEST_VERSION_BY_PAYLOAD_VERSION[version]
+        for version in (
+            StateSnapshot.MODEL_SCALAR_STATE_SCHEMA_VERSION,
+            StateSnapshot.MODEL_STATE_SCHEMA_VERSION,
+        )
+    }
+    return (
+        schema.name == "polisyos.core.StateSnapshot"
+        and schema.version in model_state_manifest_versions
     )
+
+
+def _model_state_snapshot_payload_version(
+    model_state_context: ModelStatePatchContext | None,
+) -> str:
+    """Select the payload version from the bound model-state layout family."""
+    if model_state_context is None:
+        return "2.2"
+    if model_state_context.bound_state.agent_boolean_layout is not None:
+        return StateSnapshot.MODEL_STATE_SCHEMA_VERSION
+    return StateSnapshot.MODEL_SCALAR_STATE_SCHEMA_VERSION
 
 
 def _load_execution_base_state(
@@ -2373,8 +2390,7 @@ def _verify_semantic_horizon_poststate(
     np.savez(encoded, **dict(_flatten_state(replayed)))
     checksum = sha256(encoded.getvalue()).hexdigest()
     if (
-        poststate.schema_version
-        != (StateSnapshot.MODEL_SCALAR_STATE_SCHEMA_VERSION if model_state_context else "2.2")
+        poststate.schema_version != _model_state_snapshot_payload_version(model_state_context)
         or poststate.step != basis.effective_step
         or poststate.checksum_sha256 != checksum
         or poststate.state_ref.artifact_id.hex != checksum
@@ -2389,6 +2405,9 @@ def _verify_semantic_horizon_poststate(
         if (
             actual.layout != model_state_context.bound_state.layout
             or actual.layout_ref != model_state_context.bound_state.layout_ref
+            or actual.agent_boolean_layout != model_state_context.bound_state.agent_boolean_layout
+            or actual.agent_boolean_layout_ref
+            != model_state_context.bound_state.agent_boolean_layout_ref
         ):
             raise ValueError("model_scalar_state_poststate_layout_mismatch")
 

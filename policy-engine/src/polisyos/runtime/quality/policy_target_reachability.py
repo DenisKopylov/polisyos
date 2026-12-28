@@ -29,15 +29,23 @@ from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts import (
     ExecuteRequest,
     SimulationResultRef,
+    StateSnapshot,
     VariableRepresentationRef,
     WindowedRateDefinition,
+)
+from polisyos.core.registry import load_registry_bundle_content
+from polisyos.foundry import (
+    ModelScalarStateAccessError,
+    read_model_agent_boolean_state_slot,
 )
 from polisyos.foundry.execute import (
     admit_execution_source,
     execute,
     get_state_path,
+    load_bound_model_state_snapshot,
     load_state_snapshot,
 )
+from polisyos.ir.kernel import SlotKind, SlotScope, SlotValueType
 from polisyos.ir.trinity import load_trinity_bundle_artifact
 from polisyos.pdc import PolicySlotBinding
 from polisyos.runtime.quality.measured_decision_framing import verify_measured_decision_framing
@@ -735,14 +743,62 @@ def _measure(
             item for item in lineage if item.role == measured_frame.role
         ] != [measured_frame]:
             raise ValueError("policy_target_compiled_goal_scope_mismatch")
-    state = load_state_snapshot(store, snapshot_ref=snapshot)
+    snapshot_contract = StateSnapshot.model_validate(load_core_json_artifact(store, snapshot))
+    bound_state = None
+    if snapshot_contract.schema_version in {
+        StateSnapshot.MODEL_SCALAR_STATE_SCHEMA_VERSION,
+        StateSnapshot.MODEL_STATE_SCHEMA_VERSION,
+    }:
+        bound_state = load_bound_model_state_snapshot(store, snapshot_ref=snapshot)
+        state = bound_state.state
+    else:
+        state = load_state_snapshot(store, snapshot_ref=snapshot)
     active = np.asarray(get_state_path(state, "agents.active"))
     outcomes = {}
     target_mask = None
+    selected_registry = None
     for metric, outcome_basis in basis.outcome_basis.items():
         binding = outcome_basis.world_slots[world_id]
-        values = np.asarray(get_state_path(state, binding.state_path))
         members = basis.cohorts[metric]
+        if binding.state_path is None:
+            if bound_state is None or bound_state.agent_boolean_layout is None:
+                raise ValueError("policy_target_outcome_registered_state_layout_missing")
+            if selected_registry is None:
+                selected_registry = load_registry_bundle_content(
+                    ensure_ir_artifact_store(store),
+                    views.registry_bundle_ref,
+                )
+            slot = selected_registry.slot_registry.slots.get(binding.slot_id)
+            if slot is None or (
+                slot.state_path is not None
+                or slot.scope is not SlotScope.PER_AGENT
+                or slot.kind is not SlotKind.STOCK
+                or slot.value_type is not SlotValueType.BOOL
+                or slot.dtype != "bool"
+                or slot.shape not in (None, [])
+            ):
+                raise ValueError("policy_target_outcome_registered_state_slot_mismatch")
+            layout = bound_state.agent_boolean_layout
+            if artifact_ref_identity_key(layout.registry_bundle_ref) != artifact_ref_identity_key(
+                views.registry_bundle_ref
+            ):
+                raise ValueError("policy_target_outcome_registered_state_registry_mismatch")
+            try:
+                values, present = read_model_agent_boolean_state_slot(
+                    bound_state,
+                    slot_id=binding.slot_id,
+                    selected_registry_bundle_ref=views.registry_bundle_ref,
+                    selected_layout_sha256=layout.layout_sha256,
+                )
+            except ModelScalarStateAccessError as exc:
+                raise ValueError("policy_target_outcome_registered_state_read_refused") from exc
+            if values.shape != active.shape or present.shape != active.shape:
+                raise ValueError("policy_target_outcome_cohort_state_mismatch")
+            if not bool(np.asarray(present[list(members)]).all()):
+                raise ValueError("policy_target_outcome_slot_unknown")
+            values = np.asarray(values)
+        else:
+            values = np.asarray(get_state_path(state, binding.state_path))
         if (
             active.ndim != 1
             or active.dtype.kind != "b"

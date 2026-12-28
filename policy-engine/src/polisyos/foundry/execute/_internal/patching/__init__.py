@@ -25,6 +25,7 @@ from polisyos.foundry.execute._internal.ops import (
 from polisyos.foundry.execute._internal.snapshots import put_state_snapshot
 from polisyos.foundry.execute.patch_vm import (
     ModelStatePatchContext,
+    _merge_agent_boolean_patch_records,
     _model_state_patch_base_values,
     _validate_model_state_patch_context,
     merge_patch_records,
@@ -101,6 +102,8 @@ def apply_patch_records(
 
     records: list[MergeRecord] = []
     for slot_id, slot_records in patch_records.items():
+        if model_state_context is not None and model_state_context.is_agent_boolean_slot(slot_id):
+            continue
         for record in slot_records:
             delta = record.get("delta")
             if delta is None and "new_value" in record and "base_value" in record:
@@ -119,6 +122,8 @@ def apply_patch_records(
     base_values: dict[str, Any] = {}
     for slot_id in patch_records:
         slot_spec = slot_registry.slots.get(slot_id)
+        if model_state_context is not None and model_state_context.is_agent_boolean_slot(slot_id):
+            continue
         if (
             slot_spec is None
             or slot_spec.state_path == ""
@@ -135,6 +140,24 @@ def apply_patch_records(
     report.raise_if_conflicts()
 
     state = base_state
+    if model_state_context is not None:
+        for slot_id, slot_records in patch_records.items():
+            if not model_state_context.is_agent_boolean_slot(slot_id):
+                continue
+            values, present, changed = _merge_agent_boolean_patch_records(
+                slot_records,
+                slot_id=slot_id,
+                slot_registry=slot_registry,
+                merge_registry=merge_registry,
+                context=model_state_context._with_state_after_validation(state),
+            )
+            if bool(changed.any()):
+                context = model_state_context._with_state_after_validation(state)
+                state = context.write_agent_boolean_slot(
+                    slot_id,
+                    values=values,
+                    present=present,
+                )
     for slot_id, merged_value in report.merged_values.items():
         slot_spec = slot_registry.slots.get(slot_id)
         if (

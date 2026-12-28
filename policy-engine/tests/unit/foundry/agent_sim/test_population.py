@@ -12,9 +12,11 @@ from polisyos.foundry.agent_sim.population import (
     LifecycleConfig,
     PopulationConfig,
     allocate_multiple_slots,
+    batch_create_agents,
     batch_remove_agents,
     create_population_manager,
     initialize_population,
+    sync_graph_with_population,
 )
 from polisyos.foundry.agent_sim.population_executor import PopulationAwareExecutor
 from polisyos.foundry.agent_sim.population_mechanisms import BirthMechanism, MigrationMechanism
@@ -147,6 +149,71 @@ def test_birth_reuses_released_capacity_with_replayed_randomness() -> None:
         assert bool(jnp.array_equal(expected, actual))
     for key in repeated_metrics:
         assert bool(jnp.array_equal(repeated_metrics[key], replay_metrics[key])), key
+
+
+def test_birth_and_reused_slot_keep_agent_identity_bound_to_the_actual_person() -> None:
+    state = GlobalState.empty(n_agents=3, max_agents=4, seed=9)
+    assert jnp.asarray(state.agents.agent_id).tolist() == [0, 1, 2, -1]
+
+    first_birth = batch_create_agents(
+        state,
+        n_new=1,
+        parent_indices=jnp.asarray([1], dtype=jnp.int32),
+        rng_key=jax.random.PRNGKey(31),
+        config=PopulationConfig(),
+        n_requested=jnp.asarray(1, dtype=jnp.int32),
+    )
+    assert jnp.asarray(first_birth.agents.agent_id).tolist() == [0, 1, 2, 3]
+    assert int(first_birth.agents.parent_id[3]) == 1
+
+    with_released_slot = batch_remove_agents(
+        first_birth, jnp.asarray([False, True, False, False], dtype=jnp.bool_)
+    )
+    assert jnp.asarray(with_released_slot.agents.agent_id).tolist() == [0, -1, 2, 3]
+
+    reused = batch_create_agents(
+        with_released_slot,
+        n_new=1,
+        parent_indices=jnp.asarray([2], dtype=jnp.int32),
+        rng_key=jax.random.PRNGKey(32),
+        config=PopulationConfig(),
+        n_requested=jnp.asarray(1, dtype=jnp.int32),
+    )
+    assert jnp.asarray(reused.agents.agent_id).tolist() == [0, 4, 2, 3]
+    assert int(reused.agents.parent_id[1]) == 2
+    assert bool(jnp.all(reused.agents.active))
+    assert int(jnp.unique(reused.agents.agent_id).size) == 4
+
+
+def test_graph_sync_drops_edges_when_a_live_slot_is_reassigned_to_a_new_agent() -> None:
+    state = GlobalState.empty(n_agents=3, max_agents=3, seed=10)
+    source_edges = EdgeList(
+        senders=jnp.asarray([0, 1, 0], dtype=jnp.int32),
+        receivers=jnp.asarray([1, 2, 2], dtype=jnp.int32),
+        weights=jnp.ones((3,), dtype=jnp.float32),
+        edge_types=jnp.zeros((3,), dtype=jnp.int32),
+        n_nodes=3,
+        n_edges=3,
+    )
+    graph = state.graph.replace(edges=create_fixed_size_graph(source_edges, 3))
+    old_ids = jnp.asarray([0, 1, 2], dtype=jnp.int32)
+    new_ids = jnp.asarray([0, 3, 2], dtype=jnp.int32)
+
+    synced = sync_graph_with_population(
+        graph,
+        old_active=jnp.ones((3,), dtype=jnp.bool_),
+        new_active=jnp.ones((3,), dtype=jnp.bool_),
+        births=jnp.asarray([False, True, False], dtype=jnp.bool_),
+        rng_key=jax.random.PRNGKey(33),
+        config=GraphSyncConfig(connect_newborns_to_random=False),
+        old_agent_ids=old_ids,
+        new_agent_ids=new_ids,
+    )
+
+    assert jnp.asarray(synced.edges.active).tolist() == [False, False, True]
+    assert int(synced.edges.n_active_edges) == 1
+    assert int(synced.in_degrees[2]) == 1
+    assert int(synced.out_degrees[0]) == 1
 
 
 def test_migration_metrics_report_actual_capacity_limited_arrivals() -> None:

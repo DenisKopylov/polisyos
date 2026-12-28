@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, is_dataclass, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -31,14 +31,18 @@ from polisyos.core.artifacts import (
     InputRef,
     PutOptions,
     SchemaInfo,
+    artifact_ref_for_manifest,
     artifact_ref_identity_key,
     input_ref_from_artifact_ref,
+    load_core_json_artifact,
     matches_artifact_store_protocol,
 )
 from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts import (
     ExecPlanRef,
     ExecuteRequest,
+    FoundryInputBindingReportRef,
+    FoundryInputBindings,
     FoundryInputBindingsRef,
 )
 from polisyos.pdc import (
@@ -85,6 +89,8 @@ if TYPE_CHECKING:
         StateSnapshotRef,
     )
     from polisyos.core.derivations import CompositionResolution
+    from polisyos.foundry import BoundModelState
+    from polisyos.foundry.data_plane import InputBindingsBuildResult
     from polisyos.ir import ModelSpec
     from polisyos.ir.kernel import SlotRegistry
     from polisyos.runtime.quality.intervention_atom_binding import InterventionAtomBinding
@@ -656,6 +662,11 @@ def build_world_model_record(
     branch_mode: BranchMode,
     policy_slot_ids: Sequence[str],
     producer_ref: str,
+    model_agent_boolean_slot_ids: Sequence[str] = (),
+    model_agent_boolean_state_seed_ref: ArtifactRef | None = None,
+    model_scalar_state_slot_ids: Sequence[str] = (),
+    model_scalar_state_initial_snapshot_ref: ArtifactRef | None = None,
+    model_scalar_state_source_ref: ArtifactRef | None = None,
     data_forge_role: str = "academic",
     required_substrate_sources: Sequence[str] = (),
     required_substrate_families: Sequence[str] = (),
@@ -700,6 +711,19 @@ def build_world_model_record(
         branch_mode: Observed/scenario/deployment-update branch semantics.
         policy_slot_ids: Slots that candidate atoms may target in this world.
         producer_ref: Producer reference for the lifecycle bridge.
+        model_agent_boolean_slot_ids: Explicitly registered candidate Boolean
+            stock slots selected for per-agent model-state storage.
+        model_agent_boolean_state_seed_ref: Optional source-bound candidate
+            seed for those slots. Its row positions refer only to the exact
+            selected Foundry state snapshot and do not establish real-world
+            event equivalence.
+        model_scalar_state_slot_ids: Explicit registered global scalar slots carried by
+            ``model_scalar_state_initial_snapshot_ref``.
+        model_scalar_state_initial_snapshot_ref: Selected Foundry snapshot containing the
+            exact initial state and real registered scalar layout. The snapshot must name
+            this WMR's Foundry base snapshot and the selected source artifact.
+        model_scalar_state_source_ref: Selected source artifact bound to the same data
+            snapshot and registry bundle as the candidate scalar state.
         data_forge_role: Binding row role to select from the Data Forge report.
         required_substrate_sources: Source ids that must resolve in S0.
         required_substrate_families: Family ids that must resolve in S0.
@@ -748,6 +772,38 @@ def build_world_model_record(
         raise TypeError("world_model_record_selected_profile_request_untyped")
     if type(select_foundry_input_profiles) is not bool:
         raise TypeError("world_model_foundry_input_profiles_request_untyped")
+    requested_boolean_slot_ids = tuple(model_agent_boolean_slot_ids)
+    if any(type(item) is not str or not item for item in requested_boolean_slot_ids):
+        raise WorldModelRecordError("model_agent_boolean_slot_selection_invalid")
+    if len(set(requested_boolean_slot_ids)) != len(requested_boolean_slot_ids):
+        raise WorldModelRecordError("model_agent_boolean_slot_selection_duplicate")
+    registered_boolean_slot_ids = tuple(sorted(requested_boolean_slot_ids))
+    if not set(registered_boolean_slot_ids) <= {str(item) for item in policy_slot_ids}:
+        raise WorldModelRecordError("model_agent_boolean_slot_not_in_policy_slot_map")
+    if model_agent_boolean_state_seed_ref is not None and (
+        not registered_boolean_slot_ids or not candidate_only
+    ):
+        raise WorldModelRecordError("model_agent_boolean_seed_requires_candidate_selected_slots")
+    requested_scalar_slot_ids = tuple(model_scalar_state_slot_ids)
+    if any(type(item) is not str or not item for item in requested_scalar_slot_ids):
+        raise WorldModelRecordError("model_scalar_state_slot_selection_invalid")
+    if len(set(requested_scalar_slot_ids)) != len(requested_scalar_slot_ids):
+        raise WorldModelRecordError("model_scalar_state_slot_selection_duplicate")
+    registered_scalar_slot_ids = tuple(sorted(requested_scalar_slot_ids))
+    if set(registered_scalar_slot_ids) & set(registered_boolean_slot_ids):
+        raise WorldModelRecordError("model_state_slot_selection_overlap")
+    if not set(registered_scalar_slot_ids) <= {str(item) for item in policy_slot_ids}:
+        raise WorldModelRecordError("model_scalar_state_slot_not_in_policy_slot_map")
+    if registered_scalar_slot_ids:
+        if not candidate_only:
+            raise WorldModelRecordError("model_scalar_state_candidate_scope_required")
+        if model_scalar_state_initial_snapshot_ref is None or model_scalar_state_source_ref is None:
+            raise WorldModelRecordError("model_scalar_state_initial_snapshot_required")
+    elif (
+        model_scalar_state_initial_snapshot_ref is not None
+        or model_scalar_state_source_ref is not None
+    ):
+        raise WorldModelRecordError("model_scalar_state_initial_snapshot_without_slots")
     if not model_spec.registry_bundle_ref:
         raise WorldModelRecordError(
             "model_spec_registry_bundle_missing",
@@ -761,6 +817,19 @@ def build_world_model_record(
     if resolved_binding_manifest_ref is not None and not candidate_only:
         raise WorldModelRecordError("world_model_semantic_input_requires_candidate_scope")
     effective_limitations = limitations or WorldModelLimitations()
+    if registered_scalar_slot_ids:
+        effective_limitations = effective_limitations.model_copy(
+            update={
+                "admissibility_blockers": tuple(
+                    dict.fromkeys(
+                        (
+                            *effective_limitations.admissibility_blockers,
+                            "model_scalar_initial_state_semantic_grounding_not_established",
+                        )
+                    )
+                )
+            }
+        )
     if candidate_only and not effective_limitations.admissibility_blockers:
         raise WorldModelRecordError("candidate_only_wmr_requires_admissibility_blocker")
     data_snapshot = _load_data_snapshot(store, data_snapshot_ref)
@@ -843,6 +912,13 @@ def build_world_model_record(
     )
     if str(registry_bundle_ref.artifact_id) != model_spec.registry_bundle_ref:
         raise WorldModelRecordError("world_model_registry_bundle_ref_id_mismatch")
+    if registered_scalar_slot_ids:
+        _validate_model_scalar_state_source(
+            store,
+            source_ref=model_scalar_state_source_ref,
+            data_snapshot_ref=data_snapshot_ref,
+            registry_bundle_ref=registry_bundle_ref,
+        )
     from polisyos.core.registry import load_registry_bundle_content
     from polisyos.foundry.data_plane import build_input_bindings, load_input_bindings
     from polisyos.foundry.execute.executor import load_state_snapshot
@@ -853,6 +929,8 @@ def build_world_model_record(
     policy_slot_map = _policy_slot_map(
         registry_content.slot_registry,
         policy_slot_ids=policy_slot_ids,
+        model_agent_boolean_slot_ids=registered_boolean_slot_ids,
+        model_scalar_state_slot_ids=registered_scalar_slot_ids,
     )
     # A declared model-input interface or an explicit protected-world request
     # replays the exact bindings and state views. Ordinary worlds retain their
@@ -861,6 +939,8 @@ def build_world_model_record(
         model_spec.model_input_port_declaration_ref is not None
         or select_foundry_input_profiles
         or resolved_binding_manifest_ref is not None
+        or bool(registered_boolean_slot_ids)
+        or bool(registered_scalar_slot_ids)
     )
     input_bindings = build_input_bindings(
         store,
@@ -879,6 +959,133 @@ def build_world_model_record(
             else {}
         ),
     )
+    if registered_boolean_slot_ids or registered_scalar_slot_ids:
+        from polisyos.core.contracts import ModelAgentBooleanStateSeedRef
+        from polisyos.foundry import (
+            bind_model_agent_boolean_state,
+            load_model_agent_boolean_state_seed,
+            seed_model_agent_boolean_state,
+        )
+        from polisyos.foundry.execute import put_state_snapshot
+
+        if input_bindings.bound_state_snapshot_ref.manifest_profile_sha256 is None:
+            raise WorldModelRecordError("model_state_initial_snapshot_unselected")
+        initial_state = load_state_snapshot(
+            store,
+            snapshot_ref=input_bindings.bound_state_snapshot_ref,
+        )
+        bound_model_state: BoundModelState | None = None
+        if registered_scalar_slot_ids:
+            if (
+                model_scalar_state_initial_snapshot_ref is None
+                or model_scalar_state_source_ref is None
+            ):
+                raise WorldModelRecordError("model_scalar_state_initial_snapshot_required")
+            bound_model_state = _load_model_scalar_state_initial_snapshot(
+                store,
+                snapshot_ref=model_scalar_state_initial_snapshot_ref,
+                source_ref=model_scalar_state_source_ref,
+                base_snapshot_ref=input_bindings.bound_state_snapshot_ref,
+                registry_bundle_ref=registry_bundle_ref,
+                slot_ids=registered_scalar_slot_ids,
+            )
+        # A scalar carrier was reopened and its entire non-model state was
+        # reconciled with this input binding above. Keep that exact population
+        # object for positional seeds when the source declares no agent IDs.
+        selected_base = initial_state if bound_model_state is None else bound_model_state.state
+        if registered_boolean_slot_ids:
+            bound_model_state = bind_model_agent_boolean_state(
+                initial_state if bound_model_state is None else bound_model_state,
+                selected_registry_bundle_ref=registry_bundle_ref,
+                store=store,
+                slot_ids=registered_boolean_slot_ids,
+            )
+        seed_ref = None
+        if model_agent_boolean_state_seed_ref is not None:
+            try:
+                seed_ref = ModelAgentBooleanStateSeedRef.model_validate(
+                    model_agent_boolean_state_seed_ref.model_dump(mode="python")
+                )
+                seed = load_model_agent_boolean_state_seed(store, seed_ref=seed_ref)
+            except (AttributeError, TypeError, ValueError) as exc:
+                raise WorldModelRecordError(
+                    "model_agent_boolean_state_seed_ref_invalid",
+                    str(exc),
+                ) from exc
+            if (
+                artifact_ref_identity_key(seed.data_snapshot_ref)
+                != artifact_ref_identity_key(data_snapshot_ref)
+                or artifact_ref_identity_key(seed.registry_bundle_ref)
+                != artifact_ref_identity_key(registry_bundle_ref)
+                or seed.valid_time_scope != valid_time_scope
+                or seed.tx_time_scope != tx_time_scope
+                or tuple(item.slot_id for item in seed.slots) != registered_boolean_slot_ids
+                or seed.agent_count != initial_state.agents.size
+            ):
+                raise WorldModelRecordError("model_agent_boolean_state_seed_binding_mismatch")
+            if bound_model_state is None:
+                raise WorldModelRecordError("model_agent_boolean_state_layout_missing")
+            bound_model_state = seed_model_agent_boolean_state(
+                bound_model_state,
+                seed=seed,
+                selected_data_snapshot_ref=data_snapshot_ref,
+                selected_base=selected_base,
+            )
+        if bound_model_state is None:
+            raise WorldModelRecordError("model_state_initial_binding_missing")
+        if registered_scalar_slot_ids and not registered_boolean_slot_ids:
+            if model_scalar_state_initial_snapshot_ref is None:
+                raise WorldModelRecordError("model_scalar_state_initial_snapshot_required")
+            seeded_snapshot_ref = model_scalar_state_initial_snapshot_ref
+        else:
+            base_role = (
+                "model_state_base_snapshot"
+                if registered_scalar_slot_ids and registered_boolean_slot_ids
+                else "model_agent_boolean_state_base_snapshot"
+            )
+            snapshot_inputs = [
+                input_ref_from_artifact_ref(
+                    input_bindings.bound_state_snapshot_ref,
+                    role=base_role,
+                )
+            ]
+            if registered_scalar_slot_ids:
+                if (
+                    model_scalar_state_initial_snapshot_ref is None
+                    or model_scalar_state_source_ref is None
+                ):
+                    raise WorldModelRecordError("model_scalar_state_initial_snapshot_required")
+                snapshot_inputs.extend(
+                    [
+                        input_ref_from_artifact_ref(
+                            model_scalar_state_initial_snapshot_ref,
+                            role="model_scalar_state_initial_snapshot",
+                        ),
+                        input_ref_from_artifact_ref(
+                            model_scalar_state_source_ref,
+                            role="model_scalar_state_source",
+                        ),
+                    ]
+                )
+            if seed_ref is not None:
+                snapshot_inputs.append(
+                    input_ref_from_artifact_ref(
+                        seed_ref,
+                        role="model_agent_boolean_state_seed",
+                    )
+                )
+            seeded_snapshot_ref = put_state_snapshot(
+                store,
+                state=bound_model_state,
+                step=int(initial_state.step),
+                inputs=snapshot_inputs,
+                return_selected_profile=True,
+            )
+        input_bindings = _rebind_input_bindings_snapshot(
+            store,
+            input_bindings,
+            new_snapshot_ref=seeded_snapshot_ref,
+        )
     if select_input_views and any(
         ref.manifest_profile_sha256 is None
         for ref in (
@@ -1065,7 +1272,18 @@ def build_world_model_record(
         )
     else:
         record_ref = persist_world_model_record(store, record, inputs=record_inputs)
-    bound_state = load_state_snapshot(store, snapshot_ref=input_bindings.bound_state_snapshot_ref)
+    if registered_boolean_slot_ids or registered_scalar_slot_ids:
+        from polisyos.foundry.execute import load_bound_model_state_snapshot
+
+        bound_state = load_bound_model_state_snapshot(
+            store,
+            snapshot_ref=input_bindings.bound_state_snapshot_ref,
+        )
+    else:
+        bound_state = load_state_snapshot(
+            store,
+            snapshot_ref=input_bindings.bound_state_snapshot_ref,
+        )
     return WorldModelBuildResult(
         record=record,
         record_ref=record_ref,
@@ -1147,10 +1365,10 @@ def resolve_intervention_atom_world_binding(
     resolved: list[PolicySlotBinding] = []
     for slot_id in validated_atom.target_world_slots:
         binding = validated.slot_binding(slot_id)
-        if binding is None or not binding.state_path:
+        if binding is None:
             raise WorldModelRecordError(
-                "world_slot_state_path_missing",
-                f"slot {slot_id!r} has no state_path in WorldModelRecord",
+                "world_slot_binding_missing",
+                f"slot {slot_id!r} has no binding in WorldModelRecord",
             )
         resolved.append(binding)
     return ResolvedWorldModelAtomBinding(
@@ -2139,34 +2357,379 @@ def _assert_same_world_version(
         )
 
 
+def _load_model_scalar_state_initial_snapshot(
+    store: CoreJSONArtifactStore,
+    *,
+    snapshot_ref: ArtifactRef,
+    source_ref: ArtifactRef,
+    base_snapshot_ref: ArtifactRef,
+    registry_bundle_ref: ArtifactRef,
+    slot_ids: tuple[str, ...],
+) -> BoundModelState:
+    """Reopen an exact candidate state without assigning defaults or aggregating data."""
+
+    from polisyos.core.contracts import StateSnapshotRef
+    from polisyos.foundry import ModelScalarStateAccessError, read_model_scalar_state_slot
+    from polisyos.foundry.execute import load_bound_model_state_snapshot, load_state_snapshot
+
+    if (
+        snapshot_ref.kind != "foundry.state_snapshot"
+        or snapshot_ref.media_type != "application/json"
+        or snapshot_ref.manifest_profile_sha256 is None
+        or base_snapshot_ref.manifest_profile_sha256 is None
+    ):
+        raise WorldModelRecordError("model_scalar_state_initial_snapshot_selected_ref_required")
+    try:
+        selected_snapshot_ref = StateSnapshotRef.model_validate(
+            snapshot_ref.model_dump(mode="python")
+        )
+        manifest = store.get_manifest(selected_snapshot_ref)
+        if (
+            artifact_ref_identity_key(artifact_ref_for_manifest(manifest))
+            != artifact_ref_identity_key(selected_snapshot_ref)
+            or not store.verify(selected_snapshot_ref).ok
+        ):
+            raise ValueError("model scalar state initial snapshot selected view did not verify")
+        expected_inputs = {
+            "model_scalar_state_base_snapshot": input_ref_from_artifact_ref(
+                base_snapshot_ref,
+                role="model_scalar_state_base_snapshot",
+            ),
+            "model_scalar_state_source": input_ref_from_artifact_ref(
+                source_ref,
+                role="model_scalar_state_source",
+            ),
+        }
+        if any(
+            [edge for edge in manifest.inputs if edge.role == role] != [expected]
+            for role, expected in expected_inputs.items()
+        ):
+            raise WorldModelRecordError("model_scalar_state_initial_snapshot_lineage_mismatch")
+        bound_state = load_bound_model_state_snapshot(
+            store,
+            snapshot_ref=selected_snapshot_ref,
+        )
+    except WorldModelRecordError:
+        raise
+    except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        raise WorldModelRecordError("model_scalar_state_initial_snapshot_unresolved") from exc
+
+    layout = bound_state.layout
+    if (
+        layout is None
+        or bound_state.layout_ref is None
+        or artifact_ref_identity_key(layout.registry_bundle_ref)
+        != artifact_ref_identity_key(registry_bundle_ref)
+        or tuple(item.slot_id for item in layout.slots) != slot_ids
+        or bound_state.agent_boolean_layout is not None
+    ):
+        raise WorldModelRecordError("model_scalar_state_initial_snapshot_layout_mismatch")
+    try:
+        for slot_id in slot_ids:
+            read_model_scalar_state_slot(
+                bound_state,
+                slot_id=slot_id,
+                selected_registry_bundle_ref=registry_bundle_ref,
+                selected_layout_sha256=layout.layout_sha256,
+            )
+    except (KeyError, ModelScalarStateAccessError) as exc:
+        raise WorldModelRecordError("model_scalar_state_initial_slot_unknown") from exc
+
+    base_state = load_state_snapshot(store, snapshot_ref=base_snapshot_ref)
+    if not _state_matches_selected_base(bound_state.state, base_state):
+        raise WorldModelRecordError("model_scalar_state_initial_base_snapshot_mismatch")
+    return bound_state
+
+
+def _state_matches_selected_base(candidate: object, base: object) -> bool:
+    """Compare every non-model-state value against the exact selected base state."""
+
+    if not is_dataclass(candidate) or not is_dataclass(base):
+        return False
+    candidate_without_model_state = replace(
+        candidate,
+        model_scalar_state=None,
+        model_agent_boolean_state=None,
+    )
+    base_without_model_state = replace(
+        base,
+        model_scalar_state=None,
+        model_agent_boolean_state=None,
+    )
+    return _state_value_equal(candidate_without_model_state, base_without_model_state)
+
+
+def _state_value_equal(left: object, right: object) -> bool:
+    """Compare nested Foundry state values without coercing semantic slot identities."""
+
+    import numpy as np
+
+    if left is None or right is None:
+        return left is None and right is None
+    if is_dataclass(left) or is_dataclass(right):
+        if type(left) is not type(right) or not is_dataclass(left) or not is_dataclass(right):
+            return False
+        return all(
+            _state_value_equal(getattr(left, item.name), getattr(right, item.name))
+            for item in fields(left)
+        )
+    if isinstance(left, Mapping) or isinstance(right, Mapping):
+        if (
+            not isinstance(left, Mapping)
+            or not isinstance(right, Mapping)
+            or set(left) != set(right)
+        ):
+            return False
+        return all(_state_value_equal(left[key], right[key]) for key in left)
+    if isinstance(left, (tuple, list)) or isinstance(right, (tuple, list)):
+        if type(left) is not type(right) or len(left) != len(right):
+            return False
+        return all(_state_value_equal(a, b) for a, b in zip(left, right, strict=True))
+    try:
+        return bool(np.array_equal(np.asarray(left), np.asarray(right)))
+    except (TypeError, ValueError):
+        try:
+            return bool(left == right)
+        except (TypeError, ValueError):
+            return False
+
+
+def _validate_model_scalar_state_source(
+    store: CoreJSONArtifactStore,
+    *,
+    source_ref: ArtifactRef | None,
+    data_snapshot_ref: ArtifactRef,
+    registry_bundle_ref: ArtifactRef,
+) -> None:
+    """Bind candidate scalar-state lineage to selected data and registry views."""
+
+    if (
+        source_ref is None
+        or source_ref.manifest_profile_sha256 is None
+        or data_snapshot_ref.manifest_profile_sha256 is None
+        or registry_bundle_ref.manifest_profile_sha256 is None
+    ):
+        raise WorldModelRecordError("model_scalar_state_source_selected_views_required")
+    try:
+        manifest = store.get_manifest(source_ref)
+        if artifact_ref_for_manifest(manifest) != source_ref or not store.verify(source_ref).ok:
+            raise ValueError("model scalar source selected view did not verify")
+    except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        raise WorldModelRecordError("model_scalar_state_source_unresolved") from exc
+    expected_by_role = {
+        "model_scalar_state_data_snapshot": input_ref_from_artifact_ref(
+            data_snapshot_ref,
+            role="model_scalar_state_data_snapshot",
+        ),
+        "model_scalar_state_registry_bundle": input_ref_from_artifact_ref(
+            registry_bundle_ref,
+            role="model_scalar_state_registry_bundle",
+        ),
+    }
+    for role, expected in expected_by_role.items():
+        actual = [edge for edge in manifest.inputs if edge.role == role]
+        if actual != [expected]:
+            raise WorldModelRecordError("model_scalar_state_source_binding_mismatch")
+
+
 def _policy_slot_map(
     slot_registry: SlotRegistry,
     *,
     policy_slot_ids: Sequence[str],
+    model_agent_boolean_slot_ids: Sequence[str] = (),
+    model_scalar_state_slot_ids: Sequence[str] = (),
 ) -> tuple[PolicySlotBinding, ...]:
     if not policy_slot_ids:
         raise WorldModelRecordError("policy_slot_map_missing")
     bindings: list[PolicySlotBinding] = []
+    registered_boolean_ids = set(model_agent_boolean_slot_ids)
+    registered_scalar_ids = set(model_scalar_state_slot_ids)
+    if registered_boolean_ids & registered_scalar_ids:
+        raise WorldModelRecordError("model_state_slot_selection_overlap")
     for slot_id in policy_slot_ids:
         slot = slot_registry.slots.get(str(slot_id))
-        if slot is None or not getattr(slot, "state_path", None):
+        state_path = None if slot is None else getattr(slot, "state_path", None)
+        if slot is None:
             raise WorldModelRecordError(
                 "world_slot_state_path_missing",
-                f"slot {slot_id!r} has no state_path in registry",
+                f"slot {slot_id!r} is absent from the selected registry",
             )
+        slot_key = str(slot_id)
+        if state_path is None and slot_key not in registered_boolean_ids | registered_scalar_ids:
+            raise WorldModelRecordError(
+                "world_slot_state_path_missing",
+                f"slot {slot_id!r} has no state_path and was not selected as model state",
+            )
+        if (
+            state_path is None
+            and slot_key in registered_boolean_ids
+            and (
+                getattr(getattr(slot, "scope", None), "value", slot.scope) != "per_agent"
+                or getattr(getattr(slot, "kind", None), "value", slot.kind) != "stock"
+                or getattr(getattr(slot, "value_type", None), "value", slot.value_type) != "bool"
+                or getattr(slot, "dtype", None) != "bool"
+                or getattr(slot, "shape", None) not in (None, [])
+            )
+        ):
+            raise WorldModelRecordError("world_model_agent_boolean_slot_profile_unsupported")
+        if slot_key in registered_scalar_ids and (
+            state_path is not None
+            or getattr(getattr(slot, "scope", None), "value", slot.scope) != "global"
+            or getattr(getattr(slot, "kind", None), "value", slot.kind) != "stock"
+            or getattr(getattr(slot, "value_type", None), "value", slot.value_type) != "decimal"
+            or getattr(slot, "dtype", None) != "float32"
+            or getattr(slot, "shape", None) != []
+            or getattr(slot, "unit", None) is None
+        ):
+            raise WorldModelRecordError("world_model_scalar_state_slot_profile_unsupported")
         unit = getattr(getattr(slot, "unit", None), "unit_id", None)
         scope = getattr(getattr(slot, "scope", None), "value", getattr(slot, "scope", None))
         kind = getattr(getattr(slot, "kind", None), "value", getattr(slot, "kind", None))
         bindings.append(
             PolicySlotBinding(
                 slot_id=str(slot_id),
-                state_path=str(slot.state_path),
+                state_path=None if state_path is None else str(state_path),
                 unit=None if unit is None else str(unit),
                 entity_scope=str(scope),
                 temporal_granularity=str(kind or "unspecified"),
             )
         )
     return tuple(bindings)
+
+
+def _rebind_input_bindings_snapshot(
+    store: ArtifactStore,
+    build: InputBindingsBuildResult,
+    *,
+    new_snapshot_ref: StateSnapshotRef,
+) -> InputBindingsBuildResult:
+    """Persist bindings and report against a new selected state snapshot."""
+
+    from polisyos.foundry.data_plane import load_input_bindings
+
+    old_snapshot_ref = build.bound_state_snapshot_ref
+    if (
+        old_snapshot_ref.manifest_profile_sha256 is None
+        or new_snapshot_ref.manifest_profile_sha256 is None
+    ):
+        raise WorldModelRecordError("model_state_rebinding_selected_snapshot_required")
+    old_bindings_manifest = store.get_manifest(build.input_bindings_ref)
+    bindings = load_input_bindings(store, build.input_bindings_ref)
+    updated_bindings = FoundryInputBindings.model_validate(
+        bindings.model_copy(update={"bound_state_snapshot_ref": new_snapshot_ref}).model_dump(
+            mode="python"
+        )
+    )
+    binding_inputs: list[InputRef] = []
+    replaced_state_edges = 0
+    for edge in old_bindings_manifest.inputs:
+        if edge.role == "artifact.bound_state_snapshot_ref":
+            if artifact_ref_identity_key(
+                ArtifactRef(
+                    artifact_id=edge.artifact_id,
+                    kind="foundry.state_snapshot",
+                    media_type="application/json",
+                    manifest_profile_sha256=edge.manifest_profile_sha256,
+                )
+            ) != artifact_ref_identity_key(old_snapshot_ref):
+                raise WorldModelRecordError("model_state_rebinding_old_snapshot_edge_mismatch")
+            binding_inputs.append(
+                input_ref_from_artifact_ref(
+                    new_snapshot_ref,
+                    role="artifact.bound_state_snapshot_ref",
+                )
+            )
+            replaced_state_edges += 1
+        else:
+            binding_inputs.append(edge)
+    if replaced_state_edges != 1:
+        raise WorldModelRecordError("model_state_rebinding_snapshot_edge_missing")
+    new_bindings_ref = store.put_json(
+        updated_bindings,
+        PutOptions(
+            kind=FoundryInputBindings.ARTIFACT_KIND,
+            media_type=FoundryInputBindings.ARTIFACT_MEDIA_TYPE,
+            schema=SchemaInfo(
+                name=FoundryInputBindings.ARTIFACT_SCHEMA_NAME,
+                version=updated_bindings.schema_version,
+            ),
+            inputs=binding_inputs,
+        ),
+        return_selected_profile=True,
+    )
+    selected_bindings_ref = FoundryInputBindingsRef.model_validate(
+        new_bindings_ref.model_dump(mode="python")
+    )
+
+    old_report_manifest = store.get_manifest(build.input_binding_report_ref)
+    report_payload = load_core_json_artifact(store, build.input_binding_report_ref)
+    if not isinstance(report_payload, dict):
+        raise WorldModelRecordError("model_state_rebinding_report_payload_invalid")
+    report_payload = dict(report_payload)
+    report_payload["bound_state_snapshot_ref"] = new_snapshot_ref.model_dump(mode="json")
+    if "input_bindings_ref" in report_payload:
+        report_payload["input_bindings_ref"] = selected_bindings_ref.model_dump(mode="json")
+    report_inputs: list[InputRef] = []
+    replaced_report_bindings = 0
+    replaced_report_state = 0
+    for edge in old_report_manifest.inputs:
+        if edge.role == "artifact.input_bindings_ref":
+            if artifact_ref_identity_key(
+                ArtifactRef(
+                    artifact_id=edge.artifact_id,
+                    kind="foundry.input_bindings",
+                    media_type="application/json",
+                    manifest_profile_sha256=edge.manifest_profile_sha256,
+                )
+            ) != artifact_ref_identity_key(build.input_bindings_ref):
+                raise WorldModelRecordError("model_state_rebinding_old_bindings_edge_mismatch")
+            report_inputs.append(
+                input_ref_from_artifact_ref(
+                    selected_bindings_ref,
+                    role="artifact.input_bindings_ref",
+                )
+            )
+            replaced_report_bindings += 1
+        elif edge.role == "artifact.bound_state_snapshot_ref":
+            if artifact_ref_identity_key(
+                ArtifactRef(
+                    artifact_id=edge.artifact_id,
+                    kind="foundry.state_snapshot",
+                    media_type="application/json",
+                    manifest_profile_sha256=edge.manifest_profile_sha256,
+                )
+            ) != artifact_ref_identity_key(old_snapshot_ref):
+                raise WorldModelRecordError("model_state_rebinding_old_report_snapshot_mismatch")
+            report_inputs.append(
+                input_ref_from_artifact_ref(
+                    new_snapshot_ref,
+                    role="artifact.bound_state_snapshot_ref",
+                )
+            )
+            replaced_report_state += 1
+        else:
+            report_inputs.append(edge)
+    if replaced_report_bindings != 1 or replaced_report_state != 1:
+        raise WorldModelRecordError("model_state_rebinding_report_lineage_incomplete")
+    new_report_ref = store.put_json(
+        report_payload,
+        PutOptions(
+            kind="foundry.input_binding_report",
+            media_type="application/json",
+            schema=old_report_manifest.artifact_schema,
+            inputs=report_inputs,
+        ),
+        return_selected_profile=True,
+    )
+    selected_report_ref = FoundryInputBindingReportRef.model_validate(
+        new_report_ref.model_dump(mode="python")
+    )
+    return replace(
+        build,
+        input_bindings_ref=selected_bindings_ref,
+        input_binding_report_ref=selected_report_ref,
+        bound_state_snapshot_ref=new_snapshot_ref,
+    )
 
 
 def _normalize_skg_snapshot_ref(raw_ref: str) -> str:

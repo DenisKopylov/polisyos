@@ -1717,7 +1717,9 @@ def _reselect_report(store, output_simulation_ref, output_simulation, altered_re
     )
 
 
-def _assert_single_draw_foundry_graph_binding(tmp_path, store, simulation_result_ref, view):
+def _assert_single_draw_foundry_graph_binding(
+    tmp_path, store, simulation_result_ref, view, *, draw_index: int, foreign_draw_index: int
+):
     """Bind one Scientist draw through a selected semantic input and real graph."""
     from collections.abc import Mapping
     from dataclasses import replace
@@ -1728,7 +1730,10 @@ def _assert_single_draw_foundry_graph_binding(tmp_path, store, simulation_result
     from polisyos.core.artifacts.async_store import ensure_async_artifact_store
     from polisyos.core.contracts.epoch import load_verified_epoch_statement
     from polisyos.core.contracts.execution_plan import ExecutionPlan, MethodDagNode
-    from polisyos.core.contracts.foundry import MethodExecutionBundle
+    from polisyos.core.contracts.foundry import (
+        MethodExecutionBundle,
+        MethodOutputConsumptionRecord,
+    )
     from polisyos.core.contracts.method_input import (
         MethodOutputInputPortSource,
         RegistrySlotInputPortSource,
@@ -1787,10 +1792,16 @@ def _assert_single_draw_foundry_graph_binding(tmp_path, store, simulation_result
 
     subject_ids = ("government.balance",)
     witness_ref = _persist_verified_state_slot_draw_input_witness(
-        store, simulation_result_ref, draw_index=17, subject_ids=subject_ids
+        store, simulation_result_ref, draw_index=draw_index, subject_ids=subject_ids
     )
     witness = load_single_draw_input_witness(store, witness_ref)
+    assert witness.draw_index == draw_index
     (column,) = witness.columns
+    missing_draw_index = max(view.joint_draw_indices, default=-1) + 1
+    with pytest.raises(ValueError, match="single_draw_index_not_in_selected_draw_ledger"):
+        _persist_verified_state_slot_draw_input_witness(
+            store, simulation_result_ref, draw_index=missing_draw_index, subject_ids=subject_ids
+        )
     base_signature = PeriodFlowToStock.signature
     base_metadata = PeriodFlowToStock.metadata
     base_input = base_signature.get_input_slot("period_flow")
@@ -2162,6 +2173,8 @@ def _assert_single_draw_foundry_graph_binding(tmp_path, store, simulation_result
         )
         fresh = FileSystemCAS(store.root)
         record = read_verified_single_draw_execution_binding(fresh, binding_ref)
+        bound_witness = load_single_draw_input_witness(fresh, record.witness_ref)
+        assert bound_witness.draw_index == draw_index
         assert record.candidate_only and not record.gate_eligible
         assert not record.joint_candidate_eligible
         assert tuple(branch.subject_id for branch in record.branches) == subject_ids
@@ -2192,6 +2205,38 @@ def _assert_single_draw_foundry_graph_binding(tmp_path, store, simulation_result
         )
         assert record.consumer_input_state_status == "not_established"
         assert record.consumer_input_state_limitation is not None
+        (consumption_record,) = tuple(original_bundle.method_output_consumptions or ())
+        assert isinstance(consumption_record, MethodOutputConsumptionRecord)
+        assert consumption_record.producer_node_id == producer_occurrence.node_id == "balance"
+        assert consumption_record.producer_occurrence_id == producer_occurrence.occurrence_id
+        assert consumption_record.producer_invocation_id == producer_occurrence.invocation_id
+        assert consumption_record.producer_method_fqn == producer.signature.fqn
+        assert consumption_record.producer_method_version == producer.signature.version
+        assert (
+            consumption_record.producer_method_abi_digest == producer_occurrence.method_abi_digest
+        )
+        assert consumption_record.producer_output_slot_id == "balance_output"
+        assert consumption_record.consumer_node_id == consumer_occurrence.node_id == "consumer"
+        assert consumption_record.consumer_occurrence_id == consumer_occurrence.occurrence_id
+        assert consumption_record.consumer_invocation_id == consumer_occurrence.invocation_id
+        assert consumption_record.consumer_method_fqn == consumer.signature.fqn
+        assert consumption_record.consumer_method_version == consumer.signature.version
+        assert (
+            consumption_record.consumer_method_abi_digest == consumer_occurrence.method_abi_digest
+        )
+        assert consumption_record.consumer_input_slot_id == "balance_input"
+        branch = record.branches[0]
+        assert branch.draw_value == bound_witness.columns[0].value == column.value
+        assert branch.producer_output_value == pytest.approx(column.value, rel=1e-7)
+        assert consumption_record.producer_output_ref.model_dump(mode="json") == (
+            branch.producer_output_ref.model_dump(mode="json")
+        )
+        assert consumption_record.producer_value_sha256 == branch.producer_output_value_sha256
+        assert (
+            consumption_record.consumer_argument_value_sha256
+            == branch.consumer_argument_value_sha256
+            == consumption_record.producer_value_sha256
+        )
         bundle_manifest = store.get_manifest(executed.method_execution_bundle_ref)
 
         def persist_bundle_variant(variant):
@@ -2265,9 +2310,13 @@ def _assert_single_draw_foundry_graph_binding(tmp_path, store, simulation_result
                 consumer_output_slot_id="combined",
             )
         foreign_draw_ref = _persist_verified_state_slot_draw_input_witness(
-            store, simulation_result_ref, draw_index=18, subject_ids=subject_ids
+            store,
+            simulation_result_ref,
+            draw_index=foreign_draw_index,
+            subject_ids=subject_ids,
         )
         foreign = load_single_draw_input_witness(store, foreign_draw_ref)
+        assert foreign.draw_index == foreign_draw_index
         assert foreign.columns[0].value != column.value
         with pytest.raises(ValueError, match="single_draw_semantic_source_value_mismatch"):
             persist_single_draw_execution_binding(
@@ -2278,6 +2327,7 @@ def _assert_single_draw_foundry_graph_binding(tmp_path, store, simulation_result
                 consumer_node_id="consumer",
                 consumer_output_slot_id="combined",
             )
+        return record.branches[0].draw_value
     finally:
         for method in methods:
             registry.unregister(method.signature.fqn)
@@ -2371,10 +2421,25 @@ def _assert_joint_state_slot_replay(
         assert "calibration_source_attestation_not_established" in view.limitation_codes
         assert view.joint_draw_indices == tuple(range(100))
         assert [item.subject_id for item in view.joint_columns] == order
-        if not single_draw_checked:
-            _assert_single_draw_foundry_graph_binding(tmp_path, store, result_ref, view)
-            single_draw_checked = True
         samples = {item.subject_id: item.samples for item in view.joint_columns}
+        if not single_draw_checked:
+            graph_draw_population = (17, 18)
+            assert graph_draw_population == tuple(range(17, 19))
+            assert set(graph_draw_population) <= set(view.joint_draw_indices)
+            bound_draws = []
+            for draw_index, foreign_draw_index in ((17, 18), (18, 17)):
+                actual = _assert_single_draw_foundry_graph_binding(
+                    tmp_path / f"single-draw-graph-{draw_index}",
+                    store,
+                    result_ref,
+                    view,
+                    draw_index=draw_index,
+                    foreign_draw_index=foreign_draw_index,
+                )
+                assert actual == samples["government.balance"][draw_index]
+                bound_draws.append(draw_index)
+            assert tuple(bound_draws) == graph_draw_population
+            single_draw_checked = True
         assert len(set(samples["government.balance"])) > 1
         assert set(samples["global.tax_rate"]) == {0.125}
         assert all(len(column) == 100 for column in samples.values())

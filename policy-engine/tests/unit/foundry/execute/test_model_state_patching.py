@@ -23,8 +23,11 @@ from polisyos.foundry.execute._internal.snapshots import (
 )
 from polisyos.foundry.execute.patch_vm import ModelStatePatchContext, merge_patch_records
 from polisyos.foundry.model_state_slots import (
+    bind_model_agent_boolean_state,
     bind_model_state,
+    read_model_agent_boolean_state_slot,
     read_model_scalar_state_slot,
+    update_model_agent_boolean_state_slot,
     write_model_scalar_state_slot,
 )
 from polisyos.ir.kernel import (
@@ -94,6 +97,47 @@ def _context(tmp_path, *, slot_id: str = "model.accumulated_value", present: boo
     return context
 
 
+def _boolean_context(tmp_path):
+    store = FileSystemCAS(tmp_path)
+    slot_id = "outcome.service_completed"
+    slot = SlotSpec(
+        slot_id=slot_id,
+        scope=SlotScope.PER_AGENT,
+        kind=SlotKind.STOCK,
+        value_type=SlotValueType.BOOL,
+        merge_rule={"rule_id": "override"},
+        dtype="bool",
+        shape=[],
+    )
+    bundle = build_registry_bundle(
+        store,
+        slot_registry=SlotRegistry(slots={slot_id: slot}),
+        merge_registry=DEFAULT_MERGE_RULE_REGISTRY,
+        mechanism_registry=MechanismTypeRegistry(),
+        constraint_registry=ConstraintRegistry(),
+        return_selected_profile=True,
+    )
+    bound = bind_model_agent_boolean_state(
+        GlobalState.empty(n_agents=4, n_firms=1),
+        store=store,
+        selected_registry_bundle_ref=bundle.bundle_ref,
+        slot_ids=(slot_id,),
+    )
+    bound = update_model_agent_boolean_state_slot(
+        bound,
+        slot_id=slot_id,
+        active=np.asarray([True, False, False, False], dtype=np.bool_),
+        value=False,
+        selected_registry_bundle_ref=bundle.bundle_ref,
+        selected_layout_sha256=bound.agent_boolean_layout.layout_sha256,
+    )
+    base_ref = put_state_snapshot(store, state=bound, return_selected_profile=True)
+    context = ModelStatePatchContext(
+        store=store, base_ref=base_ref, registry_bundle_ref=bundle.bundle_ref
+    )
+    return context, slot_id
+
+
 def _read(context, state, slot_id: str) -> float:
     current = context.with_state(state)
     return float(
@@ -116,10 +160,119 @@ def _delta(context, ops, *, base_ref=None):
                 name=StateDelta.ARTIFACT_SCHEMA_NAME, version=StateDelta.ARTIFACT_SCHEMA_VERSION
             ),
             inputs=[input_ref_from_artifact_ref(context.base_ref, role="base_state")]
-            + [input_ref_from_artifact_ref(op.value_ref, role="patch_value") for op in ops],
+            + [
+                input_ref_from_artifact_ref(op.value_ref, role="patch_value")
+                for op in ops
+                if op.value_ref is not None
+            ]
+            + [
+                input_ref_from_artifact_ref(op.mask_ref, role="patch_mask")
+                for op in ops
+                if op.mask_ref is not None
+            ],
         ),
         return_selected_profile=True,
     )
+
+
+def test_registered_per_agent_boolean_patch_preserves_unknown_and_persists_readback(
+    tmp_path,
+) -> None:
+    context, slot_id = _boolean_context(tmp_path)
+    with pytest.raises(ValueError, match="model_agent_boolean_state_slot_absent"):
+        context.resolve_input_source(slot_id, external_selected=False)
+    records = {
+        slot_id: [
+            {
+                "node_id": "assign_false",
+                "value": False,
+                "active": np.asarray([False, True, False, False], dtype=np.bool_),
+            },
+            {
+                "node_id": "assign_true",
+                "value": True,
+                "active": np.asarray([False, False, True, False], dtype=np.bool_),
+            },
+        ]
+    }
+    kwargs = {
+        "slot_registry": context.registry.slot_registry,
+        "merge_registry": context.registry.merge_registry,
+        "model_state_context": context,
+    }
+    direct = apply_patch_records(context.bound_state.state, records, **kwargs)
+    direct_bound = context.with_state(direct).bound_state
+    direct_values, direct_present = read_model_agent_boolean_state_slot(
+        direct_bound,
+        slot_id=slot_id,
+        selected_registry_bundle_ref=context.registry_bundle_ref,
+        selected_layout_sha256=direct_bound.agent_boolean_layout.layout_sha256,
+    )
+    assert np.array_equal(direct_values, np.asarray([False, False, True, False], dtype=np.bool_))
+    assert np.array_equal(direct_present, np.asarray([True, True, True, False], dtype=np.bool_))
+
+    ops = merge_patch_records(
+        context.store,
+        records,
+        return_selected_profile=True,
+        **kwargs,
+    )
+    assert len(ops) == 1 and ops[0].op == "set"
+    assert ops[0].mask_scope == "per_agent" and ops[0].mask_ref is not None
+    applied = apply_ops_to_state(
+        context.store, base_state=context.bound_state.state, ops=ops, **kwargs
+    )
+    applied_bound = context.with_state(applied).bound_state
+    applied_values, applied_present = read_model_agent_boolean_state_slot(
+        applied_bound,
+        slot_id=slot_id,
+        selected_registry_bundle_ref=context.registry_bundle_ref,
+        selected_layout_sha256=applied_bound.agent_boolean_layout.layout_sha256,
+    )
+    assert np.array_equal(applied_values, direct_values)
+    assert np.array_equal(applied_present, direct_present)
+
+    delta_ref = _delta(context, ops)
+    persisted, artifacts = apply_state_delta_and_snapshot(
+        context.store,
+        base_state=context.bound_state.state,
+        state_delta_ref=delta_ref,
+        slot_registry=context.registry.slot_registry,
+        merge_registry=context.registry.merge_registry,
+        return_selected_profile=True,
+        model_state_context=context,
+    )
+    assert artifacts.state_snapshot_ref.manifest_profile_sha256 is not None
+    reopened = load_bound_model_state_snapshot(
+        FileSystemCAS(tmp_path), snapshot_ref=artifacts.state_snapshot_ref
+    )
+    persisted_values, persisted_present = read_model_agent_boolean_state_slot(
+        reopened,
+        slot_id=slot_id,
+        selected_registry_bundle_ref=context.registry_bundle_ref,
+        selected_layout_sha256=reopened.agent_boolean_layout.layout_sha256,
+    )
+    assert np.array_equal(persisted_values, direct_values)
+    assert np.array_equal(persisted_present, direct_present)
+    assert persisted.model_agent_boolean_state is not None
+
+    unscoped = ops[0].model_copy(update={"mask_scope": None})
+    with pytest.raises(ValueError, match="model_agent_boolean_state_patch_masked_set_required"):
+        apply_ops_to_state(
+            context.store,
+            base_state=context.bound_state.state,
+            ops=[unscoped],
+            **kwargs,
+        )
+
+    with pytest.raises(ValueError, match="model_agent_boolean_state_patch_mask_required"):
+        merge_patch_records(
+            context.store,
+            {slot_id: [{"node_id": "bad", "value": False}]},
+            slot_registry=context.registry.slot_registry,
+            merge_registry=context.registry.merge_registry,
+            model_state_context=context,
+        )
 
 
 @pytest.mark.parametrize("slot_id", ["health.staff_stock", "model.accumulated_value"])

@@ -61,12 +61,20 @@ from polisyos.core.contracts import (
     SemanticHorizonStepContext,
     SimulationResult,
     SimulationResultRef,
+    StateSnapshot,
     StateSnapshotRef,
+)
+from polisyos.core.registry import load_registry_bundle_content
+from polisyos.foundry import (
+    BoundModelState,
+    ModelScalarStateAccessError,
+    read_model_scalar_state_slot,
 )
 from polisyos.foundry.data_plane import load_input_bindings
 from polisyos.foundry.execute import (
     apply_state_delta,
     execute_program_graph,
+    load_bound_model_state_snapshot,
     load_state_snapshot,
     new_method_execution_capture,
     persist_method_execution_capture,
@@ -82,6 +90,7 @@ from polisyos.foundry.methods.exceptions import MethodExecutionAbortError
 from polisyos.foundry.methods.selection.registry import MethodRegistry
 from polisyos.ir.analytics import ProofKernelInterventionType
 from polisyos.ir.analytics.ncm import NCMSpec  # Pydantic validates at runtime.
+from polisyos.ir.kernel import SlotKind, SlotScope, SlotValueType
 from polisyos.pdc import gy_content_hash, gy_content_hash_operation_rule_identity
 from polisyos.runtime.quality.design_axes.coupling_composition import (
     BoundaryCouplingKind,
@@ -553,22 +562,31 @@ class ProgramGraphPairedComparatorProfileV4(_StrictModel):
 class NCMObservedWorldSlotInput(_StrictModel):
     """Candidate NCM evidence read from one selected world's bound state slot.
 
-    The WMR supplies the selected data and state views, slot path, declared
-    target unit, and world scope. The caller explicitly supplies the source
-    unit because the selected state snapshot does not carry a source-unit
-    assertion for every scalar. The equality remains consumer-asserted.
+    The WMR supplies the selected data and state views, a physical path or
+    registered scalar-layout identity, the declared target unit, and world
+    scope. The caller explicitly supplies the source unit because the selected
+    state snapshot does not carry a source-unit assertion for every scalar.
+    The equality remains consumer-asserted.
     """
 
-    schema_version: Literal["policyos.runtime.ncm_observed_world_slot_input.v1"] = (
-        "policyos.runtime.ncm_observed_world_slot_input.v1"
-    )
+    schema_version: Literal[
+        "policyos.runtime.ncm_observed_world_slot_input.v1",
+        "policyos.runtime.ncm_observed_world_slot_input.v2",
+    ] = "policyos.runtime.ncm_observed_world_slot_input.v1"
     world_model_record_id: str = Field(..., min_length=1, strict=True)
     world_model_record_content_hash: str = Field(..., pattern=r"^sha256:[0-9a-f]{64}$", strict=True)
     data_snapshot_ref: ArtifactRef
     input_bindings_ref: ArtifactRef
     bound_state_snapshot_ref: ArtifactRef
     target_slot_id: str = Field(..., min_length=1, strict=True)
-    state_path: str = Field(..., min_length=1, strict=True)
+    state_path: str | None = Field(default=None, min_length=1, strict=True)
+    model_state_layout_ref: ArtifactRef | None = None
+    model_state_layout_sha256: str | None = Field(
+        default=None, pattern=r"^sha256:[0-9a-f]{64}$", strict=True
+    )
+    model_state_slot_spec_sha256: str | None = Field(
+        default=None, pattern=r"^sha256:[0-9a-f]{64}$", strict=True
+    )
     value: float = Field(..., strict=True, allow_inf_nan=False)
     source_unit: str = Field(..., min_length=1, strict=True)
     target_unit: str = Field(..., min_length=1, strict=True)
@@ -608,6 +626,29 @@ class NCMObservedWorldSlotInput(_StrictModel):
             raise ValueError("ncm_observed_world_slot_input_selected_refs_required")
         if self.source_unit != self.target_unit:
             raise ValueError("ncm_observed_world_slot_input_unit_mismatch")
+        if self.state_path is not None:
+            if any(
+                value is not None
+                for value in (
+                    self.model_state_layout_ref,
+                    self.model_state_layout_sha256,
+                    self.model_state_slot_spec_sha256,
+                )
+            ):
+                raise ValueError("ncm_observed_world_slot_input_path_has_model_layout")
+            if self.schema_version == "policyos.runtime.ncm_observed_world_slot_input.v1":
+                return self
+        elif (
+            self.model_state_layout_ref is None
+            or self.model_state_layout_ref.kind != "foundry.model_scalar_state_layout"
+            or self.model_state_layout_ref.media_type != "application/json"
+            or self.model_state_layout_ref.manifest_profile_sha256 is None
+            or self.model_state_layout_sha256 is None
+            or self.model_state_slot_spec_sha256 is None
+        ):
+            raise ValueError("ncm_observed_world_slot_input_registered_layout_missing")
+        elif self.schema_version == "policyos.runtime.ncm_observed_world_slot_input.v1":
+            raise ValueError("ncm_observed_world_slot_input_v1_model_layout_unsupported")
         return self
 
 
@@ -746,6 +787,14 @@ class JointSimulationRequest(_StrictModel):
                 != artifact_ref_identity_key(views.bound_state_snapshot_ref)
                 or slot is None
                 or binding.state_path != slot.state_path
+                or (
+                    binding.state_path is None
+                    and (
+                        binding.model_state_layout_ref is None
+                        or binding.model_state_layout_ref.kind
+                        != "foundry.model_scalar_state_layout"
+                    )
+                )
                 or binding.target_unit != slot.unit
                 or binding.entity_scope != slot.entity_scope
                 or binding.temporal_granularity != slot.temporal_granularity
@@ -857,7 +906,7 @@ def bind_world_model_observation_to_ncm_evidence(
         raise ValueError("ncm_observed_world_slot_input_binding_lineage_mismatch")
 
     slot = record.slot_binding(target_slot_id)
-    if slot is None or not slot.state_path or not slot.unit:
+    if slot is None or not slot.unit:
         raise ValueError("ncm_observed_world_slot_input_slot_unresolved")
     if source_unit != slot.unit:
         raise ValueError("ncm_observed_world_slot_input_unit_mismatch")
@@ -876,14 +925,84 @@ def bind_world_model_observation_to_ncm_evidence(
     if sum(variable == target_variable for variable in target_plan.variable_map.values()) != 1:
         raise ValueError("ncm_observed_world_slot_input_target_ambiguous")
 
+    model_state_layout_ref: ArtifactRef | None = None
+    model_state_layout_sha256: str | None = None
+    model_state_slot_spec_sha256: str | None = None
     try:
-        state = load_state_snapshot(store, snapshot_ref=views.bound_state_snapshot_ref)
-        value: object = state
-        for part in slot.state_path.split("."):
-            if not part:
-                raise ValueError("ncm_observed_world_slot_input_state_path_invalid")
-            value = value[part] if isinstance(value, Mapping) else getattr(value, part)
-        scalar = np.asarray(value)
+        snapshot_contract = StateSnapshot.model_validate(
+            load_core_json_artifact(store, views.bound_state_snapshot_ref)
+        )
+        bound_state: BoundModelState | None = None
+        if snapshot_contract.schema_version in {
+            StateSnapshot.MODEL_SCALAR_STATE_SCHEMA_VERSION,
+            StateSnapshot.MODEL_STATE_SCHEMA_VERSION,
+        }:
+            bound_state = load_bound_model_state_snapshot(
+                store,
+                snapshot_ref=views.bound_state_snapshot_ref,
+            )
+            state = bound_state.state
+        else:
+            state = load_state_snapshot(store, snapshot_ref=views.bound_state_snapshot_ref)
+
+        if slot.state_path is not None:
+            value: object = state
+            for part in slot.state_path.split("."):
+                if not part:
+                    raise ValueError("ncm_observed_world_slot_input_state_path_invalid")
+                value = value[part] if isinstance(value, Mapping) else getattr(value, part)
+            scalar = np.asarray(value)
+        else:
+            if bound_state is not None and bound_state.agent_boolean_layout is not None:
+                boolean_layout = bound_state.agent_boolean_layout
+                if artifact_ref_identity_key(
+                    boolean_layout.registry_bundle_ref
+                ) != artifact_ref_identity_key(views.registry_bundle_ref):
+                    raise ValueError("ncm_observed_world_slot_input_registered_registry_mismatch")
+                try:
+                    boolean_layout.slot(target_slot_id)
+                except KeyError:
+                    pass
+                else:
+                    raise ValueError("ncm_observed_world_slot_input_registered_boolean_not_scalar")
+            if (
+                bound_state is None
+                or bound_state.layout is None
+                or bound_state.layout_ref is None
+                or artifact_ref_identity_key(bound_state.layout.registry_bundle_ref)
+                != artifact_ref_identity_key(views.registry_bundle_ref)
+            ):
+                raise ValueError("ncm_observed_world_slot_input_registered_layout_unresolved")
+            registries = load_registry_bundle_content(store, views.registry_bundle_ref)
+            slot_spec = registries.slot_registry.slots.get(target_slot_id)
+            if (
+                slot_spec is None
+                or slot_spec.state_path is not None
+                or slot_spec.scope is not SlotScope.GLOBAL
+                or slot_spec.kind is not SlotKind.STOCK
+                or slot_spec.value_type is not SlotValueType.DECIMAL
+                or slot_spec.dtype != "float32"
+                or slot_spec.shape != []
+                or slot_spec.unit is None
+                or slot_spec.unit.unit_id != slot.unit
+            ):
+                raise ValueError("ncm_observed_world_slot_input_registered_slot_not_scalar")
+            try:
+                scalar = np.asarray(
+                    read_model_scalar_state_slot(
+                        bound_state,
+                        slot_id=target_slot_id,
+                        selected_registry_bundle_ref=views.registry_bundle_ref,
+                        selected_layout_sha256=bound_state.layout.layout_sha256,
+                    )
+                )
+            except (KeyError, ModelScalarStateAccessError) as exc:
+                raise ValueError(
+                    "ncm_observed_world_slot_input_registered_slot_unresolved"
+                ) from exc
+            model_state_layout_ref = bound_state.layout_ref
+            model_state_layout_sha256 = bound_state.layout.layout_sha256
+            model_state_slot_spec_sha256 = bound_state.layout.slot(target_slot_id).slot_spec_sha256
         if scalar.ndim != 0 or scalar.dtype.kind not in {"i", "u", "f"}:
             raise ValueError("ncm_observed_world_slot_input_value_invalid")
         numeric_value = float(scalar.item())
@@ -913,6 +1032,11 @@ def bind_world_model_observation_to_ncm_evidence(
         raise ValueError("ncm_observed_world_slot_input_duplicate_target")
 
     binding = NCMObservedWorldSlotInput(
+        schema_version=(
+            "policyos.runtime.ncm_observed_world_slot_input.v1"
+            if slot.state_path is not None
+            else "policyos.runtime.ncm_observed_world_slot_input.v2"
+        ),
         world_model_record_id=record.world_model_record_id,
         world_model_record_content_hash=record.content_hash,
         data_snapshot_ref=views.data_snapshot_ref,
@@ -920,6 +1044,9 @@ def bind_world_model_observation_to_ncm_evidence(
         bound_state_snapshot_ref=views.bound_state_snapshot_ref,
         target_slot_id=target_slot_id,
         state_path=slot.state_path,
+        model_state_layout_ref=model_state_layout_ref,
+        model_state_layout_sha256=model_state_layout_sha256,
+        model_state_slot_spec_sha256=model_state_slot_spec_sha256,
         value=numeric_value,
         source_unit=source_unit,
         target_unit=slot.unit,
@@ -3154,6 +3281,51 @@ class SimulationProofReceipt(_StrictModel):
     calibration_status: SimulationCalibrationStatus = "content_bound_run_receipt"
 
 
+class WorldStateSlotSelection(_StrictModel):
+    """Identify one N5-selected WMR slot and how the persisted state resolved it."""
+
+    slot_id: str = Field(min_length=1, strict=True)
+    state_path: str | None = Field(default=None, min_length=1, strict=True)
+    model_state_layout_kind: Literal["model_scalar", "model_agent_boolean"] | None = None
+    model_state_layout_ref: ArtifactRef | None = None
+    model_state_layout_sha256: str | None = Field(
+        default=None, pattern=r"^sha256:[0-9a-f]{64}$", strict=True
+    )
+    model_state_slot_spec_sha256: str | None = Field(
+        default=None, pattern=r"^sha256:[0-9a-f]{64}$", strict=True
+    )
+
+    @model_validator(mode="after")
+    def _validate_resolution(self) -> WorldStateSlotSelection:
+        """Require either a physical path or exact registered-layout coverage."""
+
+        layout_fields = (
+            self.model_state_layout_kind,
+            self.model_state_layout_ref,
+            self.model_state_layout_sha256,
+            self.model_state_slot_spec_sha256,
+        )
+        if self.state_path is not None:
+            if any(value is not None for value in layout_fields):
+                raise ValueError("n5_world_state_slot_physical_path_has_model_layout")
+            return self
+        if any(value is None for value in layout_fields):
+            raise ValueError("n5_world_state_slot_registered_layout_coverage_missing")
+        if self.model_state_layout_kind is None or self.model_state_layout_ref is None:
+            raise ValueError("n5_world_state_slot_registered_layout_coverage_missing")
+        expected_kind = {
+            "model_scalar": "foundry.model_scalar_state_layout",
+            "model_agent_boolean": "foundry.model_agent_boolean_state_layout",
+        }[self.model_state_layout_kind]
+        if (
+            self.model_state_layout_ref.kind != expected_kind
+            or self.model_state_layout_ref.media_type != "application/json"
+            or self.model_state_layout_ref.manifest_profile_sha256 is None
+        ):
+            raise ValueError("n5_world_state_slot_registered_layout_ref_mismatch")
+        return self
+
+
 class WorldStateConsumptionRecord(_StrictModel):
     """Exact WMR state and controlled plan consumed by one candidate N5 run."""
 
@@ -3162,7 +3334,8 @@ class WorldStateConsumptionRecord(_StrictModel):
     bound_state_snapshot_ref: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     state_blob_content_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     state_slot_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
-    selected_slot_paths: tuple[str, ...] = Field(min_length=1)
+    selected_slot_paths: tuple[str, ...] = ()
+    selected_state_slots: tuple[WorldStateSlotSelection, ...] = ()
     program_graph_ref: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     exec_plan_ref: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     exec_plan_manifest_profile_sha256: str | None = Field(
@@ -3170,6 +3343,29 @@ class WorldStateConsumptionRecord(_StrictModel):
     )
     exec_plan_provenance: Literal["not_established"] = "not_established"
     horizon_time_alignment: Literal["not_established"] = "not_established"
+
+    @model_validator(mode="after")
+    def _validate_selected_slot_coverage(self) -> WorldStateConsumptionRecord:
+        """Keep registered-slot identity alongside the legacy physical-path projection."""
+
+        if not self.selected_slot_paths and not self.selected_state_slots:
+            raise ValueError("n5_world_state_consumption_selected_slots_missing")
+        slot_ids = tuple(item.slot_id for item in self.selected_state_slots)
+        if slot_ids != tuple(sorted(set(slot_ids))):
+            raise ValueError("n5_world_state_consumption_slot_coverage_not_canonical")
+        if self.selected_state_slots:
+            projected_paths = tuple(
+                sorted(
+                    {
+                        item.state_path
+                        for item in self.selected_state_slots
+                        if item.state_path is not None
+                    }
+                )
+            )
+            if self.selected_slot_paths != projected_paths:
+                raise ValueError("n5_world_state_consumption_path_projection_mismatch")
+        return self
 
     @property
     def authority_limitations(self) -> tuple[str, str]:

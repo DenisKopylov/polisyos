@@ -1591,16 +1591,24 @@ def _validate_model_state_execution_context(
 ) -> ModelStatePatchContext | None:
     """Keep the selected layout attached to the actual numerical state owner."""
     if model_state_context is None:
-        if getattr(base_state, "model_scalar_state", None) is not None:
+        if (
+            getattr(base_state, "model_scalar_state", None) is not None
+            or getattr(base_state, "model_agent_boolean_state", None) is not None
+        ):
             raise ValueError("model_scalar_state_execution_context_required")
         if base_ref is not None and base_ref.manifest_profile_sha256 is not None:
             manifest = store.get_manifest(base_ref)
             schema = manifest.artifact_schema
-            if schema == SchemaInfo(
-                name="polisyos.core.StateSnapshot",
-                version=StateSnapshot.SCHEMA_MANIFEST_VERSION_BY_PAYLOAD_VERSION[
-                    StateSnapshot.MODEL_SCALAR_STATE_SCHEMA_VERSION
-                ],
+            model_state_versions = {
+                StateSnapshot.SCHEMA_MANIFEST_VERSION_BY_PAYLOAD_VERSION[version]
+                for version in (
+                    StateSnapshot.MODEL_SCALAR_STATE_SCHEMA_VERSION,
+                    StateSnapshot.MODEL_STATE_SCHEMA_VERSION,
+                )
+            }
+            if (
+                schema.name == "polisyos.core.StateSnapshot"
+                and schema.version in model_state_versions
             ):
                 raise ValueError("model_scalar_state_execution_context_required")
         return None
@@ -1628,9 +1636,21 @@ def _model_state_contains_slot(
     model_state_context: ModelStatePatchContext | None, slot_id: str
 ) -> bool:
     """Resolve membership from the selected layout, never an array index guess."""
-    return model_state_context is not None and any(
-        descriptor.slot_id == slot_id for descriptor in model_state_context.bound_state.layout.slots
+    return model_state_context is not None and model_state_context.has_registered_model_slot(
+        slot_id
     )
+
+
+def _read_model_state_slot(
+    model_state_context: ModelStatePatchContext, slot_id: str
+) -> np.ndarray | Any:
+    """Read a selected registered slot, preserving absent Boolean rows as unknown."""
+    if model_state_context.is_agent_boolean_slot(slot_id):
+        values, present = model_state_context.read_agent_boolean_slot(slot_id)
+        if not bool(np.all(present)):
+            raise ValueError("model_agent_boolean_state_input_not_present")
+        return values
+    return model_state_context.read_slot(slot_id)
 
 
 def _resolve_closed_world_method_inputs(
@@ -1802,7 +1822,7 @@ def _resolve_closed_world_method_inputs(
                     raise ValueError("method_input_shadows_state_slot")
                 if layout_backed:
                     assert model_state_context is not None
-                    model_state_context.read_slot(slot_id)
+                    _read_model_state_slot(model_state_context, slot_id)
                     validate_registered_method_input(
                         method_class.signature,
                         input_slot_id=input_slot_id,
@@ -1893,7 +1913,7 @@ def _validated_method_patch_operations(
                 model_state_context, target_id
             ):
                 model_state_target_values[target_id] = np.asarray(
-                    model_state_context.read_slot(target_id)
+                    _read_model_state_slot(model_state_context, target_id)
                 )
     return validate_method_patch_targets(
         method_class.signature,
@@ -2017,7 +2037,9 @@ def _materialize_exact_method_input_state(
                         code="method_input_shadows_state_slot",
                     )
                 assert model_state_context is not None
-                value = _immutable_method_array(np.asarray(model_state_context.read_slot(slot_id)))
+                value = _immutable_method_array(
+                    np.asarray(_read_model_state_slot(model_state_context, slot_id))
+                )
             else:
                 if slot_id not in closed_world.values:
                     raise ProgramNodeValidationError(
@@ -4781,7 +4803,9 @@ def execute_program_graph(
                 assert context is not None
                 if state is not context.bound_state.state:
                     raise ValueError("model_scalar_state_execution_context_state_mismatch")
-                values[slot_id] = context.read_slot(slot_id)
+                if context.is_agent_boolean_slot(slot_id):
+                    continue
+                values[slot_id] = _read_model_state_slot(context, slot_id)
         return values
 
     def _flush_pending_records() -> None:
@@ -5790,6 +5814,8 @@ def execute_program_graph(
     for op in ops:
         if op.value_ref is not None:
             inputs.append(input_ref_from_artifact_ref(op.value_ref, role="patch_value"))
+        if op.mask_ref is not None:
+            inputs.append(input_ref_from_artifact_ref(op.mask_ref, role="patch_mask"))
 
     state_delta = StateDelta(base_ref=base_ref, ops=ops)
     state_delta_ref = store.put_json(
@@ -6594,7 +6620,10 @@ def prepare_program_graph_method_calls(
         or load_input_bindings(store, input_bindings_ref).schema_version != "1.4"
     ):
         raise ValueError("program_graph_method_call_preparation_source_not_established")
-    if model_state_context is None and getattr(base_state, "model_scalar_state", None) is not None:
+    if model_state_context is None and (
+        getattr(base_state, "model_scalar_state", None) is not None
+        or getattr(base_state, "model_agent_boolean_state", None) is not None
+    ):
         raise ValueError("program_graph_method_model_state_basis_not_established")
     if model_state_context is not None:
         _validate_model_state_execution_context(
@@ -6728,7 +6757,10 @@ def prepare_program_graph_mechanism_calls(
     Raises:
         ValueError: If the selected graph or bounded structural profile is unsupported.
     """
-    if getattr(base_state, "model_scalar_state", None) is not None:
+    if (
+        getattr(base_state, "model_scalar_state", None) is not None
+        or getattr(base_state, "model_agent_boolean_state", None) is not None
+    ):
         raise ValueError("program_graph_mechanism_model_state_basis_not_established")
     if (
         not isinstance(program_ref, ArtifactRef)
@@ -6989,6 +7021,37 @@ def _build_state_delta_ops(
         elif _model_state_contains_slot(model_state_context, slot_id):
             assert model_state_context is not None
             assert final_model_state_context is not None
+            if model_state_context.is_agent_boolean_slot(slot_id):
+                base_value, base_present = model_state_context.read_agent_boolean_slot(slot_id)
+                final_value, final_present = final_model_state_context.read_agent_boolean_slot(
+                    slot_id
+                )
+                changed = np.asarray(
+                    (base_value != final_value) | (base_present != final_present),
+                    dtype=np.bool_,
+                )
+                if not bool(changed.any()):
+                    continue
+                value_ref = put_tensor(
+                    store, final_value, return_selected_profile=return_selected_profile
+                )
+                mask_ref = put_tensor(
+                    store, changed, return_selected_profile=return_selected_profile
+                )
+                ops.append(
+                    PatchOp(
+                        slot_id=slot_id,
+                        op="set",
+                        value_ref=value_ref,
+                        mask_ref=mask_ref,
+                        mask_scope="per_agent",
+                        notes=[
+                            "merge:registered_per_agent_boolean",
+                            "source:visible_state_diff",
+                        ],
+                    )
+                )
+                continue
             base_value = model_state_context.read_slot(slot_id)
             final_value = final_model_state_context.read_slot(slot_id)
         else:

@@ -13,6 +13,9 @@ negative-only result union, and the two catalog boundaries that resolve that
 authority before reading candidate runtime posture.
 Candidate method route constraints and their input-contract relation predicate
 also cross this stable facade; their implementation stays with method selection.
+Registered scalar and per-agent Boolean model-state bindings cross this facade
+as host-side operations; selected layout and presence checks remain owned by
+the model-state slot implementation.
 Legal subject recognition exposes independently addressed source comparisons;
 these candidate results do not confer legal authority.
 """
@@ -38,6 +41,17 @@ if TYPE_CHECKING:
         method_accepts_input_contract,
         select_method_for_input_contract,
     )
+    from polisyos.foundry.model_state_slots import (
+        BoundModelState,
+        ModelScalarStateAccessError,
+        bind_model_agent_boolean_state,
+        bind_model_state,
+        load_model_agent_boolean_state_seed,
+        read_model_agent_boolean_state_slot,
+        read_model_scalar_state_slot,
+        seed_model_agent_boolean_state,
+        write_model_scalar_state_slot,
+    )
     from polisyos.foundry.validation.legal_correspondence import (
         LegalCorrespondenceRequest,
         LegalCorrespondenceResult,
@@ -62,6 +76,7 @@ if TYPE_CHECKING:
 __all__ = [
     "DependencyProfileResolutionFailure",
     "EmbedderProtocol",
+    "BoundModelState",
     "LegalCorrespondenceRequest",
     "LegalCorrespondenceResult",
     "LegalSubjectAnnotationSource",
@@ -70,6 +85,7 @@ __all__ = [
     "LegalSubjectMembershipSource",
     "MethodCatalogDependencyAuthorityRequest",
     "MethodRouteConstraint",
+    "ModelScalarStateAccessError",
     "InputContractMethodSelection",
     "SOCIAL_WEIGHT_PROVENANCE_SCHEMA_VERSION",
     "select_method_for_input_contract",
@@ -77,28 +93,65 @@ __all__ = [
     "SocialWeightProvenance",
     "TFIDFEmbedder",
     "bind_legal_subject_annotations",
+    "bind_model_agent_boolean_state",
     "assert_social_weight_provenance_usable_for_value_choice",
     "build_method_catalog_provenance_manifest",
     "build_method_catalog_runtime_identity",
+    "bind_model_state",
     "causal_worker_execution_context",
     "compile",
     "compile_program",
     "execute",
+    "load_model_agent_boolean_state_seed",
     "method_accepts_input_contract",
     "persist_legal_correspondence_result",
     "persist_legal_subject_annotations",
     "persist_legal_subject_membership_source",
     "produce_legal_subject_spine",
     "read_legal_correspondence_result",
+    "read_model_agent_boolean_state_slot",
+    "read_model_scalar_state_slot",
     "recognize_legal_correspondence",
+    "seed_model_agent_boolean_state",
     "select_method_candidates_for_requirements",
     "validate_mechanism_params",
     "validate_source_bound_causal_estimator_interval",
     "validate_source_bound_causal_worker_response",
     "validate_source_bound_gcm_spec",
+    "write_model_scalar_state_slot",
 ]
 
 _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    "BoundModelState": ("polisyos.foundry.model_state_slots", "BoundModelState"),
+    "ModelScalarStateAccessError": (
+        "polisyos.foundry.model_state_slots",
+        "ModelScalarStateAccessError",
+    ),
+    "bind_model_agent_boolean_state": (
+        "polisyos.foundry.model_state_slots",
+        "bind_model_agent_boolean_state",
+    ),
+    "bind_model_state": ("polisyos.foundry.model_state_slots", "bind_model_state"),
+    "load_model_agent_boolean_state_seed": (
+        "polisyos.foundry.model_state_slots",
+        "load_model_agent_boolean_state_seed",
+    ),
+    "read_model_agent_boolean_state_slot": (
+        "polisyos.foundry.model_state_slots",
+        "read_model_agent_boolean_state_slot",
+    ),
+    "read_model_scalar_state_slot": (
+        "polisyos.foundry.model_state_slots",
+        "read_model_scalar_state_slot",
+    ),
+    "seed_model_agent_boolean_state": (
+        "polisyos.foundry.model_state_slots",
+        "seed_model_agent_boolean_state",
+    ),
+    "write_model_scalar_state_slot": (
+        "polisyos.foundry.model_state_slots",
+        "write_model_scalar_state_slot",
+    ),
     "SOCIAL_WEIGHT_PROVENANCE_SCHEMA_VERSION": (
         "polisyos.foundry.welfare.social_weight_provenance",
         "SOCIAL_WEIGHT_PROVENANCE_SCHEMA_VERSION",

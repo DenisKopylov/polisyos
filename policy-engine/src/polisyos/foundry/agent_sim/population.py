@@ -574,14 +574,44 @@ def sync_graph_with_population(
     rng_key: chex.PRNGKey,
     config: GraphSyncConfig,
     parent_slots: jnp.ndarray | None = None,
+    old_agent_ids: jnp.ndarray | None = None,
+    new_agent_ids: jnp.ndarray | None = None,
 ) -> GraphState:
-    """Prune dead-agent edges and optionally attach newborns into the runtime graph."""
+    """Prune stale edges and optionally attach newborns into the runtime graph.
+
+    Existing graph edges belong to the identities that occupied their endpoint
+    slots before this transition. When a slot is reused, its old edges cannot
+    be carried over to the new agent.
+    """
     edges = graph.edges
     if not hasattr(edges, "active"):
         return graph
 
-    edge_alive = new_active[edges.senders] & new_active[edges.receivers] & edges.active
-    edges = edges.replace(active=edge_alive)
+    existing_endpoints = old_active[edges.senders] & old_active[edges.receivers]
+    if old_agent_ids is not None or new_agent_ids is not None:
+        if old_agent_ids is None or new_agent_ids is None:
+            raise ValueError("graph_population_identity_pair_required")
+        if old_agent_ids.shape != new_agent_ids.shape or old_agent_ids.shape != new_active.shape:
+            raise ValueError("graph_population_identity_shape_mismatch")
+        existing_endpoints = (
+            existing_endpoints
+            & (old_agent_ids[edges.senders] == new_agent_ids[edges.senders])
+            & (old_agent_ids[edges.receivers] == new_agent_ids[edges.receivers])
+        )
+    else:
+        # Legacy direct callers lack IDs. The birth mask still identifies a
+        # live slot whose former occupant died and was replaced this step.
+        replaced = births & old_active
+        existing_endpoints = (
+            existing_endpoints & ~replaced[edges.senders] & ~replaced[edges.receivers]
+        )
+    edge_alive = (
+        new_active[edges.senders] & new_active[edges.receivers] & existing_endpoints & edges.active
+    )
+    edges = edges.replace(
+        active=edge_alive,
+        n_active_edges=jnp.sum(edge_alive.astype(jnp.int32)),
+    )
 
     if not config.connect_newborns_to_random:
         active_weights = edges.active.astype(jnp.int32)

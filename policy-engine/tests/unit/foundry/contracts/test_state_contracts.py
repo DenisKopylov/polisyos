@@ -84,9 +84,33 @@ def test_cell_and_household_cell_contracts_construct() -> None:
 def test_global_state_empty_remains_backward_compatible_without_cells() -> None:
     state = GlobalState.empty(n_agents=4, n_firms=2)
     assert state.agents.size == 4
+    assert state.agents.agent_id is None
     assert state.firms.size == 2
     assert state.cells is None
     assert state.household_cells is None
+
+
+def test_agent_identity_snapshot_preserves_exact_rows_and_legacy_absence(tmp_path) -> None:
+    from polisyos.core.artifacts.store import FileSystemCAS
+
+    store = FileSystemCAS(tmp_path / "cas")
+    legacy_state = GlobalState.empty(n_agents=3, n_firms=1)
+    legacy_ref = put_state_snapshot(store, state=legacy_state, step=0)
+    legacy_read = load_state_snapshot(store, snapshot_ref=legacy_ref)
+    assert legacy_read.agents.agent_id is None
+
+    source_ids = np.asarray([307, 101, 203], dtype=np.int32)
+    source_ages = np.asarray([20, 20, 21], dtype=np.int32)
+    source_state = legacy_state.replace(
+        agents=legacy_state.agents.replace(agent_id=source_ids, age=source_ages)
+    )
+    source_ref = put_state_snapshot(store, state=source_state, step=1)
+    restored = load_state_snapshot(store, snapshot_ref=source_ref)
+
+    assert restored.agents.agent_id is not None
+    assert np.array_equal(np.asarray(restored.agents.agent_id), source_ids)
+    assert np.array_equal(np.asarray(restored.agents.age), source_ages)
+    assert len(np.unique(np.asarray(restored.agents.age))) < restored.agents.size
 
 
 def test_global_state_supports_optional_cell_blocks_when_requested() -> None:
@@ -290,10 +314,12 @@ def test_snapshot_builder_accepts_legacy_state_without_cell_payloads() -> None:
         "agents": {
             field.name: np.asarray(getattr(base.agents, field.name))
             for field in dataclasses.fields(base.agents)
+            if getattr(base.agents, field.name) is not None
         },
         "firms": {
             field.name: np.asarray(getattr(base.firms, field.name))
             for field in dataclasses.fields(base.firms)
+            if getattr(base.firms, field.name) is not None
         },
         "market": {
             field.name: np.asarray(getattr(base.market, field.name))

@@ -217,10 +217,15 @@ class SubstrateRegistryRef(_StrictModel):
 
 
 class PolicySlotBinding(_StrictModel):
-    """Bind a policy slot id to a concrete path in the bound Foundry state."""
+    """Bind a policy slot to a physical path or a selected registered model layout.
+
+    ``state_path=None`` is only a candidate mapping. A consumer must resolve
+    the slot in the exact selected registry and persisted snapshot layout
+    before reading it.
+    """
 
     slot_id: RegistrySlotId
-    state_path: str = Field(..., min_length=1)
+    state_path: str | None = Field(..., min_length=1)
     unit: str | None = None
     entity_scope: str = Field(..., min_length=1)
     temporal_granularity: str = Field(..., min_length=1)

@@ -7,6 +7,7 @@ from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any
 
 import jax.numpy as jnp
+import numpy as np
 
 from polisyos.core.artifacts.protocol import ArtifactStore
 from polisyos.core.contracts.foundry import LoweredConstraint, PatchOp
@@ -480,15 +481,36 @@ def apply_ops_to_state(
             if model_state_context is not None and slot_spec.state_path is None
             else None
         )
-        base_value = (
-            current_context.read_slot(slot_id)
-            if current_context is not None
-            else get_state_path(state, slot_spec.state_path)
-        )
-        merged = apply_ops_for_slot(store, base_value, slot_ops)
-        state = (
-            current_context.write_slot(slot_id, merged)
-            if current_context is not None
-            else set_state_path(state, slot_spec.state_path, merged)
-        )
+        if current_context is not None and current_context.is_agent_boolean_slot(slot_id):
+            base_values, present = current_context.read_agent_boolean_slot(slot_id)
+            selected = np.zeros((current_context.agent_row_count,), dtype=np.bool_)
+            for op in slot_ops:
+                if op.op != "set" or op.mask_ref is None or op.mask_scope != "per_agent":
+                    raise ValueError("model_agent_boolean_state_patch_masked_set_required")
+                mask = np.asarray(load_tensor(store, op.mask_ref))
+                if mask.shape != selected.shape or mask.dtype != np.dtype(np.bool_):
+                    raise ValueError("model_agent_boolean_state_patch_mask_invalid")
+                if bool(np.any(mask & ~np.asarray(state.agents.active, dtype=np.bool_))):
+                    raise ValueError("model_agent_boolean_state_inactive_row_selected")
+                selected |= mask
+            merged = np.asarray(apply_ops_for_slot(store, base_values, slot_ops))
+            if merged.shape != selected.shape or merged.dtype != np.dtype(np.bool_):
+                raise ValueError("model_agent_boolean_state_patch_values_invalid")
+            state = current_context.write_agent_boolean_slot(
+                slot_id,
+                values=merged,
+                present=np.asarray(present | selected, dtype=np.bool_),
+            )
+        else:
+            base_value = (
+                current_context.read_slot(slot_id)
+                if current_context is not None
+                else get_state_path(state, slot_spec.state_path)
+            )
+            merged = apply_ops_for_slot(store, base_value, slot_ops)
+            state = (
+                current_context.write_slot(slot_id, merged)
+                if current_context is not None
+                else set_state_path(state, slot_spec.state_path, merged)
+            )
     return state

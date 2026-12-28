@@ -81,7 +81,10 @@ from polisyos.runtime.quality.joint_simulation_horizon import (
     JointSimulationHorizonController,
     JointSimulationRequest,
     JointSimulationResult,
+    NCMObservedWorldSlotInput,
     ProofReceiptError,
+    WorldStateConsumptionRecord,
+    WorldStateSlotSelection,
     build_content_bound_simulation_receipt,
     verify_simulation_receipt,
 )
@@ -102,6 +105,125 @@ from polisyos.runtime.quality.world_model_record import (
 
 def _ref(char: str) -> str:
     return "sha256:" + char * 64
+
+
+def test_world_state_consumption_requires_registered_layout_coverage_for_model_slots() -> None:
+    layout_ref = ArtifactRef(
+        artifact_id=_ref("1"),
+        kind="foundry.model_agent_boolean_state_layout",
+        media_type="application/json",
+        manifest_profile_sha256=_ref("2"),
+    )
+    selection = WorldStateSlotSelection(
+        slot_id="outcome.service_completed",
+        model_state_layout_kind="model_agent_boolean",
+        model_state_layout_ref=layout_ref,
+        model_state_layout_sha256=_ref("3"),
+        model_state_slot_spec_sha256=_ref("4"),
+    )
+    record = WorldStateConsumptionRecord(
+        world_model_record_content_hash=_ref("5"),
+        input_bindings_ref=_ref("6"),
+        bound_state_snapshot_ref=_ref("7"),
+        state_blob_content_hash=_ref("8"),
+        state_slot_digest=_ref("9"),
+        selected_state_slots=(selection,),
+        program_graph_ref=_ref("a"),
+        exec_plan_ref=_ref("b"),
+    )
+    assert record.selected_state_slots == (selection,)
+    assert record.selected_slot_paths == ()
+
+    with pytest.raises(ValueError, match="n5_world_state_consumption_path_projection_mismatch"):
+        WorldStateConsumptionRecord.model_validate(
+            record.model_dump(mode="python")
+            | {"selected_slot_paths": ("agents.service_completed",)}
+        )
+
+
+def test_ncm_observed_model_slot_input_requires_scalar_layout_identity() -> None:
+    from pydantic import ValidationError
+
+    layout_ref = ArtifactRef(
+        artifact_id=_ref("1"),
+        kind="foundry.model_scalar_state_layout",
+        media_type="application/json",
+        manifest_profile_sha256=_ref("2"),
+    )
+    selected = NCMObservedWorldSlotInput(
+        schema_version="policyos.runtime.ncm_observed_world_slot_input.v2",
+        world_model_record_id="world_model_record_1234567890abcdef",
+        world_model_record_content_hash=_ref("3"),
+        data_snapshot_ref=ArtifactRef(
+            artifact_id=_ref("4"),
+            kind="fabric.data_snapshot",
+            media_type="application/json",
+            manifest_profile_sha256=_ref("5"),
+        ),
+        input_bindings_ref=ArtifactRef(
+            artifact_id=_ref("6"),
+            kind="foundry.input_bindings",
+            media_type="application/json",
+            manifest_profile_sha256=_ref("7"),
+        ),
+        bound_state_snapshot_ref=ArtifactRef(
+            artifact_id=_ref("8"),
+            kind="foundry.state_snapshot",
+            media_type="application/json",
+            manifest_profile_sha256=_ref("9"),
+        ),
+        target_slot_id="finance.cash_stock",
+        model_state_layout_ref=layout_ref,
+        model_state_layout_sha256=_ref("a"),
+        model_state_slot_spec_sha256=_ref("b"),
+        value=3.5,
+        source_unit="usd",
+        target_unit="usd",
+        entity_scope="country",
+        temporal_granularity="month",
+        region_or_jurisdiction="UA-30",
+        population_scope="all_firms",
+        valid_time_scope="2025-01-01/2025-12-31",
+        tx_time_scope="2025-12-31T00:00:00+00:00",
+        resolution="firm_month",
+    )
+    assert selected.state_path is None
+    assert selected.model_state_layout_ref == layout_ref
+
+    with pytest.raises(
+        ValidationError, match="ncm_observed_world_slot_input_registered_layout_missing"
+    ):
+        NCMObservedWorldSlotInput.model_validate(
+            selected.model_dump(mode="python")
+            | {
+                "model_state_layout_ref": ArtifactRef(
+                    artifact_id=_ref("c"),
+                    kind="foundry.model_agent_boolean_state_layout",
+                    media_type="application/json",
+                    manifest_profile_sha256=_ref("d"),
+                )
+            }
+        )
+    with pytest.raises(
+        ValidationError, match="ncm_observed_world_slot_input_v1_model_layout_unsupported"
+    ):
+        NCMObservedWorldSlotInput.model_validate(
+            selected.model_dump(mode="python")
+            | {"schema_version": "policyos.runtime.ncm_observed_world_slot_input.v1"}
+        )
+    with pytest.raises(ValidationError, match="n5_world_state_slot_registered_layout_ref_mismatch"):
+        WorldStateSlotSelection(
+            slot_id="outcome.service_completed",
+            model_state_layout_kind="model_agent_boolean",
+            model_state_layout_ref=ArtifactRef(
+                artifact_id=_ref("c"),
+                kind="foundry.other_state_layout",
+                media_type="application/json",
+                manifest_profile_sha256=_ref("d"),
+            ),
+            model_state_layout_sha256=_ref("e"),
+            model_state_slot_spec_sha256=_ref("f"),
+        )
 
 
 def _coupling_graph(kind: str):

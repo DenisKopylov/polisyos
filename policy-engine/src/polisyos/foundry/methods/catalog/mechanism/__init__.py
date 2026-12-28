@@ -11,6 +11,7 @@ from .runtime import (
     IncomeTaxMechanismMethod,
     LaborMarketMechanismMethod,
     QueueMechanismMethod,
+    RegisteredAgentBooleanSlotSetMethod,
     TaxSubsidyMechanismMethod,
 )
 
@@ -25,6 +26,7 @@ __all__ = [
     "IncomeTaxMechanismMethod",
     "LaborMarketMechanismMethod",
     "QueueMechanismMethod",
+    "RegisteredAgentBooleanSlotSetMethod",
     "TaxSubsidyMechanismMethod",
     "ensure_mechanism_methods_registered",
     "register_mechanism_methods",

@@ -154,6 +154,26 @@ DEFAULT_MECHANISM_REGISTRY = MechanismTypeRegistry(
             },
             description="Labor market assignment and wage updates",
         ),
+        "registered_agent_slot_set": MechanismTypeSpec(
+            mechanism_id="registered_agent_slot_set",
+            params={
+                "slot_id": ParamSpec(
+                    param_id="slot_id",
+                    required=True,
+                    value_type=ParamType.STRING,
+                    description="Selected registered per-agent Boolean slot.",
+                ),
+                "value": ParamSpec(
+                    param_id="value",
+                    required=True,
+                    value_type=ParamType.BOOL,
+                    description="Candidate value assigned only to the selected agents.",
+                ),
+            },
+            description=(
+                "Set one registered per-agent Boolean slot for explicitly selected agents."
+            ),
+        ),
         "queue": MechanismTypeSpec(
             mechanism_id="queue",
             params={
@@ -225,6 +245,11 @@ def resolve_mechanism_slots(
     if mech is None:
         return [], []
     if mech.mechanism_id != "adaptive_agent":
+        if mech.mechanism_id == "registered_agent_slot_set":
+            slot_id = params.get("slot_id")
+            if type(slot_id) is not str or not slot_id or slot_id.strip() != slot_id:
+                raise ValueError("registered_agent_slot_set_slot_id_required")
+            return [slot_id], [slot_id]
         return list(mech.reads_slots), list(mech.writes_slots)
 
     reads: list[str] = []

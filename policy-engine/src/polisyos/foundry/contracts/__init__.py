@@ -14,6 +14,7 @@ __all__ = [
     "FidelityLevel",
     "FirmState",
     "GlobalState",
+    "ModelAgentBooleanState",
     "HouseholdCellState",
     "MarketState",
     "Mechanism",
@@ -33,6 +34,10 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "HouseholdCellState": ("polisyos.foundry.contracts.state", "HouseholdCellState"),
     "MarketState": ("polisyos.foundry.contracts.state", "MarketState"),
     "GlobalState": ("polisyos.foundry.contracts.state", "GlobalState"),
+    "ModelAgentBooleanState": (
+        "polisyos.foundry.contracts.state",
+        "ModelAgentBooleanState",
+    ),
     "ProcurementGraphState": ("polisyos.foundry.contracts.state", "ProcurementGraphState"),
     "QueueEventCalendarState": (
         "polisyos.foundry.contracts.state",

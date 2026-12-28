@@ -221,6 +221,44 @@ class ModelScalarState:
         )
 
 
+@chex.dataclass(frozen=True)
+class ModelAgentBooleanState:
+    """Fixed-shape values for selected registered per-agent Boolean stocks.
+
+    Slot identity and row-order provenance live in the selected host-side
+    layout and snapshot lineage. This pytree stores one Boolean value and one
+    independent knowledge bit per slot and agent. An absent entry is not
+    ``False``: its value bytes are canonical ``False`` only to keep the JAX
+    carrier deterministic, and readers must consult ``present`` first.
+    """
+
+    values: Bool[Array, n_model_agent_boolean_slots, n_agents]
+    present: Bool[Array, n_model_agent_boolean_slots, n_agents]
+
+    def __post_init__(self) -> None:
+        """Check static pytree metadata, safe during JAX tracing."""
+
+        if self.values.ndim != 2 or self.values.dtype != jnp.bool_:
+            raise ValueError("model_agent_boolean_state_values_require_bool_matrix")
+        if self.present.ndim != 2 or self.present.dtype != jnp.bool_:
+            raise ValueError("model_agent_boolean_state_presence_requires_bool_matrix")
+        if self.values.shape != self.present.shape or min(self.values.shape) < 1:
+            raise ValueError("model_agent_boolean_state_shape_mismatch")
+
+    @classmethod
+    def empty(cls, n_slots: int, n_agents: int) -> ModelAgentBooleanState:
+        """Create absent entries for a selected slot layout and agent row set."""
+
+        if type(n_slots) is not int or type(n_agents) is not int:
+            raise TypeError("model_agent_boolean_state_dimensions_must_be_integer")
+        if n_slots < 1 or n_agents < 1:
+            raise ValueError("model_agent_boolean_state_dimensions_must_be_positive")
+        return cls(
+            values=jnp.zeros((n_slots, n_agents), dtype=jnp.bool_),
+            present=jnp.zeros((n_slots, n_agents), dtype=jnp.bool_),
+        )
+
+
 # --- 1. ЛЮДИ (Households) ---
 @chex.dataclass(frozen=True)
 class AgentState:
@@ -244,6 +282,9 @@ class AgentState:
     is_employed: Bool[Array, n_agents]
     employer_id: Int[Array, n_agents]  # ID фирмы (0..M-1) или -1
     household_cell_id: Int[Array, n_agents] | None = None
+    # Stable model-row identity is present only when the selected source supplied it.
+    # A missing identity remains unknown; the runtime must not synthesize row numbers.
+    agent_id: Int[Array, n_agents] | None = None
 
     @property
     def size(self) -> int:
@@ -413,6 +454,7 @@ class GlobalState:
     queue_runtime: QueueRuntimeState | None = None
     feedback_state: FeedbackState | None = None
     model_scalar_state: ModelScalarState | None = None
+    model_agent_boolean_state: ModelAgentBooleanState | None = None
 
     @classmethod
     def empty(

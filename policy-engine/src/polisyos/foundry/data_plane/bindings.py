@@ -7457,17 +7457,55 @@ def _build_payload_base_state(
 ) -> GlobalState:
     """Shared empty-state layout derived from actual complete binding inputs."""
 
+    agent_ids = _payload_agent_ids(payload)
     n_agents, n_firms, n_cells, n_household_cells = _infer_entity_sizes(
         payload=payload,
         rules=rules,
         slot_registry=slot_registry,
     )
-    return GlobalState.empty(
+    if agent_ids is not None:
+        per_agent_sizes: list[int] = []
+        for rule in rules:
+            slot = slot_registry.slots.get(rule.target_slot_id)
+            if slot is None or slot.scope != SlotScope.PER_AGENT:
+                continue
+            value = _resolve_source_path(payload, rule.source_path, missing=_MISSING)
+            if value is _MISSING:
+                value = rule.default_value
+            size = _sequence_size(value)
+            if size is not None:
+                per_agent_sizes.append(size)
+        if any(size != int(agent_ids.shape[0]) for size in per_agent_sizes):
+            raise ValueError("foundry_input_agent_identity_population_size_mismatch")
+    state = GlobalState.empty(
         n_agents=max(1, n_agents),
         n_firms=max(1, n_firms),
         n_cells=n_cells,
         n_household_cells=n_household_cells,
     )
+    if agent_ids is None:
+        return state
+    return state.replace(
+        agents=state.agents.replace(agent_id=jnp.asarray(agent_ids, dtype=jnp.int32))
+    )
+
+
+def _payload_agent_ids(payload: Any) -> np.ndarray | None:
+    """Return supplied stable agent identities without deriving row positions."""
+    value = _resolve_source_path(payload, "agents.agent_id", missing=_MISSING)
+    if value is _MISSING:
+        return None
+    try:
+        agent_ids = np.asarray(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("foundry_input_agent_identity_vector_invalid") from exc
+    if agent_ids.ndim != 1 or agent_ids.dtype.kind not in "iu" or agent_ids.size == 0:
+        raise ValueError("foundry_input_agent_identity_vector_invalid")
+    if np.any(agent_ids < np.iinfo(np.int32).min) or np.any(agent_ids > np.iinfo(np.int32).max):
+        raise ValueError("foundry_input_agent_identity_out_of_range")
+    if np.unique(agent_ids).size != agent_ids.size:
+        raise ValueError("foundry_input_agent_identity_not_unique")
+    return agent_ids.astype(np.int32, copy=False)
 
 
 def _infer_entity_sizes(
@@ -7480,6 +7518,10 @@ def _infer_entity_sizes(
     n_firms = 1
     n_cells = 0
     n_household_cells = 0
+    supplied_agent_ids = _resolve_source_path(payload, "agents.agent_id", missing=_MISSING)
+    supplied_agent_count = _sequence_size(supplied_agent_ids)
+    if supplied_agent_count is not None:
+        n_agents = max(n_agents, supplied_agent_count)
     for rule in rules:
         slot = slot_registry.slots.get(rule.target_slot_id)
         if slot is None:

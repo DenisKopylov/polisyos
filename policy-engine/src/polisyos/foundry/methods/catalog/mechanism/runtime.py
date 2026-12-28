@@ -391,6 +391,90 @@ class LaborMarketMechanismMethod:
 @foundry_method(
     namespace="mechanism.runtime",
     version="1.0.0",
+    tags={"mechanism", "runtime", "candidate", "registered-slot"},
+)
+class RegisteredAgentBooleanSlotSetMethod:
+    """Emit a candidate-only Boolean assignment to selected registered agents."""
+
+    method_kind: ClassVar[MethodKind] = MethodKind.MECHANISM
+    determinism_tier: ClassVar[DeterminismTier] = DeterminismTier.STRICT_CPU
+    runtime_stack: ClassVar[tuple[str, ...]] = ("jax",)
+    side_effect_profile: ClassVar[SideEffectProfile] = SideEffectProfile.PATCH_EMISSION
+    method_authority_family: ClassVar[str] = _RUNTIME_METHOD_FAMILY
+    satisfies_method_obligations: ClassVar[tuple[str, ...]] = ()
+    not_sufficient_for_method_obligations: ClassVar[tuple[str, ...]] = (
+        _RUNTIME_METHOD_NOT_SUFFICIENT_FOR
+    )
+    runtime_mechanism_type: ClassVar[str] = "registered_agent_slot_set"
+    runtime_mechanism_class_path: ClassVar[str] = (
+        "polisyos.foundry.execute.mechanisms:RegisteredAgentBooleanSlotSetMechanism"
+    )
+    supported_runtime_fidelities: ClassVar[tuple[RuntimeFidelityLevel, ...]] = (
+        RuntimeFidelityLevel.SURROGATE_FLUID,
+    )
+    hybrid_default_runtime_fidelity: ClassVar[RuntimeFidelityLevel] = (
+        RuntimeFidelityLevel.SURROGATE_FLUID
+    )
+
+    signature: ClassVar[MethodSignature] = MethodSignature(
+        name="registered_agent_slot_set",
+        namespace="",
+        version="0.0.0",
+        input_slots=frozenset(
+            {SlotSpec("runtime_state", SlotType.SCALAR, Unit("state", "object"))}
+        ),
+        output_slots=_result_slot(),
+        parameters=(
+            ParameterSpec(name="slot_id", default="", is_static=True),
+            ParameterSpec(name="value", default=False, is_static=True),
+            ParameterSpec(name="target_mask", default=None, is_static=True),
+        ),
+        fidelity=FidelityLevel.HIGH,
+        complexity=ComplexityClass.O_N,
+        backend=ComputeBackend.JAX,
+        kind=MethodKind.MECHANISM,
+        supports_jit=False,
+        supports_vmap=False,
+        supports_grad=False,
+    )
+
+    metadata: ClassVar[MethodMetadata] = MethodMetadata(
+        description=(
+            "Emit a selected per-agent Boolean state patch through the registered slot writer."
+        ),
+        tags=frozenset({"mechanism", "runtime", "candidate", "registered-slot"}),
+        equations={"slot_value_i": "assigned_value when target_mask_i else prior_slot_value_i"},
+        assumptions={
+            "scope": "The selected SlotSpec must be a registered per-agent Boolean slot.",
+            "presence": "The patch consumer preserves presence for unselected agents.",
+            "authority": "A candidate state patch does not establish an observed event or effect.",
+        },
+        when_to_use=(
+            "Apply an explicit Boolean candidate assignment to selected registered agents."
+        ),
+        when_not_to_use=(
+            "Do not use this patch as evidence that a real service or institutional event occurred."
+        ),
+        output_interpretation=(
+            "Returns a slot value and exact target mask for the state patch consumer; it makes no "
+            "event, causal-effect, or authority claim."
+        ),
+    )
+
+    @staticmethod
+    def pure_step(state: Any, params: Mapping[str, Any]) -> dict[str, Any]:
+        """Emit the real mechanism patch through the selected runtime class."""
+        return _apply_runtime_mechanism(
+            "registered_agent_slot_set",
+            state,
+            params,
+            param_keys=("slot_id", "value"),
+        )
+
+
+@foundry_method(
+    namespace="mechanism.runtime",
+    version="1.0.0",
     tags={"mechanism", "runtime", "queue", "structural"},
 )
 class QueueMechanismMethod:
@@ -553,6 +637,7 @@ __all__ = [
     "IncomeTaxMechanismMethod",
     "LaborMarketMechanismMethod",
     "QueueMechanismMethod",
+    "RegisteredAgentBooleanSlotSetMethod",
     "RUNTIME_MECHANISM_METHOD_AUTHORITY_SCOPE",
     "TaxSubsidyMechanismMethod",
 ]

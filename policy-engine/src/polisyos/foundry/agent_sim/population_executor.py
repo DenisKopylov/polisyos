@@ -163,6 +163,7 @@ class PopulationAwareExecutor(GraphAwareExecutor):
 
         lifecycle_metrics: dict[str, jnp.ndarray] = {}
         old_active = state.agents.active
+        old_agent_ids = state.agents.agent_id
         births_mask = jnp.zeros_like(old_active, dtype=jnp.bool_)
 
         if self.lifecycle_frequency > 0:
@@ -204,6 +205,8 @@ class PopulationAwareExecutor(GraphAwareExecutor):
                     lifecycle_key,
                     self.graph_sync_config,
                     parent_slots=state.agents.parent_slot,
+                    old_agent_ids=old_agent_ids,
+                    new_agent_ids=state.agents.agent_id,
                 )
             )
 

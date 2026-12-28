@@ -12,10 +12,14 @@ from polisyos.foundry.execute.mechanisms.fiscal import (
     compute_tax,
 )
 from polisyos.foundry.execute.mechanisms.labor import LaborMarketMechanism
+from polisyos.foundry.execute.mechanisms.registered_agent_slot import (
+    RegisteredAgentBooleanSlotSetMechanism,
+)
 
 __all__ = [
     "IncomeTax",
     "LaborMarketMechanism",
+    "RegisteredAgentBooleanSlotSetMechanism",
     "TaxSubsidy",
     "compute_income_tax",
     "compute_tax",

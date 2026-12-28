@@ -31,7 +31,7 @@ from polisyos.ir.analytics.ncm import ExogenousSpec, NCMSpec, persist_ncm_spec
 from polisyos.ir.governance.policy_spec import MechanismBinding
 from polisyos.ir.governance.schedule import ScheduleSpec
 from polisyos.ir.trinity import persist_trinity_bundle_artifact
-from polisyos.pdc import WorldModelLimitations
+from polisyos.pdc import WorldModelLimitations, WorldModelRecord
 from polisyos.runtime.quality.generation_cycle import (
     GenerationCycleError,
     load_joint_simulation_result,
@@ -40,11 +40,18 @@ from polisyos.runtime.quality.n5_modelwise_program_comparison import (
     ModelwiseComparisonRead,
     ModelwiseProgramComparison,
     ModelwiseProgramRequest,
+    _read_slots,
     execute_modelwise_program,
     read_modelwise_program,
 )
 from polisyos.runtime.quality.substrate_registry import persist_substrate_registry
-from polisyos.runtime.quality.world_model_record import build_world_model_record
+from polisyos.runtime.quality.world_model_record import (
+    PolicySlotBinding,
+    build_world_model_record,
+    load_world_model_record,
+    world_model_artifact_views,
+    world_model_record_content_hash,
+)
 from polisyos.scientist.orchestration.llm.cycle import persist_candidate_execution_plan
 from polisyos.scientist.policy_design.schema import (
     PolicyCandidateSchema,
@@ -490,3 +497,35 @@ def test_profileless_scm_fails_closed(selection: _Selection) -> None:
         execute_modelwise_program(store, request)
     with pytest.raises(ValueError, match="modelwise_program_scm_denominator_mismatch"):
         execute_modelwise_program(store, held.model_copy(update={"model_refs": models}))
+
+
+def test_modelwise_registered_slot_requires_a_selected_snapshot_layout(
+    selection: _Selection,
+) -> None:
+    _, store, request, _ = selection
+    world = load_world_model_record(store, request.world_ref)
+    views = world_model_artifact_views(world)
+    selected = world.slot_binding("agents.income")
+    assert selected is not None
+    changed = world.model_copy(
+        update={
+            "policy_slot_map": tuple(
+                PolicySlotBinding.model_validate(
+                    item.model_dump(mode="python") | {"state_path": None}
+                )
+                if item.slot_id == "agents.income"
+                else item
+                for item in world.policy_slot_map
+            )
+        }
+    )
+    changed = changed.model_copy(update={"content_hash": world_model_record_content_hash(changed)})
+    checked = WorldModelRecord.model_validate(changed.model_dump(mode="json"))
+
+    with pytest.raises(ValueError, match="modelwise_program_registered_scalar_layout_unresolved"):
+        _read_slots(
+            store,
+            checked,
+            views.bound_state_snapshot_ref,
+            ("agents.income",),
+        )

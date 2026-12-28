@@ -29,13 +29,21 @@ from polisyos.core.contracts import (
     ProgramGraphActuationSelectionRef,
     ProgramGraphRef,
     SimulationResultRef,
+    StateSnapshot,
     StateSnapshotRef,
+)
+from polisyos.core.registry import load_registry_bundle_content
+from polisyos.foundry import (
+    BoundModelState,
+    ModelScalarStateAccessError,
+    read_model_scalar_state_slot,
 )
 from polisyos.foundry.execute import (
     admit_execution_source,
     create_program_graph_actuation_selection,
     execute,
     get_state_path,
+    load_bound_model_state_snapshot,
     load_state_snapshot,
     resolve_program_graph_actuation,
 )
@@ -51,6 +59,7 @@ from polisyos.ir.analytics.intervention_query import (
     VariableAssignment,
     identification_plan_for_intervention,
 )
+from polisyos.ir.kernel import SlotKind, SlotScope, SlotValueType
 from polisyos.ir.trinity import load_trinity_bundle_artifact
 from polisyos.pdc import WorldModelRecord, gy_content_hash
 from polisyos.runtime.quality.generation_cycle import (
@@ -407,13 +416,69 @@ def _read_slots(
     snapshot_ref: StateSnapshotRef,
     slot_ids: tuple[str, ...],
 ) -> dict[str, float]:
-    state = load_state_snapshot(store, snapshot_ref=snapshot_ref)
+    snapshot_contract = StateSnapshot.model_validate(load_core_json_artifact(store, snapshot_ref))
+    bound_state: BoundModelState | None = None
+    if snapshot_contract.schema_version in {
+        StateSnapshot.MODEL_SCALAR_STATE_SCHEMA_VERSION,
+        StateSnapshot.MODEL_STATE_SCHEMA_VERSION,
+    }:
+        bound_state = load_bound_model_state_snapshot(store, snapshot_ref=snapshot_ref)
+        state = bound_state.state
+    else:
+        state = load_state_snapshot(store, snapshot_ref=snapshot_ref)
+    views = world_model_artifact_views(world)
+    selected_registry = load_registry_bundle_content(store, views.registry_bundle_ref)
     values = {}
     for slot_id in slot_ids:
         binding = world.slot_binding(slot_id)
         if binding is None or binding.unit is None:
             raise ValueError("modelwise_program_world_slot_unbound")
-        tensor = np.asarray(get_state_path(state, binding.state_path))
+        if binding.state_path is not None:
+            tensor = np.asarray(get_state_path(state, binding.state_path))
+        else:
+            if bound_state is not None and bound_state.agent_boolean_layout is not None:
+                boolean_layout = bound_state.agent_boolean_layout
+                if artifact_ref_identity_key(
+                    boolean_layout.registry_bundle_ref
+                ) != artifact_ref_identity_key(views.registry_bundle_ref):
+                    raise ValueError("modelwise_program_registered_state_registry_mismatch")
+                try:
+                    boolean_layout.slot(slot_id)
+                except KeyError:
+                    pass
+                else:
+                    raise ValueError("modelwise_program_registered_boolean_not_scalar_actuation")
+            if (
+                bound_state is None
+                or bound_state.layout is None
+                or artifact_ref_identity_key(bound_state.layout.registry_bundle_ref)
+                != artifact_ref_identity_key(views.registry_bundle_ref)
+            ):
+                raise ValueError("modelwise_program_registered_scalar_layout_unresolved")
+            slot_spec = selected_registry.slot_registry.slots.get(slot_id)
+            if (
+                slot_spec is None
+                or slot_spec.state_path is not None
+                or slot_spec.scope is not SlotScope.GLOBAL
+                or slot_spec.kind is not SlotKind.STOCK
+                or slot_spec.value_type is not SlotValueType.DECIMAL
+                or slot_spec.dtype != "float32"
+                or slot_spec.shape != []
+                or slot_spec.unit is None
+                or slot_spec.unit.unit_id != binding.unit
+            ):
+                raise ValueError("modelwise_program_registered_slot_not_scalar_actuation")
+            try:
+                tensor = np.asarray(
+                    read_model_scalar_state_slot(
+                        bound_state,
+                        slot_id=slot_id,
+                        selected_registry_bundle_ref=views.registry_bundle_ref,
+                        selected_layout_sha256=bound_state.layout.layout_sha256,
+                    )
+                )
+            except (KeyError, ModelScalarStateAccessError) as exc:
+                raise ValueError("modelwise_program_registered_scalar_slot_unresolved") from exc
         if tensor.shape not in {(), (1,)} or tensor.dtype.kind not in {"f", "i", "u"}:
             raise ValueError("modelwise_program_non_scalar_actuation")
         value = float(tensor.item())

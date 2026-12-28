@@ -34,6 +34,7 @@ from polisyos.foundry.contracts.fidelity import FidelityLevel
 from polisyos.foundry.contracts.state import (
     AgentSimRuntimeState,
     GlobalState,
+    ModelAgentBooleanState,
 )
 from polisyos.ir.observation.contracts import MultiplexGraphLayerId
 
@@ -56,6 +57,126 @@ def _ensure_runtime(state: GlobalState, *, n_quantiles: int) -> GlobalState:
             n_quantiles=n_quantiles,
         )
     )
+
+
+def _clear_model_agent_boolean_state_for_population_transition(
+    state: GlobalState,
+    *,
+    previous_active: np.ndarray,
+    previous_agent_ids: np.ndarray | None,
+) -> GlobalState:
+    """Forget registered row values for new, departed, and inactive agents."""
+
+    carrier = state.model_agent_boolean_state
+    if carrier is None:
+        return state
+    if type(carrier) is not ModelAgentBooleanState:
+        raise ValueError("contracts_population_model_agent_boolean_state_carrier_invalid")
+
+    agent_count = state.agents.size
+    if (
+        previous_active.shape != (agent_count,)
+        or carrier.values.ndim != 2
+        or carrier.values.shape != carrier.present.shape
+        or carrier.values.shape[1] != agent_count
+        or carrier.values.dtype != jnp.bool_
+        or carrier.present.dtype != jnp.bool_
+    ):
+        raise ValueError("contracts_population_model_agent_boolean_state_shape_invalid")
+
+    current_active = np.asarray(state.agents.active)
+    if current_active.shape != (agent_count,) or current_active.dtype != np.dtype(np.bool_):
+        raise ValueError("contracts_population_agent_active_shape_invalid")
+    reset_rows = ~previous_active | ~current_active
+
+    current_agent_ids = state.agents.agent_id
+    if previous_agent_ids is None or current_agent_ids is None:
+        if (previous_agent_ids is None) != (current_agent_ids is None):
+            reset_rows = np.ones((agent_count,), dtype=np.bool_)
+    else:
+        current_ids = np.asarray(current_agent_ids)
+        if (
+            current_ids.shape != (agent_count,)
+            or current_ids.dtype.kind not in {"i", "u"}
+            or previous_agent_ids.shape != (agent_count,)
+            or previous_agent_ids.dtype.kind not in {"i", "u"}
+        ):
+            raise ValueError("contracts_population_agent_identity_vector_invalid")
+        reset_rows = reset_rows | (previous_agent_ids != current_ids)
+
+    if not bool(reset_rows.any()):
+        return state
+    reset_mask = jnp.asarray(reset_rows, dtype=jnp.bool_)[None, :]
+    cleared = ModelAgentBooleanState(
+        values=jnp.where(reset_mask, jnp.asarray(False), carrier.values),
+        present=jnp.where(reset_mask, jnp.asarray(False), carrier.present),
+    )
+    return state.replace(model_agent_boolean_state=cleared)
+
+
+def _invalidate_procurement_edges_for_firm_slot_changes(
+    state: GlobalState,
+    *,
+    changed_firm_slots: np.ndarray,
+) -> GlobalState:
+    """Deactivate graph edges touching a firm slot whose occupant changed.
+
+    Procurement graph endpoints are slot indexes and carry no firm identity.
+    When lifecycle events replace a slot occupant, incident edges cannot be
+    rebound safely from those indexes, so they remain inactive until a graph
+    producer supplies fresh relationships. Edges between unchanged slots stay
+    available.
+    """
+
+    firm_count = state.firms.size
+    if changed_firm_slots.shape != (firm_count,) or changed_firm_slots.dtype != np.dtype(np.bool_):
+        raise ValueError("contracts_population_firm_slot_change_mask_invalid")
+    if not bool(changed_firm_slots.any()) or state.agent_sim_runtime is None:
+        return state
+
+    runtime = state.agent_sim_runtime
+    graph = runtime.procurement_graph
+    senders = np.asarray(graph.senders)
+    receivers = np.asarray(graph.receivers)
+    weights = np.asarray(graph.weights)
+    edge_types = np.asarray(graph.edge_types)
+    active = np.asarray(graph.active)
+    if (
+        np.asarray(graph.n_nodes).shape != ()
+        or int(np.asarray(graph.n_nodes).item()) != firm_count
+        or active.ndim != 1
+        or active.dtype != np.dtype(np.bool_)
+        or senders.shape != active.shape
+        or receivers.shape != active.shape
+        or weights.shape != active.shape
+        or edge_types.shape != active.shape
+        or senders.dtype.kind not in {"i", "u"}
+        or receivers.dtype.kind not in {"i", "u"}
+    ):
+        raise ValueError("contracts_population_procurement_graph_shape_invalid")
+
+    active_positions = np.flatnonzero(active)
+    if active_positions.size == 0:
+        return state
+    active_senders = senders[active_positions]
+    active_receivers = receivers[active_positions]
+    if (
+        np.any(active_senders < 0)
+        or np.any(active_senders >= firm_count)
+        or np.any(active_receivers < 0)
+        or np.any(active_receivers >= firm_count)
+    ):
+        raise ValueError("contracts_population_procurement_graph_endpoint_invalid")
+
+    invalidated_positions = active_positions[
+        changed_firm_slots[active_senders] | changed_firm_slots[active_receivers]
+    ]
+    if invalidated_positions.size == 0:
+        return state
+    next_active = np.array(active, copy=True)
+    next_active[invalidated_positions] = False
+    next_graph = graph.replace(active=jnp.asarray(next_active, dtype=jnp.bool_))
+    return state.replace(agent_sim_runtime=runtime.replace(procurement_graph=next_graph))
 
 
 def _agent_household_cell_ids(state: GlobalState) -> jnp.ndarray:
@@ -496,6 +617,14 @@ class ContractsPopulationAwareExecutor:
         del fidelity
         agents = state.agents
         firms = state.firms
+        previous_active = np.asarray(agents.active)
+        if previous_active.shape != (agents.size,) or previous_active.dtype != np.dtype(np.bool_):
+            raise ValueError("contracts_population_agent_active_shape_invalid")
+        previous_agent_ids = (
+            None
+            if agents.agent_id is None or state.model_agent_boolean_state is None
+            else np.array(agents.agent_id, copy=True)
+        )
         metrics: dict[str, Any] = {}
 
         agents = agents.replace(
@@ -516,6 +645,30 @@ class ContractsPopulationAwareExecutor:
                 target_slots = available_slots[:applied]
                 new_household_ids = jnp.asarray(assigned_household_ids[:applied], dtype=jnp.int32)
                 slot_ids = jnp.asarray(target_slots, dtype=jnp.int32)
+                if agents.agent_id is not None:
+                    agent_ids = np.asarray(agents.agent_id)
+                    if agent_ids.shape != (agents.size,) or agent_ids.dtype.kind not in {"i", "u"}:
+                        raise ValueError("contracts_population_agent_identity_vector_invalid")
+                    active_agent_ids = agent_ids[np.asarray(agents.active, dtype=np.bool_)]
+                    if np.unique(active_agent_ids).size != active_agent_ids.size:
+                        raise ValueError(
+                            "contracts_population_agent_identity_active_ids_not_unique"
+                        )
+                    identity_limits = np.iinfo(agent_ids.dtype)
+                    next_agent_id = int(agent_ids.max()) + 1 if agent_ids.size else 0
+                    last_agent_id = next_agent_id + applied - 1
+                    if last_agent_id > int(identity_limits.max):
+                        raise OverflowError("contracts_population_agent_identity_overflow")
+                    new_agent_ids = np.arange(
+                        next_agent_id,
+                        next_agent_id + applied,
+                        dtype=agent_ids.dtype,
+                    )
+                    agents = agents.replace(
+                        agent_id=jnp.asarray(agents.agent_id)
+                        .at[slot_ids]
+                        .set(jnp.asarray(new_agent_ids, dtype=agents.agent_id.dtype))
+                    )
                 agents = agents.replace(
                     active=jnp.asarray(agents.active).at[slot_ids].set(True),
                     age=jnp.asarray(agents.age).at[slot_ids].set(0),
@@ -554,6 +707,7 @@ class ContractsPopulationAwareExecutor:
         firm_ids = _firm_ids(state)
         firm_cell_ids = _firm_cell_ids(state)
         firm_type_ids = _firm_type_ids(state)
+        changed_firm_slots = np.zeros((firms.size,), dtype=np.bool_)
         if firm_events is not None:
             event_type = np.asarray(firm_events.event_type, dtype=np.int32)
             ext_firm_ids = np.asarray(firm_events.firm_id, dtype=np.int32)
@@ -594,6 +748,7 @@ class ContractsPopulationAwareExecutor:
                         continue
                     slot = int(free_slots[0])
                     active_np[slot] = True
+                    changed_firm_slots[slot] = True
                     firm_ids_np[slot] = ext_id
                     firm_cell_ids_np[slot] = int(event_cells[idx])
                     firm_type_ids_np[slot] = int(event_types[idx])
@@ -619,6 +774,7 @@ class ContractsPopulationAwareExecutor:
                     continue
                 if current_type == FirmLifecycleEventType.EXIT:
                     active_np[slot] = False
+                    changed_firm_slots[slot] = True
                     cash_np[slot] = 0.0
                     inventory_np[slot] = 0.0
                     exits += 1
@@ -674,6 +830,15 @@ class ContractsPopulationAwareExecutor:
         firms = firms.replace(labor_count=labor_count)
 
         next_state = state.replace(agents=agents, firms=firms)
+        next_state = _invalidate_procurement_edges_for_firm_slot_changes(
+            next_state,
+            changed_firm_slots=changed_firm_slots,
+        )
+        next_state = _clear_model_agent_boolean_state_for_population_transition(
+            next_state,
+            previous_active=previous_active,
+            previous_agent_ids=previous_agent_ids,
+        )
         if project:
             next_state = _project_multiscale(next_state)
         return next_state, metrics

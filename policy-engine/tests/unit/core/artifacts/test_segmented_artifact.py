@@ -80,6 +80,17 @@ def test_eight_keys_roundtrip_as_one_object_and_three_verified_segments(tmp_path
         name="polisyos.core.segmented_artifact.root", version="1"
     )
     assert manifest.inputs[-1].artifact_id == meta.root.ref.artifact_id
+    # Both JSON members must reproduce their selected profile at the HTTP reader.
+    from polisyos.core.canon import CanonSpec, to_canonical_bytes
+
+    for ref_to_check in (ref, meta.root.ref):
+        member = store.get_manifest(ref_to_check)
+        assert member.canon is not None
+        assert member.canon == type(member.canon).from_spec(CanonSpec())
+        raw = store.get_bytes(ref_to_check)
+        assert to_canonical_bytes(json.loads(raw)) == raw
+    leaf = _SegmentPage.model_validate_json(store.get_bytes(meta.root.ref)).children[0]
+    assert store.get_manifest(leaf.ref).canon is None
     assert manifest.inputs[-1].manifest_profile_sha256 == meta.root.ref.manifest_profile_sha256
     page_manifest = store.get_manifest(meta.root.ref)
     page = _SegmentPage.model_validate_json(store.get_bytes(meta.root.ref))

@@ -17,8 +17,15 @@ from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from ..canon import CanonSpec, CanonViolation, to_canonical_bytes
 from ._integrity_ops import ArtifactIntegrityError
-from .manifest import ArtifactManifest, ArtifactRef, SchemaInfo, input_ref_from_artifact_ref
+from .manifest import (
+    ArtifactManifest,
+    ArtifactRef,
+    SchemaInfo,
+    _canon_info_for_spec,
+    input_ref_from_artifact_ref,
+)
 from .protocol import CoreJSONArtifactBoundedMemberReader
 from .write_contract import ArtifactWriteOptions
 
@@ -179,7 +186,9 @@ def _bounded_context(context: Mapping[str, str], ceiling: int) -> dict[str, str]
 
 
 def _encoded_node(value: BaseModel, ceiling: int) -> bytes:
-    payload = value.model_dump_json().encode("utf-8")
+    payload = to_canonical_bytes(value.model_dump(mode="json"), CanonSpec())
+    if type(value).model_validate_json(payload) != value:
+        raise ArtifactIntegrityError("segmented_artifact_node_encoding_mismatch")
     if len(payload) > ceiling:
         raise ArtifactIntegrityError("segmented_artifact_node_limit_exceeded")
     return payload
@@ -340,6 +349,7 @@ def write_segmented_artifact(
     if type(options) is not ArtifactWriteOptions:
         raise TypeError("segmented_artifact_options_invalid")
     options = deepcopy(options)
+    node_canon = _canon_info_for_spec(CanonSpec(), options.canon, violation_type=CanonViolation)
     if (
         type(segment_kind) is not str
         or type(index_kind) is not str
@@ -391,6 +401,7 @@ def write_segmented_artifact(
     segment_options = replace(
         options,
         kind=segment_kind,
+        canon=None,
         media_type="application/octet-stream",
         schema=SchemaInfo(name=_CHUNK_SCHEMA, version="1"),
         inputs=None,
@@ -416,9 +427,7 @@ def write_segmented_artifact(
         try:
             on_checkpoint(current.model_copy(deep=True))
         except Exception as exc:
-            raise ArtifactIntegrityError(
-                "segmented_artifact_checkpoint_consumer_failed"
-            ) from exc
+            raise ArtifactIntegrityError("segmented_artifact_checkpoint_consumer_failed") from exc
 
     def record_attempt(member: Literal["segment", "index", "root"], byte_count: int) -> None:
         nonlocal attempted_segment_bytes, attempted_index_bytes, attempted_root_bytes
@@ -455,6 +464,7 @@ def write_segmented_artifact(
         page_options = replace(
             options,
             kind=index_kind,
+            canon=node_canon,
             media_type="application/json",
             schema=SchemaInfo(name=_PAGE_SCHEMA, version="1"),
             inputs=[
@@ -640,6 +650,7 @@ def write_segmented_artifact(
         options,
         media_type="application/json",
         schema=SchemaInfo(name=_ROOT_SCHEMA, version="1"),
+        canon=node_canon,
         inputs=[
             *(options.inputs or []),
             input_ref_from_artifact_ref(root.ref, role="segment_root"),

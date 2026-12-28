@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import json
 import os
@@ -529,8 +530,18 @@ def enforce_core_json_structure_bounds(payload: bytes, *, limits: CoreJsonReadLi
         observed_depth=0,
         observed_elements=0,
     )
+    encoding = json.detect_encoding(payload)
+    decoder = (
+        codecs.getincrementaldecoder(encoding)(errors="surrogatepass")
+        if encoding != "utf-8"
+        else None
+    )
     for offset in range(0, len(payload), 16_384):
-        scanner.feed(payload[offset : offset + 16_384])
+        chunk = payload[offset : offset + 16_384]
+        if decoder is not None:
+            text = decoder.decode(chunk, final=offset + len(chunk) == len(payload))
+            chunk = text.encode("utf-8", errors="surrogatepass")
+        scanner.feed(chunk)
         _enforce_core_json_read_bounds(
             limits,
             observed_manifest_bytes=0,

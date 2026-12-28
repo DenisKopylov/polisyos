@@ -38,6 +38,15 @@ def test_raw_structure_distinguishes_bytes_depth_and_nodes(
         assert error.value.limit_name == failure
 
 
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16", "utf-32", "utf-16-be", "utf-32-le"])
+def test_json_structure_spans_encoded_boundaries(encoding: str) -> None:
+    raw = ('{"a":"' + "x" * 8184 + '🌏","b":[[0]]}').encode(encoding)
+    enforce_core_json_structure_bounds(raw, limits=_limits(size=len(raw), depth=3, elements=7))
+    with pytest.raises(CoreJsonReadBoundsRefusalError) as error:
+        enforce_core_json_structure_bounds(raw, limits=_limits(size=len(raw), depth=2, elements=7))
+    assert error.value.limit_name == "max_depth"
+
+
 def test_structure_check_does_not_claim_grammar_validity() -> None:
     raw = b'{"a":}'
     enforce_core_json_structure_bounds(raw, limits=_limits(size=len(raw), depth=1, elements=2))

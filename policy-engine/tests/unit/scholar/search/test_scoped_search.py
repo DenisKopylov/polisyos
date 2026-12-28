@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import pytest
+from pydantic import ValidationError
 
 from polisyos.core.artifacts import ArtifactRef, load_core_json_artifact
 from polisyos.core.artifacts.store import FileSystemCAS
@@ -425,6 +426,11 @@ async def test_scoped_deep_search_replays_exact_names_without_promoting_claim_su
     assert persisted == result
     assert persisted.claim_supports[0].metadata["scoped_discovery"] == discovery
     assert service.persist_bundle(persisted).artifact_id == result_ref.artifact_id
+
+    forged_scoped = persisted.model_dump(mode="python", exclude_none=True)
+    forged_scoped["claim_supports"][0]["metadata"]["support_status"] = "supported"
+    with pytest.raises(ValidationError, match="scoped discovery cannot establish claim support"):
+        WebEvidenceBundle.model_validate(forged_scoped)
 
 
 @pytest.mark.asyncio

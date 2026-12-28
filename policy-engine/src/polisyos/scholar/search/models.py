@@ -20,6 +20,11 @@ from polisyos.core.artifacts import ArtifactRef  # Pydantic field type
 from polisyos.scholar.search.limits import MAX_PROVIDER_SEARCH_CURSOR_CHARS
 from polisyos.scholar.search.scoped import ScopedSearchRequest
 
+SOURCE_FETCH_OMISSION_NOTE = "source_fetch_omitted_search_candidates"
+SOURCE_FETCH_FAILURE_NOTE = "source_fetch_failed_candidates"
+SOURCE_FETCH_FAILURE_WITHOUT_RETRIEVAL_NOTE = "source_fetch_failed_without_retrieval"
+SOURCE_FETCH_HISTORY_UNQUANTIFIED_NOTE = "source_fetch_prior_invocations_unquantified"
+
 
 class SearchBudgetControls(BaseModel):
     """Configured limits for one search invocation and its source-scoped inputs."""
@@ -780,9 +785,7 @@ class SourceFetchCoverageInvocation(BaseModel):
 
     @model_validator(mode="after")
     def _validate_page_totals(self) -> SourceFetchCoverageInvocation:
-        if self.started_fetch_count != sum(
-            page.started_fetch_count for page in self.query_pages
-        ):
+        if self.started_fetch_count != sum(page.started_fetch_count for page in self.query_pages):
             raise ValueError("source fetch invocation started count must match query pages")
         if self.successful_fetch_count != sum(
             page.successful_fetch_count for page in self.query_pages
@@ -804,6 +807,26 @@ class SourceFetchCoverageInvocation(BaseModel):
         return self
 
 
+def derive_source_fetch_coverage_notes(
+    history_status: Literal["complete", "prior_invocations_unquantified"] | None,
+    invocations: list[SourceFetchCoverageInvocation] | None,
+) -> tuple[str, ...]:
+    """Derive the limitations that follow from retained source-fetch observations."""
+    observations = invocations or ()
+    notes: list[str] = []
+    if history_status == "prior_invocations_unquantified":
+        notes.append(SOURCE_FETCH_HISTORY_UNQUANTIFIED_NOTE)
+    if any(observation.remaining_unique_omission_count > 0 for observation in observations):
+        notes.append(SOURCE_FETCH_OMISSION_NOTE)
+    successful_fetch_count = sum(observation.successful_fetch_count for observation in observations)
+    failed_fetch_count = sum(observation.failed_fetch_count for observation in observations)
+    if failed_fetch_count:
+        notes.append(SOURCE_FETCH_FAILURE_NOTE)
+        if successful_fetch_count == 0:
+            notes.append(SOURCE_FETCH_FAILURE_WITHOUT_RETRIEVAL_NOTE)
+    return tuple(notes)
+
+
 class WebEvidenceBundle(BaseModel):
     """Final deep-search artifact with query traces, source metadata, snippets, and claim links."""
 
@@ -821,15 +844,15 @@ class WebEvidenceBundle(BaseModel):
     claim_supports: list[ClaimSupportLink] = Field(default_factory=list)
     fetch_safety_events: list[FetchSafetyEvent] = Field(default_factory=list)
     source_quality_signals: list[SourceQualitySignal] = Field(default_factory=list)
-    fetch_coverage_history_status: Literal[
-        "complete", "prior_invocations_unquantified"
-    ] | None = Field(
-        default=None,
-        description=(
-            "Whether all fetch-budget history is measured or earlier invocations predate "
-            "the typed coverage fields."
-        ),
-        exclude_if=lambda value: value is None,
+    fetch_coverage_history_status: Literal["complete", "prior_invocations_unquantified"] | None = (
+        Field(
+            default=None,
+            description=(
+                "Whether all fetch-budget history is measured or earlier invocations predate "
+                "the typed coverage fields."
+            ),
+            exclude_if=lambda value: value is None,
+        )
     )
     fetch_coverage_invocations: list[SourceFetchCoverageInvocation] | None = Field(
         default=None,
@@ -874,8 +897,7 @@ class WebEvidenceBundle(BaseModel):
             ):
                 raise ValueError("schema 1.3 requires source fetch coverage history")
             if self.fetch_coverage_history_status == "complete" and [
-                observation.observation_index
-                for observation in self.fetch_coverage_invocations
+                observation.observation_index for observation in self.fetch_coverage_invocations
             ] != list(range(1, len(self.fetch_coverage_invocations) + 1)):
                 raise ValueError("complete fetch coverage history must retain each observation")
             query_node_ids = {node.node_id for node in self.query_graph.nodes}
@@ -887,17 +909,14 @@ class WebEvidenceBundle(BaseModel):
                 for observation in self.fetch_coverage_invocations
                 for page in observation.query_pages
             ]
-            coverage_page_keys = [
-                (page.query_node_id, page.page_index)
-                for page in coverage_pages
-            ]
+            coverage_page_keys = [(page.query_node_id, page.page_index) for page in coverage_pages]
             if any(page.query_node_id not in query_node_ids for page in coverage_pages):
                 raise ValueError("source fetch coverage page references an unknown query node")
             if len(set(coverage_page_keys)) != len(coverage_page_keys):
                 raise ValueError("source fetch coverage cannot repeat a query page")
-            if self.fetch_coverage_history_status == "complete" and set(
-                coverage_page_keys
-            ) != set(trace_by_key):
+            if self.fetch_coverage_history_status == "complete" and set(coverage_page_keys) != set(
+                trace_by_key
+            ):
                 raise ValueError("complete fetch coverage history must match query results")
             for observation in self.fetch_coverage_invocations:
                 for page in observation.query_pages:
@@ -909,6 +928,54 @@ class WebEvidenceBundle(BaseModel):
                         != trace.hit_count
                     ):
                         raise ValueError("source fetch coverage must reconcile with query hits")
+            if self.fetch_coverage_history_status == "complete":
+                successful_fetch_count = sum(
+                    observation.successful_fetch_count
+                    for observation in self.fetch_coverage_invocations
+                )
+                failed_fetch_count = sum(
+                    observation.failed_fetch_count
+                    for observation in self.fetch_coverage_invocations
+                )
+                successful_source_count = sum(
+                    source.fetch_status in {"ok", "cached"} for source in self.sources
+                )
+                failed_source_count = sum(
+                    source.fetch_status in {"blocked", "error"} for source in self.sources
+                )
+                if (
+                    successful_fetch_count < successful_source_count
+                    or failed_fetch_count < failed_source_count
+                ):
+                    raise ValueError(
+                        "source fetch coverage outcomes must include retained source statuses"
+                    )
+            coverage_notes = derive_source_fetch_coverage_notes(
+                self.fetch_coverage_history_status,
+                self.fetch_coverage_invocations,
+            )
+            if coverage_notes:
+                if not self.partial or self.search_reach != "partial":
+                    raise ValueError("incomplete source fetch coverage requires a partial bundle")
+                missing_bundle_notes = [
+                    note for note in coverage_notes if note not in self.uncertainty_notes
+                ]
+                if missing_bundle_notes:
+                    raise ValueError(
+                        "incomplete source fetch coverage requires bundle uncertainty notes"
+                    )
+                for support in self.claim_supports:
+                    support_status = str(support.metadata.get("support_status", "")).strip().lower()
+                    if (
+                        support.metadata.get("source_coverage_status") != "partial"
+                        or support_status not in {"contested", "limited", "unsupported"}
+                        or any(
+                            note not in (support.uncertainty_note or "") for note in coverage_notes
+                        )
+                    ):
+                        raise ValueError(
+                            "claim support cannot overstate incomplete source fetch coverage"
+                        )
         elif (
             self.fetch_coverage_history_status is not None
             or self.fetch_coverage_invocations is not None
@@ -1140,10 +1207,41 @@ class WebEvidenceBundle(BaseModel):
         payload["schema_version"] = "1.3"
         payload["fetch_coverage_history_status"] = coverage_history_status
         payload["fetch_coverage_invocations"] = (
-            coverage_invocations
-            if coverage_invocations is not None
-            else []
+            coverage_invocations if coverage_invocations is not None else []
         )
+        coverage_notes = derive_source_fetch_coverage_notes(
+            coverage_history_status,
+            coverage_invocations,
+        )
+        if coverage_notes:
+            payload["partial"] = True
+            payload["search_reach"] = "partial"
+            uncertainty_notes = list(payload.get("uncertainty_notes", []))
+            uncertainty_notes.extend(
+                note for note in coverage_notes if note not in uncertainty_notes
+            )
+            payload["uncertainty_notes"] = uncertainty_notes
+            for support in payload["claim_supports"]:
+                metadata = support.setdefault("metadata", {})
+                if metadata.get("support_status") not in {
+                    "contested",
+                    "limited",
+                    "unsupported",
+                }:
+                    metadata["support_status"] = (
+                        "unsupported" if not support.get("snippet_ids") else "limited"
+                    )
+                metadata["source_coverage_status"] = "partial"
+                note = support.get("uncertainty_note")
+                support_notes = list(
+                    dict.fromkeys(
+                        [
+                            *(item for item in (note or "").split("; ") if item),
+                            *coverage_notes,
+                        ]
+                    )
+                )
+                support["uncertainty_note"] = "; ".join(support_notes) or None
         return WebEvidenceBundle.model_validate(payload)
 
     def _validated_schema_1_1_candidate(self) -> WebEvidenceBundle:

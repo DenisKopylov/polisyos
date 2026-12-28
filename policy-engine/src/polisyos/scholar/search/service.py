@@ -30,6 +30,7 @@ from polisyos.scholar.search.limits import (
     MAX_PUBLIC_SEARCH_CURSOR_CHARS,
 )
 from polisyos.scholar.search.models import (
+    SOURCE_FETCH_OMISSION_NOTE,
     ClaimSupportLink,
     FetchResult,
     NoHitFrontierRecord,
@@ -46,6 +47,7 @@ from polisyos.scholar.search.models import (
     SourceSnippet,
     WebEvidenceBundle,
     WebSearchHit,
+    derive_source_fetch_coverage_notes,
 )
 from polisyos.scholar.search.planner import (
     apply_adaptive_query_reformulation,
@@ -81,7 +83,35 @@ if TYPE_CHECKING:
 
 ProgressCallback = Callable[[ResearchProgressEvent, WebEvidenceBundle], Awaitable[None] | None]
 NoHitRecorder = Callable[[SearchQueryTrace, NoHitFrontierRecord], None]
-_SOURCE_FETCH_OMISSION_NOTE = "source_fetch_omitted_search_candidates"
+
+
+def _apply_source_fetch_coverage_projection(bundle: WebEvidenceBundle) -> list[str]:
+    """Keep the bundle and every support link limited when fetch coverage is incomplete."""
+    notes = list(
+        derive_source_fetch_coverage_notes(
+            bundle.fetch_coverage_history_status,
+            bundle.fetch_coverage_invocations,
+        )
+    )
+    if not notes:
+        return notes
+    bundle.partial = True
+    bundle.search_reach = "partial"
+    bundle.uncertainty_notes.extend(note for note in notes if note not in bundle.uncertainty_notes)
+    for support in bundle.claim_supports:
+        support.metadata["source_coverage_status"] = "partial"
+        if support.metadata.get("support_status") in {"supported", "weakly_supported"}:
+            support.metadata["support_status"] = "limited"
+        existing_note = support.uncertainty_note
+        support.uncertainty_note = "; ".join(
+            dict.fromkeys(
+                [
+                    *(item for item in (existing_note or "").split("; ") if item),
+                    *notes,
+                ]
+            )
+        )
+    return notes
 
 
 def _reconcile_fetch_coverage_invocation(
@@ -428,10 +458,10 @@ class ScholarDeepSearchService:
             # forward after a successful continuation. Search hits omitted because
             # they could not be fetched are not retained in the bundle and cannot
             # be resumed from a provider cursor, so preserve that limitation.
-            bundle.partial = _SOURCE_FETCH_OMISSION_NOTE in bundle.uncertainty_notes
             bundle.uncertainty_notes = [
                 note for note in bundle.uncertainty_notes if not note.startswith("stopped:")
             ]
+            bundle.partial = False
             if bundle.brief != active_brief:
                 raise ValueError("search resume brief changed; start a new bundle")
             if scholar_requirements:
@@ -462,6 +492,7 @@ class ScholarDeepSearchService:
             bundle.query_graph = graph
         if bundle.brief != active_brief:
             bundle.brief = active_brief
+        _apply_source_fetch_coverage_projection(bundle)
 
         deadline = time.monotonic() + search_budgets.max_wall_time_s
         seen_urls = {str(source.url) for source in bundle.sources}
@@ -483,7 +514,6 @@ class ScholarDeepSearchService:
         searched_pages = 0
         fetch_attempts = 0
         considered_candidate_urls = set(seen_urls)
-        omitted_candidate_urls: set[str] = set()
 
         async def _fetch_with_coverage(
             hit: WebSearchHit,
@@ -720,19 +750,15 @@ class ScholarDeepSearchService:
                     search_budgets.max_fetch_pages - fetch_attempts - len(fetch_specs)
                 )
                 selected_candidates = candidates[: max(0, remaining_fetch_budget)]
-                page_omitted_urls = [
-                    str(hit.url) for hit in candidates[len(selected_candidates) :]
-                ]
-                omitted_candidate_urls.update(page_omitted_urls)
-                page_coverage.remaining_unique_omission_count += len(page_omitted_urls)
+                page_coverage.remaining_unique_omission_count += len(
+                    candidates[len(selected_candidates) :]
+                )
                 fetch_specs.extend((hit, node, page_coverage) for hit in selected_candidates)
 
             if time.monotonic() >= deadline:
                 bundle.partial = True
                 bundle.uncertainty_notes.append("stopped:max_wall_time_s")
-                for hit, _node, page_coverage in fetch_specs:
-                    url = str(hit.url)
-                    omitted_candidate_urls.add(url)
+                for _, _, page_coverage in fetch_specs:
                     page_coverage.remaining_unique_omission_count += 1
                 fetch_specs = []
 
@@ -763,10 +789,7 @@ class ScholarDeepSearchService:
                     snippet_by_id[snippet.snippet_id] = snippet
 
             _reconcile_fetch_coverage_invocation(coverage_invocation)
-            if coverage_invocation.remaining_unique_omission_count:
-                bundle.partial = True
-                if _SOURCE_FETCH_OMISSION_NOTE not in bundle.uncertainty_notes:
-                    bundle.uncertainty_notes.append(_SOURCE_FETCH_OMISSION_NOTE)
+            _apply_source_fetch_coverage_projection(bundle)
 
             bundle.sources = sorted(source_by_id.values(), key=source_rank_key)
             bundle.snippets = sorted(
@@ -863,19 +886,15 @@ class ScholarDeepSearchService:
                         "candidate_source_relationships_not_checked:source_binding_unavailable"
                     )
 
-        if omitted_candidate_urls:
-            bundle.partial = True
-            if _SOURCE_FETCH_OMISSION_NOTE not in bundle.uncertainty_notes:
-                bundle.uncertainty_notes.append(_SOURCE_FETCH_OMISSION_NOTE)
+        _reconcile_fetch_coverage_invocation(coverage_invocation)
+        source_coverage_notes = _apply_source_fetch_coverage_projection(bundle)
 
         bundle.claim_supports = _build_claim_supports(
             claim_texts=active_claim_texts or [active_brief.question],
             snippets=bundle.snippets,
             sources=bundle.sources,
             requirement_specs=scholar_requirements,
-            incomplete_source_coverage=(
-                _SOURCE_FETCH_OMISSION_NOTE in bundle.uncertainty_notes
-            ),
+            source_coverage_notes=source_coverage_notes,
         )
         bundle.schema_version = "1.3"
         bundle.partial = bundle.partial or any(
@@ -898,7 +917,6 @@ class ScholarDeepSearchService:
             and any(node.search_reach == "unknown" for node in nodes)
         ):
             bundle.uncertainty_notes.append("search_coverage_not_established")
-        _reconcile_fetch_coverage_invocation(coverage_invocation)
         bundle = bundle._validated_schema_1_3_candidate()
         bundle.uncertainty_notes = sorted(dict.fromkeys(bundle.uncertainty_notes))
         bundle.bundle_id = _bundle_id(
@@ -1059,7 +1077,11 @@ def _build_claim_supports(
     sources: Sequence[SourceMetadata],
     requirement_specs: Sequence[ScholarSupportRequirementSpec] | None = None,
     incomplete_source_coverage: bool = False,
+    source_coverage_notes: Sequence[str] | None = None,
 ) -> list[ClaimSupportLink]:
+    coverage_notes = list(dict.fromkeys(source_coverage_notes or ()))
+    if incomplete_source_coverage and SOURCE_FETCH_OMISSION_NOTE not in coverage_notes:
+        coverage_notes.append(SOURCE_FETCH_OMISSION_NOTE)
     supports: list[ClaimSupportLink] = []
     source_by_id = {source.source_id: source for source in sources}
     requirements = list(requirement_specs or ())
@@ -1104,13 +1126,11 @@ def _build_claim_supports(
             conflict_score=conflict_score,
             snippet_count=len(snippet_ids),
         )
-        if incomplete_source_coverage and support_status in {"supported", "weakly_supported"}:
+        if coverage_notes and support_status in {"supported", "weakly_supported"}:
             support_status = "limited"
-        if incomplete_source_coverage:
+        if coverage_notes:
             uncertainty_note = "; ".join(
-                item
-                for item in (uncertainty_note, _SOURCE_FETCH_OMISSION_NOTE)
-                if item
+                [item for item in [uncertainty_note, *coverage_notes] if item]
             )
         supports.append(
             ClaimSupportLink(
@@ -1127,11 +1147,7 @@ def _build_claim_supports(
                 metadata={
                     "claim_id_namespace": "legacy_local",
                     "support_status": support_status,
-                    **(
-                        {"source_coverage_status": "partial"}
-                        if incomplete_source_coverage
-                        else {}
-                    ),
+                    **({"source_coverage_status": "partial"} if coverage_notes else {}),
                     **_requirement_support_metadata(requirement),
                 },
             )

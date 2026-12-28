@@ -276,9 +276,7 @@ async def test_deep_search_marks_unique_hits_omitted_by_fetch_budget_and_keeps_l
         def __init__(self):
             self.calls: list[str] = []
 
-        async def search_page(
-            self, query, *, constraints, max_results, timeout_s, cursor
-        ):
+        async def search_page(self, query, *, constraints, max_results, timeout_s, cursor):
             del constraints, timeout_s, cursor
             self.calls.append(query)
             return ProviderSearchPage(
@@ -387,6 +385,8 @@ async def test_deep_search_marks_unique_hits_omitted_by_fetch_budget_and_keeps_l
     assert resumed.partial
     assert resumed.search_reach == "partial"
     assert "source_fetch_omitted_search_candidates" in resumed.uncertainty_notes
+    assert resumed.uncertainty_notes.count("source_fetch_omitted_search_candidates") == 1
+    assert resumed.uncertainty_notes.count("source_fetch_failed_candidates") == 1
     assert resumed.fetch_coverage_history_status == "complete"
     assert len(resumed.fetch_coverage_invocations) == 2
     assert resumed.fetch_coverage_invocations[0] == coverage
@@ -434,9 +434,7 @@ async def test_deep_search_deduplicates_hits_before_an_exact_fetch_budget(monkey
     class _MappedPageProvider:
         name = "mapped"
 
-        async def search_page(
-            self, query, *, constraints, max_results, timeout_s, cursor
-        ):
+        async def search_page(self, query, *, constraints, max_results, timeout_s, cursor):
             del constraints, timeout_s, cursor
             return ProviderSearchPage(
                 hits=tuple(pages[query][:max_results]), search_reach="complete"
@@ -492,11 +490,160 @@ async def test_deep_search_deduplicates_hits_before_an_exact_fetch_budget(monkey
     assert not bundle.partial
     assert bundle.search_reach == "complete"
     assert "source_fetch_omitted_search_candidates" not in bundle.uncertainty_notes
+    assert "source_fetch_failed_candidates" not in bundle.uncertainty_notes
     coverage = bundle.fetch_coverage_invocations[0]
     assert coverage.started_fetch_count == 3
     assert coverage.successful_fetch_count == 3
     assert coverage.remaining_unique_omission_count == 0
     assert coverage.duplicate_candidate_hit_count == 4
+
+
+@pytest.mark.parametrize("successful_fetches", [0, 1])
+@pytest.mark.asyncio
+async def test_failed_source_fetch_is_partial_without_counting_as_omitted(
+    monkeypatch, successful_fetches
+):
+    query = "minimum wage policy evidence"
+    urls = ("https://agency.gov/failed-one", "https://agency.gov/failed-two")
+
+    class _MappedPageProvider:
+        name = "mapped"
+
+        async def search_page(self, search_query, *, constraints, max_results, timeout_s, cursor):
+            del constraints, max_results, timeout_s, cursor
+            return ProviderSearchPage(
+                hits=tuple(
+                    WebSearchHit(
+                        url=url,
+                        title="Minimum wage evidence",
+                        snippet="Minimum wage policy increased earnings for workers.",
+                        provider="mapped",
+                        query=search_query,
+                        rank=index + 1,
+                        source_type="government",
+                    )
+                    for index, url in enumerate(urls)
+                ),
+                search_reach="complete",
+            )
+
+    async def _fetch(url, *, source_type_hint, **kwargs):
+        del kwargs
+        if urls.index(url) < successful_fetches:
+            return FetchResult(
+                url=url,
+                final_url=url,
+                title="Minimum wage evidence",
+                text="Minimum wage policy increased earnings for workers.",
+                content_type="text/html",
+                status="ok",
+                content_sha256=f"content-{url.rsplit('/', 1)[-1]}",
+                source_type=source_type_hint,
+            )
+        return FetchResult(
+            url=url,
+            final_url=url,
+            title="",
+            text="",
+            content_type="text/html",
+            status="error",
+            error="fixture_fetch_error",
+            source_type=source_type_hint,
+        )
+
+    monkeypatch.setattr("polisyos.scholar.search.service.fetch_open_page", _fetch)
+    service = ScholarDeepSearchService(
+        provider_policy=ProviderFailoverPolicy([_MappedPageProvider()])
+    )
+    brief = ResearchBrief(question=query)
+    progress_snapshots: list[dict[str, object]] = []
+
+    async def _capture_progress(event, candidate):
+        del event
+        progress_snapshots.append(candidate.model_dump(mode="json", exclude_none=True))
+
+    bundle = await service.deep_search(
+        brief=brief,
+        query_graph=QueryGraph(
+            brief=brief,
+            nodes=[QueryNode(node_id="q0", query=query, perspective="supporting")],
+        ),
+        claim_texts=["Minimum wage policy increased earnings for workers."],
+        constraints=SearchConstraints(),
+        budgets=SearchBudgetControls(
+            max_search_queries=1,
+            max_search_pages=1,
+            search_page_size=2,
+            max_fetch_pages=2,
+            max_parallel_queries=1,
+            max_parallel_fetches=2,
+            max_depth=0,
+            max_wall_time_s=30,
+        ),
+        progress_callback=_capture_progress,
+    )
+
+    coverage = bundle.fetch_coverage_invocations[0]
+    assert coverage.started_fetch_count == 2
+    assert coverage.successful_fetch_count == successful_fetches
+    assert coverage.failed_fetch_count == 2 - successful_fetches
+    assert coverage.remaining_unique_omission_count == 0
+    assert bundle.partial
+    assert bundle.search_reach == "partial"
+    assert "source_fetch_omitted_search_candidates" not in bundle.uncertainty_notes
+    assert "source_fetch_failed_candidates" in bundle.uncertainty_notes
+    if successful_fetches:
+        assert "source_fetch_failed_without_retrieval" not in bundle.uncertainty_notes
+        assert bundle.claim_supports[0].metadata["support_status"] == "limited"
+    else:
+        assert "source_fetch_failed_without_retrieval" in bundle.uncertainty_notes
+        assert bundle.claim_supports[0].metadata["support_status"] == "unsupported"
+    assert bundle.claim_supports[0].metadata["source_coverage_status"] == "partial"
+    WebEvidenceBundle.model_validate(bundle.model_dump(mode="python", exclude_none=True))
+    assert any(
+        snapshot["partial"] and "source_fetch_failed_candidates" in snapshot["uncertainty_notes"]
+        for snapshot in progress_snapshots
+    )
+
+    forged_green_snapshot = bundle.model_dump(mode="json", exclude_none=True)
+    forged_green_snapshot["partial"] = False
+    forged_green_snapshot["search_reach"] = "complete"
+    forged_green_snapshot["uncertainty_notes"] = [
+        note
+        for note in forged_green_snapshot["uncertainty_notes"]
+        if note
+        not in {
+            "source_fetch_failed_candidates",
+            "source_fetch_failed_without_retrieval",
+        }
+    ]
+    for support in forged_green_snapshot["claim_supports"]:
+        support["metadata"]["support_status"] = "supported"
+        support["metadata"].pop("source_coverage_status", None)
+        support["uncertainty_note"] = None
+    with pytest.raises(ValidationError):
+        WebEvidenceBundle.model_validate(forged_green_snapshot)
+
+    forged_outcomes = bundle.model_dump(mode="json", exclude_none=True)
+    for observation in forged_outcomes["fetch_coverage_invocations"]:
+        observation["successful_fetch_count"] = observation["started_fetch_count"]
+        observation["failed_fetch_count"] = 0
+        for page in observation["query_pages"]:
+            page["successful_fetch_count"] = page["started_fetch_count"]
+            page["failed_fetch_count"] = 0
+    forged_outcomes["partial"] = False
+    forged_outcomes["search_reach"] = "complete"
+    forged_outcomes["uncertainty_notes"] = [
+        note
+        for note in forged_outcomes["uncertainty_notes"]
+        if note not in {"source_fetch_failed_candidates", "source_fetch_failed_without_retrieval"}
+    ]
+    for support in forged_outcomes["claim_supports"]:
+        support["metadata"]["support_status"] = "supported"
+        support["metadata"].pop("source_coverage_status", None)
+        support["uncertainty_note"] = None
+    with pytest.raises(ValidationError, match="outcomes must include retained source statuses"):
+        WebEvidenceBundle.model_validate(forged_outcomes)
 
 
 @pytest.mark.asyncio
@@ -536,9 +683,7 @@ async def test_scholar_snapshot_exposes_fetch_coverage_and_keeps_it_on_resume(
     class _MappedPageProvider:
         name = "mapped"
 
-        async def search_page(
-            self, query, *, constraints, max_results, timeout_s, cursor
-        ):
+        async def search_page(self, query, *, constraints, max_results, timeout_s, cursor):
             del constraints, timeout_s, cursor
             return ProviderSearchPage(
                 hits=tuple(pages[query][:max_results]), search_reach="complete"
@@ -625,6 +770,8 @@ async def test_scholar_snapshot_exposes_fetch_coverage_and_keeps_it_on_resume(
     assert first_invocation.remaining_unique_omission_count == 6
     assert first_invocation.failed_fetch_count == 1
     assert first_invocation.duplicate_candidate_hit_count == 3
+    assert "source_fetch_failed_candidates" in snapshot.uncertainty_notes
+    assert snapshot.claim_supports[0].metadata["source_coverage_status"] == "partial"
     assert [
         (
             page.query_node_id,
@@ -637,15 +784,69 @@ async def test_scholar_snapshot_exposes_fetch_coverage_and_keeps_it_on_resume(
     serialized_snapshot = snapshot.model_dump(mode="json", exclude_none=True)
     assert serialized_snapshot["fetch_coverage_invocations"][0]["started_fetch_count"] == 24
     assert (
-        serialized_snapshot["fetch_coverage_invocations"][0][
-            "remaining_unique_omission_count"
-        ]
-        == 6
+        serialized_snapshot["fetch_coverage_invocations"][0]["remaining_unique_omission_count"] == 6
     )
     tampered_snapshot = copy.deepcopy(serialized_snapshot)
     tampered_snapshot["fetch_coverage_invocations"][0]["started_fetch_count"] = 23
     with pytest.raises(ValidationError):
         WebEvidenceBundle.model_validate(tampered_snapshot)
+
+    forged_green_snapshot = copy.deepcopy(serialized_snapshot)
+    forged_green_snapshot["partial"] = False
+    forged_green_snapshot["search_reach"] = "complete"
+    forged_green_snapshot["uncertainty_notes"] = [
+        note
+        for note in forged_green_snapshot["uncertainty_notes"]
+        if note
+        not in {
+            "source_fetch_omitted_search_candidates",
+            "source_fetch_failed_candidates",
+            "source_fetch_failed_without_retrieval",
+        }
+    ]
+    for support in forged_green_snapshot["claim_supports"]:
+        support["metadata"]["support_status"] = "supported"
+        support["metadata"].pop("source_coverage_status", None)
+        support["uncertainty_note"] = None
+    with pytest.raises(ValidationError):
+        WebEvidenceBundle.model_validate(forged_green_snapshot)
+
+    ambiguous_snapshot = copy.deepcopy(serialized_snapshot)
+    for support in ambiguous_snapshot["claim_supports"]:
+        support["metadata"].pop("support_status", None)
+    with pytest.raises(ValidationError):
+        WebEvidenceBundle.model_validate(ambiguous_snapshot)
+
+    forged_unquantified_snapshot = copy.deepcopy(forged_green_snapshot)
+    forged_unquantified_snapshot["fetch_coverage_history_status"] = "prior_invocations_unquantified"
+    forged_unquantified_snapshot["fetch_coverage_invocations"] = []
+    with pytest.raises(ValidationError):
+        WebEvidenceBundle.model_validate(forged_unquantified_snapshot)
+
+    legacy_snapshot = copy.deepcopy(serialized_snapshot)
+    legacy_snapshot["schema_version"] = "1.2"
+    legacy_snapshot.pop("fetch_coverage_history_status")
+    legacy_snapshot.pop("fetch_coverage_invocations")
+    legacy_snapshot["partial"] = False
+    legacy_snapshot["search_reach"] = "complete"
+    legacy_snapshot["uncertainty_notes"] = [
+        note
+        for note in legacy_snapshot["uncertainty_notes"]
+        if not note.startswith("source_fetch_")
+    ]
+    for support in legacy_snapshot["claim_supports"]:
+        support["metadata"]["support_status"] = "supported"
+        support["metadata"].pop("source_coverage_status", None)
+        support["uncertainty_note"] = None
+    legacy_bundle = WebEvidenceBundle.model_validate(legacy_snapshot)
+    upgraded_legacy_bundle = legacy_bundle._validated_schema_1_3_candidate()
+    assert upgraded_legacy_bundle.partial
+    assert upgraded_legacy_bundle.search_reach == "partial"
+    assert upgraded_legacy_bundle.fetch_coverage_history_status == "prior_invocations_unquantified"
+    assert upgraded_legacy_bundle.claim_supports[0].metadata["support_status"] == "limited"
+    assert "source_fetch_prior_invocations_unquantified" in (
+        upgraded_legacy_bundle.claim_supports[0].uncertainty_note or ""
+    )
 
     assert status.checkpoint_artifact_id is not None
     resumed_job_id = await service.resume(
@@ -1874,6 +2075,13 @@ async def test_legacy_v1_bundle_resume_projects_errors_without_rewriting_old_cas
     assert status.result_bundle is not None
     assert status.result_bundle.schema_version == "1.3"
     assert status.result_bundle.fetch_coverage_history_status == "prior_invocations_unquantified"
+    assert status.result_bundle.partial
+    assert status.result_bundle.search_reach == "partial"
+    assert "source_fetch_prior_invocations_unquantified" in status.result_bundle.uncertainty_notes
+    assert (
+        status.result_bundle.uncertainty_notes.count("source_fetch_prior_invocations_unquantified")
+        == 1
+    )
     assert status.result_bundle.fetch_coverage_invocations[0].started_fetch_count == 0
     assert status.result_bundle.query_traces[0].provider_attempts is None
     assert status.result_bundle.query_traces[0].error == "legacy_error_not_established"

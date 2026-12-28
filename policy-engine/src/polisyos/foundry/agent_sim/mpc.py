@@ -147,6 +147,37 @@ class JointProgramEffectCandidate:
     limitation_codes: tuple[str, ...]
 
 
+def _joint_selection_threshold(threshold: float) -> float:
+    """Use one finite host threshold for both direct and persisted selections."""
+
+    if isinstance(threshold, bool) or not isinstance(threshold, (float, int)):
+        raise UncertaintyCompatibilityError("joint_program_effect_selection_threshold_invalid")
+    try:
+        value = float(threshold)
+    except OverflowError as exc:
+        raise UncertaintyCompatibilityError(
+            "joint_program_effect_selection_threshold_invalid"
+        ) from exc
+    if not math.isfinite(value):
+        raise UncertaintyCompatibilityError("joint_program_effect_selection_threshold_invalid")
+    return value
+
+
+def _checked_effect_spread(
+    samples: tuple[float, ...], sample_ids: tuple[str, ...], declared: float
+) -> float:
+    """Recompute the local criterion from all selected outcomes before branching."""
+
+    if len(samples) < 2 or len(samples) != len(sample_ids) or len(set(sample_ids)) != len(samples):
+        raise ValueError("joint_program_effect_selection_joint_draws_mismatch")
+    if any(not math.isfinite(value) for value in samples):
+        raise ValueError("joint_program_effect_selection_joint_value_not_finite")
+    observed = max(samples) - min(samples)
+    if not math.isfinite(observed) or observed != declared:
+        raise ValueError("joint_program_effect_selection_spread_mismatch")
+    return observed
+
+
 class JointProgramEffectSelectionRecord(BaseModel):
     """Persisted limited branch correspondence and one explicit planner criterion."""
 
@@ -220,15 +251,9 @@ class JointProgramEffectSelectionRecord(BaseModel):
             )
         ):
             raise ValueError("joint_program_effect_selection_source_draws_mismatch")
-        if len(self.joint_effect_samples) != len(self.sample_ids):
-            raise ValueError("joint_program_effect_selection_joint_draws_mismatch")
         if any(not math.isfinite(value) for values in self.source_samples for value in values):
             raise ValueError("joint_program_effect_selection_source_value_not_finite")
-        if any(not math.isfinite(value) for value in self.joint_effect_samples):
-            raise ValueError("joint_program_effect_selection_joint_value_not_finite")
-        observed_spread = max(self.joint_effect_samples) - min(self.joint_effect_samples)
-        if not math.isclose(observed_spread, self.joint_effect_spread, rel_tol=0, abs_tol=0):
-            raise ValueError("joint_program_effect_selection_spread_mismatch")
+        _checked_effect_spread(self.joint_effect_samples, self.sample_ids, self.joint_effect_spread)
         bound_consumers = {
             (
                 source.binding.consumer_node_id,
@@ -444,11 +469,7 @@ def persist_joint_program_effect_selection(
     It remains a limited candidate because source sample IDs, RNG seed, shared
     shocks, and executable composer code are not independently established here.
     """
-    if isinstance(threshold, bool) or not isinstance(threshold, (float, int)):
-        raise UncertaintyCompatibilityError("joint_program_effect_selection_threshold_invalid")
-    threshold_value = float(threshold)
-    if not math.isfinite(threshold_value):
-        raise UncertaintyCompatibilityError("joint_program_effect_selection_threshold_invalid")
+    threshold_value = _joint_selection_threshold(threshold)
     candidate = build_joint_program_effect_candidate(handoff, store, composer)
     ordered_sources = _sources_in_composer_input_order(handoff.sources, composer.input_slot_ids)
     composer_identity = (
@@ -565,7 +586,9 @@ class HybridActionDecision(NamedTuple):
     ``signal`` is ``None`` when the provider supplies no value. A non-finite
     numeric value is retained for diagnostics while ``signal_available`` is
     false and MPC remains unselected. The availability and selection flags are
-    arrays so callers can retain them in JAX-compatible traces. This local
+    arrays so callers can retain them in JAX-compatible traces. For joint inputs,
+    the branch compares original host values. The displayed float32 signal may
+    round to the threshold even when the exact spread exceeds it. This local
     planning signal is not a world-model uncertainty estimate, calibration
     result, or authorization for a policy.
     """
@@ -681,6 +704,13 @@ class HybridPlanner:
         )
         if configured_providers > 1:
             raise ValueError("hybrid_planner_signal_providers_are_mutually_exclusive")
+        if (
+            self.joint_candidate_provider is not None
+            or self.joint_selection_record_provider is not None
+        ):
+            object.__setattr__(
+                self, "mpc_threshold", _joint_selection_threshold(self.mpc_threshold)
+            )
 
     def _resolve_signal(self, state: Any, agent_idx: int) -> float | jax.Array | None:
         """Resolve a local planner signal, preserving unknown candidates as absent."""
@@ -698,7 +728,11 @@ class HybridPlanner:
             return record.joint_effect_spread
         if self.joint_candidate_provider is not None:
             candidate = self.joint_candidate_provider(state, agent_idx)
-            return None if candidate is None else candidate.joint_effect_spread
+            if candidate is None:
+                return None
+            return _checked_effect_spread(
+                candidate.joint_effect_samples, candidate.sample_ids, candidate.joint_effect_spread
+            )
         if self.mpc_signal_provider is not None:
             return self.mpc_signal_provider(state, agent_idx)
         return None
@@ -729,7 +763,11 @@ class HybridPlanner:
                 jnp.asarray(False),
             )
 
-        if self.joint_selection_record_provider is not None:
+        joint_signal = (
+            self.joint_selection_record_provider is not None
+            or self.joint_candidate_provider is not None
+        )
+        if joint_signal:
             magnitude = abs(raw_signal)
             if magnitude > _FLOAT32_MAX_FINITE or (
                 magnitude > 0 and magnitude <= _FLOAT32_HALF_MIN_SUBNORMAL
@@ -740,9 +778,9 @@ class HybridPlanner:
         if signal.shape != ():
             raise ValueError("mpc_signal_provider must return a scalar or None")
         signal_available = jnp.isfinite(signal)
-        if self.joint_selection_record_provider is not None:
-            # Evaluate the saved strict inequality before rounding either operand
-            # to the device dtype. Two distinct doubles can map to the same float32.
+        if joint_signal:
+            # A direct candidate and its reopened record share a host-side
+            # criterion. Distinct doubles can map to the same device float32.
             should_use_mpc = signal_available & jnp.asarray(raw_signal > self.mpc_threshold)
         else:
             should_use_mpc = signal_available & (

@@ -683,11 +683,62 @@ def test_hybrid_planner_reopens_branch_bound_selection_and_uses_its_threshold(
     ).get_action_decision(simple_state, 0, jax.random.PRNGKey(21))
     assert bool(near_decision.mpc_selected) is near_record.criterion_passed
 
+    # The immediate handoff and a reopened selection must make the same
+    # strict comparison before either value is rounded for the device.
+    direct = build_joint_program_effect_candidate(aligned_handoff, aligned_store, composer)
+    for threshold, expected in ((near_threshold, True), (8.0, False)):
+        immediate = HybridPlanner(
+            actor_critic=actor_critic,
+            mpc_planner=mpc_planner,
+            mpc_threshold=threshold,
+            joint_candidate_provider=lambda _state, _agent_idx: direct,
+        ).get_action_decision(simple_state, 0, jax.random.PRNGKey(21))
+        assert bool(immediate.mpc_selected) is expected
+        if expected:
+            assert jnp.array_equal(immediate.action, near_decision.action)
+
+    for invalid in (True, float("nan"), 10**400):
+        with pytest.raises(UncertaintyCompatibilityError, match="selection_threshold_invalid"):
+            HybridPlanner(
+                actor_critic=actor_critic,
+                mpc_planner=mpc_planner,
+                mpc_threshold=invalid,
+                joint_candidate_provider=lambda _state, _agent_idx: direct,
+            )
+        with pytest.raises(UncertaintyCompatibilityError, match="selection_threshold_invalid"):
+            persist_joint_program_effect_selection(
+                aligned_store, aligned_handoff, composer, threshold=invalid
+            )
+
+    for altered in (
+        replace(direct, sample_ids=(direct.sample_ids[0], direct.sample_ids[0])),
+        replace(direct, joint_effect_spread=0.0),
+        replace(direct, joint_effect_samples=direct.joint_effect_samples[:-1]),
+        replace(direct, joint_effect_samples=(0.0, float("nan"))),
+    ):
+        with pytest.raises(ValueError, match="joint_program_effect_selection_"):
+            HybridPlanner(
+                actor_critic=actor_critic,
+                mpc_planner=mpc_planner,
+                mpc_threshold=near_threshold,
+                joint_candidate_provider=lambda _state, _agent_idx, item=altered: item,
+            ).get_action_decision(simple_state, 0, jax.random.PRNGKey(21))
+
     for spread, threshold in ((1e40, 1e39), (1e-50, 5e-51)):
         extreme_composer = replace(
             composer,
             compose=lambda values, result=spread: result if values[1] == 4.0 else 0.0,
         )
+        extreme_candidate = build_joint_program_effect_candidate(
+            aligned_handoff, aligned_store, extreme_composer
+        )
+        with pytest.raises(ValueError, match="signal_outside_float32_range"):
+            HybridPlanner(
+                actor_critic=actor_critic,
+                mpc_planner=mpc_planner,
+                mpc_threshold=threshold,
+                joint_candidate_provider=lambda _state, _agent_idx, item=extreme_candidate: item,
+            ).get_action_decision(simple_state, 0, jax.random.PRNGKey(21))
         extreme_ref = persist_joint_program_effect_selection(
             aligned_store, aligned_handoff, extreme_composer, threshold=threshold
         )

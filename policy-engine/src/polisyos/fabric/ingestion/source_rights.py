@@ -18,6 +18,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validato
 
 from polisyos.core.artifacts import ArtifactRef
 from polisyos.core.canon import to_canonical_bytes
+from polisyos.core.security import assert_not_owner_delivery_reentry
 from polisyos.fabric.security.access_control import (
     AccessAuditEvent,
     DataClassification,
@@ -370,6 +371,7 @@ class SourceRightsJournal:
         self, limits: Mapping[tuple[str, str], frozenset[str]]
     ) -> Iterator[None]:
         """Persist and hold the immutable organization source ceiling through enrollment."""
+        assert_not_owner_delivery_reentry()
         canonical = self._canonical_source_limits(limits)
         with self._installation_lock, self._write() as db:
             row = db.execute(
@@ -386,6 +388,7 @@ class SourceRightsJournal:
 
     @contextmanager
     def _write(self) -> Iterator[sqlite3.Connection]:
+        assert_not_owner_delivery_reentry()
         with closing(sqlite3.connect(self._path, timeout=5, check_same_thread=False)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             yield db
@@ -747,27 +750,149 @@ class SourceRightsJournal:
         request: SourceUseRequest,
         effects: tuple[SourceEffect, ...],
     ) -> Iterator[SourceRightsHead]:
-        """Validate signed source/request/effect identity and hold the currentness lock."""
+        """Hold and recheck exact signed rights through the protected effect."""
         head: SourceRightsHead | None = None
         try:
             with self._write() as db:
                 head = self._head(db, request.grant_id)
                 head = self._require_current_head(db, head)
-                grant = head.grant
-                if not grant.recipient.matches(scope):
-                    raise SourceAccessRefusal("source_grant_recipient_mismatch")
-                if any(
-                    getattr(request, field) != getattr(grant, field)
-                    for field in SourceUseRequest.model_fields
-                ):
-                    raise SourceAccessRefusal("source_grant_request_mismatch")
-                if not effects or not set(effects).issubset(grant.effects):
-                    raise SourceAccessRefusal("source_grant_effect_forbidden")
+                self._validate_request_head(scope, request, effects, head)
                 yield head
+                head = self._revalidate_admitted_request(
+                    db,
+                    scope,
+                    request,
+                    effects,
+                    admitted=head,
+                )
         except SourceAccessRefusal as exc:
             self.audit(scope, request, effects=effects, refusal=exc.reason, head=head)
             raise
         self.audit(scope, request, effects=effects, head=head)
+
+    @staticmethod
+    def _validate_request_head(
+        scope: AccessScope,
+        request: SourceUseRequest,
+        effects: tuple[SourceEffect, ...],
+        head: SourceRightsHead,
+    ) -> None:
+        grant = head.grant
+        if not grant.recipient.matches(scope):
+            raise SourceAccessRefusal("source_grant_recipient_mismatch")
+        if any(
+            getattr(request, field) != getattr(grant, field)
+            for field in SourceUseRequest.model_fields
+        ):
+            raise SourceAccessRefusal("source_grant_request_mismatch")
+        if not effects or not set(effects).issubset(grant.effects):
+            raise SourceAccessRefusal("source_grant_effect_forbidden")
+
+    def _revalidate_admitted_request(
+        self,
+        db: sqlite3.Connection,
+        scope: AccessScope,
+        request: SourceUseRequest,
+        effects: tuple[SourceEffect, ...],
+        *,
+        admitted: SourceRightsHead,
+    ) -> SourceRightsHead:
+        """Require the exact grant to remain current through its protected effect."""
+        head = self._require_current_head(db, self._head(db, request.grant_id))
+        self._validate_request_head(scope, request, effects, head)
+        if head.current_event_sha256 != admitted.current_event_sha256:
+            raise SourceAccessRefusal("source_grant_changed_during_effect")
+        return head
+
+    @contextmanager
+    def admit_many(
+        self,
+        scope: AccessScope,
+        requests: tuple[SourceUseRequest, ...],
+        effects: tuple[SourceEffect, ...],
+    ) -> Iterator[tuple[SourceRightsHead, ...]]:
+        """Hold exact rights for every source through one composed effect.
+
+        A single journal transaction prevents revocation of any member while
+        the receiver produces its result. No partial admission is returned.
+        """
+        with self._hold_requests(scope, requests, effects) as heads:
+            yield heads
+
+    @contextmanager
+    def hold_release_projection(
+        self,
+        scope: AccessScope,
+        requests: tuple[SourceUseRequest, ...],
+        *,
+        grant_events: tuple[str, ...],
+    ) -> Iterator[tuple[SourceRightsHead | None, ...]]:
+        """Resolve public read paths together. None means no access to this source.
+
+        Only a verified revocation of the exact grant allows scoped withholding.
+        Binding, identity, time and audience errors still fail the entire read.
+        This is not an admission for a composed effect or for publication.
+        """
+        if len(requests) != len(grant_events) or any(r.audience != "public" for r in requests):
+            raise SourceAccessRefusal("source_grant_request_mismatch")
+        with self._hold_requests(
+            scope, requests, ("read", "release"), projection_events=grant_events
+        ) as heads:
+            yield tuple(head if head.status == "current" else None for head in heads)
+
+    @contextmanager
+    def _hold_requests(
+        self,
+        scope: AccessScope,
+        requests: tuple[SourceUseRequest, ...],
+        effects: tuple[SourceEffect, ...],
+        *,
+        projection_events: tuple[str, ...] | None = None,
+    ) -> Iterator[tuple[SourceRightsHead, ...]]:
+        if not requests:
+            raise SourceAccessRefusal("source_grant_request_missing")
+        heads: list[SourceRightsHead] = []
+        request = requests[0]
+        head: SourceRightsHead | None = None
+        try:
+            with self._write() as db:
+                for index, request in enumerate(requests):
+                    # A failed lookup must never inherit the prior row's provenance.
+                    head = None
+                    head = self._head(db, request.grant_id)
+                    if projection_events is not None and (
+                        head.grant_event_sha256 != projection_events[index]
+                    ):
+                        raise SourceAccessRefusal("source_binding_integrity_mismatch")
+                    if projection_events is None or head.status != "revoked":
+                        head = self._require_current_head(db, head)
+                    self._validate_request_head(scope, request, effects, head)
+                    heads.append(head)
+                yield tuple(heads)
+                # A transaction excludes journal changes, but wall-clock expiry
+                # can still occur while the protected effect is being produced.
+                for request, admitted in zip(requests, heads, strict=True):
+                    if projection_events is not None and admitted.status == "revoked":
+                        continue
+                    head = admitted
+                    head = self._revalidate_admitted_request(
+                        db,
+                        scope,
+                        request,
+                        effects,
+                        admitted=admitted,
+                    )
+        except SourceAccessRefusal as exc:
+            self.audit(scope, request, effects=effects, refusal=exc.reason, head=head)
+            raise
+        for request, head in zip(requests, heads, strict=True):
+            self.audit(
+                scope,
+                request,
+                effects=effects,
+                head=head,
+                refusal="source_grant_revoked" if head.status == "revoked" else "",
+            )
 
     def bind_artifacts(
         self,

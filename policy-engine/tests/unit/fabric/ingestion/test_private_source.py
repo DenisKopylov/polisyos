@@ -7,13 +7,17 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
+from typing import Any
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+import polisyos.fabric.ingestion.source_rights as source_rights_module
 from polisyos.core.artifacts import FileSystemCAS, load_core_json_artifact
 from polisyos.core.canon import to_canonical_bytes
 from polisyos.core.security import AccessScope, PIIAccessLevel, PolicyOSRole
+from polisyos.fabric.connectors.base import ConnectionHandle
+from polisyos.fabric.connectors.sources.file_tabular import FileTabularConnector
 from polisyos.fabric.ingestion.private_source import PrivateSourceLocation, PrivateSourceService
 from polisyos.fabric.ingestion.source_rights import (
     SignedSourceUseGrant,
@@ -27,6 +31,7 @@ from polisyos.fabric.ingestion.source_rights import (
     SourceUseRequest,
     SourceUseRevocation,
 )
+from polisyos.ir.connectors import FetchRequest, FetchResult
 
 TENANT_A = "00000000-0000-0000-0000-000000000011"
 TENANT_B = "00000000-0000-0000-0000-000000000022"
@@ -207,3 +212,100 @@ async def test_stock_file_to_effect_bound_snapshot(
     audit = rights_path.with_suffix(".access.jsonl").read_text()
     assert "source_grant_effect_forbidden" in audit and "source_grant_revoked" in audit
     assert "forbidden-canary" not in audit and str(approved) not in audit
+
+
+@pytest.mark.asyncio
+async def test_private_source_expiry_during_actual_read_prevents_persistence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    holder = SourceHolder(issuer_id="holder", tenant_id=TENANT_B, cell_id="holder-cell")
+    recipient = SourceRecipient(tenant_id=TENANT_A, cell_id="recipient-cell", subject="effective:A")
+    scope = AccessScope(
+        tenant_id=TENANT_A,
+        cell_id=recipient.cell_id,
+        principal_type="user",
+        user_sub=recipient.subject,
+        roles=frozenset({PolicyOSRole.VIEWER}),
+        max_pii_tier=PIIAccessLevel.HIGH,
+        mfa_verified=True,
+    )
+    payload = b"period,measure\n2024-01-01,50\n"
+    now = datetime.now(UTC)
+    request = SourceUseRequest(
+        grant_id="expires-during-read",
+        source_id="holder-dataset",
+        source_sha256="sha256:" + sha256(payload).hexdigest(),
+        purpose="analysis",
+        audience="research",
+        window=SourceDateWindow(start=date(2024, 1, 1), end=date(2024, 12, 31)),
+    )
+    grant = SourceUseGrant(
+        **request.model_dump(mode="python"),
+        holder=holder,
+        recipient=recipient,
+        effects=("discover", "read", "store", "derive", "release"),
+        rights_revision=1,
+        legal_profile="local-training",
+        storage_profile="selected-folder",
+        issued_at=now - timedelta(minutes=1),
+        effective_at=now - timedelta(seconds=30),
+        expires_at=now + timedelta(minutes=5),
+    )
+    signer = Ed25519PrivateKey.generate()
+    rights = SourceRightsJournal(
+        tmp_path / "rights.sqlite3",
+        holder_keys={holder: signer.public_key().public_bytes_raw()},
+    )
+    rights.issue(
+        SignedSourceUseGrant(
+            grant=grant,
+            signature=signer.sign(grant.signature_payload()).hex(),
+        )
+    )
+    approved = tmp_path / "holder"
+    approved.mkdir()
+    (approved / "closed.csv").write_bytes(payload)
+    location = PrivateSourceLocation(
+        approved_folder=approved,
+        relative_file=Path("closed.csv"),
+        holder=holder,
+        source_id=request.source_id,
+        storage_profile=grant.storage_profile,
+        date_column="period",
+        value_column="measure",
+    )
+    service = PrivateSourceService(rights, [location])
+    cas_root = tmp_path / "recipient-cas"
+    store = FileSystemCAS(
+        cas_root,
+        tenant_id=TENANT_A,
+        cell_id=recipient.cell_id,
+        ownership_enforced=True,
+    )
+    files_before = {path.relative_to(cas_root) for path in cas_root.rglob("*") if path.is_file()}
+
+    class ControlledDatetime(datetime):
+        current = datetime.now(UTC)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.current
+
+    monkeypatch.setattr(source_rights_module, "datetime", ControlledDatetime)
+    original_fetch = FileTabularConnector.fetch
+
+    async def expire_after_fetch(
+        self: FileTabularConnector,
+        handle: ConnectionHandle,
+        fetch_request: FetchRequest,
+    ) -> FetchResult[Any]:
+        result = await original_fetch(self, handle, fetch_request)
+        ControlledDatetime.current = grant.expires_at + timedelta(seconds=1)
+        return result
+
+    monkeypatch.setattr(FileTabularConnector, "fetch", expire_after_fetch)
+    with pytest.raises(SourceAccessRefusal, match="source_grant_expired"):
+        await service.materialize(scope, request, store=store)
+
+    files_after = {path.relative_to(cas_root) for path in cas_root.rglob("*") if path.is_file()}
+    assert files_after == files_before

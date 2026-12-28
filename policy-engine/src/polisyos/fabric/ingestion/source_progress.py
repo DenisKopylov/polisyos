@@ -13,13 +13,19 @@ A live provider needs its own independently admitted source-owner reader.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, fields, replace
+import os
+import sqlite3
+import tempfile
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlparse
 
-from pydantic import TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from polisyos.core.artifacts import load_core_json_artifact
 from polisyos.core.artifacts.manifest import ArtifactRef, SchemaInfo, artifact_ref_identity_key
@@ -27,6 +33,12 @@ from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.canon import CanonSpec, content_hash, to_canonical_bytes
 from polisyos.core.contracts.fabric import EvidenceBundle, EvidenceBundleRef
 from polisyos.core.contracts.provenance import RelationType
+from polisyos.core.resources import (
+    ResourceReservationError,
+    WorkReservation,
+    WorkResourceProfile,
+    reserve_work,
+)
 from polisyos.fabric.connectors.contracts.source_contract import (
     SourceContract,
     SourceProgressContract,
@@ -45,7 +57,283 @@ if TYPE_CHECKING:
 
 _WITNESS_KIND = "fabric.source_progress_witness"
 _WITNESS_SCHEMA = "fabric.FiniteSourceProgressWitness"
-_MAX_FINITE_FIXTURE_BYTES = 8 * 1024 * 1024
+_SOURCE_PROGRESS_RESOURCE_SCHEMA = "fabric.source_progress_resource_profile.v1"
+_DEFAULT_FINITE_FIXTURE_BYTES = 8 * 1024 * 1024
+# Compatibility for the managed owner module; runtime readers use their selected profile.
+_MAX_FINITE_FIXTURE_BYTES = _DEFAULT_FINITE_FIXTURE_BYTES
+
+
+class SourceProgressResourceProfile(BaseModel):
+    """Versioned host-selected limits for finite owner proof work.
+
+    The profile governs resource admission only. It does not establish source
+    completeness, source rights or provider authority.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: str = _SOURCE_PROGRESS_RESOURCE_SCHEMA
+    profile_id: str = "finite_source_default"
+    version: str = "1"
+    max_fixture_bytes: int = Field(default=_DEFAULT_FINITE_FIXTURE_BYTES, ge=1)
+    max_history_rows: int = Field(default=200_000, ge=1)
+    max_snapshots: int = Field(default=10_000, ge=1)
+    max_spill_bytes: int = Field(default=64 * 1024 * 1024, ge=16 * 1024)
+    external_index_memory_bytes: int = Field(default=1024 * 1024, ge=64 * 1024)
+    max_working_memory_bytes: int = Field(default=256 * 1024 * 1024, ge=1024 * 1024)
+
+    @model_validator(mode="after")
+    def _validate_profile(self) -> SourceProgressResourceProfile:
+        if self.schema_version != _SOURCE_PROGRESS_RESOURCE_SCHEMA:
+            raise ValueError("source_progress_resource_profile_schema_unsupported")
+        if not self.profile_id or self.profile_id != self.profile_id.strip():
+            raise ValueError("source_progress_resource_profile_id_invalid")
+        if not self.version or self.version != self.version.strip():
+            raise ValueError("source_progress_resource_profile_version_invalid")
+        if self.max_history_rows < 1 or self.max_spill_bytes < 16 * 1024:
+            raise ValueError("source_progress_resource_profile_bound_invalid")
+        if self.external_index_memory_bytes > self.max_working_memory_bytes:
+            raise ValueError("source_progress_resource_profile_memory_invalid")
+        if self.max_fixture_bytes * 16 > self.max_working_memory_bytes:
+            raise ValueError("source_progress_resource_profile_fixture_memory_invalid")
+        return self
+
+
+class _HeldSourceWorkReservation:
+    """Keep estimated frame capacity leased until its retained rows are released."""
+
+    def __init__(self, reservation: WorkReservation) -> None:
+        self._reservation = reservation
+
+    def __del__(self) -> None:
+        with suppress(Exception):
+            self._reservation.release()
+
+
+@contextmanager
+def _external_index(
+    profile: SourceProgressResourceProfile, spill_directory: Path | None
+) -> Iterator[sqlite3.Connection]:
+    """Run an exact key join in a bounded temporary SQLite index."""
+
+    resource = WorkResourceProfile(
+        owner="fabric.source_progress",
+        work_unit="bounded_external_key_join",
+        memory_bytes_per_unit=profile.external_index_memory_bytes,
+        memory_capacity_bytes=profile.max_working_memory_bytes,
+        memory_estimate_source="source_progress_profile_sqlite_cache.v1",
+        capacity_source=f"{profile.profile_id}@{profile.version}",
+    )
+    try:
+        reservation = reserve_work(profile=resource, requested_units=1)
+    except ResourceReservationError as exc:
+        raise ValueError("source_progress_external_memory_unavailable") from exc
+    try:
+        with tempfile.TemporaryDirectory(
+            prefix="polisyos-source-progress-",
+            dir=str(spill_directory) if spill_directory is not None else None,
+        ) as temporary:
+            database_path = Path(temporary) / "index.sqlite"
+            connection = sqlite3.connect(database_path)
+            try:
+                connection.execute("PRAGMA page_size=4096")
+                connection.execute("PRAGMA journal_mode=OFF")
+                connection.execute("PRAGMA synchronous=OFF")
+                connection.execute("PRAGMA temp_store=MEMORY")
+                connection.execute(
+                    f"PRAGMA cache_size=-{max(64, profile.external_index_memory_bytes // 1024)}"
+                )
+                max_pages = max(4, profile.max_spill_bytes // 4096)
+                connection.execute(f"PRAGMA max_page_count={max_pages}")
+                yield connection
+                connection.commit()
+                if database_path.stat().st_size > profile.max_spill_bytes:
+                    raise ValueError("source_progress_external_spill_budget_exhausted")
+            except sqlite3.Error as exc:
+                detail = str(exc).lower()
+                reason = (
+                    "source_progress_external_spill_budget_exhausted"
+                    if "full" in detail or "disk" in detail
+                    else "source_progress_external_join_failed"
+                )
+                raise ValueError(reason) from exc
+            finally:
+                connection.close()
+    finally:
+        reservation.release()
+
+
+def _normalized_row(
+    row: Mapping[str, Any],
+    *,
+    data_fields: frozenset[str],
+    transport_fields: frozenset[str],
+    allow_transport: bool,
+) -> dict[str, Any]:
+    """Remove only the transport fields explicitly bound by the owner."""
+
+    present_transport = set(row) & transport_fields
+    if present_transport and not allow_transport:
+        raise ValueError("source owner data contains transport-only fields")
+    unknown = set(row) - data_fields - (transport_fields if allow_transport else frozenset())
+    if unknown:
+        raise ValueError("source row contains undeclared fields")
+    return {name: value for name, value in row.items() if name not in present_transport}
+
+
+def _same_row_multiset(
+    expected_rows: list[Mapping[str, Any]],
+    actual_rows: list[Mapping[str, Any]],
+    *,
+    profile: SourceProgressResourceProfile,
+    spill_directory: Path | None,
+    data_fields: frozenset[str],
+    transport_fields: frozenset[str],
+) -> bool:
+    """Compare exact canonical row multiplicities without holding sorted copies."""
+
+    with _external_index(profile, spill_directory) as connection:
+        connection.execute(
+            "CREATE TABLE row_counts (payload BLOB PRIMARY KEY, expected INTEGER, actual INTEGER)"
+        )
+        for row in expected_rows:
+            normalized = _normalized_row(
+                row,
+                data_fields=data_fields,
+                transport_fields=transport_fields,
+                allow_transport=False,
+            )
+            payload = _bytes(normalized)
+            connection.execute(
+                "INSERT INTO row_counts(payload, expected, actual) VALUES(?, 1, 0) "
+                "ON CONFLICT(payload) DO UPDATE SET expected=expected+1",
+                (payload,),
+            )
+        for row in actual_rows:
+            normalized = _normalized_row(
+                row,
+                data_fields=data_fields,
+                transport_fields=transport_fields,
+                allow_transport=True,
+            )
+            payload = _bytes(normalized)
+            connection.execute(
+                "INSERT INTO row_counts(payload, expected, actual) VALUES(?, 0, 1) "
+                "ON CONFLICT(payload) DO UPDATE SET actual=actual+1",
+                (payload,),
+            )
+        return (
+            connection.execute(
+                "SELECT 1 FROM row_counts WHERE expected != actual LIMIT 1"
+            ).fetchone()
+            is None
+        )
+
+
+def _owner_key_table(
+    connection: sqlite3.Connection,
+    *,
+    name: str,
+    rows: tuple[Mapping[str, Any], ...] | list[Mapping[str, Any]],
+    key_fields: tuple[str, ...],
+    data_fields: frozenset[str],
+    transport_fields: frozenset[str],
+) -> None:
+    connection.execute(f"CREATE TABLE {name} (key BLOB PRIMARY KEY, payload BLOB NOT NULL)")
+    for row in rows:
+        normalized = _normalized_row(
+            row,
+            data_fields=data_fields,
+            transport_fields=transport_fields,
+            allow_transport=False,
+        )
+        key = _key(normalized, key_fields).encode("utf-8")
+        try:
+            connection.execute(
+                f"INSERT INTO {name}(key, payload) VALUES(?, ?)",
+                (key, _bytes(normalized)),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise ValueError("source event/version key is duplicated") from exc
+
+
+def _require_append_only_rows(
+    rows: list[Mapping[str, Any]],
+    prior_rows: tuple[Mapping[str, Any], ...],
+    *,
+    key_fields: tuple[str, ...],
+    data_fields: frozenset[str],
+    transport_fields: frozenset[str],
+    profile: SourceProgressResourceProfile,
+    spill_directory: Path | None,
+) -> None:
+    """Reconcile one history boundary with its predecessor in bounded storage."""
+
+    with _external_index(profile, spill_directory) as connection:
+        _owner_key_table(
+            connection,
+            name="current_rows",
+            rows=rows,
+            key_fields=key_fields,
+            data_fields=data_fields,
+            transport_fields=transport_fields,
+        )
+        for row in prior_rows:
+            normalized = _normalized_row(
+                row,
+                data_fields=data_fields,
+                transport_fields=transport_fields,
+                allow_transport=False,
+            )
+            key = _key(normalized, key_fields).encode("utf-8")
+            payload = _bytes(normalized)
+            selected = connection.execute(
+                "SELECT payload FROM current_rows WHERE key=?", (key,)
+            ).fetchone()
+            if selected is None or selected[0] != payload:
+                raise ValueError("finite owner is not append-only event/version history")
+
+
+def _rows_not_in_prior(
+    rows: tuple[Mapping[str, Any], ...] | list[Mapping[str, Any]],
+    prior_rows: tuple[Mapping[str, Any], ...],
+    *,
+    key_fields: tuple[str, ...],
+    data_fields: frozenset[str],
+    transport_fields: frozenset[str],
+    profile: SourceProgressResourceProfile,
+    spill_directory: Path | None,
+) -> list[dict[str, Any]]:
+    """Return rows whose owner keys were absent from the preceding snapshot."""
+
+    with _external_index(profile, spill_directory) as connection:
+        connection.execute("CREATE TABLE prior_keys (key BLOB PRIMARY KEY)")
+        for row in prior_rows:
+            normalized = _normalized_row(
+                row,
+                data_fields=data_fields,
+                transport_fields=transport_fields,
+                allow_transport=False,
+            )
+            connection.execute(
+                "INSERT INTO prior_keys(key) VALUES(?)",
+                (_key(normalized, key_fields).encode("utf-8"),),
+            )
+        result = []
+        for row in rows:
+            normalized = _normalized_row(
+                row,
+                data_fields=data_fields,
+                transport_fields=transport_fields,
+                allow_transport=False,
+            )
+            key = _key(normalized, key_fields).encode("utf-8")
+            if (
+                connection.execute("SELECT 1 FROM prior_keys WHERE key=?", (key,)).fetchone()
+                is None
+            ):
+                result.append(row)
+        return result
 
 
 class SourceProgressAdmissionError(FetchError):
@@ -65,6 +353,34 @@ def _bytes(value: object) -> bytes:
     return to_canonical_bytes(value, spec=CanonSpec(forbid_floats=False))
 
 
+def _freeze_json_value(value: object) -> object:
+    """Make nested source rows immutable while preserving canonical JSON shape."""
+    if isinstance(value, dict):
+        return MappingProxyType({key: _freeze_json_value(item) for key, item in value.items()})
+    if isinstance(value, list):
+        return tuple(_freeze_json_value(item) for item in value)
+    return value
+
+
+def _thaw_json_value(value: object) -> object:
+    """Return ordinary JSON containers for downstream artifact consumers."""
+    if isinstance(value, Mapping):
+        return {key: _thaw_json_value(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return [_thaw_json_value(item) for item in value]
+    return value
+
+
+def _iter_jsonl_lines(raw: bytes) -> Iterator[bytes]:
+    """Yield JSONL records without constructing a second full line list."""
+    from io import BytesIO
+
+    with BytesIO(raw) as stream:
+        for line in stream:
+            if line.strip():
+                yield line
+
+
 def _rows(payload: object) -> list[dict[str, Any]]:
     if not isinstance(payload, list) or any(not isinstance(row, dict) for row in payload):
         from polisyos.fabric.data_plane.tabular import payload_to_dataframe
@@ -78,11 +394,7 @@ def _rows(payload: object) -> list[dict[str, Any]]:
     return [dict(row) for row in payload]
 
 
-def _row_set(rows: list[dict[str, Any]]) -> list[bytes]:
-    return sorted(_bytes(row) for row in rows)
-
-
-def _key(row: dict[str, Any], fields: tuple[str, ...]) -> str:
+def _key(row: Mapping[str, Any], fields: tuple[str, ...]) -> str:
     values = []
     for name in fields:
         value = row.get(name)
@@ -112,7 +424,7 @@ def _restore_fetch_request(payload: object) -> FetchRequest:
 @dataclass(frozen=True)
 class _FiniteSnapshot:
     version: DataVersion
-    rows: tuple[dict[str, Any], ...]
+    rows: tuple[Mapping[str, Any], ...]
 
 
 @dataclass(frozen=True)
@@ -121,19 +433,29 @@ class ReconciledSourceFrame:
 
     reader: FiniteSourceProgressReader
     fixture_hash: str
-    fixture_payload: dict[str, Any]
+    fixture_payload: Mapping[str, Any]
     fixture_bytes: bytes
     snapshots: tuple[_FiniteSnapshot, ...]
     current_index: int
+    resource_profile: SourceProgressResourceProfile
     tenant_id: str | None
-    transport_identity: dict[str, str] | None = None
+    transport_payload_verified: bool = True
+    _memory_reservation: _HeldSourceWorkReservation | None = field(
+        default=None, repr=False, compare=False
+    )
+    _transport_identity: Mapping[str, str] | None = field(default=None, repr=False)
     transport_bytes_hash: str | None = None
-    transport_bytes: bytes | None = None
+    transport_bytes: bytes | None = field(default=None, repr=False, compare=False)
 
     @property
     def extension(self) -> SourceProgressContract:
         """Return the separately versioned, source-bound role contract."""
         return self.reader.extension
+
+    @property
+    def transport_identity(self) -> dict[str, str] | None:
+        """Return a defensive copy of the bound physical transport identity."""
+        return dict(self._transport_identity) if self._transport_identity is not None else None
 
     @property
     def current(self) -> _FiniteSnapshot:
@@ -178,48 +500,130 @@ class ReconciledSourceFrame:
             raise ValueError("actual partition differs from the source-owned partition")
         path = self._local_transport_path(config)
         with path.open("rb") as stream:
-            raw = stream.read(_MAX_FINITE_FIXTURE_BYTES + 1)
-        if len(raw) > _MAX_FINITE_FIXTURE_BYTES:
-            raise ValueError("actual replay transport exceeds the finite admission bound")
+            raw = stream.read(self.resource_profile.max_fixture_bytes + 1)
+        if len(raw) > self.resource_profile.max_fixture_bytes:
+            raise ValueError("actual replay transport exceeds its selected resource profile")
         self._validate_transport_bytes(raw)
         stat = path.stat()
         return replace(
             self,
-            transport_identity={
-                "kind": self.extension.transport_kind,
-                "path": str(path),
-                "device": str(stat.st_dev),
-                "inode": str(stat.st_ino),
-                "connection_scope": config.cache_scope_fingerprint,
-                "partition_key": partition_key,
-            },
+            _transport_identity=MappingProxyType(
+                {
+                    "kind": self.extension.transport_kind,
+                    "path": str(path),
+                    "device": str(stat.st_dev),
+                    "inode": str(stat.st_ino),
+                    "connection_scope": config.cache_scope_fingerprint,
+                    "partition_key": partition_key,
+                }
+            ),
             transport_bytes_hash=content_hash(raw),
             transport_bytes=raw,
         )
 
     def _validate_transport_bytes(self, raw: bytes) -> None:
-        if len(raw) > _MAX_FINITE_FIXTURE_BYTES:
-            raise ValueError("actual replay transport exceeds the finite admission bound")
+        if len(raw) > self.resource_profile.max_fixture_bytes:
+            raise ValueError("actual replay transport exceeds its selected resource profile")
         if self.extension.transport_kind == "finite_history_file":
-            if raw != self.fixture_bytes:
+            if content_hash(raw) != self.fixture_hash:
                 raise ValueError("actual history replay differs from the frozen source")
             return
-        # Enumerate ALL physical events. Identity-only scope permits physical
-        # redelivery annotations, never omitted logical keys in either direction.
-        rows = [
-            json.loads(line, object_pairs_hook=_json_object)
-            for line in raw.splitlines()
-            if line.strip()
-        ]
         roles = self.extension.event_fields + self.extension.version_fields
-        actual_keys: set[str] = set()
-        for row in rows:
-            if not isinstance(row, dict):
-                raise ValueError("actual JSONL transport contains a non-object event")
-            self._validate_key_schema(row)
-            actual_keys.add(_key(row, roles))
-        if actual_keys != {_key(row, roles) for row in self.current.rows}:
-            raise ValueError("actual whole JSONL source differs from the owner universe")
+        schema = self.extension.bind(self.reader.source_contract)
+
+        data_fields = frozenset(schema.field_names())
+        transport_fields = frozenset(self.extension.transport_fields)
+        with _external_index(self.resource_profile, self.reader.spill_directory) as connection:
+            _owner_key_table(
+                connection,
+                name="owner_rows",
+                rows=self.current.rows,
+                key_fields=roles,
+                data_fields=data_fields,
+                transport_fields=transport_fields,
+            )
+            connection.execute("CREATE TABLE seen (key BLOB PRIMARY KEY, payload BLOB NOT NULL)")
+            for line in _iter_jsonl_lines(raw):
+                row = json.loads(line, object_pairs_hook=_json_object)
+                if not isinstance(row, dict):
+                    raise ValueError("actual JSONL transport contains a non-object event")
+                self._validate_key_schema(row)
+                normalized = _normalized_row(
+                    row,
+                    data_fields=data_fields,
+                    transport_fields=transport_fields,
+                    allow_transport=True,
+                )
+                key = _key(normalized, roles).encode("utf-8")
+                payload = _bytes(normalized)
+                owner = connection.execute(
+                    "SELECT payload FROM owner_rows WHERE key=?", (key,)
+                ).fetchone()
+                if owner is None or owner[0] != payload:
+                    raise ValueError("actual JSONL source row differs from owner content")
+                previous = connection.execute(
+                    "SELECT payload FROM seen WHERE key=?", (key,)
+                ).fetchone()
+                if previous is not None and previous[0] != payload:
+                    raise ValueError("actual JSONL redelivery changed source content")
+                connection.execute(
+                    "INSERT OR IGNORE INTO seen(key, payload) VALUES(?, ?)", (key, payload)
+                )
+            if (
+                connection.execute(
+                    "SELECT 1 FROM owner_rows o LEFT JOIN seen s ON s.key=o.key "
+                    "WHERE s.key IS NULL LIMIT 1"
+                ).fetchone()
+                is not None
+            ):
+                raise ValueError("actual whole JSONL source differs from owner history")
+
+    def _validate_transport_identity_only(self, raw: bytes) -> None:
+        """Reopen a legacy stream witness while preserving its weaker claim."""
+
+        if len(raw) > self.resource_profile.max_fixture_bytes:
+            raise ValueError("actual replay transport exceeds its selected resource profile")
+        if self.extension.transport_kind == "finite_history_file":
+            if content_hash(raw) != self.fixture_hash:
+                raise ValueError("actual history replay differs from the frozen source")
+            return
+        roles = self.extension.event_fields + self.extension.version_fields
+        schema = self.extension.bind(self.reader.source_contract)
+        from polisyos.fabric.data_plane.schema_rows import field_value_violation
+
+        with _external_index(self.resource_profile, self.reader.spill_directory) as connection:
+            connection.execute("CREATE TABLE owner_keys (key BLOB PRIMARY KEY)")
+            for row in self.current.rows:
+                connection.execute(
+                    "INSERT INTO owner_keys(key) VALUES(?)",
+                    (_key(row, roles).encode("utf-8"),),
+                )
+            connection.execute("CREATE TABLE seen_keys (key BLOB PRIMARY KEY)")
+            for line in _iter_jsonl_lines(raw):
+                row = json.loads(line, object_pairs_hook=_json_object)
+                if not isinstance(row, dict):
+                    raise ValueError("actual JSONL transport contains a non-object event")
+                if any(
+                    field_value_violation(row.get(field.name), field) is not None
+                    for field in schema.fields
+                    if field.name in roles
+                ):
+                    raise ValueError("actual source event/version violates its owned schema")
+                key = _key(row, roles).encode("utf-8")
+                if (
+                    connection.execute("SELECT 1 FROM owner_keys WHERE key=?", (key,)).fetchone()
+                    is None
+                ):
+                    raise ValueError("legacy JSONL identity is absent from the source owner")
+                connection.execute("INSERT OR IGNORE INTO seen_keys(key) VALUES(?)", (key,))
+            if (
+                connection.execute(
+                    "SELECT 1 FROM owner_keys o LEFT JOIN seen_keys s ON s.key=o.key "
+                    "WHERE s.key IS NULL LIMIT 1"
+                ).fetchone()
+                is not None
+            ):
+                raise ValueError("legacy JSONL transport omitted an owner identity")
 
     def assert_transport_current(self) -> None:
         """Require the bound physical source at every protected admission."""
@@ -228,9 +632,9 @@ class ReconciledSourceFrame:
         path = self.reader.transport_path
         stat = path.stat()
         with path.open("rb") as stream:
-            raw = stream.read(_MAX_FINITE_FIXTURE_BYTES + 1)
+            raw = stream.read(self.resource_profile.max_fixture_bytes + 1)
         if (
-            len(raw) > _MAX_FINITE_FIXTURE_BYTES
+            len(raw) > self.resource_profile.max_fixture_bytes
             or str(path) != self.transport_identity["path"]
             or str(stat.st_dev) != self.transport_identity["device"]
             or str(stat.st_ino) != self.transport_identity["inode"]
@@ -252,21 +656,21 @@ class ReconciledSourceFrame:
             raise ValueError("actual handle differs from the admitted source transport")
         self.assert_current()
         self.assert_transport_current()
-        rows = [dict(row) for row in self.current.rows]
+        rows = [_thaw_json_value(row) for row in self.current.rows]
         if request.incremental_since is not None:
             prior = self.snapshot_for(request.incremental_since.value)
             if request.incremental_since.strategy != prior.version.strategy:
                 raise ValueError("request predecessor strategy differs from actual source")
-            previous_keys = {
-                _key(row, self.extension.event_fields + self.extension.version_fields)
-                for row in prior.rows
-            }
-            rows = [
-                row
-                for row in rows
-                if _key(row, self.extension.event_fields + self.extension.version_fields)
-                not in previous_keys
-            ]
+            schema = self.extension.bind(self.reader.source_contract)
+            rows = _rows_not_in_prior(
+                rows,
+                prior.rows,
+                key_fields=self.extension.event_fields + self.extension.version_fields,
+                data_fields=frozenset(schema.field_names()),
+                transport_fields=frozenset(self.extension.transport_fields),
+                profile=self.resource_profile,
+                spill_directory=self.reader.spill_directory,
+            )
         return FetchResult(
             data=rows,
             row_count=len(rows),
@@ -291,6 +695,11 @@ class ReconciledSourceFrame:
             "predicate_class": "recomputed",
             "transport": self.transport_identity,
             "transport_sha256": self.transport_bytes_hash,
+            "transport_payload_status": (
+                "verified_source_content"
+                if self.transport_payload_verified
+                else "identity_only_not_source_content"
+            ),
             "source_witness_ref": witness_ref.model_dump(mode="json"),
             "production_currentness": "not_established",
             "external_source_rights": "not_established",
@@ -343,22 +752,28 @@ class ReconciledSourceFrame:
                     or self.snapshots.index(previous) > self.current_index
                 ):
                     raise ValueError("request predecessor differs from the owner history")
-                previous_keys = {
-                    _key(row, self.extension.event_fields + self.extension.version_fields)
-                    for row in previous.rows
-                }
-                expected_rows = [
-                    row
-                    for row in current.rows
-                    if _key(row, self.extension.event_fields + self.extension.version_fields)
-                    not in previous_keys
-                ]
+                schema = self.extension.bind(self.reader.source_contract)
+                expected_rows = _rows_not_in_prior(
+                    current.rows,
+                    previous.rows,
+                    key_fields=self.extension.event_fields + self.extension.version_fields,
+                    data_fields=frozenset(schema.field_names()),
+                    transport_fields=frozenset(self.extension.transport_fields),
+                    profile=self.resource_profile,
+                    spill_directory=self.reader.spill_directory,
+                )
             actual_rows = _rows(result.data)
-            if result.row_count != len(actual_rows) or _row_set(actual_rows) != _row_set(
-                expected_rows
+            schema = self.extension.bind(self.reader.source_contract)
+            if result.row_count != len(actual_rows) or not _same_row_multiset(
+                expected_rows,
+                actual_rows,
+                profile=self.resource_profile,
+                spill_directory=self.reader.spill_directory,
+                data_fields=frozenset(schema.field_names()),
+                transport_fields=frozenset(self.extension.transport_fields),
             ):
                 raise ValueError("actual source rows differ from the complete owner view")
-            materialized_rows = [dict(row) for row in current.rows]
+            materialized_rows = [_thaw_json_value(row) for row in current.rows]
             return result.model_copy(
                 update={
                     "data": materialized_rows,
@@ -382,6 +797,7 @@ class ReconciledSourceFrame:
         """Verify all rows of a persisted full source contribution."""
         expected = self.snapshot_for(version) if version is not None else self.current
         actual = _rows(result.data)
+        schema = self.extension.bind(self.reader.source_contract)
         if (
             result.version.strategy != expected.version.strategy
             or result.version.value != expected.version.value
@@ -389,7 +805,14 @@ class ReconciledSourceFrame:
             or result.schema_id != self.extension.schema_id
             or result.schema_version != self.extension.schema_version_bound
             or result.row_count != len(actual)
-            or _row_set(actual) != _row_set(list(expected.rows))
+            or not _same_row_multiset(
+                list(expected.rows),
+                actual,
+                profile=self.resource_profile,
+                spill_directory=self.reader.spill_directory,
+                data_fields=frozenset(schema.field_names()),
+                transport_fields=frozenset(self.extension.transport_fields),
+            )
         ):
             raise ValueError("persisted source contribution differs from the owner view")
 
@@ -406,22 +829,47 @@ class ReconciledSourceFrame:
             raise ValueError("actual source event/version violates its owned schema")
 
     def admit_stream_rows(self, rows: list[object]) -> None:
-        """Resolve event/version membership against the complete actual owner view.
+        """Resolve stream identity and source payload against the owner view.
 
-        This admits identity only. Non-key payload remains candidate data;
-        equal source event/version keys are redeliveries even when transport
-        annotations differ. No payload-truth authority is inferred here.
+        Redeliveries may differ in declared transport fields. All source data
+        fields must match the owner row; unknown fields remain visible as a
+        refusal instead of being silently discarded.
         """
         self.assert_current()
         self.assert_transport_current()
+        if not self.transport_payload_verified:
+            raise ValueError("source transport history establishes identity only")
         fields = self.extension.event_fields + self.extension.version_fields
-        owner_keys = {_key(row, fields) for row in self.current.rows}
-        for row in rows:
-            if not isinstance(row, dict):
-                raise ValueError("stream source identity is not an object")
-            self._validate_key_schema(row)
-            if _key(row, fields) not in owner_keys:
-                raise ValueError("stream event/version is absent from the source owner")
+        schema = self.extension.bind(self.reader.source_contract)
+        data_fields = frozenset(schema.field_names())
+        transport_fields = frozenset(self.extension.transport_fields)
+        with _external_index(self.resource_profile, self.reader.spill_directory) as connection:
+            _owner_key_table(
+                connection,
+                name="owner_rows",
+                rows=self.current.rows,
+                key_fields=fields,
+                data_fields=data_fields,
+                transport_fields=transport_fields,
+            )
+            for row in rows:
+                if not isinstance(row, dict):
+                    raise ValueError("stream source identity is not an object")
+                self._validate_key_schema(row)
+                normalized = _normalized_row(
+                    row,
+                    data_fields=data_fields,
+                    transport_fields=transport_fields,
+                    allow_transport=True,
+                )
+                actual_key = _key(normalized, fields).encode("utf-8")
+                expected = connection.execute(
+                    "SELECT payload FROM owner_rows WHERE key=?", (actual_key,)
+                ).fetchone()
+                if expected is None:
+                    raise ValueError("stream event/version is absent from the source owner")
+                if expected[0] != _bytes(normalized):
+                    raise ValueError("stream row payload differs from the source owner")
 
     def _load_retained_witness(
         self, store: ArtifactStore, witness_ref: ArtifactRef
@@ -436,8 +884,7 @@ class ReconciledSourceFrame:
                 or old.transport_identity != self.transport_identity
             ):
                 return None
-            snapshots = old.fixture_payload["snapshots"]
-            if self.fixture_payload["snapshots"][: len(snapshots)] != snapshots:
+            if self.snapshots[: len(old.snapshots)] != old.snapshots:
                 return None
             return old
         except (LookupError, OSError, TypeError, ValueError):
@@ -463,6 +910,12 @@ class ReconciledSourceFrame:
             "tenant_id": self.tenant_id,
             "transport_identity": self.transport_identity,
             "transport_sha256": self.transport_bytes_hash,
+            "transport_payload_status": (
+                "verified_source_content"
+                if self.transport_payload_verified
+                else "identity_only_not_source_content"
+            ),
+            "resource_profile": self.resource_profile.model_dump(mode="json"),
             # The history file is already retained below. JSONL is a separate
             # physical transport: retain its deciding bytes once so a fresh
             # reader can recompute its complete logical key universe.
@@ -517,7 +970,11 @@ class ReconciledSourceFrame:
             ):
                 return None
             old = self._load_retained_witness(store, witness_ref)
-            if old is None or old.current.version.value != cursor.watermark_value:
+            if (
+                old is None
+                or not old.transport_payload_verified
+                or old.current.version.value != cursor.watermark_value
+            ):
                 return None
             actual_request = _restore_fetch_request(proof.get("actual_request"))
             if (
@@ -595,6 +1052,10 @@ class FiniteSourceProgressReader:
     source_root: Path
     source_contract: SourceContract
     extension: SourceProgressContract
+    resource_profile: SourceProgressResourceProfile = field(
+        default_factory=SourceProgressResourceProfile
+    )
+    spill_directory: Path | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         # Revalidate actual model values; a model_construct() or subclass
@@ -609,6 +1070,20 @@ class FiniteSourceProgressReader:
             "extension",
             SourceProgressContract.model_validate(self.extension.model_dump(mode="python")),
         )
+        object.__setattr__(
+            self,
+            "resource_profile",
+            SourceProgressResourceProfile.model_validate(
+                self.resource_profile.model_dump(mode="python")
+            ),
+        )
+        if self.spill_directory is not None:
+            path = self.spill_directory.absolute()
+            info = path.lstat()
+            if path.resolve() != path or not path.is_dir() or path.is_symlink():
+                raise ValueError("source progress spill directory must be a real directory")
+            if info.st_uid != os.getuid():
+                raise ValueError("source progress spill directory is not owned by this user")
 
     @property
     def fixture_path(self) -> Path:
@@ -646,18 +1121,44 @@ class FiniteSourceProgressReader:
     def read_fixture_bytes(self) -> bytes:
         """Bound actual owner bytes before JSON parsing or history materialization."""
         with self.fixture_path.open("rb") as stream:
-            raw = stream.read(_MAX_FINITE_FIXTURE_BYTES + 1)
-        if len(raw) > _MAX_FINITE_FIXTURE_BYTES:
-            raise ValueError("finite source fixture exceeds its 8 MiB admission profile")
+            raw = stream.read(self.resource_profile.max_fixture_bytes + 1)
+        if len(raw) > self.resource_profile.max_fixture_bytes:
+            raise ValueError("finite source fixture exceeds its selected resource profile")
         return raw
 
     def freeze(self, *, tenant_id: str | None) -> ReconciledSourceFrame:
-        """Independently read and enumerate the actual complete finite source."""
+        """Independently read the bounded actual finite source profile."""
         return self._parse_history(self.read_fixture_bytes(), tenant_id=tenant_id)
 
     def _parse_history(self, raw: bytes, *, tenant_id: str | None) -> ReconciledSourceFrame:
-        if len(raw) > _MAX_FINITE_FIXTURE_BYTES:
-            raise ValueError("finite source fixture exceeds its admission profile")
+        if len(raw) > self.resource_profile.max_fixture_bytes:
+            raise ValueError("finite source fixture exceeds its selected resource profile")
+        estimated_memory = max(1024 * 1024, len(raw) * 16)
+        memory_profile = WorkResourceProfile(
+            owner="fabric.source_progress",
+            work_unit="retained_finite_source_frame",
+            memory_bytes_per_unit=estimated_memory,
+            memory_capacity_bytes=self.resource_profile.max_working_memory_bytes,
+            memory_estimate_source="finite_source_fixture_bytes_x16.v1",
+            capacity_source=f"{self.resource_profile.profile_id}@{self.resource_profile.version}",
+        )
+        try:
+            reservation = reserve_work(profile=memory_profile, requested_units=1)
+        except ResourceReservationError as exc:
+            raise ValueError("source_progress_frame_memory_unavailable") from exc
+        try:
+            frame = self._parse_history_reserved(raw, tenant_id=tenant_id)
+        except BaseException:
+            reservation.release()
+            raise
+        object.__setattr__(frame, "_memory_reservation", _HeldSourceWorkReservation(reservation))
+        return frame
+
+    def _parse_history_reserved(
+        self, raw: bytes, *, tenant_id: str | None
+    ) -> ReconciledSourceFrame:
+        if len(raw) > self.resource_profile.max_fixture_bytes:
+            raise ValueError("finite source fixture exceeds its selected resource profile")
         schema = self.extension.bind(self.source_contract)
         from polisyos.fabric.data_plane.schema_rows import field_value_violation
 
@@ -678,9 +1179,14 @@ class FiniteSourceProgressReader:
             or not payload["snapshots"]
         ):
             raise ValueError("finite source owner identity differs")
+        if len(payload["snapshots"]) > self.resource_profile.max_snapshots:
+            raise ValueError("source history exceeds its selected snapshot profile")
         snapshots: list[_FiniteSnapshot] = []
         version_values: set[str] = set()
-        prior_rows: dict[str, bytes] = {}
+        total_rows = 0
+        roles = self.extension.event_fields + self.extension.version_fields
+        data_fields = frozenset(schema.field_names())
+        transport_fields = frozenset(self.extension.transport_fields)
         for snapshot in payload["snapshots"]:
             if not isinstance(snapshot, dict) or set(snapshot) != {"version", "rows"}:
                 raise ValueError("invalid source-owner snapshot")
@@ -711,23 +1217,37 @@ class FiniteSourceProgressReader:
                 raise ValueError("ambiguous source boundary")
             version_values.add(version.value)
             records = _rows(snapshot["rows"])
-            actual_rows: dict[str, bytes] = {}
+            total_rows += len(records)
+            if total_rows > self.resource_profile.max_history_rows:
+                raise ValueError("source history exceeds its selected row profile")
             for row in records:
-                roles = self.extension.event_fields + self.extension.version_fields
                 if any(
                     field_value_violation(row.get(field.name), field) is not None
                     for field in schema.fields
                     if field.name in roles
                 ):
                     raise ValueError("source owner event/version violates its concrete schema")
-                key = _key(row, roles)
-                if key in actual_rows:
-                    raise ValueError("ambiguous source event/version key")
-                actual_rows[key] = _bytes(row)
-            if any(actual_rows.get(key) != value for key, value in prior_rows.items()):
-                raise ValueError("finite owner is not append-only event/version history")
-            prior_rows = actual_rows
-            snapshots.append(_FiniteSnapshot(version, tuple(records)))
+                _normalized_row(
+                    row,
+                    data_fields=data_fields,
+                    transport_fields=transport_fields,
+                    allow_transport=False,
+                )
+            _require_append_only_rows(
+                records,
+                snapshots[-1].rows if snapshots else (),
+                key_fields=roles,
+                data_fields=data_fields,
+                transport_fields=transport_fields,
+                profile=self.resource_profile,
+                spill_directory=self.spill_directory,
+            )
+            snapshots.append(
+                _FiniteSnapshot(
+                    version,
+                    tuple(_freeze_json_value(dict(row)) for row in records),
+                )
+            )
         selected = [
             index
             for index, snapshot in enumerate(snapshots)
@@ -738,10 +1258,11 @@ class FiniteSourceProgressReader:
         return ReconciledSourceFrame(
             reader=self,
             fixture_hash=content_hash(raw),
-            fixture_payload=payload,
+            fixture_payload=cast("Mapping[str, Any]", _freeze_json_value(payload)),
             fixture_bytes=raw,
             snapshots=tuple(snapshots),
             current_index=selected[0],
+            resource_profile=self.resource_profile,
             tenant_id=tenant_id,
         )
 
@@ -798,16 +1319,32 @@ def load_source_progress_witness(
     ):
         raise ValueError("source witness scope is not the bounded replay contract")
     source = SourceContract.model_validate(witness.get("source_contract"))
-    extension = SourceProgressContract.model_validate(witness.get("extension"))
-    if witness.get("extension_content_hash") != extension.content_hash:
+    extension_payload = witness.get("extension")
+    extension = SourceProgressContract.model_validate(extension_payload)
+    legacy_extension = isinstance(extension_payload, dict) and "transport_fields" not in (
+        extension_payload
+    )
+    legacy_identity_only = extension.transport_kind == "jsonl_file" and legacy_extension
+    expected_extension_hash = (
+        content_hash(to_canonical_bytes(extension_payload, spec=CanonSpec(forbid_floats=False)))
+        if legacy_extension
+        else extension.content_hash
+    )
+    if witness.get("extension_content_hash") != expected_extension_hash:
         raise ValueError("source witness extension hash differs from its actual owner")
+    profile_payload = witness.get("resource_profile")
+    profile = (
+        SourceProgressResourceProfile()
+        if profile_payload is None
+        else SourceProgressResourceProfile.model_validate(profile_payload)
+    )
     tenant = witness.get("tenant_id")
     if tenant is not None and not isinstance(tenant, str):
         raise ValueError("source witness tenant is invalid")
     raw = witness.get("source_history_json")
     if not isinstance(raw, str) or content_hash(raw.encode()) != witness.get("fixture_sha256"):
         raise ValueError("source witness history bytes do not match")
-    reader = FiniteSourceProgressReader(Path("."), source, extension)
+    reader = FiniteSourceProgressReader(Path("."), source, extension, resource_profile=profile)
     old = reader._parse_history(raw.encode(), tenant_id=tenant)
     identity = witness.get("transport_identity")
     if (
@@ -828,12 +1365,16 @@ def load_source_progress_witness(
         "transport_sha256"
     ):
         raise ValueError("source witness transport bytes do not match")
-    old._validate_transport_bytes(transport_raw.encode())
+    if legacy_identity_only:
+        old._validate_transport_identity_only(transport_raw.encode())
+    else:
+        old._validate_transport_bytes(transport_raw.encode())
     return replace(
         old,
-        transport_identity=identity,
+        _transport_identity=MappingProxyType(identity),
         transport_bytes_hash=content_hash(transport_raw.encode()),
         transport_bytes=transport_raw.encode(),
+        transport_payload_verified=not legacy_identity_only,
     )
 
 

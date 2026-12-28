@@ -1543,8 +1543,10 @@ def test_run_streaming_windowed_consumes_registered_and_legacy_result_summaries(
     tmp_path: Path,
 ) -> None:
     """Both stream producers feed the same manifest consumer summary."""
+    from datetime import UTC, datetime
     from types import SimpleNamespace
 
+    from polisyos.core.contracts.cursor import CursorState, WatermarkType
     from polisyos.fabric.data_plane import modes as modes_mod
     from polisyos.fabric.data_plane import streaming as streaming_mod
     from polisyos.fabric.data_plane.streaming import StreamDatasetRunResult
@@ -1607,6 +1609,20 @@ def test_run_streaming_windowed_consumes_registered_and_legacy_result_summaries(
             chunks_processed=2,
             quarantined_rows=1,
             final_cursor_ref="registered-cursor",
+            final_cursor=CursorState(
+                cursor_id="registered.stream:events",
+                connector_id=connector_id,
+                dataset_id=dataset_id,
+                watermark_type=WatermarkType.OFFSET,
+                watermark_value="2",
+                created_at=datetime(2026, 1, 1, tzinfo=UTC),
+                metadata={
+                    "pending_event_time_rows": 3,
+                    "event_time_completeness": (
+                        "bounded_lateness_only; source_finality_and_revision_semantics_not_established"
+                    ),
+                },
+            ),
         )
 
     async def _legacy_result(**_kwargs: object) -> modes_mod._LegacyStreamDatasetResult:
@@ -1673,7 +1689,12 @@ def test_run_streaming_windowed_consumes_registered_and_legacy_result_summaries(
     )
 
     assert result.mode_effective == "streaming_windowed"
-    assert result.warnings == ["registered result", "legacy result"]
+    assert result.warnings == [
+        f"{source_namespace('registered.stream', 'events')}: 3 rows remain in open event-time "
+        "windows; source finality and revision semantics are not established",
+        "registered result",
+        "legacy result",
+    ]
     assert len(admitted_windows) == 3
     assert result.cursor_ref == "legacy-cursor"
     assert captured_manifests == [
@@ -1688,7 +1709,21 @@ def test_run_streaming_windowed_consumes_registered_and_legacy_result_summaries(
             "total_rows": 9,
             "total_windows": 3,
             "total_cdc_events": 1,
+            "total_late_quarantine_records": 0,
             "quarantined_rows": 3,
+            "pending_event_time_rows": 3,
+            "event_time_statuses": {
+                source_namespace("registered.stream", "events"): {
+                    "completeness": (
+                        "bounded_lateness_only; source_finality_and_revision_semantics_not_established"
+                    ),
+                    "pending_rows": 3,
+                },
+                source_namespace("legacy.stream", "events"): {
+                    "completeness": "not_established",
+                    "pending_rows": 0,
+                },
+            },
             "source_progress_scopes": {
                 source_namespace("registered.stream", "events"): {
                     "status": "not_established",

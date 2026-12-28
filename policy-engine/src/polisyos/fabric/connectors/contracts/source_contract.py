@@ -688,6 +688,7 @@ class SourceProgressContract(BaseModel):
     dataset_id: str = Field(..., min_length=1)
     event_fields: tuple[str, ...] = Field(..., min_length=1)
     version_fields: tuple[str, ...] = Field(..., min_length=1)
+    transport_fields: tuple[str, ...] = Field(default=())
     version_strategy: Literal["etag", "revision", "timestamp"]
     uniqueness_scope: Literal["source_dataset_partition"] = "source_dataset_partition"
     dedupe_window_seconds: Literal[86400] = 86400
@@ -698,9 +699,11 @@ class SourceProgressContract(BaseModel):
 
     @model_validator(mode="after")
     def _validate_roles(self) -> SourceProgressContract:
-        fields = self.event_fields + self.version_fields
+        fields = self.event_fields + self.version_fields + self.transport_fields
         if any(not field.strip() for field in fields) or len(set(fields)) != len(fields):
-            raise ValueError("event and source-version roles must be nonempty and disjoint")
+            raise ValueError(
+                "event, source-version and transport fields must be nonempty and disjoint"
+            )
         if not self.partition_key.strip():
             raise ValueError("source progress partition must be nonempty")
         if self.transport_kind == "jsonl_file" and not self.transport_fixture_ref:
@@ -734,6 +737,8 @@ class SourceProgressContract(BaseModel):
         names = set(schema.field_names())
         if not set(self.event_fields + self.version_fields).issubset(names):
             raise ValueError("source progress roles are absent from the bound schema")
+        if set(self.transport_fields) & names:
+            raise ValueError("transport-only fields cannot be source data schema fields")
         key_types = {
             SchemaType.STRING,
             SchemaType.INT8,

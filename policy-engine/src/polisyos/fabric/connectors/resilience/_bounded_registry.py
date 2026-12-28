@@ -9,6 +9,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from polisyos.fabric.connectors.types.connector_types import FetchError
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
@@ -19,6 +21,7 @@ def _monotonic() -> float:
 
 _LOCAL_ADMISSION_OWNER = object()
 _LOCAL_RATE_FEEDBACK_OWNER = object()
+_LOCAL_PHYSICAL_ADMISSION_OWNER = object()
 
 
 class BoundedResourceRegistryCapacityError(RuntimeError):
@@ -45,6 +48,16 @@ class RateLimiterFeedbackError(RuntimeError):
         self._owner = _owner
 
 
+class PhysicalAttemptAdmissionError(FetchError):
+    """A physical send was refused before reaching the source."""
+
+    def __init__(
+        self, message: str, connector_id: str | None = None, *, _owner: object | None = None
+    ) -> None:
+        super().__init__(message, connector_id=connector_id)
+        self._owner = _owner
+
+
 def _capacity_refusal(message: str) -> BoundedResourceRegistryCapacityError:
     return BoundedResourceRegistryCapacityError(message, _owner=_LOCAL_ADMISSION_OWNER)
 
@@ -57,11 +70,19 @@ def _rate_limiter_feedback_refusal(message: str) -> RateLimiterFeedbackError:
     return RateLimiterFeedbackError(message, _owner=_LOCAL_RATE_FEEDBACK_OWNER)
 
 
+def _physical_attempt_refusal(message: str, connector_id: str) -> PhysicalAttemptAdmissionError:
+    return PhysicalAttemptAdmissionError(
+        message, connector_id, _owner=_LOCAL_PHYSICAL_ADMISSION_OWNER
+    )
+
+
 def _is_local_admission_error(error: Exception) -> bool:
     if isinstance(error, (BoundedResourceRegistryCapacityError, InvalidRateLimitError)):
         return error._owner is _LOCAL_ADMISSION_OWNER
     if isinstance(error, RateLimiterFeedbackError):
         return error._owner is _LOCAL_RATE_FEEDBACK_OWNER
+    if isinstance(error, PhysicalAttemptAdmissionError):
+        return error._owner is _LOCAL_PHYSICAL_ADMISSION_OWNER
     return False
 
 

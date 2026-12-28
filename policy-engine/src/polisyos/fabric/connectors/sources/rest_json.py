@@ -54,6 +54,7 @@ class RestJsonConnector(GenericRESTConnector):
         | ConnectorCapability.DATE_RANGE_FILTER
         | ConnectorCapability.INCREMENTAL_FETCH
         | ConnectorCapability.RATE_LIMIT_AWARE
+        | ConnectorCapability.STREAMING
     )
 
     metadata: ClassVar[ConnectorMetadataSpec] = ConnectorMetadataSpec(
@@ -69,6 +70,7 @@ class RestJsonConnector(GenericRESTConnector):
             ConnectorCapability.DATE_RANGE_FILTER,
             ConnectorCapability.INCREMENTAL_FETCH,
             ConnectorCapability.RATE_LIMIT_AWARE,
+            ConnectorCapability.STREAMING,
         ),
     )
 

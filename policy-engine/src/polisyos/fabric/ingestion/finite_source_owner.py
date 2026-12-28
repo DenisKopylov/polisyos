@@ -31,10 +31,10 @@ class FiniteSourceOwnerError(ValueError):
     """Refuse an unverified or out-of-scope local source publication or held read."""
 
 
-def _read_bounded(path: Path) -> bytes:
+def _read_bounded(path: Path, *, max_bytes: int = _MAX_FINITE_FIXTURE_BYTES) -> bytes:
     with path.open("rb") as stream:
-        raw = stream.read(_MAX_FINITE_FIXTURE_BYTES + 1)
-    if len(raw) > _MAX_FINITE_FIXTURE_BYTES:
+        raw = stream.read(max_bytes + 1)
+    if len(raw) > max_bytes:
         raise FiniteSourceOwnerError("managed finite source exceeds its admission bound")
     return raw
 
@@ -235,13 +235,21 @@ class FiniteJsonlSourceOwner:
 
     def _read_selected_history(self) -> ReconciledSourceFrame | None:
         return (
-            self._parse_history(_read_bounded(self._history_path))
+            self._parse_history(
+                _read_bounded(
+                    self._history_path,
+                    max_bytes=self.reader.resource_profile.max_fixture_bytes,
+                )
+            )
             if self._history_path.exists()
             else None
         )
 
     def _require_complete_transport(self, frame: ReconciledSourceFrame | None) -> None:
-        if _read_bounded(self._transport_path) != _transport_bytes(frame):
+        if _read_bounded(
+            self._transport_path,
+            max_bytes=self.reader.resource_profile.max_fixture_bytes,
+        ) != _transport_bytes(frame):
             raise FiniteSourceOwnerError(
                 "managed source transport differs from the selected history"
             )
@@ -263,7 +271,12 @@ class FiniteJsonlSourceOwner:
             self._require_owner_scope(initialize=expected_history_sha256 is None)
             selected = self._read_selected_history()
             if self._pending_path.exists():
-                staged = self._parse_history(_read_bounded(self._pending_path))
+                staged = self._parse_history(
+                    _read_bounded(
+                        self._pending_path,
+                        max_bytes=self.reader.resource_profile.max_fixture_bytes,
+                    )
+                )
                 if not _matches_publication(staged, expected_history_sha256, version, row):
                     raise FiniteSourceOwnerError(
                         "interrupted publication differs from the exact retry"
@@ -322,7 +335,14 @@ class FiniteJsonlSourceOwner:
         prior = self._parse_history(prefix) if prefix is not None else None
         prior_transport = _transport_bytes(prior)
         next_transport = _transport_bytes(staged)
-        actual = _read_bounded(self._transport_path)
+        actual = _read_bounded(
+            self._transport_path,
+            max_bytes=self.reader.resource_profile.max_fixture_bytes,
+        )
+        if len(next_transport) > self.reader.resource_profile.max_fixture_bytes:
+            raise FiniteSourceOwnerError(
+                "managed source transport exceeds its selected resource profile"
+            )
         if not actual.startswith(prior_transport) or not next_transport.startswith(actual):
             raise FiniteSourceOwnerError("transport suffix differs from the staged source record")
         _append_fsync(self._transport_path, next_transport[len(actual) :])

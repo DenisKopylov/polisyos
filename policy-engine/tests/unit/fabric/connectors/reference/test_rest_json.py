@@ -281,9 +281,15 @@ async def test_rest_json_fetch_binds_last_modified_source_marker(
         def __init__(self, headers, payload):
             self.headers = headers
             self._payload = payload
+            self.content = self
+
+        async def iter_chunked(self, size):
+            payload = json.dumps({"data": self._payload}).encode("utf-8")
+            for offset in range(0, len(payload), size):
+                yield payload[offset : offset + size]
 
         async def read(self):
-            return json.dumps({"data": self._payload}).encode("utf-8")
+            raise AssertionError("REST must use the bounded chunked reader")
 
         async def __aenter__(self):
             return self

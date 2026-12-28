@@ -65,6 +65,7 @@ def _case(
         event_fields=("event_id",),
         version_fields=("source_version",),
         transport_path=transport,
+        transport_fields=("cursor",),
         version_strategy=VersionStrategy.REVISION,
     )
     return (

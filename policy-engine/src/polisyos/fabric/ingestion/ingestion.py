@@ -1299,11 +1299,21 @@ def run_connectors_ingestion(
         ] = []
         transform_lineage_graphs: list[ProvenanceCoreGraph] = []
         from polisyos.fabric.connectors.cache import CachingConnectorProxy
+        from polisyos.fabric.connectors.reference.rest_json import (
+            GenericRESTConnector,
+            bind_rest_physical_attempt_authorizers,
+        )
+        from polisyos.fabric.ingestion.ingestion_providers import RESTIngestionAttemptBinding
 
         for idx, ds_spec in enumerate(spec.datasets):
             connector_id = ds_spec.connector_id
             dataset_id = ds_spec.dataset_id
             filters = ds_spec.filters or {}
+            rest_binding = resolved_dependencies.rest_attempt_bindings.get(
+                (connector_id, dataset_id)
+            )
+            if rest_binding is not None and type(rest_binding) is not RESTIngestionAttemptBinding:
+                raise TypeError("REST ingestion attempt binding is untyped")
 
             logger.info(
                 "connector_ingestion: fetching dataset %d/%d (%s:%s)",
@@ -1318,46 +1328,51 @@ def run_connectors_ingestion(
                     if _live_acquire_permit is None:
                         connector = resolved_dependencies.registry.get(
                             connector_id,
-                            enable_cache=False,
+                            enable_cache=rest_binding is None,
                         )
                     else:
                         connector = resolved_dependencies.registry.get(
                             connector_id,
-                            enable_cache=False,
+                            enable_cache=rest_binding is None,
                             _require_exact_live_class=True,
                         )
                 else:
                     if _live_acquire_permit is None:
                         connector = resolved_dependencies.registry.get(
                             connector_id,
-                            enable_cache=False,
+                            enable_cache=rest_binding is None,
                             _registration_binding=_registration_binding,
                         )
                     else:
                         connector = resolved_dependencies.registry.get(
                             connector_id,
-                            enable_cache=False,
+                            enable_cache=rest_binding is None,
                             _registration_binding=_registration_binding,
                             _require_exact_live_class=True,
                         )
             else:
                 if _registration_binding is None:
                     if _live_acquire_permit is None:
-                        connector = resolved_dependencies.registry.get(connector_id)
+                        connector = resolved_dependencies.registry.get(
+                            connector_id, enable_cache=rest_binding is None
+                        )
                     else:
                         connector = resolved_dependencies.registry.get(
                             connector_id,
+                            enable_cache=rest_binding is None,
                             _require_exact_live_class=True,
                         )
                 else:
                     if _live_acquire_permit is None:
                         connector = resolved_dependencies.registry.get(
                             connector_id,
+                            enable_cache=rest_binding is None,
                             _registration_binding=_registration_binding,
                         )
                     else:
                         connector = resolved_dependencies.registry.get(
                             connector_id,
+                            enable_cache=rest_binding is None,
                             _registration_binding=_registration_binding,
                             _require_exact_live_class=True,
                         )
@@ -1373,6 +1388,10 @@ def run_connectors_ingestion(
                 selected_connection_config, ConnectionConfig
             ):
                 raise TypeError("connector_ingestion_selected_connection_config_invalid")
+            if rest_binding is not None:
+                if not isinstance(connector, GenericRESTConnector):
+                    raise ValueError("REST ingestion physical owner requires exact REST connector")
+                selected_connection_config = rest_binding.config
 
             filter_tuple = tuple((k, tuple(v)) for k, v in sorted(filters.items()))
             request = FetchRequest(
@@ -1403,7 +1422,22 @@ def run_connectors_ingestion(
             )
             fetch_receipt: CacheFetchReceipt | None = None
             try:
-                if isinstance(connector, CachingConnectorProxy):
+                if rest_binding is not None:
+                    with bind_rest_physical_attempt_authorizers(
+                        rest_binding.data_authorizer,
+                        rest_binding.health_authorizer,
+                    ):
+                        result = _sync_fetch(
+                            resolved_dependencies.registry,
+                            connector_id,
+                            connector,
+                            request,
+                            connection_config=selected_connection_config,
+                            raw_http_response_observer=raw_http_response_observer,
+                            _live_acquire_permit=_live_acquire_permit,
+                            _registration_binding=_registration_binding,
+                        )
+                elif isinstance(connector, CachingConnectorProxy):
                     result, fetch_receipt = _sync_fetch_with_receipt(
                         resolved_dependencies.registry,
                         connector_id,

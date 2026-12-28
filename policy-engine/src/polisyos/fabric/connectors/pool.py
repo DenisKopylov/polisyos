@@ -270,6 +270,7 @@ class ConnectionPool[ConnectorT: SourceConnectorValue[Any]]:
         pool_id: str | None = None,
         circuit_breaker: CircuitBreaker | None = None,
         expected_connector_id: str | None = None,
+        pre_connect: Callable[[ConnectorT], None] | None = None,
     ) -> None:
         """
         Initialize connection pool.
@@ -280,6 +281,7 @@ class ConnectionPool[ConnectorT: SourceConnectorValue[Any]]:
             pool_config: Pool behavior configuration
             pool_id: Optional identifier for logging/metrics
             expected_connector_id: Selected connector owner required for factory results
+            pre_connect: Optional owner validation run before connect and health checks
         """
         self._connector_factory = connector_factory
         self._connection_config = config
@@ -292,6 +294,7 @@ class ConnectionPool[ConnectorT: SourceConnectorValue[Any]]:
             raise ValueError("max_backpressure_signals must be >= 1")
         self._pool_id = pool_id or f"pool-{uuid4().hex[:8]}"
         self._circuit_breaker = circuit_breaker
+        self._pre_connect = pre_connect
         self._expected_connector_id = (
             None
             if expected_connector_id is None
@@ -981,6 +984,8 @@ class ConnectionPool[ConnectorT: SourceConnectorValue[Any]]:
             connector,
             self._expected_connector_id,
         )
+        if self._pre_connect is not None:
+            self._pre_connect(connector)
 
         # The acquiring task owns the actual operation. A child wait_for can
         # hide a cancellation-suppressing connector's late physical handle.
@@ -1018,6 +1023,9 @@ class ConnectionPool[ConnectorT: SourceConnectorValue[Any]]:
             since_check = (datetime.now(UTC) - pooled.last_health_check).total_seconds()
             if since_check < self._config.health_check_interval_seconds:
                 return pooled.consecutive_failures == 0
+
+        if self._pre_connect is not None:
+            self._pre_connect(pooled.connector)
 
         try:
             with self._stats_lock:

@@ -273,6 +273,7 @@ __all__ = [
     "FixedUnitFactorError",
     "FreshnessResult",
     "FreshnessStatus",
+    "GenericRESTConnector",
     "HealthStatus",
     "InvalidationEvent",
     "InvalidationOrchestrator",
@@ -342,6 +343,7 @@ __all__ = [
     "make_schema_hash_provider",
     "normalize_unit_id",
     "normalize_worldbank_records",
+    "require_canonical_rest_page_owner",
     "requires_any_capability",
     # === Capability Utilities ===
     "requires_capability",
@@ -350,6 +352,7 @@ __all__ = [
     "resolve_execution_policy",
     "resolve_fixed_unit_factor",
     "resolve_resilience_config",
+    "rest_connection_scope_fingerprint",
     "validate_connector_governance_metadata",
     # === Validation Helpers ===
     "validate_fetch_result_against_schema",
@@ -381,3 +384,19 @@ def get_registry() -> ConnectorRegistry:
         connector = registry.get("world_bank")
     """
     return _default_connector_registry()
+
+
+def __getattr__(name: str) -> object:
+    """Lazily expose the reference REST connector through the stable facade."""
+    if name not in {
+        "GenericRESTConnector",
+        "require_canonical_rest_page_owner",
+        "rest_connection_scope_fingerprint",
+    }:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from importlib import import_module
+
+    module = import_module("polisyos.fabric.connectors.reference.rest_json")
+    value = getattr(module, name)
+    globals()[name] = value
+    return value

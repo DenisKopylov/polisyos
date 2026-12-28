@@ -7,6 +7,7 @@ import json
 import multiprocessing
 import os
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -26,7 +27,10 @@ from polisyos.fabric.ingestion.partition_capture import (
     capture_verified_partition_source,
     verify_partition_capture_successor,
 )
-from polisyos.fabric.ingestion.source_progress import FiniteSourceProgressReader
+from polisyos.fabric.ingestion.source_progress import (
+    FiniteSourceProgressReader,
+    SourceProgressResourceProfile,
+)
 from polisyos.ir.connectors import DataVersion, VersionStrategy
 from tests._helpers.source_progress import SOURCE_TIME, finite_source_reader
 
@@ -197,6 +201,38 @@ def _capture_and_commit(
             receipt = cursors.load_partition_commit(commit_ref)
             assert receipt.capture_ref == capture_ref
             return capture_ref, commit_ref, attempt.capture_scope_sha256, receipt.attempt.attempt_id
+
+
+def test_managed_owner_uses_selected_profile_for_large_history_and_transport(
+    tmp_path: Path,
+) -> None:
+    reader, connection = _source_owner(tmp_path / "owned-source")
+    profile = SourceProgressResourceProfile(
+        profile_id="owned_finite_large_test",
+        version="test-1",
+        max_fixture_bytes=12 * 1024 * 1024,
+        max_working_memory_bytes=256 * 1024 * 1024,
+    )
+    reader = replace(reader, resource_profile=profile)
+    owner = _owner(reader)
+    row = _row("large", 1, "x" * (9 * 1024 * 1024))
+
+    with _actor(PUBLISHER_SPIFFE_ID):
+        marker = owner.publish_event(
+            expected_history_sha256=None,
+            version=_version(1),
+            row=row,
+        )
+    assert reader.fixture_path.stat().st_size > 8 * 1024 * 1024
+
+    with _actor(CAPTURE_SPIFFE_ID):
+        with owner.hold_current_generation(
+            expected_history_sha256=marker,
+            connection=connection,
+        ) as frame:
+            assert frame.resource_profile == profile
+            assert frame.current.rows[0]["material"] == row["material"]
+            assert frame.transport_payload_verified
 
 
 def _spawn_publish(

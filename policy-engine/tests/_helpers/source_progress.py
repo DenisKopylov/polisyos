@@ -34,6 +34,7 @@ def finite_source_reader(
     event_fields: tuple[str, ...] = ("event_id",),
     version_fields: tuple[str, ...] = ("source_version",),
     transport_path: Path | None = None,
+    transport_fields: tuple[str, ...] = (),
     partition_key: str = "default",
     version_strategy: VersionStrategy = VersionStrategy.ETAG,
     source_time: datetime = SOURCE_TIME,
@@ -119,6 +120,9 @@ def finite_source_reader(
         dataset_id=dataset_id,
         event_fields=event_fields,
         version_fields=version_fields,
+        transport_fields=(
+            tuple(sorted({"_message_id", *transport_fields})) if transport_path is not None else ()
+        ),
         version_strategy=version_strategy.value,
         transport_kind="jsonl_file" if transport_path is not None else "finite_history_file",
         transport_fixture_ref=transport_path.resolve().relative_to(root.resolve()).as_posix()

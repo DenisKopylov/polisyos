@@ -62,6 +62,10 @@ def _chunked_content_reader(value: object) -> _ChunkedContentReader | None:
 DEFAULT_READ_CHUNK_SIZE = 64 * 1024
 
 
+class HTTPBodyLimitExceededError(FetchError):
+    """A response could not fit its selected byte limit."""
+
+
 def _native_bytes(value: bytes) -> bytes:
     if type(value) is bytes:
         return value
@@ -104,6 +108,16 @@ def _response_content_length(response: _HTTPResponse) -> str | None:
     return _validated_content_length(value)
 
 
+def _response_content_encoding(response: _HTTPResponse) -> str | None:
+    getter = getattr(response.headers, "get", None)
+    if not _is_runtime_callable(getter):
+        raise TypeError("HTTP response headers do not expose a callable get method")
+    value = _invoke_runtime_callable(getter, "Content-Encoding")
+    if value is not None and not isinstance(value, str):
+        raise TypeError("HTTP Content-Encoding getter must return str or None")
+    return value.strip().lower() if value else None
+
+
 async def read_bounded_response_body(
     response: _HTTPResponse,
     *,
@@ -112,21 +126,37 @@ async def read_bounded_response_body(
     max_response_bytes: int | None,
     max_decompressed_bytes: int | None,
     chunk_size: int = DEFAULT_READ_CHUNK_SIZE,
+    require_chunked: bool = False,
     before_classification: _BeforeClassification | None = None,
     on_progress: _OnProgress | None = None,
 ) -> bytes:
     """Read an aiohttp-style response body with explicit byte ceilings."""
 
+    if type(chunk_size) is not int or chunk_size < 1:
+        raise ValueError("HTTP read chunk size must be a positive integer")
+    selected_limits = [
+        limit for limit in (max_response_bytes, max_decompressed_bytes) if limit is not None
+    ]
+    if selected_limits:
+        chunk_size = min(chunk_size, max(1, min(selected_limits)))
     content_length = _response_content_length(response)
+    declared_length_limit = max_response_bytes
+    content_encoding = _response_content_encoding(response)
+    if content_encoding in {None, "", "identity"} and max_decompressed_bytes is not None:
+        declared_length_limit = (
+            max_decompressed_bytes
+            if declared_length_limit is None
+            else min(declared_length_limit, max_decompressed_bytes)
+        )
     if (
-        max_response_bytes is not None
+        declared_length_limit is not None
         and content_length is not None
-        and _decimal_content_length_exceeds_limit(content_length, max_response_bytes)
+        and _decimal_content_length_exceeds_limit(content_length, declared_length_limit)
     ):
-        raise FetchError(
+        raise HTTPBodyLimitExceededError(
             message=(
                 "HTTP response body exceeds safe limit "
-                f"(declared Content-Length exceeds {max_response_bytes} bytes)"
+                f"(declared Content-Length exceeds {declared_length_limit} bytes)"
             ),
             connector_id=connector_id,
             request_params={"url": url},
@@ -137,14 +167,14 @@ async def read_bounded_response_body(
     chunked_reader = _chunked_content_reader(content)
     if chunked_reader is not None:
         async for chunk in chunked_reader.iter_chunked(chunk_size):
-            raw.extend(chunk)
             _raise_if_body_limit_exceeded(
-                len(raw),
+                len(raw) + len(chunk),
                 connector_id=connector_id,
                 url=url,
                 max_response_bytes=max_response_bytes,
                 max_decompressed_bytes=max_decompressed_bytes,
             )
+            raw.extend(chunk)
             if on_progress is not None:
                 on_progress(len(raw))
         payload = bytes(raw)
@@ -153,6 +183,12 @@ async def read_bounded_response_body(
         _raise_if_secret_pii_found(payload, connector_id=connector_id, url=url)
         return payload
 
+    if require_chunked:
+        raise FetchError(
+            message="HTTP response has no incrementally bounded body reader",
+            connector_id=connector_id,
+            request_params={"url": url},
+        )
     fallback = await response.read()
     if not isinstance(fallback, bytes):
         raise TypeError("HTTP response read() returned a non-bytes body")
@@ -181,7 +217,7 @@ def _raise_if_body_limit_exceeded(
     max_decompressed_bytes: int | None,
 ) -> None:
     if max_response_bytes is not None and size > max_response_bytes:
-        raise FetchError(
+        raise HTTPBodyLimitExceededError(
             message=(
                 f"HTTP response body exceeds safe limit ({size} > {max_response_bytes} bytes)"
             ),
@@ -189,7 +225,7 @@ def _raise_if_body_limit_exceeded(
             request_params={"url": url},
         )
     if max_decompressed_bytes is not None and size > max_decompressed_bytes:
-        raise FetchError(
+        raise HTTPBodyLimitExceededError(
             message=(
                 f"Decoded HTTP body exceeds safe limit ({size} > {max_decompressed_bytes} bytes)"
             ),
@@ -223,4 +259,4 @@ def _raise_if_secret_pii_found(payload: bytes, *, connector_id: str, url: str) -
         )
 
 
-__all__ = ["DEFAULT_READ_CHUNK_SIZE", "read_bounded_response_body"]
+__all__ = ["DEFAULT_READ_CHUNK_SIZE", "HTTPBodyLimitExceededError", "read_bounded_response_body"]

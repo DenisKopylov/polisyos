@@ -219,15 +219,16 @@ def test_frontier_reads_every_published_source_cut_and_exact_ordered_rows(
 
 
 @pytest.mark.parametrize(
-    ("owner_history", "transport_rows", "reason"),
+    ("owner_history", "transport_rows", "reason", "rejected_at_binding"),
     [
         (
             _HISTORY[:1],
             [_OLD | {"representation_bytes_sha256": "sha256:" + "0" * 64}],
             "owner rows",
+            True,
         ),
-        (_HISTORY[:1], [_OLD, _OLD], "denominator"),
-        (_HISTORY, [_CORRECTED, _OLD], "owner rows"),
+        (_HISTORY[:1], [_OLD, _OLD], "denominator", False),
+        (_HISTORY, [_CORRECTED, _OLD], "owner rows", False),
     ],
 )
 def test_frontier_rejects_jsonl_rows_that_preserve_markers_but_not_owner_rows(
@@ -235,12 +236,18 @@ def test_frontier_rejects_jsonl_rows_that_preserve_markers_but_not_owner_rows(
     owner_history: list[tuple[str, list[dict[str, object]]]],
     transport_rows: list[dict[str, object]],
     reason: str,
+    rejected_at_binding: bool,
 ) -> None:
     reader, connection, _transport = _source_case(
         tmp_path,
         owner_history=owner_history,
         transport_rows=transport_rows,
     )
+    if rejected_at_binding:
+        with pytest.raises(ValueError, match="actual JSONL source row differs from owner content"):
+            resolve_partition_capture_scope(reader=reader, connection=connection)
+        return
+
     cas_root = tmp_path / "cas"
     plan = _plan()
     _advance(

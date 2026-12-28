@@ -18,8 +18,11 @@ from .ingestion import (
 )
 from .ingestion import _build_connector_provenance_graph as build_connector_provenance_graph
 from .ingestion import _canon_scalar as canonicalize_ingestion_scalar
+from .ingestion import _parse_optional_datetime as parse_optional_datetime
 from .ingestion_providers import (
     IngestionDependencies,
+    IngestionStoreBindingError,
+    RESTIngestionAttemptBinding,
     build_filesystem_artifact_store,
     resolve_ingestion_dependencies,
 )
@@ -30,7 +33,9 @@ __all__ = [
     "ConnectorManifestSpec",
     "DatasetFetchSpec",
     "IngestionDependencies",
+    "IngestionStoreBindingError",
     "PreTransformFetchResultSink",
+    "RESTIngestionAttemptBinding",
     "RawFetchResultSink",
     "SourceCollection",
     "SourceCollectionMember",
@@ -41,6 +46,7 @@ __all__ = [
     "load_provenance_graph",
     "load_source_collection",
     "load_source_evidence_bundle",
+    "parse_optional_datetime",
     "resolve_ingestion_dependencies",
     "run_connectors_ingestion",
     "verify_live_ingestion_evidence_profile",

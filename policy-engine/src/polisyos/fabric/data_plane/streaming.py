@@ -245,6 +245,10 @@ class StreamCapacityError(RuntimeError):
         )
 
 
+class StreamLateWindowEventError(RuntimeError):
+    """Refuse to mutate a time window after its event-time frontier closed."""
+
+
 class StreamOwnerConflictError(RuntimeError):
     """Refuse a second owner while the same logical stream is active or closing."""
 
@@ -386,6 +390,7 @@ class StreamDatasetRunResult:
     chunk_refs: list[ArtifactRef] = field(default_factory=list)
     window_refs: list[ArtifactRef] = field(default_factory=list)
     cdc_event_refs: list[ArtifactRef] = field(default_factory=list)
+    late_quarantine_refs: list[ArtifactRef] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     rows_emitted: int = 0
     chunks_processed: int = 0
@@ -513,6 +518,7 @@ class StreamingSourceSession:
         request: FetchRequest,
         partition_key: str = "default",
         registry: ConnectorRegistry | None = None,
+        connector_preflight: Callable[[SourceConnectorValue[Any]], None] | None = None,
     ) -> None:
         """Create a caller-owned session and claim registry scope when provided.
 
@@ -526,6 +532,7 @@ class StreamingSourceSession:
         self.pool = pool
         self.request = request
         self._registry = registry
+        self._connector_preflight = connector_preflight
         self.connector: SourceConnectorValue[Any] | None = None
         self.handle: ConnectionHandle | None = None
         self._generator: AsyncIterator[DataChunk[Any]] | None = None
@@ -570,6 +577,7 @@ class StreamingSourceSession:
         partition_key: str = "default",
         registry: ConnectorRegistry | None = None,
         registry_provider: ConnectorRegistryProvider | None = None,
+        connector_preflight: Callable[[SourceConnectorValue[Any]], None] | None = None,
     ) -> StreamingSourceSession:
         from polisyos.fabric.connectors.registry_core_parts import (
             create_selected_connector,
@@ -593,6 +601,7 @@ class StreamingSourceSession:
             pool_config=PoolConfig(max_size=max(1, int(config.max_connections or 1))),
             pool_id=f"stream-{connector_id}-{dataset_id}",
             expected_connector_id=selected_owner_id,
+            pre_connect=connector_preflight,
         )
         session = cls(
             connector_id=connector_id,
@@ -601,6 +610,7 @@ class StreamingSourceSession:
             request=request or FetchRequest(dataset_id=dataset_id),
             partition_key=partition_key,
             registry=resolved_registry,
+            connector_preflight=connector_preflight,
         )
         try:
             await session.subscribe()
@@ -663,6 +673,8 @@ class StreamingSourceSession:
                     connector, handle = await self.pool.acquire_with_connector()
                     self.connector = connector
                     self.handle = handle
+                    if self._connector_preflight is not None:
+                        self._connector_preflight(connector)
                     if isinstance(connector, _StreamSubscriber):
                         self._subscription = await connector.subscribe_stream(
                             handle,
@@ -984,7 +996,7 @@ class _RowRefEntry:
 class StreamWindowAccumulator:
     """Incremental window accumulator that keeps buffers bounded."""
 
-    _STATE_VERSION = 1
+    _STATE_VERSION = 2
 
     def __init__(
         self,
@@ -992,16 +1004,22 @@ class StreamWindowAccumulator:
         *,
         max_rows: int | None = None,
         max_bytes: int | None = None,
+        allowed_lateness_seconds: int = 0,
     ) -> None:
+        if type(allowed_lateness_seconds) is not int or allowed_lateness_seconds < 0:
+            raise ValueError("allowed_lateness_seconds must be a non-negative integer")
         self.policy = policy
         self._max_rows = max_rows
         self._max_bytes = max_bytes
+        self._allowed_lateness_seconds = allowed_lateness_seconds
+        self._event_time_watermark: datetime | None = None
         self._ordinal = 0
         self._count_buffer: list[dict[str, Any]] = []
         self._sliding_rows: deque[dict[str, Any]] = deque()
         self._rows_since_emit = 0
         self._bucket_key: int | None = None
         self._bucket_rows: list[dict[str, Any]] = []
+        self._time_buckets: dict[int, list[dict[str, Any]]] = {}
         self._session_rows: list[dict[str, Any]] = []
         self._session_start: datetime | None = None
         self._previous_ts: datetime | None = None
@@ -1018,7 +1036,7 @@ class StreamWindowAccumulator:
         for row in rows:
             owned_row = self._own_row(row, ())
             try:
-                assignments.extend(self._add_row(owned_row))
+                assignments.extend(self._advance_from_row(owned_row))
             finally:
                 self._prune_row_refs()
         return assignments
@@ -1041,13 +1059,101 @@ class StreamWindowAccumulator:
         for row in rows:
             owned_row = self._own_row(row, refs)
             try:
-                for assignment in self._add_row(owned_row):
+                for assignment in self._advance_from_row(owned_row):
                     yield _WindowEmission(
                         assignment=assignment,
                         contributor_refs=self._refs_for_assignment(assignment),
                     )
             finally:
                 self._prune_row_refs()
+
+    def _advance_from_row(self, row: dict[str, Any]) -> list[WindowAssignment]:
+        """Advance event-time closure before admitting a timestamped row."""
+        timestamp = self._timestamp(row)
+        if (
+            timestamp is None
+            or self.policy.strategy != WindowStrategy.TUMBLING
+            or self._allowed_lateness_seconds <= 0
+        ):
+            return self._add_row(row)
+
+        frontier = timestamp - timedelta(seconds=self._allowed_lateness_seconds)
+        assignments = self.advance_event_time_watermark(frontier)
+        if self._event_time_watermark is not None and timestamp < self._event_time_watermark:
+            raise StreamLateWindowEventError(
+                "event time is behind the committed tumbling-window watermark"
+            )
+        return [*assignments, *self._add_row(row)]
+
+    def advance_event_time_watermark(self, watermark: datetime) -> list[WindowAssignment]:
+        """Close only time buckets whose end is behind the monotone watermark."""
+        if watermark.tzinfo is None or watermark.utcoffset() != timedelta(0):
+            raise ValueError("stream event-time watermark must be an aware UTC timestamp")
+        prior = self._event_time_watermark
+        if prior is not None and watermark < prior:
+            watermark = prior
+        self._event_time_watermark = watermark
+        if self.policy.strategy != WindowStrategy.TUMBLING:
+            return []
+        bucket_seconds = max(1, int(self.policy.size))
+        closed = [
+            key
+            for key in sorted(self._time_buckets)
+            if (key + 1) * bucket_seconds <= watermark.timestamp()
+        ]
+        assignments: list[WindowAssignment] = []
+        for key in closed:
+            rows = self._time_buckets.pop(key)
+            assignments.append(self._emit_time_bucket(key, rows))
+            self._discard_rows(rows)
+        return assignments
+
+    def restore_event_time_frontier(self, max_event_time: datetime | None) -> None:
+        """Reconcile window closure with the source ordering checkpoint."""
+        expected = (
+            max_event_time - timedelta(seconds=self._allowed_lateness_seconds)
+            if max_event_time is not None and self._allowed_lateness_seconds > 0
+            else None
+        )
+        if self._event_time_watermark is None:
+            self._event_time_watermark = expected
+            if expected is not None:
+                bucket_seconds = max(1, int(self.policy.size))
+                if any(
+                    (key + 1) * bucket_seconds <= expected.timestamp() for key in self._time_buckets
+                ):
+                    raise ValueError("restored event-time bucket is behind its watermark")
+                if (
+                    self._bucket_key is not None
+                    and self._bucket_rows
+                    and ((self._bucket_key + 1) * bucket_seconds <= expected.timestamp())
+                ):
+                    raise ValueError("restored legacy bucket is behind its watermark")
+            return
+        if self._event_time_watermark != expected:
+            raise ValueError("restored event-time frontiers disagree")
+
+    def _emit_time_bucket(self, bucket_key: int, rows: list[dict[str, Any]]) -> WindowAssignment:
+        bucket_seconds = max(1, int(self.policy.size))
+        start_at = datetime.fromtimestamp(bucket_key * bucket_seconds, tz=UTC)
+        end_at = datetime.fromtimestamp((bucket_key + 1) * bucket_seconds, tz=UTC)
+        return WindowAssignment(
+            window_id=f"tumbling:{bucket_key}",
+            strategy=WindowStrategy.TUMBLING,
+            row_count=len(rows),
+            rows=tuple(
+                sorted(
+                    rows,
+                    key=lambda row: (
+                        (self._timestamp(row) or datetime.min.replace(tzinfo=UTC)).isoformat(),
+                        json.dumps(row, sort_keys=True, default=str),
+                    ),
+                )
+            ),
+            start_at=start_at.isoformat(),
+            end_at=end_at.isoformat(),
+            ordinal=self._next_ordinal(),
+        )
 
     def _admit_append(self, row: dict[str, Any]) -> None:
         row_bytes = self._row_bytes(row)
@@ -1071,7 +1177,9 @@ class StreamWindowAccumulator:
         """
         preview = copy(self)
         for name, value in vars(self).items():
-            if isinstance(value, list | dict | deque | set):
+            if name == "_time_buckets":
+                setattr(preview, name, {key: list(rows) for key, rows in value.items()})
+            elif isinstance(value, list | dict | deque | set):
                 setattr(preview, name, copy(value))
         return sum(1 for _ in preview.iter_rows_with_refs(rows, ()))
 
@@ -1087,6 +1195,14 @@ class StreamWindowAccumulator:
             self._discard_rows(self._bucket_rows)
             self._bucket_rows = []
             self._bucket_key = None
+        # A transport EOF does not establish event-source finality. With a
+        # lateness bound, retain the open tail in operator state for a later
+        # resume instead of publishing a window that could still be amended.
+        if strategy == WindowStrategy.TUMBLING and self._allowed_lateness_seconds == 0:
+            for bucket_key, rows in sorted(self._time_buckets.items()):
+                assignments.append(self._emit_time_bucket(bucket_key, rows))
+                self._discard_rows(rows)
+            self._time_buckets.clear()
         if strategy == WindowStrategy.SESSION and self._session_rows:
             assignments.append(self._emit_session_window())
             self._discard_rows(self._session_rows)
@@ -1142,6 +1258,16 @@ class StreamWindowAccumulator:
             "ordinal": self._ordinal,
             "rows_since_emit": self._rows_since_emit,
             "bucket_key": self._bucket_key,
+            "allowed_lateness_seconds": self._allowed_lateness_seconds,
+            "event_time_watermark": (
+                self._event_time_watermark.isoformat()
+                if self._event_time_watermark is not None
+                else None
+            ),
+            "time_buckets": [
+                {"key": key, "rows": [self._row_entry(row) for row in rows]}
+                for key, rows in sorted(self._time_buckets.items())
+            ],
             "session_start": (
                 self._session_start.isoformat() if self._session_start is not None else None
             ),
@@ -1167,10 +1293,16 @@ class StreamWindowAccumulator:
     def restore(self, state: dict[str, Any]) -> None:
         """Restore a committed state or fail closed on an incomplete state."""
         try:
-            if not isinstance(state, dict) or state.get("version") != self._STATE_VERSION:
+            version = state.get("version") if isinstance(state, dict) else None
+            if not isinstance(state, dict) or version not in (1, self._STATE_VERSION):
                 raise ValueError("unsupported stream operator state version")
             if state.get("policy") != self._policy_snapshot():
                 raise ValueError("stream operator policy does not match checkpoint")
+            if (
+                version == self._STATE_VERSION
+                and state.get("allowed_lateness_seconds") != self._allowed_lateness_seconds
+            ):
+                raise ValueError("stream operator allowed lateness differs from checkpoint")
 
             self._row_refs = {}
             self._buffered_bytes = 0
@@ -1186,6 +1318,49 @@ class StreamWindowAccumulator:
             self._count_buffer = self._restore_row_entries(state["count_buffer"])
             self._sliding_rows = deque(self._restore_row_entries(state["sliding_rows"]))
             self._bucket_rows = self._restore_row_entries(state["bucket_rows"])
+            self._time_buckets = {}
+            self._event_time_watermark = None
+            if version == self._STATE_VERSION:
+                raw_buckets = state.get("time_buckets")
+                if not isinstance(raw_buckets, list):
+                    raise TypeError("time_buckets must be a list")
+                for item in raw_buckets:
+                    if not isinstance(item, dict) or type(item.get("key")) is not int:
+                        raise TypeError("invalid time bucket")
+                    key = item["key"]
+                    if key in self._time_buckets:
+                        raise ValueError("duplicate time bucket")
+                    self._time_buckets[key] = self._restore_row_entries(item.get("rows"))
+                self._event_time_watermark = self._parse_state_timestamp(
+                    state.get("event_time_watermark")
+                )
+            elif (
+                self._allowed_lateness_seconds > 0
+                and self.policy.strategy == WindowStrategy.TUMBLING
+                and self._bucket_rows
+            ):
+                if self._bucket_key is None:
+                    raise ValueError("legacy timed bucket is missing its bucket key")
+                self._time_buckets[self._bucket_key] = self._bucket_rows
+                self._bucket_rows = []
+                self._bucket_key = None
+            if self._time_buckets:
+                if (
+                    self.policy.strategy != WindowStrategy.TUMBLING
+                    or self._allowed_lateness_seconds <= 0
+                ):
+                    raise ValueError("time buckets require a late-enabled tumbling policy")
+                bucket_seconds = max(1, int(self.policy.size))
+                for key, rows in self._time_buckets.items():
+                    if not rows:
+                        raise ValueError("time bucket cannot be empty")
+                    for row in rows:
+                        timestamp = self._timestamp(row)
+                        if (
+                            timestamp is None
+                            or floor(timestamp.timestamp() / bucket_seconds) != key
+                        ):
+                            raise ValueError("time bucket row does not match its event-time key")
             self._session_rows = self._restore_row_entries(state["session_rows"])
 
             sliding_time_rows: list[tuple[dict[str, Any], datetime]] = []
@@ -1203,7 +1378,14 @@ class StreamWindowAccumulator:
                     raise ValueError("sliding-time row is missing timestamp")
                 sliding_time_rows.append((row, timestamp))
             self._sliding_time_rows = deque(sliding_time_rows)
-        except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as exc:
+        except (
+            AttributeError,
+            KeyError,
+            TypeError,
+            ValueError,
+            OverflowError,
+            StreamDedupeUnsupported,
+        ) as exc:
             raise ValueError("corrupt stream operator state") from exc
 
     def _policy_snapshot(self) -> dict[str, Any]:
@@ -1306,6 +1488,7 @@ class StreamWindowAccumulator:
         rows: list[dict[str, Any]] = []
         rows.extend(self._count_buffer)
         rows.extend(self._bucket_rows)
+        rows.extend(row for bucket in self._time_buckets.values() for row in bucket)
         rows.extend(self._session_rows)
         rows.extend(self._sliding_rows)
         rows.extend(row for row, _timestamp in self._sliding_time_rows)
@@ -1315,6 +1498,7 @@ class StreamWindowAccumulator:
         return (
             len(self._count_buffer)
             + len(self._bucket_rows)
+            + sum(map(len, self._time_buckets.values()))
             + len(self._session_rows)
             + len(self._sliding_rows)
             + len(self._sliding_time_rows)
@@ -1372,6 +1556,16 @@ class StreamWindowAccumulator:
     ) -> list[WindowAssignment]:
         bucket_seconds = max(1, int(self.policy.size))
         bucket_key = floor(ts.timestamp() / bucket_seconds)
+        if self._allowed_lateness_seconds > 0:
+            if self._event_time_watermark is not None:
+                bucket_end = datetime.fromtimestamp((bucket_key + 1) * bucket_seconds, tz=UTC)
+                if bucket_end <= self._event_time_watermark:
+                    raise StreamLateWindowEventError(
+                        "event time belongs to a closed tumbling window"
+                    )
+            self._admit_append(row)
+            self._time_buckets.setdefault(bucket_key, []).append(row)
+            return []
         if self._bucket_key is None:
             self._bucket_key = bucket_key
         if bucket_key != self._bucket_key and self._bucket_rows:
@@ -1491,17 +1685,7 @@ class StreamWindowAccumulator:
         return [assignment]
 
     def _timestamp(self, row: dict[str, Any]) -> datetime | None:
-        value = (
-            row.get(self.policy.timestamp_field)
-            or row.get("timestamp")
-            or row.get("event_time")
-            or row.get("observed_at")
-        )
-        if value is None:
-            return None
-        if isinstance(value, datetime):
-            return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
-        return parse_datetime_utc(str(value), what="stream event timestamp")
+        return _configured_event_time(row, self.policy.timestamp_field)
 
     def _next_ordinal(self) -> int:
         ordinal = self._ordinal
@@ -1602,8 +1786,46 @@ def _restore_stream_operator_state(
             if max_event_time is not None
             else None
         )
+        accumulator.restore_event_time_frontier(ordering_state.max_event_time)
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
         raise CursorStoreError("corrupt stream operator state") from exc
+
+
+def _restore_late_event_history(
+    result: StreamDatasetRunResult,
+    checkpoint_metadata: object,
+) -> None:
+    """Carry durable late-event decisions forward when a stream resumes."""
+    if not isinstance(checkpoint_metadata, dict):
+        raise CursorStoreError("stream checkpoint metadata is invalid")
+    raw_refs = checkpoint_metadata.get("late_quarantine_refs", [])
+    if not isinstance(raw_refs, list):
+        raise CursorStoreError("late-event quarantine refs are invalid")
+    try:
+        refs = [ArtifactRef.model_validate(value) for value in raw_refs]
+    except (TypeError, ValueError) as exc:
+        raise CursorStoreError("late-event quarantine ref is invalid") from exc
+    if any(
+        ref.kind != "fabric.quarantine_record" or ref.media_type != "application/json"
+        for ref in refs
+    ):
+        raise CursorStoreError("late-event quarantine ref is not a record")
+
+    counters = (
+        ("out_of_order_rows", "out_of_order_rows"),
+        ("late_rows_dropped", "late_rows_dropped"),
+        ("late_rows_quarantined", "late_rows_quarantined"),
+        ("quarantined_rows", "quarantined_rows"),
+    )
+    restored_counts: dict[str, int] = {}
+    for metadata_key, result_field in counters:
+        value = checkpoint_metadata.get(metadata_key, 0)
+        if type(value) is not int or value < 0:
+            raise CursorStoreError("late-event checkpoint count is invalid")
+        restored_counts[result_field] = value
+    result.late_quarantine_refs = refs
+    for name, value in restored_counts.items():
+        setattr(result, name, value)
 
 
 def _empty_stream_operator_state(policy: WindowPolicy) -> dict[str, Any]:
@@ -1646,6 +1868,14 @@ def _stream_checkpoint_metadata(
         "out_of_order_rows": result.out_of_order_rows,
         "late_rows_dropped": result.late_rows_dropped,
         "late_rows_quarantined": result.late_rows_quarantined,
+        "quarantined_rows": result.quarantined_rows,
+        "late_quarantine_refs": [
+            ref.model_dump(mode="json") for ref in result.late_quarantine_refs
+        ],
+        "event_time_completeness": (
+            "bounded_lateness_only; source_finality_and_revision_semantics_not_established"
+        ),
+        "pending_event_time_rows": sum(map(len, accumulator._time_buckets.values())),
         "operator_state_required": True,
         "operator_state": _stream_operator_state(accumulator, ordering_state),
         "frontier_committed": True,
@@ -1655,6 +1885,70 @@ def _stream_checkpoint_metadata(
         ),
         "ingestion_clock_profile": clock_profile,
     }
+
+
+def _preflight_canonical_rest_page_owner(
+    connector: SourceConnectorValue[Any],
+) -> None:
+    """Reject unsupported REST producers before the first data request.
+
+    Only the ingestion pipeline that consumes canonical page evidence supplies
+    this callback. Direct sessions retain their candidate-only connector path.
+    """
+    from polisyos.fabric.connectors.reference.rest_json import (
+        GenericRESTConnector,
+        require_canonical_rest_page_owner,
+    )
+    from polisyos.fabric.connectors.types import FetchError
+
+    if not isinstance(connector, GenericRESTConnector):
+        return
+    try:
+        require_canonical_rest_page_owner(connector)
+    except FetchError as exc:
+        raise StreamDedupeUnsupported(
+            "REST stream owner differs from the canonical page verifier"
+        ) from exc
+
+
+def _stream_rest_page_verifier(
+    session: StreamingSourceSession,
+    checkpoint: StreamCheckpoint | None,
+) -> tuple[Callable[..., Any] | None, Any]:
+    """Bind REST-page checks only to the canonical connector implementation."""
+    from polisyos.fabric.connectors.reference.rest_json import (
+        GenericRESTConnector,
+        RESTPageCheckpoint,
+        require_canonical_rest_page_owner,
+        verify_rest_page_chunk,
+    )
+    from polisyos.fabric.connectors.types import FetchError
+
+    connector = session.connector
+    if not isinstance(connector, GenericRESTConnector):
+        return None, None
+
+    try:
+        require_canonical_rest_page_owner(connector)
+    except FetchError as exc:
+        raise StreamDedupeUnsupported(
+            "REST page integrity cannot admit an overridden stream producer"
+        ) from exc
+
+    previous = None
+    empty_frontier = (
+        checkpoint is not None and checkpoint.metadata.get("frontier_committed") is False
+    )
+    if checkpoint is not None and not empty_frontier and checkpoint.resume_token is not None:
+        try:
+            previous = RESTPageCheckpoint.model_validate_json(checkpoint.resume_token)
+        except (TypeError, ValueError) as exc:
+            raise CursorStoreError("stored REST page checkpoint is invalid") from exc
+        if previous.page_index != checkpoint.offset:
+            raise CursorStoreError("stored REST page checkpoint position differs from cursor")
+    elif checkpoint is not None and not empty_frontier and checkpoint.offset > 0:
+        raise CursorStoreError("stored REST page checkpoint is missing its continuation token")
+    return verify_rest_page_chunk, previous
 
 
 def _stream_cursor_for_checkpoint(
@@ -1689,6 +1983,14 @@ def _stream_cursor_for_checkpoint(
             "out_of_order_rows": result.out_of_order_rows,
             "late_rows_dropped": result.late_rows_dropped,
             "late_rows_quarantined": result.late_rows_quarantined,
+            "quarantined_rows": result.quarantined_rows,
+            "late_quarantine_refs": [
+                ref.model_dump(mode="json") for ref in result.late_quarantine_refs
+            ],
+            "event_time_completeness": (
+                "bounded_lateness_only; source_finality_and_revision_semantics_not_established"
+            ),
+            "pending_event_time_rows": checkpoint.metadata.get("pending_event_time_rows", 0),
             "processing": processing_contract_snapshot(processing_contract),
         },
     )
@@ -2128,14 +2430,16 @@ def _apply_out_of_order_policy(
     *,
     policy: OutOfOrderPolicy,
     state: _StreamOrderingState,
-) -> tuple[list[dict[str, Any]], list[str], int, int, int]:
+    window_strategy: WindowStrategy,
+) -> tuple[list[dict[str, Any]], list[str], int, int, int, list[dict[str, Any]]]:
     if not rows:
-        return [], [], 0, 0, 0
+        return [], [], 0, 0, 0, []
     accepted: list[tuple[dict[str, Any], datetime | None]] = []
     warnings: list[str] = []
     dropped = 0
     quarantined = 0
     out_of_order = 0
+    quarantine_rows: list[dict[str, Any]] = []
 
     for row in rows:
         ts = _row_event_time(row, policy.timestamp_field)
@@ -2157,32 +2461,67 @@ def _apply_out_of_order_policy(
         handling = OutOfOrderHandling(policy.handling)
         action = (
             OutOfOrderHandling(policy.late_event_action)
-            if handling == OutOfOrderHandling.WATERMARK and too_late
+            if too_late and handling in {OutOfOrderHandling.WATERMARK, OutOfOrderHandling.REORDER}
             else handling
         )
+        unsupported_correction = False
+        if action == OutOfOrderHandling.WAIT:
+            action = OutOfOrderHandling.QUARANTINE
+            unsupported_correction = True
+        if action == OutOfOrderHandling.WATERMARK and (
+            too_late or window_strategy != WindowStrategy.TUMBLING
+        ):
+            action = OutOfOrderHandling.QUARANTINE
+            unsupported_correction = True
+        elif action == OutOfOrderHandling.REORDER and window_strategy != WindowStrategy.TUMBLING:
+            # The current runtime cannot revise already emitted session/sliding
+            # windows. Keep the event reviewable rather than admitting it into a
+            # result that would now be only a partial correction.
+            action = OutOfOrderHandling.QUARANTINE
+            unsupported_correction = True
         if action == OutOfOrderHandling.DROP:
             dropped += 1
             warnings.append("out-of-order event dropped")
             continue
         if action == OutOfOrderHandling.QUARANTINE:
             quarantined += 1
-            warnings.append("out-of-order event quarantined")
+            quarantine_rows.append(row)
+            if unsupported_correction:
+                warnings.append(
+                    "late event quarantined: correction is unsupported or outside the "
+                    "configured event-time bound"
+                )
+            else:
+                warnings.append("out-of-order event quarantined")
             continue
         accepted.append((row, ts))
 
     if OutOfOrderHandling(policy.handling) == OutOfOrderHandling.REORDER:
         accepted.sort(key=lambda item: item[1] or datetime.min.replace(tzinfo=UTC))
-    return [row for row, _ts in accepted], warnings, dropped, quarantined, out_of_order
+    return (
+        [row for row, _ts in accepted],
+        warnings,
+        dropped,
+        quarantined,
+        out_of_order,
+        quarantine_rows,
+    )
 
 
 def _row_event_time(row: dict[str, Any], timestamp_field: str) -> datetime | None:
-    value = (
-        row.get(timestamp_field)
-        or row.get("timestamp")
-        or row.get("event_time")
-        or row.get("observed_at")
-    )
+    return _configured_event_time(row, timestamp_field)
+
+
+def _configured_event_time(row: dict[str, Any], timestamp_field: str) -> datetime | None:
+    value = row.get(timestamp_field)
     if value is None:
+        if any(
+            field_name != timestamp_field and row.get(field_name) is not None
+            for field_name in ("timestamp", "event_time", "observed_at")
+        ):
+            raise StreamDedupeUnsupported(
+                f"configured event-time field {timestamp_field!r} is missing"
+            )
         return None
     if isinstance(value, datetime):
         return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
@@ -2351,6 +2690,44 @@ def _admit_restored_operator_state(
                 max_bytes=1,
                 strategy=str(contract.backpressure.strategy),
             )
+    if accumulator.get("version") == StreamWindowAccumulator._STATE_VERSION:
+        time_buckets = accumulator.get("time_buckets")
+        if not isinstance(time_buckets, list):
+            raise ValueError("corrupt stream operator state")
+        for bucket in time_buckets:
+            if (
+                not isinstance(bucket, dict)
+                or type(bucket.get("key")) is not int
+                or not isinstance(bucket.get("rows"), list)
+            ):
+                raise ValueError("corrupt stream operator state")
+            for entry in bucket["rows"]:
+                if not isinstance(entry, dict) or not isinstance(entry.get("row"), dict):
+                    raise ValueError("corrupt stream operator state")
+                rows += 1
+                bytes_size += _estimate_row_bytes(entry["row"])
+                refs.update(
+                    (str(ref.artifact_id), ref.manifest_profile_sha256)
+                    if isinstance(ref, ArtifactRef)
+                    else (ref, None)
+                    for ref in _validate_stream_refs(entry.get("refs"))
+                )
+                _admit_stream_capacity(
+                    stage="restore",
+                    rows=rows,
+                    bytes_size=bytes_size,
+                    max_rows=contract.backpressure.max_buffered_rows,
+                    max_bytes=contract.backpressure.max_buffered_bytes,
+                    strategy=str(contract.backpressure.strategy),
+                )
+                _admit_stream_capacity(
+                    stage="output",
+                    rows=len(refs),
+                    bytes_size=0,
+                    max_rows=options.max_output_refs,
+                    max_bytes=1,
+                    strategy=str(contract.backpressure.strategy),
+                )
 
 
 def _admit_stream_input(payload: object, options: StreamRuntimeOptions) -> tuple[int, int]:
@@ -2451,7 +2828,12 @@ def _admit_output_ref(
     *,
     additional_count: int = 1,
 ) -> None:
-    count = len(result.chunk_refs) + len(result.window_refs) + len(result.cdc_event_refs)
+    count = (
+        len(result.chunk_refs)
+        + len(result.window_refs)
+        + len(result.cdc_event_refs)
+        + len(result.late_quarantine_refs)
+    )
     _admit_stream_capacity(
         stage="output",
         rows=count + additional_count,
@@ -2481,6 +2863,15 @@ async def process_stream_dataset(
     """Process one streamed dataset with checkpoint recovery and bounded buffering."""
     options = runtime_options or StreamRuntimeOptions()
     processing_contract = _effective_processing_contract(options)
+    if (
+        options.window_policy.strategy
+        in {WindowStrategy.TUMBLING, WindowStrategy.SESSION, WindowStrategy.SLIDING}
+        and options.window_policy.timestamp_field
+        != processing_contract.out_of_order.timestamp_field
+    ):
+        raise StreamDedupeUnsupported(
+            "event-order and window timestamp fields must name the same source role"
+        )
     from polisyos.core.security import get_current_tenant_id_or_none
     from polisyos.fabric.ingestion.source_progress import resolve_source_progress_frame
 
@@ -2569,6 +2960,7 @@ async def process_stream_dataset(
         partition_key=options.partition_key,
         registry=registry,
         registry_provider=registry_provider,
+        connector_preflight=_preflight_canonical_rest_page_owner,
     )
     result: StreamDatasetRunResult | None = None
     committed_checkpoint: StreamCheckpoint | None = None
@@ -2600,6 +2992,13 @@ async def process_stream_dataset(
             options.window_policy,
             max_rows=processing_contract.backpressure.max_buffered_rows,
             max_bytes=processing_contract.backpressure.max_buffered_bytes,
+            allowed_lateness_seconds=(
+                processing_contract.out_of_order.max_lateness_seconds
+                if processing_contract.out_of_order.handling
+                in {OutOfOrderHandling.WATERMARK, OutOfOrderHandling.REORDER}
+                and options.window_policy.strategy == WindowStrategy.TUMBLING
+                else 0
+            ),
         )
         ordering_state = _StreamOrderingState()
         dedupe_horizon = _DedupeHorizon(
@@ -2614,6 +3013,12 @@ async def process_stream_dataset(
             connector_id,
             dataset_id,
             partition_key=options.partition_key,
+        )
+        if latest_checkpoint is not None:
+            _restore_late_event_history(result, latest_checkpoint.metadata)
+        rest_page_verifier, previous_rest_page = _stream_rest_page_verifier(
+            session,
+            latest_checkpoint,
         )
         if latest_checkpoint is not None:
             previous_clock_profile = latest_checkpoint.metadata.get("ingestion_clock_profile")
@@ -2772,6 +3177,30 @@ async def process_stream_dataset(
             normalized_payload_bytes: int | None = None
             input_admitted = False
             try:
+                if rest_page_verifier is not None:
+                    from polisyos.fabric.connectors.reference.rest_json import (
+                        GenericRESTConnector,
+                        rest_access_scope_fingerprint,
+                    )
+
+                    if session.handle is None or not isinstance(
+                        session.connector, GenericRESTConnector
+                    ):
+                        raise CursorStoreError(
+                            "canonical REST stream has no selected connection handle"
+                        )
+                    previous_rest_page = rest_page_verifier(
+                        cast("DataChunk[list[dict[str, Any]]]", chunk),
+                        previous=previous_rest_page,
+                        connector_id=session.connector_id,
+                        connection_scope=session.handle.config.cache_scope_fingerprint,
+                        access_scope_fingerprint=rest_access_scope_fingerprint(),
+                        operation_binding_sha256=session.connector.physical_operation_binding(
+                            session.handle,
+                            session.request,
+                        ),
+                        query_key=session.request.query_key,
+                    )
                 if buffered_rows >= processing_contract.backpressure.max_buffered_rows or (
                     buffered_bytes >= processing_contract.backpressure.max_buffered_bytes
                 ):
@@ -2885,16 +3314,73 @@ async def process_stream_dataset(
                 late_dropped,
                 late_quarantined,
                 out_of_order_rows,
+                late_quarantine_rows,
             ) = _apply_out_of_order_policy(
                 clean_rows,
                 policy=processing_contract.out_of_order,
                 state=ordering_state,
+                window_strategy=options.window_policy.strategy,
             )
             result.warnings.extend(order_warnings)
             result.late_rows_dropped += late_dropped
             result.late_rows_quarantined += late_quarantined
             result.out_of_order_rows += out_of_order_rows
             result.quarantined_rows += late_quarantined
+            if late_quarantine_rows:
+                if not _is_indexed_artifact_store(sync_store):
+                    raise TypeError(
+                        "late-event quarantine requires an artifact store with a rooted index"
+                    )
+                _admit_output_ref(result, options)
+                source_inputs = (
+                    (
+                        input_ref_from_artifact_ref(
+                            source_progress_ref,
+                            role="source_progress_witness",
+                        ),
+                    )
+                    if source_progress_ref is not None
+                    else ()
+                )
+                quarantine_ref = persist_quarantine_record(
+                    sync_store,
+                    record=QuarantineRecord.new(
+                        reason="stream_out_of_order_late_event",
+                        severity="P2",
+                        source=f"stream:{connector_id}:{dataset_id}",
+                        schema_version="fabric.StreamLateEvent:1.0",
+                        downstream_impacts=(
+                            "stream_window",
+                            "data_snapshot",
+                            "world.materialize",
+                        ),
+                        context={
+                            "partition_key": options.partition_key,
+                            "handling": processing_contract.out_of_order.handling.value,
+                            "late_event_action": (
+                                processing_contract.out_of_order.late_event_action.value
+                            ),
+                            "max_lateness_seconds": (
+                                processing_contract.out_of_order.max_lateness_seconds
+                            ),
+                            "max_event_time": (
+                                ordering_state.max_event_time.isoformat()
+                                if ordering_state.max_event_time is not None
+                                else None
+                            ),
+                            "window_strategy": options.window_policy.strategy.value,
+                            "source_position": {
+                                "chunk_index": int(chunk.chunk_index),
+                                "resume_token": getattr(chunk, "resume_token", None),
+                                "is_first": bool(getattr(chunk, "is_first", False)),
+                                "is_last": bool(getattr(chunk, "is_last", False)),
+                            },
+                        },
+                    ),
+                    raw_payload=late_quarantine_rows,
+                    selected_inputs=source_inputs,
+                )
+                result.late_quarantine_refs.append(quarantine_ref)
             if not clean_rows:
                 continue
 
@@ -3459,11 +3945,101 @@ class StreamWindowBasisUnavailableError(RuntimeError):
         super().__init__(reason_code)
 
 
-def read_stream_window(store: ArtifactStore, selected_ref: ArtifactRef) -> dict[str, Any]:
-    """Read a window only while its complete selected CAS basis verifies.
+def _row_multiset(rows: Iterable[dict[str, Any]]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for row in rows:
+        key = json.dumps(
+            row,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+            allow_nan=False,
+        )
+        counts[key] = counts.get(key, 0) + 1
+    return counts
 
-    This proves present, verified CAS bytes and contributor bindings. It does
-    not establish external rights, source currentness, or policy authority.
+
+def _verify_stream_window_rows(
+    store: ArtifactStore,
+    payload: dict[str, Any],
+    contributor_refs: list[ArtifactRef],
+    *,
+    read_core_json_artifact: Callable[..., Any],
+) -> str:
+    """Verify window rows against selected chunk bytes and exact timed buckets."""
+    source_rows: list[dict[str, Any]] = []
+    for contributor_ref in contributor_refs:
+        chunk = read_core_json_artifact(store, contributor_ref).value
+        if (
+            not isinstance(chunk, dict)
+            or not isinstance(chunk.get("data"), list)
+            or any(not isinstance(row, dict) for row in chunk["data"])
+            or type(chunk.get("row_count")) is not int
+            or chunk["row_count"] != len(chunk["data"])
+            or any(
+                chunk.get(name) != payload.get(name)
+                for name in ("connector_id", "dataset_id", "partition_key")
+            )
+        ):
+            raise StreamWindowBasisUnavailableError("stream_window_contributor_content_invalid")
+        source_rows.extend(chunk["data"])
+
+    window_counts = _row_multiset(payload["data"])
+    source_counts = _row_multiset(source_rows)
+    if any(count > source_counts.get(row_key, 0) for row_key, count in window_counts.items()):
+        raise StreamWindowBasisUnavailableError("stream_window_row_not_in_selected_contributors")
+
+    policy = payload.get("window_policy")
+    start_at = payload.get("start_at")
+    end_at = payload.get("end_at")
+    if (
+        payload.get("strategy") == WindowStrategy.TUMBLING.value
+        and start_at is not None
+        and end_at is not None
+    ):
+        if not isinstance(policy, dict):
+            raise StreamWindowBasisUnavailableError("stream_window_policy_unavailable")
+        size = policy.get("size")
+        timestamp_field = policy.get("timestamp_field")
+        window_id = payload.get("window_id")
+        if (
+            type(size) is not int
+            or size < 1
+            or not isinstance(timestamp_field, str)
+            or not isinstance(window_id, str)
+            or not window_id.startswith("tumbling:")
+        ):
+            raise StreamWindowBasisUnavailableError("stream_window_policy_unavailable")
+        try:
+            bucket_key = int(window_id.removeprefix("tumbling:"))
+            expected_start = datetime.fromtimestamp(bucket_key * size, tz=UTC).isoformat()
+            expected_end = datetime.fromtimestamp((bucket_key + 1) * size, tz=UTC).isoformat()
+            expected_rows = [
+                row
+                for row in source_rows
+                if (event_time := _row_event_time(row, timestamp_field)) is not None
+                and floor(event_time.timestamp() / size) == bucket_key
+            ]
+        except (OverflowError, TypeError, ValueError) as exc:
+            raise StreamWindowBasisUnavailableError("stream_window_policy_unavailable") from exc
+        if (
+            start_at != expected_start
+            or end_at != expected_end
+            or _row_multiset(expected_rows) != window_counts
+        ):
+            raise StreamWindowBasisUnavailableError("stream_window_timed_bucket_mismatch")
+        return "selected_time_bucket_reconciled"
+    return "source_row_membership_only"
+
+
+def read_stream_window(store: ArtifactStore, selected_ref: ArtifactRef) -> dict[str, Any]:
+    """Read a window only while its selected CAS basis and row bindings verify.
+
+    Timed tumbling windows are reconciled exactly against contributor chunks.
+    Other window strategies prove that output rows exist in the selected chunks;
+    they do not prove complete window membership. No rights, source currentness,
+    or policy authority are established.
 
     Args:
         store: Artifact owner used for exact selected reads and graph verification.
@@ -3542,6 +4118,12 @@ def read_stream_window(store: ArtifactStore, selected_ref: ArtifactRef) -> dict[
             for key, item in zip(selected_keys, refs, strict=True)
         ):
             raise StreamWindowBasisUnavailableError("stream_window_contributor_mismatch")
+        payload["content_verification"] = _verify_stream_window_rows(
+            store,
+            payload,
+            refs,
+            read_core_json_artifact=read_core_json_artifact,
+        )
         return payload
     except StreamWindowBasisUnavailableError:
         raise
@@ -3806,6 +4388,7 @@ __all__ = [
     "StreamCapacityError",
     "StreamDatasetRunResult",
     "StreamDedupeUnsupported",
+    "StreamLateWindowEventError",
     "StreamOwnerConflictError",
     "StreamRuntimeOptions",
     "StreamWindowBasisUnavailableError",

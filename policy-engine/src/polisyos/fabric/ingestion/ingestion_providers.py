@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
@@ -15,6 +15,7 @@ from polisyos.core.artifacts.backends.config import (
     build_artifact_store,
 )
 from polisyos.core.observability import MetricsRegistry, get_metrics, get_tracer
+from polisyos.fabric.connectors.base import ConnectionConfig
 from polisyos.fabric.connectors.registry import ConnectorEntry, ConnectorRegistry
 from polisyos.fabric.ingestion.source_progress import FiniteSourceProgressReader
 
@@ -33,6 +34,16 @@ from polisyos.fabric.storage.tenant_cas import (
 
 ArtifactStoreFactory = Callable[[Path], RootedArtifactStore]
 IngestionRegistryFactory = Callable[[], ConnectorRegistry]
+PhysicalAttemptAuthorizer = Callable[[str, str, bool, str, str | None], Awaitable[None]]
+
+
+@dataclass(frozen=True, slots=True)
+class RESTIngestionAttemptBinding:
+    """One source's per-call config and durable physical-send callbacks."""
+
+    config: ConnectionConfig
+    data_authorizer: PhysicalAttemptAuthorizer = field(repr=False, compare=False)
+    health_authorizer: PhysicalAttemptAuthorizer = field(repr=False, compare=False)
 
 
 def build_filesystem_artifact_store(root: Path) -> FileSystemCAS:
@@ -203,6 +214,9 @@ class IngestionDependencies:
     metrics: MetricsRegistry
     store_factory: ArtifactStoreFactory = build_filesystem_artifact_store
     source_progress_readers: tuple[FiniteSourceProgressReader, ...] = ()
+    rest_attempt_bindings: Mapping[tuple[str, str], RESTIngestionAttemptBinding] = field(
+        default_factory=dict, repr=False, compare=False
+    )
 
 
 def resolve_ingestion_dependencies(
@@ -215,6 +229,7 @@ def resolve_ingestion_dependencies(
     tracer_factory: Callable[[], _core_observability.PolicyOSTracer] | None = None,
     metrics_factory: Callable[[], MetricsRegistry] | None = None,
     source_progress_readers: tuple[FiniteSourceProgressReader, ...] = (),
+    rest_attempt_bindings: Mapping[tuple[str, str], RESTIngestionAttemptBinding] | None = None,
 ) -> IngestionDependencies:
     """Resolve connector-ingestion dependencies once at the API boundary."""
     if any(type(reader) is not FiniteSourceProgressReader for reader in source_progress_readers):
@@ -231,6 +246,7 @@ def resolve_ingestion_dependencies(
         metrics=metrics,
         store_factory=store_factory or build_filesystem_artifact_store,
         source_progress_readers=source_progress_readers,
+        rest_attempt_bindings=rest_attempt_bindings or {},
     )
 
 

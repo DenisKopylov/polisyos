@@ -838,6 +838,24 @@ async def test_b81_b82_b85_baseexception_restart_replays_actual_cas_lineage(
         else streaming._persist_stream_window_async
     )
 
+    def _runtime_options() -> StreamRuntimeOptions:
+        options = _non_deduping_options(
+            checkpoint_every_chunks=1,
+            max_dedupe_keys=32,
+            window_policy=policy,
+        )
+        if strategy != "tumbling":
+            return options
+        zero_lateness = options.processing_contract.out_of_order.model_copy(
+            update={"max_lateness_seconds": 0}
+        )
+        return replace(
+            options,
+            processing_contract=options.processing_contract.model_copy(
+                update={"out_of_order": zero_lateness}
+            ),
+        )
+
     async def _persist_then_crash(**kwargs: Any):
         ref = await original(**kwargs)
         if not crashed_artifacts:
@@ -867,11 +885,7 @@ async def test_b81_b82_b85_baseexception_restart_replays_actual_cas_lineage(
             store=store,
             cursor_store=cursor_store,
             sanitize_rows=_valid_rows,
-            runtime_options=_non_deduping_options(
-                checkpoint_every_chunks=1,
-                max_dedupe_keys=32,
-                window_policy=policy,
-            ),
+            runtime_options=_runtime_options(),
             registry=registry,
         )
 
@@ -895,11 +909,7 @@ async def test_b81_b82_b85_baseexception_restart_replays_actual_cas_lineage(
         store=persisted_crash,
         cursor_store=resumed_cursor_store,
         sanitize_rows=_valid_rows,
-        runtime_options=_non_deduping_options(
-            checkpoint_every_chunks=1,
-            max_dedupe_keys=32,
-            window_policy=policy,
-        ),
+        runtime_options=_runtime_options(),
         registry=registry,
     )
 
@@ -942,6 +952,50 @@ async def test_b81_b82_b85_baseexception_restart_replays_actual_cas_lineage(
     assert persisted_frontier.offset == len(source_rows) - 1
     assert result.final_cursor is not None
     assert result.final_cursor.watermark_value == str(len(source_rows) - 1)
+
+
+@pytest.mark.asyncio
+async def test_d68_positive_lateness_retains_unfinalized_tumbling_rows_after_eof(
+    tmp_path: Path,
+    stream_registry: ConnectorRegistry,
+) -> None:
+    """A finite read ending before the lateness boundary remains explicitly partial."""
+    rows, policy, _expected = _window_case("tumbling")
+    stream_path = tmp_path / "positive-lateness.jsonl"
+    stream_path.write_text(
+        "".join(json.dumps(row, sort_keys=True) + "\n" for row in rows),
+        encoding="utf-8",
+    )
+    registry = _configure_stream_registry(stream_registry, stream_path)
+    store = FileSystemCAS(tmp_path / "positive-lateness-cas")
+    result = await process_stream_dataset(
+        connector_id="stream.jsonl",
+        dataset_id="positive-lateness",
+        store=store,
+        cursor_store=CursorStore(store),
+        sanitize_rows=_valid_rows,
+        runtime_options=_non_deduping_options(
+            checkpoint_every_chunks=1,
+            max_dedupe_keys=32,
+            window_policy=policy,
+        ),
+        registry=registry,
+    )
+
+    assert result.window_refs == []
+    # ``rows_emitted`` counts accepted source rows; finality is represented by
+    # the absent window refs and the explicit pending event-time row count.
+    assert result.rows_emitted == len(rows)
+    assert result.final_checkpoint is not None
+    accumulator_state = result.final_checkpoint.metadata["operator_state"]["accumulator"]
+    assert [len(bucket["rows"]) for bucket in accumulator_state["time_buckets"]] == [2, 1]
+    assert result.final_checkpoint.metadata["pending_event_time_rows"] == 3
+    assert result.final_cursor is not None
+    assert result.final_cursor.metadata["pending_event_time_rows"] == 3
+    assert (
+        result.final_cursor.metadata["event_time_completeness"]
+        == "bounded_lateness_only; source_finality_and_revision_semantics_not_established"
+    )
 
 
 @pytest.mark.asyncio

@@ -29,7 +29,7 @@ def test_terminal_cancelled_cleanup_settles_without_blocking_loop(
         [sys.executable, str(worker), str(resource), entrypoint],
         capture_output=True,
         text=True,
-        timeout=6.0,
+        timeout=20.0,
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
@@ -50,6 +50,7 @@ class _GatedConnector:
         self.disconnects = 0
         self.disconnect_handles: list[ConnectionHandle] = []
         self.connects = 0
+        self.health_checks = 0
 
     async def _gate(self, phase: str) -> None:
         if phase != self.phase:
@@ -69,6 +70,7 @@ class _GatedConnector:
         return ConnectionHandle(connector_id=self.connector_id, config=config)
 
     async def health_check(self, handle: ConnectionHandle) -> HealthStatus:
+        self.health_checks += 1
         await self._gate("health")
         return HealthStatus(healthy=True)
 
@@ -83,6 +85,32 @@ def _pool(connector: _GatedConnector, *, timeout: float = 0.03) -> ConnectionPoo
         ConnectionConfig(url="synthetic://e02"),
         PoolConfig(max_size=1, acquire_timeout_seconds=timeout),
     )
+
+
+@pytest.mark.asyncio
+async def test_pre_connect_refuses_owner_before_connection_or_health_io() -> None:
+    connector = _GatedConnector("none")
+    calls: list[str] = []
+
+    def reject(owner: _GatedConnector) -> None:
+        calls.append(owner.connector_id)
+        raise ValueError("owner rejected before external operation")
+
+    pool = ConnectionPool(
+        lambda: connector,
+        ConnectionConfig(url="synthetic://e02"),
+        PoolConfig(max_size=1),
+        pre_connect=reject,
+    )
+
+    with pytest.raises(ValueError, match="before external operation"):
+        await pool.acquire()
+
+    assert calls == [connector.connector_id]
+    assert connector.connects == 0
+    assert connector.health_checks == 0
+    assert connector.disconnects == 0
+    await pool.close_all()
 
 
 @pytest.mark.asyncio

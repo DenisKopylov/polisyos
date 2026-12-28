@@ -649,6 +649,26 @@ def test_huge_content_length_exceeds_limit_before_read() -> None:
     assert response.read_calls == 0
 
 
+def test_identity_content_length_obeys_decoded_page_limit_before_read() -> None:
+    response = _FallbackObjectResponse(
+        {"Content-Length": "129", "Content-Encoding": "identity"},
+        b"safe",
+    )
+
+    with pytest.raises(FetchError, match="declared Content-Length exceeds 128 bytes"):
+        _run(
+            read_bounded_response_body(
+                response,
+                connector_id="test.http",
+                url="https://example.test/data",
+                max_response_bytes=1024,
+                max_decompressed_bytes=128,
+            )
+        )
+
+    assert response.read_calls == 0
+
+
 def test_chunked_bytes_subclass_uses_actual_buffer_before_return() -> None:
     actual = b"safe streamed payload"
 

@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, TypedDict, TypeGuard, cast
@@ -111,6 +111,8 @@ class _LegacyStreamDatasetResult:
     quarantined_rows: int
     final_cursor_ref: str | None
     source_progress_scope: dict[str, object] | None = None
+    late_quarantine_refs: list[ArtifactRef] = field(default_factory=list)
+    final_cursor: CursorState | None = None
 
 
 class _StreamDatasetResultSummary(Protocol):
@@ -126,6 +128,9 @@ class _StreamDatasetResultSummary(Protocol):
     def cdc_event_refs(self) -> Sequence[ArtifactRef]: ...
 
     @property
+    def late_quarantine_refs(self) -> Sequence[ArtifactRef]: ...
+
+    @property
     def warnings(self) -> Sequence[str]: ...
 
     @property
@@ -139,6 +144,9 @@ class _StreamDatasetResultSummary(Protocol):
 
     @property
     def final_cursor_ref(self) -> str | None: ...
+
+    @property
+    def final_cursor(self) -> CursorState | None: ...
 
     @property
     def source_progress_scope(self) -> dict[str, object] | None: ...
@@ -1473,7 +1481,10 @@ async def _run_streaming_windowed_async(
     total_rows = 0
     total_windows = 0
     total_cdc_events = 0
+    total_late_quarantine_records = 0
     total_quarantined = 0
+    total_pending_event_time_rows = 0
+    event_time_statuses: dict[str, object] = {}
     cursor_ref: str | None = None
 
     for ds_connector_id, ds_dataset_id in datasets:
@@ -1521,11 +1532,26 @@ async def _run_streaming_windowed_async(
             )
         from polisyos.fabric.ingestion.source_collection import source_namespace
 
-        source_scopes[source_namespace(ds_connector_id, ds_dataset_id)] = (
+        namespace = source_namespace(ds_connector_id, ds_dataset_id)
+        source_scopes[namespace] = (
             dataset_result.source_progress_scope
             if dataset_result.source_progress_scope is not None
             else {"status": "not_established", "admission_scope": "candidate_only"}
         )
+        cursor_metadata = (
+            dataset_result.final_cursor.metadata if dataset_result.final_cursor is not None else {}
+        )
+        pending_event_time_rows = int(cursor_metadata.get("pending_event_time_rows", 0))
+        total_pending_event_time_rows += pending_event_time_rows
+        event_time_statuses[namespace] = {
+            "completeness": cursor_metadata.get("event_time_completeness", "not_established"),
+            "pending_rows": pending_event_time_rows,
+        }
+        if pending_event_time_rows:
+            warnings.append(
+                f"{namespace}: {pending_event_time_rows} rows remain in open event-time "
+                "windows; source finality and revision semantics are not established"
+            )
         warnings.extend(dataset_result.warnings)
         source_refs.extend(dataset_result.chunk_refs)
         for window_ref in dataset_result.window_refs:
@@ -1556,10 +1582,12 @@ async def _run_streaming_windowed_async(
                 )
         source_refs.extend(dataset_result.window_refs)
         source_refs.extend(dataset_result.cdc_event_refs)
+        source_refs.extend(dataset_result.late_quarantine_refs)
         total_chunks += dataset_result.chunks_processed
         total_rows += dataset_result.rows_emitted
         total_windows += len(dataset_result.window_refs)
         total_cdc_events += len(dataset_result.cdc_event_refs)
+        total_late_quarantine_records += len(dataset_result.late_quarantine_refs)
         total_quarantined += dataset_result.quarantined_rows
         if dataset_result.final_cursor_ref is not None:
             cursor_ref = dataset_result.final_cursor_ref
@@ -1586,6 +1614,9 @@ async def _run_streaming_windowed_async(
         "total_rows": total_rows,
         "total_windows": total_windows,
         "total_cdc_events": total_cdc_events,
+        "total_late_quarantine_records": total_late_quarantine_records,
+        "pending_event_time_rows": total_pending_event_time_rows,
+        "event_time_statuses": event_time_statuses,
         "quarantined_rows": total_quarantined,
         "source_progress_scopes": source_scopes,
         "production_currentness": "not_established",
@@ -1625,6 +1656,8 @@ async def _run_streaming_windowed_async(
                 "total_windows": total_windows,
                 "total_cdc_events": total_cdc_events,
                 "quarantined_rows": total_quarantined,
+                "pending_event_time_rows": total_pending_event_time_rows,
+                "event_time_statuses": event_time_statuses,
                 "source": f"streaming_windowed:{source}",
             },
             notes=[

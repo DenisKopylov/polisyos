@@ -657,7 +657,25 @@ class TestFetchResult:
         )
 
         assert result_complete.is_complete
+        assert result_complete.pagination_exhausted
         assert not result_incomplete.is_complete
+        assert not result_incomplete.pagination_exhausted
+
+        # A transport can finish its pages while source coverage is unknown.
+        unknown = result_complete.model_copy(update={"completeness": 0.0})
+        assert unknown.pagination_exhausted
+        assert not unknown.is_complete
+        forged_full_fraction = unknown.model_copy(
+            update={
+                "completeness": 1.0,
+                "quality_flags": frozenset({"federation.source_completeness_not_established"}),
+            }
+        )
+        assert forged_full_fraction.pagination_exhausted
+        assert not forged_full_fraction.is_complete
+        missing_page = result_complete.model_copy(update={"next_page_token": "still-more"})
+        assert not missing_page.pagination_exhausted
+        assert not missing_page.is_complete
 
     def test_is_high_quality_property(self, sample_version: DataVersion) -> None:
         high_quality = FetchResult(

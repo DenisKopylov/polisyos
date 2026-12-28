@@ -211,7 +211,7 @@ def _source_cut_hashes(frame: ReconciledSourceFrame) -> tuple[str, ...]:
     """Hash every exact ordered owner snapshot for prefix-safe local comparison."""
 
     snapshots = frame.fixture_payload.get("snapshots")
-    if not isinstance(snapshots, list) or len(snapshots) != len(frame.snapshots):
+    if not isinstance(snapshots, (list, tuple)) or len(snapshots) != len(frame.snapshots):
         raise ValueError("partition_capture_owner_history_denominator_mismatch")
     return tuple(
         hashlib.sha256(to_canonical_bytes(snapshot, _CAPTURE_CANON)).hexdigest()
@@ -250,7 +250,10 @@ def require_current_partition_capture(
 
     if type(capture) is not VerifiedPartitionCapture:
         raise TypeError("partition currentness requires the verified capture DTO")
-    frame, cell_id = _bind_current_frame(reader=reader, connection=connection)
+    try:
+        frame, cell_id = _bind_current_frame(reader=reader, connection=connection)
+    except ValueError as exc:
+        raise ValueError("partition_capture_current_source_mismatch") from exc
     current = (
         _scope_sha256(frame=frame, cell_id=cell_id),
         frame.tenant_id,

@@ -421,6 +421,23 @@ async def test_provider_capacity_named_exception_is_not_local_admission() -> Non
 
 
 @pytest.mark.asyncio
+async def test_provider_named_physical_admission_error_still_opens_circuit() -> None:
+    """The public exception type alone cannot impersonate the local owner."""
+    calls: list[str] = []
+
+    @with_circuit_breaker(CircuitBreakerConfig(failure_threshold=1, min_throughput=1))
+    async def provider() -> None:
+        calls.append("provider")
+        raise registry_module.PhysicalAttemptAdmissionError("provider itself failed")
+
+    with pytest.raises(registry_module.PhysicalAttemptAdmissionError):
+        await provider()
+    with pytest.raises(CircuitOpenError):
+        await provider()
+    assert calls == ["provider"]
+
+
+@pytest.mark.asyncio
 async def test_invalid_local_rate_does_not_open_source_breaker() -> None:
     calls: list[str] = []
 

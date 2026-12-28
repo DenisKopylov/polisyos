@@ -76,6 +76,14 @@
       "title": "Source Contract Version",
       "type": "string"
     },
+    "transport_fields": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Transport Fields",
+      "type": "array"
+    },
     "transport_fixture_ref": {
       "anyOf": [
         {

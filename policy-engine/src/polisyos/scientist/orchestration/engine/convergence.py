@@ -154,9 +154,9 @@ class ConvergenceObservation(BaseModel):
 class ConvergenceState(BaseModel):
     """Current observation and iteration-stop snapshot.
 
-    ``converged`` retains the legacy terminal flag for existing readers. New
-    consumers use ``should_stop`` and ``stop_kind``; neither a resource ceiling
-    nor an LLM self-assessment is scientific convergence.
+    ``converged`` reports the configured heuristic only. A resource ceiling can
+    require stopping through ``should_stop`` but cannot imply convergence. New
+    consumers should use ``stop_kind`` to distinguish these outcomes.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -271,7 +271,8 @@ class ConvergenceDetector:
         """Record *metric_value* and check convergence.
 
         Returns a :class:`ConvergenceState` indicating whether iteration
-        should stop (``converged=True``).
+        should stop. ``converged`` is true only when the configured heuristic
+        passes; resource stops are represented separately by ``stop_kind``.
         """
         self._validate_metric_value(metric_value)
         if self._signal_kind != "legacy_numeric":
@@ -500,32 +501,33 @@ class ConvergenceDetector:
     def _evaluate_current_state(self) -> ConvergenceState:
         raw_similarity, comparable = self._embedding_comparison()
         resource_reason = self._resource_stop_reason()
-        converged = resource_reason is not None
+        heuristic_converged = False
         reason = resource_reason or ""
-        if not converged:
+        if resource_reason is None:
             if not self._current_signal_admitted:
                 reason = self._observation_status
             elif (
                 self._iteration >= self._config.min_iterations
                 and len(self._history) >= self._config.window_size
             ):
-                converged = self._check_strategy(raw_similarity if comparable else None)
-                if converged:
+                heuristic_converged = self._check_strategy(raw_similarity if comparable else None)
+                if heuristic_converged:
                     reason = f"converged_{self._config.strategy.value}"
+        should_stop = resource_reason is not None or heuristic_converged
         observation_status = self._observation_status
         if self._signal_kind == "text_embedding" and raw_similarity is None:
             observation_status = "embedding_similarity_unavailable"
         return ConvergenceState(
             iteration=self._iteration,
             history=list(self._history),
-            converged=converged,
+            converged=heuristic_converged,
             reason=reason,
-            should_stop=converged,
+            should_stop=should_stop,
             stop_kind=(
                 "resource_limit"
                 if resource_reason is not None
                 else "heuristic_stability"
-                if converged
+                if heuristic_converged
                 else "none"
             ),
             signal_kind=self._signal_kind,

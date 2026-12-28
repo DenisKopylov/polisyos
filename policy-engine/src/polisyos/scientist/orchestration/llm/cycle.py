@@ -6,7 +6,7 @@ import graphlib
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from polisyos.core.artifacts import artifact_ref_for_manifest
+from polisyos.core.artifacts import artifact_manifest_profile_sha256, artifact_ref_for_manifest
 from polisyos.core.artifacts.manifest import (
     ArtifactRef,
     ArtifactTenantContextInfo,
@@ -17,9 +17,15 @@ from polisyos.core.artifacts.manifest import (
 from polisyos.core.artifacts.protocol import require_return_selected_profile_writer
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.canon import CanonSpec, fingerprint
-from polisyos.core.contracts import MethodOutputInputPortSource, RegistrySlotInputPortSource
+from polisyos.core.contracts import (
+    MethodOutputInputPortSource,
+    RegistrySlotInputPortSource,
+    ResolvedLimit,
+    verify_limit,
+)
 from polisyos.core.contracts.execution_plan import (
     BudgetSpec,
+    EvaluatorObjection,
     EvaluatorReport,
     EvaluatorReportRef,
     EvaluatorScores,
@@ -28,6 +34,9 @@ from polisyos.core.contracts.execution_plan import (
     ExecutionPlanRef,
     ExpectedOutputSpec,
     GovernanceConstraint,
+    IterationDecisionContext,
+    IterationObjectionEntry,
+    IterationResumeAssessment,
     IterationState,
     IterationStateRef,
     MethodCatalogEntry,
@@ -773,7 +782,7 @@ def evaluate_iteration(
     if eval_verdict == "STOP_BUDGET":
         replanning_hints.append("Budget exhausted, stop execution")
     return EvaluatorReport(
-        schema_version="1.0",
+        schema_version="1.1",
         verdict=eval_verdict,
         scores=scores,
         reasons=reasons,
@@ -995,7 +1004,10 @@ def persist_evaluator_report(
         ArtifactWriteOptions(
             kind="scientist.evaluator_report",
             media_type="application/json",
-            schema=SchemaInfo(name="polisyos.core.EvaluatorReport", version="1.0"),
+            schema=SchemaInfo(
+                name="polisyos.core.EvaluatorReport",
+                version=report.schema_version,
+            ),
             inputs=list(inputs or []),
             tenant_context=tenant_context,
         ),
@@ -1018,15 +1030,37 @@ def persist_iteration_state(
     inputs: list[InputRef] | None = None,
     tenant_context: ArtifactTenantContextInfo | None = None,
 ) -> IterationStateRef:
-    """Persist iteration state helper."""
+    """Persist lifecycle state with manifest edges to its decision history."""
     require_return_selected_profile_writer(store, "put_json")
+    write_inputs = list(inputs or [])
+    if inputs is None:
+        linked_refs: list[tuple[ArtifactRef, str]] = []
+        if state.plan_ref is not None:
+            linked_refs.append((state.plan_ref, "execution_plan"))
+        if state.preflight_report_ref is not None:
+            linked_refs.append((state.preflight_report_ref, "preflight_report"))
+        linked_refs.extend(
+            (entry.evaluator_report_ref, f"evaluator_iteration_{entry.iteration}")
+            for entry in state.decision_history
+        )
+        if state.parent_state_ref is not None:
+            linked_refs.append((state.parent_state_ref, "prior_iteration_state"))
+        seen: set[tuple[str, str]] = set()
+        for ref, role in linked_refs:
+            key = (str(ref.artifact_id), str(ref.manifest_profile_sha256))
+            if key not in seen:
+                seen.add(key)
+                write_inputs.append(input_ref_from_artifact_ref(ref, role=role))
     payload_ref = store.put_json(
         state,
         ArtifactWriteOptions(
             kind="scientist.iteration_state",
             media_type="application/json",
-            schema=SchemaInfo(name="polisyos.core.IterationState", version="1.0"),
-            inputs=list(inputs or []),
+            schema=SchemaInfo(
+                name="polisyos.core.IterationState",
+                version=state.schema_version,
+            ),
+            inputs=write_inputs,
             tenant_context=tenant_context,
         ),
         canon_spec=CanonSpec(forbid_floats=False),
@@ -1039,6 +1073,441 @@ def persist_iteration_state(
     ):
         raise ValueError("iteration_state_selected_write_ref_incomplete")
     return IterationStateRef.model_validate(payload_ref.model_dump(mode="python"))
+
+
+def assess_iteration_resume(
+    state: IterationState,
+    *,
+    current_objective_fingerprint: str,
+    available_decision_profile_refs: set[tuple[str, str]],
+    trusted_original_iteration_limit_profile: ResolvedLimit | None,
+    trusted_original_parallel_models_limit_profile: ResolvedLimit | None,
+    refreshed_iteration_limit_profile: ResolvedLimit | None,
+    refreshed_parallel_models_limit_profile: ResolvedLimit | None,
+) -> IterationResumeAssessment:
+    """Preserve unresolved history and require a new revision when the goal changes.
+
+    ``available_decision_profile_refs`` must come from exact, permission-checked
+    manifest reads by the caller. This helper never assumes that a missing source
+    survived because its identifier remains in the stored state.
+
+    The trusted-original profiles must come from the original admitted request;
+    refreshed profiles must be newly resolved from current runtime constraints.
+    A caller must apply the returned effective counts to any resumed work.
+    """
+    if len(current_objective_fingerprint) != 64 or any(
+        char not in "0123456789abcdef" for char in current_objective_fingerprint
+    ):
+        raise ValueError("iteration_resume_objective_fingerprint_invalid")
+    historical_profiles = (
+        (
+            state.iteration_limit_profile,
+            trusted_original_iteration_limit_profile,
+            "nl.iterations",
+            "iterations",
+        ),
+        (
+            state.parallel_models_limit_profile,
+            trusted_original_parallel_models_limit_profile,
+            "nl.parallel",
+            "models",
+        ),
+    )
+    try:
+        for historical, original, operation, unit in historical_profiles:
+            if historical is None or original is None:
+                raise ValueError("historical_resource_profile_missing")
+            if original.operation != operation or original.unit != unit:
+                raise ValueError("trusted_resource_profile_identity_mismatch")
+            verified_original = verify_limit(
+                historical,
+                operation=original.operation,
+                unit=original.unit,
+                constraints=dict(original.constraints),
+                profile_version=original.profile_version,
+                requested=original.requested,
+            )
+            if verified_original != original:
+                raise ValueError("historical_resource_profile_mismatch")
+    except ValueError:
+        return IterationResumeAssessment(
+            status="limited",
+            run_id=state.run_id,
+            next_iteration=state.resume_iteration,
+            reasons=["historical_resource_profile_not_reconciled"],
+        )
+    refreshed_profiles = (
+        (refreshed_iteration_limit_profile, "nl.iterations", "iterations"),
+        (refreshed_parallel_models_limit_profile, "nl.parallel", "models"),
+    )
+    if any(
+        profile is None
+        or profile.operation != operation
+        or profile.unit != unit
+        or profile.effective is None
+        for profile, operation, unit in refreshed_profiles
+    ):
+        return IterationResumeAssessment(
+            status="limited",
+            run_id=state.run_id,
+            next_iteration=state.resume_iteration,
+            reasons=["refreshed_resource_profile_not_established"],
+        )
+    if state.objective_fingerprint != current_objective_fingerprint:
+        return IterationResumeAssessment(
+            status="new_revision_required",
+            run_id=state.run_id,
+            reasons=["objective_changed_start_new_revision"],
+        )
+    terminal_states = {
+        "stopped_budget",
+        "stopped_no_delta",
+        "stopped_iteration_limit",
+        "stopped_cancelled",
+    }
+    if state.lifecycle_state not in terminal_states or state.resume_iteration is None:
+        return IterationResumeAssessment(
+            status="not_resumable",
+            run_id=state.run_id,
+            reasons=["resume_position_not_established"],
+        )
+    missing_refs = [
+        entry.evaluator_report_ref
+        for entry in state.decision_history
+        if (
+            str(entry.evaluator_report_ref.artifact_id),
+            str(entry.evaluator_report_ref.manifest_profile_sha256),
+        )
+        not in available_decision_profile_refs
+    ]
+    if missing_refs:
+        return IterationResumeAssessment(
+            status="limited",
+            run_id=state.run_id,
+            next_iteration=state.resume_iteration,
+            missing_decision_refs=missing_refs,
+            refreshed_iteration_limit_profile=refreshed_iteration_limit_profile,
+            refreshed_parallel_models_limit_profile=refreshed_parallel_models_limit_profile,
+            reasons=["decision_history_source_unavailable"],
+        )
+    assert refreshed_iteration_limit_profile is not None
+    assert refreshed_parallel_models_limit_profile is not None
+    effective_max_iterations = refreshed_iteration_limit_profile.effective
+    if state.plan_max_iterations is not None and effective_max_iterations is not None:
+        effective_max_iterations = min(effective_max_iterations, state.plan_max_iterations)
+    effective_max_parallel_models = refreshed_parallel_models_limit_profile.effective
+    if effective_max_iterations is None or effective_max_iterations < state.resume_iteration:
+        return IterationResumeAssessment(
+            status="limited",
+            run_id=state.run_id,
+            next_iteration=state.resume_iteration,
+            refreshed_iteration_limit_profile=refreshed_iteration_limit_profile,
+            refreshed_parallel_models_limit_profile=refreshed_parallel_models_limit_profile,
+            effective_max_iterations=effective_max_iterations,
+            effective_max_parallel_models=effective_max_parallel_models,
+            reasons=["refreshed_iteration_capacity_exhausted"],
+        )
+    return IterationResumeAssessment(
+        status="resumable",
+        run_id=state.run_id,
+        next_iteration=state.resume_iteration,
+        refreshed_iteration_limit_profile=refreshed_iteration_limit_profile,
+        refreshed_parallel_models_limit_profile=refreshed_parallel_models_limit_profile,
+        effective_max_iterations=effective_max_iterations,
+        effective_max_parallel_models=effective_max_parallel_models,
+    )
+
+
+def _iteration_state_from_core_value(value: Any) -> IterationState:
+    """Restore strict resource-profile tuples from a declared Core JSON value."""
+    if isinstance(value, IterationState):
+        return value
+    if not isinstance(value, dict):
+        raise ValueError("iteration_resume_state_payload_not_object")
+    payload = dict(value)
+    for field_name in ("iteration_limit_profile", "parallel_models_limit_profile"):
+        profile_value = payload.get(field_name)
+        if profile_value is None or isinstance(profile_value, ResolvedLimit):
+            continue
+        if not isinstance(profile_value, dict):
+            raise ValueError("iteration_resume_resource_profile_not_object")
+        profile_payload = dict(profile_value)
+        constraints = profile_payload.get("constraints")
+        limiting_sources = profile_payload.get("limiting_sources")
+        if not isinstance(constraints, (list, tuple)) or not isinstance(
+            limiting_sources, (list, tuple)
+        ):
+            raise ValueError("iteration_resume_resource_profile_fields_not_sequences")
+        profile_payload["constraints"] = tuple(tuple(item) for item in constraints)
+        profile_payload["limiting_sources"] = tuple(limiting_sources)
+        payload[field_name] = ResolvedLimit.model_validate(profile_payload)
+    return IterationState.model_validate(payload)
+
+
+def _verify_iteration_state_manifest_inputs(
+    store: ArtifactStore,
+    state_ref: IterationStateRef,
+    state: IterationState,
+) -> None:
+    """Require persisted decision and parent refs to match the selected manifest."""
+    if (
+        state_ref.kind != "scientist.iteration_state"
+        or state_ref.media_type != "application/json"
+        or state_ref.manifest_profile_sha256 is None
+    ):
+        raise ValueError("iteration_state_ref_not_selected")
+    manifest = store.get_manifest(state_ref)
+    if artifact_manifest_profile_sha256(manifest) != state_ref.manifest_profile_sha256:
+        raise ValueError("iteration_state_selected_manifest_mismatch")
+    manifest_inputs = {
+        (str(item.artifact_id), item.manifest_profile_sha256) for item in manifest.inputs
+    }
+    expected_inputs = {
+        (
+            str(entry.evaluator_report_ref.artifact_id),
+            entry.evaluator_report_ref.manifest_profile_sha256,
+        )
+        for entry in state.decision_history
+    }
+    if state.parent_state_ref is not None:
+        expected_inputs.add(
+            (
+                str(state.parent_state_ref.artifact_id),
+                state.parent_state_ref.manifest_profile_sha256,
+            )
+        )
+    if None in {profile for _artifact_id, profile in expected_inputs}:
+        raise ValueError("iteration_state_lineage_ref_not_selected")
+    if not expected_inputs.issubset(manifest_inputs):
+        raise ValueError("iteration_state_manifest_lineage_incomplete")
+
+
+def _iteration_decision_history_is_complete(state: IterationState) -> bool:
+    """Check whether the current state carries every completed decision index."""
+    expected_count = (
+        state.resume_iteration - 1
+        if state.resume_iteration is not None
+        else state.decision_history[-1].iteration
+        if state.decision_history
+        else 0
+    )
+    return [entry.iteration for entry in state.decision_history] == list(
+        range(1, expected_count + 1)
+    )
+
+
+def load_iteration_resume_assessment(
+    store: ArtifactStore,
+    state_ref: IterationStateRef,
+    *,
+    current_objective_fingerprint: str,
+    trusted_original_iteration_limit_profile: ResolvedLimit | None,
+    trusted_original_parallel_models_limit_profile: ResolvedLimit | None,
+    refreshed_iteration_limit_profile: ResolvedLimit | None,
+    refreshed_parallel_models_limit_profile: ResolvedLimit | None,
+    history_window_size: int = 2,
+) -> IterationResumeAssessment:
+    """Read a selected state and reconcile its reports and resource snapshots.
+
+    The caller supplies original profiles from the admitted request and newly
+    refreshed profiles from the current runtime owner. The result is an
+    assessment and bound, not an authorization to execute the resumed work.
+    """
+    from polisyos.core.artifacts import read_core_json_artifact
+
+    if type(history_window_size) is not int or history_window_size < 1:
+        raise ValueError("iteration_resume_history_window_invalid")
+    if (
+        state_ref.kind != "scientist.iteration_state"
+        or state_ref.media_type != "application/json"
+        or state_ref.manifest_profile_sha256 is None
+    ):
+        raise ValueError("iteration_resume_state_ref_not_selected")
+    state_read = read_core_json_artifact(store, state_ref)
+    state = _iteration_state_from_core_value(state_read.value)
+    try:
+        _verify_iteration_state_manifest_inputs(store, state_ref, state)
+    except (AttributeError, LookupError, OSError, RuntimeError, TypeError, ValueError):
+        return IterationResumeAssessment(
+            status="limited",
+            run_id=state.run_id,
+            next_iteration=state.resume_iteration,
+            reasons=["iteration_state_manifest_lineage_unverified"],
+            history_window_size=history_window_size,
+        )
+    if state.parent_state_ref is not None:
+        history_complete = _iteration_decision_history_is_complete(state)
+        try:
+            parent_ref = state.parent_state_ref
+            parent = _iteration_state_from_core_value(
+                read_core_json_artifact(store, parent_ref).value
+            )
+            _verify_iteration_state_manifest_inputs(store, parent_ref, parent)
+        except (AttributeError, LookupError, OSError, RuntimeError, TypeError, ValueError):
+            parent = None
+            if not history_complete:
+                return IterationResumeAssessment(
+                    status="limited",
+                    run_id=state.run_id,
+                    next_iteration=state.resume_iteration,
+                    refreshed_iteration_limit_profile=refreshed_iteration_limit_profile,
+                    refreshed_parallel_models_limit_profile=(
+                        refreshed_parallel_models_limit_profile
+                    ),
+                    reasons=["parent_iteration_state_unavailable"],
+                    history_window_size=history_window_size,
+                )
+        if parent is not None and parent.run_id != state.run_id:
+            return IterationResumeAssessment(
+                status="limited",
+                run_id=state.run_id,
+                next_iteration=state.resume_iteration,
+                refreshed_iteration_limit_profile=refreshed_iteration_limit_profile,
+                refreshed_parallel_models_limit_profile=refreshed_parallel_models_limit_profile,
+                reasons=["parent_iteration_state_run_mismatch"],
+                history_window_size=history_window_size,
+            )
+        if parent is not None and parent.objective_fingerprint == state.objective_fingerprint:
+            parent_by_iteration = {entry.iteration: entry for entry in parent.decision_history}
+            current_by_iteration = {entry.iteration: entry for entry in state.decision_history}
+            if (
+                parent.decision_history and parent.decision_history[-1].iteration > state.iteration
+            ) or any(
+                iteration in current_by_iteration and current_by_iteration[iteration] != entry
+                for iteration, entry in parent_by_iteration.items()
+            ):
+                return IterationResumeAssessment(
+                    status="limited",
+                    run_id=state.run_id,
+                    next_iteration=state.resume_iteration,
+                    refreshed_iteration_limit_profile=refreshed_iteration_limit_profile,
+                    refreshed_parallel_models_limit_profile=(
+                        refreshed_parallel_models_limit_profile
+                    ),
+                    reasons=["decision_history_lineage_conflict"],
+                    history_window_size=history_window_size,
+                )
+            recovered_history = sorted(
+                {**parent_by_iteration, **current_by_iteration}.values(),
+                key=lambda entry: entry.iteration,
+            )
+            recovered_from_parent = len(recovered_history) != len(state.decision_history)
+            state = IterationState.model_validate(
+                state.model_copy(
+                    update={
+                        "decision_history": recovered_history,
+                        "evaluator_report_ref": (
+                            recovered_history[-1].evaluator_report_ref
+                            if recovered_history
+                            else None
+                        ),
+                        "last_verdict": (
+                            recovered_history[-1].verdict if recovered_history else None
+                        ),
+                    }
+                ).model_dump(mode="python")
+            )
+        elif parent is not None and not history_complete:
+            return IterationResumeAssessment(
+                status="limited",
+                run_id=state.run_id,
+                next_iteration=state.resume_iteration,
+                refreshed_iteration_limit_profile=refreshed_iteration_limit_profile,
+                refreshed_parallel_models_limit_profile=refreshed_parallel_models_limit_profile,
+                reasons=["same_objective_decision_history_unavailable"],
+                history_window_size=history_window_size,
+            )
+        else:
+            recovered_from_parent = False
+    else:
+        recovered_from_parent = False
+    available_refs: set[tuple[str, str]] = set()
+    loaded_reports: dict[tuple[str, str], EvaluatorReport] = {}
+    for entry in state.decision_history:
+        ref = entry.evaluator_report_ref
+        if (
+            ref.kind != "scientist.evaluator_report"
+            or ref.media_type != "application/json"
+            or ref.manifest_profile_sha256 is None
+        ):
+            continue
+        try:
+            report_read = read_core_json_artifact(store, ref)
+            report = EvaluatorReport.model_validate(report_read.value)
+        except (OSError, RuntimeError, TypeError, ValueError):
+            continue
+        report_objection_ids = [item.objection_id for item in report.objections]
+        if (
+            report.verdict == entry.verdict
+            and f"issue_count:{entry.issue_count}" in report.reasons
+            and entry.objection_ids == report_objection_ids
+            and report.run_id == state.run_id
+            and report.iteration == entry.iteration
+            and report.objective_fingerprint == state.objective_fingerprint
+        ):
+            key = (str(ref.artifact_id), str(ref.manifest_profile_sha256))
+            available_refs.add(key)
+            loaded_reports[key] = report
+    assessment = assess_iteration_resume(
+        state,
+        current_objective_fingerprint=current_objective_fingerprint,
+        available_decision_profile_refs=available_refs,
+        trusted_original_iteration_limit_profile=trusted_original_iteration_limit_profile,
+        trusted_original_parallel_models_limit_profile=(
+            trusted_original_parallel_models_limit_profile
+        ),
+        refreshed_iteration_limit_profile=refreshed_iteration_limit_profile,
+        refreshed_parallel_models_limit_profile=refreshed_parallel_models_limit_profile,
+    )
+    working_context: list[IterationDecisionContext] = []
+    outstanding_objections: list[IterationObjectionEntry] = []
+    if all(
+        (
+            str(entry.evaluator_report_ref.artifact_id),
+            str(entry.evaluator_report_ref.manifest_profile_sha256),
+        )
+        in loaded_reports
+        for entry in state.decision_history
+    ):
+        for entry in state.decision_history[-history_window_size:]:
+            key = (
+                str(entry.evaluator_report_ref.artifact_id),
+                str(entry.evaluator_report_ref.manifest_profile_sha256),
+            )
+            report = loaded_reports[key]
+            working_context.append(
+                IterationDecisionContext(
+                    iteration=entry.iteration,
+                    evaluator_report_ref=entry.evaluator_report_ref,
+                    verdict=entry.verdict,
+                    objections=report.objections,
+                    objective_fingerprint=report.objective_fingerprint,
+                    budget_snapshot=report.budget_snapshot,
+                )
+            )
+        for entry in state.decision_history:
+            key = (
+                str(entry.evaluator_report_ref.artifact_id),
+                str(entry.evaluator_report_ref.manifest_profile_sha256),
+            )
+            report = loaded_reports[key]
+            outstanding_objections.extend(
+                IterationObjectionEntry(
+                    iteration=entry.iteration,
+                    evaluator_report_ref=entry.evaluator_report_ref,
+                    objection=objection,
+                )
+                for objection in report.objections
+            )
+    return assessment.model_copy(
+        update={
+            "recovered_decision_history": state.decision_history,
+            "working_context": working_context,
+            "outstanding_objections": outstanding_objections,
+            "history_window_size": history_window_size,
+            "recovered_from_parent": recovered_from_parent,
+        }
+    )
 
 
 def build_reproducibility_manifest(
@@ -1178,10 +1647,12 @@ def persist_reproducibility_manifest(
 
 
 __all__ = [
+    "assess_iteration_resume",
     "build_causal_execution_plan",
     "build_default_execution_plan",
     "build_reproducibility_manifest",
     "evaluate_iteration",
+    "load_iteration_resume_assessment",
     "persist_evaluator_report",
     "persist_execution_plan",
     "persist_iteration_state",

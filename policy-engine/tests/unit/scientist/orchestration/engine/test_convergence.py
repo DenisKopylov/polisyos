@@ -114,7 +114,9 @@ class TestAbsoluteDelta:
         d.check(0.10)
         d.check(0.30)
         s = d.check(0.50)  # iteration 3 = max
-        assert s.converged
+        assert not s.converged
+        assert s.should_stop
+        assert s.stop_kind == "resource_limit"
         assert s.reason == "max_iterations"
 
     def test_window_size_3(self) -> None:
@@ -257,7 +259,9 @@ class TestBudgetPressure:
         )
         d = ConvergenceDetector(cfg, budget_state=budget)
         s = d.check(0.50)  # remaining=0.05 < 0.10 headroom
-        assert s.converged
+        assert not s.converged
+        assert s.should_stop
+        assert s.stop_kind == "resource_limit"
         assert s.reason == "budget_pressure"
 
     def test_no_early_stop_when_budget_ok(self) -> None:

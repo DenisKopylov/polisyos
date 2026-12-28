@@ -137,8 +137,18 @@ def test_failed_or_skipped_pass_cannot_reuse_confidence_but_resource_cap_still_s
         unavailable_reason="pass_parse_failed",
     )
     assert state.should_stop and state.stop_kind == "resource_limit"
+    assert not state.converged
     assert state.reason == "max_iterations" and not state.scientific_converged
     assert state.observation_status == "pass_parse_failed"
+
+
+def test_resource_iteration_cap_is_not_reported_as_convergence():
+    state = _detector(min_iterations=1, max_iterations=1).check(0.2)
+
+    assert state.should_stop
+    assert state.stop_kind == "resource_limit"
+    assert not state.converged
+    assert not state.scientific_converged
 
 
 def test_profile_is_detached_from_caller_mutations():

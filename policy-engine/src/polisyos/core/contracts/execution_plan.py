@@ -15,6 +15,7 @@ from polisyos.core.contracts.method_input import (
     MethodInputPortSource,
     validate_method_input_port_name,
 )
+from polisyos.core.contracts.resource_policy import ResolvedLimit
 from polisyos.core.contracts.scientist import (
     DiscoveryTaskProfileRef,
     GraphHypothesisRef,
@@ -48,12 +49,16 @@ IterationLifecycleState = Literal[
     "approved",
     "stopped_budget",
     "stopped_no_delta",
+    "stopped_iteration_limit",
+    "stopped_cancelled",
     "stopped_guardrail",
 ]
 StopReason = Literal[
     "approved",
     "budget_exhausted",
     "no_delta",
+    "iteration_limit",
+    "cancelled",
     "guardrail_violation",
 ]
 
@@ -1072,26 +1077,123 @@ class EvaluatorScores(BaseModel):
     total_score: float = Field(default=0.0, ge=0.0, le=1.0)
 
 
+class EvaluatorObjection(BaseModel):
+    """Candidate critique signal retained with its evaluator decision."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    objection_id: StrictStr = Field(min_length=1, max_length=256)
+    category: StrictStr = Field(min_length=1, max_length=128)
+    severity: Literal["blocker", "warning", "info"]
+    message: StrictStr = Field(min_length=1)
+    location: StrictStr = ""
+    suggestion: StrictStr = ""
+    authority: Literal["candidate"] = "candidate"
+    disposition: Literal["unresolved"] = "unresolved"
+
+
 class EvaluatorReport(BaseModel):
     """Evaluator verdict plus scores, reasons, and replanning hints for an iteration."""
 
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: str = Field("1.0", pattern=r"^\d+\.\d+$")
+    schema_version: str = Field("1.1", pattern=r"^\d+\.\d+$")
+    run_id: StrictStr | None = Field(default=None, min_length=1)
+    iteration: int | None = Field(default=None, ge=1, strict=True)
+    objective_fingerprint: StrictStr | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     verdict: EvaluatorVerdict
     scores: EvaluatorScores = Field(default_factory=EvaluatorScores)
     reasons: list[str] = Field(default_factory=list)
     replanning_hints: list[str] = Field(default_factory=list)
     diagnostics: list[PreflightDiagnostic] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
+    objections: list[EvaluatorObjection] = Field(default_factory=list)
+    budget_snapshot: BudgetSpec | None = None
+
+    @model_validator(mode="after")
+    def _objections_are_unique_candidate_signals(self) -> EvaluatorReport:
+        if self.schema_version == "1.0" and self.objections:
+            raise ValueError("evaluator_report_objections_require_schema_1_1")
+        keys = [item.objection_id for item in self.objections]
+        if len(keys) != len(set(keys)):
+            raise ValueError("evaluator_report_objection_ids_not_unique")
+        if self.objections and not any(
+            reason == f"issue_count:{len(self.objections)}" for reason in self.reasons
+        ):
+            raise ValueError("evaluator_report_objection_count_mismatch")
+        return self
+
+
+class IterationDecisionRecord(BaseModel):
+    """A compact index entry pointing to an evaluator decision artifact.
+
+    The record stores lifecycle, objection identifiers, and an exact report ref.
+    It does not copy objection text or change the report's retention policy.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    iteration: int = Field(ge=1, strict=True)
+    evaluator_report_ref: EvaluatorReportRef
+    verdict: EvaluatorVerdict
+    issue_count: int = Field(default=0, ge=0, strict=True)
+    objection_ids: list[str] = Field(default_factory=list)
+    disposition: Literal[
+        "approved",
+        "replan_required",
+        "budget_stopped",
+        "iteration_limit_reached",
+    ]
+
+    @model_validator(mode="after")
+    def _selected_report_reference(self) -> IterationDecisionRecord:
+        if self.evaluator_report_ref.manifest_profile_sha256 is None:
+            raise ValueError("iteration_decision_requires_selected_evaluator_report")
+        if len(self.objection_ids) != len(set(self.objection_ids)):
+            raise ValueError("iteration_decision_objection_ids_not_unique")
+        if self.objection_ids and self.issue_count != len(self.objection_ids):
+            raise ValueError("iteration_decision_objection_count_mismatch")
+        if (self.verdict == "APPROVE") != (self.disposition == "approved"):
+            raise ValueError("iteration_decision_approval_disposition_mismatch")
+        if (self.verdict == "STOP_BUDGET") != (self.disposition == "budget_stopped"):
+            raise ValueError("iteration_decision_budget_disposition_mismatch")
+        return self
+
+
+class IterationDecisionContext(BaseModel):
+    """Source-backed candidate context projected from one evaluator report."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    iteration: int = Field(ge=1, strict=True)
+    evaluator_report_ref: EvaluatorReportRef
+    verdict: EvaluatorVerdict
+    objections: list[EvaluatorObjection] = Field(default_factory=list)
+    objective_fingerprint: StrictStr | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    budget_snapshot: BudgetSpec | None = None
+
+
+class IterationObjectionEntry(BaseModel):
+    """Source pointer for an objection that has no recorded closure evidence."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    iteration: int = Field(ge=1, strict=True)
+    evaluator_report_ref: EvaluatorReportRef
+    objection: EvaluatorObjection
 
 
 class IterationState(BaseModel):
-    """Persisted lifecycle state for one execution-plan iteration within a run."""
+    """Persisted lifecycle and report index for one iterative planning run.
+
+    The state points to permitted report artifacts instead of retaining their
+    source text. A limit stop records an explicit resume position and cannot be
+    confused with approval or scientific convergence.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: str = Field("1.0", pattern=r"^\d+\.\d+$")
+    schema_version: str = Field("1.2", pattern=r"^\d+\.\d+$")
     run_id: str
     iteration: int = Field(default=1, ge=1)
     lifecycle_state: IterationLifecycleState = "plan_created"
@@ -1100,14 +1202,140 @@ class IterationState(BaseModel):
     plan_ref: ExecutionPlanRef | None = None
     preflight_report_ref: PreflightReportRef | None = None
     evaluator_report_ref: EvaluatorReportRef | None = None
+    decision_history: list[IterationDecisionRecord] = Field(default_factory=list)
+    objective_fingerprint: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    requested_max_iterations: int | None = Field(default=None, ge=1)
+    plan_max_iterations: int | None = Field(default=None, ge=1)
+    effective_max_iterations: int | None = Field(default=None, ge=1)
+    requested_max_parallel_models: int | None = Field(default=None, ge=1)
+    effective_max_parallel_models: int | None = Field(default=None, ge=1)
+    iteration_limit_profile: ResolvedLimit | None = None
+    parallel_models_limit_profile: ResolvedLimit | None = None
+    resume_iteration: int | None = Field(default=None, ge=1)
+    parent_state_ref: IterationStateRef | None = None
     started_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
     notes: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_decision_history(self) -> IterationState:
+        iterations = [entry.iteration for entry in self.decision_history]
+        if iterations != sorted(set(iterations)):
+            raise ValueError("iteration_decision_history_not_ordered_unique")
+        if self.schema_version in {"1.0", "1.1"} and any(
+            entry.objection_ids for entry in self.decision_history
+        ):
+            raise ValueError("iteration_state_objection_index_requires_schema_1_2")
+        if self.decision_history:
+            if self.schema_version == "1.2" and any(
+                entry.issue_count != len(entry.objection_ids) for entry in self.decision_history
+            ):
+                raise ValueError("iteration_state_objection_index_incomplete")
+            latest = self.decision_history[-1]
+            if self.evaluator_report_ref != latest.evaluator_report_ref:
+                raise ValueError("iteration_decision_history_latest_report_mismatch")
+            if self.last_verdict != latest.verdict:
+                raise ValueError("iteration_decision_history_latest_verdict_mismatch")
+        if (
+            self.effective_max_iterations is not None
+            and self.iteration > self.effective_max_iterations
+        ):
+            raise ValueError("iteration_state_exceeds_effective_limit")
+        if self.iteration_limit_profile is not None:
+            profile = self.iteration_limit_profile
+            if (
+                profile.operation != "nl.iterations"
+                or profile.unit != "iterations"
+                or profile.effective is None
+                or self.effective_max_iterations is None
+                or self.effective_max_iterations > profile.effective
+            ):
+                raise ValueError("iteration_state_iteration_profile_mismatch")
+            if self.requested_max_iterations != profile.requested:
+                raise ValueError("iteration_state_iteration_request_mismatch")
+        if self.parallel_models_limit_profile is not None:
+            profile = self.parallel_models_limit_profile
+            if (
+                profile.operation != "nl.parallel"
+                or profile.unit != "models"
+                or profile.effective is None
+                or self.effective_max_parallel_models != profile.effective
+                or self.requested_max_parallel_models != profile.requested
+            ):
+                raise ValueError("iteration_state_parallel_profile_mismatch")
+        if self.resume_iteration is not None and self.lifecycle_state not in {
+            "stopped_budget",
+            "stopped_no_delta",
+            "stopped_iteration_limit",
+            "stopped_cancelled",
+        }:
+            raise ValueError("iteration_resume_position_requires_terminal_stop")
+        if self.lifecycle_state == "stopped_iteration_limit":
+            if self.stop_reason != "iteration_limit" or self.resume_iteration is None:
+                raise ValueError("iteration_limit_stop_requires_resume_position")
+            if self.last_verdict in {None, "APPROVE", "STOP_BUDGET"}:
+                raise ValueError("iteration_limit_stop_requires_unresolved_verdict")
+            if (
+                self.effective_max_iterations is None
+                or self.iteration != self.effective_max_iterations
+                or self.resume_iteration != self.iteration + 1
+                or not self.decision_history
+                or self.decision_history[-1].iteration != self.iteration
+            ):
+                raise ValueError("iteration_limit_stop_history_or_limit_binding_missing")
+        if self.lifecycle_state == "stopped_cancelled":
+            if self.stop_reason != "cancelled" or self.resume_iteration is None:
+                raise ValueError("iteration_cancel_stop_requires_resume_position")
+            expected_resume = (
+                self.decision_history[-1].iteration + 1 if self.decision_history else 1
+            )
+            if self.resume_iteration != expected_resume:
+                raise ValueError("iteration_cancel_resume_position_mismatch")
+        return self
 
     @field_validator("started_at", "updated_at")
     @classmethod
     def _ensure_iteration_timestamps_utc(cls, value: datetime) -> datetime:
         return ensure_utc(value)
+
+
+class IterationResumeAssessment(BaseModel):
+    """Fail-closed assessment of whether a saved iteration can be resumed."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    status: Literal["resumable", "limited", "new_revision_required", "not_resumable"]
+    run_id: str
+    next_iteration: int | None = Field(default=None, ge=1)
+    missing_decision_refs: list[EvaluatorReportRef] = Field(default_factory=list)
+    recovered_decision_history: list[IterationDecisionRecord] = Field(default_factory=list)
+    working_context: list[IterationDecisionContext] = Field(default_factory=list)
+    outstanding_objections: list[IterationObjectionEntry] = Field(default_factory=list)
+    history_window_size: int = Field(default=2, ge=1, strict=True)
+    recovered_from_parent: bool = False
+    refreshed_iteration_limit_profile: ResolvedLimit | None = None
+    refreshed_parallel_models_limit_profile: ResolvedLimit | None = None
+    effective_max_iterations: int | None = Field(default=None, ge=1)
+    effective_max_parallel_models: int | None = Field(default=None, ge=1)
+    reasons: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _resumable_limits_bound_new_work(self) -> IterationResumeAssessment:
+        if self.status == "resumable":
+            iteration_profile = self.refreshed_iteration_limit_profile
+            parallel_profile = self.refreshed_parallel_models_limit_profile
+            if (
+                iteration_profile is None
+                or parallel_profile is None
+                or self.effective_max_iterations is None
+                or iteration_profile.effective is None
+                or self.effective_max_iterations > iteration_profile.effective
+                or self.effective_max_parallel_models != parallel_profile.effective
+                or self.next_iteration is None
+                or self.effective_max_iterations < self.next_iteration
+            ):
+                raise ValueError("iteration_resume_refreshed_limits_missing")
+        return self
 
 
 class ReproducibilityManifest(BaseModel):
@@ -1140,6 +1368,7 @@ class ReproducibilityManifest(BaseModel):
 __all__ = [
     "BudgetSpec",
     "DiagnosticSeverity",
+    "EvaluatorObjection",
     "EvaluatorReport",
     "EvaluatorReportRef",
     "EvaluatorScores",
@@ -1149,7 +1378,11 @@ __all__ = [
     "ExpectedOutputSpec",
     "GovernanceConstraint",
     "GraphIdentificationOutcome",
+    "IterationDecisionContext",
+    "IterationDecisionRecord",
     "IterationLifecycleState",
+    "IterationObjectionEntry",
+    "IterationResumeAssessment",
     "IterationState",
     "IterationStateRef",
     "MethodCatalogEntry",

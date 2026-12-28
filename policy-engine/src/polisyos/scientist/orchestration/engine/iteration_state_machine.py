@@ -16,18 +16,28 @@ from polisyos.scientist.orchestration.engine.errors import EngineError
 TransitionEvent = str
 
 _ALLOWED: dict[IterationLifecycleState, frozenset[TransitionEvent]] = {
-    "plan_created": frozenset({"start_preflight"}),
-    "preflight_running": frozenset({"preflight_ready", "preflight_failed"}),
-    "preflight_failed": frozenset({"replan"}),
-    "ready_to_run": frozenset({"start_execute"}),
-    "executing": frozenset({"execute_done"}),
+    "plan_created": frozenset({"start_preflight", "stop_cancelled"}),
+    "preflight_running": frozenset({"preflight_ready", "preflight_failed", "stop_cancelled"}),
+    "preflight_failed": frozenset({"replan", "stop_cancelled"}),
+    "ready_to_run": frozenset({"start_execute", "stop_cancelled"}),
+    "executing": frozenset({"execute_done", "stop_cancelled"}),
     "evaluating": frozenset(
-        {"approve", "replan", "stop_budget", "stop_no_delta", "stop_guardrail"},
+        {
+            "approve",
+            "replan",
+            "stop_budget",
+            "stop_no_delta",
+            "stop_iteration_limit",
+            "stop_guardrail",
+            "stop_cancelled",
+        },
     ),
-    "replanning": frozenset({"start_preflight"}),
+    "replanning": frozenset({"start_preflight", "stop_cancelled"}),
     "approved": frozenset(),
     "stopped_budget": frozenset(),
     "stopped_no_delta": frozenset(),
+    "stopped_iteration_limit": frozenset(),
+    "stopped_cancelled": frozenset(),
     "stopped_guardrail": frozenset(),
 }
 _KNOWN_EVENTS = frozenset(event for allowed_events in _ALLOWED.values() for event in allowed_events)
@@ -115,6 +125,10 @@ def _next_state(state: IterationLifecycleState, event: TransitionEvent) -> Itera
         return "stopped_budget"
     if event == "stop_no_delta":
         return "stopped_no_delta"
+    if event == "stop_iteration_limit":
+        return "stopped_iteration_limit"
+    if event == "stop_cancelled":
+        return "stopped_cancelled"
     if event == "stop_guardrail":
         return "stopped_guardrail"
     if event == "replan_params":

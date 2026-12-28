@@ -5,22 +5,28 @@ from collections.abc import Iterator
 
 import pytest
 
-from polisyos.core.artifacts import resolve_manifest_by_profile
+from polisyos.core.artifacts import read_core_json_artifact, resolve_manifest_by_profile
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.contracts.execution_plan import (
+    BudgetSpec,
+    EvaluatorObjection,
     EvaluatorReport,
     ExecutionPlan,
+    IterationDecisionRecord,
     IterationState,
     MethodDagNode,
     PreflightReport,
     ReproducibilityManifest,
 )
+from polisyos.core.contracts.resource_policy import resolve_limit
 from polisyos.foundry.methods import MethodRegistry
 from polisyos.foundry.methods.catalog.causal import ensure_causal_methods_registered
 from polisyos.foundry.methods.catalog.causal.treatment_effects import AIPWEstimator
 from polisyos.foundry.methods.catalog.snapshot import build_method_catalog_snapshot
 from polisyos.scientist.orchestration.llm.cycle import (
+    assess_iteration_resume,
     evaluate_iteration,
+    load_iteration_resume_assessment,
     persist_evaluator_report,
     persist_execution_plan,
     persist_iteration_state,
@@ -126,6 +132,429 @@ def test_cycle_artifact_writers_bind_owner_and_preserve_selected_views(tmp_path)
                 inputs=[input_ref_from_artifact_ref(foreign_ref, role="foreign_input")],
                 tenant_context=owner,
             )
+
+
+def test_iteration_state_preserves_limited_decision_history_and_requires_exact_sources(
+    tmp_path,
+) -> None:
+    store = FileSystemCAS(tmp_path / "iteration-history-cas")
+    original_iteration_profile = resolve_limit(
+        operation="nl.iterations",
+        unit="iterations",
+        constraints={"deployment": 4, "protocol": 10},
+        requested=6,
+    )
+    original_parallel_profile = resolve_limit(
+        operation="nl.parallel",
+        unit="models",
+        constraints={"deployment": 8, "protocol": 16},
+        requested=4,
+    )
+    refreshed_iteration_profile = resolve_limit(
+        operation="nl.iterations",
+        unit="iterations",
+        constraints={"deployment": 5, "protocol": 10},
+        requested=10,
+    )
+    refreshed_parallel_profile = resolve_limit(
+        operation="nl.parallel",
+        unit="models",
+        constraints={"deployment": 6, "protocol": 16},
+        requested=8,
+    )
+    mismatched_original_iteration_profile = resolve_limit(
+        operation="nl.iterations",
+        unit="iterations",
+        constraints={"deployment": 7, "protocol": 10},
+        requested=6,
+    )
+    report_ref = persist_evaluator_report(
+        store,
+        EvaluatorReport(
+            run_id="run_iteration_history",
+            iteration=4,
+            objective_fingerprint="c" * 64,
+            verdict="REPLAN_METHOD",
+            reasons=["issue_count:1"],
+            objections=[
+                EvaluatorObjection(
+                    objection_id="history-objection",
+                    category="consistency",
+                    severity="warning",
+                    message="Keep this objection available after resume.",
+                )
+            ],
+        ),
+    )
+    state = IterationState(
+        run_id="run_iteration_history",
+        iteration=4,
+        lifecycle_state="stopped_iteration_limit",
+        stop_reason="iteration_limit",
+        last_verdict="REPLAN_METHOD",
+        evaluator_report_ref=report_ref,
+        decision_history=[
+            IterationDecisionRecord(
+                iteration=4,
+                evaluator_report_ref=report_ref,
+                verdict="REPLAN_METHOD",
+                issue_count=1,
+                objection_ids=["history-objection"],
+                disposition="iteration_limit_reached",
+            )
+        ],
+        objective_fingerprint="c" * 64,
+        requested_max_iterations=6,
+        plan_max_iterations=6,
+        effective_max_iterations=4,
+        requested_max_parallel_models=4,
+        effective_max_parallel_models=4,
+        iteration_limit_profile=original_iteration_profile,
+        parallel_models_limit_profile=original_parallel_profile,
+        resume_iteration=5,
+    )
+
+    state_ref = persist_iteration_state(store, state)
+    state_manifest = store.get_manifest(state_ref)
+    report_key = (str(report_ref.artifact_id), str(report_ref.manifest_profile_sha256))
+    limited = assess_iteration_resume(
+        state,
+        current_objective_fingerprint="c" * 64,
+        available_decision_profile_refs=set(),
+        trusted_original_iteration_limit_profile=original_iteration_profile,
+        trusted_original_parallel_models_limit_profile=original_parallel_profile,
+        refreshed_iteration_limit_profile=refreshed_iteration_profile,
+        refreshed_parallel_models_limit_profile=refreshed_parallel_profile,
+    )
+    resumable = assess_iteration_resume(
+        state,
+        current_objective_fingerprint="c" * 64,
+        available_decision_profile_refs={report_key},
+        trusted_original_iteration_limit_profile=original_iteration_profile,
+        trusted_original_parallel_models_limit_profile=original_parallel_profile,
+        refreshed_iteration_limit_profile=refreshed_iteration_profile,
+        refreshed_parallel_models_limit_profile=refreshed_parallel_profile,
+    )
+    capacity_still_exhausted = assess_iteration_resume(
+        state,
+        current_objective_fingerprint="c" * 64,
+        available_decision_profile_refs={report_key},
+        trusted_original_iteration_limit_profile=original_iteration_profile,
+        trusted_original_parallel_models_limit_profile=original_parallel_profile,
+        refreshed_iteration_limit_profile=original_iteration_profile,
+        refreshed_parallel_models_limit_profile=refreshed_parallel_profile,
+    )
+    forked = assess_iteration_resume(
+        state,
+        current_objective_fingerprint="d" * 64,
+        available_decision_profile_refs={report_key},
+        trusted_original_iteration_limit_profile=original_iteration_profile,
+        trusted_original_parallel_models_limit_profile=original_parallel_profile,
+        refreshed_iteration_limit_profile=refreshed_iteration_profile,
+        refreshed_parallel_models_limit_profile=refreshed_parallel_profile,
+    )
+    unverified_historical_profile = assess_iteration_resume(
+        state,
+        current_objective_fingerprint="c" * 64,
+        available_decision_profile_refs={report_key},
+        trusted_original_iteration_limit_profile=mismatched_original_iteration_profile,
+        trusted_original_parallel_models_limit_profile=original_parallel_profile,
+        refreshed_iteration_limit_profile=refreshed_iteration_profile,
+        refreshed_parallel_models_limit_profile=refreshed_parallel_profile,
+    )
+    resumed_by_new_store = load_iteration_resume_assessment(
+        FileSystemCAS(tmp_path / "iteration-history-cas"),
+        state_ref,
+        current_objective_fingerprint="c" * 64,
+        trusted_original_iteration_limit_profile=original_iteration_profile,
+        trusted_original_parallel_models_limit_profile=original_parallel_profile,
+        refreshed_iteration_limit_profile=refreshed_iteration_profile,
+        refreshed_parallel_models_limit_profile=refreshed_parallel_profile,
+    )
+    mismatched_entry = state.decision_history[0].model_copy(
+        update={"objection_ids": ["different-objection"]}
+    )
+    mismatched_state_ref = persist_iteration_state(
+        store,
+        state.model_copy(update={"decision_history": [mismatched_entry]}),
+    )
+    mismatched_source = load_iteration_resume_assessment(
+        store,
+        mismatched_state_ref,
+        current_objective_fingerprint="c" * 64,
+        trusted_original_iteration_limit_profile=original_iteration_profile,
+        trusted_original_parallel_models_limit_profile=original_parallel_profile,
+        refreshed_iteration_limit_profile=refreshed_iteration_profile,
+        refreshed_parallel_models_limit_profile=refreshed_parallel_profile,
+    )
+    unbound_state_ref = persist_iteration_state(store, state, inputs=[])
+    unbound_history = load_iteration_resume_assessment(
+        store,
+        unbound_state_ref,
+        current_objective_fingerprint="c" * 64,
+        trusted_original_iteration_limit_profile=original_iteration_profile,
+        trusted_original_parallel_models_limit_profile=original_parallel_profile,
+        refreshed_iteration_limit_profile=refreshed_iteration_profile,
+        refreshed_parallel_models_limit_profile=refreshed_parallel_profile,
+    )
+
+    assert [item.role for item in state_manifest.inputs] == ["evaluator_iteration_4"]
+    assert limited.status == "limited"
+    assert limited.next_iteration == 5
+    assert limited.missing_decision_refs == [report_ref]
+    assert resumable.status == "resumable"
+    assert resumable.next_iteration == 5
+    assert resumable.effective_max_iterations == 5
+    assert resumable.effective_max_parallel_models == 6
+    assert capacity_still_exhausted.status == "limited"
+    assert capacity_still_exhausted.reasons == ["refreshed_iteration_capacity_exhausted"]
+    assert forked.status == "new_revision_required"
+    assert unverified_historical_profile.status == "limited"
+    assert unverified_historical_profile.reasons == ["historical_resource_profile_not_reconciled"]
+    assert resumed_by_new_store.status == "resumable"
+    assert resumed_by_new_store.next_iteration == 5
+    assert mismatched_source.status == "limited"
+    assert mismatched_source.missing_decision_refs == [report_ref]
+    assert unbound_history.status == "limited"
+    assert unbound_history.reasons == ["iteration_state_manifest_lineage_unverified"]
+
+
+@pytest.mark.parametrize("turns", [2, 7], ids=["two-turn-history", "seven-turn-history"])
+def test_iteration_history_survives_windowed_resume_on_another_executor(
+    tmp_path, turns: int
+) -> None:
+    root = tmp_path / f"iteration-history-{turns}"
+    writer = FileSystemCAS(root)
+    original_iterations = resolve_limit(
+        operation="nl.iterations",
+        unit="iterations",
+        constraints={"deployment": turns, "protocol": 16},
+        requested=turns + 2,
+    )
+    original_parallel = resolve_limit(
+        operation="nl.parallel",
+        unit="models",
+        constraints={"deployment": 4, "protocol": 16},
+        requested=2,
+    )
+    refreshed_iterations = resolve_limit(
+        operation="nl.iterations",
+        unit="iterations",
+        constraints={"deployment": turns + 2, "protocol": 16},
+        requested=turns + 2,
+    )
+    refreshed_parallel = resolve_limit(
+        operation="nl.parallel",
+        unit="models",
+        constraints={"deployment": 6, "protocol": 16},
+        requested=4,
+    )
+    parent_ref = persist_iteration_state(
+        writer,
+        IterationState(
+            run_id=f"run_long_dialog_{turns}",
+            objective_fingerprint="a" * 64,
+            requested_max_iterations=turns + 2,
+            plan_max_iterations=turns + 2,
+            effective_max_iterations=turns,
+            requested_max_parallel_models=2,
+            effective_max_parallel_models=2,
+            iteration_limit_profile=original_iterations,
+            parallel_models_limit_profile=original_parallel,
+        ),
+    )
+    decisions: list[IterationDecisionRecord] = []
+    evaluator_refs = []
+    latest_state = None
+    for turn in range(1, turns + 1):
+        objections = []
+        if turn == 1:
+            objections.append(
+                EvaluatorObjection(
+                    objection_id="early-refusal",
+                    category="alignment",
+                    severity="blocker",
+                    message="Do not treat an unsupported source as established evidence.",
+                    location="problem_frame.data_needs[0]",
+                )
+            )
+        if turn == turns:
+            objections.append(
+                EvaluatorObjection(
+                    objection_id="last-objection",
+                    category="consistency",
+                    severity="warning",
+                    message="Recheck the unresolved assumption before concluding.",
+                    location="policy_spec.interventions[0]",
+                )
+            )
+        report = EvaluatorReport(
+            schema_version="1.1",
+            run_id=f"run_long_dialog_{turns}",
+            iteration=turn,
+            objective_fingerprint="a" * 64,
+            verdict="REPLAN_METHOD",
+            reasons=[f"issue_count:{len(objections)}"],
+            notes=(
+                ["budget_changed_on_turn_6"]
+                if turn == 6
+                else ["original_objective_restored_on_turn_7"]
+                if turn == 7
+                else []
+            ),
+            objections=objections,
+            budget_snapshot=BudgetSpec(
+                max_iterations=turns + 2,
+                run_budget_usd=12.0 if turn >= 6 else 8.0,
+                per_model_budget_usd=3.0 if turn >= 6 else 2.0,
+            ),
+        )
+        report_ref = persist_evaluator_report(writer, report)
+        evaluator_refs.append(report_ref)
+        decisions.append(
+            IterationDecisionRecord(
+                iteration=turn,
+                evaluator_report_ref=report_ref,
+                verdict="REPLAN_METHOD",
+                issue_count=len(objections),
+                objection_ids=[item.objection_id for item in objections],
+                disposition="iteration_limit_reached" if turn == turns else "replan_required",
+            )
+        )
+        latest_state = IterationState(
+            run_id=f"run_long_dialog_{turns}",
+            iteration=turn,
+            lifecycle_state="stopped_iteration_limit" if turn == turns else "replanning",
+            stop_reason="iteration_limit" if turn == turns else None,
+            last_verdict="REPLAN_METHOD",
+            evaluator_report_ref=report_ref,
+            decision_history=list(decisions),
+            objective_fingerprint="a" * 64,
+            requested_max_iterations=turns + 2,
+            plan_max_iterations=turns + 2,
+            effective_max_iterations=turns,
+            requested_max_parallel_models=2,
+            effective_max_parallel_models=2,
+            iteration_limit_profile=original_iterations,
+            parallel_models_limit_profile=original_parallel,
+            resume_iteration=turn + 1 if turn == turns else None,
+            parent_state_ref=parent_ref,
+        )
+        parent_ref = persist_iteration_state(writer, latest_state)
+    assert latest_state is not None
+
+    # A derived summary can lose an early link; recover it from its exact parent.
+    compressed_summary = latest_state.model_copy(
+        update={
+            "decision_history": [
+                item for item in latest_state.decision_history if item.iteration != 1
+            ]
+        }
+    )
+    compressed_ref = persist_iteration_state(writer, compressed_summary)
+    reader = FileSystemCAS(root)
+    resumed = load_iteration_resume_assessment(
+        reader,
+        compressed_ref,
+        current_objective_fingerprint="a" * 64,
+        trusted_original_iteration_limit_profile=original_iterations,
+        trusted_original_parallel_models_limit_profile=original_parallel,
+        refreshed_iteration_limit_profile=refreshed_iterations,
+        refreshed_parallel_models_limit_profile=refreshed_parallel,
+        history_window_size=2,
+    )
+    early_report = read_core_json_artifact(reader, evaluator_refs[0]).value
+
+    assert resumed.status == "resumable"
+    assert resumed.recovered_from_parent is True
+    assert [item.iteration for item in resumed.recovered_decision_history] == list(
+        range(1, turns + 1)
+    )
+    assert len(resumed.working_context) == min(turns, 2)
+    assert resumed.working_context[-1].objections[-1].objection_id == "last-objection"
+    assert resumed.working_context[-1].objective_fingerprint == "a" * 64
+    assert resumed.outstanding_objections[0].objection.objection_id == "early-refusal"
+    assert early_report["objections"][0]["objection_id"] == "early-refusal"
+    if turns == 7:
+        turn_five = EvaluatorReport.model_validate(
+            read_core_json_artifact(reader, evaluator_refs[4]).value
+        )
+        turn_six = EvaluatorReport.model_validate(
+            read_core_json_artifact(reader, evaluator_refs[5]).value
+        )
+        turn_seven = EvaluatorReport.model_validate(
+            read_core_json_artifact(reader, evaluator_refs[6]).value
+        )
+        assert turn_five.budget_snapshot is not None
+        assert turn_six.budget_snapshot is not None
+        assert turn_seven.budget_snapshot is not None
+        assert turn_five.budget_snapshot.run_budget_usd == 8.0
+        assert turn_six.budget_snapshot.run_budget_usd == 12.0
+        assert turn_seven.budget_snapshot.run_budget_usd == 12.0
+        assert resumed.working_context[0].budget_snapshot == turn_six.budget_snapshot
+        assert resumed.working_context[1].budget_snapshot == turn_seven.budget_snapshot
+    changed_goal = load_iteration_resume_assessment(
+        reader,
+        compressed_ref,
+        current_objective_fingerprint="b" * 64,
+        trusted_original_iteration_limit_profile=original_iterations,
+        trusted_original_parallel_models_limit_profile=original_parallel,
+        refreshed_iteration_limit_profile=refreshed_iterations,
+        refreshed_parallel_models_limit_profile=refreshed_parallel,
+        history_window_size=2,
+    )
+    assert changed_goal.status == "new_revision_required"
+    restored_goal = load_iteration_resume_assessment(
+        reader,
+        compressed_ref,
+        current_objective_fingerprint="a" * 64,
+        trusted_original_iteration_limit_profile=original_iterations,
+        trusted_original_parallel_models_limit_profile=original_parallel,
+        refreshed_iteration_limit_profile=refreshed_iterations,
+        refreshed_parallel_models_limit_profile=refreshed_parallel,
+        history_window_size=2,
+    )
+    assert restored_goal.status == "resumable"
+    assert restored_goal.outstanding_objections[0].objection.objection_id == "early-refusal"
+
+    if turns == 2:
+        complete_with_parent = persist_iteration_state(
+            writer,
+            latest_state.model_copy(update={"parent_state_ref": parent_ref}),
+        )
+        parent_blob, _parent_manifest = writer._paths(parent_ref.artifact_id)
+        parent_blob.unlink()
+        complete_without_parent = load_iteration_resume_assessment(
+            reader,
+            complete_with_parent,
+            current_objective_fingerprint="a" * 64,
+            trusted_original_iteration_limit_profile=original_iterations,
+            trusted_original_parallel_models_limit_profile=original_parallel,
+            refreshed_iteration_limit_profile=refreshed_iterations,
+            refreshed_parallel_models_limit_profile=refreshed_parallel,
+            history_window_size=2,
+        )
+        assert complete_without_parent.status == "resumable"
+        assert [item.iteration for item in complete_without_parent.recovered_decision_history] == [
+            1,
+            2,
+        ]
+
+    if turns == 7:
+        blob_path, _manifest_path = writer._paths(evaluator_refs[0].artifact_id)
+        blob_path.unlink()
+        lost_source = load_iteration_resume_assessment(
+            FileSystemCAS(root),
+            compressed_ref,
+            current_objective_fingerprint="a" * 64,
+            trusted_original_iteration_limit_profile=original_iterations,
+            trusted_original_parallel_models_limit_profile=original_parallel,
+            refreshed_iteration_limit_profile=refreshed_iterations,
+            refreshed_parallel_models_limit_profile=refreshed_parallel,
+            history_window_size=2,
+        )
+        assert lost_source.status == "limited"
+        assert evaluator_refs[0] in lost_source.missing_decision_refs
 
 
 def test_preflight_returns_structured_diagnostics_for_cycle_and_missing_methods() -> None:

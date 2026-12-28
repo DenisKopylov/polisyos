@@ -19,6 +19,9 @@ depends on `polisyos.ir`, but not the other way around.
 - `src/polisyos/core/artifacts/README.md` for CAS, manifest, signing, and
   provenance storage.
 
+- `src/polisyos/core/resources/README.md` for cooperative local work
+  reservations and preallocated output files.
+
 - `src/polisyos/core/canon/README.md` for Core's canonical codec, direct bounded
   encoder, and version/reader limitations.
 
@@ -99,8 +102,8 @@ inputs/outputs, but cannot terminalize or release its inherited parent lease.
 ## Internal Layout
 
 - `__init__.py` owns the public lazy facade.
-- `contracts/`, `artifacts/`, `components/`, `registry/`, `security/`, and
-  `observability/` are the main shared contract owners.
+- `contracts/`, `artifacts/`, `resources/`, `components/`, `registry/`,
+  `security/`, and `observability/` are the main shared contract owners.
 - `audit/`, `cache/`, `governance/`, `llm/`, and migration helpers remain
   implementation surfaces unless exposed by the facade and public-surface
   reference.

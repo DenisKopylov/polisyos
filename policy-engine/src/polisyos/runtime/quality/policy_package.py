@@ -35,6 +35,7 @@ from polisyos.foundry.execute import (
     create_program_graph_actuation_selection,
     get_state_path,
     load_state_snapshot,
+    resolve_program_graph_actuation,
 )
 from polisyos.ir.governance import schedule_range
 from polisyos.ir.trinity import load_trinity_bundle_artifact
@@ -476,6 +477,10 @@ class PolicyPackageChoiceModelReading(_Record):
     pairwise_interactions: tuple[PackageInteraction, ...]
     triple_interaction: PackageInteraction | None
     lost_interactions: tuple[PackageInteraction, ...]
+    work_profile: ResolvedLimit | None = Field(default=None, exclude_if=lambda value: value is None)
+    higher_order_coverage: Literal["not_applicable", "not_established"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class PolicyPackageChoiceCandidate(_Record):
@@ -813,8 +818,10 @@ def persist_mandated_policy_package(
         raise ValueError("package_mandate_requires_selected_policy_package")
     source = _read_package_receipt(store, source_package_ref)
     if source.rule_version == _EXTENDED_RULE:
-        raise ValueError("package_extended_work_mandate_consumer_not_supported")
-    if source.rule_version != _RULE:
+        package = read_policy_package(store, source_package_ref, trust=trust)
+        if package.rule_version != source.rule_version:
+            raise ValueError("package_mandate_source_rule_version_changed")
+    elif source.rule_version != _RULE:
         raise ValueError("package_historical_capacity_requires_reissue")
     if len({artifact_ref_identity_key(ref) for ref in mandate_refs}) != len(mandate_refs):
         raise ValueError("mandated_package_history_refs_must_be_unique")
@@ -1588,12 +1595,8 @@ def read_restricted_policy_package_choice(
     for package_ref in sorted(
         request.package_refs, key=lambda ref: str(artifact_ref_identity_key(ref))
     ):
-        if _read_package_receipt(store, package_ref).rule_version == _EXTENDED_RULE:
-            raise ValueError("package_extended_work_choice_consumer_not_supported")
         package = read_policy_package(store, package_ref, trust=trust)
-        if package.rule_version == _EXTENDED_RULE:
-            raise ValueError("package_extended_work_choice_consumer_not_supported")
-        if package.rule_version != _RULE:
+        if package.rule_version not in {_RULE, _EXTENDED_RULE}:
             raise ValueError("package_historical_capacity_requires_reissue")
         if not _exact(package.request.search_ref, request.search_ref):
             raise ValueError("package_choice_search_ref_mismatch")
@@ -1604,6 +1607,10 @@ def read_restricted_policy_package_choice(
             raise ValueError("package_choice_candidate_model_pair_repeated")
         package_by_pair[pair] = package
         package_inputs.append(package)
+
+    package_rules = {package.rule_version for package in package_inputs}
+    if len(package_rules) > 1:
+        raise ValueError("package_choice_package_rule_version_mismatch")
 
     package_requests = tuple(package.request for package in package_inputs)
     _validate_choice_review_scope(request.search_ref, package_requests)
@@ -1693,6 +1700,8 @@ def read_restricted_policy_package_choice(
                     pairwise_interactions=package.pairwise_interactions,
                     triple_interaction=package.triple_interaction,
                     lost_interactions=package.lost_interactions,
+                    work_profile=package.work_profile,
+                    higher_order_coverage=package.higher_order_coverage,
                 )
             )
         status = _choice_status(tuple(statuses))
@@ -2084,6 +2093,83 @@ def _party_mandate_readings(
     return tuple(readings)
 
 
+def _mandate_measure_orders(
+    store: FileSystemCAS,
+    package: PolicyPackageRead,
+    *,
+    trust: PolicyPackageTrust,
+) -> dict[_Selection, _Selection | None]:
+    """Bind native execution order to individual policy measures where possible.
+
+    Actuation groups can contain more than one measure. Such a group establishes
+    which native node ran, but it cannot establish per-measure marginal resource
+    attribution for independent party caps.
+    """
+    arms = (
+        package.baseline,
+        *package.singletons,
+        *package.pairs,
+        package.full,
+        package.residual,
+    )
+    orders: dict[_Selection, _Selection | None] = {}
+    for arm in arms:
+        measures = arm.measures
+        if not measures or measures in orders:
+            continue
+        if arm.composition_ref is None:
+            orders[measures] = None
+            continue
+        composition = read_executed_composition(
+            store,
+            arm.composition_ref,
+            composition_limit=trust.composition_limit,
+            direct_read_limits=trust.composition_direct_read_limits,
+        )
+        admitted = admit_execution_source(store, composition.result_ref)
+        basis = admitted.basis
+        if basis is None or basis.actuation_selection_ref is None:
+            orders[measures] = None
+            continue
+        selection = validate_core_model_json_artifact(
+            ProgramGraphActuationSelection, store, basis.actuation_selection_ref
+        )
+        resolution = resolve_program_graph_actuation(
+            store,
+            program_ref=basis.program_graph_ref,
+            exec_plan_ref=basis.exec_plan_ref,
+            actuation_selection_ref=basis.actuation_selection_ref,
+        )
+        if selection.selected_intervention_ids != measures or (
+            resolution.selected_intervention_ids != measures
+        ):
+            raise ValueError("package_mandate_native_measure_binding_mismatch")
+        active_nodes = tuple(row.node_id for row in composition.participants)
+        if (
+            active_nodes != arm.active_plan_nodes
+            or active_nodes != resolution.active_apply_node_ids
+        ):
+            raise ValueError("package_mandate_native_order_binding_mismatch")
+        groups_by_node = {group.apply_node_id: group for group in resolution.binding_groups}
+        selected_groups = [groups_by_node.get(node_id) for node_id in active_nodes]
+        if any(group is None for group in selected_groups) or any(
+            len(group.intervention_ids) != 1 for group in selected_groups if group is not None
+        ):
+            orders[measures] = None
+            continue
+        node_to_measure = {
+            group.apply_node_id: group.intervention_ids[0]
+            for group in selected_groups
+            if group is not None
+        }
+        measure_order = tuple(node_to_measure[node_id] for node_id in active_nodes)
+        if len(set(measure_order)) != len(measure_order) or set(measure_order) != set(measures):
+            orders[measures] = None
+            continue
+        orders[measures] = measure_order
+    return orders
+
+
 def _mandate_review(
     package: PolicyPackageRead,
     mandates: list[tuple[ArtifactRef, PolicyPackageMandate]],
@@ -2091,6 +2177,8 @@ def _mandate_review(
     *,
     result_ref: ArtifactRef,
     evaluated_at: datetime,
+    measure_orders: dict[_Selection, _Selection | None],
+    allow_partial_prefix_limit: bool = False,
     holder_exclusions: tuple[str, ...] = (),
 ) -> PackageMandateReview:
     parties = _party_mandate_readings(mandates, active, evaluated_at)
@@ -2126,6 +2214,7 @@ def _mandate_review(
     limited_native_arm = False
     contested_native_arm = False
     contested_seen = False
+    prefix_unestablished_seen = False
     for arm in arms.values():
         selected = set(arm.measures)
         if not selected or not selected <= owners_by_measure.keys():
@@ -2135,8 +2224,10 @@ def _mandate_review(
             continue
         contested_seen = contested_seen or arm.status == "contested"
         selected_order = tuple(arm.active_plan_nodes)
-        position = {measure: index for index, measure in enumerate(selected_order)}
-        order_ok = True
+        measure_order = measure_orders.get(arm.measures)
+        order_ok = measure_order is not None and set(measure_order) == selected
+        prefix_unestablished = measure_order is None
+        position = {measure: index for index, measure in enumerate(measure_order or ())}
         for _, value in active:
             for before, after in value.required_order:
                 if after in selected and (
@@ -2150,18 +2241,21 @@ def _mandate_review(
         previous_total = 0
         allocation_complete = True
         prefix_owners: set[str] = set()
-        for measure in selected_order:
+        resource_inconsistent = False
+        for measure in measure_order or ():
             prefix.append(measure)
             prefix_owners.update(owners_by_measure.get(measure, ()))
             prefix_arm = arms.get(tuple(sorted(prefix)))
             if prefix_arm is None or prefix_arm.service_slots_used is None:
                 resource_ok = False
                 allocation_complete = False
+                prefix_unestablished = True
                 continue
             current_total = prefix_arm.service_slots_used
             if current_total < previous_total:
                 resource_ok = False
                 allocation_complete = False
+                resource_inconsistent = True
                 continue
             if not allocation_complete:
                 continue
@@ -2190,16 +2284,28 @@ def _mandate_review(
         plausibly_eligible = (
             arm.resource_state != "exceeded"
             and not arm.unresolved_prerequisites
-            and order_ok
             and not resource_rejected
+            and not resource_inconsistent
         )
         structurally_eligible = (
-            arm.resource_state == "within_limit" and plausibly_eligible and resource_ok
+            arm.resource_state == "within_limit" and plausibly_eligible and order_ok and resource_ok
         )
         if arm.status == "limited" and plausibly_eligible:
             limited_native_arm = True
+            if allow_partial_prefix_limit:
+                prefix_unestablished_seen = prefix_unestablished_seen or prefix_unestablished
         if arm.status == "contested" and plausibly_eligible:
             contested_native_arm = True
+            if allow_partial_prefix_limit:
+                prefix_unestablished_seen = prefix_unestablished_seen or prefix_unestablished
+        if (
+            allow_partial_prefix_limit
+            and arm.status == "admissible"
+            and prefix_unestablished
+            and plausibly_eligible
+        ):
+            limited_native_arm = True
+            prefix_unestablished_seen = True
         feasible = arm.status == "admissible" and structurally_eligible
         if feasible and len(owners) == 1:
             separate.add(selected_order)
@@ -2223,6 +2329,8 @@ def _mandate_review(
             if len(party_ids) < 2
             else "party_scope_or_validity_intersection_not_established"
             if common_scope is None
+            else "native_arm_party_capacity_prefix_not_established"
+            if prefix_unestablished_seen
             else "native_arm_scope_or_authority_not_established"
             if limited_native_arm
             else "no_joint_native_arm_within_order_and_resource_limits",
@@ -2276,11 +2384,9 @@ def read_mandated_policy_package(
             raise ValueError("mandated_package_history_not_append_only")
         successor = previous
         predecessor_ref = previous.predecessor_ref
-    if _read_package_receipt(store, receipt.source_package_ref).rule_version == _EXTENDED_RULE:
-        raise ValueError("package_extended_work_mandate_consumer_not_supported")
     package = read_policy_package(store, receipt.source_package_ref, trust=trust)
-    if package.rule_version == _EXTENDED_RULE:
-        raise ValueError("package_extended_work_mandate_consumer_not_supported")
+    if package.rule_version not in {_RULE, _EXTENDED_RULE}:
+        raise ValueError("package_historical_capacity_requires_reissue")
     loaded: dict[tuple[str, str, str, str | None], PolicyPackageMandate] = {}
     mandates = []
     for mandate_ref in receipt.mandate_refs:
@@ -2303,12 +2409,29 @@ def read_mandated_policy_package(
         active, holder_exclusions = _bind_holder_capacity(
             store, receipt.source_package_ref, profile, trust.holder_exchange, active
         )
+    extended = package.rule_version == _EXTENDED_RULE
+    measure_orders = (
+        _mandate_measure_orders(store, package, trust=trust)
+        if extended
+        else {
+            arm.measures: arm.active_plan_nodes
+            for arm in (
+                package.baseline,
+                *package.singletons,
+                *package.pairs,
+                package.full,
+                package.residual,
+            )
+        }
+    )
     review = _mandate_review(
         package,
         mandates,
         active,
         result_ref=ref,
         evaluated_at=receipt.evaluated_at,
+        measure_orders=measure_orders,
+        allow_partial_prefix_limit=extended,
         holder_exclusions=holder_exclusions,
     )
     return PolicyPackageMandatedRead(

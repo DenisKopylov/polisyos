@@ -40,6 +40,25 @@ def add_review_arguments(
             type=Path,
             help="Exact party-signed CAS reader request for a scoped package view",
         )
+        parser.add_argument(
+            "--portfolio-comparison",
+            type=Path,
+            help="Selected candidate portfolio comparison ref JSON for the same package",
+        )
+    if parser.prog.endswith("compare-joint-portfolio"):
+        parser.add_argument(
+            "--portfolio",
+            type=Path,
+            help="Candidate portfolio JSON for a new comparison request",
+        )
+        parser.add_argument(
+            "--composition-limit", type=Path, help="Trusted native-participant profile JSON"
+        )
+        parser.add_argument(
+            "--composition-direct-read-limits",
+            type=Path,
+            help="Owner-selected per-artifact JSON bounds for direct composition reads",
+        )
 
 
 def _selected_input[Request: BaseModel](
@@ -153,14 +172,20 @@ def _review_package(args: argparse.Namespace, store: FileSystemCAS) -> BaseModel
         read_mandated_policy_package,
         read_policy_package,
         read_policy_package_party_view,
+        read_policy_package_with_portfolio,
     )
 
     trust = PolicyPackageTrust.model_validate_json(args.trust.read_bytes())
+    comparison_path = getattr(args, "portfolio_comparison", None)
+    if comparison_path is not None and args.reader_request is not None:
+        raise ValueError("package_portfolio_comparison_reader_scope_unsupported")
     if args.reader_request is not None and args.request is not None:
         raise ValueError("package_reader_request_requires_selected_package_read")
     if args.request is not None:
         payload = json.loads(args.request.read_bytes())
         if "source_package_ref" in payload:
+            if comparison_path is not None:
+                raise ValueError("package_portfolio_comparison_mandate_scope_unsupported")
             mandate_request = PolicyPackageMandateRequest.model_validate(payload)
             selected = persist_mandated_policy_package(store, mandate_request, trust=trust)
             return read_mandated_policy_package(store, selected, trust=trust)
@@ -173,8 +198,65 @@ def _review_package(args: argparse.Namespace, store: FileSystemCAS) -> BaseModel
         reader_request = ArtifactRef.model_validate_json(args.reader_request.read_bytes())
         return read_policy_package_party_view(store, selected, reader_request, trust=trust)
     if selected.kind == "runtime.quality.mandated_policy_package":
+        if comparison_path is not None:
+            raise ValueError("package_portfolio_comparison_mandate_scope_unsupported")
         return read_mandated_policy_package(store, selected, trust=trust)
+    if comparison_path is not None:
+        comparison_ref = ArtifactRef.model_validate_json(comparison_path.read_bytes())
+        return read_policy_package_with_portfolio(store, selected, comparison_ref, trust=trust)
     return read_policy_package(store, selected, trust=trust)
+
+
+def _compare_joint_portfolio(args: argparse.Namespace, store: FileSystemCAS) -> BaseModel:
+    from polisyos.core.artifacts import ArtifactRef, CoreJsonReadLimits
+    from polisyos.core.contracts import ResolvedLimit
+    from polisyos.ir.loading import PolicyPortfolio
+    from polisyos.runtime.quality.design_search_portfolio import (
+        JointPortfolioComparisonRequest,
+        execute_joint_portfolio_comparison,
+        persist_candidate_policy_portfolio,
+        read_joint_portfolio_comparison,
+    )
+    from polisyos.scientist.policy_design import CurrentPolicyTrust
+
+    trust = CurrentPolicyTrust.model_validate_json(args.trust.read_bytes())
+    composition_path = getattr(args, "composition_limit", None)
+    composition_limit = (
+        ResolvedLimit.model_validate_json(composition_path.read_bytes())
+        if composition_path is not None
+        else None
+    )
+    direct_path = getattr(args, "composition_direct_read_limits", None)
+    direct_read_limits = (
+        CoreJsonReadLimits(**json.loads(direct_path.read_bytes())) if direct_path else None
+    )
+    if args.request is None:
+        if args.portfolio is not None:
+            raise ValueError("joint_portfolio_read_cannot_replace_portfolio")
+        selected = ArtifactRef.model_validate_json(args.read.read_bytes())
+    else:
+        payload = json.loads(args.request.read_bytes())
+        if args.portfolio is not None:
+            if "portfolio_ref" in payload:
+                raise ValueError("joint_portfolio_ambiguous_portfolio_input")
+            candidate = PolicyPortfolio.model_validate_json(args.portfolio.read_bytes())
+            portfolio_ref = persist_candidate_policy_portfolio(store, candidate)
+            payload["portfolio_ref"] = portfolio_ref.model_dump(mode="json")
+        request = JointPortfolioComparisonRequest.model_validate(payload)
+        selected = execute_joint_portfolio_comparison(
+            store,
+            request,
+            trust=trust,
+            composition_limit=composition_limit,
+            direct_read_limits=direct_read_limits,
+        )
+    return read_joint_portfolio_comparison(
+        store,
+        selected,
+        trust=trust,
+        composition_limit=composition_limit,
+        direct_read_limits=direct_read_limits,
+    )
 
 
 def _compare_trajectories(args: argparse.Namespace, store: FileSystemCAS) -> BaseModel:
@@ -230,6 +312,8 @@ def run_package_review(args: argparse.Namespace) -> int:
                 result = _compare_delivery(args, store)
             case "review-policy-package":
                 result = _review_package(args, store)
+            case "compare-joint-portfolio":
+                result = _compare_joint_portfolio(args, store)
             case "compare-policy-trajectories":
                 result = _compare_trajectories(args, store)
             case "recompute-policy-package":

@@ -349,15 +349,32 @@ def test_seven_actions_require_profile_and_keep_real_selected_residue(tmp_path: 
     assert "native_selected_rows_consumer_asserted" in spoofed.full.reasons
     with pytest.raises(ValueError, match="package_extended_work_profile_mismatch"):
         read_policy_package(store, ref, trust=base_trust)
-    with pytest.raises(ValueError, match="package_extended_work_choice_consumer_not_supported"):
-        read_restricted_policy_package_choice(
-            store,
-            PolicyPackageChoiceRequest(search_ref=search_ref, package_refs=(ref,)),
-            trust=trust,
-        )
+    choice_request = PolicyPackageChoiceRequest(search_ref=search_ref, package_refs=(ref,))
+    with pytest.raises(ValueError, match="package_extended_work_profile_mismatch"):
+        read_restricted_policy_package_choice(store, choice_request, trust=base_trust)
+    choice = read_restricted_policy_package_choice(store, choice_request, trust=trust)
+    assert choice.status == "abstain_research"
+    assert choice.selected_candidate_id is None
+    assert choice.missing_candidate_model_pairs == ()
+    (choice_candidate,) = choice.candidates
+    assert choice_candidate.status in {"limited", "contested"}
+    (choice_model,) = choice_candidate.model_readings
+    assert choice_model.package_ref == ref
+    assert choice_model.work_profile == selected
+    assert choice_model.higher_order_coverage == "not_established"
+    assert choice_model.residual.status in {"limited", "contested"}
+    incomplete_choice = read_restricted_policy_package_choice(
+        store,
+        choice_request.model_copy(update={"package_refs": ()}),
+        trust=trust,
+    )
+    assert incomplete_choice.status == "abstain_research"
+    assert incomplete_choice.selected_candidate_id is None
+    assert incomplete_choice.missing_candidate_model_pairs == (
+        f"{candidate.candidate_id}@controlled:package_readback_missing",
+    )
 
-    # Even real independently signed party material cannot move this new
-    # receipt through a mandate consumer whose v3 scope is not implemented.
+    # Signed mandate material reads the same exact v3 package under the executor profile.
     now = datetime.now(UTC).replace(microsecond=0)
     until = now.date() + timedelta(days=30)
     registrar, first, second = KeyPair.generate(), KeyPair.generate(), KeyPair.generate()
@@ -369,7 +386,7 @@ def test_seven_actions_require_profile_and_keep_real_selected_residue(tmp_path: 
                 signer_identity="party-a-signer",
                 public_key_pem=first.public_pem().decode("ascii"),
                 scope=request.legal_scope,
-                measures=("a",),
+                measures=("a", "c", "e", "g"),
                 valid_from=now.date(),
                 valid_until=until,
                 max_service_slots=100,
@@ -379,7 +396,7 @@ def test_seven_actions_require_profile_and_keep_real_selected_residue(tmp_path: 
                 signer_identity="party-b-signer",
                 public_key_pem=second.public_pem().decode("ascii"),
                 scope=request.legal_scope,
-                measures=("b",),
+                measures=("b", "d", "f"),
                 valid_from=now.date(),
                 valid_until=until,
                 max_service_slots=100,
@@ -400,16 +417,16 @@ def test_seven_actions_require_profile_and_keep_real_selected_residue(tmp_path: 
             "mandate_profile_public_key_pem": registrar.public_pem().decode("ascii"),
         }
     )
-    grant_ref = persist_policy_package_mandate(
+    grant_a_ref = persist_policy_package_mandate(
         store,
         PolicyPackageMandate(
             record_type="grant",
-            mandate_id="seven-measure-grant",
+            mandate_id="seven-measure-grant-a",
             party_id="party-a",
             package_ref=ref,
             policy_ref=result.policy_ref,
             scope=request.legal_scope,
-            measures=("a",),
+            measures=("a", "c", "e", "g"),
             valid_from=now.date(),
             valid_until=until,
             max_service_slots=100,
@@ -419,18 +436,78 @@ def test_seven_actions_require_profile_and_keep_real_selected_residue(tmp_path: 
         ),
     )
     store.sign_artifact(
-        grant_ref, Ed25519Signer(first.private_key), signer_identity="party-a-signer"
+        grant_a_ref, Ed25519Signer(first.private_key), signer_identity="party-a-signer"
+    )
+    grant_b_ref = persist_policy_package_mandate(
+        store,
+        PolicyPackageMandate(
+            record_type="grant",
+            mandate_id="seven-measure-grant-b",
+            party_id="party-b",
+            package_ref=ref,
+            policy_ref=result.policy_ref,
+            scope=request.legal_scope,
+            measures=("b", "d", "f"),
+            valid_from=now.date(),
+            valid_until=until,
+            max_service_slots=100,
+            basis_refs=(legal.ref,),
+            issued_at=now,
+            effective_from=now.date(),
+        ),
+    )
+    store.sign_artifact(
+        grant_b_ref, Ed25519Signer(second.private_key), signer_identity="party-b-signer"
     )
     mandate_request = PolicyPackageMandateRequest(
-        source_package_ref=ref, mandate_refs=(grant_ref,), evaluated_at=now
+        source_package_ref=ref, mandate_refs=(grant_a_ref,), evaluated_at=now
     )
-    with pytest.raises(ValueError, match="package_extended_work_mandate_consumer_not_supported"):
-        persist_mandated_policy_package(store, mandate_request, trust=mandate_trust)
+    missing_work_trust = mandate_trust.model_copy(update={"package_work": None})
+    with pytest.raises(ValueError, match="package_extended_work_profile_mismatch"):
+        persist_mandated_policy_package(store, mandate_request, trust=missing_work_trust)
+    first_mandated_ref = persist_mandated_policy_package(
+        store, mandate_request, trust=mandate_trust
+    )
+    first_mandated = read_mandated_policy_package(store, first_mandated_ref, trust=mandate_trust)
+    assert first_mandated.package == result
+    assert first_mandated.package.work_profile == selected
+    assert first_mandated.mandate_review.parties[0].status == "active"
+    assert first_mandated.mandate_review.joint_status == "limited"
+    assert first_mandated.mandate_review.joint_service_slots is None
+    wrong_profile = resolve_limit(
+        operation=PACKAGE_WORK_OPERATION,
+        unit=PACKAGE_WORK_UNIT,
+        constraints={"executor": 39},
+        profile_version="seven-actions-test.other-profile",
+    )
+    with pytest.raises(ValueError, match="package_extended_work_profile_mismatch"):
+        read_mandated_policy_package(
+            store,
+            first_mandated_ref,
+            trust=mandate_trust.model_copy(update={"package_work": wrong_profile}),
+        )
+    appended_ref = persist_mandated_policy_package(
+        store,
+        PolicyPackageMandateRequest(
+            source_package_ref=first_mandated_ref,
+            mandate_refs=(grant_b_ref,),
+            evaluated_at=now + timedelta(seconds=1),
+        ),
+        trust=mandate_trust,
+    )
+    appended = read_mandated_policy_package(store, appended_ref, trust=mandate_trust)
+    assert appended.package.work_profile == selected
+    assert {party.party_id for party in appended.mandate_review.parties} == {"party-a", "party-b"}
+    assert {party.status for party in appended.mandate_review.parties} == {"active"}
+    assert appended.mandate_review.joint_status == "limited"
+    assert appended.mandate_review.joint_stage == ()
+    assert appended.mandate_review.joint_service_slots is None
+    assert "native_arm_party_capacity_prefix_not_established" in appended.mandate_review.reasons
 
     forged = package_owner._MandatedReceipt(
         source_package_ref=ref,
         mandate_profile_ref=mandate_profile_ref,
-        mandate_refs=(grant_ref,),
+        mandate_refs=(grant_a_ref, grant_b_ref),
         evaluated_at=now,
     )
     forged_ref = store.put_json(
@@ -444,5 +521,8 @@ def test_seven_actions_require_profile_and_keep_real_selected_residue(tmp_path: 
         ),
         return_selected_profile=True,
     )
-    with pytest.raises(ValueError, match="package_extended_work_mandate_consumer_not_supported"):
-        read_mandated_policy_package(store, forged_ref, trust=mandate_trust)
+    forged_read = read_mandated_policy_package(store, forged_ref, trust=mandate_trust)
+    assert forged_read.package.work_profile == selected
+    assert forged_read.mandate_review.joint_status == "limited"
+    assert forged_read.mandate_review.joint_stage == ()
+    assert forged_read.mandate_review.joint_service_slots is None

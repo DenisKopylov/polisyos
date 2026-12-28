@@ -130,6 +130,10 @@ def main(argv: list[str] | None = None) -> int:
         return _dispatch_core("._cli_lex", "_cmd_lex_normpack_build", args)
     if args.command == "lex" and args.lex_command == "impact":
         return _dispatch_core("._cli_lex", "_cmd_lex_impact", args)
+    if getattr(args, "native_policy_route", False):
+        from tools.ops_runners._cli_native_policy_route import run_native_policy_command
+
+        return run_native_policy_command(args)
     if getattr(args, "policy_package_review", False):
         from tools.ops_runners._cli_policy_package import run_package_review
 
@@ -275,6 +279,17 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_scientist_search_measured_policy(args)
     if args.command == "scientist" and args.scientist_command == "compare-policy-values":
         return _cmd_scientist_compare_policy_values(args)
+    if (
+        args.command == "scientist"
+        and args.scientist_command == "search-policy-designs"
+        and (
+            getattr(args, "candidate_expansion_profile", None) is not None
+            or getattr(args, "candidate_expansion_read_limits", None) is not None
+        )
+    ):
+        from tools.ops_runners._cli_design_search_n6 import read_design_search_n6
+
+        return _cmd_scientist_design_artifact(args, read_design_search_n6)
     if design_reader := getattr(args, "scientist_design_reader", None):
         return _cmd_scientist_design_artifact(args, design_reader)
     if args.command == "replay":
@@ -1081,7 +1096,8 @@ def _read_correlated_policy_stress(args: argparse.Namespace) -> BaseModel:
 def _read_design_search(args: argparse.Namespace) -> BaseModel:
     from functools import partial
 
-    from polisyos.core.artifacts import ArtifactRef
+    from polisyos.core.artifacts import ArtifactRef, CoreJsonReadLimits
+    from polisyos.core.contracts import ResolvedLimit
     from polisyos.runtime.quality.design_search_portfolio import (
         DesignSearchRequest,
         execute_design_search_portfolio,
@@ -1090,14 +1106,34 @@ def _read_design_search(args: argparse.Namespace) -> BaseModel:
     from polisyos.scientist.policy_design import CurrentPolicyTrust
 
     trust = CurrentPolicyTrust.model_validate_json(args.trust.read_bytes())
+    composition_path = getattr(args, "composition_limit", None)
+    composition_limit = (
+        ResolvedLimit.model_validate_json(composition_path.read_bytes())
+        if composition_path is not None
+        else None
+    )
+    direct_path = getattr(args, "composition_direct_read_limits", None)
+    direct_read_limits = (
+        CoreJsonReadLimits(**json.loads(direct_path.read_bytes())) if direct_path else None
+    )
     return _selected_scientist_comparison(
         args.cas_root,
         args.request,
         args.read,
         DesignSearchRequest,
         ArtifactRef,
-        partial(execute_design_search_portfolio, trust=trust),
-        partial(read_design_search_portfolio, trust=trust),
+        partial(
+            execute_design_search_portfolio,
+            trust=trust,
+            composition_limit=composition_limit,
+            direct_read_limits=direct_read_limits,
+        ),
+        partial(
+            read_design_search_portfolio,
+            trust=trust,
+            composition_limit=composition_limit,
+            direct_read_limits=direct_read_limits,
+        ),
     )
 
 
@@ -1582,6 +1618,14 @@ def _build_parser() -> argparse.ArgumentParser:
 
     cmd_scientist = components.add_parser("scientist")
     scientist_sub = cmd_scientist.add_subparsers(dest="scientist_command")
+    from tools.ops_runners._cli_native_policy_route import add_native_policy_arguments
+
+    for command, summary in (
+        ("route-native-policy", "Route one native policy or a multi-measure candidate package"),
+        ("native-package-sweep-page", "Produce or read a bounded candidate package page"),
+        ("reconcile-native-package-sweep", "Reopen and reconcile selected candidate pages"),
+    ):
+        add_native_policy_arguments(scientist_sub.add_parser(command, help=summary))
     transport_legal_basis = scientist_sub.add_parser(
         "review-transport-legal-basis",
         help="Reopen a current local action basis for one exact transport candidate run",
@@ -1610,6 +1654,7 @@ def _build_parser() -> argparse.ArgumentParser:
         ("compare-legal-amendments", "Compare exact program, act and mixed amendments"),
         ("compare-policy-delivery", "Read group-level delivery, resources and cash balances"),
         ("review-policy-package", "Read joint feasibility and the executable package remainder"),
+        ("compare-joint-portfolio", "Compare exact candidate portfolios and native trials"),
         ("compare-policy-trajectories", "Read implementation schedules and switching conditions"),
     ):
         add_review_arguments(scientist_sub.add_parser(command, help=summary))
@@ -1739,6 +1784,25 @@ def _build_parser() -> argparse.ArgumentParser:
         if trusted:
             design_parser.add_argument(
                 "--trust", type=Path, required=True, help="Local issuer trust JSON"
+            )
+        if command == "search-policy-designs":
+            design_parser.add_argument(
+                "--composition-limit", type=Path, help="Trusted native-participant profile JSON"
+            )
+            design_parser.add_argument(
+                "--composition-direct-read-limits",
+                type=Path,
+                help="Owner-selected per-artifact JSON bounds for direct composition reads",
+            )
+            design_parser.add_argument(
+                "--candidate-expansion-profile",
+                type=Path,
+                help="Operator-selected CandidateMechanismExpansionProfile JSON for expanded N6",
+            )
+            design_parser.add_argument(
+                "--candidate-expansion-read-limits",
+                type=Path,
+                help="Operator-selected CoreJsonReadLimits JSON; required with the N6 profile",
             )
 
     burn_in = scientist_sub.add_parser("burn-in")

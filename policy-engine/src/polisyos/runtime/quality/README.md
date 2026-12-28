@@ -1258,6 +1258,30 @@ persisted replay record, and comparing schema, epoch, hash, and `as_of`. If
 that full source record is absent or invalid, CG2 remains unresolved. Historical
 v1/v2 projection behavior is preserved without adding a source-profile claim.
 
+The reference builder accepts a process-owned serialized byte budget from
+`POLISYOS_RUNTIME_KREF_INDEX_MEMORY_BYTES`. Crossing it moves the accumulated
+edge index to a private SQLite file. Zero selects disk storage immediately.
+The threshold changes the physical representation only. Ordered reads check
+the sealed file and each edge. Source availability and the contents of the
+edge set still determine which claims can be considered.
+
+When storing these larger references, the generation-source and N9 effect
+writers share the `credal_replay` owner. Its versioned page list carries the
+exact selected artifact views, edge count, source epoch and component versions.
+Every page is a manifest input. Readers recheck the page order, complete edge
+set and logical reference hash. Losing one required page prevents replay.
+The generation-source reader compares the logical inline identity across
+storage choices. Older inline records remain readable under their own versions.
+The working set includes page descriptors and at least one complete edge even
+when that edge is larger than the page target. The threshold measures serialized
+index bytes. It gives no guarantee about total process memory. This internal
+storage choice adds no release authority or public endpoint.
+
+A deployment can set `POLISYOS_RUNTIME_KREF_PAGE_READ_BYTES` to a positive
+byte count to bound the selected manifest and payload separately on every
+page read. A page over that budget prevents replay. An absent setting keeps
+the existing reader behavior. This is independent of the index spill threshold.
+
 The canonical K_ref constructor admits only v1/v2 historical profileless references
 and v3 references with the source profile. The direct CG2 resolver independently
 refuses unknown schema versions, including a K_ref object whose frozen dataclass
@@ -2109,6 +2133,21 @@ using the existing Foundry non-parametric causal model engine for the declared s
 profile. A fresh read checks the exact retained boundary and the shared capacity
 result. Assessments carry the selected local candidate scope. External acts and
 publication require their corresponding authorized workflows.
+
+`multi_region_program.py` composes exact one-region package reads under one
+declared candidate world program. It reconciles actual model-state identities,
+reports local and whole-program service counts, and checks each region's physical
+limit separately from the shared operator pool. The identity namespace, shared
+resource concept, and pool identity remain candidate declarations; overlap and
+resource conflicts are visible in the replayed result, and no regional package
+authority is promoted by the composition. This review path has no CLI or
+dashboard surface; exposing one remains out of scope for this owner. For the
+shared pool, unique newly completed participants are a lower demand bound and
+raw local assignments are an upper bound because repeat-service routing is not
+established. The result proves excess only when the lower bound exceeds capacity
+and proves fit only when the upper bound fits; a crossing interval is unavailable
+with `whole_program_shared_operator_pool_interval_crosses_limit`, while stronger
+local blocks or overlap contests remain in the composed status.
 
 The `polisyos lex` and `polisyos scientist` commands route through the owning producer
 and return the owner's JSON readback. The eight trust-backed commands accept either

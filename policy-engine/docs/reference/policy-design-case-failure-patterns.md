@@ -1076,6 +1076,22 @@ claims on that resource before the decision. Check one combined overrun with
 individually feasible claims, independent resources, a missing claim and a
 permutation. An unknown cost cannot erase an established lower-bound breach.
 
+If service assignments overlap, are people or deliveries being counted? Unless
+a common delivery is established, bound the possible work by both the distinct
+people and the listed assignments. Test capacity below, inside and above the
+interval. A crossing interval cannot establish that the resource suffices.
+
+### P27/P35 · Counting the denominator consumes the inspection budget
+
+**Diagnostic.** Does opening one candidate enumerate every subset size first?
+Can an exact count and its neighbor survive the report, page and cursor readers?
+
+**Repair.** Share size-bounded counting and direct rank lookup. Compare order
+against exhaustive small inputs and inspect a late selection from a wide space.
+Keep arithmetic exact and verify the stored representation across the safe JSON
+number boundary without changing process-wide integer parsing. Count feasible
+or measured candidates separately from the size of the space.
+
 ### P03/P35/P40 — Empty projections can conceal later eligible records
 
 **Diagnostic.** Does a reader advance by raw positions or by the number of

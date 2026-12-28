@@ -143,7 +143,15 @@ def test_mandates_preserve_mixed_native_outcomes(
         )
 
     selected = [(grant_a, grant("a")), (grant_b, grant("b"))]
-    result = _mandate_review(package, selected, selected, result_ref=package_ref, evaluated_at=now)
+    orders = {arm.measures: arm.measures for arm in (baseline, a, b, pair)}
+    result = _mandate_review(
+        package,
+        selected,
+        selected,
+        result_ref=package_ref,
+        evaluated_at=now,
+        measure_orders=orders,
+    )
     assert result.joint_status == expected
     assert ("native_arm_contested_review_required" in result.reasons) is contested
     assert result.joint_stage == (("a", "b") if expected == "admissible" else ())
@@ -261,7 +269,15 @@ def test_known_prefix_exceedance_blocks_when_later_prefix_is_missing(tmp_path: P
         (grant_b, grant("b")),
         (grant_c, grant("c")),
     ]
-    result = _mandate_review(package, selected, selected, result_ref=package_ref, evaluated_at=now)
+    orders = {arm.measures: arm.measures for arm in (baseline, a, b, c, ab, ac, bc, full)}
+    result = _mandate_review(
+        package,
+        selected,
+        selected,
+        result_ref=package_ref,
+        evaluated_at=now,
+        measure_orders=orders,
+    )
     assert result.joint_status == "blocked"
     assert result.joint_stage == ()
     assert result.separately_executable == ()
@@ -276,7 +292,12 @@ def test_known_prefix_exceedance_blocks_when_later_prefix_is_missing(tmp_path: P
         }
     )
     unknown_result = _mandate_review(
-        unknown_package, selected, selected, result_ref=package_ref, evaluated_at=now
+        unknown_package,
+        selected,
+        selected,
+        result_ref=package_ref,
+        evaluated_at=now,
+        measure_orders=orders,
     )
     assert unknown_result.joint_status == "limited"
     assert unknown_result.joint_stage == ()
@@ -306,3 +327,120 @@ def test_missing_native_arm_keeps_interaction_balance_unknown() -> None:
         ("a", "b"): arm(("a", "b"), 9),
     }
     assert _interaction(readings, ("a", "b")).additional_service_slots is None
+
+
+def test_unbound_native_node_order_keeps_party_capacity_unknown(tmp_path: Path) -> None:
+    """Observed nodes cannot stand in for a measure-to-node ownership mapping."""
+    store = FileSystemCAS(tmp_path / "cas")
+
+    def source(name: str):
+        return store.put_json(
+            {"source": name},
+            PutOptions(kind=f"test.{name}", media_type="application/json"),
+            return_selected_profile=True,
+        )
+
+    package_ref, policy_ref, grant_a, grant_b = (
+        source(name) for name in ("package", "policy", "a", "b")
+    )
+    scope = LegalActionScope(
+        jurisdiction="test",
+        territory="test",
+        population="resident",
+        purpose="review",
+        recipient="office",
+    )
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    request = PolicyPackageRequest(
+        search_ref=source("search"),
+        candidate_id="candidate",
+        model_id="model",
+        legal_refs={},
+        legal_scope=scope,
+        capacity_ref=source("capacity"),
+        channel="counter",
+        resource_metric_id="access",
+        as_of=now.date(),
+        known_at=now,
+    )
+
+    def arm(measures: tuple[str, ...], nodes: tuple[str, ...]) -> PackageArmReading:
+        return PackageArmReading(
+            measures=measures,
+            status="admissible",
+            modeled_status="admissible",
+            service_slots_used=len(measures),
+            resource_state="within_limit",
+            hard_bounds=(),
+            unresolved_prerequisites={},
+            reasons=(),
+            active_plan_nodes=nodes,
+        )
+
+    baseline = arm((), ())
+    a = arm(("a",), ("apply-node-a",))
+    b = arm(("b",), ("apply-node-b",))
+    pair = arm(("a", "b"), ("apply-node-a", "apply-node-b"))
+    package = PolicyPackageRead(
+        result_ref=package_ref,
+        rule_version="local_selected_package.v3",
+        request=request,
+        case_id="case",
+        district="district",
+        model_population_scope="resident",
+        model_valid_time_scope="selected",
+        model_transaction_time="selected",
+        policy_ref=policy_ref,
+        capacity_evaluation="slots_and_operator_minutes.v2",
+        capacity_limit=100,
+        capacity_limitation=None,
+        legal=(),
+        baseline=baseline,
+        singletons=(a, b),
+        pairs=(pair,),
+        full=pair,
+        residual=pair,
+        held_measures=(),
+        pairwise_interactions=(),
+        triple_interaction=None,
+        lost_interactions=(),
+        lost_service_slots=None,
+        gained_service_slots=None,
+        recalculation_required=False,
+    )
+
+    def grant(party: str) -> PolicyPackageMandate:
+        return PolicyPackageMandate(
+            record_type="grant",
+            mandate_id=f"grant-{party}",
+            party_id=party,
+            package_ref=package_ref,
+            policy_ref=policy_ref,
+            scope=scope,
+            measures=(party,),
+            valid_from=now.date(),
+            valid_until=date(2026, 1, 2),
+            max_service_slots=100,
+            issued_at=now,
+            effective_from=now.date(),
+        )
+
+    selected = [(grant_a, grant("a")), (grant_b, grant("b"))]
+    result = _mandate_review(
+        package,
+        selected,
+        selected,
+        result_ref=package_ref,
+        evaluated_at=now,
+        allow_partial_prefix_limit=True,
+        measure_orders={
+            (): (),
+            ("a",): ("a",),
+            ("b",): ("b",),
+            ("a", "b"): None,
+        },
+    )
+    assert result.joint_status == "limited"
+    assert result.joint_stage == ()
+    assert result.joint_service_slots is None
+    assert "native_arm_party_capacity_prefix_not_established" in result.reasons

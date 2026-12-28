@@ -281,6 +281,7 @@ def make_legal_corpus_fixture(
     *,
     store: FileSystemCAS | None = None,
     start: date = date(2026, 7, 1),
+    territory: str = "north",
     population: str = "residents",
     purpose: str = "legal-corpus-review",
 ) -> LegalCorpusFixture:
@@ -292,7 +293,7 @@ def make_legal_corpus_fixture(
         scope=LegalSourceScope(
             domain="notice_policy",
             jurisdiction="TEST",
-            territory="north",
+            territory=territory,
             population=population,
             purpose=purpose,
             audience="local-review",

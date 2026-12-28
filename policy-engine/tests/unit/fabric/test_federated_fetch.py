@@ -302,6 +302,7 @@ def test_sql_limit_is_an_explicit_unknown_capture_not_source_eof(tmp_path) -> No
     assert observation.source_completeness == "not_established"
     assert observation.source_scope == "captured_rows_only"
     assert "federation.source_completeness_not_established" in result.quality_flags
+    assert result.pagination_exhausted and not result.is_complete
 
 
 @pytest.mark.parametrize(

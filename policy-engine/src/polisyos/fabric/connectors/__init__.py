@@ -1,5 +1,10 @@
 """Data Fabric Connectors - Protocol Foundation & Registry Architecture."""
 
+from __future__ import annotations
+
+import importlib
+from typing import TYPE_CHECKING
+
 # IR-level contracts
 # Protocol and core types
 from polisyos.fabric.connectors._async_iterators import resolve_async_iterator
@@ -191,6 +196,13 @@ from polisyos.ir.connectors import (
     capabilities_from_flags,
     flags_from_capabilities,
 )
+
+if TYPE_CHECKING:
+    from polisyos.fabric.connectors.reference.rest_json import (
+        GenericRESTConnector,
+        require_canonical_rest_page_owner,
+        rest_connection_scope_fingerprint,
+    )
 
 from . import _registry_models as _connector_registry_models
 from . import live_transport as _live_transport
@@ -386,17 +398,28 @@ def get_registry() -> ConnectorRegistry:
     return _default_connector_registry()
 
 
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "GenericRESTConnector": (
+        "polisyos.fabric.connectors.reference.rest_json",
+        "GenericRESTConnector",
+    ),
+    "require_canonical_rest_page_owner": (
+        "polisyos.fabric.connectors.reference.rest_json",
+        "require_canonical_rest_page_owner",
+    ),
+    "rest_connection_scope_fingerprint": (
+        "polisyos.fabric.connectors.reference.rest_json",
+        "rest_connection_scope_fingerprint",
+    ),
+}
+
+
 def __getattr__(name: str) -> object:
     """Lazily expose the reference REST connector through the stable facade."""
-    if name not in {
-        "GenericRESTConnector",
-        "require_canonical_rest_page_owner",
-        "rest_connection_scope_fingerprint",
-    }:
+    if name not in _LAZY_EXPORTS:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    from importlib import import_module
-
-    module = import_module("polisyos.fabric.connectors.reference.rest_json")
-    value = getattr(module, name)
+    module_name, attribute_name = _LAZY_EXPORTS[name]
+    module = importlib.import_module(module_name)
+    value = getattr(module, attribute_name)
     globals()[name] = value
     return value

@@ -404,7 +404,7 @@ class CoreJsonArtifactBoundedRead:
         return require_declared_profile(self.profile_read)
 
 
-class _JsonStructureBoundsScanner:
+class CoreJsonStructureBoundsScanner:
     """Count JSON lexical nodes and nesting without materializing the JSON tree.
 
     This scanner is not a decoder. Core's existing decoder remains responsible
@@ -522,7 +522,7 @@ def enforce_core_json_structure_bounds(payload: bytes, *, limits: CoreJsonReadLi
     """
     if type(payload) is not bytes or type(limits) is not CoreJsonReadLimits:
         raise ValueError("core_json_structure_bounds_invalid_input")
-    scanner = _JsonStructureBoundsScanner()
+    scanner = CoreJsonStructureBoundsScanner()
     _enforce_core_json_read_bounds(
         limits,
         observed_manifest_bytes=0,
@@ -1603,7 +1603,7 @@ def read_core_json_artifact_bounded(
         member_attempt = member_context
         payload = bytearray()
         digest = hashlib.sha256()
-        scanner = _JsonStructureBoundsScanner()
+        scanner = CoreJsonStructureBoundsScanner()
         with member_context as source:
             while True:
                 chunk_size = _core_json_next_payload_chunk_size(
@@ -1923,7 +1923,7 @@ def _verified_core_json_bounded_view(
     ):
         raise CanonicalProfileRefusalError("canon_profile_selected_payload_identity_mismatch")
 
-    scanner = _JsonStructureBoundsScanner()
+    scanner = CoreJsonStructureBoundsScanner()
     scanner.feed(raw_payload_bytes)
     if (
         observed[0] != len(seal.raw_manifest_bytes)
@@ -3051,6 +3051,7 @@ __all__ = [
     "CoreJsonManifestBoundedRead",
     "CoreJsonReadBoundsRefusalError",
     "CoreJsonReadLimits",
+    "CoreJsonStructureBoundsScanner",
     "aload_core_json_artifact",
     "artifact_ref_for_manifest",
     "decode_core_json_payload",

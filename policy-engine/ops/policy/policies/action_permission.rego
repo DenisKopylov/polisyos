@@ -354,7 +354,10 @@ protected_resource_paths := {
 	},
 	"runtime.evidence.context_candidate.read": {
 		"method": "GET",
-		"patterns": {"^/api/v1/evidence/context-candidates/[^/]+$"},
+		"patterns": {
+			"^/api/v1/evidence/context-candidates/[^/]+$",
+			"^/api/v1/evidence/context-candidates/[^/]+/windows$",
+		},
 	},
 	"runtime.evidence.policy_target.local_read": {
 		"method": "GET",

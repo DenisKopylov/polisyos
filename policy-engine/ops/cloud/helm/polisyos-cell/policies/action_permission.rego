@@ -353,7 +353,10 @@ protected_resource_paths := {
 	},
 	"runtime.evidence.context_candidate.read": {
 		"method": "GET",
-		"patterns": {"^/api/v1/evidence/context-candidates/[^/]+$"},
+		"patterns": {
+			"^/api/v1/evidence/context-candidates/[^/]+$",
+			"^/api/v1/evidence/context-candidates/[^/]+/windows$",
+		},
 	},
 	"runtime.evidence.source_claim.read": {
 		"method": "GET",

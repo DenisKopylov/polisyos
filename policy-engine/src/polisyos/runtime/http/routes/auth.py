@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from polisyos.core.canon import fingerprint
 from polisyos.core.contracts.runtime import ApiMeta  # Pydantic resolves at runtime
-from polisyos.core.security import PolicyOSRole, UserIdentityClaims
+from polisyos.core.security import AccessScope, PolicyOSRole, UserIdentityClaims
 from polisyos.runtime.http.authorization import (
     DeploymentPrincipalGrantResolver,
     mutating_route_permissions,
@@ -20,6 +20,7 @@ from polisyos.runtime.http.deployment_security_attestation import (
     require_attested_deployment_component,
 )
 from polisyos.runtime.http.errors import forbidden, service_unavailable, unauthorized
+from polisyos.runtime.http.execution_policy import verified_runtime_user_issuer_sha256
 from polisyos.runtime.http.permissions import RuntimePermission, permissions_for_roles
 from polisyos.runtime.http.services.organization_authority import (
     OrganizationAuthorityDenied,
@@ -120,12 +121,54 @@ class AuthMeResponse(BaseModel):
         pattern=r"^sha256:[0-9a-f]{64}$",
         description="Opaque cache revision of the verified credential and projected authority.",
     )
+    control_actor_ref: str | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        pattern=r"^sha256:[0-9a-f]{64}$",
+        description="Opaque stable reference to this verified control-plane actor.",
+    )
     cell_id: str | None = None
     roles: list[str] = Field(default_factory=list)
     permissions: list[RuntimePermission] = Field(default_factory=list)
     mfa_verified: bool = False
     feature_overrides: dict[str, bool] = Field(default_factory=dict)
     organization_authority: AuthOrganizationAuthority | None = None
+
+
+def _control_actor_ref(
+    request: Request,
+    *,
+    principal_type: str,
+    user_id: str,
+    tenant_id: str,
+    cell_id: str | None,
+) -> str | None:
+    """Return a stable opaque actor key only when the request scope is verified."""
+    scope = getattr(request.state, "access_scope", None)
+    claims = getattr(request.state, "user_claims", None)
+    if not isinstance(scope, AccessScope):
+        return None
+    if (scope.principal_type, scope.user_sub, scope.tenant_id, scope.cell_id) != (
+        principal_type,
+        user_id,
+        tenant_id,
+        cell_id,
+    ):
+        return None
+    issuer_ref = verified_runtime_user_issuer_sha256(scope, claims)
+    if issuer_ref is None:
+        return None
+    return fingerprint(
+        [
+            "polisyos.runtime.control-actor.v1",
+            principal_type,
+            tenant_id,
+            cell_id,
+            user_id,
+            issuer_ref,
+        ],
+        prefix=True,
+    )
 
 
 def _sorted_roles(roles: Iterable[PolicyOSRole]) -> list[str]:
@@ -290,6 +333,13 @@ def _project_auth_me_identity(
         tenant_id=claims.tenant_id,
         principal_type="user",
         cell_id=claims.cell_id,
+        control_actor_ref=_control_actor_ref(
+            request,
+            principal_type="user",
+            user_id=claims.sub,
+            tenant_id=claims.tenant_id,
+            cell_id=claims.cell_id,
+        ),
         roles=_sorted_roles(roles),
         permissions=permissions,
         mfa_verified=claims.mfa_verified,

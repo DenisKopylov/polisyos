@@ -46,6 +46,11 @@ def _cmd_audit_export(args: Any) -> int:
             output_path=Path(args.output) if args.output else None,
         )
     except Exception as exc:
+        incomplete_audit_error = getattr(audit_mod, "IncompleteAuditError", ())
+        if bool(getattr(args, "json", False)) and isinstance(exc, incomplete_audit_error):
+            diagnostic = exc.to_local_diagnostic()
+            print(json.dumps(diagnostic, ensure_ascii=True, indent=2, sort_keys=True))
+            return 1
         print(f"ERROR: audit export failed: {exc}", file=sys.stderr)
         return 1
 

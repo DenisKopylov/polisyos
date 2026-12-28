@@ -323,8 +323,17 @@ class AuditPackageAssembler:
                         f"Dependency closure could not be verified for root {root}"
                     ) from exc
                 if not graph.is_complete:
-                    missing = ", ".join(node.artifact_id.hex for node in graph.missing_nodes[:10])
-                    raise IncompleteAuditError(f"Missing/corrupted artifacts in closure: {missing}")
+                    unresolved_artifact_statuses = tuple(
+                        (
+                            node.artifact_id.hex,
+                            node.status.value,
+                            node.manifest_profile_sha256,
+                        )
+                        for node in graph.missing_nodes
+                    )
+                    raise IncompleteAuditError.for_incomplete_artifacts(
+                        unresolved_artifact_statuses
+                    )
 
                 for node in graph.nodes.values():
                     if not node.is_present or node.manifest is None:

@@ -7,7 +7,12 @@ from pathlib import Path
 
 import pytest
 
-from polisyos.core.artifacts import ArtifactIntegrityError, FileSystemCAS, InputRef, PutOptions
+from polisyos.core.artifacts import (
+    ArtifactIntegrityError,
+    FileSystemCAS,
+    InputRef,
+    PutOptions,
+)
 from polisyos.core.audit._assembler_core import AuditPackageAssembler
 from polisyos.core.audit._assembler_errors import IncompleteAuditError
 from polisyos.core.audit.models import ExportOptions
@@ -73,8 +78,105 @@ def test_trace_fallback_streams_roots_and_refuses_a_missing_or_corrupted_record(
 
     trace.write_text("".join(event.model_dump_json() + "\n" for event in events), encoding="utf-8")
     store._member_path(refs[-1].artifact_id, "blob", None).unlink()
-    with pytest.raises(IncompleteAuditError, match="Missing/corrupted artifacts"):
+    with pytest.raises(IncompleteAuditError, match="Incomplete dependency closure") as error:
         assembler._resolve_transitive_closure(assembler._load_run_data("run").roots)
+    assert len(error.value.repair_artifact_ids) == 1
+    assert error.value.repair_artifact_ids[0] == refs[-1].artifact_id.hex
+    assert error.value.artifact_statuses == ((refs[-1].artifact_id.hex, "missing", None),)
+    assert error.value.repair_artifacts == ((refs[-1].artifact_id.hex, None),)
+    assert (
+        "total=1, repairable=1, traversal_skipped=0, other_unresolved=0, omitted=0, preview=1"
+    ) in str(error.value)
+
+
+def test_incomplete_closure_bounds_message_and_retains_complete_local_repair_ids(
+    tmp_path: Path,
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    child_payloads = [f"repairable-{index}".encode() for index in range(12)]
+    missing_refs = [
+        store.put_bytes(
+            payload,
+            PutOptions(kind="test.audit", media_type="text/plain"),
+        )
+        for payload in child_payloads
+    ]
+    root = store.put_bytes(
+        b"root-with-many-missing-inputs",
+        PutOptions(
+            kind="test.audit",
+            media_type="text/plain",
+            inputs=[
+                InputRef(artifact_id=child.artifact_id, role=f"missing-{index}")
+                for index, child in enumerate(missing_refs)
+            ],
+        ),
+    )
+    for child in missing_refs:
+        store._member_path(child.artifact_id, "blob", None).unlink()
+    assembler = AuditPackageAssembler(cas=store, runs_dir=tmp_path / "runs")
+
+    with pytest.raises(IncompleteAuditError, match="Incomplete dependency closure") as error:
+        assembler._resolve_transitive_closure([root.artifact_id])
+
+    message = str(error.value)
+    repair_ids = error.value.repair_artifact_ids
+    assert (
+        "total=12, repairable=12, traversal_skipped=0, other_unresolved=0, omitted=2, preview=10"
+    ) in message
+    assert len(repair_ids) == 12
+    assert {artifact_id for artifact_id, _, _ in error.value.artifact_statuses} == {
+        ref.artifact_id.hex for ref in missing_refs
+    }
+    assert all(f"{artifact_id}[missing]" in message for artifact_id in repair_ids[:10])
+    assert all(f"{artifact_id}[missing]" not in message for artifact_id in repair_ids[10:])
+
+    payload_by_id = {
+        ref.artifact_id.hex: payload
+        for ref, payload in zip(missing_refs, child_payloads, strict=True)
+    }
+    for artifact_id in repair_ids[:10]:
+        restored_ref = store.put_bytes(
+            payload_by_id[artifact_id],
+            PutOptions(kind="test.audit", media_type="text/plain"),
+        )
+        assert restored_ref.artifact_id.hex == artifact_id
+
+    with pytest.raises(IncompleteAuditError, match="Incomplete dependency closure") as remaining:
+        assembler._resolve_transitive_closure([root.artifact_id])
+    assert len(remaining.value.repair_artifact_ids) == 2
+    assert set(remaining.value.repair_artifact_ids) == set(repair_ids[10:])
+    assert "repairable=2, traversal_skipped=0, other_unresolved=0" in str(remaining.value)
+
+
+def test_depth_skipped_artifacts_are_not_reported_as_repairable(
+    tmp_path: Path,
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    leaf = store.put_bytes(
+        b"leaf",
+        PutOptions(kind="test.audit", media_type="text/plain"),
+    )
+    root = store.put_bytes(
+        b"root",
+        PutOptions(
+            kind="test.audit",
+            media_type="text/plain",
+            inputs=[InputRef(artifact_id=leaf.artifact_id, role="leaf")],
+        ),
+    )
+    assembler = AuditPackageAssembler(
+        cas=store,
+        runs_dir=tmp_path / "runs",
+        options=ExportOptions(max_depth=0),
+    )
+
+    with pytest.raises(IncompleteAuditError, match="Incomplete dependency closure") as error:
+        assembler._resolve_transitive_closure([root.artifact_id])
+
+    assert error.value.repair_artifact_ids == ()
+    assert error.value.artifact_statuses == ((leaf.artifact_id.hex, "skipped_max_depth", None),)
+    assert "repairable=0, traversal_skipped=1, other_unresolved=0" in str(error.value)
 
 
 def test_transitive_closure_uses_verified_inventory_and_deduplicates_a_diamond(

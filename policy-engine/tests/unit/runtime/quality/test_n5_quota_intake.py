@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from dataclasses import replace
 from decimal import Decimal
@@ -61,11 +62,29 @@ def _owner_selected_v3_case(
     store = base["store"]
     problem = base["problem"]
     candidate = base["candidate"]
-    original_profile = prepared.root_profile
-    if type(original_profile.n5) is not GenericCycleN5RequestProfileV3:
+    original_profile = base["handoff"].profile
+    materialized_n5 = prepared.root_profile.n5
+    if type(materialized_n5) is not GenericCycleN5RequestProfileV3:
         raise AssertionError("n5_quota_fixture_requires_source_materialized_v3_profile")
-    n5_fields = original_profile.n5.model_dump(mode="python")
-    n5_fields.update(invocation_quota_policy=policy, invocation_purpose=purpose)
+    # Keep the original one-candidate world and its NCM-compatible baseline.
+    # The root profile can cover multiple candidates and its baseline may
+    # name variables outside this selected one-candidate NCM.
+    rules = tuple(
+        rule
+        for rule in materialized_n5.component_rules
+        if rule.operator_kind == candidate.atom.operator_kind.trinity_kind
+        and rule.target_world_slot in candidate.atom.target_world_slots
+    )
+    if {rule.target_world_slot for rule in rules} != set(candidate.atom.target_world_slots):
+        raise AssertionError("n5_quota_fixture_candidate_rule_not_established")
+    n5_fields = original_profile.n5.model_dump(mode="python", exclude={"schema_version"})
+    n5_fields.update(
+        schema_version="policyos.runtime.generic_cycle_n5_request_profile.v3",
+        ncm_plan_refs=(original_profile.selected_ncm_ref,),
+        component_rules=rules,
+        invocation_quota_policy=policy,
+        invocation_purpose=purpose,
+    )
     n5 = GenericCycleN5RequestProfileV3.model_validate(n5_fields)
     profile_fields = original_profile.model_dump(mode="python", exclude={"content_hash"})
     profile_fields["n5"] = n5
@@ -166,7 +185,7 @@ def _owner_selected_v3_case(
     }
 
 
-def _quota_observer(
+async def _quota_observer(
     path: Path, case: dict[str, Any]
 ) -> tuple[
     ProducerBudgetObserver,
@@ -189,7 +208,11 @@ def _quota_observer(
         control_job_id=handoff.job_id,
     )
     state = BudgetState(limits={"run": BudgetLimit(key="run", max_usd=Decimal("10"))})
-    _real_provider_charge(middleware, binding, 0.2, "settled-before-selected-n5-quota")
+    # The existing charge helper owns its event loop; run it in a worker
+    # thread instead of nesting asyncio.run inside this async test.
+    await asyncio.to_thread(
+        _real_provider_charge, middleware, binding, 0.2, "settled-before-selected-n5-quota"
+    )
     return _observer(middleware, binding, state, None), middleware, ledger, binding, state
 
 
@@ -238,7 +261,7 @@ async def test_joint_port_enforces_selected_generic_invocation_quota_and_no_guar
         kwargs.update(
             materialize_source_parameters=True,
             synthetic_settled_provider=True,
-            recording_mode="original_second_capture",
+            recording_mode="synthetic_n5_explicit_scope_capture",
             child_count=2,
         )
         return await prepare(**kwargs)
@@ -250,6 +273,21 @@ async def test_joint_port_enforces_selected_generic_invocation_quota_and_no_guar
     )
     base = await _prepare_generic_facade_owner_case(tmp_path, monkeypatch)
     calls = _record_native_calls(monkeypatch)
+    from polisyos.runtime.quality.joint_simulation_horizon import JointSimulationHorizonController
+
+    physical_failures: list[str] = []
+    run_horizon = JointSimulationHorizonController._run_ncm_horizon
+
+    def record_physical_failure(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return run_horizon(*args, **kwargs)
+        except Exception as exc:
+            physical_failures.append(f"{exc!r}; cause={exc.__cause__!r}")
+            raise
+
+    monkeypatch.setattr(
+        JointSimulationHorizonController, "_run_ncm_horizon", record_physical_failure
+    )
     policy = BudgetInvocationQuotaPolicy(
         allocation_id="generic-owner-selected-n5-quota",
         total_units=100,
@@ -283,12 +321,12 @@ async def test_joint_port_enforces_selected_generic_invocation_quota_and_no_guar
             no_policy_ledger,
             _,
             no_policy_state,
-        ) = _quota_observer(tmp_path / "no-policy-ledger", no_policy)
+        ) = await _quota_observer(tmp_path / "no-policy-ledger", no_policy)
         no_policy_usd_before = no_policy_ledger.snapshot().state
         unconfigured = _call_port(no_policy, observer=unconfigured_observer)
         _assert_generic_facade_execution(no_policy, unconfigured)
+        assert unconfigured.status == "joint_simulated", (unconfigured, physical_failures)
         no_policy_result = _result(no_policy, unconfigured)
-        assert unconfigured.status == "joint_simulated"
         assert unconfigured_observer.invocation_guarantee == "no_guarantee"
         assert no_policy_result.diagnostics["invocation_quota_capacity"] == "no_guarantee"
         assert no_policy_result.physical_work_observations
@@ -305,7 +343,7 @@ async def test_joint_port_enforces_selected_generic_invocation_quota_and_no_guar
         assert no_policy_state.spent["run"] == Decimal("0.2")
         assert calls
 
-        quota_observer, _, ledger, producer_binding, budget_state = _quota_observer(
+        quota_observer, _, ledger, producer_binding, budget_state = await _quota_observer(
             tmp_path / "configured-ledger", finite_standard
         )
         usd_before = ledger.snapshot().state

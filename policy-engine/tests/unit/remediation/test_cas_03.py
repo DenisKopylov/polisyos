@@ -70,6 +70,9 @@ def test_default_inventory_cancellation_stops_member_name_walk(
 
     def count_scandir(path: Any) -> Any:
         nonlocal cancellation_observed
+        # The temporary inventory's cleanup uses the standard fd-based scandir.
+        if isinstance(path, int):
+            return original_scandir(path)
         resolved = Path(path).resolve()
         if resolved == cas_root or cas_root in resolved.parents:
             if cancel_event.is_set():
@@ -1019,16 +1022,16 @@ def test_native_default_stop_reaches_visibility_and_exhaustion_recheck(
 
         monkeypatch.setattr(store._ownership_index, "is_owned_by", observe_visibility)
     else:
-        original_capture = store._capture_default_inventory_state
+        original_capture = store._capture_default_inventory_disk
 
-        def observe_capture(**kwargs):
+        def observe_capture(*args, **kwargs):
             nonlocal count
             count += 1
             if count == 2:
                 cancel.set()
-            return original_capture(**kwargs)
+            return original_capture(*args, **kwargs)
 
-        monkeypatch.setattr(store, "_capture_default_inventory_state", observe_capture)
+        monkeypatch.setattr(store, "_capture_default_inventory_disk", observe_capture)
     options = {"max_workers": 1, "pending_window": 2, "cancel_event": cancel}
     report = (
         store.verify_all_signatures(verifier, **options)

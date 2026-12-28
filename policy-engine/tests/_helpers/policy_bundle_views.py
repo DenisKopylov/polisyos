@@ -102,8 +102,8 @@ def _bind_observed_ledger(
     payload = packet_read.value
     assert isinstance(payload, dict) and payload["run_id"] == ledger.run_id
     attached = {
-        "claims_ref": str(base_ref.artifact_id),
-        "claim_ledger_v2_ref": str(prepared.initial_ledger_ref.artifact_id),
+        "claims_ref": base_ref.model_dump(mode="json"),
+        "claim_ledger_v2_ref": prepared.initial_ledger_ref.model_dump(mode="json"),
     }
     payload.update(attached)
     payload["artifacts"].update(attached)

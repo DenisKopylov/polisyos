@@ -4779,6 +4779,14 @@ def test_owner_program_graph_n5_consumes_distinct_wmr_states_and_n8_keeps_limits
             assert state_record.state_slot_digest == (
                 witness.world_model_build.record.foundry_binding_ref.state_slot_digest
             )
+            assert state_record.selected_state_slots
+            assert tuple(item.slot_id for item in state_record.selected_state_slots) == tuple(
+                sorted(item.slot_id for item in state_record.selected_state_slots)
+            )
+            assert all(item.state_path is not None for item in state_record.selected_state_slots)
+            assert state_record.selected_slot_paths == tuple(
+                sorted({item.state_path for item in state_record.selected_state_slots})
+            )
             assert state_record.program_graph_ref in (
                 witness.world_model_build.record.simulation_model_ref.program_graph_refs
             )

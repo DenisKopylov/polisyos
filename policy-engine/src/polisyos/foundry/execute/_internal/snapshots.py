@@ -1011,7 +1011,9 @@ def _load_model_scalar_state_layout(
         raise
     except Exception as exc:
         raise _SnapshotStateLayoutError("model_scalar_state_layout_payload_invalid") from exc
-    if layout_manifest.inputs != [artifact_input_ref(layout.registry_bundle_ref, role="registry_bundle")]:
+    if layout_manifest.inputs != [
+        artifact_input_ref(layout.registry_bundle_ref, role="registry_bundle")
+    ]:
         raise _SnapshotStateLayoutError("model_scalar_state_layout_registry_lineage_mismatch")
     try:
         recomputed = build_model_scalar_state_layout(
@@ -1020,7 +1022,9 @@ def _load_model_scalar_state_layout(
             slot_ids=tuple(slot.slot_id for slot in layout.slots),
         )
     except ModelScalarStateAccessError as exc:
-        raise _SnapshotStateLayoutError("model_scalar_state_layout_registry_recompute_failed") from exc
+        raise _SnapshotStateLayoutError(
+            "model_scalar_state_layout_registry_recompute_failed"
+        ) from exc
     if recomputed != layout:
         raise _SnapshotStateLayoutError("model_scalar_state_layout_registry_content_mismatch")
     return layout
@@ -1064,16 +1068,14 @@ def _load_model_agent_boolean_state_layout(
             raise _SnapshotStateLayoutError(
                 "model_agent_boolean_state_layout_selected_view_mismatch"
             )
-        layout = ModelAgentBooleanStateLayout.model_validate_json(
-            bounded_layout.raw_payload_bytes
-        )
+        layout = ModelAgentBooleanStateLayout.model_validate_json(bounded_layout.raw_payload_bytes)
     except _SnapshotStateLayoutError:
         raise
     except Exception as exc:
-        raise _SnapshotStateLayoutError(
-            "model_agent_boolean_state_layout_payload_invalid"
-        ) from exc
-    if layout_manifest.inputs != [artifact_input_ref(layout.registry_bundle_ref, role="registry_bundle")]:
+        raise _SnapshotStateLayoutError("model_agent_boolean_state_layout_payload_invalid") from exc
+    if layout_manifest.inputs != [
+        artifact_input_ref(layout.registry_bundle_ref, role="registry_bundle")
+    ]:
         raise _SnapshotStateLayoutError(
             "model_agent_boolean_state_layout_registry_lineage_mismatch"
         )
@@ -1337,9 +1339,7 @@ def _validate_snapshot_lineage(
         layout_ref = snapshot.model_scalar_state_layout_ref
         boolean_layout_ref = snapshot.model_agent_boolean_state_layout_ref
         if snapshot.schema_version == StateSnapshot.MODEL_SCALAR_STATE_SCHEMA_VERSION:
-            layout_refs = (
-                ("model_scalar_state_layout", layout_ref),
-            )
+            layout_refs = (("model_scalar_state_layout", layout_ref),)
         else:
             layout_refs = tuple(
                 (role, ref)
@@ -1356,7 +1356,8 @@ def _validate_snapshot_lineage(
             or snapshot_ref.manifest_profile_sha256 is None
             or not layout_refs
             or any(
-                ref.kind != (
+                ref.kind
+                != (
                     "foundry.model_scalar_state_layout"
                     if role == "model_scalar_state_layout"
                     else "foundry.model_agent_boolean_state_layout"
@@ -1528,9 +1529,7 @@ def put_state_snapshot(
                 recomputed_boolean_layout = build_model_agent_boolean_state_layout(
                     store=store,
                     registry_bundle_ref=bound_state.agent_boolean_layout.registry_bundle_ref,
-                    slot_ids=tuple(
-                        slot.slot_id for slot in bound_state.agent_boolean_layout.slots
-                    ),
+                    slot_ids=tuple(slot.slot_id for slot in bound_state.agent_boolean_layout.slots),
                 )
             except ModelScalarStateAccessError as exc:
                 raise _SnapshotStateLayoutError(
@@ -1677,13 +1676,9 @@ def _put_model_agent_boolean_state_layout(
         return_selected_profile=return_selected_profile,
     )
     try:
-        return ModelAgentBooleanStateLayoutRef.model_validate(
-            layout_ref.model_dump(mode="python")
-        )
+        return ModelAgentBooleanStateLayoutRef.model_validate(layout_ref.model_dump(mode="python"))
     except Exception as exc:
-        raise _SnapshotStateLayoutError(
-            "model_agent_boolean_state_layout_ref_unselected"
-        ) from exc
+        raise _SnapshotStateLayoutError("model_agent_boolean_state_layout_ref_unselected") from exc
 
 
 def export_seed_state_npz(state: GlobalState, path: PathInput) -> ArtifactPath:

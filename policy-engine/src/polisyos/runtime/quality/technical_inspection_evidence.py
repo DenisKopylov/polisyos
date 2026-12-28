@@ -31,7 +31,7 @@ from polisyos.core.artifacts.canonical_profile import (
     validate_core_model_bounded_read,
 )
 from polisyos.core.canon import CanonicalResourceLimits, CanonSpec, to_bounded_canonical_bytes
-from polisyos.core.contracts.foundry import MethodArtifactOutputRef
+from polisyos.core.contracts import MethodArtifactOutputRef
 from polisyos.foundry.execute import read_method_artifact_output_bounded
 
 if TYPE_CHECKING:
@@ -107,8 +107,8 @@ def _require_stock_enforcement_provider(store: object) -> None:
     """Require Core's stock enforcement relation for the guarded read owner."""
     from polisyos.core.artifacts.store import _stock_filesystem_enforcement_refusal
     from polisyos.runtime.http.services.control.observational_source_access import (
-        _SourceReadOwnerAdapterCycleError,
         _source_read_owner,
+        _SourceReadOwnerAdapterCycleError,
     )
 
     try:

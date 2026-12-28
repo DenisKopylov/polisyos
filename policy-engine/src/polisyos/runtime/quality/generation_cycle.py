@@ -311,6 +311,7 @@ from polisyos.runtime.quality.joint_simulation_horizon import (
     PreparedJointSimulationConfiguration,
     ProofReceiptError,
     WorldStateConsumptionRecord,
+    WorldStateSlotSelection,
     _require_nl_physical_budget_scope,
     _safe_work_cause,
     bind_world_state_consumption,
@@ -7796,8 +7797,12 @@ class JointSimulationPort:
             StateSnapshot,
             StateSnapshotRef,
         )
+        from polisyos.foundry import BoundModelState
         from polisyos.foundry.data_plane import load_input_bindings
-        from polisyos.foundry.execute import load_state_snapshot
+        from polisyos.foundry.execute import (
+            load_bound_model_state_snapshot,
+            load_state_snapshot,
+        )
         from polisyos.pdc import WORLD_MODEL_RECORD_SCHEMA_V2_VERSION
         from polisyos.runtime.quality.world_model_record import (
             consume_world_model_record_for_simulation,
@@ -8060,18 +8065,91 @@ class JointSimulationPort:
             or snapshot.lineage_inputs[-1].manifest_profile_sha256 is not None
         ):
             raise WorldModelRecordError("n5_bound_state_lineage_mismatch")
-        bound_state = load_state_snapshot(store, snapshot_ref=snapshot_ref)
+        if snapshot.schema_version in {
+            StateSnapshot.MODEL_SCALAR_STATE_SCHEMA_VERSION,
+            StateSnapshot.MODEL_STATE_SCHEMA_VERSION,
+        }:
+            program_base_state: Any = load_bound_model_state_snapshot(
+                store,
+                snapshot_ref=snapshot_ref,
+            )
+        else:
+            program_base_state = load_state_snapshot(store, snapshot_ref=snapshot_ref)
         registry_ref = CASArtifactRef.model_validate(
             selected_world_views.registry_bundle_ref.model_dump(mode="python")
         )
         registries = core_registry.load_registry_bundle_content(store, registry_ref)
+        selected_bindings: dict[str, Any] = {}
+        for atom in request.intervention_atoms:
+            for binding in resolve_intervention_atom_world_binding(
+                atom, request.world_model_record
+            ).target_slot_bindings:
+                previous = selected_bindings.get(binding.slot_id)
+                if previous is not None and previous != binding:
+                    raise WorldModelRecordError("n5_selected_world_slot_binding_ambiguous")
+                selected_bindings[binding.slot_id] = binding
+        selected_state_slots: list[WorldStateSlotSelection] = []
+        for slot_id, binding in sorted(selected_bindings.items()):
+            if binding.state_path is not None:
+                selected_state_slots.append(
+                    WorldStateSlotSelection(slot_id=slot_id, state_path=binding.state_path)
+                )
+                continue
+            if not isinstance(program_base_state, BoundModelState):
+                raise WorldModelRecordError("n5_registered_world_slot_snapshot_layout_missing")
+            matching_layouts: list[tuple[str, Any, Any, Any]] = []
+            if program_base_state.layout is not None:
+                try:
+                    descriptor = program_base_state.layout.slot(slot_id)
+                except KeyError:
+                    pass
+                else:
+                    matching_layouts.append(
+                        (
+                            "model_scalar",
+                            program_base_state.layout,
+                            program_base_state.layout_ref,
+                            descriptor,
+                        )
+                    )
+            if program_base_state.agent_boolean_layout is not None:
+                try:
+                    descriptor = program_base_state.agent_boolean_layout.slot(slot_id)
+                except KeyError:
+                    pass
+                else:
+                    matching_layouts.append(
+                        (
+                            "model_agent_boolean",
+                            program_base_state.agent_boolean_layout,
+                            program_base_state.agent_boolean_layout_ref,
+                            descriptor,
+                        )
+                    )
+            if len(matching_layouts) != 1:
+                raise WorldModelRecordError("n5_registered_world_slot_layout_coverage_mismatch")
+            layout_kind, selected_layout, layout_ref, descriptor = matching_layouts[0]
+            if layout_ref is None or artifact_ref_identity_key(
+                selected_layout.registry_bundle_ref
+            ) != artifact_ref_identity_key(selected_world_views.registry_bundle_ref):
+                raise WorldModelRecordError("n5_registered_world_slot_registry_mismatch")
+            selected_state_slots.append(
+                WorldStateSlotSelection(
+                    slot_id=slot_id,
+                    model_state_layout_kind=layout_kind,
+                    model_state_layout_ref=layout_ref,
+                    model_state_layout_sha256=selected_layout.layout_sha256,
+                    model_state_slot_spec_sha256=descriptor.slot_spec_sha256,
+                )
+            )
+        selected_state_slots_tuple = tuple(selected_state_slots)
         slot_paths = tuple(
-            dict.fromkeys(
-                binding.state_path
-                for atom in request.intervention_atoms
-                for binding in resolve_intervention_atom_world_binding(
-                    atom, request.world_model_record
-                ).target_slot_bindings
+            sorted(
+                {
+                    binding.state_path
+                    for binding in selected_bindings.values()
+                    if binding.state_path is not None
+                }
             )
         )
         consumption = WorldStateConsumptionRecord(
@@ -8081,6 +8159,7 @@ class JointSimulationPort:
             state_blob_content_hash=str(snapshot.state_ref.artifact_id),
             state_slot_digest=request.world_model_record.foundry_binding_ref.state_slot_digest,
             selected_slot_paths=slot_paths,
+            selected_state_slots=selected_state_slots_tuple,
             program_graph_ref=str(graph_ref.artifact_id),
             exec_plan_ref=str(exec_plan_ref.artifact_id),
             exec_plan_manifest_profile_sha256=exec_plan_ref.manifest_profile_sha256,
@@ -8090,7 +8169,7 @@ class JointSimulationPort:
                 "program_store": store,
                 "program_graph_ref": graph_ref,
                 "exec_plan_ref": exec_plan_ref,
-                "program_base_state": bound_state,
+                "program_base_state": program_base_state,
                 "program_base_ref": snapshot_ref,
                 "mechanism_registry": registries.mechanism_registry,
                 "slot_registry": registries.slot_registry,

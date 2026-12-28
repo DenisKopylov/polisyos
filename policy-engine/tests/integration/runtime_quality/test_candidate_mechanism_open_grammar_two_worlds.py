@@ -104,7 +104,10 @@ def test_new_indexed_mechanism_compiles_and_reads_back_on_two_worlds(
             for row in incompatible_readback.excluded
         )
 
-        problem, world, context = candidate_registry._open_basis(case.store, request, case.trust)
+        problem, world, context, selections = candidate_registry._open_basis(
+            case.store, request, case.trust
+        )
+        assert selections == {}
         ambiguous_problem = problem.model_copy(
             update={
                 "candidate_lever_space": problem.candidate_lever_space.model_copy(
@@ -229,6 +232,7 @@ def test_new_indexed_mechanism_compiles_and_reads_back_on_two_worlds(
                 world,
                 context,
                 None,
+                selections,
                 rule_version=candidate_registry._LEGACY_RULE,
             )
             assert projection is None

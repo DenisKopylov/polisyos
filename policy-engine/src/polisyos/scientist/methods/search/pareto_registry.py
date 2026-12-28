@@ -466,14 +466,33 @@ def _verified_entry_identity(entry: ParetoRegistryEntry) -> str:
 
 
 def _verified_entry_source(store: Any, entry: ParetoRegistryEntry) -> bool:
-    """A public vector writer's CAS edge is not execution-to-candidate proof.
+    """Verify the exact Runtime-selected AD01 source chain for candidate ranking.
 
-    Ordinary registry vectors stay candidate-only. Runtime-selected AD01
-    observations have a separate bounded, freshly reselected candidate profile;
-    they do not upgrade arbitrary vectors or a feasible-policy view.
+    Ordinary vector CAS edges still prove nothing. Only the dedicated current
+    projection profile, its AD01 producer and complete bounded source replay can
+    establish this candidate-only join.
     """
-    del store, entry
-    return False
+    if (
+        store is None
+        or entry.candidate_ref is None
+        or entry.evaluation_ref is None
+        or "current_method_metric_projection" not in entry.evaluation.metadata
+    ):
+        return False
+    try:
+        from polisyos.scientist.nodes.builtins.decide.policy_runtime_method_metrics import (
+            verify_persisted_current_method_metric_projection,
+        )
+
+        return verify_persisted_current_method_metric_projection(
+            store,
+            candidate_ref=entry.candidate_ref,
+            evaluation_ref=entry.evaluation_ref,
+            evaluation=entry.evaluation,
+            expected_candidate_hash=entry.candidate_hash,
+        )
+    except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+        return False
 
 
 def verify_policy_evaluation_source(

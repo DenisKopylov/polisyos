@@ -6,6 +6,7 @@ import pytest
 
 from polisyos.core.artifacts.manifest import artifact_ref_identity_key, input_ref_from_artifact_ref
 from polisyos.core.artifacts.store import PutOptions
+from polisyos.core.canon import CanonSpec
 from polisyos.scientist.nodes.builtins.decide.policy_runtime_method_metrics import (
     attach_completed_method_metric_observation_projection,
     read_completed_admitted_method_metric_projection,
@@ -299,6 +300,7 @@ def test_projection_closure_refuses_omitted_selected_vector_edge(
             ),
             inputs=edges,
         ),
+        canon_spec=CanonSpec(forbid_floats=False),
         return_selected_profile=True,
     )
     manifest = store.get_manifest(actual)
@@ -343,6 +345,7 @@ def test_projection_closure_refuses_omitted_selected_vector_edge(
             schema=manifest.artifact_schema,
             inputs=[edge for edge in manifest.inputs if edge.role != "completed_projection_vector"],
         ),
+        canon_spec=CanonSpec(forbid_floats=False),
         return_selected_profile=True,
     )
     with pytest.raises(ChildOutputClosureRefusalError, match="child_output_payload_input_mismatch"):

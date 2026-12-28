@@ -4,6 +4,7 @@ import pickle
 from copy import copy, deepcopy
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal
 
 import pytest
@@ -52,15 +53,21 @@ from polisyos.scientist.nodes.builtins.decide.policy_runtime_method_metrics impo
     _validate_bundle_output_edges,
     _verifier_implementation_sha256,
     admit_funnel_method_metric_objective_score,
+    attach_current_method_metric_observation_projection,
+    current_projection_input_refs,
     prepare_method_metric_projection_admission,
     prepare_method_metric_projection_work,
     read_completed_admitted_method_metric_projection,
+    read_current_admitted_method_metric_projection_basis,
+    verify_persisted_current_method_metric_projection,
 )
 from polisyos.scientist.nodes.builtins.decide.policy_runtime_request import (
     _parse_method_metric_source_request,
 )
 from polisyos.scientist.nodes.builtins.decide.policy_runtime_support import (
     ProductionPolicyEvaluationBackend,
+    bind_current_method_metric_selection_store,
+    persist_policy_evaluation_vector,
     read_current_admitted_method_metric_projection,
 )
 from polisyos.scientist.orchestration.engine.state import ExperimentState
@@ -622,6 +629,347 @@ def test_reader_integrity_reads_only_vector_blob_and_checks_selected_source_chai
     assert len(result.observations) == 1
     assert result.observations[0].value == pytest.approx(1.0)
     assert recorder.read_blob_ids == [str(vector_ref.artifact_id)], recorder.read_blob_ids
+
+
+def test_current_runtime_projection_binds_real_candidate_and_survives_cold_replay(
+    cas_store: ArtifactStore,
+    public_method_metric_source: dict[str, Any],
+) -> None:
+    """A real AD01 producer path joins only the candidate named by current Runtime."""
+    from unit.scientist.search.test_pareto_transfer import _evaluation_vector
+
+    from polisyos.core.artifacts import load_core_json_artifact
+    from polisyos.scientist.methods.search.contracts import (
+        CandidateProposal,
+        CandidateStrategyContext,
+    )
+    from polisyos.scientist.methods.search.frontier import strategy_candidate_payload
+    from polisyos.scientist.methods.search.pareto_registry import (
+        verify_policy_evaluation_source,
+    )
+    from polisyos.scientist.nodes.builtins.planning.run_hierarchical_policy_search import (
+        _iter_candidate_records,
+        _select_champion_candidate,
+    )
+    from polisyos.scientist.policy_design.schema import PolicyCandidateSchema
+
+    source = public_method_metric_source
+    owner = _SelectionOwner(_selection(source, source["vector_ref"]))
+    read = read_current_admitted_method_metric_projection_basis(
+        cas_store,
+        owner=owner,
+        run_id="run-1",
+        tenant_id="tenant-1",
+        cell_id="cell-1",
+    )
+    assert read.status == "selected" and read.basis is not None
+    candidate_ref = source["candidate"]
+    candidate = PolicyCandidateSchema.model_validate(
+        load_core_json_artifact(cas_store, candidate_ref)
+    )
+    evaluation_base = _evaluation_vector(candidate)
+    evaluation = evaluation_base.model_copy(
+        update={
+            "metadata": {
+                **evaluation_base.metadata,
+                "candidate_hash": candidate.candidate_hash(),
+            }
+        }
+    )
+    attached = attach_current_method_metric_observation_projection(
+        evaluation,
+        candidate_ref=candidate_ref,
+        evaluated_candidate=candidate,
+        basis=read.basis,
+    )
+    runtime_context = SimpleNamespace(
+        store=cas_store,
+        method_metric_selection_owner=owner,
+        run=SimpleNamespace(
+            run_id="run-1",
+            run_manifest=SimpleNamespace(run_id="run-1"),
+            tenant_id="tenant-1",
+            cell_id="cell-1",
+        ),
+    )
+    evaluation_ref = persist_policy_evaluation_vector(
+        runtime_context,
+        candidate_ref=candidate_ref,
+        evaluation_vector=attached,
+        current_projection_basis=read.basis,
+    )
+    bound_source_store = bind_current_method_metric_selection_store(
+        cas_store,
+        owner=owner,
+        run_id="run-1",
+        tenant_id="tenant-1",
+        cell_id="cell-1",
+    )
+    assert current_projection_input_refs(attached, candidate_ref=candidate_ref, basis=read.basis)
+    assert verify_persisted_current_method_metric_projection(
+        bound_source_store,
+        candidate_ref=candidate_ref,
+        evaluation_ref=evaluation_ref,
+        evaluation=attached,
+        expected_candidate_hash=candidate.candidate_hash(),
+    )
+    subject = CandidateStrategyContext(
+        producer="policy_design",
+        subject=candidate.model_dump(mode="json", exclude_none=True),
+        policy_schema=True,
+        policy_transport=True,
+    )
+    proposal = CandidateProposal(
+        candidate_id=candidate.candidate_id,
+        payload=strategy_candidate_payload(subject),
+        strategy_context=subject,
+    )
+    assert verify_policy_evaluation_source(
+        bound_source_store,
+        proposal,
+        attached,
+        candidate_ref,
+        evaluation_ref,
+    )
+    search_result = SimpleNamespace(
+        state=SimpleNamespace(
+            parameter_search_results={
+                "runtime-selected": SimpleNamespace(
+                    history=[
+                        SimpleNamespace(
+                            score_status=ObjectiveScoreStatus.AVAILABLE,
+                            score_assessment=attached.score_assessment,
+                            objective_value=attached.score_assessment.value,
+                            candidate=candidate.model_dump(mode="json"),
+                            stage_b_result={"simulation_results": None},
+                            policy_evaluation=attached,
+                            policy_evaluation_status="valid",
+                            candidate_proposal=proposal,
+                            candidate_ref=candidate_ref,
+                            evaluation_ref=evaluation_ref,
+                            is_promising=True,
+                        )
+                    ]
+                )
+            },
+            structure_candidates=[],
+        )
+    )
+    records = _iter_candidate_records(search_result, source_store=bound_source_store)
+    assert len(records) == 1
+    assert records[0].evaluation is not None
+    assert _select_champion_candidate(search_result, source_store=bound_source_store) == candidate
+
+    replacement_selection = replace(owner.selection, attempt=owner.selection.attempt + 1)
+
+    @dataclass(frozen=True)
+    class _ReplacementOwner:
+        def get_method_execution_selection(self, **_kwargs):
+            return replacement_selection
+
+    replacement_source_store = bind_current_method_metric_selection_store(
+        cas_store,
+        owner=_ReplacementOwner(),
+        run_id="run-1",
+        tenant_id="tenant-1",
+        cell_id="cell-1",
+    )
+    assert not verify_policy_evaluation_source(
+        replacement_source_store,
+        proposal,
+        attached,
+        candidate_ref,
+        evaluation_ref,
+    )
+
+    altered = attached.model_copy(
+        update={"metadata": {**attached.metadata, "candidate_hash": "0" * 64}}
+    )
+    assert not verify_persisted_current_method_metric_projection(
+        bound_source_store,
+        candidate_ref=candidate_ref,
+        evaluation_ref=evaluation_ref,
+        evaluation=altered,
+        expected_candidate_hash=candidate.candidate_hash(),
+    )
+    assert not verify_policy_evaluation_source(
+        bound_source_store,
+        proposal,
+        altered,
+        candidate_ref,
+        evaluation_ref,
+    )
+    search_result.state.parameter_search_results["runtime-selected"].history[
+        0
+    ].policy_evaluation = altered
+    assert _iter_candidate_records(search_result, source_store=bound_source_store) == []
+    assert _select_champion_candidate(search_result, source_store=bound_source_store) is None
+
+
+def test_stage_b_persists_runtime_selected_candidate_for_real_search_consumption(
+    cas_store: ArtifactStore,
+    public_method_metric_source: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stage B wires candidate execution into a source-verified search record."""
+    import importlib
+    import logging
+
+    from unit.scientist.search.test_pareto_transfer import _evaluation_vector
+
+    from polisyos.core.artifacts import artifact_manifest_profile_sha256, load_core_json_artifact
+    from polisyos.core.run.context import RunContext
+    from polisyos.scientist.methods.search.contracts import (
+        CandidateProposal,
+        CandidateStrategyContext,
+        ObjectiveScoreStatus,
+    )
+    from polisyos.scientist.methods.search.frontier import strategy_candidate_payload
+    from polisyos.scientist.nodes.builtins.decide.policy_runtime_support import (
+        bind_current_method_metric_selection_store,
+    )
+    from polisyos.scientist.nodes.builtins.planning.run_hierarchical_policy_search import (
+        _iter_candidate_records,
+        _select_champion_candidate,
+    )
+    from polisyos.scientist.nodes.builtins.state_keys import (
+        INPUT_DATA_SNAPSHOT_REF,
+        INPUT_REGISTRY_BUNDLE_REF,
+    )
+    from polisyos.scientist.orchestration.engine.context import ExecutionContext
+    from polisyos.scientist.orchestration.engine.state import ExperimentState
+    from polisyos.scientist.policy_design.schema import PolicyCandidateSchema
+
+    stage_b = importlib.import_module(
+        "polisyos.scientist.nodes.builtins.planning.run_hierarchical_policy_search"
+    )
+    source = public_method_metric_source
+    owner = _SelectionOwner(_selection(source, source["vector_ref"]))
+    candidate_ref = source["candidate"]
+    candidate = PolicyCandidateSchema.model_validate(
+        load_core_json_artifact(cas_store, candidate_ref)
+    )
+    evaluation_base = _evaluation_vector(candidate)
+    evaluation = evaluation_base.model_copy(
+        update={
+            "metadata": {
+                **evaluation_base.metadata,
+                "candidate_hash": candidate.candidate_hash(),
+            }
+        }
+    )
+
+    def selected_input(role: str) -> ArtifactRef:
+        edge = next(
+            item for item in cas_store.get_manifest(candidate_ref).inputs if item.role == role
+        )
+        manifest = cas_store.get_manifest(edge.artifact_id)
+        return ArtifactRef(
+            artifact_id=edge.artifact_id,
+            kind=manifest.kind,
+            media_type=manifest.media_type,
+            manifest_profile_sha256=artifact_manifest_profile_sha256(manifest),
+        )
+
+    snapshot_ref = selected_input("world_model_data_snapshot")
+    registry_ref = selected_input("world_model_registry")
+    run = RunContext.start(
+        cas_store,
+        registry_ref,
+        run_id="run-1",
+        tenant_id="tenant-1",
+        cell_id="cell-1",
+    )
+    ctx = ExecutionContext(
+        store=cas_store,
+        run=run,
+        logger=logging.getLogger("test.current_method_metric_stage_b"),
+        method_metric_selection_owner=owner,
+    )
+    state = ExperimentState(
+        run_id="run-1",
+        inputs={
+            INPUT_DATA_SNAPSHOT_REF: snapshot_ref,
+            INPUT_REGISTRY_BUNDLE_REF: registry_ref,
+        },
+    )
+
+    def allow_node(_node: object, _ctx: object, node_state: ExperimentState):
+        return stage_b.NodeOutcome(status="ok", state=node_state)
+
+    for node_type in (
+        stage_b.CompileFoundryNode,
+        stage_b.CompileCrossGraphEvidenceNode,
+        stage_b.ResolveParametersNode,
+        stage_b.RunCausalReadinessNode,
+        stage_b.CounterfactualIdentificationGateNode,
+        stage_b.RunSimulationNode,
+    ):
+        monkeypatch.setattr(node_type, "execute", allow_node)
+    monkeypatch.setattr(stage_b, "load_simulation_metrics", lambda *_args: None)
+    monkeypatch.setattr(
+        stage_b,
+        "build_policy_runtime_evaluation",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            evaluation_vector=evaluation,
+            simulation_results=evaluation.score_source,
+        ),
+    )
+    try:
+        stage_result = stage_b._evaluate_candidate_payload(
+            ctx,
+            state,
+            candidate_payload=candidate.model_dump(mode="json"),
+            context={},
+        )
+        assert stage_result["candidate_ref"] == candidate_ref.model_dump(mode="json")
+        assert stage_result["policy_evaluation_ref"] is not None
+        persisted_evaluation = PolicyEvaluationVector.model_validate(
+            stage_result["policy_evaluation"]
+        )
+        assert persisted_evaluation.method_metric_observations
+        subject = CandidateStrategyContext(
+            producer="policy_design",
+            subject=candidate.model_dump(mode="json", exclude_none=True),
+            policy_schema=True,
+            policy_transport=True,
+        )
+        proposal = CandidateProposal(
+            candidate_id=candidate.candidate_id,
+            payload=strategy_candidate_payload(subject),
+            strategy_context=subject,
+        )
+        iteration = SimpleNamespace(
+            score_status=ObjectiveScoreStatus.AVAILABLE,
+            score_assessment=persisted_evaluation.score_assessment,
+            objective_value=persisted_evaluation.score_assessment.value,
+            candidate=candidate.model_dump(mode="json"),
+            stage_b_result=stage_result,
+            policy_evaluation=persisted_evaluation,
+            policy_evaluation_status="valid",
+            candidate_proposal=proposal,
+            candidate_ref=ArtifactRef.model_validate(stage_result["candidate_ref"]),
+            evaluation_ref=ArtifactRef.model_validate(stage_result["policy_evaluation_ref"]),
+            is_promising=True,
+        )
+        search_result = SimpleNamespace(
+            state=SimpleNamespace(
+                parameter_search_results={"runtime-selected": SimpleNamespace(history=[iteration])},
+                structure_candidates=[],
+            )
+        )
+        source_store = bind_current_method_metric_selection_store(
+            cas_store,
+            owner=owner,
+            run_id="run-1",
+            tenant_id="tenant-1",
+            cell_id="cell-1",
+        )
+        assert len(_iter_candidate_records(search_result, source_store=source_store)) == 1
+        assert _select_champion_candidate(search_result, source_store=source_store) == candidate
+    finally:
+        if run._active_lease is not None:
+            run.suspend_for_resume()
 
 
 def test_reader_reselects_after_read_and_withholds_revoked_selection(

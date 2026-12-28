@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -48,7 +49,10 @@ from polisyos.scientist.methods.search.contracts import (
     ParetoViewProjection,
 )
 from polisyos.scientist.methods.search.objective import (
+    MethodMetricObservation,
+    MethodMetricPredicateEvidence,
     ObjectiveScoreStatus,
+    SelectedMethodMetricArtifactRef,
     _assess_default_search_objective,
 )
 from polisyos.scientist.methods.search.strategies.transfer import (
@@ -64,6 +68,8 @@ from polisyos.scientist.nodes.builtins.planning.run_hierarchical_policy_search i
     ARTIFACT_POLICY_FRONTIER_REPORT_REF,
     HierarchicalPolicySearchAdapter,
     RunHierarchicalPolicySearchNode,
+    _candidate_rank_key,
+    _CandidateEvaluationRecord,
     _evaluate_candidate_payload,
     _iter_candidate_records,
     _journal_search_result,
@@ -82,6 +88,7 @@ from polisyos.scientist.orchestration.engine.state_branching import (
 from polisyos.scientist.policy_design.objectives import (
     ObjectiveStack,
     PolicyEvaluationBundle,
+    PolicyEvaluationVector,
 )
 from polisyos.scientist.policy_design.output import (
     PolicyFrontierReport,
@@ -216,6 +223,145 @@ def _bundle() -> TrinityBundle:
                 )
             ],
         ),
+    )
+
+
+def _candidate_with_objective(
+    candidate_id: str,
+    *,
+    objective_id: str,
+    metric_id: str,
+    direction: OptimizationDirection,
+    target: Decimal | None = None,
+) -> PolicyCandidateSchema:
+    bundle = _bundle()
+    problem_frame = bundle.problem_frame.model_copy(
+        update={
+            "objectives": [
+                ObjectiveSpec(
+                    objective_id=objective_id,
+                    metric_id=metric_id,
+                    direction=direction,
+                    target=target,
+                )
+            ]
+        }
+    )
+    return PolicyCandidateSchema.from_trinity_bundle(
+        bundle.model_copy(update={"problem_frame": problem_frame}),
+        candidate_id=candidate_id,
+    )
+
+
+def _method_metric_observation(
+    objective: ObjectiveSpec,
+    *,
+    value: float,
+    token: int,
+) -> MethodMetricObservation:
+    ref_kinds = {
+        "binding_set_ref": "foundry.method_metric_binding_set",
+        "execution_bundle_ref": "foundry.method_execution_bundle",
+        "simulation_result_ref": "foundry.simulation_result",
+        "environment_manifest_ref": "foundry.environment_manifest",
+        "output_ref": "foundry.method_output",
+        "input_capture_ref": "foundry.method_metric_input_capture",
+    }
+    refs = {
+        field_name: SelectedMethodMetricArtifactRef(
+            artifact_id=f"sha256:{token + index:064x}",
+            kind=kind,
+            media_type="application/json",
+            manifest_profile_sha256=f"sha256:{token + index + 10:064x}",
+        )
+        for index, (field_name, kind) in enumerate(ref_kinds.items())
+    }
+    objective_payload = objective.model_dump(mode="json")
+    target = objective_payload.get("target")
+    target_sha256 = (
+        None
+        if target is None
+        else hashlib.sha256(to_canonical_bytes({"target": target})).hexdigest()
+    )
+    return MethodMetricObservation(
+        source_status="observed",
+        **refs,
+        binding_id=f"binding_{objective.objective_id}",
+        objective_id=objective.objective_id,
+        metric_id=objective.metric_id,
+        metric_unit_id="USD" if objective.metric_id == "policy_cost" else "people",
+        objective_direction=objective.direction.value,
+        objective_weight=str(objective.weight),
+        objective_target_present=target is not None,
+        objective_target_sha256=target_sha256,
+        objective_spec_sha256=hashlib.sha256(to_canonical_bytes(objective_payload)).hexdigest(),
+        configured_objective_count=1,
+        occurrence_id=f"invocation-{token}:0:metric-node",
+        invocation_id=f"invocation-{token}",
+        plan_index=0,
+        node_id="metric-node",
+        method_fqn="tests.policy_metric",
+        method_version="1.0.0",
+        method_abi_digest="a" * 64,
+        method_abi_digest_algorithm="blake2b",
+        slot_id=f"slot_{objective.metric_id}",
+        population_id="population_all",
+        axes=("population",),
+        denominator_id="eligible_population",
+        time_role="policy_outcome",
+        quantity_kind="count",
+        quantity_role="outcome",
+        source_unit={
+            "dimension": "currency" if objective.metric_id == "policy_cost" else "population",
+            "symbol": "USD" if objective.metric_id == "policy_cost" else "people",
+            "scale": 1.0,
+        },
+        target_unit=(
+            {"kind": "money", "currency": "USD", "nominal_year": 2026}
+            if objective.metric_id == "policy_cost"
+            else {"kind": "count", "label": "people"}
+        ),
+        value=value,
+        law_id="count_identity",
+        law_version="1.0.0",
+        law_code_digest="1" * 64,
+        adapter_id="count_identity_adapter",
+        adapter_version="1.0.0",
+        adapter_code_digest="2" * 64,
+        verifier_id="test_metric_verifier",
+        verifier_revision="1.0.0",
+        verifier_code_digest="3" * 64,
+        checked_context_sha256="4" * 64,
+        predicate_evidence=(
+            MethodMetricPredicateEvidence(
+                predicate_id="exact_metric_output_recomputed",
+                classification="recomputed",
+                evidence_ref=refs["input_capture_ref"],
+            ),
+        ),
+    )
+
+
+def _rank_record(
+    candidate: PolicyCandidateSchema,
+    *,
+    value: float,
+    token: int,
+) -> _CandidateEvaluationRecord:
+    objective = candidate.trinity_bundle.problem_frame.objectives[0]
+    evaluation = PolicyEvaluationVector(
+        candidate_id=candidate.candidate_id,
+        method_metric_observations=(
+            _method_metric_observation(objective, value=value, token=token),
+        ),
+    )
+    return _CandidateEvaluationRecord(
+        structure_id=candidate.candidate_id,
+        candidate=candidate,
+        evaluation=evaluation,
+        feasible=True,
+        objective_value=None,
+        metadata={},
     )
 
 
@@ -1007,7 +1153,7 @@ def test_hierarchical_producer_scope_fields_reconcile_from_emitted_context() -> 
             resolve_transfer_context(context=conflicting)
 
 
-def test_hierarchical_candidate_ranking_omits_no_score_records_and_empty_fallback() -> None:
+def test_hierarchical_candidate_ranking_refuses_legacy_scalar_without_goal_observation() -> None:
     available = PolicyCandidateSchema.from_trinity_bundle(
         _bundle(), candidate_id="available_candidate"
     )
@@ -1068,7 +1214,10 @@ def test_hierarchical_candidate_ranking_omits_no_score_records_and_empty_fallbac
     ]
     assert records[0].objective_value == 0.0
     assert records[1].objective_value is None
-    assert _select_champion_candidate(search_result).candidate_id == "available_candidate"
+    # The available scalar is a default search score for fiscal metrics, while
+    # this candidate declares employment_rate. Without a source-bound observation
+    # for that actual goal, the original candidate must remain selected.
+    assert _select_champion_candidate(search_result) is None
 
     # A correctly computed scalar cannot carry a policy that is missing the
     # capacity schedule for its new periodized cost.
@@ -1195,6 +1344,91 @@ def test_hierarchical_candidate_ranking_omits_no_score_records_and_empty_fallbac
     ]
     assert unavailable_records[0].objective_value is None
     assert _select_champion_candidate(all_unavailable) is None
+
+
+def test_hierarchical_candidate_selection_respects_goal_and_preserves_ambiguity() -> None:
+    def candidate_pair(
+        *,
+        objective_id: str,
+        metric_id: str,
+        direction: OptimizationDirection,
+        target: Decimal | None = None,
+    ) -> tuple[PolicyCandidateSchema, PolicyCandidateSchema]:
+        return (
+            _candidate_with_objective(
+                "policy_a",
+                objective_id=objective_id,
+                metric_id=metric_id,
+                direction=direction,
+                target=target,
+            ),
+            _candidate_with_objective(
+                "policy_b",
+                objective_id=objective_id,
+                metric_id=metric_id,
+                direction=direction,
+                target=target,
+            ),
+        )
+
+    def choose(records: list[_CandidateEvaluationRecord]) -> PolicyCandidateSchema | None:
+        with patch(
+            "polisyos.scientist.nodes.builtins.planning.run_hierarchical_policy_search."
+            "_iter_candidate_records",
+            return_value=records,
+        ):
+            return _select_champion_candidate(SimpleNamespace(state=SimpleNamespace()))
+
+    # Plan card example: A has group outcomes (20, 100), B has (35, 85),
+    # and both have total coverage 120. A total-only observation cannot arbitrate
+    # their distribution, so neither candidate is promoted as the champion.
+    total_a, total_b = candidate_pair(
+        objective_id="coverage_goal",
+        metric_id="total_coverage",
+        direction=OptimizationDirection.MAXIMIZE,
+        target=Decimal("120"),
+    )
+    total_records = [
+        _rank_record(total_a, value=120.0, token=101),
+        _rank_record(total_b, value=120.0, token=201),
+    ]
+    assert choose(total_records) is None
+
+    # An explicit worst-group objective makes the card's 20 vs 35 distinction
+    # comparable; maximizing that declared metric selects B.
+    worst_a, worst_b = candidate_pair(
+        objective_id="protect_worst_group",
+        metric_id="minimum_group_coverage",
+        direction=OptimizationDirection.MAXIMIZE,
+        target=Decimal("30"),
+    )
+    worst_records = [
+        _rank_record(worst_a, value=20.0, token=301),
+        _rank_record(worst_b, value=35.0, token=401),
+    ]
+    assert choose(worst_records).candidate_id == "policy_b"
+
+    # The same pair under an explicit cost-minimization goal selects A (4 vs 6).
+    cost_a, cost_b = candidate_pair(
+        objective_id="minimize_program_cost",
+        metric_id="policy_cost",
+        direction=OptimizationDirection.MINIMIZE,
+    )
+    cost_records = [
+        _rank_record(cost_a, value=4.0, token=501),
+        _rank_record(cost_b, value=6.0, token=601),
+    ]
+    assert choose(cost_records).candidate_id == "policy_a"
+
+    missing = _CandidateEvaluationRecord(
+        structure_id=total_a.candidate_id,
+        candidate=total_a,
+        evaluation=None,
+        feasible=True,
+        objective_value=120.0,
+        metadata={},
+    )
+    assert _candidate_rank_key(missing) is None
 
 
 def test_hierarchical_trinity_persistence_uses_validated_run_owner_context(tmp_path) -> None:

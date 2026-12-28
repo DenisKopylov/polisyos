@@ -133,6 +133,7 @@ class MethodMetricProjectionReadResult(BaseModel):
 
 
 _COMPLETED_METHOD_METRIC_PROJECTION_SEAL = object()
+_CURRENT_METHOD_METRIC_PROJECTION_SEAL = object()
 
 
 class _EphemeralMethodMetricCapability:
@@ -328,6 +329,139 @@ class _CompletedMethodMetricProjectionBasis(_EphemeralMethodMetricCapability):
         }
 
 
+class _CurrentMethodMetricProjectionBasis(_EphemeralMethodMetricCapability):
+    """Owner-issued current AD01 basis bound to one exact candidate and run."""
+
+    source_run_id: str
+    source_job_id: str
+    source_attempt: int
+    source_candidate_ref: _SelectedArtifactRefSnapshot
+    simulation_result_ref: _SelectedArtifactRefSnapshot
+    method_execution_bundle_ref: _SelectedArtifactRefSnapshot
+    method_metric_binding_set_ref: _SelectedArtifactRefSnapshot
+    projection_vector_ref: _SelectedArtifactRefSnapshot
+    observations: tuple[MethodMetricObservation, ...]
+    verifier_revision: str
+    verifier_implementation_sha256: str
+    __slots__ = (
+        "_cell_id",
+        "_seal",
+        "_selection_owner",
+        "_tenant_id",
+        "method_execution_bundle_ref",
+        "method_metric_binding_set_ref",
+        "observations",
+        "projection_vector_ref",
+        "simulation_result_ref",
+        "source_attempt",
+        "source_candidate_ref",
+        "source_job_id",
+        "source_run_id",
+        "verifier_implementation_sha256",
+        "verifier_revision",
+    )
+
+    def __init__(
+        self,
+        *,
+        selection: OwnedMethodExecutionSelection,
+        projection: MethodMetricProjectionReadResult,
+        owner: MethodExecutionSelectionOwner,
+        tenant_id: str,
+        cell_id: str,
+        _seal: object,
+    ) -> None:
+        if _seal is not _CURRENT_METHOD_METRIC_PROJECTION_SEAL:
+            raise ValueError("current_method_metric_basis_must_be_issued_by_owner_reader")
+        association = selection.method_metric_projection
+        if (
+            association is None
+            or projection.status != "selected"
+            or projection.vector_ref is None
+            or not projection.observations
+            or selection.source_candidate_ref is None
+        ):
+            raise ValueError("current_method_metric_basis_selection_incomplete")
+        if not isinstance(owner, MethodExecutionSelectionOwner):
+            raise ValueError("current_projection_owner_invalid")
+        if not tenant_id or not cell_id:
+            raise ValueError("current_projection_owner_scope_invalid")
+        object.__setattr__(self, "_selection_owner", owner)
+        object.__setattr__(self, "_tenant_id", tenant_id)
+        object.__setattr__(self, "_cell_id", cell_id)
+        object.__setattr__(self, "source_run_id", selection.run_id)
+        object.__setattr__(self, "source_job_id", selection.job_id)
+        object.__setattr__(self, "source_attempt", selection.attempt)
+        object.__setattr__(
+            self,
+            "source_candidate_ref",
+            _SelectedArtifactRefSnapshot.capture(
+                selection.source_candidate_ref,
+                kind="scientist.policy_design.candidate",
+            ),
+        )
+        for field_name, ref, kind in (
+            ("simulation_result_ref", selection.simulation_result_ref, "foundry.simulation_result"),
+            (
+                "method_execution_bundle_ref",
+                selection.method_execution_bundle_ref,
+                "foundry.method_execution_bundle",
+            ),
+            (
+                "method_metric_binding_set_ref",
+                selection.method_metric_binding_set_ref,
+                "foundry.method_metric_binding_set",
+            ),
+            (
+                "projection_vector_ref",
+                projection.vector_ref,
+                "scientist.policy_evaluation_vector",
+            ),
+        ):
+            object.__setattr__(
+                self,
+                field_name,
+                _SelectedArtifactRefSnapshot.capture(ref, kind=kind),
+            )
+        object.__setattr__(self, "observations", tuple(projection.observations))
+        object.__setattr__(self, "verifier_revision", association.verifier_revision)
+        object.__setattr__(
+            self,
+            "verifier_implementation_sha256",
+            association.verifier_implementation_sha256,
+        )
+        object.__setattr__(self, "_seal", _seal)
+
+    @property
+    def candidate_ref(self) -> ArtifactRef:
+        """Return a fresh full-profile selected candidate ref."""
+        return self.source_candidate_ref.materialize()
+
+    @property
+    def vector_ref(self) -> ArtifactRef:
+        """Return a fresh full-profile selected projection ref."""
+        return self.projection_vector_ref.materialize()
+
+    def cache_source_identity(self) -> dict[str, object]:
+        """Return the immutable current Runtime source tuple for comparisons."""
+        return {
+            "job_id": self.source_job_id,
+            "run_id": self.source_run_id,
+            "attempt": self.source_attempt,
+            "candidate_ref": self.candidate_ref.model_dump(mode="json"),
+            "simulation_result_ref": self.simulation_result_ref.materialize().model_dump(
+                mode="json"
+            ),
+            "method_execution_bundle_ref": self.method_execution_bundle_ref.materialize().model_dump(
+                mode="json"
+            ),
+            "method_metric_binding_set_ref": self.method_metric_binding_set_ref.materialize().model_dump(
+                mode="json"
+            ),
+            "projection_vector_ref": self.vector_ref.model_dump(mode="json"),
+        }
+
+
 @dataclass(frozen=True, slots=True)
 class CompletedMethodMetricProjectionReadResult:
     """Result of resolving a completed source for later policy evaluation."""
@@ -346,6 +480,63 @@ class CompletedMethodMetricProjectionReadResult:
                 raise ValueError("selected_completed_method_metrics_cannot_have_limitations")
         elif self.basis is not None or not self.limitations:
             raise ValueError("limited_completed_method_metrics_require_reason_only")
+
+
+@dataclass(frozen=True, slots=True)
+class CurrentMethodMetricProjectionBasisReadResult:
+    """Result of resolving the current Runtime projection for one candidate."""
+
+    status: Literal["selected", "verification_missing", "invalid"]
+    basis: _CurrentMethodMetricProjectionBasis | None = None
+    limitations: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.status == "selected":
+            if type(self.basis) is not _CurrentMethodMetricProjectionBasis:
+                raise ValueError("selected_current_method_metrics_require_owner_basis")
+            if self.basis._seal is not _CURRENT_METHOD_METRIC_PROJECTION_SEAL:
+                raise ValueError("selected_current_method_metrics_have_invalid_seal")
+            if self.limitations:
+                raise ValueError("selected_current_method_metrics_cannot_have_limitations")
+        elif self.basis is not None or not self.limitations:
+            raise ValueError("limited_current_method_metrics_require_reason_only")
+
+
+@dataclass(frozen=True, slots=True)
+class _CurrentMethodMetricSelectionArtifactStore:
+    """Read-through store carrying the authenticated owner scope for final selection."""
+
+    artifact_store: _MethodMetricProjectionArtifactReader
+    owner: MethodExecutionSelectionOwner
+    run_id: str
+    tenant_id: str
+    cell_id: str
+
+    def __getattr__(self, name: str) -> Any:
+        """Delegate artifact operations without exposing a second storage surface."""
+        return getattr(self.artifact_store, name)
+
+
+def bind_current_method_metric_selection_store(
+    store: _MethodMetricProjectionArtifactReader,
+    *,
+    owner: MethodExecutionSelectionOwner,
+    run_id: str,
+    tenant_id: str,
+    cell_id: str,
+) -> object:
+    """Carry Runtime owner lookup scope alongside a read-through source store."""
+    if not run_id or not tenant_id or not cell_id:
+        raise ValueError("current_method_metric_owner_scope_invalid")
+    if not isinstance(owner, MethodExecutionSelectionOwner):
+        raise ValueError("current_method_metric_owner_invalid")
+    return _CurrentMethodMetricSelectionArtifactStore(
+        artifact_store=store,
+        owner=owner,
+        run_id=run_id,
+        tenant_id=tenant_id,
+        cell_id=cell_id,
+    )
 
 
 class _BudgetAwareCompletedSelectionOwner(Protocol):
@@ -583,6 +774,39 @@ class CompletedMethodMetricProjection(BaseModel):
         return self
 
 
+class CurrentMethodMetricProjection(BaseModel):
+    """Persisted candidate-only reference to one Runtime-selected AD01 projection."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source_run_id: StrictStr = Field(min_length=1)
+    source_job_id: StrictStr = Field(min_length=1)
+    source_attempt: int = Field(ge=1)
+    source_candidate_ref: SelectedMethodMetricArtifactRef
+    simulation_result_ref: SelectedMethodMetricArtifactRef
+    method_execution_bundle_ref: SelectedMethodMetricArtifactRef
+    method_metric_binding_set_ref: SelectedMethodMetricArtifactRef
+    projection_vector_ref: SelectedMethodMetricArtifactRef
+    verifier_revision: StrictStr = Field(min_length=1)
+    verifier_implementation_sha256: StrictStr = Field(min_length=1)
+    authority_status: Literal["candidate_only"]
+    score_status: Literal["not_established"]
+
+    @model_validator(mode="after")
+    def validate_source_kinds(self) -> CurrentMethodMetricProjection:
+        """Keep each recorded source in its exact selected artifact family."""
+        for ref, kind in (
+            (self.source_candidate_ref, "scientist.policy_design.candidate"),
+            (self.simulation_result_ref, "foundry.simulation_result"),
+            (self.method_execution_bundle_ref, "foundry.method_execution_bundle"),
+            (self.method_metric_binding_set_ref, "foundry.method_metric_binding_set"),
+            (self.projection_vector_ref, "scientist.policy_evaluation_vector"),
+        ):
+            if ref.kind != kind or ref.media_type != "application/json":
+                raise ValueError("current_projection_source_kind_mismatch")
+        return self
+
+
 def _completed_projection_metadata(
     basis: _CompletedMethodMetricProjectionBasis,
 ) -> dict[str, object]:
@@ -592,6 +816,34 @@ def _completed_projection_metadata(
             "source_run_id": basis.source_run_id,
             "source_candidate_ref": basis.candidate_ref.model_dump(mode="json"),
             "source_experiment_state_ref": basis.source_state_ref.model_dump(mode="json"),
+            "projection_vector_ref": basis.vector_ref.model_dump(mode="json"),
+            "verifier_revision": basis.verifier_revision,
+            "verifier_implementation_sha256": basis.verifier_implementation_sha256,
+            "authority_status": "candidate_only",
+            "score_status": "not_established",
+        }
+    ).model_dump(mode="json")
+
+
+def _current_projection_metadata(
+    basis: _CurrentMethodMetricProjectionBasis,
+) -> dict[str, object]:
+    """Project exact current owner identities while keeping the result candidate-only."""
+    return CurrentMethodMetricProjection.model_validate(
+        {
+            "source_run_id": basis.source_run_id,
+            "source_job_id": basis.source_job_id,
+            "source_attempt": basis.source_attempt,
+            "source_candidate_ref": basis.candidate_ref.model_dump(mode="json"),
+            "simulation_result_ref": basis.simulation_result_ref.materialize().model_dump(
+                mode="json"
+            ),
+            "method_execution_bundle_ref": basis.method_execution_bundle_ref.materialize().model_dump(
+                mode="json"
+            ),
+            "method_metric_binding_set_ref": basis.method_metric_binding_set_ref.materialize().model_dump(
+                mode="json"
+            ),
             "projection_vector_ref": basis.vector_ref.model_dump(mode="json"),
             "verifier_revision": basis.verifier_revision,
             "verifier_implementation_sha256": basis.verifier_implementation_sha256,
@@ -1277,6 +1529,369 @@ def read_current_admitted_method_metric_projection(
             limitations=("current_method_execution_selection_changed_during_read",),
         )
     return projection
+
+
+def read_current_admitted_method_metric_projection_basis(
+    store: _MethodMetricProjectionArtifactReader,
+    *,
+    owner: MethodExecutionSelectionOwner,
+    run_id: str,
+    tenant_id: str,
+    cell_id: str,
+) -> CurrentMethodMetricProjectionBasisReadResult:
+    """Resolve an owner-reselected current projection with its candidate binding.
+
+    The source remains candidate evidence. This basis carries no score authority and
+    can only be issued when the current Runtime selection names the same candidate.
+    """
+    try:
+        selection = owner.get_method_execution_selection(
+            run_id=run_id,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+        )
+    except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+        return CurrentMethodMetricProjectionBasisReadResult(
+            status="verification_missing",
+            limitations=("current_method_execution_selection_unavailable",),
+        )
+    if selection is None:
+        return CurrentMethodMetricProjectionBasisReadResult(
+            status="verification_missing",
+            limitations=("current_method_execution_selection_not_established",),
+        )
+    if selection.run_id != run_id:
+        return CurrentMethodMetricProjectionBasisReadResult(
+            status="invalid",
+            limitations=("runtime_owner_returned_a_different_run_selection",),
+        )
+    if selection.selection_kind != "graph_method":
+        return CurrentMethodMetricProjectionBasisReadResult(
+            status="verification_missing",
+            limitations=("direct_method_selection_has_no_graph_metric_projection",),
+        )
+    if selection.method_result_ref is not None:
+        return CurrentMethodMetricProjectionBasisReadResult(
+            status="invalid",
+            limitations=("graph_method_selection_cannot_alias_direct_method_result",),
+        )
+    if selection.metric_verification_status != "verified":
+        return CurrentMethodMetricProjectionBasisReadResult(
+            status="verification_missing",
+            limitations=("runtime_owner_has_no_verified_method_metric_projection",),
+        )
+    if selection.source_candidate_ref is None:
+        return CurrentMethodMetricProjectionBasisReadResult(
+            status="verification_missing",
+            limitations=("current_method_execution_candidate_not_established",),
+        )
+    projection = _read_owned_method_metric_projection(store, selection=selection)
+    if projection.status != "selected":
+        return CurrentMethodMetricProjectionBasisReadResult(
+            status=projection.status,
+            limitations=projection.limitations
+            or ("current_method_metric_projection_not_selected",),
+        )
+    try:
+        basis = _CurrentMethodMetricProjectionBasis(
+            selection=selection,
+            projection=projection,
+            owner=owner,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            _seal=_CURRENT_METHOD_METRIC_PROJECTION_SEAL,
+        )
+    except (TypeError, ValueError):
+        return CurrentMethodMetricProjectionBasisReadResult(
+            status="invalid",
+            limitations=("current_method_metric_basis_construction_failed",),
+        )
+    try:
+        current = owner.get_method_execution_selection(
+            run_id=run_id, tenant_id=tenant_id, cell_id=cell_id
+        )
+    except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+        return CurrentMethodMetricProjectionBasisReadResult(
+            status="verification_missing",
+            limitations=("current_method_execution_selection_reselection_unavailable",),
+        )
+    if current != selection:
+        return CurrentMethodMetricProjectionBasisReadResult(
+            status="verification_missing",
+            limitations=("current_method_execution_selection_changed_during_basis_read",),
+        )
+    return CurrentMethodMetricProjectionBasisReadResult(status="selected", basis=basis)
+
+
+def attach_current_method_metric_observation_projection(
+    evaluation: PolicyEvaluationVector,
+    *,
+    candidate_ref: ArtifactRef,
+    evaluated_candidate: object,
+    basis: object,
+) -> PolicyEvaluationVector:
+    """Bind current AD01 observations to the actual matching candidate evaluation."""
+    if (
+        type(basis) is not _CurrentMethodMetricProjectionBasis
+        or basis._seal is not _CURRENT_METHOD_METRIC_PROJECTION_SEAL
+    ):
+        raise ValueError("current_method_metric_projection_basis_not_owner_issued")
+    selected_candidate = _selected_ref(
+        candidate_ref,
+        kind="scientist.policy_design.candidate",
+    )
+    if not _same_selected_ref(selected_candidate, basis.candidate_ref):
+        raise _InvalidProjectionError("current_method_metric_candidate_does_not_match_evaluation")
+    from polisyos.scientist.policy_design.schema import PolicyCandidateSchema
+
+    if type(evaluated_candidate) is not PolicyCandidateSchema:
+        raise ValueError("current_projection_actual_candidate_required")
+    actual_digest = content_hash(
+        to_canonical_bytes(evaluated_candidate, CanonSpec(forbid_floats=False))
+    )
+    if actual_digest != selected_candidate.artifact_id.hex:
+        raise ValueError("current_projection_evaluated_candidate_mismatch")
+    if evaluation.candidate_id != evaluated_candidate.candidate_id:
+        raise ValueError("current_projection_evaluated_vector_mismatch")
+    if evaluation.method_metric_observations:
+        raise _InvalidProjectionError("evaluation_already_contains_method_metric_observations")
+    metadata = dict(evaluation.metadata)
+    metadata["current_method_metric_projection"] = _current_projection_metadata(basis)
+    payload = evaluation.model_dump(mode="python")
+    payload["method_metric_observations"] = basis.observations
+    payload["metadata"] = metadata
+    return PolicyEvaluationVector.model_validate(payload)
+
+
+def current_projection_input_refs(
+    evaluation: PolicyEvaluationVector,
+    *,
+    candidate_ref: ArtifactRef,
+    basis: object | None,
+) -> tuple[tuple[str, ArtifactRef], ...]:
+    """Require persisted edges to match the sealed current owner basis exactly."""
+    raw = evaluation.metadata.get("current_method_metric_projection")
+    if raw is None and "current_method_metric_projection" not in evaluation.metadata:
+        if basis is not None:
+            raise ValueError("current_projection_basis_without_projection")
+        return ()
+    if (
+        type(basis) is not _CurrentMethodMetricProjectionBasis
+        or basis._seal is not _CURRENT_METHOD_METRIC_PROJECTION_SEAL
+    ):
+        raise ValueError("current_projection_owner_basis_required")
+    if not _same_selected_ref(
+        _selected_ref(candidate_ref, kind="scientist.policy_design.candidate"),
+        basis.candidate_ref,
+    ):
+        raise ValueError("current_projection_candidate_selection_mismatch")
+    if type(raw) is not dict or raw != _current_projection_metadata(basis):
+        raise ValueError("current_projection_owner_basis_mismatch")
+    if evaluation.method_metric_observations != basis.observations:
+        raise ValueError("current_projection_observations_mismatch")
+    return (
+        ("current_method_metric_projection_vector", basis.vector_ref),
+        ("current_method_metric_projection_candidate", basis.candidate_ref),
+        ("current_method_metric_projection_simulation", basis.simulation_result_ref.materialize()),
+        (
+            "current_method_metric_projection_execution_bundle",
+            basis.method_execution_bundle_ref.materialize(),
+        ),
+        (
+            "current_method_metric_projection_binding_set",
+            basis.method_metric_binding_set_ref.materialize(),
+        ),
+    )
+
+
+def verify_persisted_current_method_metric_projection(
+    store: _MethodMetricProjectionArtifactReader,
+    *,
+    candidate_ref: ArtifactRef,
+    evaluation_ref: ArtifactRef,
+    evaluation: PolicyEvaluationVector,
+    expected_candidate_hash: str,
+) -> bool:
+    """Cold-verify a candidate evaluation against its persisted AD01 projection.
+
+    This is a source join for candidate ranking only. It validates the exact CAS
+    profiles, AD01 producer, source tuple, candidate binding and observation edges;
+    the result does not confer feasibility or publication authority.
+    """
+    try:
+        if type(store) is not _CurrentMethodMetricSelectionArtifactStore:
+            return False
+        owner_context = store
+        if (
+            owner_context.run_id == ""
+            or owner_context.tenant_id == ""
+            or owner_context.cell_id == ""
+        ):
+            return False
+        store = owner_context.artifact_store
+        from polisyos.scientist.policy_design.schema import PolicyCandidateSchema
+
+        selected_candidate = _selected_ref(
+            candidate_ref,
+            kind="scientist.policy_design.candidate",
+        )
+        selected_evaluation = _selected_ref(
+            evaluation_ref,
+            kind="scientist.policy_evaluation_vector",
+        )
+        read_budget = _ProjectionReadBudget()
+        candidate_manifest, persisted_candidate = _load_method_metric_model(
+            store,
+            ref=selected_candidate,
+            model=PolicyCandidateSchema,
+            expected_kind="scientist.policy_design.candidate",
+            expected_schema_name="polisyos.scientist.policy_design.PolicyCandidateSchema",
+            expected_schema_versions={"1.0", "1.1"},
+            max_bytes=MAX_METHOD_METRIC_SOURCE_BYTES,
+            read_budget=read_budget,
+        )
+        del candidate_manifest
+        if (
+            persisted_candidate.candidate_id != evaluation.candidate_id
+            or persisted_candidate.candidate_hash() != expected_candidate_hash
+            or persisted_candidate.candidate_hash() != evaluation.metadata.get("candidate_hash")
+        ):
+            return False
+        evaluation_manifest, persisted_evaluation = _load_method_metric_model(
+            store,
+            ref=selected_evaluation,
+            model=PolicyEvaluationVector,
+            expected_kind="scientist.policy_evaluation_vector",
+            expected_schema_name="polisyos.scientist.policy_design.PolicyEvaluationVector",
+            expected_schema_versions={"1.3"},
+            max_bytes=MAX_POLICY_EVALUATION_VECTOR_BYTES,
+            read_budget=read_budget,
+        )
+        if _canonical_model(persisted_evaluation) != _canonical_model(evaluation):
+            return False
+        raw = persisted_evaluation.metadata.get("current_method_metric_projection")
+        if not isinstance(raw, Mapping):
+            return False
+        projection = CurrentMethodMetricProjection.model_validate(raw)
+        if not _same_selected_ref(projection.source_candidate_ref, selected_candidate):
+            return False
+        if projection.source_candidate_ref.artifact_id != selected_candidate.artifact_id:
+            return False
+        projection_ref = _selected_ref(
+            projection.projection_vector_ref,
+            kind="scientist.policy_evaluation_vector",
+        )
+        projection_manifest = _selected_manifest(store, projection_ref, read_budget=read_budget)
+        producer = projection_manifest.producer
+        if (
+            producer is None
+            or producer.component != METHOD_METRIC_PROJECTION_VERIFIER_ID
+            or producer.version != METHOD_METRIC_PROJECTION_VERIFIER_REVISION
+        ):
+            return False
+        expected_direct_edges = [
+            ("candidate", selected_candidate),
+            ("current_method_metric_projection_vector", projection_ref),
+            ("current_method_metric_projection_candidate", projection.source_candidate_ref),
+            ("current_method_metric_projection_simulation", projection.simulation_result_ref),
+            (
+                "current_method_metric_projection_execution_bundle",
+                projection.method_execution_bundle_ref,
+            ),
+            (
+                "current_method_metric_projection_binding_set",
+                projection.method_metric_binding_set_ref,
+            ),
+        ]
+        expected = {
+            (role, str(ref.artifact_id), ref.manifest_profile_sha256)
+            for role, ref in expected_direct_edges
+        }
+        expected.update(
+            (
+                role,
+                str(ref.artifact_id),
+                ref.manifest_profile_sha256,
+            )
+            for role, ref in method_metric_observation_input_refs(
+                persisted_evaluation.method_metric_observations
+            )
+        )
+        actual = [
+            (edge.role, str(edge.artifact_id), edge.manifest_profile_sha256)
+            for edge in evaluation_manifest.inputs
+        ]
+        if len(actual) != len(set(actual)) or set(actual) != expected:
+            return False
+
+        association = _PersistedMethodMetricProjectionAssociation(
+            vector_ref=projection_ref,
+            verifier_revision=projection.verifier_revision,
+            verifier_implementation_sha256=projection.verifier_implementation_sha256,
+        )
+        selection = _PersistedMethodMetricSelection(
+            run_id=projection.source_run_id,
+            job_id=projection.source_job_id,
+            attempt=projection.source_attempt,
+            source_candidate_ref=selected_candidate,
+            simulation_result_ref=projection.simulation_result_ref,
+            method_execution_bundle_ref=projection.method_execution_bundle_ref,
+            method_metric_binding_set_ref=projection.method_metric_binding_set_ref,
+            method_metric_projection=association,
+        )
+        selected_projection = _read_owned_method_metric_projection(
+            store,
+            selection=selection,
+            aggregate_read_budget=read_budget,
+        )
+        replay_matches = (
+            selected_projection.status == "selected"
+            and selected_projection.vector_ref is not None
+            and _same_selected_ref(selected_projection.vector_ref, projection_ref)
+            and selected_projection.observations == persisted_evaluation.method_metric_observations
+        )
+        if not replay_matches or projection.source_run_id != owner_context.run_id:
+            return False
+        current = read_current_admitted_method_metric_projection_basis(
+            store,
+            owner=owner_context.owner,
+            run_id=owner_context.run_id,
+            tenant_id=owner_context.tenant_id,
+            cell_id=owner_context.cell_id,
+        )
+        return (
+            current.status == "selected"
+            and current.basis is not None
+            and _current_projection_metadata(current.basis) == projection.model_dump(mode="json")
+        )
+    except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+        return False
+
+
+@dataclass(frozen=True, slots=True)
+class _PersistedMethodMetricProjectionAssociation:
+    """Typed adapter used only for replaying persisted AD01 lineage."""
+
+    vector_ref: ArtifactRef
+    verifier_revision: str
+    verifier_implementation_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class _PersistedMethodMetricSelection:
+    """Bounded read adapter for a persisted current projection source tuple."""
+
+    run_id: str
+    job_id: str
+    attempt: int
+    source_candidate_ref: ArtifactRef
+    simulation_result_ref: ArtifactRef
+    method_execution_bundle_ref: ArtifactRef
+    method_metric_binding_set_ref: ArtifactRef
+    method_metric_projection: _PersistedMethodMetricProjectionAssociation
+    selection_kind: Literal["graph_method"] = "graph_method"
+    method_result_ref: None = None
+    metric_verification_status: Literal["verified"] = "verified"
 
 
 def _read_owned_method_metric_projection(

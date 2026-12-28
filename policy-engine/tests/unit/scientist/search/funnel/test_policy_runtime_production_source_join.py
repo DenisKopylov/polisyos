@@ -722,9 +722,7 @@ def test_profiled_foundry_balance_is_persisted_but_not_ranked_as_budget_deficit(
     forged_payload = deepcopy(source_vector_payload)
     forged_payload["metadata"]["policy_runtime_source_measurement"]["value"] = 36.0
     forged_vector = PolicyEvaluationVector.model_validate(forged_payload)
-    with pytest.raises(
-        ValueError, match="policy_runtime_source_measurement_not_recomputed"
-    ):
+    with pytest.raises(ValueError, match="policy_runtime_source_measurement_not_recomputed"):
         persist_policy_evaluation_vector_to_store(
             store,
             candidate_ref=candidate_ref,
@@ -951,7 +949,11 @@ def test_c48_public_vector_writer_does_not_establish_candidate_producer(
     )
     registry = ParetoRegistry(tmp_path / "registry", source_store=store)
     axes = sorted(vector.frontier_objectives("global_feasible"))
-    basis = ParetoBasisScope(scope="declared" if axes else "not_established", coordinate_ids=axes)
+    basis = ParetoBasisScope(
+        scope="declared" if axes else "not_established",
+        coordinate_ids=axes,
+        basis_ref=str(vector_ref.artifact_id) if axes else None,
+    )
     registry.update(
         "c48-source",
         candidate_hash=candidate.candidate_hash(),

@@ -1133,6 +1133,7 @@ def persist_policy_evaluation_vector(
     evaluation_vector: PolicyEvaluationVector,
     completed_projection_basis: object | None = None,
     completed_projection_binding: object | None = None,
+    current_projection_basis: object | None = None,
 ) -> ArtifactRef:
     """Persist a policy-evaluation vector through the execution context store.
 
@@ -1165,12 +1166,50 @@ def persist_policy_evaluation_vector(
             or getattr(completed_projection_basis, "_cell_id", None) != ctx.run.cell_id
         ):
             raise ValueError("completed_projection_owner_scope_mismatch")
+    if "current_method_metric_projection" in evaluation_vector.metadata:
+        owner = ctx.method_metric_selection_owner
+        if owner is None:
+            raise ValueError("current_projection_owner_unavailable")
+        if current_projection_basis is None:
+            read = _runtime_method_metrics.read_current_admitted_method_metric_projection_basis(
+                ctx.store,
+                owner=owner,
+                run_id=ctx.run.run_manifest.run_id,
+                tenant_id=ctx.run.tenant_id,
+                cell_id=ctx.run.cell_id,
+            )
+            if read.status != "selected" or read.basis is None:
+                raise ValueError("current_projection_owner_not_selected")
+            current_projection_basis = read.basis
+        elif (
+            getattr(current_projection_basis, "_selection_owner", None) is not owner
+            or getattr(current_projection_basis, "_tenant_id", None) != ctx.run.tenant_id
+            or getattr(current_projection_basis, "_cell_id", None) != ctx.run.cell_id
+            or getattr(current_projection_basis, "source_run_id", None)
+            != ctx.run.run_manifest.run_id
+        ):
+            raise ValueError("current_projection_owner_scope_mismatch")
+        refreshed = _runtime_method_metrics.read_current_admitted_method_metric_projection_basis(
+            ctx.store,
+            owner=owner,
+            run_id=ctx.run.run_manifest.run_id,
+            tenant_id=ctx.run.tenant_id,
+            cell_id=ctx.run.cell_id,
+        )
+        if (
+            refreshed.status != "selected"
+            or refreshed.basis is None
+            or refreshed.basis.cache_source_identity()
+            != current_projection_basis.cache_source_identity()
+        ):
+            raise ValueError("current_projection_owner_selection_changed_before_persist")
     return _runtime_artifacts._persist_policy_evaluation_vector_impl(
         ctx,
         candidate_ref=candidate_ref,
         evaluation_vector=evaluation_vector,
         completed_projection_basis=completed_projection_basis,
         completed_projection_binding=completed_projection_binding,
+        current_projection_basis=current_projection_basis,
     )
 
 
@@ -1181,6 +1220,7 @@ def persist_policy_evaluation_vector_to_store(
     evaluation_vector: PolicyEvaluationVector,
     completed_projection_basis: object | None = None,
     completed_projection_binding: object | None = None,
+    current_projection_basis: object | None = None,
 ) -> ArtifactRef:
     """Persist a native policy-runtime evaluation vector to the supplied CAS."""
     return _runtime_artifacts._persist_policy_evaluation_vector_to_store_impl(
@@ -1189,6 +1229,7 @@ def persist_policy_evaluation_vector_to_store(
         evaluation_vector=evaluation_vector,
         completed_projection_basis=completed_projection_basis,
         completed_projection_binding=completed_projection_binding,
+        current_projection_basis=current_projection_basis,
     )
 
 
@@ -1207,6 +1248,58 @@ def read_current_admitted_method_metric_projection(
         run_id=run_id,
         tenant_id=tenant_id,
         cell_id=cell_id,
+    )
+
+
+def read_current_admitted_method_metric_projection_basis(
+    store: ArtifactStore,
+    *,
+    owner: MethodExecutionSelectionOwner,
+    run_id: str,
+    tenant_id: str,
+    cell_id: str,
+) -> _runtime_method_metrics.CurrentMethodMetricProjectionBasisReadResult:
+    """Read the current AD01 projection with its exact selected candidate binding."""
+    return _runtime_method_metrics.read_current_admitted_method_metric_projection_basis(
+        store,
+        owner=owner,
+        run_id=run_id,
+        tenant_id=tenant_id,
+        cell_id=cell_id,
+    )
+
+
+def bind_current_method_metric_selection_store(
+    store: ArtifactStore,
+    *,
+    owner: MethodExecutionSelectionOwner,
+    run_id: str,
+    tenant_id: str,
+    cell_id: str,
+) -> object:
+    """Bind final candidate-source verification to one current Runtime owner scope."""
+    return _runtime_method_metrics.bind_current_method_metric_selection_store(
+        store,
+        owner=owner,
+        run_id=run_id,
+        tenant_id=tenant_id,
+        cell_id=cell_id,
+    )
+
+
+def attach_current_method_metric_observation_projection(
+    evaluation: PolicyEvaluationVector,
+    *,
+    candidate_ref: ArtifactRef,
+    evaluated_candidate: object,
+    basis: object,
+) -> PolicyEvaluationVector:
+    """Attach current Runtime-selected AD01 observations to one candidate vector."""
+    return _runtime_method_metrics.attach_current_method_metric_observation_projection(
+        evaluation,
+        candidate_ref=candidate_ref,
+        evaluated_candidate=evaluated_candidate,
+        basis=basis,
     )
 
 
@@ -2000,6 +2093,7 @@ __all__ = [
     "ProductionPolicyEvaluationBackend",
     "SyntheticPolicyEvaluationBackend",
     "bind_completed_search_candidate_score_reader",
+    "bind_current_method_metric_selection_store",
     "build_policy_runtime_evaluation",
     "build_policy_simulation_results",
     "build_selection_benchmark_evaluation",
@@ -2017,8 +2111,10 @@ __all__ = [
     "load_prior_knowledge_bundle_for_state",
     "load_search_uncertainty",
     "maybe_artifact_ref",
+    "attach_current_method_metric_observation_projection",
     "persist_policy_evaluation_vector",
     "read_current_admitted_method_metric_projection",
+    "read_current_admitted_method_metric_projection_basis",
     "read_completed_admitted_method_metric_projection",
     "resolve_effective_latent_discovery_bundle_for_state",
     "resolve_funnel_outcome",

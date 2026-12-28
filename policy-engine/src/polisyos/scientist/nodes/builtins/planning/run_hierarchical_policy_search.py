@@ -10,6 +10,7 @@ persists a frontier report plus the selected champion Trinity bundle.
 
 from __future__ import annotations
 
+import hashlib
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -905,6 +906,7 @@ class RunHierarchicalPolicySearchNode:
 
         adapter = HierarchicalPolicySearchAdapter()
         loop_id = str(state.params.get("policy_loop_id") or f"{state.run_id}:policy_search")
+        source_store = _current_method_metric_source_store(ctx)
 
         from polisyos.scientist.agent.vector_memory import UntrustedNativeVectorBundleError
 
@@ -931,7 +933,7 @@ class RunHierarchicalPolicySearchNode:
                 search_config=search_config,
                 initial_context={"run_id": loop_id, "workflow_run_id": state.run_id},
                 candidate_only_seed_evaluations=candidate_only_seed_evaluations,
-                source_store=ctx.store,
+                source_store=source_store,
                 # Trials run an inner pipeline. Their temporary compile and
                 # simulation artifacts are not writes to the search producer.
                 stage_b_evaluator=lambda candidate_payload, context: _evaluate_candidate_payload(
@@ -948,7 +950,7 @@ class RunHierarchicalPolicySearchNode:
             )
             return NodeOutcome(status="fail", state=state, error=error)
 
-        selected_champion = _select_champion_candidate(search_result, source_store=ctx.store)
+        selected_champion = _select_champion_candidate(search_result, source_store=source_store)
         champion = selected_champion or candidate
 
         champion_capacity = assess_period_capacity(champion)
@@ -1325,23 +1327,22 @@ def _evaluate_candidate_payload(
         candidate_state.inputs.pop(INPUT_PARAMETER_OVERRIDE_BUNDLE_REF, None)
         candidate_state.params.pop("lex_policy_bundle_input", None)
     candidate_state.params["policy_candidate_schema"] = candidate
-    stress_candidate_ref = None
-    if capture_stress_execution:
-        from polisyos.scientist.policy_design.schema import persist_policy_candidate_schema
+    from polisyos.scientist.policy_design.schema import persist_policy_candidate_schema
 
-        snapshot_ref = candidate_state.inputs.get(INPUT_DATA_SNAPSHOT_REF)
-        registry_ref = candidate_state.inputs.get(INPUT_REGISTRY_BUNDLE_REF)
-        model = candidate.trinity_bundle.model_spec
-        if (
-            snapshot_ref is None
-            or registry_ref is None
-            or snapshot_ref.manifest_profile_sha256 is None
-            or registry_ref.manifest_profile_sha256 is None
-            or str(snapshot_ref.artifact_id) != model.data_snapshot_ref
-            or str(registry_ref.artifact_id) != model.registry_bundle_ref
-        ):
-            raise ValueError("workflow_stress_trial_world_profile_not_established")
-        stress_candidate_ref = persist_policy_candidate_schema(
+    snapshot_ref = candidate_state.inputs.get(INPUT_DATA_SNAPSHOT_REF)
+    registry_ref = candidate_state.inputs.get(INPUT_REGISTRY_BUNDLE_REF)
+    model = candidate.trinity_bundle.model_spec
+    candidate_ref = None
+    world_profile_established = (
+        snapshot_ref is not None
+        and registry_ref is not None
+        and snapshot_ref.manifest_profile_sha256 is not None
+        and registry_ref.manifest_profile_sha256 is not None
+        and str(snapshot_ref.artifact_id) == model.data_snapshot_ref
+        and str(registry_ref.artifact_id) == model.registry_bundle_ref
+    )
+    if world_profile_established:
+        candidate_ref = persist_policy_candidate_schema(
             ctx.store,
             candidate,
             inputs=[
@@ -1350,11 +1351,16 @@ def _evaluate_candidate_payload(
             ],
             return_selected_profile=True,
         )
+    elif capture_stress_execution:
+        return _rejected_stage_b_result(
+            candidate,
+            blocked_reason="workflow_stress_trial_world_profile_not_established",
+        )
     candidate_state.inputs[INPUT_TRINITY_BUNDLE_REF] = _persist_trinity_bundle(
         ctx,
         candidate.trinity_bundle,
         state=state,
-        **({} if stress_candidate_ref is None else {"policy_candidate_ref": stress_candidate_ref}),
+        policy_candidate_ref=candidate_ref,
     )
     for key in _INNER_CANDIDATE_ARTIFACT_KEYS:
         candidate_state.artifacts_index.pop(key, None)
@@ -1440,9 +1446,14 @@ def _evaluate_candidate_payload(
         )
     candidate_state = simulation_outcome.state
 
-    if stress_candidate_ref is not None:
+    if capture_stress_execution:
+        if candidate_ref is None:
+            return _rejected_stage_b_result(
+                candidate,
+                blocked_reason="workflow_stress_trial_candidate_profile_not_established",
+            )
         execution = StressScenarioExecution(
-            candidate_ref=stress_candidate_ref,
+            candidate_ref=candidate_ref,
             compile_report_ref=candidate_state.reports_index[REPORT_COMPILE_REPORT_REF],
             simulation_result_ref=candidate_state.artifacts_index[ARTIFACT_SIMULATION_RESULT_REF],
             metrics_ref=candidate_state.artifacts_index[ARTIFACT_METRICS_REF],
@@ -1488,24 +1499,48 @@ def _evaluate_candidate_payload(
     )
     simulation_results = dict(evaluation_artifact.simulation_results)
     objective_value, score_status = evaluation.legacy_scalar_proxy_for_search(simulation_results)
-    candidate_ref = evaluation_ref = None
+    evaluation_ref = None
     try:
-        from polisyos.core.artifacts import ensure_ir_artifact_store
         from polisyos.scientist.nodes.builtins.decide.policy_runtime_support import (
+            attach_current_method_metric_observation_projection,
             persist_policy_evaluation_vector,
+            read_current_admitted_method_metric_projection_basis,
         )
-        from polisyos.scientist.policy_design.schema import persist_policy_candidate_schema
 
-        candidate_ref = persist_policy_candidate_schema(
-            ensure_ir_artifact_store(ctx.store), candidate, return_selected_profile=True
-        )
-        evaluation_ref = persist_policy_evaluation_vector(
-            ctx, candidate_ref=candidate_ref, evaluation_vector=evaluation
-        )
+        current_projection_basis = None
+        owner = ctx.method_metric_selection_owner
+        if owner is not None and candidate_ref is not None:
+            projection_read = read_current_admitted_method_metric_projection_basis(
+                ctx.store,
+                owner=owner,
+                run_id=ctx.run.run_manifest.run_id,
+                tenant_id=ctx.run.tenant_id,
+                cell_id=ctx.run.cell_id,
+            )
+            if (
+                projection_read.status == "selected"
+                and projection_read.basis is not None
+                and projection_read.basis.candidate_ref.model_dump(mode="json")
+                == candidate_ref.model_dump(mode="json")
+            ):
+                current_projection_basis = projection_read.basis
+                evaluation = attach_current_method_metric_observation_projection(
+                    evaluation,
+                    candidate_ref=candidate_ref,
+                    evaluated_candidate=candidate,
+                    basis=current_projection_basis,
+                )
+        if candidate_ref is not None:
+            evaluation_ref = persist_policy_evaluation_vector(
+                ctx,
+                candidate_ref=candidate_ref,
+                evaluation_vector=evaluation,
+                current_projection_basis=current_projection_basis,
+            )
     except (AttributeError, ImportError, OSError, RuntimeError, TypeError, ValueError):
         # The computation remains a candidate observation. Missing selected
         # source refs cannot establish rank or authority.
-        candidate_ref = evaluation_ref = None
+        evaluation_ref = None
     return {
         "candidate_ref": candidate_ref.model_dump(mode="json") if candidate_ref else None,
         "policy_evaluation_ref": evaluation_ref.model_dump(mode="json") if evaluation_ref else None,
@@ -1597,15 +1632,37 @@ def _journal_search_result(result: HierarchicalSearchResult) -> dict[str, Any]:
 def _select_champion_candidate(
     search_result: Any, *, source_store: Any | None = None
 ) -> PolicyCandidateSchema | None:
-    ranked = [
-        (record, rank_key)
-        for record in _iter_candidate_records(search_result, source_store=source_store)
-        if (rank_key := _candidate_rank_key(record)) is not None
-    ]
+    ranked: list[tuple[_CandidateEvaluationRecord, tuple[float, float]]] = []
+    comparison_basis: tuple[Any, ...] | None = None
+    scores_by_candidate: dict[str, tuple[float, float]] = {}
+    for record in _iter_candidate_records(search_result, source_store=source_store):
+        if assess_period_capacity(record.candidate).refusal_code is not None:
+            continue
+        rank_key = _candidate_rank_key(record)
+        rank_basis = _candidate_rank_basis(record)
+        if rank_key is None or rank_basis is None:
+            return None
+        if comparison_basis is None:
+            comparison_basis = rank_basis
+        elif rank_basis != comparison_basis:
+            return None
+        candidate_hash = record.candidate.candidate_hash()
+        prior_score = scores_by_candidate.setdefault(candidate_hash, rank_key)
+        if prior_score != rank_key:
+            return None
+        ranked.append((record, rank_key))
     ranked.sort(key=lambda item: item[1], reverse=True)
-    if ranked:
-        return ranked[0][0].candidate
-    return None
+    if not ranked:
+        return None
+    best_key = ranked[0][1]
+    best_candidates = {
+        record.candidate.candidate_hash(): record.candidate
+        for record, rank_key in ranked
+        if rank_key == best_key
+    }
+    if len(best_candidates) != 1:
+        return None
+    return next(iter(best_candidates.values()))
 
 
 def _iter_candidate_records(
@@ -1713,38 +1770,105 @@ def _iter_candidate_records(
 
 def _candidate_rank_key(
     record: _CandidateEvaluationRecord,
-) -> tuple[float, float, float, int] | None:
+) -> tuple[float, float] | None:
     if assess_period_capacity(record.candidate).refusal_code is not None:
         return None
+    objective_binding = _candidate_objective_binding(record)
+    if objective_binding is None:
+        return None
+    objective, observation, _ = objective_binding
+    weight = float(objective.weight)
+    if not math.isfinite(weight) or weight <= 0.0:
+        return None
+    direction = str(getattr(objective.direction, "value", objective.direction))
+    if direction == "maximize":
+        objective_value = observation.value
+    elif direction == "minimize":
+        objective_value = -observation.value
+    else:
+        return None
+    weighted_value = objective_value * weight
+    if not math.isfinite(weighted_value):
+        return None
+    return (1.0 if record.feasible else 0.0, weighted_value)
+
+
+def _candidate_objective_binding(
+    record: _CandidateEvaluationRecord,
+) -> tuple[Any, Any, str] | None:
+    """Resolve one declared ProblemFrame goal to its exact observed metric output."""
+    objectives = record.candidate.trinity_bundle.problem_frame.objectives
     evaluation = record.evaluation
-    if evaluation is None:
-        if record.objective_value is None:
-            return None
-        return (1.0 if record.feasible else 0.0, -float(record.objective_value), 0.0, 0)
-    policy_value = _objective_value(evaluation, "policy_value")
-    welfare = _objective_value(evaluation, "welfare")
-    employment = _objective_value(evaluation, "employment")
-    if policy_value is None or welfare is None or employment is None:
+    if len(objectives) != 1 or evaluation is None:
         return None
-    blocking_count = len(evaluation.blocking_reasons)
-    return (
-        1.0 if record.feasible else 0.0,
-        policy_value,
-        welfare + employment,
-        -blocking_count,
+    objective = objectives[0]
+    observations = tuple(
+        observation
+        for observation in evaluation.method_metric_observations
+        if observation.objective_id == objective.objective_id
+        and observation.metric_id == objective.metric_id
     )
-
-
-def _objective_value(
-    evaluation: PolicyEvaluationVector | None,
-    name: str,
-) -> float | None:
-    if evaluation is None:
+    if len(observations) != 1:
         return None
-    channel = evaluation.primary.get(name)
-    if channel is None:
-        channel = evaluation.secondary.get(name)
-    return None if channel is None else float(channel.higher_is_better)
+    observation = observations[0]
+    objective_payload = objective.model_dump(mode="json")
+    objective_spec_sha256 = hashlib.sha256(to_canonical_bytes(objective_payload)).hexdigest()
+    target_payload = objective_payload.get("target")
+    target_sha256 = (
+        None
+        if target_payload is None
+        else hashlib.sha256(to_canonical_bytes({"target": target_payload})).hexdigest()
+    )
+    if (
+        observation.source_status != "observed"
+        or observation.value is None
+        or not math.isfinite(observation.value)
+        or observation.configured_objective_count != 1
+        or observation.objective_direction
+        != str(getattr(objective.direction, "value", objective.direction))
+        or observation.objective_weight != str(objective.weight)
+        or observation.objective_target_present != (target_payload is not None)
+        or observation.objective_target_sha256 != target_sha256
+        or observation.objective_spec_sha256 != objective_spec_sha256
+    ):
+        return None
+    return objective, observation, objective_spec_sha256
+
+
+def _candidate_rank_basis(record: _CandidateEvaluationRecord) -> tuple[Any, ...] | None:
+    """Return the objective and measurement semantics needed for fair comparison."""
+    binding = _candidate_objective_binding(record)
+    if binding is None:
+        return None
+    objective, observation, objective_spec_sha256 = binding
+    return (
+        objective_spec_sha256,
+        observation.binding_id,
+        observation.slot_id,
+        observation.metric_unit_id,
+        observation.population_id,
+        observation.axes,
+        observation.denominator_id,
+        observation.time_role,
+        observation.quantity_kind,
+        observation.quantity_role,
+        observation.source_unit.model_dump(mode="json"),
+        observation.target_unit.model_dump(mode="json"),
+        observation.method_fqn,
+        observation.method_version,
+        observation.method_abi_digest,
+        observation.method_build_digest_scope,
+        observation.method_build_digest,
+        observation.law_id,
+        observation.law_version,
+        observation.law_code_digest,
+        observation.adapter_id,
+        observation.adapter_version,
+        observation.adapter_code_digest,
+        observation.verifier_id,
+        observation.verifier_revision,
+        observation.verifier_code_digest,
+    )
 
 
 def _coerce_policy_candidate(payload: Any) -> PolicyCandidateSchema | None:
@@ -1831,6 +1955,28 @@ def _persist_trinity_bundle(
     return TrinityBundleRef.model_validate(selected.model_dump(mode="json"))
 
 
+def _current_method_metric_source_store(ctx: ExecutionContext) -> Any:
+    """Bind ranking reads to the current Runtime method-selection owner when present."""
+    owner = ctx.method_metric_selection_owner
+    if owner is None:
+        return ctx.store
+    try:
+        from polisyos.core.artifacts import with_ambient_ownership_enforcement_if_supported
+        from polisyos.scientist.nodes.builtins.decide.policy_runtime_support import (
+            bind_current_method_metric_selection_store,
+        )
+
+        return bind_current_method_metric_selection_store(
+            with_ambient_ownership_enforcement_if_supported(ctx.store),
+            owner=owner,
+            run_id=ctx.run.run_manifest.run_id,
+            tenant_id=ctx.run.tenant_id,
+            cell_id=ctx.run.cell_id,
+        )
+    except (AttributeError, ImportError, OSError, RuntimeError, TypeError, ValueError):
+        return ctx.store
+
+
 def _persist_frontier_report(
     ctx: ExecutionContext,
     *,
@@ -1839,7 +1985,10 @@ def _persist_frontier_report(
     search_result: Any,
     transfer_limitation: dict[str, str] | None = None,
 ) -> Any | None:
-    records = _iter_candidate_records(search_result, source_store=ctx.store)
+    records = _iter_candidate_records(
+        search_result,
+        source_store=_current_method_metric_source_store(ctx),
+    )
     if not records:
         return None
     entries_by_hash: dict[str, PolicyFrontierEntry] = {}

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import NoReturn
+
 import pytest
 
 from polisyos.scientist.methods.search.objective import (
@@ -11,9 +13,15 @@ from polisyos.scientist.methods.search.objective import (
 )
 from polisyos.scientist.methods.search.strategies import multi_objective as multi_objective_module
 from polisyos.scientist.methods.search.strategies._deps import fit_gpytorch_mll
+from polisyos.scientist.methods.search.strategies.errors import StrategyAttemptLimitError
 from polisyos.scientist.methods.search.strategies.multi_objective import (
     MOBayesianOptimizer,
     MOConfig,
+)
+from polisyos.scientist.methods.search.strategies.resource_arbiter import (
+    ProcessMemoryMeasurement,
+    ResourceArbiter,
+    ResourcePolicy,
 )
 from polisyos.scientist.methods.search.strategies.space import SearchSpace
 from polisyos.scientist.methods.search.strategies.types import Evaluation
@@ -109,6 +117,93 @@ def test_mo_dependency_fallback(simple_space: SearchSpace, monkeypatch: pytest.M
     evals = [_make_eval(i, float(i), 0.4 + 0.05 * i, simple_space) for i in range(5)]
     candidate = strategy.suggest(evals)
     assert candidate.source_strategy == "random_no_botorch"
+
+
+def test_mo_hard_resource_limit_does_not_change_to_random_search(
+    simple_space: SearchSpace,
+) -> None:
+    arbiter = ResourceArbiter(
+        ResourcePolicy(soft_rss_mb=0, hard_rss_mb=0),
+        measurement_provider=lambda: ProcessMemoryMeasurement(1, 1, 1, "fixture-v1"),
+    )
+    strategy = MOBayesianOptimizer(
+        simple_space,
+        objective_names=["gdp_growth", "inequality"],
+        directions=[OptimizationDirection.MAXIMIZE, OptimizationDirection.MINIMIZE],
+        objective_rule_specs=_rule_specs(),
+        config=MOConfig(n_initial=1),
+        resource_arbiter=arbiter,
+    )
+    strategy._botorch_ready = True
+    evaluations = [
+        _make_eval(index, float(index), 0.4 + 0.05 * index, simple_space) for index in range(3)
+    ]
+
+    with pytest.raises(StrategyAttemptLimitError, match="resource_hard_limit_reached"):
+        strategy.suggest(evaluations)
+    with pytest.raises(StrategyAttemptLimitError, match="resource_hard_limit_reached"):
+        strategy.suggest_batch(evaluations, batch_size=2)
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_mo_unknown_resource_measurement_does_not_search_random(
+    simple_space: SearchSpace, batch: bool
+) -> None:
+    def unavailable() -> ProcessMemoryMeasurement:
+        raise OSError("RSS unavailable")
+
+    strategy = MOBayesianOptimizer(
+        simple_space,
+        objective_names=["gdp_growth", "inequality"],
+        directions=[OptimizationDirection.MAXIMIZE, OptimizationDirection.MINIMIZE],
+        objective_rule_specs=_rule_specs(),
+        config=MOConfig(n_initial=1),
+        resource_arbiter=ResourceArbiter(measurement_provider=unavailable),
+    )
+    strategy._botorch_ready = True
+    evaluations = [
+        _make_eval(index, float(index), 0.4 + 0.05 * index, simple_space) for index in range(3)
+    ]
+
+    def propose() -> object:
+        if batch:
+            return strategy.suggest_batch(evaluations, batch_size=2)
+        return strategy.suggest(evaluations)
+
+    with pytest.raises(StrategyAttemptLimitError, match="resource_measurement_unavailable"):
+        propose()
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_mo_memory_exhaustion_does_not_search_random(
+    simple_space: SearchSpace, batch: bool
+) -> None:
+    def allocation_failure(_: list[Evaluation]) -> NoReturn:
+        raise MemoryError("fixture allocation exceeded available memory")
+
+    strategy = MOBayesianOptimizer(
+        simple_space,
+        objective_names=["gdp_growth", "inequality"],
+        directions=[OptimizationDirection.MAXIMIZE, OptimizationDirection.MINIMIZE],
+        objective_rule_specs=_rule_specs(),
+        config=MOConfig(n_initial=1),
+        resource_arbiter=ResourceArbiter(
+            measurement_provider=lambda: ProcessMemoryMeasurement(1, 1, 1, "fixture-v1")
+        ),
+    )
+    strategy._botorch_ready = True
+    strategy._prepare_training_data = allocation_failure
+    evaluations = [
+        _make_eval(index, float(index), 0.4 + 0.05 * index, simple_space) for index in range(3)
+    ]
+
+    def propose() -> object:
+        if batch:
+            return strategy.suggest_batch(evaluations, batch_size=2)
+        return strategy.suggest(evaluations)
+
+    with pytest.raises(StrategyAttemptLimitError, match="resource_memory_exhausted"):
+        propose()
 
 
 @pytest.mark.skipif(fit_gpytorch_mll is None, reason="BoTorch stack not installed")

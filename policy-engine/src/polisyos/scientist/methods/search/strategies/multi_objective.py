@@ -30,9 +30,11 @@ from polisyos.scientist.methods.search.strategies._deps import (
 from polisyos.scientist.methods.search.strategies.base import BaseSearchStrategy
 from polisyos.scientist.methods.search.strategies.errors import (
     OptionalDependencyUnavailableError,
+    StrategyAttemptLimitError,
 )
 from polisyos.scientist.methods.search.strategies.resource_arbiter import (
     ResourceArbiter,
+    is_memory_exhaustion,
 )
 from polisyos.scientist.methods.search.strategies.runtime import (
     apply_torch_runtime_settings,
@@ -119,10 +121,14 @@ class MOBayesianOptimizer(BaseSearchStrategy):
         if not self._botorch_ready:
             return self._random_candidate(source="random_no_botorch")
 
-        with self._arbiter.acquire("torch"):
-            soft, hard = self._arbiter.enforce_limits()
-            if hard:
-                return self._random_candidate(source="random_hard_limit")
+        with self._arbiter.reserve_work(
+            "scientist.search.multi_objective",
+            requested_units=self._config.raw_samples,
+            dimension=self._space.dim,
+            objective_count=len(self._objective_names),
+            work_unit="botorch.hypervolume_sample",
+        ) as reservation:
+            raw_samples = reservation.effective_units
             train_set = self._select_training_subset(evaluations)
             if len(train_set) < max(3, len(self._objective_names)):
                 return self._random_candidate(source="random_insufficient_data")
@@ -130,13 +136,15 @@ class MOBayesianOptimizer(BaseSearchStrategy):
                 X, Y = self._prepare_training_data(train_set)
                 self._fit_model_list(X, Y)
                 self._update_ref_point(Y)
-                candidate, acq_value = self._optimize_ehvi(soft_limit=soft, batch_size=1)
+                candidate, acq_value = self._optimize_ehvi(batch_size=1, raw_samples=raw_samples)
                 return self._tensor_to_candidate(
                     candidate.squeeze(0),
                     source="ehvi",
                     acquisition_value=float(acq_value.squeeze().item()),
                 )
             except Exception as exc:
+                if is_memory_exhaustion(exc):
+                    raise StrategyAttemptLimitError("resource_memory_exhausted") from exc
                 logger.warning("MO optimization failed; random fallback: {}", exc)
                 return self._random_candidate(source="random_fallback")
 
@@ -153,12 +161,15 @@ class MOBayesianOptimizer(BaseSearchStrategy):
         if not self._botorch_ready:
             return [self._random_candidate(source="random_no_botorch") for _ in range(batch_size)]
 
-        with self._arbiter.acquire("torch"):
-            soft, hard = self._arbiter.enforce_limits()
-            if hard:
-                return [
-                    self._random_candidate(source="random_hard_limit") for _ in range(batch_size)
-                ]
+        with self._arbiter.reserve_work(
+            "scientist.search.multi_objective",
+            requested_units=self._config.raw_samples,
+            dimension=self._space.dim,
+            batch_size=batch_size,
+            objective_count=len(self._objective_names),
+            work_unit="botorch.hypervolume_sample",
+        ) as reservation:
+            raw_samples = reservation.effective_units
             train_set = self._select_training_subset(evaluations)
             if len(train_set) < max(3, len(self._objective_names)):
                 return [
@@ -169,12 +180,14 @@ class MOBayesianOptimizer(BaseSearchStrategy):
                 X, Y = self._prepare_training_data(train_set)
                 self._fit_model_list(X, Y)
                 self._update_ref_point(Y)
-                candidates, _ = self._optimize_ehvi(soft_limit=soft, batch_size=batch_size)
+                candidates, _ = self._optimize_ehvi(batch_size=batch_size, raw_samples=raw_samples)
                 return [
                     self._tensor_to_candidate(candidates[idx], source="batch_qehvi")
                     for idx in range(batch_size)
                 ]
             except Exception as exc:
+                if is_memory_exhaustion(exc):
+                    raise StrategyAttemptLimitError("resource_memory_exhausted") from exc
                 logger.warning("MO batch optimization failed; random fallback: {}", exc)
                 return [
                     self._random_candidate(source="random_batch_fallback")
@@ -373,14 +386,15 @@ class MOBayesianOptimizer(BaseSearchStrategy):
         offset = self._config.ref_point_offset * (best - worst).abs()
         self._ref_point = worst - offset
 
-    def _optimize_ehvi(self, soft_limit: bool, batch_size: int):
+    def _optimize_ehvi(self, batch_size: int, raw_samples: int):
         assert self._model is not None
         assert self._ref_point is not None
-        restarts = (
-            self._config.num_restarts if not soft_limit else max(4, self._config.num_restarts // 2)
-        )
-        raw_samples = (
-            self._config.raw_samples if not soft_limit else max(128, self._config.raw_samples // 2)
+        restarts = max(
+            1,
+            min(
+                self._config.num_restarts,
+                int(self._config.num_restarts * raw_samples / self._config.raw_samples),
+            ),
         )
 
         train_targets = self._train_Y

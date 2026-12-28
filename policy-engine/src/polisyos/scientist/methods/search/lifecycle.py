@@ -83,9 +83,20 @@ if TYPE_CHECKING:
     from contextlib import AbstractContextManager
     from typing import Literal
 
+    from polisyos.core.artifacts import (
+        ArtifactStore,
+        CoreJSONArtifactBoundedMemberReader,
+        CoreJsonReadLimits,
+    )
     from polisyos.core.observability import MetricsRegistry
     from polisyos.scientist.methods.autotune.paid_methodjob import PaidMethodJobExecutor
     from polisyos.scientist.methods.search.frontier import FrontierPoint
+    from polisyos.scientist.methods.search.portfolio import (
+        PortfolioSearchCursor,
+        PortfolioSearchProfile,
+        PortfolioSearchResults,
+    )
+    from polisyos.scientist.methods.search.portfolio_paid import PortfolioPaidEvaluationOwner
     from polisyos.scientist.policy_design.objectives import PolicyEvaluationVector
 
 
@@ -2364,28 +2375,94 @@ class _SearchLifecycleOwner:
         max_evaluations: int = 100,
         base_benefits: dict[str, float] | None = None,
         initial_context: dict[str, Any] | None = None,
-    ) -> list[Any]:
+        enumeration_limit: int | None = None,
+        search_profile: PortfolioSearchProfile | None = None,
+        evaluation_basis: str | None = None,
+        evaluation_execution: Literal[
+            "not_established", "caller_asserted_pure"
+        ] = "not_established",
+        paid_owner: PortfolioPaidEvaluationOwner | None = None,
+        continuation: PortfolioSearchCursor | None = None,
+        checkpoint_store: ArtifactStore | None = None,
+        continuation_ref: ArtifactRef | None = None,
+        checkpoint_read_limits: CoreJsonReadLimits | None = None,
+    ) -> PortfolioSearchResults:
         """Rank exploratory combinations only, without a policy recommendation.
 
-        Returns a list of `PortfolioEvaluationResult`, sorted by objective descending.
+        Returns a list-compatible result with a report recording search coverage.
+        Continuation requires a stable evaluation basis and remains a candidate.
+        The paid owner accounts for one fixed local charge per outer callback; it
+        does not establish the callback's provider cost or individual sends.
         """
 
         from polisyos.scientist.methods.search.portfolio import (
+            DEFAULT_PORTFOLIO_SEARCH_PROFILE,
+            PortfolioCheckpointWriteError,
             PortfolioCombination,
             PortfolioEvaluationResult,
             PortfolioSearchMode,
+            PortfolioSearchResults,
             PortfolioSearchSpace,
             PortfolioSearchUnsupportedError,
-            _evaluate_combination,
-            _PortfolioEnumerationLimitExceeded,
+            PortfolioSweep,
+            PortfolioSweepConfig,
+            read_portfolio_sweep_page,
+            save_portfolio_sweep_page,
         )
+        from polisyos.scientist.methods.search.portfolio_paid import PortfolioPaidEvaluationOwner
 
-        context = dict(initial_context or {})
+        # Resumable searches bind the actual complete context, not a label
+        # supplied by the caller. Isolate it from later outside mutation while
+        # retaining the historical unbound behavior for legacy calls.
+        context = (
+            deepcopy(initial_context or {})
+            if evaluation_basis is not None
+            else dict(initial_context or {})
+        )
         base = dict(base_benefits or {})
         if type(max_evaluations) is not int or max_evaluations < 1:
             raise ValueError("portfolio max_evaluations must be a positive integer")
+        if paid_owner is not None and (
+            type(paid_owner) is not PortfolioPaidEvaluationOwner
+            or evaluation_execution != "not_established"
+            or not evaluation_basis
+        ):
+            raise ValueError("portfolio paid execution requires a selected owner and basis")
+        if self._budget_store is not None:
+            raise ValueError("portfolio paid execution requires a live producer ownership bridge")
+        selected_execution = (
+            "durable_paid_owner" if paid_owner is not None else evaluation_execution
+        )
+        if checkpoint_store is not None and not evaluation_basis:
+            raise ValueError("portfolio checkpoint requires an evaluation basis")
+        if checkpoint_store is not None and selected_execution not in (
+            "caller_asserted_pure",
+            "durable_paid_owner",
+        ):
+            raise ValueError(
+                "portfolio checkpoint requires caller-asserted pure evaluation or a paid owner"
+            )
+        if continuation_ref is not None:
+            if (
+                checkpoint_store is None
+                or checkpoint_read_limits is None
+                or continuation is not None
+            ):
+                raise ValueError(
+                    "portfolio continuation ref requires one selected store and read profile"
+                )
+            previous = read_portfolio_sweep_page(
+                cast("CoreJSONArtifactBoundedMemberReader", checkpoint_store),
+                continuation_ref,
+                limits=checkpoint_read_limits,
+            )
+            if previous.next_cursor is None:
+                raise ValueError("portfolio saved page has no continuation")
+            continuation = previous.next_cursor
 
         search_mode = PortfolioSearchMode(mode)
+        if checkpoint_store is not None and search_mode is not PortfolioSearchMode.ENUMERATE:
+            raise ValueError("portfolio checkpoint requires enumeration mode")
         evaluations_attempted = 0
 
         def record_refusal(exc: PortfolioSearchUnsupportedError) -> None:
@@ -2413,23 +2490,27 @@ class _SearchLifecycleOwner:
             controller_logger.warning("Portfolio search refused for {} ({})", portfolio_id, reason)
 
         try:
-            search_space = PortfolioSearchSpace(portfolio)
-            if search_mode is PortfolioSearchMode.ENUMERATE:
-                try:
-                    combinations = search_space.enumerate_combinations()
-                except _PortfolioEnumerationLimitExceeded as exc:
-                    controller_logger.warning(
-                        "Portfolio enumeration capped ({}). Falling back to sampling mode.",
-                        exc,
-                    )
-                    combinations = search_space.sample_combinations(max_evaluations)
-            elif search_mode is PortfolioSearchMode.SAMPLE:
-                combinations = search_space.sample_combinations(max_evaluations)
-            else:
-                combinations = search_space.greedy_combinations(
-                    base_benefits=base,
-                    max_combinations=max_evaluations,
-                )
+            sweep_config = PortfolioSweepConfig(
+                portfolio=portfolio,
+                combination_mode=search_mode,
+                max_combinations=max_evaluations,
+                enumeration_limit=enumeration_limit,
+                search_profile=(
+                    search_profile
+                    if search_profile is not None
+                    else DEFAULT_PORTFOLIO_SEARCH_PROFILE
+                ),
+                base_benefits=base,
+                evaluation_basis=evaluation_basis,
+                evaluation_context=context if evaluation_basis is not None else None,
+                evaluation_execution=selected_execution,
+                paid_owner_ref=paid_owner.binding_ref if paid_owner is not None else None,
+            )
+            search_space = PortfolioSearchSpace(
+                portfolio, enumeration_limit=sweep_config.applied_enumeration_limit
+            )
+            if search_space.unsupported_reasons:
+                raise PortfolioSearchUnsupportedError(search_space.unsupported_reasons)
 
             def require_current_definition() -> None:
                 reasons = search_space.unsupported_reasons
@@ -2452,11 +2533,22 @@ class _SearchLifecycleOwner:
                     )
                 return PortfolioEvaluationResult(combination=combination, objective_value=raw)
 
-            results = [
-                _evaluate_combination(combination, evaluate)
-                for combination in combinations[:max_evaluations]
-            ]
+            report = PortfolioSweep(sweep_config).run(
+                evaluate, continuation=continuation, paid_owner=paid_owner
+            )
+            if (
+                not report.all_results
+                and report.coverage_reasons
+                and all(reason.startswith("portfolio_") for reason in report.coverage_reasons)
+            ):
+                raise PortfolioSearchUnsupportedError(report.coverage_reasons)
+            results = PortfolioSearchResults(report)
             require_current_definition()
+            if checkpoint_store is not None:
+                try:
+                    results.checkpoint_ref = save_portfolio_sweep_page(checkpoint_store, report)
+                except Exception as exc:
+                    raise PortfolioCheckpointWriteError(report) from exc
         except PortfolioSearchUnsupportedError as exc:
             record_refusal(exc)
             raise
@@ -2468,13 +2560,13 @@ class _SearchLifecycleOwner:
         if callable(helper):
             helper(
                 portfolio_id=portfolio_id,
-                combinations_evaluated=len(results),
+                combinations_evaluated=evaluations_attempted,
                 best_objective=(float(results[0].objective_value) if results else None),
             )
         else:
             counter = getattr(self._metrics, "portfolio_combinations_evaluated", None)
             if counter is not None and hasattr(counter, "add"):
-                counter.add(len(results), {"portfolio_id": portfolio_id})
+                counter.add(evaluations_attempted, {"portfolio_id": portfolio_id})
             gauge = getattr(self._metrics, "portfolio_best_objective", None)
             if results and gauge is not None and hasattr(gauge, "set"):
                 gauge.set(float(results[0].objective_value), {"portfolio_id": portfolio_id})

@@ -233,13 +233,18 @@ __all__ = [
     "PlatformMetaEvaluationInput",
     "PlatformMetaEvaluationReport",
     "PlatformMetaEvaluator",
+    "DEFAULT_PORTFOLIO_SEARCH_PROFILE",
     "PortfolioCombination",
     "PortfolioEvaluationResult",
+    "PortfolioPaidEvaluationOwner",
+    "PortfolioPaidOutcomeUnknownError",
     "PortfolioSearchMode",
+    "PortfolioSearchProfile",
     "PortfolioSearchSpace",
     "PortfolioSweep",
     "PortfolioSweepConfig",
     "PortfolioSweepReport",
+    "create_portfolio_paid_owner_binding",
     "PredictiveVOIScheduler",
     "PromotionEvidenceBundle",
     "PromotionObservation",
@@ -371,15 +376,26 @@ def __getattr__(name: str) -> Any:
         globals()[name] = value
         return value
     if name in {
+        "DEFAULT_PORTFOLIO_SEARCH_PROFILE",
         "PortfolioCombination",
         "PortfolioEvaluationResult",
         "PortfolioSearchMode",
+        "PortfolioSearchProfile",
         "PortfolioSearchSpace",
         "PortfolioSweep",
         "PortfolioSweepConfig",
         "PortfolioSweepReport",
     }:
         module = importlib.import_module("polisyos.scientist.methods.search.portfolio")
+        value = getattr(module, name)
+        globals()[name] = value
+        return value
+    if name in {
+        "PortfolioPaidEvaluationOwner",
+        "PortfolioPaidOutcomeUnknownError",
+        "create_portfolio_paid_owner_binding",
+    }:
+        module = importlib.import_module("polisyos.scientist.methods.search.portfolio_paid")
         value = getattr(module, name)
         globals()[name] = value
         return value

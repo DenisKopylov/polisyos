@@ -1,12 +1,19 @@
 from __future__ import annotations
 
+import json
 import pickle
 from decimal import Decimal
 from typing import Any
 
 import pytest
 
+from polisyos.ir.governance.problem_frame import (
+    ProblemFrame,
+    ProblemFrameCapacity,
+    problem_frame_capacity_scope,
+)
 from polisyos.ir.kernel.values import MoneyValue
+from polisyos.ir.trinity.loaders import load_problem_frame
 from polisyos.scientist.methods.search.contracts import (
     SearchIteration,
     SearchResult,
@@ -16,8 +23,14 @@ from polisyos.scientist.methods.search.objective import (
     BudgetDeficitObjective,
     ObjectiveScoreStatus,
 )
-from polisyos.scientist.policy_design.schema import BudgetPeriodCapacity, PolicyCandidateSchema
+from polisyos.scientist.policy_design.schema import (
+    BudgetPeriodCapacity,
+    FallbackVariant,
+    MonitoringSignalSpec,
+    PolicyCandidateSchema,
+)
 from polisyos.scientist.policy_design.search import (
+    HierarchicalSearchCapacity,
     HierarchicalSearchConfig,
     HierarchicalSearchCoordinator,
     HierarchicalSearchResult,
@@ -216,6 +229,167 @@ def test_structure_identity_covers_final_family_in_search_and_hybrids() -> None:
         restored.verify_structure_bindings()
     with pytest.raises(ValueError, match="structure_candidate_parent_mismatch"):
         HierarchicalSearchState.model_validate_json(restored.model_dump_json())
+
+
+def test_structure_budget_keeps_deferred_candidate_in_reopened_search_state() -> None:
+    coordinator = HierarchicalSearchCoordinator(
+        config=HierarchicalSearchConfig(max_structure_candidates=1, enable_hybrid_seeds=True)
+    )
+    selection = coordinator.generate_structure_candidates(_candidate())
+    assert len(selection) == 1
+    assert selection.deferred
+    assert all(item.assessment == "not_assessed" for item in selection.deferred)
+    assert all(item.reason == "structure_budget_exceeded" for item in selection.deferred)
+    result = coordinator.run(_candidate(), loop_id="bounded_structure_search")
+    restored = HierarchicalSearchState.model_validate_json(result.state.model_dump_json())
+    assert restored.structure_coverage == "open_candidate_space"
+    assert restored.narrative_scope == "not_requested"
+    assert [item.candidate.candidate_hash for item in restored.deferred_structure_candidates] == [
+        item.candidate.candidate_hash for item in selection.deferred
+    ]
+    assert restored.pending_parameter_structure_ids == [
+        item.structure_id for item in restored.structure_candidates if item.accepted
+    ]
+    restored.deferred_structure_candidates[0].candidate.candidate.implementation_notes.append(
+        "unbound mutation"
+    )
+    with pytest.raises(ValueError, match="structure_candidate_content_hash_mismatch"):
+        restored.verify_structure_bindings()
+
+
+def test_structure_search_capacity_requires_explicit_owner_profile_and_replays() -> None:
+    from polisyos.scientist.nodes.builtins.planning.run_hierarchical_policy_search import (
+        _journal_search_result,
+    )
+
+    with pytest.raises(ValueError, match="selected search capacity"):
+        HierarchicalSearchConfig(max_structure_candidates=65)
+    capacity = HierarchicalSearchCapacity(
+        profile_id="large_local", version="2", max_structure_candidates=65
+    )
+    config = HierarchicalSearchConfig.model_validate(
+        {"max_structure_candidates": 65},
+        context={"hierarchical_search_capacity": capacity},
+    )
+    with pytest.raises(ValueError, match="selected search capacity"):
+        HierarchicalSearchCoordinator(config=config)
+    coordinator = HierarchicalSearchCoordinator(config=config, search_capacity=capacity)
+    result = coordinator.run(_candidate(), loop_id="selected_capacity")
+    restored = HierarchicalSearchState.model_validate_json(result.state.model_dump_json())
+    assert restored.selected_search_capacity == capacity
+    assert restored.applied_search_config is not None
+    assert restored.applied_search_config["max_structure_candidates"] == 65
+    assert restored.structure_coverage == "open_candidate_space"
+    restored.verify_structure_bindings(search_capacity=capacity)
+    assert (
+        _journal_search_result(result, search_capacity=capacity)["state"][
+            "selected_search_capacity"
+        ]["profile_id"]
+        == "large_local"
+    )
+    corrupt = result.model_copy(deep=True)
+    assert corrupt.state.applied_search_config is not None
+    corrupt.state.applied_search_config["max_structure_candidates"] = 66
+    with pytest.raises(ValueError, match="selected search capacity"):
+        _journal_search_result(corrupt, search_capacity=capacity)
+    within_profile = result.model_copy(deep=True)
+    assert within_profile.state.applied_search_config is not None
+    within_profile.state.applied_search_config["max_structure_candidates"] = 64
+    with pytest.raises(ValueError, match="config mismatch"):
+        _journal_search_result(within_profile, search_capacity=capacity, search_config=config)
+    missing = result.model_copy(deep=True)
+    missing.state.selected_search_capacity = None
+    with pytest.raises(ValueError, match="record is incomplete"):
+        _journal_search_result(missing, search_capacity=capacity)
+    alternate = HierarchicalSearchCoordinator(
+        config=HierarchicalSearchConfig(max_structure_candidates=64), search_capacity=capacity
+    ).run(_candidate(), loop_id="alternate_selected_capacity")
+    assert alternate.state.selected_search_capacity == restored.selected_search_capacity
+    assert alternate.state.applied_search_config != restored.applied_search_config
+    legacy = result.state.model_dump(mode="python")
+    legacy.pop("selected_search_capacity")
+    legacy.pop("selected_problem_frame_capacity")
+    legacy.pop("applied_search_config")
+    legacy.pop("schema_version")
+    assert HierarchicalSearchState.model_validate(legacy).selected_search_capacity is None
+    smaller = capacity.model_copy(update={"max_structure_candidates": 64})
+    with pytest.raises(ValueError, match="selected search capacity"):
+        HierarchicalSearchCoordinator(config=config, search_capacity=smaller)
+    with pytest.raises(TypeError, match="selected HierarchicalSearchCapacity"):
+        HierarchicalSearchCoordinator(search_capacity=capacity.model_dump())  # type: ignore[arg-type]
+
+
+def test_structure_search_uses_explicit_frame_capacity_for_fallback_readback() -> None:
+    original = _candidate()
+    profile = ProblemFrameCapacity(profile_id="large_frame", version="1", max_objectives=21)
+    data = original.trinity_bundle.problem_frame.model_dump(mode="python")
+    objective = data["objectives"][0]
+    data["objectives"] = [objective] + [
+        {**objective, "objective_id": f"extra_{index}"} for index in range(20)
+    ]
+    data.update(schema_version="1.1", capacity_profile=profile.model_dump(mode="python"))
+    frame = ProblemFrame.model_validate(data, context={"problem_frame_capacity": profile})
+    bundle = original.trinity_bundle.model_copy(update={"problem_frame": frame})
+    candidate = original.model_copy(
+        update={
+            "trinity_bundle": bundle,
+            "fallback_variants": [FallbackVariant(variant_id="fallback", trinity_bundle=bundle)],
+        }
+    )
+    with pytest.raises(ValueError, match="capacity"):
+        HierarchicalSearchCoordinator().generate_structure_candidates(candidate)
+    frame_json = json.dumps(frame.model_dump(mode="json"))
+    with pytest.raises(ValueError, match="capacity"):
+        load_problem_frame(frame_json, target_schema_version="1.1")
+
+    def verify_nested_default(_: PolicyCandidateSchema) -> bool:
+        with pytest.raises(ValueError, match="capacity"):
+            HierarchicalSearchCoordinator().generate_structure_candidates(candidate)
+        return len(load_problem_frame(frame_json, target_schema_version="1.1").objectives) == 21
+
+    coordinator = HierarchicalSearchCoordinator(
+        problem_frame_capacity=profile,
+        config=HierarchicalSearchConfig(enable_hybrid_seeds=False),
+    )
+    selected = coordinator.generate_structure_candidates(
+        candidate, structure_validator=verify_nested_default
+    )
+    assert selected and all(
+        len(item.candidate.trinity_bundle.problem_frame.objectives) == 21 for item in selected
+    )
+    with pytest.raises(ValueError, match="capacity"):
+        load_problem_frame(frame_json, target_schema_version="1.1")
+    with pytest.raises(TypeError, match="trusted ProblemFrameCapacity"):
+        HierarchicalSearchCoordinator(problem_frame_capacity=profile.model_dump())  # type: ignore[arg-type]
+
+
+def test_default_search_capacity_narrows_to_parent_frame() -> None:
+    narrow = ProblemFrameCapacity(profile_id="narrow", version="1", max_objectives=1)
+    with problem_frame_capacity_scope(narrow):
+        result = HierarchicalSearchCoordinator().run(_candidate(), loop_id="narrow_frame")
+        assert result.state.selected_problem_frame_capacity is not None
+        assert result.state.selected_problem_frame_capacity.max_objectives == 1
+
+
+def test_monitoring_hybrid_selects_uncovered_metric_after_covered_one() -> None:
+    candidate = _candidate()
+    frame = candidate.trinity_bundle.problem_frame
+    first = frame.objectives[0]
+    second = first.model_copy(update={"objective_id": "another", "metric_id": "second_metric"})
+    bundle = candidate.trinity_bundle.model_copy(
+        update={"problem_frame": frame.model_copy(update={"objectives": [first, second]})}
+    )
+    candidate = candidate.model_copy(
+        update={
+            "trinity_bundle": bundle,
+            "monitoring_plan": [
+                MonitoringSignalSpec(monitoring_id="known", metric_id=first.metric_id)
+            ],
+        }
+    )
+    seed = HierarchicalSearchCoordinator()._build_monitoring_hybrid_seed(candidate)
+    assert seed is not None
+    assert seed.monitoring_plan[-1].metric_id == "second_metric"
 
 
 def test_structure_identity_rejects_stale_wire_and_mutated_validator_input() -> None:

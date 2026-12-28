@@ -21,7 +21,9 @@ from polisyos.scientist.methods.search.strategies.bayesian import (
     BayesianOptimizer,
     BayesianProposalExhaustedError,
 )
+from polisyos.scientist.methods.search.strategies.errors import StrategyAttemptLimitError
 from polisyos.scientist.methods.search.strategies.resource_arbiter import (
+    ProcessMemoryMeasurement,
     ResourceArbiter,
     ResourcePolicy,
 )
@@ -992,22 +994,64 @@ def test_historical_time_unknown_cannot_enter_generic_bayesian_training() -> Non
     assert candidate.params == without_history.params
 
 
-@pytest.mark.skipif(fit_gpytorch_mll is None, reason="BoTorch stack not installed")
-def test_hard_limit_batch_preserves_completed_and_pending_actions(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_hard_limit_refuses_random_fallback_and_preserves_completed_history() -> None:
     space = _integer_space(4)
-    arbiter = ResourceArbiter(ResourcePolicy(hard_rss_mb=0, soft_rss_mb=0, enable_cleanup=False))
+    arbiter = ResourceArbiter(
+        ResourcePolicy(hard_rss_mb=0, soft_rss_mb=0, enable_cleanup=False),
+        measurement_provider=lambda: ProcessMemoryMeasurement(1, 1, 1, "fixture-v1"),
+    )
     optimizer = BayesianOptimizer(space, BayesianConfig(n_initial=1), resource_arbiter=arbiter)
+    optimizer._botorch_ready = True
     completed = make_evaluation(candidate_id="completed", params={"n": 0}, score=1.0, space=space)
     pending = PolicyCandidate(params={"n": 1})
-    proposed_draws = iter((0.0, 0.25, 0.5, 0.5, 0.75))
-    monkeypatch.setattr(optimizer._rng, "random", lambda: next(proposed_draws))
 
-    proposals = optimizer.suggest_batch([completed], batch_size=2, pending=[pending])
+    with pytest.raises(StrategyAttemptLimitError, match="resource_hard_limit_reached"):
+        optimizer.suggest_batch([completed], batch_size=2, pending=[pending])
+    assert completed.params == {"n": 0}
+    assert pending.params == {"n": 1}
 
-    assert [p.params for p in proposals] == [{"n": 2}, {"n": 3}]
-    assert [p.source_strategy for p in proposals] == ["random_hard_limit", "random_hard_limit"]
+
+def test_unknown_resource_measurement_refuses_candidate_generation() -> None:
+    space = _integer_space(4)
+
+    def unavailable() -> ProcessMemoryMeasurement:
+        raise OSError("RSS unavailable")
+
+    optimizer = BayesianOptimizer(
+        space,
+        BayesianConfig(n_initial=1),
+        resource_arbiter=ResourceArbiter(measurement_provider=unavailable),
+    )
+    optimizer._botorch_ready = True
+    completed = make_evaluation(candidate_id="completed", params={"n": 0}, score=1.0, space=space)
+    with pytest.raises(StrategyAttemptLimitError, match="resource_measurement_unavailable"):
+        optimizer.suggest([completed])
+
+
+def test_memory_exhaustion_does_not_fall_back_to_random_search() -> None:
+    space = _integer_space(4)
+    optimizer = BayesianOptimizer(
+        space,
+        BayesianConfig(n_initial=1),
+        resource_arbiter=ResourceArbiter(
+            ResourcePolicy(soft_rss_mb=100, hard_rss_mb=200, enable_cleanup=False),
+            measurement_provider=lambda: ProcessMemoryMeasurement(1, 1, 1, "fixture-v1"),
+        ),
+    )
+    optimizer._botorch_ready = True
+    evaluations = [
+        make_evaluation(
+            candidate_id=f"e{index}", params={"n": index}, score=float(index), space=space
+        )
+        for index in range(3)
+    ]
+
+    def allocation_failure(evaluations):
+        raise MemoryError("fixture allocation exceeded available memory")
+
+    optimizer._prepare_training_data = allocation_failure
+    with pytest.raises(StrategyAttemptLimitError, match="resource_memory_exhausted"):
+        optimizer.suggest(evaluations)
 
 
 @pytest.mark.skipif(fit_gpytorch_mll is None, reason="BoTorch stack not installed")

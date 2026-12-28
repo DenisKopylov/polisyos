@@ -88,10 +88,17 @@ from polisyos.scientist.methods.search.stopping import (
 )
 
 if TYPE_CHECKING:
+    from polisyos.core.artifacts import ArtifactRef, ArtifactStore, CoreJsonReadLimits
     from polisyos.core.llm import TracedLLMClient
     from polisyos.core.observability import MetricsRegistry
     from polisyos.scientist.methods.search.lifecycle import _SearchLifecycleOwner
     from polisyos.scientist.methods.search.pareto_registry import ParetoRegistry
+    from polisyos.scientist.methods.search.portfolio import (
+        PortfolioSearchCursor,
+        PortfolioSearchProfile,
+        PortfolioSearchResults,
+    )
+    from polisyos.scientist.methods.search.portfolio_paid import PortfolioPaidEvaluationOwner
     from polisyos.scientist.methods.search.strategies.transfer import (
         RunFingerprint,
         TransferLearningManager,
@@ -1714,8 +1721,25 @@ class SearchController:
         max_evaluations: int = 100,
         base_benefits: dict[str, float] | None = None,
         initial_context: dict[str, Any] | None = None,
-    ) -> list[Any]:
-        """Forward the historical discrete portfolio optimization entrypoint."""
+        enumeration_limit: int | None = None,
+        search_profile: PortfolioSearchProfile | None = None,
+        evaluation_basis: str | None = None,
+        evaluation_execution: Literal[
+            "not_established", "caller_asserted_pure"
+        ] = "not_established",
+        paid_owner: PortfolioPaidEvaluationOwner | None = None,
+        continuation: PortfolioSearchCursor | None = None,
+        checkpoint_store: ArtifactStore | None = None,
+        continuation_ref: ArtifactRef | None = None,
+        checkpoint_read_limits: CoreJsonReadLimits | None = None,
+    ) -> PortfolioSearchResults:
+        """Rank candidate portfolios under the selected bounded execution mode.
+
+        A paid owner controls one standalone callback attempt per selected cell
+        and records a fixed local charge; it does not verify provider invoices.
+        Protected producer runs refuse this path until a live ownership bridge is
+        available. Caller-asserted purity does not establish effect safety.
+        """
         return self.__lifecycle_owner.run_portfolio_search(
             portfolio=portfolio,
             evaluator=evaluator,
@@ -1723,6 +1747,15 @@ class SearchController:
             max_evaluations=max_evaluations,
             base_benefits=base_benefits,
             initial_context=initial_context,
+            enumeration_limit=enumeration_limit,
+            search_profile=search_profile,
+            evaluation_basis=evaluation_basis,
+            evaluation_execution=evaluation_execution,
+            paid_owner=paid_owner,
+            continuation=continuation,
+            checkpoint_store=checkpoint_store,
+            continuation_ref=continuation_ref,
+            checkpoint_read_limits=checkpoint_read_limits,
         )
 
     def _build_generation_context(

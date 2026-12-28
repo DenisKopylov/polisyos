@@ -14,6 +14,7 @@ import hashlib
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -147,6 +148,12 @@ from polisyos.scientist.nodes.builtins.state_keys import (
 if TYPE_CHECKING:
     from polisyos.core.contracts import WorkflowStressObjectiveAdmission
     from polisyos.data_forge.read_api.academic import PreparedSKGRead
+from polisyos.ir import (
+    ProblemFrame,
+    ProblemFrameCapacity,
+    default_problem_frame_capacity,
+    problem_frame_capacity_scope,
+)
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.protocol import (
     NodeError,
@@ -170,9 +177,11 @@ from polisyos.scientist.policy_design.output import (
 )
 from polisyos.scientist.policy_design.schema import PolicyCandidateSchema
 from polisyos.scientist.policy_design.search import (
+    HierarchicalSearchCapacity,
     HierarchicalSearchConfig,
     HierarchicalSearchCoordinator,
     HierarchicalSearchResult,
+    HierarchicalSearchState,
     PolicySearchLevel,
 )
 
@@ -291,10 +300,103 @@ class _CandidateOnlyPolicyTransferIntent(BaseModel):
         return self
 
 
+def _merge_geographic_metadata(
+    base: Mapping[str, Any],
+    overlay: Mapping[str, Any],
+    *,
+    base_source: str,
+    overlay_source: str,
+) -> dict[str, Any]:
+    """Preserve declared geography without turning an input assertion into authority."""
+    projection_fields = {
+        "country_status",
+        "geography_metadata",
+        "jurisdiction_status",
+        "ukraine_metadata",
+    }
+    if projection_fields.intersection(base) or projection_fields.intersection(overlay):
+        raise ValueError("policy search geography projection is owned by the adapter")
+    combined = {**dict(base), **dict(overlay)}
+    previous = base.get("geography_metadata_provenance")
+    previous_sources = (
+        previous.get("sources", {})
+        if isinstance(previous, Mapping) and previous.get("classification") == "consumer_asserted"
+        else {}
+    )
+    sources: dict[str, list[str]] = {}
+    for field in ("jurisdiction", "country"):
+        left = base.get(field)
+        right = overlay.get(field)
+        if isinstance(left, str) and left.strip().casefold() == "not_established":
+            left = None
+        if isinstance(right, str) and right.strip().casefold() == "not_established":
+            right = None
+        for value in (left, right):
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError(f"invalid policy search {field}")
+        if (
+            left is not None
+            and right is not None
+            and left.strip().casefold() != right.strip().casefold()
+        ):
+            raise ValueError(f"conflicting policy search {field}")
+        if left is not None and right is None:
+            combined[field] = left
+        if left is None and right is None:
+            combined.pop(field, None)
+            continue
+        prior = previous_sources.get(field) if isinstance(previous_sources, Mapping) else None
+        field_sources = (
+            list(prior)
+            if left is not None
+            and isinstance(prior, list)
+            and all(isinstance(item, str) for item in prior)
+            else [base_source]
+            if left is not None
+            else []
+        )
+        if right is not None and overlay_source not in field_sources:
+            field_sources.append(overlay_source)
+        sources[field] = field_sources
+    if sources:
+        combined["geography_metadata_provenance"] = {
+            "classification": "consumer_asserted",
+            "sources": sources,
+        }
+    else:
+        combined.pop("geography_metadata_provenance", None)
+    return combined
+
+
 class HierarchicalPolicySearchAdapter:
     """Bridge Lex policy bundles into Scientist-owned hierarchical search."""
 
     coordinator_fqn = "polisyos.scientist.policy_design.search.HierarchicalSearchCoordinator"
+
+    def __init__(
+        self,
+        *,
+        search_capacity: HierarchicalSearchCapacity | None = None,
+        problem_frame_capacity: ProblemFrameCapacity | None = None,
+    ) -> None:
+        if search_capacity is not None and not isinstance(
+            search_capacity, HierarchicalSearchCapacity
+        ):
+            raise TypeError("search capacity must be selected by the runtime owner")
+        if problem_frame_capacity is not None and not isinstance(
+            problem_frame_capacity, ProblemFrameCapacity
+        ):
+            raise TypeError("problem frame capacity must be selected by the runtime owner")
+        self._search_capacity = (
+            HierarchicalSearchCapacity.model_validate(search_capacity.model_dump(mode="python"))
+            if search_capacity is not None
+            else HierarchicalSearchCapacity(profile_id="legacy", version="1.0")
+        )
+        self._problem_frame_capacity = (
+            ProblemFrameCapacity.model_validate(problem_frame_capacity.model_dump(mode="python"))
+            if problem_frame_capacity is not None
+            else None
+        )
 
     def build_request(
         self,
@@ -318,10 +420,7 @@ class HierarchicalPolicySearchAdapter:
             or resolved_candidate.metadata.get("policy_family")
             or resolved_candidate.candidate_id
         )
-        request_metadata = {
-            **dict(resolved_candidate.metadata),
-            **dict(metadata or {}),
-        }
+        request_metadata = dict(resolved_candidate.metadata)
         request_metadata.setdefault("policy_family", resolved_policy_family)
         return HierarchicalPolicySearchPlan(
             coordinator_fqn=self.coordinator_fqn,
@@ -341,7 +440,9 @@ class HierarchicalPolicySearchAdapter:
         metadata: Mapping[str, Any] | None = None,
     ) -> PolicyCandidateSchema:
         """Convert a Lex policy bundle into a policy-search candidate."""
-        resolved_input = _coerce_lex_policy_bundle_input(bundle_input)
+        resolved_input = _coerce_lex_policy_bundle_input(
+            bundle_input, problem_frame_capacity=self._problem_frame_capacity
+        )
         domain = _bundle_domain(resolved_input.trinity_bundle)
         resolved_policy_family = str(
             policy_family
@@ -369,11 +470,13 @@ class HierarchicalPolicySearchAdapter:
             )
 
         candidate_metadata = {
-            **dict(resolved_input.metadata),
-            **dict(metadata or {}),
+            **_merge_geographic_metadata(
+                resolved_input.metadata,
+                metadata or {},
+                base_source="lex_input_metadata",
+                overlay_source="caller_metadata",
+            ),
             "policy_family": resolved_policy_family,
-            "jurisdiction": "UA",
-            "country": "ua",
             "domain": domain,
             "dynamic_intervention_ids": dynamic_intervention_ids,
             "strategic_intervention_kinds": sorted(strategic_intervention_kinds),
@@ -382,10 +485,15 @@ class HierarchicalPolicySearchAdapter:
             ],
             "sequence_ids": [sequence.sequence_id for sequence in temporal_sequences],
         }
+        if self._problem_frame_capacity is not None:
+            with problem_frame_capacity_scope(self._problem_frame_capacity):
+                return PolicyCandidateSchema.from_trinity_bundle(
+                    resolved_input.trinity_bundle,
+                    candidate_id=candidate_id,
+                    metadata=candidate_metadata,
+                )
         return PolicyCandidateSchema.from_trinity_bundle(
-            resolved_input.trinity_bundle,
-            candidate_id=candidate_id,
-            metadata=candidate_metadata,
+            resolved_input.trinity_bundle, candidate_id=candidate_id, metadata=candidate_metadata
         )
 
     def build_request_from_trinity(
@@ -415,11 +523,11 @@ class HierarchicalPolicySearchAdapter:
         self,
         search_config: HierarchicalSearchConfig | Mapping[str, Any] | None,
     ) -> HierarchicalSearchConfig:
-        if search_config is None:
-            return HierarchicalSearchConfig()
         if isinstance(search_config, HierarchicalSearchConfig):
-            return search_config
-        return HierarchicalSearchConfig.model_validate(search_config)
+            search_config = search_config.model_dump(mode="python")
+        return HierarchicalSearchConfig.model_validate(
+            search_config or {}, context={"hierarchical_search_capacity": self._search_capacity}
+        )
 
     def instantiate_coordinator(
         self,
@@ -431,7 +539,9 @@ class HierarchicalPolicySearchAdapter:
             else HierarchicalPolicySearchPlan.model_validate(plan)
         )
         return HierarchicalSearchCoordinator(
-            config=self.instantiate_search_config(resolved_plan.search_config)
+            config=self.instantiate_search_config(resolved_plan.search_config),
+            search_capacity=self._search_capacity,
+            problem_frame_capacity=self._problem_frame_capacity,
         )
 
     def validate_policy_design_api(
@@ -451,7 +561,9 @@ class HierarchicalPolicySearchAdapter:
             metadata=metadata,
         )
         coordinator = HierarchicalSearchCoordinator(
-            config=self.instantiate_search_config(search_config)
+            config=self.instantiate_search_config(search_config),
+            search_capacity=self._search_capacity,
+            problem_frame_capacity=self._problem_frame_capacity,
         )
         try:
             coordinator.build_parameter_search_spec(resolved_candidate)
@@ -495,10 +607,20 @@ class HierarchicalPolicySearchAdapter:
                 "task_family": request.policy_family,
                 "domain": str(request.metadata.get("domain") or resolved_candidate.candidate_id),
             },
-            "ukraine_metadata": {
+            "geography_metadata": {
                 "jurisdiction": request.metadata.get("jurisdiction"),
                 "country": request.metadata.get("country"),
-                "domain": request.metadata.get("domain"),
+                "jurisdiction_status": (
+                    "consumer_asserted"
+                    if request.metadata.get("jurisdiction") is not None
+                    else "not_established"
+                ),
+                "country_status": (
+                    "consumer_asserted"
+                    if request.metadata.get("country") is not None
+                    else "not_established"
+                ),
+                "provenance": request.metadata.get("geography_metadata_provenance"),
             },
             "dynamic_intervention_ids": list(
                 request.metadata.get("dynamic_intervention_ids") or []
@@ -536,7 +658,10 @@ class HierarchicalPolicySearchAdapter:
             metadata=metadata,
         )
         coordinator = HierarchicalSearchCoordinator(
-            config=self.instantiate_search_config(search_config), source_store=source_store
+            config=self.instantiate_search_config(search_config),
+            source_store=source_store,
+            search_capacity=self._search_capacity,
+            problem_frame_capacity=self._problem_frame_capacity,
         )
         runtime_context = self.build_runtime_context(
             resolved_candidate,
@@ -544,7 +669,23 @@ class HierarchicalPolicySearchAdapter:
             policy_family=policy_family,
             metadata=metadata,
         )
-        merged_context = {**runtime_context, **dict(initial_context or {})}
+        supplied_context = dict(initial_context or {})
+        reserved_scope = {
+            "country",
+            "country_origin",
+            "country_status",
+            "geography_metadata",
+            "geography_metadata_provenance",
+            "jurisdiction",
+            "jurisdiction_origin",
+            "jurisdiction_status",
+            "policy_search_context",
+            "policy_search_plan",
+            "ukraine_metadata",
+        }
+        if reserved_scope.intersection(supplied_context):
+            raise ValueError("policy search context cannot override the selected scope")
+        merged_context = {**runtime_context, **supplied_context}
         try:
             coordinator.build_parameter_search_spec(resolved_candidate)
         except ValueError as exc:
@@ -584,14 +725,16 @@ class HierarchicalPolicySearchAdapter:
         metadata: Mapping[str, Any] | None,
     ) -> PolicyCandidateSchema:
         if isinstance(candidate, PolicyCandidateSchema):
-            if policy_family is None and not metadata:
-                return candidate
-            updated_metadata = {
-                **dict(candidate.metadata),
-                **dict(metadata or {}),
-            }
+            updated_metadata = _merge_geographic_metadata(
+                candidate.metadata,
+                metadata or {},
+                base_source="candidate_metadata",
+                overlay_source="caller_metadata",
+            )
             if policy_family is not None:
                 updated_metadata["policy_family"] = policy_family
+            if updated_metadata == candidate.metadata:
+                return candidate
             return candidate.model_copy(update={"metadata": updated_metadata})
         return self.build_candidate(
             candidate,
@@ -618,6 +761,36 @@ class HierarchicalPolicySearchAdapter:
             narrative_input_builder=None,
             initial_context=dict(initial_context or {}),
         ).state
+        selected_frame = self._problem_frame_capacity or default_problem_frame_capacity()
+        state.verify_structure_bindings(
+            search_capacity=self._search_capacity,
+            problem_frame_capacity=selected_frame,
+            search_config=coordinator._config,
+        )
+        # The coordinator's own scope ends when run() returns. Keep the same
+        # owner-selected authority for callbacks and downstream artifact reads.
+        with problem_frame_capacity_scope(selected_frame):
+            return self._finish_parameterless_search(
+                coordinator,
+                state,
+                loop_id=loop_id,
+                stage_b_evaluator=stage_b_evaluator,
+                narrative_input_builder=narrative_input_builder,
+                initial_context=initial_context,
+                selected_frame=selected_frame,
+            )
+
+    def _finish_parameterless_search(
+        self,
+        coordinator: HierarchicalSearchCoordinator,
+        state: HierarchicalSearchState,
+        *,
+        loop_id: str,
+        stage_b_evaluator: Any | None,
+        narrative_input_builder: Any | None,
+        initial_context: Mapping[str, Any] | None,
+        selected_frame: ProblemFrameCapacity,
+    ) -> HierarchicalSearchResult:
         accepted_structures = [item for item in state.structure_candidates if item.accepted]
         if stage_b_evaluator is not None:
             state.current_level = PolicySearchLevel.PARAMETER
@@ -722,33 +895,68 @@ class HierarchicalPolicySearchAdapter:
                         "structure_candidate_hash": structure.candidate_hash,
                     },
                 )
+                state.pending_parameter_structure_ids.remove(structure.structure_id)
         if narrative_input_builder is not None:
             state.current_level = PolicySearchLevel.NARRATIVE
             bundles: list[tuple[str, Any]] = []
             for structure in accepted_structures:
                 result = state.parameter_search_results.get(structure.structure_id)
+                structure._checked_identity()
                 bundle = narrative_input_builder(structure, result)
+                structure._checked_identity()
                 if bundle is None:
+                    state.pending_narrative_candidate_hashes.append(structure.candidate_hash)
                     continue
                 bundles.append((structure.candidate_hash, bundle))
+            state.pending_narrative_candidate_hashes.extend(
+                candidate_hash
+                for candidate_hash, _ in bundles[coordinator._config.narrative_top_k :]
+            )
+            state.narrative_scope = (
+                "limited" if state.pending_narrative_candidate_hashes else "all_supplied"
+            )
             state.narrative_variants = coordinator.run_narrative_search(bundles)
         # Preserve typed mechanism parameter values in this in-memory handoff.
         # A dict roundtrip would turn nested MoneyValue objects into raw mappings
         # and change the already validated structures' program fingerprints.
-        state.verify_structure_bindings()
+        state.verify_structure_bindings(
+            search_capacity=self._search_capacity,
+            problem_frame_capacity=selected_frame,
+            search_config=coordinator._config,
+        )
         return HierarchicalSearchResult(state=state, shared_frontier=[])
 
 
 def _coerce_lex_policy_bundle_input(
     bundle_input: LexPolicyBundleInput | TrinityBundle | Mapping[str, Any],
+    *,
+    problem_frame_capacity: ProblemFrameCapacity | None = None,
 ) -> LexPolicyBundleInput:
+    context = (
+        {"problem_frame_capacity": problem_frame_capacity}
+        if problem_frame_capacity is not None
+        else None
+    )
     if isinstance(bundle_input, LexPolicyBundleInput):
-        return bundle_input
+        bundle = bundle_input.trinity_bundle
+        frame = ProblemFrame.model_validate(
+            bundle.problem_frame.model_dump(mode="python"), context=context
+        )
+        return bundle_input.model_copy(
+            update={"trinity_bundle": bundle.model_copy(update={"problem_frame": frame})}
+        )
     if isinstance(bundle_input, TrinityBundle):
-        return LexPolicyBundleInput(trinity_bundle=bundle_input)
+        frame = ProblemFrame.model_validate(
+            bundle_input.problem_frame.model_dump(mode="python"), context=context
+        )
+        return LexPolicyBundleInput(
+            trinity_bundle=bundle_input.model_copy(update={"problem_frame": frame})
+        )
     if isinstance(bundle_input, Mapping) and "trinity_bundle" in bundle_input:
-        return LexPolicyBundleInput.model_validate(bundle_input)
-    return LexPolicyBundleInput(trinity_bundle=TrinityBundle.model_validate(bundle_input))
+        return LexPolicyBundleInput.model_validate(bundle_input, context=context)
+    return LexPolicyBundleInput(
+        trinity_bundle=TrinityBundle.model_validate(bundle_input, context=context)
+    )
 
 
 def _bundle_domain(bundle: TrinityBundle) -> str:
@@ -766,7 +974,7 @@ class _CandidateEvaluationRecord:
     metadata: dict[str, Any]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class RunHierarchicalPolicySearchNode:
     """Generate and evaluate policy candidates, then install the champion candidate.
 
@@ -787,9 +995,40 @@ class RunHierarchicalPolicySearchNode:
         `artifacts_index.policy_frontier_report_ref`.
     """
 
+    search_capacity: HierarchicalSearchCapacity | None = None
+    problem_frame_capacity: ProblemFrameCapacity | None = None
+    _adapter: HierarchicalPolicySearchAdapter = dataclass_field(
+        init=False, repr=False, compare=False
+    )
+
+    def __post_init__(self) -> None:
+        adapter = HierarchicalPolicySearchAdapter(
+            search_capacity=self.search_capacity, problem_frame_capacity=self.problem_frame_capacity
+        )
+        if self.search_capacity is not None:
+            object.__setattr__(self, "search_capacity", adapter._search_capacity)
+        object.__setattr__(self, "problem_frame_capacity", adapter._problem_frame_capacity)
+        object.__setattr__(
+            self,
+            "_adapter",
+            adapter,
+        )
+
     @property
     def spec(self) -> NodeSpec:
         return _SPEC
+
+    def validate_cache_hit(
+        self, ctx: ExecutionContext, state: ExperimentState, cached_outcome: NodeOutcome
+    ) -> bool:
+        """Refuse reuse until the cached evaluation has independently bound evidence.
+
+        A matching profile or an internally consistent candidate is insufficient to
+        establish that the selected candidate, omitted alternatives, and evaluation
+        sources are the actual results of this request. The uncached path revalidates
+        those inputs and results before selecting or publishing a candidate.
+        """
+        return False
 
     def prepare_cache_input(
         self,
@@ -818,6 +1057,19 @@ class RunHierarchicalPolicySearchNode:
         return SKGQuery.prepare_read(db_path=db_path, index_dir=index_dir)
 
     def execute(self, ctx: ExecutionContext, state: ExperimentState) -> NodeOutcome:
+        """Execute under the frame capacity selected by the node owner."""
+        try:
+            capacity = self._adapter._problem_frame_capacity or default_problem_frame_capacity()
+            with problem_frame_capacity_scope(capacity):
+                return self._execute(ctx, state)
+        except (TypeError, ValueError) as exc:
+            return NodeOutcome(
+                status="fail",
+                state=state,
+                error=NodeError(code=node_errors.ERROR_INVALID_STATE, message=str(exc)),
+            )
+
+    def _execute(self, ctx: ExecutionContext, state: ExperimentState) -> NodeOutcome:
         """Run hierarchical search and persist the selected champion/frontier artifacts.
 
         Returns:
@@ -904,7 +1156,7 @@ class RunHierarchicalPolicySearchNode:
                 ],
             )
 
-        adapter = HierarchicalPolicySearchAdapter()
+        adapter = self._adapter
         loop_id = str(state.params.get("policy_loop_id") or f"{state.run_id}:policy_search")
         source_store = _current_method_metric_source_store(ctx)
 
@@ -913,6 +1165,7 @@ class RunHierarchicalPolicySearchNode:
         transfer_limitation: dict[str, str] | None = None
         try:
             search_config = _runtime_search_config_from_state(state)
+            selected_config = adapter.instantiate_search_config(search_config)
             try:
                 candidate_only_seed_evaluations = _load_candidate_only_transfer_evaluations(
                     ctx,
@@ -930,7 +1183,7 @@ class RunHierarchicalPolicySearchNode:
             search_result = adapter.run_search(
                 candidate,
                 loop_id=loop_id,
-                search_config=search_config,
+                search_config=selected_config,
                 initial_context={"run_id": loop_id, "workflow_run_id": state.run_id},
                 candidate_only_seed_evaluations=candidate_only_seed_evaluations,
                 source_store=source_store,
@@ -950,7 +1203,13 @@ class RunHierarchicalPolicySearchNode:
             )
             return NodeOutcome(status="fail", state=state, error=error)
 
-        selected_champion = _select_champion_candidate(search_result, source_store=source_store)
+        selected_champion = _select_champion_candidate(
+            search_result,
+            source_store=source_store,
+            search_capacity=adapter._search_capacity,
+            problem_frame_capacity=adapter._problem_frame_capacity,
+            search_config=selected_config,
+        )
         champion = selected_champion or candidate
 
         champion_capacity = assess_period_capacity(champion)
@@ -969,6 +1228,9 @@ class RunHierarchicalPolicySearchNode:
             loop_id=loop_id,
             search_result=search_result,
             transfer_limitation=transfer_limitation,
+            search_capacity=adapter._search_capacity,
+            problem_frame_capacity=adapter._problem_frame_capacity,
+            search_config=selected_config,
         )
 
         # Search may have taken long enough for an earlier source selection to
@@ -991,7 +1253,12 @@ class RunHierarchicalPolicySearchNode:
         ).state
         new_state.params["policy_candidate_schema"] = champion
         new_state.params["policy_search_result"] = {
-            **_journal_search_result(search_result),
+            **_journal_search_result(
+                search_result,
+                search_capacity=adapter._search_capacity,
+                problem_frame_capacity=adapter._problem_frame_capacity,
+                search_config=selected_config,
+            ),
             **({"transfer_limitation": transfer_limitation} if transfer_limitation else {}),
             "champion_candidate_id": (
                 None if selected_champion is None else selected_champion.candidate_id
@@ -1213,7 +1480,14 @@ def _resolve_search_candidate(
         if explicit is None:
             return enriched
         return explicit.model_copy(
-            update={"metadata": {**dict(enriched.metadata), **dict(explicit.metadata)}}
+            update={
+                "metadata": _merge_geographic_metadata(
+                    enriched.metadata,
+                    explicit.metadata,
+                    base_source="lex_input_metadata",
+                    overlay_source="candidate_metadata",
+                )
+            }
         )
     if explicit is not None:
         return explicit
@@ -1615,10 +1889,20 @@ def _candidate_source_ref(value: Any) -> ArtifactRef | None:
         return None
 
 
-def _journal_search_result(result: HierarchicalSearchResult) -> dict[str, Any]:
+def _journal_search_result(
+    result: HierarchicalSearchResult,
+    *,
+    search_capacity: HierarchicalSearchCapacity | None = None,
+    problem_frame_capacity: ProblemFrameCapacity | None = None,
+    search_config: HierarchicalSearchConfig | None = None,
+) -> dict[str, Any]:
     """Represent the optimizer's empty minimum as an absent score in workflow state."""
     if isinstance(result, HierarchicalSearchResult):
-        result.state.verify_structure_bindings()
+        result.state.verify_structure_bindings(
+            search_capacity=search_capacity,
+            problem_frame_capacity=problem_frame_capacity,
+            search_config=search_config,
+        )
     payload = result.model_dump(mode="json")
     for record in payload.get("state", {}).get("parameter_search_results", {}).values():
         objective = record["best_objective"]
@@ -1630,12 +1914,23 @@ def _journal_search_result(result: HierarchicalSearchResult) -> dict[str, Any]:
 
 
 def _select_champion_candidate(
-    search_result: Any, *, source_store: Any | None = None
+    search_result: Any,
+    *,
+    source_store: Any | None = None,
+    search_capacity: HierarchicalSearchCapacity | None = None,
+    problem_frame_capacity: ProblemFrameCapacity | None = None,
+    search_config: HierarchicalSearchConfig | None = None,
 ) -> PolicyCandidateSchema | None:
     ranked: list[tuple[_CandidateEvaluationRecord, tuple[float, float]]] = []
     comparison_basis: tuple[Any, ...] | None = None
     scores_by_candidate: dict[str, tuple[float, float]] = {}
-    for record in _iter_candidate_records(search_result, source_store=source_store):
+    for record in _iter_candidate_records(
+        search_result,
+        source_store=source_store,
+        search_capacity=search_capacity,
+        problem_frame_capacity=problem_frame_capacity,
+        search_config=search_config,
+    ):
         if assess_period_capacity(record.candidate).refusal_code is not None:
             continue
         rank_key = _candidate_rank_key(record)
@@ -1666,10 +1961,19 @@ def _select_champion_candidate(
 
 
 def _iter_candidate_records(
-    search_result: Any, *, source_store: Any | None = None
+    search_result: Any,
+    *,
+    source_store: Any | None = None,
+    search_capacity: HierarchicalSearchCapacity | None = None,
+    problem_frame_capacity: ProblemFrameCapacity | None = None,
+    search_config: HierarchicalSearchConfig | None = None,
 ) -> list[_CandidateEvaluationRecord]:
     if isinstance(search_result, HierarchicalSearchResult):
-        search_result.state.verify_structure_bindings()
+        search_result.state.verify_structure_bindings(
+            search_capacity=search_capacity,
+            problem_frame_capacity=problem_frame_capacity,
+            search_config=search_config,
+        )
     records: list[_CandidateEvaluationRecord] = []
     for structure_id, result in search_result.state.parameter_search_results.items():
         for iteration in result.history:
@@ -1984,10 +2288,16 @@ def _persist_frontier_report(
     loop_id: str,
     search_result: Any,
     transfer_limitation: dict[str, str] | None = None,
+    search_capacity: HierarchicalSearchCapacity | None = None,
+    problem_frame_capacity: ProblemFrameCapacity | None = None,
+    search_config: HierarchicalSearchConfig | None = None,
 ) -> Any | None:
     records = _iter_candidate_records(
         search_result,
         source_store=_current_method_metric_source_store(ctx),
+        search_capacity=search_capacity,
+        problem_frame_capacity=problem_frame_capacity,
+        search_config=search_config,
     )
     if not records:
         return None

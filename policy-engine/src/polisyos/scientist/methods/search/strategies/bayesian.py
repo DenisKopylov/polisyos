@@ -43,9 +43,11 @@ from polisyos.scientist.methods.search.strategies.errors import (
 )
 from polisyos.scientist.methods.search.strategies.errors import (
     OptionalDependencyUnavailableError,
+    StrategyAttemptLimitError,
 )
 from polisyos.scientist.methods.search.strategies.resource_arbiter import (
     ResourceArbiter,
+    is_memory_exhaustion,
 )
 from polisyos.scientist.methods.search.strategies.runtime import (
     apply_torch_runtime_settings,
@@ -975,10 +977,16 @@ class BayesianOptimizer(BaseSearchStrategy):
         if not self._botorch_ready:
             return self._available_proposals(requested, occupied, source="random_no_botorch")
 
-        with self._arbiter.acquire("torch"):
-            soft, hard = self._arbiter.enforce_limits()
-            if hard:
-                return self._available_proposals(requested, occupied, source="random_hard_limit")
+        with self._arbiter.reserve_work(
+            "scientist.search.bayesian",
+            requested_units=self._config.raw_samples,
+            dimension=self._space.dim,
+            batch_size=1 if batch_size is None else batch_size,
+            objective_count=1,
+            work_unit="botorch.acquisition_sample",
+        ) as reservation:
+            soft = self._arbiter.soft_pressure_active
+            raw_samples = reservation.effective_units
 
             train_set = self._select_training_subset(training_corpus)
             if len(train_set) < 3:
@@ -993,9 +1001,15 @@ class BayesianOptimizer(BaseSearchStrategy):
                     train_set, require_previous_source_prefix=not full_refit
                 )
                 preferred = self._acquisition_proposals(
-                    y_bo, training_corpus, soft_limit=soft, batch_size=batch_size
+                    y_bo,
+                    training_corpus,
+                    soft_limit=soft,
+                    batch_size=batch_size,
+                    raw_samples=raw_samples,
                 )
             except Exception as exc:
+                if is_memory_exhaustion(exc):
+                    raise StrategyAttemptLimitError("resource_memory_exhausted") from exc
                 logger.warning("Bayesian optimization failed; fallback to random: {}", exc)
                 if batch_size is None and not self._config.fallback_on_failure:
                     raise
@@ -1013,9 +1027,12 @@ class BayesianOptimizer(BaseSearchStrategy):
         *,
         soft_limit: bool,
         batch_size: int | None,
+        raw_samples: int,
     ) -> list[PolicyCandidate]:
         q = 1 if batch_size is None else batch_size
-        restarts, raw_samples = self._effective_optim_params(soft_limit=soft_limit)
+        restarts, raw_samples = self._effective_optim_params(
+            soft_limit=soft_limit, raw_samples=raw_samples
+        )
         bounds = self._space.to_botorch_bounds().to(self._device)
         rng = None
         initializer = None
@@ -1794,10 +1811,27 @@ class BayesianOptimizer(BaseSearchStrategy):
             "acquisition_value": acquisition_value,
         }
 
-    def _effective_optim_params(self, soft_limit: bool) -> tuple[int, int]:
-        if not soft_limit:
-            return self._config.num_restarts, self._config.raw_samples
-        return max(3, self._config.num_restarts // 2), max(64, self._config.raw_samples // 2)
+    def _effective_optim_params(
+        self, soft_limit: bool, *, raw_samples: int | None = None
+    ) -> tuple[int, int]:
+        """Scale restarts with the measured sampling window."""
+        selected_samples = raw_samples
+        if selected_samples is None:
+            selected_samples = (
+                self._config.raw_samples
+                if not soft_limit
+                else max(1, self._config.raw_samples // 2)
+            )
+        if (
+            type(selected_samples) is not int
+            or not 1 <= selected_samples <= self._config.raw_samples
+        ):
+            raise ValueError("raw_samples work window is outside the configured capacity")
+        restarts = max(
+            1,
+            math.ceil(self._config.num_restarts * selected_samples / self._config.raw_samples),
+        )
+        return min(self._config.num_restarts, restarts), selected_samples
 
     def _proposal_occupancy(
         self, evaluations: list[Evaluation], pending: list[PolicyCandidate] | None

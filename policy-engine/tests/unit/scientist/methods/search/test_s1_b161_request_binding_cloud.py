@@ -300,7 +300,7 @@ def test_post_binds_owned_request_before_worker_and_retains_unknown(admitted_cas
     response = c["client"].post(
         "/api/v1/control/runs",
         json=_request_payload(c["source"], c["binding_ref"]),
-        headers=c["headers"],
+        headers={**c["headers"], "Idempotency-Key": "s1-b161-owned-request-first"},
     )
     assert response.status_code == 200, response.text
     with tenant_scope(None, tenant_id=c["tenant"], cell_id=c["cell"]):
@@ -336,11 +336,11 @@ def test_native_owned_attempt_projection_contests_without_favorable_winner(admit
     service = c["service"]
     stop_embedded_control_worker(service)
     jobs = []
-    for _ in range(2):
+    for index in range(2):
         response = c["client"].post(
             "/api/v1/control/runs",
             json=_request_payload(c["source"], c["binding_ref"]),
-            headers=c["headers"],
+            headers={**c["headers"], "Idempotency-Key": f"s1-b161-owned-request-{index}"},
         )
         assert response.status_code == 200, response.text
         jobs.append(response.json()["job_id"])
@@ -681,7 +681,11 @@ def test_changed_request_cannot_borrow_existing_binding(admitted_case, field):
         observational["hte_request"]["treated_value"] = 2.0
     else:
         observational["method"]["fqn"] = "causal.hte.double_ml@2.0.0"
-    response = c["client"].post("/api/v1/control/runs", json=payload, headers=c["headers"])
+    response = c["client"].post(
+        "/api/v1/control/runs",
+        json=payload,
+        headers={**c["headers"], "Idempotency-Key": "s1-b161-method-evidence"},
+    )
     assert response.status_code >= 400, response.text
     with tenant_scope(None, tenant_id=c["tenant"], cell_id=c["cell"]):
         fresh = _fresh_owner(c).read_current_snapshot(c["ticket"])
@@ -705,7 +709,7 @@ def test_remove_real_producer_or_relation_keeps_placeholder(admitted_case, monke
     response = c["client"].post(
         "/api/v1/control/runs",
         json=_request_payload(c["source"], c["binding_ref"]),
-        headers=c["headers"],
+        headers={**c["headers"], "Idempotency-Key": "s1-b161-request-removal"},
     )
     assert response.status_code == 200, response.text
     job_id = response.json()["job_id"]
@@ -863,7 +867,7 @@ def _run_one_owned_hte_and_report(c):
     response = c["client"].post(
         "/api/v1/control/runs",
         json=_request_payload(c["source"], c["binding_ref"]),
-        headers=c["headers"],
+        headers={**c["headers"], "Idempotency-Key": "s1-b161-request-removal-second"},
     )
     assert response.status_code == 200, response.text
     job_id = response.json()["job_id"]

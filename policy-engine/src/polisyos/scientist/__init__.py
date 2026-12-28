@@ -50,6 +50,17 @@ if TYPE_CHECKING:
         match_blueprint_hte_profile,
         prepare_blueprint_hte_context,
     )
+    from polisyos.scientist.methods.search.portfolio import (
+        PortfolioCombination,
+        PortfolioEvaluationResult,
+        PortfolioSearchCursor,
+        PortfolioSearchSpace,
+        PortfolioSweep,
+        PortfolioSweepConfig,
+        PortfolioSweepReport,
+        read_portfolio_sweep_page,
+        save_portfolio_sweep_page,
+    )
     from polisyos.scientist.methods.search.transfer_context import (
         TransferScopeRefusedError,
         anonymize_tenant_id,
@@ -178,6 +189,15 @@ __all__ = [
     "RequestProfileResolution",
     "RequestWireFacts",
     "estimate_scoped_prompt_tokens",
+    "PortfolioCombination",
+    "PortfolioEvaluationResult",
+    "PortfolioSearchCursor",
+    "PortfolioSearchSpace",
+    "PortfolioSweep",
+    "PortfolioSweepConfig",
+    "PortfolioSweepReport",
+    "read_portfolio_sweep_page",
+    "save_portfolio_sweep_page",
     "freeze_wire_object",
     "SimulatedGatewayLLMClient",
     "gateway_cache_reuse_scope",
@@ -470,6 +490,39 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "estimate_scoped_prompt_tokens": (
         "polisyos.scientist.orchestration.llm.token_estimator",
         "estimate_scoped_prompt_tokens",
+    ),
+    "PortfolioCombination": (
+        "polisyos.scientist.methods.search.portfolio",
+        "PortfolioCombination",
+    ),
+    "PortfolioEvaluationResult": (
+        "polisyos.scientist.methods.search.portfolio",
+        "PortfolioEvaluationResult",
+    ),
+    "PortfolioSearchCursor": (
+        "polisyos.scientist.methods.search.portfolio",
+        "PortfolioSearchCursor",
+    ),
+    "PortfolioSearchSpace": (
+        "polisyos.scientist.methods.search.portfolio",
+        "PortfolioSearchSpace",
+    ),
+    "PortfolioSweep": ("polisyos.scientist.methods.search.portfolio", "PortfolioSweep"),
+    "PortfolioSweepConfig": (
+        "polisyos.scientist.methods.search.portfolio",
+        "PortfolioSweepConfig",
+    ),
+    "PortfolioSweepReport": (
+        "polisyos.scientist.methods.search.portfolio",
+        "PortfolioSweepReport",
+    ),
+    "read_portfolio_sweep_page": (
+        "polisyos.scientist.methods.search.portfolio",
+        "read_portfolio_sweep_page",
+    ),
+    "save_portfolio_sweep_page": (
+        "polisyos.scientist.methods.search.portfolio",
+        "save_portfolio_sweep_page",
     ),
     "freeze_wire_object": (
         "polisyos.scientist.orchestration.llm.prepared_request",

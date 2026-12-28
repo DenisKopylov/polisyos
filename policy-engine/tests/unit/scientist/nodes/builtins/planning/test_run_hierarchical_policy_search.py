@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import math
+from dataclasses import replace
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
@@ -27,6 +28,8 @@ from polisyos.ir.governance.problem_frame import (
     ObjectiveSpec,
     ProblemDomain,
     ProblemFrame,
+    ProblemFrameCapacity,
+    problem_frame_capacity_scope,
 )
 from polisyos.ir.governance.schedule import ScheduleSpec
 from polisyos.ir.governance.selector_expr import SelectorPredicate
@@ -97,9 +100,11 @@ from polisyos.scientist.policy_design.output import (
 from polisyos.scientist.policy_design.schema import (
     BudgetAllocationEntry,
     BudgetPeriodCapacity,
+    FallbackVariant,
     PolicyCandidateSchema,
 )
 from polisyos.scientist.policy_design.search import (
+    HierarchicalSearchCapacity,
     HierarchicalSearchConfig,
     HierarchicalSearchCoordinator,
     StructureCandidate,
@@ -113,6 +118,82 @@ def test_hierarchical_policy_search_adapter_is_scientist_owned() -> None:
     assert HierarchicalPolicySearchAdapter.__module__ == (
         "polisyos.scientist.nodes.builtins.planning.run_hierarchical_policy_search"
     )
+
+
+def test_node_adapter_propagates_selected_capacity_and_invalidates_cached_result(
+    execution_context: ExecutionContext, minimal_state: ExperimentState
+) -> None:
+    capacity = HierarchicalSearchCapacity(
+        profile_id="selected_local", version="2", max_structure_candidates=65
+    )
+    adapter = HierarchicalPolicySearchAdapter(search_capacity=capacity)
+    requested = {"max_structure_candidates": 65}
+    candidate = adapter.build_candidate(_bundle())
+    with pytest.raises(ValueError, match="selected search capacity"):
+        HierarchicalPolicySearchAdapter().instantiate_search_config(requested)
+    with problem_frame_capacity_scope(ProblemFrameCapacity(profile_id="legacy", version="1.0")):
+        result = adapter.run_search(candidate, loop_id="selected_node", search_config=requested)
+        journal = _journal_search_result(result, search_capacity=capacity)
+    assert journal["state"]["applied_search_config"]["max_structure_candidates"] == 65
+    assert journal["state"]["selected_search_capacity"]["profile_id"] == "selected_local"
+
+    state = minimal_state.model_copy(deep=True)
+    state.params["hierarchical_policy_search_config"] = requested
+    cached = state.model_copy(deep=True)
+    cached.params["policy_search_result"] = journal
+    outcome = NodeOutcome(status="ok", state=cached)
+    node = RunHierarchicalPolicySearchNode(search_capacity=capacity)
+    rebuilt = replace(node)
+    assert rebuilt == node and rebuilt.search_capacity == capacity
+    assert rebuilt._adapter._search_capacity == capacity
+    assert node != RunHierarchicalPolicySearchNode()
+    frame_profile = ProblemFrameCapacity(
+        profile_id="selected_frame", version="1", max_objectives=21
+    )
+    framed_node = RunHierarchicalPolicySearchNode(problem_frame_capacity=frame_profile)
+    assert replace(framed_node).problem_frame_capacity == frame_profile
+    assert replace(framed_node)._adapter._problem_frame_capacity == frame_profile
+    # Even internally consistent data is not evidence that the cached evaluation
+    # belongs to this run until its selected inputs and result are independently bound.
+    assert not node.validate_cache_hit(execution_context, state, outcome)
+    assert not RunHierarchicalPolicySearchNode().validate_cache_hit(
+        execution_context, state, outcome
+    )
+    cached.params["policy_search_result"]["state"]["applied_search_config"][
+        "max_structure_candidates"
+    ] = 64
+    assert not node.validate_cache_hit(execution_context, state, outcome)
+    cached.params["policy_search_result"]["state"]["applied_search_config"][
+        "max_structure_candidates"
+    ] = 65
+    cached.params["policy_search_result"]["state"]["structure_candidates"][0]["candidate"][
+        "implementation_notes"
+    ] = ["replacement"]
+    assert not node.validate_cache_hit(execution_context, state, outcome)
+
+    fallback_bundle = candidate.trinity_bundle.model_copy(
+        update={
+            "model_spec": candidate.trinity_bundle.model_spec.model_copy(
+                update={"model_id": "alternative_model"}
+            )
+        }
+    )
+    bounded_candidate = candidate.model_copy(
+        update={
+            "fallback_variants": [FallbackVariant(variant_id="alt", trinity_bundle=fallback_bundle)]
+        }
+    )
+    with problem_frame_capacity_scope(ProblemFrameCapacity(profile_id="legacy", version="1.0")):
+        bounded = adapter.run_search(
+            bounded_candidate,
+            loop_id="bounded_node",
+            search_config={"max_structure_candidates": 1},
+        )
+        bounded_journal = _journal_search_result(bounded, search_capacity=capacity)
+    assert bounded_journal["state"]["deferred_structure_candidates"]
+    cached.params["policy_search_result"] = bounded_journal
+    bounded_journal["state"]["deferred_structure_candidates"].clear()
+    assert not node.validate_cache_hit(execution_context, state, outcome)
 
 
 def test_search_candidate_route_refuses_same_trinity_bytes_with_wrong_schema(
@@ -424,7 +505,7 @@ def test_hierarchical_policy_search_adapter_validates_against_policy_design_api(
         trinity_bundle=_bundle(),
         compiled_interventions=[compiled],
         temporal_sequences=[sequence],
-        metadata={"source_bundle": "ukraine_wave1"},
+        metadata={"source_bundle": "ukraine_wave1", "jurisdiction": "UA", "country": "ua"},
     )
     candidate = adapter.build_candidate(bundle_input, policy_family="ua_wave1_policy")
     plan = adapter.build_request(
@@ -454,6 +535,96 @@ def test_hierarchical_policy_search_adapter_validates_against_policy_design_api(
     assert candidate.metadata["domain"] == "fiscal"
     assert candidate.metadata["dynamic_intervention_ids"] == ["dynamic_wage_support"]
     assert candidate.metadata["strategic_intervention_kinds"] == ["wage_subsidy"]
+
+
+def test_search_adapter_preserves_declared_geography_and_refuses_conflicts(
+    execution_context: ExecutionContext, minimal_state: ExperimentState
+) -> None:
+    adapter = HierarchicalPolicySearchAdapter()
+    supplied = LexPolicyBundleInput(
+        trinity_bundle=_bundle(),
+        metadata={"jurisdiction": "NL", "country": "nl", "jurisdiction_origin": "request"},
+    )
+    candidate = adapter.build_candidate(supplied)
+    assert candidate.metadata["jurisdiction"] == "NL"
+    assert candidate.metadata["country"] == "nl"
+    assert candidate.metadata["jurisdiction_origin"] == "request"
+    runtime = adapter.build_runtime_context(candidate, loop_id="netherlands")
+    assert runtime["geography_metadata"]["jurisdiction"] == "NL"
+    assert runtime["geography_metadata"]["jurisdiction_status"] == "consumer_asserted"
+    assert runtime["geography_metadata"]["provenance"]["sources"]["jurisdiction"] == [
+        "lex_input_metadata"
+    ]
+    still_known = adapter.build_runtime_context(
+        candidate, loop_id="known", metadata={"country": None}
+    )
+    assert still_known["geography_metadata"]["country"] == "nl"
+    with pytest.raises(ValueError, match="conflicting policy search jurisdiction"):
+        adapter.build_candidate(supplied, metadata={"jurisdiction": "UA"})
+    with pytest.raises(ValueError, match="conflicting policy search country"):
+        adapter.build_runtime_context(candidate, loop_id="conflict", metadata={"country": "ua"})
+    with pytest.raises(ValueError, match="geography projection is owned"):
+        adapter.build_candidate(
+            _bundle(),
+            metadata={"jurisdiction": "NL", "jurisdiction_status": "institutionally_supplied"},
+        )
+    state = minimal_state.model_copy(deep=True)
+    state.params["policy_candidate_schema"] = candidate
+    state.params["lex_policy_bundle_input"] = supplied.model_copy(
+        update={"metadata": {"jurisdiction": "UA"}}
+    )
+    with pytest.raises(ValueError, match="conflicting policy search jurisdiction"):
+        _resolve_search_candidate(execution_context, state)
+
+    unknown = adapter.build_candidate(_bundle())
+    assert "jurisdiction" not in unknown.metadata and "country" not in unknown.metadata
+    runtime = adapter.build_runtime_context(unknown, loop_id="unknown")
+    assert runtime["geography_metadata"]["jurisdiction"] is None
+    assert runtime["geography_metadata"]["jurisdiction_status"] == "not_established"
+    assert runtime["geography_metadata"]["country_status"] == "not_established"
+    unresolved = adapter.build_candidate(_bundle(), metadata={"jurisdiction": "not_established"})
+    assert "jurisdiction" not in unresolved.metadata
+
+
+def test_search_adapter_context_cannot_replace_geography_before_evaluator() -> None:
+    bundle = _bundle()
+    bundle = bundle.model_copy(
+        update={"policy_spec": bundle.policy_spec.model_copy(update={"parameters": []})}
+    )
+    adapter = HierarchicalPolicySearchAdapter()
+    observed: list[dict[str, Any]] = []
+
+    def evaluate(_payload: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        observed.append(context["geography_metadata"])
+        return {"simulation_results": {}}
+
+    adapter.run_search(
+        bundle,
+        loop_id="unknown_geography",
+        search_config={"enable_hybrid_seeds": False},
+        initial_context={"request_id": "caller_run"},
+        stage_b_evaluator=evaluate,
+    )
+    assert observed and observed[0]["jurisdiction_status"] == "not_established"
+    for override in (
+        {
+            "geography_metadata": {
+                "jurisdiction": "UA",
+                "jurisdiction_status": "institutionally_supplied",
+            }
+        },
+        {"country": "ua"},
+        {"policy_search_plan": {"metadata": {"jurisdiction": "UA"}}},
+    ):
+        with pytest.raises(ValueError, match="cannot override the selected scope"):
+            adapter.run_search(
+                bundle,
+                loop_id="forged_geography",
+                search_config={"enable_hybrid_seeds": False},
+                initial_context=override,
+                stage_b_evaluator=evaluate,
+            )
+    assert len(observed) == 1
 
 
 def test_hierarchical_policy_search_adapter_supports_candidate_without_tunable_parameters() -> None:
@@ -491,6 +662,7 @@ def test_hierarchical_policy_search_adapter_supports_candidate_without_tunable_p
         for item in result.state.structure_candidates
         if item.accepted
     }
+    assert result.state.pending_parameter_structure_ids == []
 
     assert coordinator is not None
     assert result.state.parameter_search_results
@@ -525,6 +697,99 @@ def test_hierarchical_policy_search_adapter_supports_candidate_without_tunable_p
         for search_result in result.state.parameter_search_results.values()
         for iteration in search_result.history
     )
+
+
+def test_parameterless_search_retains_missing_and_deferred_narratives(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bundle = _bundle()
+    bundle = bundle.model_copy(
+        update={"policy_spec": bundle.policy_spec.model_copy(update={"parameters": []})}
+    )
+    candidate = HierarchicalPolicySearchAdapter().build_candidate(bundle)
+    fallbacks = []
+    for index in (1, 2):
+        variant = bundle.model_copy(
+            update={
+                "model_spec": bundle.model_spec.model_copy(update={"model_id": f"model_{index}"})
+            }
+        )
+        fallbacks.append(FallbackVariant(variant_id=f"fallback_{index}", trinity_bundle=variant))
+    candidate = candidate.model_copy(update={"fallback_variants": fallbacks})
+    supplied: list[str] = []
+    requested: list[str] = []
+
+    def build(structure: StructureCandidate, result: Any) -> object | None:
+        assert result is not None
+        supplied.append(structure.candidate_hash)
+        return None if len(supplied) == 1 else object()
+
+    def run_narratives(self: Any, bundles: list[tuple[str, object]]) -> list[Any]:
+        requested.extend(
+            candidate_hash for candidate_hash, _ in bundles[: self._config.narrative_top_k]
+        )
+        return []
+
+    monkeypatch.setattr(HierarchicalSearchCoordinator, "run_narrative_search", run_narratives)
+    result = HierarchicalPolicySearchAdapter().run_search(
+        candidate,
+        loop_id="parameterless_narratives",
+        search_config={
+            "max_structure_candidates": 3,
+            "narrative_top_k": 1,
+            "enable_hybrid_seeds": False,
+        },
+        stage_b_evaluator=lambda *_: {"simulation_results": {}},
+        narrative_input_builder=build,
+    )
+    assert len(supplied) == 3
+    assert requested == [supplied[1]]
+    assert result.state.pending_parameter_structure_ids == []
+    assert result.state.pending_narrative_candidate_hashes == [supplied[0], supplied[2]]
+    assert result.state.narrative_scope == "limited"
+
+
+def test_parameterless_direct_adapter_retains_selected_frame_for_evaluator() -> None:
+    profile = ProblemFrameCapacity(profile_id="expanded_frame", version="1", max_objectives=21)
+    bundle = _bundle()
+    original = bundle.problem_frame.model_dump(mode="python")
+    objective = original["objectives"][0]
+    original["objectives"] = [objective] + [
+        {**objective, "objective_id": f"extra_{index}"} for index in range(20)
+    ]
+    original.update(schema_version="1.1", capacity_profile=profile.model_dump(mode="python"))
+    frame = ProblemFrame.model_validate(original, context={"problem_frame_capacity": profile})
+    bundle = bundle.model_copy(
+        update={
+            "problem_frame": frame,
+            "policy_spec": bundle.policy_spec.model_copy(update={"parameters": []}),
+        }
+    )
+    adapter = HierarchicalPolicySearchAdapter(problem_frame_capacity=profile)
+    candidate = adapter.build_candidate(bundle)
+    assert adapter.build_request_from_trinity(bundle).candidate_id == candidate.candidate_id
+    seen: list[dict[str, Any]] = []
+
+    def evaluate(payload: dict[str, Any], _context: dict[str, Any]) -> dict[str, Any]:
+        schema = {key: value for key, value in payload.items() if key != "candidate_hash"}
+        assert (
+            len(
+                PolicyCandidateSchema.model_validate(schema).trinity_bundle.problem_frame.objectives
+            )
+            == 21
+        )
+        seen.append(schema)
+        return {"simulation_results": {}}
+
+    result = adapter.run_search(
+        candidate,
+        loop_id="expanded_parameterless",
+        search_config={"enable_hybrid_seeds": False},
+        stage_b_evaluator=evaluate,
+    )
+    assert result.state.parameter_search_results and seen
+    with pytest.raises(ValueError, match="capacity"):
+        PolicyCandidateSchema.model_validate(seen[0])
 
 
 def test_search_consumers_refuse_swapped_results_even_if_labels_are_rewritten() -> None:

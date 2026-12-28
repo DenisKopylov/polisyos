@@ -1,9 +1,18 @@
 from __future__ import annotations
 
+import gc
+import itertools
+import json
+import subprocess
+import sys
+import weakref
+from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from polisyos.core.artifacts.canonical_profile import CoreJsonReadLimits
 from polisyos.ir.governance.policy_spec import PolicySpec
 from polisyos.ir.loading.portfolio import PolicyPortfolio
 from polisyos.scientist.methods.search.controller import SearchConfig, SearchController
@@ -13,9 +22,11 @@ from polisyos.scientist.methods.search.objective import (
     OptimizationDirection,
 )
 from polisyos.scientist.methods.search.portfolio import (
+    DEFAULT_PORTFOLIO_SEARCH_PROFILE,
     PortfolioCombination,
     PortfolioEvaluationResult,
     PortfolioSearchMode,
+    PortfolioSearchProfile,
     PortfolioSearchSpace,
     PortfolioSearchUnsupportedError,
     PortfolioSweep,
@@ -69,6 +80,12 @@ class _FakePortfolioMetrics:
         )
 
 
+def _portfolio_read_limits() -> CoreJsonReadLimits:
+    return CoreJsonReadLimits(
+        max_bytes=128 * 1024, max_depth=64, max_elements=20_000, max_manifest_bytes=128 * 1024
+    )
+
+
 def _portfolio() -> PolicyPortfolio:
     return PolicyPortfolio(
         portfolio_id="portfolio_a",
@@ -91,6 +108,152 @@ def test_portfolio_search_space_filters_constraints() -> None:
     assert "a|b" in keys
     assert "a|c" in keys
     assert "a|b|c" not in keys
+
+
+@pytest.mark.parametrize(
+    ("profile_limit", "requested_limit", "expected_limit", "expected_coverage"),
+    [
+        (2, None, 2, "open_selected_space"),
+        (4, None, 4, "complete_selected_space"),
+        (4, 2, 2, "open_selected_space"),
+        (2, 4, 4, "complete_selected_space"),
+    ],
+)
+def test_owner_profile_and_override_match_public_and_direct_search(
+    profile_limit: int,
+    requested_limit: int | None,
+    expected_limit: int,
+    expected_coverage: str,
+) -> None:
+    profile = PortfolioSearchProfile(
+        profile_id="selected", version="2", enumeration_limit=profile_limit
+    )
+    portfolio = _portfolio()
+    direct = PortfolioSweep(
+        PortfolioSweepConfig(
+            portfolio=portfolio, search_profile=profile, enumeration_limit=requested_limit
+        )
+    ).run(_sweep_evaluator)
+    controller = SearchController(
+        config=SearchConfig(
+            stopping=MaxIterations(1), objective=CompositeObjective([_NoopObjective()])
+        ),
+        candidate_generator=_NoopGenerator(),
+        stage_a_evaluator=lambda *_: (0.0, True),
+        stage_b_evaluator=lambda *_: {"simulation_results": {"v": 0.0}},
+    )
+    public = controller.run_portfolio_search(
+        portfolio=portfolio,
+        evaluator=lambda combo, _context: _sweep_evaluator(combo),
+        search_profile=profile,
+        enumeration_limit=requested_limit,
+    ).report
+    assert (
+        PortfolioSearchSpace(portfolio, search_profile=profile).enumeration_limit == profile_limit
+    )
+    assert public.applied_enumeration_limit == direct.applied_enumeration_limit == expected_limit
+    assert public.search_profile_id == direct.search_profile_id == "selected"
+    assert public.search_profile_version == direct.search_profile_version == "2"
+    assert public.total_subsets == direct.total_subsets == 3
+    assert public.inspected_subsets == direct.inspected_subsets == min(expected_limit, 3)
+    assert public.coverage == direct.coverage == expected_coverage
+    assert public.coverage_reasons == direct.coverage_reasons
+    assert [row.combination.combination_key for row in public.all_results] == [
+        row.combination.combination_key for row in direct.all_results
+    ]
+    assert public.evaluation_authority == "not_established"
+    assert public.joint_effect_coverage == "not_established"
+    assert PortfolioSweepConfig(portfolio=portfolio).applied_enumeration_limit == (
+        DEFAULT_PORTFOLIO_SEARCH_PROFILE.enumeration_limit
+    )
+    config = PortfolioSweepConfig(portfolio=portfolio, search_profile=profile)
+    replacement = replace(profile, enumeration_limit=profile_limit + 1)
+    assert (
+        replace(config, search_profile=replacement).applied_enumeration_limit == profile_limit + 1
+    )
+    explicit = replace(config, enumeration_limit=1)
+    assert replace(explicit, search_profile=replacement).applied_enumeration_limit == 1
+
+
+def test_portfolio_profile_public_facade_and_refusal_report() -> None:
+    from polisyos.scientist.methods.search import (
+        DEFAULT_PORTFOLIO_SEARCH_PROFILE as FACADE_DEFAULT,
+    )
+    from polisyos.scientist.methods.search import PortfolioSearchProfile as FacadeProfile
+
+    assert FacadeProfile is PortfolioSearchProfile
+    assert FACADE_DEFAULT is DEFAULT_PORTFOLIO_SEARCH_PROFILE
+    profile = FacadeProfile(profile_id="small", version="2", enumeration_limit=3)
+    portfolio = PolicyPortfolio(portfolio_id="unresolved", policy_refs=["sha256:" + "a" * 64])
+    report = PortfolioSweep(PortfolioSweepConfig(portfolio=portfolio, search_profile=profile)).run(
+        lambda _combo: pytest.fail("unresolved portfolio must not be evaluated")
+    )
+    assert report.coverage == "open_selected_space"
+    assert report.coverage_reasons == ("portfolio_policy_references_unresolved",)
+    assert (report.search_profile_id, report.search_profile_version) == ("small", "2")
+    assert report.applied_enumeration_limit == 3
+
+
+def test_portfolio_profile_survives_bounded_checkpoint_read_and_legacy_remains_readable(
+    tmp_path: Path,
+) -> None:
+    from polisyos.core.artifacts import FileSystemCAS, ProducerInfo, PutOptions, SchemaInfo
+    from polisyos.core.canon import CanonSpec
+    from polisyos.scientist.methods.search.portfolio import (
+        read_portfolio_sweep_page,
+        save_portfolio_sweep_page,
+    )
+
+    profile = PortfolioSearchProfile(profile_id="custom", version="2", enumeration_limit=4)
+    report = PortfolioSweep(
+        PortfolioSweepConfig(
+            portfolio=_portfolio(),
+            search_profile=profile,
+            enumeration_limit=1,
+            evaluation_basis="fixture-evaluator",
+            evaluation_execution="caller_asserted_pure",
+        )
+    ).run(_sweep_evaluator)
+    store = FileSystemCAS(tmp_path / "cas")
+    ref = save_portfolio_sweep_page(store, report)
+    reopened = read_portfolio_sweep_page(store, ref, limits=_portfolio_read_limits())
+    assert (reopened.search_profile_id, reopened.search_profile_version) == ("custom", "2")
+    assert reopened.search_profile_default_limit == 4
+    assert reopened.applied_enumeration_limit == 1
+    assert reopened.search_profile_provenance == "consumer_asserted"
+    assert reopened.coverage == "open_selected_space" and reopened.best_result is None
+    forged = json.loads(store.get_bytes(ref))
+    forged["search_profile"]["profile_id"] = "  "
+    forged_ref = store.put_json(
+        forged,
+        PutOptions(
+            kind="search.portfolio.evaluation_page",
+            media_type="application/json",
+            schema=SchemaInfo(name="search.portfolio.evaluation_page", version="1.1.0"),
+            producer=ProducerInfo(
+                component="polisyos.scientist.methods.search.portfolio", version="1.1.0"
+            ),
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    with pytest.raises(ValueError, match="profile identity is invalid"):
+        read_portfolio_sweep_page(store, forged_ref, limits=_portfolio_read_limits())
+    with pytest.raises(ValueError, match="profile is incomplete"):
+        save_portfolio_sweep_page(store, replace(report, search_profile_id=None))
+
+    legacy = replace(
+        report,
+        search_profile_id=None,
+        search_profile_version=None,
+        search_profile_default_limit=None,
+        applied_enumeration_limit=None,
+        search_profile_provenance="not_established",
+    )
+    old_ref = save_portfolio_sweep_page(store, legacy)
+    old_page = read_portfolio_sweep_page(store, old_ref, limits=_portfolio_read_limits())
+    assert old_page.search_profile_id is None
+    assert old_page.search_profile_provenance == "not_established"
 
 
 @pytest.mark.parametrize("mutation", ["policy_roster", "required_policies", "excluded_pairs"])
@@ -501,10 +664,12 @@ def test_sweep_retains_independent_grid_cells_after_caller_mutation() -> None:
 
 
 def test_sweep_rejects_repeated_cells_and_scopes_optional_parameters() -> None:
+    duplicate_calls: list[PortfolioCombination] = []
     with pytest.raises(ValueError, match="repeats a selected cell"):
         PortfolioSweep(
             PortfolioSweepConfig(portfolio=_portfolio(), parameter_grid={"a.rate": [1, 1]})
-        ).run(_sweep_evaluator)
+        ).run(lambda combination: duplicate_calls.append(combination))
+    assert duplicate_calls == []
 
     observed = []
 
@@ -826,3 +991,532 @@ def test_legacy_portfolio_report_construction_has_unknown_open_coverage() -> Non
 
     assert report.coverage == "open_selected_space"
     assert report.coverage_reasons == ("coverage_not_recorded",)
+
+
+def test_incremental_controller_search_keeps_every_subset_and_does_not_repeat() -> None:
+    controller = SearchController(
+        config=SearchConfig(
+            stopping=MaxIterations(1),
+            objective=CompositeObjective([_NoopObjective()]),
+        ),
+        candidate_generator=_NoopGenerator(),
+        stage_a_evaluator=lambda candidate, context: (0.0, True),
+        stage_b_evaluator=lambda candidate, context: {},
+    )
+    names = tuple(f"p{index}" for index in range(6))
+    portfolio = PolicyPortfolio(
+        portfolio_id="six_policies", policies=[PolicySpec(policy_id=name) for name in names]
+    )
+    observed: set[frozenset[str]] = set()
+
+    def evaluate(combo: PortfolioCombination, context: dict[str, Any]) -> float:
+        del context
+        assert combo.active_policy_ids not in observed
+        observed.add(combo.active_policy_ids)
+        return float(
+            len(combo.active_policy_ids) + 100 * ({"p3", "p4", "p5"} <= combo.active_policy_ids)
+        )
+
+    cursor = None
+    pages = []
+    while True:
+        result = controller.run_portfolio_search(
+            portfolio=portfolio,
+            evaluator=evaluate,
+            max_evaluations=7,
+            enumeration_limit=9,
+            evaluation_basis="fixed-model-and-score-v1",
+            evaluation_execution="caller_asserted_pure",
+            continuation=cursor,
+        )
+        pages.append(result.report)
+        assert result.report.evaluation_authority == "not_established"
+        assert result.report.joint_effect_coverage == "not_established"
+        cursor = result.report.next_cursor
+        if cursor is None:
+            break
+
+    oracle = {
+        frozenset(subset)
+        for count in range(len(names) + 1)
+        for subset in itertools.combinations(names, count)
+    }
+    assert observed == oracle and len(observed) == 64
+    assert all(page.total_subsets == 64 for page in pages)
+    assert all(page.coverage == "open_selected_space" for page in pages)
+    assert pages[-1].coverage_reasons == ("prior_results_not_reconciled",)
+    assert max(row.objective_value for page in pages for row in page.all_results) == 106
+    merged = PortfolioSweep(
+        PortfolioSweepConfig(
+            portfolio=portfolio,
+            max_combinations=7,
+            enumeration_limit=9,
+            evaluation_basis="fixed-model-and-score-v1",
+            evaluation_execution="caller_asserted_pure",
+        )
+    )
+    full = merged.reconcile_pages(pages)
+    assert full.coverage == "open_selected_space"
+    assert full.coverage_reasons == ("evaluation_provenance_not_established",)
+    assert full.enumeration_coverage == "complete_selected_space"
+    assert full.best_result is None
+    assert (
+        full.candidate_best_result is not None and full.candidate_best_result.objective_value == 106
+    )
+    assert full.evaluation_authority == full.joint_effect_coverage == "not_established"
+    assert len(observed) == 64  # Reconciliation did not call the evaluator again.
+    with pytest.raises(ValueError, match="sequence mismatch"):
+        merged.reconcile_pages([pages[0], *pages[2:]])
+    altered = replace(pages[0], all_results=pages[0].all_results[1:])
+    with pytest.raises(ValueError, match="sequence mismatch"):
+        merged.reconcile_pages([altered, *pages[1:]])
+    forged = [
+        replace(
+            page,
+            all_results=tuple(replace(row, objective_value=1000.0) for row in page.all_results),
+        )
+        for page in pages
+    ]
+    unverified = merged.reconcile_pages(forged)
+    assert unverified.enumeration_coverage == "complete_selected_space"
+    assert unverified.coverage == "open_selected_space" and unverified.best_result is None
+    assert unverified.total_evaluations == unverified.verified_evaluation_count == 0
+    assert unverified.reported_evaluation_count == 64
+    assert unverified.candidate_best_result is not None
+    assert unverified.candidate_best_result.objective_value == 1000
+
+
+def test_continuation_requires_the_same_portfolio_grid_and_evaluation_basis() -> None:
+    portfolio = _portfolio()
+    config = PortfolioSweepConfig(
+        portfolio=portfolio,
+        max_combinations=1,
+        enumeration_limit=20,
+        parameter_grid={"a.rate": [1, 2]},
+        evaluation_basis="source-model-score-v1",
+        evaluation_execution="caller_asserted_pure",
+    )
+    first = PortfolioSweep(config).run(_sweep_evaluator)
+    assert first.next_cursor is not None
+
+    for changed in (
+        PortfolioSweepConfig(
+            portfolio=portfolio,
+            evaluation_basis="different",
+            evaluation_execution="caller_asserted_pure",
+        ),
+        PortfolioSweepConfig(
+            portfolio=portfolio,
+            parameter_grid={"a.rate": [1, 3]},
+            evaluation_basis="source-model-score-v1",
+            evaluation_execution="caller_asserted_pure",
+        ),
+        PortfolioSweepConfig(portfolio=portfolio, evaluation_execution="caller_asserted_pure"),
+    ):
+        with pytest.raises(ValueError, match="continuation"):
+            PortfolioSweep(changed).run(
+                lambda _: pytest.fail("foreign continuation must fail before evaluation"),
+                continuation=first.next_cursor,
+            )
+
+    portfolio.excluded_pairs.append(("a", "c"))
+    with pytest.raises(ValueError, match="basis mismatch"):
+        PortfolioSweep(config).run(
+            lambda _: pytest.fail("changed policy must fail before evaluation"),
+            continuation=first.next_cursor,
+        )
+
+
+def test_unknown_combination_is_not_an_exclusion_or_a_complete_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.ir.loading.portfolio import PortfolioCombinationAssessment
+
+    original = PolicyPortfolio.assess_combination
+
+    def assess(self: PolicyPortfolio, active: set[str]) -> PortfolioCombinationAssessment:
+        if active == {"a", "b"}:
+            return PortfolioCombinationAssessment("not_established", "shared_resource_unknown")
+        return original(self, active)
+
+    monkeypatch.setattr(PolicyPortfolio, "assess_combination", assess)
+    report = PortfolioSweep(PortfolioSweepConfig(portfolio=_portfolio())).run(_sweep_evaluator)
+    assert report.coverage == "open_selected_space"
+    assert report.coverage_reasons == ("portfolio_combination_feasibility_unknown",)
+    assert report.unresolved_combinations == (("a|b", "shared_resource_unknown"),)
+    assert {row.combination.combination_key for row in report.all_results} == {"a", "a|c"}
+    with pytest.raises(PortfolioSearchUnsupportedError):
+        PortfolioSearchSpace(_portfolio()).enumerate_combinations()
+
+
+def test_controller_rejects_changed_or_mutated_context_before_next_evaluation() -> None:
+    controller = SearchController(
+        config=SearchConfig(
+            stopping=MaxIterations(1), objective=CompositeObjective([_NoopObjective()])
+        ),
+        candidate_generator=_NoopGenerator(),
+        stage_a_evaluator=lambda candidate, context: (0.0, True),
+        stage_b_evaluator=lambda candidate, context: {},
+    )
+    calls: list[int] = []
+
+    def evaluate(combo: PortfolioCombination, context: dict[str, Any]) -> float:
+        calls.append(context["budget"]["limit"])
+        return float(len(combo.active_policy_ids))
+
+    first = controller.run_portfolio_search(
+        portfolio=_portfolio(),
+        evaluator=evaluate,
+        max_evaluations=1,
+        evaluation_basis="same-caller-label",
+        evaluation_execution="caller_asserted_pure",
+        initial_context={"budget": {"limit": 10}},
+    )
+    assert first.report.next_cursor is not None and calls == [10]
+    with pytest.raises(ValueError, match="basis mismatch"):
+        controller.run_portfolio_search(
+            portfolio=_portfolio(),
+            evaluator=evaluate,
+            max_evaluations=1,
+            evaluation_basis="same-caller-label",
+            evaluation_execution="caller_asserted_pure",
+            initial_context={"budget": {"limit": 11}},
+            continuation=first.report.next_cursor,
+        )
+    assert calls == [10]
+
+    def mutate(combo: PortfolioCombination, context: dict[str, Any]) -> float:
+        del combo
+        calls.append(context["budget"]["limit"])
+        context["budget"]["limit"] = 12
+        return 0.0
+
+    with pytest.raises(ValueError, match="basis changed"):
+        controller.run_portfolio_search(
+            portfolio=_portfolio(),
+            evaluator=mutate,
+            evaluation_basis="same-caller-label",
+            evaluation_execution="caller_asserted_pure",
+            initial_context={"budget": {"limit": 10}},
+        )
+    assert calls == [10, 10]
+
+
+def test_grid_mutation_during_evaluation_refuses_partial_results() -> None:
+    grid = {"a.rate": [1, 2]}
+    sweep = PortfolioSweep(
+        PortfolioSweepConfig(portfolio=_portfolio(), parameter_grid=grid, evaluation_basis="v1")
+    )
+
+    def mutate(combination: PortfolioCombination) -> PortfolioEvaluationResult:
+        grid["a.rate"].append(3)
+        return _sweep_evaluator(combination)
+
+    with pytest.raises(ValueError, match="basis changed"):
+        sweep.run(mutate)
+
+
+def test_duplicate_mutated_roster_is_rejected_before_evaluation() -> None:
+    portfolio = _portfolio()
+    portfolio.policies.append(portfolio.policies[0])
+    calls: list[PortfolioCombination] = []
+    with pytest.raises(ValueError, match="definition is invalid"):
+        PortfolioSweep(PortfolioSweepConfig(portfolio=portfolio)).run(
+            lambda combination: calls.append(combination)
+        )
+    assert calls == []
+
+
+def test_unresolved_twenty_one_references_do_not_claim_an_empty_search() -> None:
+    portfolio = PolicyPortfolio(
+        portfolio_id="referenced",
+        policy_refs=[f"sha256:{index:064x}" for index in range(21)],
+    )
+    report = PortfolioSweep(PortfolioSweepConfig(portfolio=portfolio)).run(
+        lambda _: pytest.fail("an unresolved reference cannot be evaluated")
+    )
+    assert report.coverage == "open_selected_space"
+    assert report.coverage_reasons == ("portfolio_policy_references_unresolved",)
+    assert report.best_result is None
+    controller = SearchController(
+        config=SearchConfig(
+            stopping=MaxIterations(1), objective=CompositeObjective([_NoopObjective()])
+        ),
+        candidate_generator=_NoopGenerator(),
+        stage_a_evaluator=lambda candidate, context: (0.0, True),
+        stage_b_evaluator=lambda candidate, context: {},
+    )
+    calls: list[PortfolioCombination] = []
+    with pytest.raises(PortfolioSearchUnsupportedError) as refusal:
+        controller.run_portfolio_search(
+            portfolio=portfolio,
+            evaluator=lambda combination, context: calls.append(combination),
+        )
+    assert refusal.value.reasons == ("portfolio_policy_references_unresolved",)
+    assert calls == []
+
+
+def test_controller_persists_and_resumes_complete_pages_in_real_cas(tmp_path: Path) -> None:
+    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.scientist.methods.search.portfolio import (
+        read_portfolio_sweep_page,
+        save_portfolio_sweep_page,
+    )
+
+    controller = SearchController(
+        config=SearchConfig(
+            stopping=MaxIterations(1),
+            objective=CompositeObjective([_NoopObjective()]),
+        ),
+        candidate_generator=_NoopGenerator(),
+        stage_a_evaluator=lambda candidate, context: (0.0, True),
+        stage_b_evaluator=lambda candidate, context: {},
+    )
+    portfolio = PolicyPortfolio(
+        portfolio_id="persisted_six",
+        policies=[PolicySpec(policy_id=f"p{i}") for i in range(6)],
+    )
+    location = tmp_path / "cas"
+    store = FileSystemCAS(location)
+    seen: set[frozenset[str]] = set()
+
+    def evaluate(combination: PortfolioCombination, context: dict[str, Any]) -> float:
+        del context
+        assert combination.active_policy_ids not in seen
+        seen.add(combination.active_policy_ids)
+        return float(len(combination.active_policy_ids))
+
+    saved_pages = []
+    ref = None
+    while True:
+        results = controller.run_portfolio_search(
+            portfolio=portfolio,
+            evaluator=evaluate,
+            max_evaluations=7,
+            enumeration_limit=9,
+            evaluation_basis="persisted-model-and-score-v1",
+            evaluation_execution="caller_asserted_pure",
+            checkpoint_store=store,
+            continuation_ref=ref,
+            checkpoint_read_limits=_portfolio_read_limits(),
+        )
+        ref = results.checkpoint_ref
+        assert ref is not None and ref.manifest_profile_sha256 is not None
+        saved_pages.append(ref)
+        if results.report.next_cursor is None:
+            break
+
+    reopened = FileSystemCAS(location)
+    reports = [
+        read_portfolio_sweep_page(reopened, page_ref, limits=_portfolio_read_limits())
+        for page_ref in saved_pages
+    ]
+    assert all(report.coverage == "open_selected_space" for report in reports)
+    assert all("coverage_not_recorded" in report.coverage_reasons for report in reports)
+    merged = PortfolioSweep(
+        PortfolioSweepConfig(
+            portfolio=portfolio,
+            max_combinations=7,
+            enumeration_limit=9,
+            evaluation_basis="persisted-model-and-score-v1",
+            evaluation_execution="caller_asserted_pure",
+        )
+    ).reconcile_pages(reports)
+    assert len(seen) == merged.reported_evaluation_count == 64
+    assert merged.total_evaluations == merged.verified_evaluation_count == 0
+    assert merged.coverage == "open_selected_space"
+    assert merged.enumeration_coverage == "complete_selected_space"
+    assert merged.evaluation_authority == "not_established"
+    assert merged.best_result is None
+    assert merged.candidate_best_result is not None
+    assert merged.candidate_best_result.objective_value == 6
+    page_refs: list[weakref.ReferenceType[PortfolioSweepReport]] = []
+
+    def stream_pages():
+        for page_ref in saved_pages:
+            page = read_portfolio_sweep_page(reopened, page_ref, limits=_portfolio_read_limits())
+            page_refs.append(weakref.ref(page))
+            yield page
+
+    compact = PortfolioSweep(
+        PortfolioSweepConfig(
+            portfolio=portfolio,
+            max_combinations=7,
+            enumeration_limit=9,
+            evaluation_basis="persisted-model-and-score-v1",
+            evaluation_execution="caller_asserted_pure",
+        )
+    ).reconcile_pages(stream_pages(), retain_results=False)
+    gc.collect()
+    assert all(page_ref() is None for page_ref in page_refs)
+    assert compact.total_evaluations == compact.verified_evaluation_count == 0
+    assert compact.reported_evaluation_count == 64 and not compact.details_retained
+    assert compact.all_results == compact.parameter_variant_counts == ()
+    assert compact.enumeration_coverage == "complete_selected_space"
+    assert compact.candidate_best_result is not None
+    assert compact.candidate_best_result.objective_value == 6
+    with pytest.raises(ValueError, match="all page details"):
+        save_portfolio_sweep_page(reopened, compact)
+    with pytest.raises(ValueError, match="exact selected manifest"):
+        read_portfolio_sweep_page(
+            reopened,
+            saved_pages[0].model_copy(update={"manifest_profile_sha256": None}),
+            limits=_portfolio_read_limits(),
+        )
+    with pytest.raises(ValueError):
+        read_portfolio_sweep_page(
+            reopened,
+            saved_pages[0],
+            limits=CoreJsonReadLimits(
+                max_bytes=16, max_depth=64, max_elements=20_000, max_manifest_bytes=128 * 1024
+            ),
+        )
+    with pytest.raises(ValueError, match="basis or sequence mismatch"):
+        PortfolioSweep(
+            PortfolioSweepConfig(
+                portfolio=portfolio,
+                enumeration_limit=9,
+                evaluation_basis="persisted-model-and-score-v1",
+                evaluation_execution="caller_asserted_pure",
+            )
+        ).reconcile_pages([reports[0], *reports[2:]])
+    truncated = replace(reports[0], all_results=reports[0].all_results[:-1])
+    truncated_ref = save_portfolio_sweep_page(reopened, truncated)
+    bad_page = read_portfolio_sweep_page(reopened, truncated_ref, limits=_portfolio_read_limits())
+    with pytest.raises(ValueError, match="evaluation cells mismatch"):
+        PortfolioSweep(
+            PortfolioSweepConfig(
+                portfolio=portfolio,
+                enumeration_limit=9,
+                evaluation_basis="persisted-model-and-score-v1",
+                evaluation_execution="caller_asserted_pure",
+            )
+        ).reconcile_pages([bad_page, *reports[1:]])
+    forged = replace(
+        reports[0],
+        coverage="complete_selected_space",
+        coverage_reasons=(),
+        inspected_subsets=0,
+        all_results=(),
+        next_cursor=None,
+    )
+    forged_ref = save_portfolio_sweep_page(reopened, forged)
+    forged_read = read_portfolio_sweep_page(reopened, forged_ref, limits=_portfolio_read_limits())
+    assert forged_read.coverage == "open_selected_space"
+    assert "coverage_not_recorded" in forged_read.coverage_reasons
+    blob, _ = reopened._paths(saved_pages[0].artifact_id)
+    original = blob.read_bytes()
+    blob.write_bytes(original + b" ")
+    with pytest.raises(ValueError):
+        read_portfolio_sweep_page(reopened, saved_pages[0], limits=_portfolio_read_limits())
+
+
+def test_checkpoint_failure_preserves_result_and_never_auto_retries() -> None:
+    from polisyos.scientist.methods.search.portfolio import PortfolioCheckpointWriteError
+
+    class BrokenStore:
+        def put_json(self, *args: object, **kwargs: object) -> None:
+            raise OSError("unavailable")
+
+    controller = SearchController(
+        config=SearchConfig(
+            stopping=MaxIterations(1),
+            objective=CompositeObjective([_NoopObjective()]),
+        ),
+        candidate_generator=_NoopGenerator(),
+        stage_a_evaluator=lambda candidate, context: (0.0, True),
+        stage_b_evaluator=lambda candidate, context: {},
+    )
+    calls: list[PortfolioCombination] = []
+
+    def evaluate(combination: PortfolioCombination, context: dict[str, Any]) -> float:
+        del context
+        calls.append(combination)
+        return 7.0
+
+    with pytest.raises(PortfolioCheckpointWriteError) as failure:
+        controller.run_portfolio_search(
+            portfolio=_portfolio(),
+            evaluator=evaluate,
+            max_evaluations=1,
+            evaluation_basis="model-v1",
+            evaluation_execution="caller_asserted_pure",
+            checkpoint_store=BrokenStore(),  # type: ignore[arg-type]
+        )
+    assert len(calls) == 1
+    assert failure.value.report.total_evaluations == 1
+    assert failure.value.report.best_result is not None
+    assert failure.value.report.best_result.objective_value == 7.0
+
+
+def test_crash_before_page_commit_refuses_unclassified_retry(tmp_path: Path) -> None:
+    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.scientist.methods.search.portfolio import (
+        read_portfolio_sweep_page,
+        save_portfolio_sweep_page,
+    )
+
+    store = FileSystemCAS(tmp_path / "cas")
+    config = PortfolioSweepConfig(
+        portfolio=_portfolio(),
+        max_combinations=1,
+        enumeration_limit=20,
+        evaluation_basis="basis-v1",
+        evaluation_execution="caller_asserted_pure",
+    )
+    first = PortfolioSweep(config).run(_sweep_evaluator)
+    ref = save_portfolio_sweep_page(store, first)
+    assert first.next_cursor is not None
+    marker = tmp_path / "attempts"
+    script = """
+import os, sys
+from pathlib import Path
+from polisyos.core.artifacts.canonical_profile import CoreJsonReadLimits
+from polisyos.core.artifacts.manifest import ArtifactRef
+from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.ir.governance.policy_spec import PolicySpec
+from polisyos.ir.loading.portfolio import PolicyPortfolio
+from polisyos.scientist.methods.search.portfolio import PortfolioSweep, PortfolioSweepConfig, read_portfolio_sweep_page
+store = FileSystemCAS(Path(sys.argv[1]))
+ref = ArtifactRef.model_validate_json(sys.argv[2])
+limits = CoreJsonReadLimits(max_bytes=131072, max_depth=64, max_elements=20000, max_manifest_bytes=131072)
+prior = read_portfolio_sweep_page(store, ref, limits=limits)
+portfolio = PolicyPortfolio(portfolio_id="portfolio_a", policies=[PolicySpec(policy_id=k) for k in ("a", "b", "c")], required_policies=["a"], excluded_pairs=[("b", "c")], max_active_policies=2)
+config = PortfolioSweepConfig(portfolio=portfolio, max_combinations=1, enumeration_limit=20, evaluation_basis="basis-v1", evaluation_execution="caller_asserted_pure")
+def crash(combination):
+    with Path(sys.argv[3]).open("a") as output:
+        output.write(combination.combination_key + "\\n")
+        output.flush()
+        os.fsync(output.fileno())
+    os._exit(42)
+PortfolioSweep(config).run(crash, continuation=prior.next_cursor)
+"""
+    child = subprocess.run(
+        [
+            sys.executable,
+            "-IB",
+            "-c",
+            script,
+            str(tmp_path / "cas"),
+            ref.model_dump_json(),
+            str(marker),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert child.returncode == 42, child.stderr
+    assert marker.read_text().splitlines() == ["a|b"]
+    prior = read_portfolio_sweep_page(
+        FileSystemCAS(tmp_path / "cas"), ref, limits=_portfolio_read_limits()
+    )
+    retry_calls: list[PortfolioCombination] = []
+    unknown = PortfolioSweepConfig(
+        portfolio=_portfolio(), max_combinations=1, evaluation_basis="basis-v1"
+    )
+    with pytest.raises(ValueError, match="caller-asserted pure"):
+        PortfolioSweep(unknown).run(
+            lambda combination: retry_calls.append(combination), continuation=prior.next_cursor
+        )
+    assert retry_calls == []
+    assert marker.read_text().splitlines() == ["a|b"]

@@ -7,14 +7,23 @@ import hashlib
 import json
 import math
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from functools import wraps
+from itertools import chain
+from typing import Any, Concatenate, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from polisyos.core.artifacts import ArtifactRef
+from polisyos.core.contracts import resolve_limit
+from polisyos.ir import (
+    ProblemFrameCapacity,
+    default_problem_frame_capacity,
+    problem_frame_capacity_scope,
+)
 from polisyos.ir.governance.policy_spec import PolicySearchLevel
 from polisyos.ir.kernel.values import CountValue, DurationValue, MoneyValue, RateValue
 from polisyos.scientist.methods.search.contracts import (
@@ -98,21 +107,66 @@ from polisyos.scientist.policy_design.translator import (
 )
 
 
+class HierarchicalSearchCapacity(BaseModel):
+    """Operational ceilings selected by the search owner for one execution."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    profile_id: str = Field(min_length=1)
+    version: str = Field(min_length=1)
+    max_structure_candidates: int = Field(default=64, ge=1)
+    max_parameter_iterations: int = Field(default=200, ge=1)
+    max_narrative_top_k: int = Field(default=10, ge=1)
+    max_hybrid_seeds: int = Field(default=10, ge=0)
+
+
+_DEFAULT_SEARCH_CAPACITY = HierarchicalSearchCapacity(profile_id="legacy", version="1.0")
+
+
 class HierarchicalSearchConfig(BaseModel):
     """Controls the breadth, LLM budget, and seed policy of the structure-to-narrative search loop."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
-    max_structure_candidates: int = Field(default=8, ge=1, le=64)
-    max_parameter_iterations: int = Field(default=12, ge=1, le=200)
-    narrative_top_k: int = Field(default=3, ge=1, le=10)
+    max_structure_candidates: int = Field(default=8, ge=1)
+    max_parameter_iterations: int = Field(default=12, ge=1)
+    narrative_top_k: int = Field(default=3, ge=1)
     enable_hybrid_seeds: bool = True
-    max_hybrid_seeds: int = Field(default=2, ge=0, le=10)
+    max_hybrid_seeds: int = Field(default=2, ge=0)
     llm_model_name: str = "gpt-5.4"
     llm_provider_hint: str | None = None
     random_seed: int = Field(default=42, ge=0)
     require_explicit_parameter_bounds: bool = True
     allow_legacy_shadow_inferred_bounds: bool = False
+
+    @model_validator(mode="after")
+    def _check_selected_capacity(self, info: ValidationInfo) -> HierarchicalSearchConfig:
+        capacity = (
+            info.context.get("hierarchical_search_capacity")
+            if isinstance(info.context, dict)
+            else None
+        )
+        if capacity is None:
+            capacity = _DEFAULT_SEARCH_CAPACITY
+        if not isinstance(capacity, HierarchicalSearchCapacity):
+            raise ValueError("hierarchical search requires a selected capacity profile")
+        for field, maximum, unit in (
+            ("max_structure_candidates", capacity.max_structure_candidates, "tasks"),
+            ("max_parameter_iterations", capacity.max_parameter_iterations, "iterations"),
+            ("narrative_top_k", capacity.max_narrative_top_k, "tasks"),
+            ("max_hybrid_seeds", capacity.max_hybrid_seeds, "tasks"),
+        ):
+            requested = getattr(self, field)
+            decision = resolve_limit(
+                operation=f"policy_design.{field}",
+                unit=unit,
+                constraints={"selected_profile": maximum},
+                requested=requested,
+                profile_version=capacity.version,
+            )
+            if decision.effective != requested:
+                raise ValueError(f"{field} exceeds selected search capacity")
+        return self
 
 
 def policy_program_fingerprint(candidate: PolicyCandidateSchema) -> str:
@@ -268,6 +322,28 @@ class StructureCandidate(BaseModel):
         }
 
 
+class DeferredStructureCandidate(BaseModel):
+    """A generated structure omitted from the current bounded search."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    candidate: StructureCandidate
+    reason: Literal["structure_budget_exceeded", "admission_record_budget_exceeded"]
+    assessment: Literal["not_assessed", "assessed"]
+
+
+class StructureCandidateSelection(list[StructureCandidate]):
+    """List-compatible selected structures with the omitted candidates retained."""
+
+    def __init__(
+        self,
+        selected: list[StructureCandidate],
+        deferred: list[DeferredStructureCandidate],
+    ) -> None:
+        super().__init__(selected)
+        self.deferred = tuple(deferred)
+
+
 def _proposal_context(context: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any]:
     """Give each stage its own binding to the materialized parameter proposal."""
     return {
@@ -299,6 +375,7 @@ def _canonicalize_structure_candidates(
     *,
     max_candidates: int,
     assess: Callable[[StructureCandidate], StructureCandidate] | None = None,
+    deferred: list[DeferredStructureCandidate] | None = None,
 ) -> list[StructureCandidate]:
     """Collapse executable aliases while preserving their candidate identities."""
     keys = _checked_structure_keys(candidates)
@@ -307,6 +384,14 @@ def _canonicalize_structure_candidates(
     representatives: dict[tuple[str, str], int] = {}
     for candidate, key in zip(candidates, keys, strict=True):
         if len(representatives) >= max_candidates and key not in representatives:
+            if deferred is not None:
+                deferred.append(
+                    DeferredStructureCandidate(
+                        candidate=candidate,
+                        reason="structure_budget_exceeded",
+                        assessment="not_assessed",
+                    )
+                )
             continue
         if assess is not None:
             candidate = assess(candidate)
@@ -343,6 +428,16 @@ def _canonicalize_structure_candidates(
         if len(retained) >= max_candidates:
             break
         retained.add(index)
+    if deferred is not None:
+        deferred.extend(
+            DeferredStructureCandidate(
+                candidate=candidate,
+                reason="admission_record_budget_exceeded",
+                assessment="assessed" if assess is not None else "not_assessed",
+            )
+            for index, candidate in enumerate(canonical)
+            if index not in retained
+        )
     return [canonical[index] for index in sorted(retained)]
 
 
@@ -432,8 +527,17 @@ class HierarchicalSearchState(BaseModel):
         extra="forbid", arbitrary_types_allowed=True, validate_assignment=True
     )
 
+    schema_version: Literal["1.0", "1.1"] = "1.0"
     current_level: PolicySearchLevel = PolicySearchLevel.STRUCTURE
+    selected_search_capacity: HierarchicalSearchCapacity | None = None
+    selected_problem_frame_capacity: ProblemFrameCapacity | None = None
+    applied_search_config: dict[str, Any] | None = None
     structure_candidates: list[StructureCandidate] = Field(default_factory=list)
+    deferred_structure_candidates: list[DeferredStructureCandidate] = Field(default_factory=list)
+    pending_parameter_structure_ids: list[str] = Field(default_factory=list)
+    pending_narrative_candidate_hashes: list[str] = Field(default_factory=list)
+    narrative_scope: Literal["not_requested", "limited", "all_supplied"] = "not_requested"
+    structure_coverage: Literal["open_candidate_space"] = "open_candidate_space"
     parameter_search_results: dict[str, SearchResult] = Field(default_factory=dict)
     narrative_variants: list[NarrativeVariant] = Field(default_factory=list)
     lessons_created: list[LessonCard] = Field(default_factory=list)
@@ -444,9 +548,48 @@ class HierarchicalSearchState(BaseModel):
         _checked_structure_keys(items)
         return items
 
-    def verify_structure_bindings(self) -> None:
+    def verify_structure_bindings(
+        self,
+        *,
+        search_capacity: HierarchicalSearchCapacity | None = None,
+        problem_frame_capacity: ProblemFrameCapacity | None = None,
+        search_config: HierarchicalSearchConfig | None = None,
+    ) -> None:
         """Recheck mutable search inputs before recording or selecting results."""
+        expected_search = search_capacity or _DEFAULT_SEARCH_CAPACITY
+        expected_frame = problem_frame_capacity or default_problem_frame_capacity()
+        saved = (
+            self.selected_search_capacity,
+            self.selected_problem_frame_capacity,
+            self.applied_search_config,
+        )
+        if self.schema_version == "1.1":
+            if any(item is None for item in saved):
+                raise ValueError("hierarchical search selected capacity record is incomplete")
+            if self.selected_search_capacity != expected_search:
+                raise ValueError("hierarchical search capacity profile mismatch")
+            if self.selected_problem_frame_capacity != expected_frame:
+                raise ValueError("hierarchical search frame profile mismatch")
+            applied_config = HierarchicalSearchConfig.model_validate(
+                self.applied_search_config,
+                context={"hierarchical_search_capacity": expected_search},
+            )
+            if search_config is not None and applied_config != search_config:
+                raise ValueError("hierarchical search config mismatch")
+        elif any(item is not None for item in saved):
+            raise ValueError("legacy hierarchical search has unexpected capacity fields")
+        elif search_config is not None:
+            raise ValueError("legacy hierarchical search config is not established")
         _checked_structure_keys(self.structure_candidates)
+        for item in [
+            *self.structure_candidates,
+            *(item.candidate for item in self.deferred_structure_candidates),
+        ]:
+            item._checked_identity()
+            PolicyCandidateSchema.model_validate(
+                item.candidate.model_dump(mode="python"),
+                context=_frame_validation_context(expected_frame),
+            )
         accepted = {
             item.structure_id: item
             for item in self.structure_candidates
@@ -558,6 +701,46 @@ class PolicyParameterCodec:
         return output
 
 
+def _frame_validation_context(
+    capacity: ProblemFrameCapacity | None,
+) -> dict[str, ProblemFrameCapacity] | None:
+    """Carry only the caller-selected capacity to nested frame validation."""
+    return {"problem_frame_capacity": capacity} if capacity is not None else None
+
+
+_SELECTED_SEARCH_FRAME: ContextVar[tuple[object, ProblemFrameCapacity] | None] = ContextVar(
+    "policy_design_search_frame_capacity", default=None
+)
+
+
+def _selected_search_frame() -> ProblemFrameCapacity | None:
+    active = _SELECTED_SEARCH_FRAME.get()
+    return active[1] if active is not None else None
+
+
+def _with_frame_capacity[**P, R](
+    method: Callable[Concatenate[HierarchicalSearchCoordinator, P], R],
+) -> Callable[Concatenate[HierarchicalSearchCoordinator, P], R]:
+    """Carry a selected capacity through nested runtime readers for one call."""
+
+    @wraps(method)
+    def wrapped(self: HierarchicalSearchCoordinator, *args: P.args, **kwargs: P.kwargs) -> R:
+        active = _SELECTED_SEARCH_FRAME.get()
+        capacity = (
+            active[1]
+            if active is not None and active[0] is self
+            else self._problem_frame_capacity or default_problem_frame_capacity()
+        )
+        with problem_frame_capacity_scope(capacity):
+            token = _SELECTED_SEARCH_FRAME.set((self, capacity))
+            try:
+                return method(self, *args, **kwargs)
+            finally:
+                _SELECTED_SEARCH_FRAME.reset(token)
+
+    return wrapped
+
+
 class HierarchicalSearchCoordinator:
     """Additive structure -> parameter -> narrative policy search."""
 
@@ -571,6 +754,8 @@ class HierarchicalSearchCoordinator:
         translator_compliance: TranslatorCompliancePass | None = None,
         constraint_critic: ConstraintCritic | None = None,
         config: HierarchicalSearchConfig | None = None,
+        problem_frame_capacity: ProblemFrameCapacity | None = None,
+        search_capacity: HierarchicalSearchCapacity | None = None,
     ) -> None:
         self._pareto_registry = pareto_registry
         self._source_store = source_store
@@ -578,14 +763,36 @@ class HierarchicalSearchCoordinator:
         self._translator_worker = translator_worker or PolicyTranslatorWorker()
         self._translator_compliance = translator_compliance or TranslatorCompliancePass()
         self._constraint_critic = constraint_critic or ConstraintCritic()
-        self._config = config or HierarchicalSearchConfig()
+        if search_capacity is not None and not isinstance(
+            search_capacity, HierarchicalSearchCapacity
+        ):
+            raise TypeError("search capacity must be a selected HierarchicalSearchCapacity")
+        self._search_capacity = (
+            HierarchicalSearchCapacity.model_validate(search_capacity.model_dump(mode="python"))
+            if search_capacity is not None
+            else _DEFAULT_SEARCH_CAPACITY
+        )
+        self._config = HierarchicalSearchConfig.model_validate(
+            (config or HierarchicalSearchConfig()).model_dump(mode="python"),
+            context={"hierarchical_search_capacity": self._search_capacity},
+        )
+        if problem_frame_capacity is not None and not isinstance(
+            problem_frame_capacity, ProblemFrameCapacity
+        ):
+            raise TypeError("problem frame capacity must be a trusted ProblemFrameCapacity")
+        self._problem_frame_capacity = (
+            ProblemFrameCapacity.model_validate(problem_frame_capacity.model_dump(mode="python"))
+            if problem_frame_capacity is not None
+            else None
+        )
 
+    @_with_frame_capacity
     def generate_structure_candidates(
         self,
         candidate: PolicyCandidateSchema,
         *,
         structure_validator: Callable[[PolicyCandidateSchema], bool] | None = None,
-    ) -> list[StructureCandidate]:
+    ) -> StructureCandidateSelection:
         seeds: list[StructureCandidate] = []
         base_family = str(candidate.metadata.get("policy_family") or candidate.candidate_id)
         base_candidate = self._with_policy_family(candidate, base_family)
@@ -661,7 +868,8 @@ class HierarchicalSearchCoordinator:
                 }
             )
             variant_candidate = PolicyCandidateSchema.model_validate(
-                variant_candidate.model_dump(mode="python")
+                variant_candidate.model_dump(mode="python"),
+                context=_frame_validation_context(_selected_search_frame()),
             )
             seeds.append(
                 StructureCandidate(
@@ -701,12 +909,16 @@ class HierarchicalSearchCoordinator:
                 seed = seed.model_copy(update={"mutation_hints": critique.mutation_hints})
             return seed
 
-        return _canonicalize_structure_candidates(
+        deferred: list[DeferredStructureCandidate] = []
+        selected = _canonicalize_structure_candidates(
             seeds,
             max_candidates=self._config.max_structure_candidates,
             assess=assess,
+            deferred=deferred,
         )
+        return StructureCandidateSelection(selected, deferred)
 
+    @_with_frame_capacity
     def build_parameter_search_spec(self, candidate: PolicyCandidateSchema) -> ParameterSearchSpec:
         parameter_specs = {
             parameter.param_id: parameter
@@ -883,6 +1095,7 @@ class HierarchicalSearchCoordinator:
             constraint_extractors=constraint_extractors,
         )
 
+    @_with_frame_capacity
     def run_parameter_search(
         self,
         structure: StructureCandidate,
@@ -954,6 +1167,7 @@ class HierarchicalSearchCoordinator:
             stage_b_evaluator=stage_b_evaluator,
             constraint_critic=self._constraint_critic,
             source_store=self._source_store,
+            problem_frame_capacity=_selected_search_frame(),
         )
         initial_evaluations.extend(transfer_initials)
         result = _run_blueprint_parameter_search(
@@ -1020,6 +1234,7 @@ class HierarchicalSearchCoordinator:
             ).project_view(ParetoView.GLOBAL_FEASIBLE)
         return result
 
+    @_with_frame_capacity
     def run_narrative_search(
         self,
         bundles: list[tuple[str, TranslatorInputBundle]],
@@ -1054,6 +1269,7 @@ class HierarchicalSearchCoordinator:
         variants.sort(key=lambda item: item.score, reverse=True)
         return variants
 
+    @_with_frame_capacity
     def run(
         self,
         candidate: PolicyCandidateSchema,
@@ -1077,15 +1293,24 @@ class HierarchicalSearchCoordinator:
             context=initial_context or {},
             run_id=loop_id,
         )
-        state = HierarchicalSearchState(current_level=PolicySearchLevel.STRUCTURE)
+        state = HierarchicalSearchState(
+            schema_version="1.1",
+            current_level=PolicySearchLevel.STRUCTURE,
+            selected_search_capacity=self._search_capacity,
+            selected_problem_frame_capacity=_selected_search_frame(),
+            applied_search_config=self._config.model_dump(mode="python"),
+        )
         structures = self.generate_structure_candidates(
             candidate,
             structure_validator=structure_validator,
         )
         state.structure_candidates = structures
+        state.deferred_structure_candidates = list(structures.deferred)
         state.lessons_created.extend(self._record_rejection_lessons(structures, loop_id))
 
         accepted = [item for item in structures if item.accepted]
+        if stage_b_evaluator is None:
+            state.pending_parameter_structure_ids = [item.structure_id for item in accepted]
         if stage_b_evaluator is not None:
             state.current_level = PolicySearchLevel.PARAMETER
             for structure in accepted:
@@ -1118,8 +1343,15 @@ class HierarchicalSearchCoordinator:
                 bundle = narrative_input_builder(structure, result)
                 structure._checked_identity()
                 if bundle is None:
+                    state.pending_narrative_candidate_hashes.append(structure.candidate_hash)
                     continue
                 bundles.append((structure.candidate_hash, bundle))
+            state.pending_narrative_candidate_hashes.extend(
+                candidate_hash for candidate_hash, _ in bundles[self._config.narrative_top_k :]
+            )
+            state.narrative_scope = (
+                "limited" if state.pending_narrative_candidate_hashes else "all_supplied"
+            )
             state.narrative_variants = self.run_narrative_search(bundles)
 
         shared_frontier: list[dict[str, Any]] = []
@@ -1131,7 +1363,11 @@ class HierarchicalSearchCoordinator:
             pareto_projection = self._pareto_registry.get_snapshot(
                 loop_id, transfer_context=transfer_context
             ).project_view(ParetoView.GLOBAL_FEASIBLE)
-        state.verify_structure_bindings()
+        state.verify_structure_bindings(
+            search_capacity=self._search_capacity,
+            problem_frame_capacity=_selected_search_frame(),
+            search_config=self._config,
+        )
         return HierarchicalSearchResult(
             state=state,
             shared_frontier=shared_frontier,
@@ -1201,7 +1437,9 @@ class HierarchicalSearchCoordinator:
                     and proposal.strategy_context.policy_schema
                     else entry.seed_payload
                 )
-                seeded_candidate = PolicyCandidateSchema.model_validate(source)
+                seeded_candidate = PolicyCandidateSchema.model_validate(
+                    source, context=_frame_validation_context(_selected_search_frame())
+                )
             except Exception:
                 continue
             seeded_candidate = seeded_candidate.model_copy(
@@ -1292,15 +1530,18 @@ class HierarchicalSearchCoordinator:
     ) -> PolicyCandidateSchema | None:
         bundle = candidate.trinity_bundle
         known_metric_ids = {signal.metric_id for signal in candidate.monitoring_plan}
-        metric_id = None
+        metric_id = next(
+            (
+                item.metric_id
+                for item in chain(bundle.problem_frame.kpis, bundle.problem_frame.objectives)
+                if item.metric_id not in known_metric_ids
+            ),
+            None,
+        )
         intervention_id = None
-        if bundle.problem_frame.kpis:
-            metric_id = bundle.problem_frame.kpis[0].metric_id
-        elif bundle.problem_frame.objectives:
-            metric_id = bundle.problem_frame.objectives[0].metric_id
         if bundle.policy_spec.interventions:
             intervention_id = bundle.policy_spec.interventions[0].intervention_id
-        if metric_id is None or metric_id in known_metric_ids:
+        if metric_id is None:
             return None
         monitoring_signal = MonitoringSignalSpec(
             monitoring_id=f"monitor_hybrid_{candidate.candidate_id}",
@@ -1858,6 +2099,7 @@ def _reevaluate_candidate_only_transfer_seeds(
     stage_b_evaluator: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]],
     constraint_critic: ConstraintCritic,
     source_store: Any | None = None,
+    problem_frame_capacity: ProblemFrameCapacity | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], int, int]:
     """Turn exact-space V5 rows into policy candidates, never into policy scores."""
     from polisyos.scientist.methods.autotune.models import BayesianSourceProfile
@@ -1963,7 +2205,9 @@ def _reevaluate_candidate_only_transfer_seeds(
                 template=spec.candidate.as_search_payload(),
             )
             candidate_payload.pop("candidate_hash", None)
-            policy_candidate = PolicyCandidateSchema.model_validate(candidate_payload)
+            policy_candidate = PolicyCandidateSchema.model_validate(
+                candidate_payload, context=_frame_validation_context(problem_frame_capacity)
+            )
         except (TypeError, ValueError):
             reject("source_parameters_do_not_form_policy_candidate")
             continue

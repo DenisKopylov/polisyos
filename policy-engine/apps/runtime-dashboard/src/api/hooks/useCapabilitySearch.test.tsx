@@ -16,6 +16,7 @@ import {
   readAuthSessionGeneration,
   setAuthAccessToken,
 } from "@/app/auth/authSession";
+import { capabilityDiscoveryResponseSchema } from "@/api/validators";
 import { API_BASE_URL } from "@/shared/lib/constants";
 import { queryKeys } from "@/api/queryKeys";
 import { createQueryHookHarness } from "@/test/queryHook";
@@ -88,6 +89,126 @@ const response = {
     valid_until: null,
   },
 };
+
+function responseWithCapabilityPostures(
+  discoveryFields: Record<string, unknown> = {},
+  executionFields: Record<string, unknown> = {},
+): unknown {
+  const time = {
+    freshness: "current",
+    observed_at: "2026-08-26T00:00:00Z",
+    valid_from: "2026-08-26T00:00:00Z",
+    valid_until: null,
+  };
+  return {
+    ...response,
+    results: [
+      {
+        authoritative_for: ["candidate discovery"],
+        authority_purpose: "capability_discovery",
+        authority_result: {
+          authority_purpose: "capability_discovery",
+          producer_ref: "runtime:authority",
+          provenance_refs: ["provenance:authority"],
+          reason_codes: ["bridge_missing"],
+          state: "bridge_missing",
+          time,
+        },
+        capability_ref: "capability:fixture",
+        content_digest: "sha256:fixture",
+        description: "Fixture capability",
+        discovery_result: {
+          producer_ref: "runtime:discovery",
+          provenance_refs: ["provenance:discovery"],
+          reason_codes: [],
+          state: "discoverable",
+          time,
+          ...discoveryFields,
+        },
+        execution_result: {
+          producer_ref: "runtime:execution",
+          provenance_refs: ["provenance:execution"],
+          reason_codes: ["not_established"],
+          state: "not_established",
+          time,
+          ...executionFields,
+        },
+        label: "Fixture capability",
+        may_not_use_for: [],
+        provenance_refs: ["provenance:capability"],
+        resource_kind: "legal_norm",
+        rule_version: "policyos.test.v1",
+        schema_version: "policyos.capability_discovery.v1",
+        time,
+      },
+    ],
+  };
+}
+
+describe("capability discovery posture response validation", () => {
+  it("accepts absent, nullable, and valid provider digests", () => {
+    const validDigest = `sha256:${"a".repeat(64)}`;
+
+    expect(
+      capabilityDiscoveryResponseSchema.safeParse(
+        responseWithCapabilityPostures(),
+      ).success,
+    ).toBe(true);
+    expect(
+      capabilityDiscoveryResponseSchema.safeParse(
+        responseWithCapabilityPostures(
+          { provider_result_digest: null },
+          { discovery_provider_result_digest: null },
+        ),
+      ).success,
+    ).toBe(true);
+    expect(
+      capabilityDiscoveryResponseSchema.safeParse(
+        responseWithCapabilityPostures(
+          { provider_result_digest: validDigest },
+          { discovery_provider_result_digest: validDigest },
+        ),
+      ).success,
+    ).toBe(true);
+  });
+
+  it("rejects malformed and cross-posture provider digest fields", () => {
+    const invalidDigest = "sha256:invalid";
+
+    expect(
+      capabilityDiscoveryResponseSchema.safeParse(
+        responseWithCapabilityPostures({
+          provider_result_digest: invalidDigest,
+        }),
+      ).success,
+    ).toBe(false);
+    expect(
+      capabilityDiscoveryResponseSchema.safeParse(
+        responseWithCapabilityPostures(
+          {},
+          { discovery_provider_result_digest: invalidDigest },
+        ),
+      ).success,
+    ).toBe(false);
+    expect(
+      capabilityDiscoveryResponseSchema.safeParse(
+        responseWithCapabilityPostures({
+          discovery_provider_result_digest: `sha256:${"a".repeat(64)}`,
+        }),
+      ).success,
+    ).toBe(false);
+    expect(
+      capabilityDiscoveryResponseSchema.safeParse(
+        responseWithCapabilityPostures(
+          {},
+          {
+            provider_result_digest: `sha256:${"a".repeat(64)}`,
+          },
+        ),
+      ).success,
+    ).toBe(false);
+  });
+});
 
 describe("capability search hook", () => {
   afterEach(() => {

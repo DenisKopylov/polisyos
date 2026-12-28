@@ -7972,6 +7972,11 @@ const capabilityDiscoveryPostureSchema = z
     freshness_ref: z.string().nullable().optional(),
     producer_ref: z.string(),
     provenance_refs: z.array(z.string()),
+    provider_result_digest: z
+      .string()
+      .regex(/^sha256:[0-9a-f]{64}$/)
+      .nullable()
+      .optional(),
     reason_codes: z.array(z.string()),
     snapshot_ref: z.string().nullable().optional(),
     state: z.enum([
@@ -7992,6 +7997,11 @@ const capabilityDiscoveryPostureSchema = z
 const capabilityExecutionPostureSchema = z
   .object({
     conformance_ref: z.string().nullable().optional(),
+    discovery_provider_result_digest: z
+      .string()
+      .regex(/^sha256:[0-9a-f]{64}$/)
+      .nullable()
+      .optional(),
     operation_ref: z.string().nullable().optional(),
     policy_ref: z.string().nullable().optional(),
     producer_ref: z.string(),

@@ -287,14 +287,30 @@ def build_recorded_file_fetch_owner(
     with_catalog_profile=False,
     publish_current_catalog: bool = False,
     catalog_updated_at: datetime | None = None,
+    catalog_update_frequency: str | None = None,
+    catalog_observation_rows: list[dict[str, Any]] | None = None,
+    catalog_coverage: Any | None = None,
+    catalog_variables: list[str] | None = None,
+    catalog_license: str | None = None,
 ):
     """Use the real FileTabularConnector and exact catalog binding for custody tests.
 
     With publication enabled, the maintained producer writes a real current
     Catalog containing these rows and this profile. The default transport
-    fixture scopes the profile to executor configuration.
+    fixture scopes the profile to executor configuration. A synthetic
+    ``catalog_update_frequency`` is only a declared test-corpus cadence; it
+    does not establish that the source is current.
     """
+    if catalog_update_frequency is not None and (
+        not isinstance(catalog_update_frequency, str)
+        or not catalog_update_frequency.strip()
+        or catalog_update_frequency != catalog_update_frequency.strip()
+    ):
+        raise ValueError("recorded_file_fixture_update_frequency_invalid")
+
     from polisyos.data_forge.domains.catalog.knowledge.types import (
+        DatasetAccess,
+        DatasetCoverage,
         DatasetRecord,
         DistributionRecord,
     )
@@ -307,9 +323,27 @@ def build_recorded_file_fetch_owner(
 
     tmp_path.mkdir(parents=True, exist_ok=True)
     csv_path = tmp_path / "recorded.csv"
-    frame = pd.DataFrame(
-        {"row_id": [f"r-{i}" for i in range(12)], "value": [i + 0.5 for i in range(12)]}
-    )
+    if catalog_observation_rows is None:
+        if any(
+            value is not None for value in (catalog_coverage, catalog_variables, catalog_license)
+        ):
+            raise ValueError("recorded_file_fixture_catalog_metadata_requires_observation_rows")
+        frame = pd.DataFrame(
+            {"row_id": [f"r-{i}" for i in range(12)], "value": [i + 0.5 for i in range(12)]}
+        )
+    else:
+        if (
+            not catalog_observation_rows
+            or not isinstance(catalog_coverage, DatasetCoverage)
+            or not catalog_variables
+            or not isinstance(catalog_license, str)
+            or not catalog_license.strip()
+            or catalog_license != catalog_license.strip()
+            or any(not isinstance(row, dict) or not row for row in catalog_observation_rows)
+            or any(not isinstance(name, str) or not name.strip() for name in catalog_variables)
+        ):
+            raise ValueError("recorded_file_fixture_catalog_observation_contract_invalid")
+        frame = pd.DataFrame(catalog_observation_rows)
     frame.to_csv(csv_path, index=False)
     catalog_locator = (
         Path(catalog_source_locator)
@@ -361,6 +395,10 @@ def build_recorded_file_fetch_owner(
             source="recorded_file",
             source_dataset_id=name,
             polisyos_metrics=["metric.test"],
+            variables=list(catalog_variables or ()),
+            update_frequency=catalog_update_frequency or "",
+            coverage=catalog_coverage or DatasetCoverage(),
+            access=DatasetAccess(license=catalog_license or ""),
             execution_tier="transport_ready",
             distributions=[
                 DistributionRecord(

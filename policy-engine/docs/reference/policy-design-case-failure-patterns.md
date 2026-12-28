@@ -975,6 +975,20 @@ return to the running state to simulate revocation. A second completion can test
 of uniqueness. It cannot establish withdrawal by the issuing institution. Check the
 specific reason at each consumer and verify that the operation under test ran.
 
+### P02/P05/P33 · A reader refuses after a planner has already written
+
+**Diagnostic question.** Can an acquisition controller persist a report in a foreign
+store or call an unsupported writer before the route reader checks its evidence?
+A direct replay can miss both failures. A temporary source repository in a test
+can also mask the absence of a job-owned store.
+
+**Repair.** Establish the selected writer and its profile readback capability
+before persisting the first report. Check the job owner's store identity at that
+point. Run the controller with valid, missing, unsupported and foreign stores.
+Check the exact cause, absence of foreign writes, absence of a receipt and absence
+of a second simulation on refusals. For the valid case reopen both job contexts,
+check the numerical result separately and retain the original grounding limits.
+
 ### P06/P07/P12 · Saving a request changes the selected input
 
 **Diagnostic question.** Can each accepted input be serialized, reopened, and used by

@@ -80,6 +80,7 @@ from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetSt
 REPO_ROOT = Path(os.environ.get("POLISYOS_TEST_REPO_ROOT", Path(__file__).resolve().parents[3]))
 _ACQ01_ROUTE_STORE_UNSPECIFIED = object()
 _ACQ01_ROUTE_VALUE_PORT_UNSPECIFIED = object()
+_ACQ01_ROUTE_EXECUTION_BINDING_UNSPECIFIED = object()
 
 
 class _RecordingN5Controller(n5_horizon.JointSimulationHorizonController):
@@ -551,14 +552,17 @@ def test_n7_empty_report_short_circuits_after_real_family_compile(
     selected_binding = _contract_testing_measurement_root_binding(tmp_path)
     controller = GenerationCycleController(
         repo_root=tmp_path,
+        artifact_store=FileSystemCAS(tmp_path / "empty-report-cas"),
         measurement_root_execution_binding=selected_binding,
         authority_scope="contract_testing",
     )
-    problem = _problem()
+    problem = _problem(
+        runtime_hints={"n7_world_snapshot": {"world_ref": "fixture://acq-01/empty-report"}}
+    )
     acquisition_request = {"required_data_families": ("unresolved_family",)}
 
     # The actual compiler keeps this requested family as a data requirement.
-    # The empty result below is a separate, explicit short-circuit fixture.
+    # Compile a separate empty declaration below with its own persisted input binding.
     actual_specs, actual_resolutions = controller._n7_data_requirement_basis(
         problem,
         acquisition_request=acquisition_request,
@@ -574,40 +578,20 @@ def test_n7_empty_report_short_circuits_after_real_family_compile(
     assert actual_specs[0].required_data_families == ("unresolved_family",)
     assert actual_resolutions == ()
 
-    empty_compiler_resolvers: list[object | None] = []
-    empty_reports: list[DataRequirementCompilationReport] = []
-
-    class _EmptyCompiler:
-        def __init__(self, *, capability_resolver: object | None = None) -> None:
-            empty_compiler_resolvers.append(capability_resolver)
-
-        def compile_for_scenario(
-            self, _scenario: Mapping[str, Any]
-        ) -> DataRequirementCompilationReport:
-            report = _empty_data_requirement_compilation_report(run_id="acq01-empty-report")
-            empty_reports.append(report)
-            return report
-
-    monkeypatch.setattr(generation_cycle_module, "DataRequirementCompiler", _EmptyCompiler)
+    empty_request = {"required_data_families": ()}
     empty_specs, empty_resolutions = controller._n7_data_requirement_basis(
         problem,
-        acquisition_request=acquisition_request,
+        acquisition_request=empty_request,
     )
-    assert empty_compiler_resolvers == [None]
-    assert len(empty_reports) == 1
-    assert empty_reports[0].capability_resolution_schema_version == (
+    assert actual_compiler_resolvers == [None, None]
+    assert len(actual_reports) == 2
+    assert actual_reports[1].input_content_hash != actual_report.input_content_hash
+    assert actual_reports[1].capability_resolution_schema_version == (
         CAPABILITY_REQUIREMENT_RESOLUTION_SCHEMA_VERSION
     )
-    assert empty_reports[0].capability_requirement_resolutions == ()
+    assert actual_reports[1].capability_requirement_resolutions == ()
     assert empty_specs == ()
     assert empty_resolutions == ()
-
-    monkeypatch.setattr(
-        controller,
-        "_n7_world_snapshot",
-        lambda *_args, **_kwargs: object(),
-    )
-    monkeypatch.setattr(controller, "_n7_owner_gateway", lambda *_args: object())
 
     def _unexpected_closed_loop(**_kwargs: object) -> object:
         raise AssertionError("empty specs and resolutions must not mint an acquisition receipt")
@@ -620,14 +604,13 @@ def test_n7_empty_report_short_circuits_after_real_family_compile(
     cycle = SimpleNamespace(
         terminal_kind="acquisition_required",
         cycle_index=0,
-        revision_request=SimpleNamespace(
-            strategy_payload={"acquisition_request": acquisition_request}
-        ),
+        revision_request=SimpleNamespace(strategy_payload={"acquisition_request": empty_request}),
     )
 
     assert controller._run_n7_acquisition_if_requested(problem, cycle=cycle) is None
-    assert empty_compiler_resolvers == [None, None]
-    assert len(empty_reports) == 2
+    assert actual_compiler_resolvers == [None, None, None]
+    assert len(actual_reports) == 3
+    assert actual_reports[2].specs == actual_reports[2].capability_requirement_resolutions == ()
 
 
 class _FixtureGenerationPort:
@@ -978,6 +961,165 @@ def _compiled_data_requirement_spec(
     if len(matches) != 1:
         raise AssertionError("controlled_compiler_family_must_resolve_to_one_spec")
     return matches[0]
+
+
+def _fixture_controller_reentry_case(
+    tmp_path: Path,
+    *,
+    owner_binding_mode: Literal["valid", "foreign_hash", "foreign_target_slots"] = "valid",
+) -> Any:
+    """Build a compiled, owner-backed controller route through actual N5."""
+
+    from polisyos.runtime.quality.acquisition_planner import grounding_coverage_requirement_gap
+
+    problem = _problem(
+        problem_id=f"acq_01_controller_reentry_{owner_binding_mode}",
+        runtime_hints={
+            "joint_simulation_resource": "method_registry_estimator",
+            "joint_simulation_budget_ref": "budget://acq-01/controller-reentry",
+            "joint_simulation_horizon": {"start": 0, "end": 1, "step": 1},
+            "joint_simulation_baseline_state": {"firm_survival": 1.0},
+            "joint_simulation_variable_map": {"firm_survival": "stock:0"},
+            "joint_simulation_engine_plan": {
+                "method_fqn": "simulation.system_dynamics.stock_flow@1.0.0",
+                "system_dynamics_state": {
+                    "initial_stocks": [1.0, 0.0],
+                    "flow_matrix": [[0.0, 0.1], [0.0, 0.0]],
+                    "exogenous_inflows": [0.0, 0.0],
+                },
+                "system_dynamics_params": {"dt": 1.0},
+            },
+        },
+    )
+    registry = _fixture_world_registry(include_candidate_l2=True)
+    selected_entry_hashes = tuple(
+        entry.entry_content_hash for entry in registry.entries if entry.layer is SubstrateLayer.L2
+    )
+    if len(selected_entry_hashes) != 1:
+        raise AssertionError("fixture_controller_reentry_requires_one_l2_entry")
+    world = generation_cycle_module._build_boundary_world_model_record(
+        repo_root=REPO_ROOT,
+        problem=problem,
+        outcome="firm_survival",
+        policy_slot_ids=("fixture_panel",),
+        substrate_registry=registry,
+        selected_registry_entry_hashes=selected_entry_hashes,
+    )
+    context = build_cycle_substrate_context(
+        design_problem_ref=gy_content_hash(problem.model_dump(mode="json")),
+        domain=problem.domain,
+        substrate_registry=registry,
+        selected_registry_entry_hashes=selected_entry_hashes,
+        world_model_record=world,
+        intervention_substrate=None,
+        candidate_levers=(),
+        transport_context=None,
+        source_pack_content_hash=None,
+        substrate_input_content_hash=None,
+    )
+    candidate = _fixture_candidate(problem, world_ref=world.world_model_record_id)
+    data_spec = _compiled_data_requirement_spec(problem, family="fixture_panel")
+
+    class _BoundGenerationPort:
+        async def __call__(self, current: DesignProblem, *, cycle_index: int) -> Any:
+            del cycle_index
+            selected = _fixture_candidate(
+                current,
+                world_ref=world.world_model_record_id,
+                candidate_id=candidate.candidate_id,
+            )
+            return SimpleNamespace(
+                status="generated",
+                candidates=(selected,),
+                surrogate_rankings=(
+                    SimpleNamespace(
+                        candidate_id=selected.candidate_id,
+                        score=0.2,
+                        voi_estimate=0.2,
+                    ),
+                ),
+                grounding_dispositions=(),
+            )
+
+    class _BoundGroundingPort:
+        def __call__(
+            self,
+            *,
+            candidate: Any,
+            problem: DesignProblem,
+            cycle_index: int,
+            generation_result: Any | None = None,
+        ) -> CandidateGroundingObservation:
+            del cycle_index, generation_result
+            issue_codes = ("acquire_data:fixture_panel",)
+            report_ref = f"test://{problem.design_problem_id}/grounding-report"
+            requirement = grounding_coverage_requirement_gap(
+                candidate_id=str(candidate.candidate_id),
+                candidate_content_hash=generation_cycle_module._candidate_content_hash(candidate),
+                design_problem_ref=gy_content_hash(problem.model_dump(mode="json")),
+                issue_codes=issue_codes,
+                evidence_refs=(),
+                authority_level=problem.authority_profile.requested_authority_level,
+                grounding_report_ref=report_ref,
+            )
+            return CandidateGroundingObservation(
+                candidate_id=str(candidate.candidate_id),
+                status="grounding_gap",
+                grounding_score=0.1,
+                issue_codes=issue_codes,
+                current_valid=False,
+                report_ref=report_ref,
+                acquisition_requirement=requirement,
+            )
+
+    binding_hash = (
+        candidate.atom.content_hash
+        if owner_binding_mode != "foreign_hash"
+        else "sha256:" + "f" * 64
+    )
+    binding_slots = (
+        ("fixture_panel", "forged_panel")
+        if owner_binding_mode == "foreign_target_slots"
+        else tuple(candidate.atom.target_world_slots)
+    )
+    owner_artifact = _fixture_owner_artifact(
+        data_spec.requirement_id,
+        candidate_content_hash=binding_hash,
+        target_world_slots=binding_slots,
+    )
+    store = FileSystemCAS(tmp_path / "fixture-controller-reentry-cas")
+    n5 = _RecordingN5Controller()
+    simulation = JointSimulationPort(
+        controller=n5,
+        repo_root=tmp_path,
+        cycle_substrate_context=context,
+        artifact_store=store,
+    )
+    controller = GenerationCycleController(
+        generation_port=_BoundGenerationPort(),
+        grounding_port=_BoundGroundingPort(),
+        simulation_port=simulation,
+        value_port=_PendingFixtureValue(),
+        acquisition_owner_gateway=RecordedAcquisitionOwnerGateway(
+            artifacts_by_requirement={data_spec.requirement_id: owner_artifact}
+        ),
+        repo_root=tmp_path,
+        artifact_store=store,
+        cycle_substrate_context=context,
+        measurement_root_execution_binding=_contract_testing_measurement_root_binding(tmp_path),
+        authority_scope="contract_testing",
+    )
+    return SimpleNamespace(
+        problem=problem,
+        candidate=candidate,
+        data_spec=data_spec,
+        context=context,
+        controller=controller,
+        n5=n5,
+        simulation=simulation,
+        store=store,
+        owner_artifact=owner_artifact,
+    )
 
 
 def _acq01_source_requirement_id(problem_id: str) -> str:
@@ -1421,12 +1563,14 @@ def _real_acq01_route(
     compiled_requirement_family: str | None = None,
     world_model_scope: Mapping[str, str] | None = None,
 ) -> Any:
-    """Build one recorded WorldBank route through the existing owners.
+    """Build an exact local-file route or use an already selected served owner.
 
-    This fixture deliberately stops at the owner-produced route payload.  The
-    controller is expected to consume that payload during N7 re-entry; the
-    tests below therefore exercise the missing orchestration bridge rather
-    than minting a synthetic world-model reference in the test itself.
+    This fixture deliberately stops at the owner-produced route payload. The
+    default local route binds ``metric.test`` to its recorded CSV catalog, and
+    ``gdp`` to its recorded WDI catalog. The CSV path installs an explicit
+    test-only source registry entry matching that exact corpus and profile; it
+    does not establish production source currentness. Served-catalog tests
+    supply their selected source owner explicitly.
     """
 
     from polisyos.core.contracts.control import DataNeed, DataResolveRequest
@@ -1463,6 +1607,7 @@ def _real_acq01_route(
         _write_fabric_world_snapshot,
     )
     from tests.unit.fabric.test_retrieval_fetch_custody import (
+        build_recorded_file_fetch_owner,
         build_worldbank_fetch_owner,
     )
 
@@ -1496,36 +1641,198 @@ def _real_acq01_route(
             raise ValueError("acq01_fixture_prior_context_problem_mismatch")
     tmp_path.mkdir(parents=True, exist_ok=True)
     capture_root = tmp_path / "capture"
-    source_owner = (
-        nullcontext(selected_owner)
-        if selected_owner is not None
-        else build_worldbank_fetch_owner(capture_root, artifact_store=artifact_store)
-    )
+    source_owner: Any = nullcontext(selected_owner)
+    if selected_owner is None and (selected_metric or family) == "gdp":
+
+        @contextmanager
+        def direct_worldbank_owner() -> Iterator[Any]:
+            with build_worldbank_fetch_owner(
+                capture_root,
+                artifact_store=artifact_store,
+            ) as owner:
+                yield owner
+
+        source_owner = direct_worldbank_owner()
+    elif selected_owner is None:
+
+        @contextmanager
+        def registered_recorded_file_owner() -> Iterator[Any]:
+            from polisyos.data_forge.domains.catalog.knowledge.types import DatasetCoverage
+            from polisyos.data_forge.domains.catalog.registry import (
+                CatalogSourceRegistryEntry,
+                CatalogSourceRegistrySpec,
+            )
+            from polisyos.data_forge.read_api import catalog as catalog_api
+            from polisyos.fabric.connectors.contracts import (
+                ConnectorSchemaContract,
+                DataSchema,
+                FieldSpec,
+                GeoGranularity,
+                MeasurementObservationRoleMap,
+                SchemaType,
+                SchemaVersion,
+                TimeGranularity,
+                make_schema_id,
+            )
+            from polisyos.fabric.connectors.sources._contracts import (
+                build_builtin_contract_registry,
+            )
+            from polisyos.fabric.connectors.sources.file_tabular import FileTabularConnector
+
+            with build_recorded_file_fetch_owner(
+                capture_root,
+                canonicalize_catalog_source=True,
+                with_catalog_profile=True,
+                catalog_update_frequency="per_test_run",
+                catalog_observation_rows=[
+                    {
+                        "row_id": "acq01-ua-firms-2026",
+                        "country_code": "UA",
+                        "cohort_code": "Firms",
+                        "year": 2026,
+                        "metric_id": family,
+                        "value": 0.5,
+                        "unit": "index",
+                    }
+                ],
+                catalog_coverage=DatasetCoverage(
+                    countries=["UA"],
+                    time_start="2026",
+                    time_end="2026",
+                    granularity="annual",
+                ),
+                catalog_variables=[
+                    "country_code",
+                    "cohort_code",
+                    "year",
+                    "metric_id",
+                    "value",
+                    "unit",
+                ],
+                catalog_license="CC0-1.0",
+            ) as owner:
+                source_registry = CatalogSourceRegistrySpec(
+                    sources=(
+                        CatalogSourceRegistryEntry(
+                            source_id="recorded_file",
+                            family="files",
+                            wave="T",
+                            endpoint=str(owner.csv_path.resolve(strict=True)),
+                            connector_id=owner.plan.connector_id,
+                            profile_id=owner.plan.profile_id,
+                            execution_tier="transport_ready",
+                            run_lane="empirical",
+                            publish_blocking=False,
+                            update_frequency="per_test_run",
+                        ),
+                    )
+                )
+                measurement_contract = ConnectorSchemaContract(
+                    contract_id="fixture.acq01.recorded_file_measurement",
+                    connector_id=FileTabularConnector.connector_id,
+                    dataset_id="*",
+                    schema=DataSchema(
+                        schema_id=make_schema_id(
+                            FileTabularConnector.connector_id, str(owner.csv_path)
+                        ),
+                        version=SchemaVersion(1, 0, 0),
+                        fields=(
+                            FieldSpec(name="row_id", data_type=SchemaType.STRING, nullable=False),
+                            FieldSpec(
+                                name="country_code", data_type=SchemaType.STRING, nullable=False
+                            ),
+                            FieldSpec(
+                                name="cohort_code", data_type=SchemaType.STRING, nullable=False
+                            ),
+                            FieldSpec(name="year", data_type=SchemaType.INT64, nullable=False),
+                            FieldSpec(
+                                name="metric_id", data_type=SchemaType.STRING, nullable=False
+                            ),
+                            FieldSpec(name="value", data_type=SchemaType.FLOAT64, nullable=False),
+                            FieldSpec(name="unit", data_type=SchemaType.STRING, nullable=False),
+                        ),
+                        primary_key=("row_id",),
+                        grain_dims=("country_code", "cohort_code", "year", "metric_id"),
+                        time_dimension="year",
+                        time_granularity=TimeGranularity.ANNUAL,
+                        geo_dimension="country_code",
+                        geo_granularity=GeoGranularity.COUNTRY,
+                        required_completeness=1.0,
+                    ),
+                    measurement_observation_roles=MeasurementObservationRoleMap(
+                        value_field="value",
+                        metric_field="metric_id",
+                        metric_value_source="catalog_metric_id",
+                        geography_code_system="iso3166_alpha2",
+                        population_field="cohort_code",
+                        unit_field="unit",
+                        time_role="observation_time",
+                        period_basis="calendar_year",
+                    ),
+                    min_completeness=1.0,
+                    created_by="fixture.acq01",
+                )
+                contract_registry = build_builtin_contract_registry()
+                contract_registry.register(measurement_contract)
+                providers_registry = owner.providers.registry
+                original_contracts = providers_registry._contract_registry
+                original_validation_mode = providers_registry._contract_validation_mode
+                providers_registry.configure_contracts(contract_registry)
+                try:
+                    with pytest.MonkeyPatch.context() as registry_patch:
+                        registry_patch.setattr(
+                            catalog_api,
+                            "load_catalog_source_registry",
+                            lambda path=None: source_registry,
+                        )
+                        yield owner
+                finally:
+                    providers_registry.configure_contracts(
+                        original_contracts, validation_mode=original_validation_mode
+                    )
+
+        source_owner = registered_recorded_file_owner()
     with source_owner as owner:
         if artifact_store is not None and owner.store is not artifact_store:
             raise ValueError("acq01_fixture_selected_store_mismatch")
         if selected_metric is not None and selected_metric != owner.plan.metric_id:
             raise ValueError("acq01_fixture_selected_metric_mismatch")
-        resolved = owner.service.resolve(
-            DataResolveRequest(
-                data_needs=[getattr(owner, "data_need", DataNeed(metric=owner.plan.metric_id))],
-                mode="fastlane",
-                catalog_run_profile="prod_full",
-            )
-        )
-        plans = list(resolved.fetch_plans)
         if selected_owner is not None:
+            resolved = owner.service.resolve(
+                DataResolveRequest(
+                    data_needs=[getattr(owner, "data_need", DataNeed(metric=owner.plan.metric_id))],
+                    mode="fastlane",
+                    catalog_run_profile="prod_full",
+                )
+            )
+            plans = list(resolved.fetch_plans)
             if len(plans) != 1 or any(
                 getattr(plans[0], name) != getattr(owner.plan, name)
                 for name in ("metric_id", "connector_id", "dataset_id", "profile_id")
             ):
-                raise ValueError("acq01_fixture_selected_plan_mismatch")
+                raise ValueError("acq01_fixture_selected_served_plan_mismatch")
+            plans = [owner.plan]
+        else:
+            expected_owner_metric = selected_metric or family
+            if owner.plan.metric_id != expected_owner_metric:
+                raise ValueError("acq01_fixture_direct_owner_metric_mismatch")
+            direct_binding = owner.graph.bind_fetch_target(
+                metric_id=owner.plan.metric_id,
+                connector_id=owner.plan.connector_id,
+                request_dataset_id=owner.plan.dataset_id,
+                profile_id=owner.plan.profile_id,
+                filters=owner.plan.filters,
+            )
+            if direct_binding is None:
+                raise ValueError("acq01_fixture_direct_plan_not_graph_bound")
             plans = [owner.plan]
         execution = owner.service.execute_fetch_plans(
             plans,
             persist_payload=True,
             allow_fallback=False,
         )
+        if len(execution.previews) != 1:
+            raise ValueError("acq01_fixture_exact_owner_plan_did_not_produce_one_preview")
         preview = execution.previews[0]
         assert preview.fetch_receipt_ref is not None
         assert preview.metric.payload_ref is not None
@@ -2504,12 +2811,18 @@ def _acq01_verified_job_execution(tmp_path: Path, problem: DesignProblem) -> Ite
     tenant_id, cell_id = claims.tenant_id, claims.cell_id
     assert tenant_id is not None and cell_id is not None
     store = FileSystemCAS(tmp_path / "verified-job-cas").for_tenant(tenant_id, cell_id)
-    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
-        service = _build_control_service(
-            tmp_path / "verified-job-service",
-            artifact_store=store,
-            repo_root=REPO_ROOT,
-        )
+    simulation_patch = pytest.MonkeyPatch()
+    simulation_patch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
+    try:
+        with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+            service = _build_control_service(
+                tmp_path / "verified-job-service",
+                artifact_store=store,
+                repo_root=REPO_ROOT,
+            )
+    except BaseException:
+        simulation_patch.undo()
+        raise
     try:
         assert service._artifact_store is store
         request = NaturalLanguageRunRequest(
@@ -2621,7 +2934,10 @@ def _acq01_verified_job_execution(tmp_path: Path, problem: DesignProblem) -> Ite
                         run_id=admission.job.run_id,
                     )
     finally:
-        service.close()
+        try:
+            service.close()
+        finally:
+            simulation_patch.undo()
 
 
 def test_acq01_verified_job_context_owner_reuses_selected_nl_job(
@@ -2689,8 +3005,9 @@ def test_acq01_verified_job_context_owner_reuses_selected_nl_job(
         assert current.scope.cell_id == job.verified_scope.cell_id
 
 
-class _ContextRecordingSimulation:
-    def __init__(self) -> None:
+class _ContextRecordingSimulation(_WorldBoundSimulation):
+    def __init__(self, *, pending_n5: bool = False) -> None:
+        super().__init__(pending_n5=pending_n5)
         self.controller: GenerationCycleController | None = None
         self.observations: list[tuple[Any, str]] = []
 
@@ -2701,17 +3018,9 @@ class _ContextRecordingSimulation:
         problem: DesignProblem,
         cycle_index: int,
     ) -> SimulationPortObservation:
-        del problem, cycle_index
         context = self.controller._cycle_substrate_context if self.controller else None
-        world_ref = str(candidate.atom.world_model_record_ref)
-        self.observations.append((context, world_ref))
-        return SimulationPortObservation(
-            candidate_id=str(candidate.candidate_id),
-            status="joint_simulated",
-            simulation_ref=f"fixture-simulation:{world_ref}",
-            k_world_ref_before=world_ref,
-            k_world_ref_after=world_ref,
-        )
+        self.observations.append((context, str(candidate.atom.world_model_record_ref)))
+        return super().__call__(candidate=candidate, problem=problem, cycle_index=cycle_index)
 
 
 def _build_acq01_real_route_controller(
@@ -2727,6 +3036,7 @@ def _build_acq01_real_route_controller(
     capability_resolver: Any | None = None,
     context_owner: Any | None = None,
     verified_scope: Any | None = None,
+    measurement_root_execution_binding: Any = _ACQ01_ROUTE_EXECUTION_BINDING_UNSPECIFIED,
     revision_policy: generation_cycle_module.RevisionPolicy | None = None,
     proxy_score: float = 0.2,
 ) -> GenerationCycleController:
@@ -2763,6 +3073,14 @@ def _build_acq01_real_route_controller(
     if len(case.data_spec.required_data_families) != 1:
         raise ValueError("acq01_fixture_data_family_must_be_unique")
     family = case.data_spec.required_data_families[0]
+    selected_measurement_root_binding = (
+        route.execution_scope_binding
+        if measurement_root_execution_binding is _ACQ01_ROUTE_EXECUTION_BINDING_UNSPECIFIED
+        and authority_scope == "contract_testing"
+        else None
+        if measurement_root_execution_binding is _ACQ01_ROUTE_EXECUTION_BINDING_UNSPECIFIED
+        else measurement_root_execution_binding
+    )
     controller = GenerationCycleController(
         generation_port=_RouteGenerationPort(),
         revision_policy=revision_policy,
@@ -2779,9 +3097,7 @@ def _build_acq01_real_route_controller(
         ),
         repo_root=repo_root,
         cycle_substrate_context=case.before_context,
-        measurement_root_execution_binding=(
-            route.execution_scope_binding if authority_scope == "contract_testing" else None
-        ),
+        measurement_root_execution_binding=selected_measurement_root_binding,
         candidate_cycle_context_artifact_owner=context_owner,
         candidate_cycle_verified_nl_job_scope=verified_scope,
         authority_scope=authority_scope,
@@ -3359,18 +3675,16 @@ def _assert_n7_world_model_record_semantics(actual: Any, expected: Any) -> None:
     assert actual_created_at >= expected_created_at
 
 
-@pytest.mark.asyncio
-async def test_production_n7_acq01_route_requires_scope_before_route_cas_and_n5(
+def test_production_n7_acq01_route_requires_scope_before_route_cas_and_n5(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A legacy local route receipt cannot select a production world or re-enter N5."""
+    """Separate missing production storage from the isolated scope refusal."""
 
-    case = _real_acq01_inputs(tmp_path, problem_id="acq_01_production_route_limited")
-    with _real_acq01_route(
-        tmp_path,
-        case.problem,
-        candidate_content_hash=case.candidate.atom.content_hash,
-    ) as route:
+    import asyncio
+
+    with _published_macro_context_case(tmp_path, monkeypatch) as (case, route, job):
+        grounding = _Acq01MacroContextGrounding(case=case, route=route)
         simulation = _ContextRecordingSimulation()
         controller = _build_acq01_real_route_controller(
             case=case,
@@ -3378,58 +3692,123 @@ async def test_production_n7_acq01_route_requires_scope_before_route_cas_and_n5(
             simulation=simulation,
             repo_root=tmp_path,
             authority_scope="production",
+            grounding_port=grounding,
+            capability_resolver=case.capability_resolver,
+            context_owner=job.context_owner,
+            verified_scope=job.verified_scope,
         )
-        run = await controller.run(
-            case.problem,
-            budget_state=BudgetState(
-                limits={"run": BudgetLimit(key="run", max_usd=Decimal("5.0"))}
-            ),
-            max_cycles=1,
+        assert controller._n7_runtime_artifact_store() is None
+        assert grounding.compiler_report_binding.compiler_report_ref
+        no_production_store = asyncio.run(
+            controller.run(
+                case.problem,
+                budget_state=BudgetState(
+                    limits={"run": BudgetLimit(key="run", max_usd=Decimal("5.0"))}
+                ),
+                max_cycles=1,
+            )
         )
-
+        assert no_production_store.cycles[0].counterexample.diagnostic.code == (
+            "n6.acquisition.n7_compiler_report_persistence_unavailable"
+        )
+        assert no_production_store.cycles[0].acquisition_receipt is None
         assert len(simulation.observations) == 1
         assert simulation.observations[0][0] is case.before_context
         assert (
             simulation.observations[0][1]
             == case.before_context.world_model_record.world_model_record_id
         )
-        cycle = run.cycles[0]
-        assert cycle.acquisition_receipt is None
-        assert cycle.counterexample.diagnostic.code == (
+
+        # Keep the same real compiler basis and supported store, removing only
+        # the execution binding so the scope gate is observed independently.
+        scope_simulation = _ContextRecordingSimulation()
+        scope_controller = _build_acq01_real_route_controller(
+            case=case,
+            route=route,
+            simulation=scope_simulation,
+            repo_root=tmp_path,
+            grounding_port=grounding,
+            capability_resolver=case.capability_resolver,
+            context_owner=job.context_owner,
+            verified_scope=job.verified_scope,
+            measurement_root_execution_binding=None,
+        )
+        assert scope_controller._n7_runtime_artifact_store() is route.store
+        assert scope_controller._measurement_root_execution_binding is None
+        missing_scope = asyncio.run(
+            scope_controller.run(
+                case.problem,
+                budget_state=BudgetState(
+                    limits={"run": BudgetLimit(key="run", max_usd=Decimal("5.0"))}
+                ),
+                max_cycles=1,
+            )
+        )
+        assert missing_scope.cycles[0].counterexample.diagnostic.code == (
             "n6.acquisition.n7_execution_scope_not_established"
         )
-        assert cycle.terminal_kind == "acquisition_required"
+        assert missing_scope.cycles[0].acquisition_receipt is None
+        assert len(scope_simulation.observations) == 1
+        assert scope_simulation.observations[0][0] is case.before_context
 
 
-@pytest.mark.asyncio
-async def test_n7_acq01_route_context_helper_refuses_production_scope_with_valid_route(
+def test_n7_acq01_route_context_helper_refuses_production_scope_with_valid_route(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The local route cannot rebuild a WMR outside explicit contract testing."""
 
-    case = _real_acq01_inputs(tmp_path, problem_id="acq_01_helper_production_scope")
-    with _real_acq01_route(
-        tmp_path,
-        case.problem,
-        candidate_content_hash=case.candidate.atom.content_hash,
-    ) as route:
-        contract_controller = _build_acq01_real_route_controller(
-            case=case,
-            route=route,
-            simulation=_WorldBoundSimulation(),
-            repo_root=tmp_path,
+    with _published_macro_context_case(tmp_path, monkeypatch) as (case, route, job):
+        from polisyos.runtime.quality.acquisition_planner import run_acquisition_closed_loop
+        from polisyos.runtime.quality.substrate_registry import catalog_serving_source_scope
+
+        grounding = _Acq01MacroContextGrounding(case=case, route=route)
+        with catalog_serving_source_scope(route.catalog_source):
+            replay_controller = _build_acq01_real_route_controller(
+                case=case,
+                route=route,
+                simulation=_WorldBoundSimulation(pending_n5=True),
+                repo_root=tmp_path,
+                grounding_port=grounding,
+                capability_resolver=case.capability_resolver,
+                context_owner=job.context_owner,
+                verified_scope=job.verified_scope,
+            )
+        context_job_ref = replay_controller._persist_resolve_and_bind_cycle_substrate_context(
+            case.before_context,
+            previous_problem=case.problem,
+            problem=case.problem,
         )
-        producer_prior_context = contract_controller._cycle_substrate_context
-        assert producer_prior_context is case.before_context
-        run = await contract_controller.run(
-            case.problem,
-            budget_state=BudgetState(
-                limits={"run": BudgetLimit(key="run", max_usd=Decimal("5.0"))}
+        assert replay_controller._candidate_cycle_context_job_ref == context_job_ref
+        producer_prior_context = replay_controller._cycle_substrate_context
+        assert producer_prior_context.content_hash == case.before_context.content_hash
+
+        world = case.before_context.world_model_record
+        world_snapshot = AcquisitionWorldSnapshot(
+            world_ref=case.before_context.world_model_record_content_hash,
+            world_model_record_ref=case.before_context.world_model_record_content_hash,
+            known_slots=tuple(binding.slot_id for binding in world.policy_slot_map),
+            dependency_index={
+                case.data_spec.required_data_families[0]: (case.candidate.candidate_id,)
+            },
+            substrate_registry=case.before_context.substrate_registry.model_dump(mode="json"),
+        )
+        receipt = run_acquisition_closed_loop(
+            run_id=f"n7-cycle:{case.problem.design_problem_id}:0",
+            acquisition_request={"driver": grounding.issue_code, "cycle_index": 0},
+            data_requirement_specs=(case.data_spec,),
+            capability_requirement_resolutions=(
+                case.compiler_report.capability_requirement_resolutions
             ),
-            max_cycles=1,
+            world_snapshot=world_snapshot,
+            design_problem=case.problem,
+            owner_gateway=RecordedAcquisitionOwnerGateway(
+                artifacts_by_requirement={case.data_spec.requirement_id: route.owner_artifact}
+            ),
+            artifact_store=route.store,
+            requirement_basis_binding=grounding.compiler_report_binding,
         )
-        receipt = AcquisitionReceipt.model_validate(run.acquisition_receipts[0])
-        assert run.synthetic is True
+        assert receipt.status == "completed_no_results"
         route_payload = route.owner_artifact.payload["acq01_route"]
         assert isinstance(route_payload, dict)
         assert any(
@@ -3439,27 +3818,12 @@ async def test_n7_acq01_route_context_helper_refuses_production_scope_with_valid
         assert (
             receipt.grown_world_before_ref == producer_prior_context.world_model_record_content_hash
         )
-        assert contract_controller._cycle_substrate_context is not producer_prior_context
-        with pytest.raises(generation_cycle_module.GenerationCycleError) as stale_replay:
-            contract_controller._rebuild_n7_acq01_route_context(
-                case.problem,
-                acquisition_receipt=receipt,
-                candidate_id=case.candidate.candidate_id,
-                candidate_content_hash=case.candidate.atom.content_hash,
-                target_world_slots=tuple(case.candidate.atom.target_world_slots),
-            )
-        assert stale_replay.value.code == "n7_acq01_registry_binding_invalid"
-
-        # Replay the persisted receipt against the exact immutable context from
-        # which the real N7 producer created its before-ref. The controller
-        # above has already advanced through re-entry and is now a stale reader.
-        replay_controller = _build_acq01_real_route_controller(
-            case=case,
-            route=route,
-            simulation=_WorldBoundSimulation(),
-            repo_root=tmp_path,
+        assert replay_controller._cycle_substrate_context.content_hash == (
+            producer_prior_context.content_hash
         )
-        assert replay_controller._cycle_substrate_context is producer_prior_context
+
+        # No-result receipts do not trigger N6 cycle re-entry. The direct N7
+        # owner receipt still exercises the persisted route consumer below.
         contract_context = replay_controller._rebuild_n7_acq01_route_context(
             case.problem,
             acquisition_receipt=receipt,
@@ -3475,13 +3839,22 @@ async def test_n7_acq01_route_context_helper_refuses_production_scope_with_valid
         from polisyos.core.artifacts.backends.caching_store import CachingArtifactStore
 
         original_store = replay_controller._artifact_store
+        original_context_owner = replay_controller._candidate_cycle_context_artifact_owner
         cache_local = artifacts.FileSystemCAS(tmp_path / "route-cache")
         cached_store = CachingArtifactStore(remote=route.store, local=cache_local)
+        from polisyos.runtime.quality.cycle_substrate import CycleSubstrateContextArtifactOwner
+
+        cached_context_owner = CycleSubstrateContextArtifactOwner(
+            store=cached_store,
+            control_store=original_context_owner._control_store,
+            context_admission_verifier=original_context_owner._context_admission_verifier,
+        )
         assert not isinstance(cached_store, artifacts.FileSystemCAS)
         assert isinstance(cached_store, artifacts.ArtifactStore)
         assert isinstance(cached_store, artifacts.CoreJSONArtifactStore)
         try:
             replay_controller._artifact_store = cached_store
+            replay_controller._candidate_cycle_context_artifact_owner = cached_context_owner
             cached_context = replay_controller._rebuild_n7_acq01_route_context(
                 case.problem,
                 acquisition_receipt=receipt,
@@ -3520,6 +3893,7 @@ async def test_n7_acq01_route_context_helper_refuses_production_scope_with_valid
             assert no_raw_manifest.value.code == "n7_acq01_route_cas_ref_invalid"
         finally:
             replay_controller._artifact_store = original_store
+            replay_controller._candidate_cycle_context_artifact_owner = original_context_owner
             close = getattr(cache_local, "close", None)
             if callable(close):
                 close()
@@ -3608,56 +3982,168 @@ async def test_n7_acq01_route_context_helper_refuses_production_scope_with_valid
             )
 
 
-@pytest.mark.asyncio
-async def test_n7_acq01_real_measurement_root_delta_builds_fresh_wmr(
+def test_n7_acq01_real_measurement_root_delta_builds_fresh_wmr(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A real owner delta must rebind N5 to a content-bound WMR, not S0 URI."""
+    """An unbound job cannot adopt a delta that standalone N5 can compute."""
 
-    case = _real_acq01_inputs(tmp_path, problem_id="acq_01_real_wmr")
-    with _real_acq01_route(
-        tmp_path,
-        case.problem,
-        candidate_content_hash=case.candidate.atom.content_hash,
-    ) as route:
-        simulation = _WorldBoundSimulation()
+    import asyncio
+
+    from polisyos.runtime.quality.substrate_registry import catalog_serving_source_scope
+
+    with (
+        _published_macro_context_case(tmp_path, monkeypatch) as (case, route, job),
+        catalog_serving_source_scope(route.catalog_source),
+    ):
+        grounding = _Acq01MacroContextGrounding(case=case, route=route)
+        simulation = _WorldBoundSimulation(pending_n5=True)
         controller = _build_acq01_real_route_controller(
             case=case,
             route=route,
             simulation=simulation,
-            repo_root=tmp_path,
+            repo_root=route.catalog_source.repo_root,
+            grounding_port=grounding,
+            capability_resolver=case.capability_resolver,
+            context_owner=job.context_owner,
+            verified_scope=job.verified_scope,
         )
-        run = await controller.run(
-            case.problem,
-            budget_state=BudgetState(
-                limits={"run": BudgetLimit(key="run", max_usd=Decimal("5.0"))}
-            ),
-            max_cycles=1,
+        run = asyncio.run(
+            controller.run(
+                case.problem,
+                budget_state=BudgetState(
+                    limits={"run": BudgetLimit(key="run", max_usd=Decimal("5.0"))}
+                ),
+                max_cycles=1,
+            )
         )
 
-        receipt = run.acquisition_receipts[0]
+        receipt_data = run.acquisition_receipts[0]
+        receipt = AcquisitionReceipt.model_validate(receipt_data)
         assert run.synthetic is True
-        _assert_n7_has_no_grounding_result(receipt, cycle=run.cycles[0])
+        _assert_n7_has_no_grounding_result(
+            receipt_data,
+            cycle=run.cycles[0],
+            expected_grounding_status="grounding_gap",
+            expected_cycle_grounding_issue_codes=(grounding.issue_code,),
+        )
         assert route.world_build.data_snapshot_ref == route.data_snapshot_ref
         assert route.world_build.record.simulation_model_ref.data_snapshot_ref == str(
             route.data_snapshot_ref.artifact_id
         )
+        # Without a persisted prior context the controller must refuse this
+        # transition. Exercise the independent numerical consumer below.
+        assert run.terminal_status == "blocked"
+        assert run.blocked_reason == "n7_acq01_prior_context_owner_binding_missing"
+        assert simulation.world_refs == [
+            case.before_context.world_model_record.world_model_record_id
+        ]
+        assert receipt.status == "completed_no_results"
+        assert controller._cycle_substrate_context.content_hash == case.before_context.content_hash
+        grown_context = route.context
+        assert grown_context.content_hash != case.before_context.content_hash
         assert (
-            simulation.world_refs[0] == case.before_context.world_model_record.world_model_record_id
+            grown_context.world_model_record.world_model_record_id
+            == route.world_build.record.world_model_record_id
         )
-        assert simulation.world_refs[-1] in {
-            route.world_build.record.world_model_record_id,
-            route.world_build.record.content_hash,
-        }
-        assert simulation.world_refs[-1] != receipt["grown_world_after_ref"]
+        from polisyos.runtime.quality.generation_cycle import load_joint_simulation_result
+        from polisyos.runtime.quality.intervention_atom_binding import (
+            InterventionAtomBinding,
+            intervention_atom_content_hash,
+        )
+
+        grown_atom = case.candidate.atom.model_copy(
+            update={
+                "world_model_record_ref": grown_context.world_model_record.world_model_record_id
+            }
+        )
+        grown_atom_hash = intervention_atom_content_hash(grown_atom)
+        grown_atom = InterventionAtomBinding.model_validate(
+            grown_atom.model_copy(
+                update={
+                    "atom_id": f"atom_{grown_atom_hash.removeprefix('sha256:')[:16]}",
+                    "content_hash": grown_atom_hash,
+                }
+            ).model_dump(mode="python")
+        )
+        grown_candidate = SimpleNamespace(
+            candidate_id=case.candidate.candidate_id,
+            atom=grown_atom,
+            intervention_atoms=(grown_atom,),
+        )
+        assert grown_atom.content_hash != case.candidate.atom.content_hash
+        post_n7_port = JointSimulationPort(
+            repo_root=tmp_path,
+            artifact_store=route.store,
+            cycle_substrate_context=grown_context,
+        )
+        post_n7_simulation = post_n7_port(
+            candidate=grown_candidate,
+            problem=case.problem,
+            cycle_index=run.cycles[0].cycle_index,
+        )
+        assert post_n7_simulation.status == "joint_simulated"
+        assert post_n7_simulation.simulation_result_ref is not None
+        assert post_n7_simulation.world_model_record is not None
+        assert (
+            post_n7_simulation.world_model_record.content_hash
+            == grown_context.world_model_record.content_hash
+        )
+        persisted = load_joint_simulation_result(
+            post_n7_simulation.simulation_result_ref,
+            store=route.store,
+            expected_world_model_record_content_hash=grown_context.world_model_record.content_hash,
+            expected_atom_ids=(grown_atom.intervention_id,),
+            expected_selected_outcomes=("employment_retention",),
+        )
+        assert (
+            persisted.world_model_record_content_hash
+            == grown_context.world_model_record.content_hash
+        )
+
+        # Losing the persisted snapshot after the owner write prevents the
+        # same route reader from rebuilding a consumer context for N5.
+        lost_record_port = JointSimulationPort(
+            repo_root=tmp_path,
+            artifact_store=route.store,
+            cycle_substrate_context=case.before_context,
+        )
+        lost_record_controller = _build_acq01_real_route_controller(
+            case=case,
+            route=route,
+            simulation=lost_record_port,
+            repo_root=tmp_path,
+            grounding_port=grounding,
+            capability_resolver=case.capability_resolver,
+            context_owner=job.context_owner,
+            verified_scope=job.verified_scope,
+        )
+        route_snapshot_manifest = route.store._manifest_path_for_ref(
+            route.data_snapshot_ref.artifact_id,
+            route.data_snapshot_ref.manifest_profile_sha256,
+        )
+        saved_manifest = route_snapshot_manifest.read_bytes()
+        try:
+            route_snapshot_manifest.unlink()
+            with pytest.raises(generation_cycle_module.GenerationCycleError) as lost_snapshot:
+                lost_record_controller._rebuild_n7_acq01_route_context(
+                    case.problem,
+                    acquisition_receipt=receipt,
+                    candidate_id=case.candidate.candidate_id,
+                    candidate_content_hash=case.candidate.atom.content_hash,
+                    target_world_slots=tuple(case.candidate.atom.target_world_slots),
+                )
+        finally:
+            route_snapshot_manifest.write_bytes(saved_manifest)
+        assert lost_snapshot.value.code == "n7_acq01_route_cas_ref_invalid"
+        assert lost_record_port._candidate_execution_started is False
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "selected_store_kind",
     ["missing", "foreign_store", "unsupported_store"],
 )
-async def test_n7_acq01_route_requires_controller_selected_store(
+def test_n7_acq01_route_requires_controller_selected_store(
     tmp_path: Path,
     selected_store_kind: str,
 ) -> None:
@@ -3686,6 +4172,7 @@ async def test_n7_acq01_route_requires_controller_selected_store(
             if selected_store_kind == "missing"
             else "n7_acq01_route_cas_ref_invalid"
         )
+        receipt = _real_acq01_route_receipt(case=case, route=route)
         controller = _build_acq01_real_route_controller(
             case=case,
             route=route,
@@ -3698,64 +4185,151 @@ async def test_n7_acq01_route_requires_controller_selected_store(
             generation_cycle_module.GenerationCycleError,
             match=expected_error,
         ):
-            await controller.run(
+            controller._rebuild_n7_acq01_route_context(
                 case.problem,
-                budget_state=BudgetState(
-                    limits={"run": BudgetLimit(key="run", max_usd=Decimal("5.0"))}
-                ),
-                max_cycles=1,
+                acquisition_receipt=receipt,
+                candidate_id=case.candidate.candidate_id,
+                candidate_content_hash=case.candidate.atom.content_hash,
+                target_world_slots=tuple(case.candidate.atom.target_world_slots),
             )
 
         assert route.owner_artifact.content_hash == historical_hash  # noqa: S101
 
 
-@pytest.mark.asyncio
-async def test_n7_acq01_reentry_rebuilds_fresh_context_before_n5_and_n7(
-    tmp_path: Path,
-) -> None:
-    """N7 re-entry must replace the shared context before dependent owners run."""
+def _real_acq01_route_receipt(*, case: Any, route: Any) -> AcquisitionReceipt:
+    """Persist a test-owner receipt for the direct N7 route consumer tests."""
 
-    case = _real_acq01_inputs(tmp_path, problem_id="acq_01_real_context")
-    with _real_acq01_route(
-        tmp_path,
-        case.problem,
-        candidate_content_hash=case.candidate.atom.content_hash,
-    ) as route:
-        simulation = _ContextRecordingSimulation()
+    from polisyos.runtime.quality.acquisition_planner import run_acquisition_closed_loop
+
+    world = case.before_context.world_model_record
+    family = case.data_spec.required_data_families[0]
+    world_snapshot = AcquisitionWorldSnapshot(
+        world_ref=case.before_context.world_model_record_content_hash,
+        world_model_record_ref=case.before_context.world_model_record_content_hash,
+        known_slots=tuple(binding.slot_id for binding in world.policy_slot_map),
+        dependency_index={family: (case.candidate.candidate_id,)},
+        substrate_registry=case.before_context.substrate_registry.model_dump(mode="json"),
+    )
+    return run_acquisition_closed_loop(
+        run_id=f"n7-cycle:{case.problem.design_problem_id}:0",
+        acquisition_request={"driver": f"acquire_data:{family}", "cycle_index": 0},
+        data_requirement_specs=(case.data_spec,),
+        world_snapshot=world_snapshot,
+        design_problem=case.problem,
+        owner_gateway=RecordedAcquisitionOwnerGateway(
+            artifacts_by_requirement={case.data_spec.requirement_id: route.owner_artifact}
+        ),
+        artifact_store=route.store,
+    )
+
+
+def _published_macro_route_receipt(*, case: Any, route: Any, grounding: Any) -> AcquisitionReceipt:
+    """Persist a compiler-bound receipt for the published WDI route fixture."""
+
+    from polisyos.runtime.quality.acquisition_planner import run_acquisition_closed_loop
+
+    world = case.before_context.world_model_record
+    family = case.data_spec.required_data_families[0]
+    world_snapshot = AcquisitionWorldSnapshot(
+        world_ref=case.before_context.world_model_record_content_hash,
+        world_model_record_ref=case.before_context.world_model_record_content_hash,
+        known_slots=tuple(binding.slot_id for binding in world.policy_slot_map),
+        dependency_index={family: (case.candidate.candidate_id,)},
+        substrate_registry=case.before_context.substrate_registry.model_dump(mode="json"),
+    )
+    return run_acquisition_closed_loop(
+        run_id=f"n7-cycle:{case.problem.design_problem_id}:0",
+        acquisition_request={"driver": grounding.issue_code, "cycle_index": 0},
+        data_requirement_specs=(case.data_spec,),
+        capability_requirement_resolutions=(
+            case.compiler_report.capability_requirement_resolutions
+        ),
+        world_snapshot=world_snapshot,
+        design_problem=case.problem,
+        owner_gateway=RecordedAcquisitionOwnerGateway(
+            artifacts_by_requirement={case.data_spec.requirement_id: route.owner_artifact}
+        ),
+        artifact_store=route.store,
+        requirement_basis_binding=grounding.compiler_report_binding,
+    )
+
+
+def _published_macro_route_controller(
+    *,
+    case: Any,
+    route: Any,
+    job: Any,
+    simulation: Any,
+    repo_root: Path,
+    grounding: Any,
+) -> GenerationCycleController:
+    """Build a route consumer bound to the exact verified test job and WDI source."""
+
+    from polisyos.runtime.quality.substrate_registry import catalog_serving_source_scope
+
+    with catalog_serving_source_scope(route.catalog_source):
         controller = _build_acq01_real_route_controller(
             case=case,
             route=route,
             simulation=simulation,
-            repo_root=tmp_path,
+            repo_root=repo_root,
+            grounding_port=grounding,
+            capability_resolver=case.capability_resolver,
+            context_owner=job.context_owner,
+            verified_scope=job.verified_scope,
         )
-        run = await controller.run(
+    controller._persist_resolve_and_bind_cycle_substrate_context(
+        case.before_context,
+        previous_problem=case.problem,
+        problem=case.problem,
+    )
+    return controller
+
+
+def test_n7_acq01_route_consumer_rebuilds_fresh_context_for_downstream_n5(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The N7 receipt consumer rebuilds a content-bound WMR for downstream N5."""
+
+    with _published_macro_context_case(tmp_path, monkeypatch) as (case, route, job):
+        grounding = _Acq01MacroContextGrounding(case=case, route=route)
+        controller = _published_macro_route_controller(
+            case=case,
+            route=route,
+            job=job,
+            simulation=_WorldBoundSimulation(),
+            repo_root=tmp_path,
+            grounding=grounding,
+        )
+        receipt = _published_macro_route_receipt(
+            case=case,
+            route=route,
+            grounding=grounding,
+        )
+        after = controller._rebuild_n7_acq01_route_context(
             case.problem,
-            budget_state=BudgetState(
-                limits={"run": BudgetLimit(key="run", max_usd=Decimal("5.0"))}
-            ),
-            max_cycles=1,
+            acquisition_receipt=receipt,
+            candidate_id=case.candidate.candidate_id,
+            candidate_content_hash=case.candidate.atom.content_hash,
+            target_world_slots=tuple(case.candidate.atom.target_world_slots),
         )
 
-        assert len(simulation.observations) == 2
-        before, after = simulation.observations
-        assert before[0] is case.before_context
-        assert after[0] is not None
-        assert after[0] is not case.before_context
+        assert after is not None
+        assert after is not case.before_context
         _assert_n7_world_model_record_semantics(
-            after[0].world_model_record,
+            after.world_model_record,
             route.world_build.record,
         )
-        assert after[0].content_hash != case.before_context.content_hash
+        assert after.content_hash != case.before_context.content_hash
         assert {
             "grounding_authority",
             "transport_authority",
             "promotion_authority",
-        }.issubset(after[0].may_not_use_for)
-        assert after[1] in {
-            route.world_build.record.world_model_record_id,
-            route.world_build.record.content_hash,
-        }
-        assert run.cycles[0].simulation.k_world_ref_before == after[1]
+        }.issubset(after.may_not_use_for)
+        assert after.world_model_record.world_model_record_id == (
+            route.world_build.record.world_model_record_id
+        )
 
 
 @contextmanager
@@ -4074,34 +4648,29 @@ def test_acq01_raw_n5_without_profile_handoff_refuses_before_n7_reentry(
             )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("mutation", ["before_ref", "delta_hash"])
-async def test_n7_acq01_reentry_rejects_tampered_receipt_world_binding(
+def test_n7_acq01_reentry_rejects_tampered_receipt_world_binding(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     mutation: str,
 ) -> None:
     """Receipt world refs and delta hashes remain bound to the revalidated CAS route."""
 
-    case = _real_acq01_inputs(tmp_path, problem_id=f"acq_01_tampered_{mutation}")
-    with _real_acq01_route(
-        tmp_path,
-        case.problem,
-        candidate_content_hash=case.candidate.atom.content_hash,
-    ) as route:
-        controller = _build_acq01_real_route_controller(
+    with _published_macro_context_case(tmp_path, monkeypatch) as (case, route, job):
+        grounding = _Acq01MacroContextGrounding(case=case, route=route)
+        controller = _published_macro_route_controller(
             case=case,
             route=route,
+            job=job,
             simulation=_WorldBoundSimulation(),
             repo_root=tmp_path,
+            grounding=grounding,
         )
-        run = await controller.run(
-            case.problem,
-            budget_state=BudgetState(
-                limits={"run": BudgetLimit(key="run", max_usd=Decimal("5.0"))}
-            ),
-            max_cycles=1,
+        receipt = _published_macro_route_receipt(
+            case=case,
+            route=route,
+            grounding=grounding,
         )
-        receipt = AcquisitionReceipt.model_validate(run.acquisition_receipts[0])
         tampered = receipt.model_copy(
             update={
                 "grown_world_before_ref": (
@@ -4130,33 +4699,27 @@ async def test_n7_acq01_reentry_rejects_tampered_receipt_world_binding(
             )
 
 
-@pytest.mark.asyncio
-async def test_n7_acq01_reentry_rejects_registry_version_content_mismatch(
+def test_n7_acq01_reentry_rejects_registry_version_content_mismatch(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A version string forged over unchanged registry bytes cannot pass N7."""
 
-    case = _real_acq01_inputs(tmp_path, problem_id="acq_01_tampered_version")
-    with _real_acq01_route(
-        tmp_path,
-        case.problem,
-        candidate_content_hash=case.candidate.atom.content_hash,
-    ) as route:
-        controller = _build_acq01_real_route_controller(
+    with _published_macro_context_case(tmp_path, monkeypatch) as (case, route, job):
+        grounding = _Acq01MacroContextGrounding(case=case, route=route)
+        controller = _published_macro_route_controller(
             case=case,
             route=route,
+            job=job,
             simulation=_WorldBoundSimulation(),
             repo_root=tmp_path,
+            grounding=grounding,
         )
-        run = await controller.run(
-            case.problem,
-            budget_state=BudgetState(
-                limits={"run": BudgetLimit(key="run", max_usd=Decimal("5.0"))}
-            ),
-            max_cycles=1,
+        receipt = _published_macro_route_receipt(
+            case=case,
+            route=route,
+            grounding=grounding,
         )
-        receipt = AcquisitionReceipt.model_validate(run.acquisition_receipts[0])
         route_payload = dict(route.owner_artifact.payload)
         route_projection = dict(route_payload["acq01_route"])
         inline_registry = dict(route_projection["registry"])
@@ -4214,9 +4777,9 @@ async def test_n7_acq01_reentry_rejects_registry_version_content_mismatch(
             )
 
 
-@pytest.mark.asyncio
-async def test_n7_acq01_reentry_does_not_dispatch_gateway_source_echo(
+def test_n7_acq01_reentry_does_not_dispatch_gateway_source_echo(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Canonical replay ignores an untrusted same-ID source echo from the gateway.
 
@@ -4232,19 +4795,22 @@ async def test_n7_acq01_reentry_does_not_dispatch_gateway_source_echo(
         resolve_measurement_root_evidence,
     )
 
-    case = _real_acq01_inputs(tmp_path, problem_id="acq_01_tampered_source")
-    with _real_acq01_route(
-        tmp_path,
-        case.problem,
-        candidate_content_hash=case.candidate.atom.content_hash,
-    ) as route:
-        controller = _build_acq01_real_route_controller(
+    with _published_macro_context_case(tmp_path, monkeypatch) as (case, route, job):
+        grounding = _Acq01MacroContextGrounding(case=case, route=route)
+        controller = _published_macro_route_controller(
             case=case,
             route=route,
+            job=job,
             simulation=_WorldBoundSimulation(),
             repo_root=tmp_path,
+            grounding=grounding,
         )
         gateway = controller._acquisition_owner_gateway
+        receipt = _published_macro_route_receipt(
+            case=case,
+            route=route,
+            grounding=grounding,
+        )
         canonical_resolver = resolve_measurement_root_evidence
         invoked = False
 
@@ -4288,17 +4854,34 @@ async def test_n7_acq01_reentry_does_not_dispatch_gateway_source_echo(
             )
             return altered
 
+        def replay() -> Any:
+            context = controller._rebuild_n7_acq01_route_context(
+                case.problem,
+                acquisition_receipt=receipt,
+                candidate_id=case.candidate.candidate_id,
+                candidate_content_hash=case.candidate.atom.content_hash,
+                target_world_slots=tuple(case.candidate.atom.target_world_slots),
+            )
+            assert context is not None
+            return context
+
+        # A canonical replay carries additional measurement restrictions absent
+        # from the raw owner context. Compare two replays of the same receipt.
+        baseline = replay()
         gateway.resolve_measurement_root_evidence = altered_resolver
-        run = await controller.run(
-            case.problem,
-            budget_state=BudgetState(
-                limits={"run": BudgetLimit(key="run", max_usd=Decimal("5.0"))}
-            ),
-            max_cycles=1,
-        )
+        rebuilt = replay()
 
         assert invoked is False
-        _assert_n7_has_no_grounding_result(run.acquisition_receipts[0], cycle=run.cycles[0])
+        assert rebuilt.content_hash == baseline.content_hash
+        _assert_n7_world_model_record_semantics(
+            rebuilt.world_model_record, route.world_build.record
+        )
+        assert set(case.before_context.may_not_use_for).issubset(rebuilt.may_not_use_for)
+        assert {
+            "unverified_measurement_requirement:catalog_quality_score_is_source_asserted",
+            "unverified_measurement_requirement:source_agreement_not_replayed_at_candidate_consumption",
+            "unverified_measurement_requirement:candidate_measurement_authority_not_established",
+        }.issubset(rebuilt.may_not_use_for)
 
 
 def test_n7_acq01_measurement_root_rejects_same_id_altered_source_requirement(
@@ -4380,53 +4963,15 @@ def test_n7_grounding_fails_closed_without_structural_dependency_membership() ->
 
 
 @pytest.mark.asyncio
-async def test_n7_owner_write_reinvokes_simulation_port_without_claiming_grounding(
+async def test_n7_owner_write_without_acq01_route_context_blocks_second_n5(
     tmp_path: Path,
 ) -> None:
-    data_spec = _fixture_data_requirement_spec()
-    registry = _fixture_world_registry()
-    world = AcquisitionWorldSnapshot(
-        world_ref="world://before/acq-01",
-        known_slots=("fixture_panel",),
-        dependency_index={"fixture_panel": ("candidate_fixture_panel",)},
-        design_revalidation_stages={
-            "candidate_fixture_panel": (
-                "identification",
-                "calibration",
-                "value_set",
-                "grounding",
-            )
-        },
-        substrate_registry=registry.model_dump(mode="json"),
-    )
-    problem = _problem(
-        problem_id="acq_01_fixture_reentry",
-        runtime_hints={
-            "n7_data_requirement_specs": (data_spec,),
-            "n7_world_snapshot": world,
-        },
-    )
-    simulation = _WorldBoundSimulation()
-    candidate = _fixture_candidate(problem, world_ref=world.world_ref)
-    controller = GenerationCycleController(
-        generation_port=_FixtureGenerationPort(),
-        grounding_port=_FixtureAcquisitionGrounding(),
-        simulation_port=simulation,
-        value_port=_PendingFixtureValue(),
-        acquisition_owner_gateway=RecordedAcquisitionOwnerGateway(
-            artifacts_by_requirement={
-                data_spec.requirement_id: _fixture_owner_artifact(
-                    data_spec.requirement_id,
-                    candidate_content_hash=candidate.atom.content_hash,
-                )
-            }
-        ),
-        measurement_root_execution_binding=_contract_testing_measurement_root_binding(tmp_path),
-        authority_scope="contract_testing",
-    )
+    """A generic owner write cannot re-enter N5 without a rebuilt route context."""
 
-    run = await controller.run(
-        problem,
+    case = _fixture_controller_reentry_case(tmp_path)
+
+    run = await case.controller.run(
+        case.problem,
         budget_state=BudgetState(limits={"run": BudgetLimit(key="run", max_usd=Decimal("5.0"))}),
         max_cycles=1,
     )
@@ -4434,114 +4979,62 @@ async def test_n7_owner_write_reinvokes_simulation_port_without_claiming_groundi
     assert len(run.acquisition_receipts) == 1
     cycle = run.cycles[0]
     receipt = run.acquisition_receipts[0]
-    _assert_n7_has_no_grounding_result(receipt, cycle=cycle)
-    assert receipt["grown_world_after_ref"] != world.world_ref
+    assert run.blocked_reason == "n7_reentry_current_world_context_unavailable"
+    assert receipt["grown_world_after_ref"] != case.context.world_model_record_content_hash
     assert receipt["world_write_outcomes"][0]["status"] == "written"
-    assert simulation.world_refs == [world.world_ref, receipt["grown_world_after_ref"]]
-    assert run.cycles[0].selected_candidate_content_hash == run.candidate_summaries[0].content_hash
-    assert run.cycles[0].selected_candidate_content_hash != candidate.atom.content_hash
-    assert run.candidate_summaries[0].source_content_hash == candidate.atom.content_hash
-    assert run.cycles[0].simulation.simulation_ref == (
-        f"fixture-simulation:{receipt['grown_world_after_ref']}"
+    assert len(case.n5.requests) == 1
+    assert case.n5.requests[0].world_model_record_ref == (
+        case.context.world_model_record.world_model_record_id
     )
+    assert cycle.simulation.status == "simulation_blocked"
+    assert cycle.grounding.status == "grounding_gap"
+    assert cycle.selected_candidate_content_hash == run.candidate_summaries[0].content_hash
+    assert cycle.selected_candidate_content_hash == case.candidate.atom.content_hash
 
-    # A later overlay restore must project the persisted N4 identity (H0),
-    # not the rebound world-bound occurrence (H1), into source custody.
-    controller._restore_source_run(run)
-    assert controller._source_expected_identities == [
+    # No N7 re-entry occurred, so the original N4 identity remains current.
+    case.controller._restore_source_run(run)
+    assert case.controller._source_expected_identities == [
         (
             run.design_problem_ref,
-            candidate.candidate_id,
-            candidate.atom.content_hash,
+            case.candidate.candidate_id,
+            case.candidate.atom.content_hash,
         )
     ]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "binding_mode",
+    ("binding_mode", "expected_error"),
     [
-        pytest.param("foreign_hash", id="foreign_hash"),
-        pytest.param("foreign_target_slots", id="foreign_target_slots"),
+        pytest.param("foreign_hash", "n7_reentry_candidate_binding_mismatch", id="foreign_hash"),
+        pytest.param(
+            "foreign_target_slots",
+            "n7_reentry_candidate_target_world_slots_mismatch",
+            id="foreign_target_slots",
+        ),
     ],
 )
 async def test_n7_reentry_rejects_semantically_foreign_owner_binding(
     tmp_path: Path,
-    binding_mode: str,
+    binding_mode: Literal["foreign_hash", "foreign_target_slots"],
+    expected_error: str,
 ) -> None:
-    """A same-ID owner artifact cannot rebind a foreign candidate occurrence."""
+    """A real write with an altered occurrence must never trigger a second N5."""
 
-    data_spec = _fixture_data_requirement_spec()
-    registry = _fixture_world_registry()
-    world = AcquisitionWorldSnapshot(
-        world_ref="world://before/acq-01",
-        known_slots=("fixture_panel",),
-        dependency_index={"fixture_panel": ("candidate_fixture_panel",)},
-        design_revalidation_stages={
-            "candidate_fixture_panel": (
-                "identification",
-                "calibration",
-                "value_set",
-                "grounding",
-            )
-        },
-        substrate_registry=registry.model_dump(mode="json"),
-    )
-    problem = _problem(
-        problem_id="acq_01_fixture_binding_rejection",
-        runtime_hints={
-            "n7_data_requirement_specs": (data_spec,),
-            "n7_world_snapshot": world,
-        },
-    )
-    candidate = _fixture_candidate(problem, world_ref=world.world_ref)
-    foreign_hash = (
-        "sha256:" + "f" * 64
-        if candidate.atom.content_hash != "sha256:" + "f" * 64
-        else "sha256:" + "e" * 64
-    )
-    binding_hash = (
-        candidate.atom.content_hash if binding_mode == "foreign_target_slots" else foreign_hash
-    )
-    binding_slots = (
-        ("fixture_panel", "forged_panel")
-        if binding_mode == "foreign_target_slots"
-        else ("fixture_panel",)
-    )
-    expected_error = (
-        "n7_reentry_candidate_target_world_slots_mismatch"
-        if binding_mode == "foreign_target_slots"
-        else "n7_reentry_candidate_binding_mismatch"
-    )
-    controller = GenerationCycleController(
-        generation_port=_FixtureGenerationPort(),
-        grounding_port=_FixtureAcquisitionGrounding(),
-        simulation_port=_WorldBoundSimulation(),
-        value_port=_PendingFixtureValue(),
-        acquisition_owner_gateway=RecordedAcquisitionOwnerGateway(
-            artifacts_by_requirement={
-                data_spec.requirement_id: _fixture_owner_artifact(
-                    data_spec.requirement_id,
-                    candidate_content_hash=binding_hash,
-                    target_world_slots=binding_slots,
-                )
-            }
-        ),
-        measurement_root_execution_binding=_contract_testing_measurement_root_binding(tmp_path),
-        authority_scope="contract_testing",
+    case = _fixture_controller_reentry_case(tmp_path, owner_binding_mode=binding_mode)
+    run = await case.controller.run(
+        case.problem,
+        budget_state=BudgetState(limits={"run": BudgetLimit(key="run", max_usd=Decimal("5.0"))}),
+        max_cycles=1,
     )
 
-    with pytest.raises(
-        generation_cycle_module.GenerationCycleError,
-        match=expected_error,
-    ):
-        await controller.run(
-            problem,
-            budget_state=BudgetState(
-                limits={"run": BudgetLimit(key="run", max_usd=Decimal("5.0"))}
-            ),
-            max_cycles=1,
-        )
+    assert run.terminal_status == "blocked"
+    assert run.blocked_reason == expected_error
+    assert len(run.acquisition_receipts) == 1
+    assert run.acquisition_receipts[0]["world_write_outcomes"][0]["status"] == "written"
+    assert len(case.n5.requests) == 1
+    assert case.controller._cycle_substrate_context.content_hash == case.context.content_hash
+    assert run.cycles[0].selected_candidate_content_hash == case.candidate.atom.content_hash
 
 
 @pytest.mark.asyncio
@@ -4747,57 +5240,40 @@ async def test_n7_acq01_reentry_rejects_self_labeled_grounding_mapping(
 ) -> None:
     """A mapping that labels itself canonical cannot substitute for the owner DTO."""
 
-    case = _real_acq01_inputs(tmp_path, problem_id="acq_01_self_labeled_grounding_mapping")
-    with _real_acq01_route(
-        tmp_path,
+    case = _fixture_controller_reentry_case(tmp_path)
+    invoked: list[bool] = []
+    malformed_present_result = {
+        "type": "AcquisitionGroundingRederivation",
+        "design_id": case.candidate.candidate_id,
+        "source_slots": (),
+        "status": "grounding_unavailable",
+        "grounding_score": 0.0,
+        "report_ref": None,
+        "evidence_refs": (),
+        "issue_codes": (),
+    }
+
+    def return_self_labeled_mapping(*args: Any, **kwargs: Any) -> object:
+        invoked.append(True)
+        return malformed_present_result
+
+    monkeypatch.setattr(
+        generation_cycle_module,
+        "_n7_rederived_grounding_for_candidate",
+        return_self_labeled_mapping,
+    )
+    run = await case.controller.run(
         case.problem,
-        candidate_content_hash=case.candidate.atom.content_hash,
-    ) as route:
-        simulation = _ContextRecordingSimulation()
-        controller = _build_acq01_real_route_controller(
-            case=case,
-            route=route,
-            simulation=simulation,
-            repo_root=tmp_path,
-        )
-        invoked: list[bool] = []
-        malformed_present_result = {
-            "type": "AcquisitionGroundingRederivation",
-            "design_id": case.candidate.candidate_id,
-            "source_slots": (),
-            "status": "grounding_unavailable",
-            "grounding_score": 0.0,
-            "report_ref": None,
-            "evidence_refs": (),
-            "issue_codes": (),
-        }
+        budget_state=BudgetState(limits={"run": BudgetLimit(key="run", max_usd=Decimal("5.0"))}),
+        max_cycles=1,
+    )
 
-        def return_self_labeled_mapping(*args: Any, **kwargs: Any) -> object:
-            invoked.append(True)
-            return malformed_present_result
-
-        monkeypatch.setattr(
-            generation_cycle_module,
-            "_n7_rederived_grounding_for_candidate",
-            return_self_labeled_mapping,
-        )
-        with pytest.raises(
-            generation_cycle_module.GenerationCycleError,
-            match="N7 grounding rederivation is not the canonical owner result",
-        ) as exc_info:
-            await controller.run(
-                case.problem,
-                budget_state=BudgetState(
-                    limits={"run": BudgetLimit(key="run", max_usd=Decimal("5.0"))}
-                ),
-                max_cycles=1,
-            )
-
-        assert exc_info.value.code == "n7_receipt_invalid"
-        assert invoked == [True]
-        # The valid recorded route ran its initial simulation, but the forged
-        # self-label did not trigger a second simulation or cycle re-entry.
-        assert len(simulation.observations) == 1
+    assert run.blocked_reason == "n7_receipt_invalid"
+    assert len(run.acquisition_receipts) == 1
+    assert invoked == [True]
+    # The valid receipt reaches the controller gate after initial N5; the
+    # self-label cannot trigger a second simulation or cycle re-entry.
+    assert len(case.n5.requests) == 1
 
 
 def test_n7_core_json_readers_preserve_base_store_refusal_boundary(

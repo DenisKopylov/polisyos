@@ -15135,7 +15135,7 @@ class GenerationCycleController:
             and self._artifact_store is not repository_store
         ):
             raise GenerationCycleError("n7_runtime_store_identity_mismatch")
-        return self._artifact_store or repository_store
+        return self._artifact_store if self._artifact_store is not None else repository_store
 
     def _plan_n7_model_input_routing(
         self,
@@ -15612,9 +15612,20 @@ class GenerationCycleController:
             if candidate_scope_refusal is not None
             else basis.routing_limitation_code
         )
+        from polisyos.core.artifacts import matches_artifact_store_protocol
+        from polisyos.runtime.quality.cycle_substrate import CycleSubstrateContextArtifactOwner
+
+        # The compiler writes before the route consumer reads its evidence.
+        # Check the selected store and job owner before that first write.
         artifact_store = self._n7_runtime_artifact_store()
-        if artifact_store is None:
+        if not matches_artifact_store_protocol(artifact_store, CoreJSONArtifactStore):
             raise GenerationCycleError("n7_compiler_report_persistence_unavailable")
+        context_owner = self._candidate_cycle_context_artifact_owner
+        if context_owner is not None and (
+            type(context_owner) is not CycleSubstrateContextArtifactOwner
+            or context_owner._store is not artifact_store
+        ):
+            raise GenerationCycleError("n7_runtime_store_identity_mismatch")
         try:
             basis_binding = persist_and_verify_data_requirement_compilation_report(
                 artifact_store,

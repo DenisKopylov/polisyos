@@ -337,6 +337,17 @@ def _cli(
     return PolicyTrajectoryRead.model_validate_json(process.stdout)
 
 
+def _replay_signature(read: PolicyTrajectoryRead) -> dict[str, object]:
+    """Compare replayed evidence while omitting evaluator wall-clock measurements."""
+    payload = read.model_dump(mode="json")
+    run = payload["alternative_comparison"]["run"]
+    run.pop("elapsed_ns")
+    for trial in run["trials"]:
+        trial.pop("duration_ns")
+        trial.pop("completed_ns")
+    return payload
+
+
 def _controlled_history(
     store: FileSystemCAS, baseline: TemporalPolicyBaselineRead, baseline_ref: ArtifactRef
 ) -> TrajectoryHistory:
@@ -679,7 +690,8 @@ def _assert_four_week_capacity(
     # A fresh process must recover the exact ledger selected by each receipt.
     missing = _cli(tmp_path, store, trust_path, partial.result_ref, "week-two-missing")
     complete = _cli(tmp_path, store, trust_path, full.result_ref, "four-weeks-original")
-    assert missing == partial and complete == full
+    assert _replay_signature(missing) == _replay_signature(partial)
+    assert _replay_signature(complete) == _replay_signature(full)
     immediate, staged = complete.plans
     assert len(immediate.calendar) == len(staged.calendar) == 28
     assert immediate.total_available_slots == staged.total_available_slots == 53
@@ -708,6 +720,108 @@ def _assert_four_week_capacity(
     unknown_staged = unknown_staff.plans[1]
     assert unknown_staged.plan_status == "conditional"
     assert "operator_capacity_unestablished" in unknown_staged.limitations
+
+    # Reuse the same real Foundry and trajectory path for the 41-place,
+    # 28-day comparison, with every release on the counter channel.
+    immediate_41, _ = _compile_rollout(
+        store,
+        baseline,
+        "simultaneous_41_places",
+        second_start=0,
+        last_channel="counter",
+        second_channel="counter",
+    )
+    staged_41, _ = _compile_rollout(
+        store,
+        baseline,
+        "second_week_41_places",
+        second_start=7,
+        last_channel="counter",
+        second_channel="counter",
+    )
+
+    def replay_41(*, missing_week: bool) -> PolicyTrajectoryRead:
+        capacity_41 = PolicyDeliveryCapacity(
+            case_id=history.case_id,
+            district=history.scope.district,
+            revision="41-places-28-days",
+            buckets=tuple(
+                DeliveryCapacityBucket(
+                    start_on=_START + timedelta(days=day),
+                    until_on=_START + timedelta(days=day + 1),
+                    channel="counter",
+                    slots={0: 8, 7: 6, 14: 7, 21: 20}.get(day, 0),
+                    operator_minutes_per_delivery=15,
+                )
+                for day in range(28)
+                if not (missing_week and 7 <= day < 14)
+            ),
+        )
+        one_channel_history = history.model_copy(
+            update={
+                "capacity_ref": persist_policy_delivery_capacity(store, capacity_41),
+                "complete_through": _START + timedelta(days=27),
+                "until_on": _START + timedelta(days=28),
+                "cohorts": cohorts,
+                "commitments": (),
+                "maximum_wait_days": 2,
+            }
+        )
+        request = PolicyTrajectoryRequest(
+            history_ref=_sign(
+                store, observer, persist_trajectory_history(store, one_channel_history)
+            ),
+            as_of=_EARLY,
+            initial_id=immediate_41.id,
+            alternatives=(immediate_41, staged_41),
+        )
+        result_ref = execute_policy_trajectory(store, request, trust=trust)
+        return read_policy_trajectory(store, result_ref, trust=trust)
+
+    full_41 = replay_41(missing_week=False)
+    immediate_41_plan, staged_41_plan = full_41.plans
+    assert immediate_41_plan.total_available_slots == staged_41_plan.total_available_slots == 41
+    assert immediate_41_plan.maximum_observed_wait_days == 7
+    assert staged_41_plan.maximum_observed_wait_days == 0
+    assert full_41.selected_id == immediate_41.id
+    comparison = full_41.alternative_comparison
+    assert comparison.action_selection_claim == "none"
+    assert comparison.frontier_ids == (staged_41.id,)
+    assert comparison.native_result_refs == {
+        immediate_41.id: immediate_41_plan.native_result_ref,
+        staged_41.id: staged_41_plan.native_result_ref,
+    }
+    trials = {row.candidate_id: row for row in comparison.run.trials}
+    assert trials[immediate_41.id].status == "infeasible"
+    assert trials[staged_41.id].status == "feasible"
+    assert trials[immediate_41.id].model_values[comparison.model_id]["maximum_queue_wait_days"] == 7
+    assert trials[staged_41.id].model_values[comparison.model_id]["maximum_queue_wait_days"] == 0
+    assert trials[staged_41.id].model_values[comparison.model_id]["completed_by_due_people"] == 21
+
+    incomplete_41 = replay_41(missing_week=True)
+    incomplete_comparison = incomplete_41.alternative_comparison
+    incomplete_trials = {row.candidate_id: row for row in incomplete_comparison.run.trials}
+    assert incomplete_trials[staged_41.id].status == "limited"
+    assert staged_41.id not in incomplete_comparison.frontier_ids
+    assert incomplete_comparison.frontier_ids == ()
+
+    trust_path = tmp_path / "trajectory-comparison-trust.json"
+    trust_path.write_text(trust.model_dump_json(), encoding="utf-8")
+    fresh = _cli(
+        tmp_path,
+        store,
+        trust_path,
+        full_41.result_ref,
+        "four-week-41-place-comparison",
+    )
+    fresh_comparison = fresh.alternative_comparison
+    fresh_trials = {row.candidate_id: row for row in fresh_comparison.run.trials}
+    assert fresh.selected_id == immediate_41.id
+    assert fresh_comparison.frontier_ids == (staged_41.id,)
+    assert fresh_comparison.native_result_refs == comparison.native_result_refs
+    assert {candidate_id: trial.model_values for candidate_id, trial in fresh_trials.items()} == {
+        candidate_id: trial.model_values for candidate_id, trial in trials.items()
+    }
 
 
 def test_shared_operator_capacity_refuses_equal_priority_cut() -> None:
@@ -849,6 +963,8 @@ def test_selected_trajectory_has_a_qualified_future_only_switch(tmp_path: Path) 
     legacy = read_policy_trajectory(store, legacy_ref, trust=legacy_trust)
     legacy_payload = load_core_json_artifact(store, legacy_ref)
     assert legacy.rule_version == "policy-trajectory.v1"
+    assert legacy.alternative_comparison.action_selection_claim == "none"
+    assert set(legacy.alternative_comparison.native_result_refs) == {mass.id, staged.id}
     assert "rule_version" not in legacy_payload
     assert "required_delivery_capacities" not in legacy_payload["request"]
     assert "rule_version" not in legacy_payload["projection"]

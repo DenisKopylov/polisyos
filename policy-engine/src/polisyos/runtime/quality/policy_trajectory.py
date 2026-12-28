@@ -54,7 +54,17 @@ from polisyos.runtime.quality.world_model_record import (
     load_world_model_record,
     world_model_artifact_views,
 )
-from polisyos.scientist.policy_design import CurrentPolicyTrust, PolicySlice
+from polisyos.scientist.policy_design import (
+    CurrentPolicyTrust,
+    FiniteProgramAxis,
+    FiniteProgramBudget,
+    FiniteProgramCandidate,
+    FiniteProgramOutcome,
+    FiniteProgramRun,
+    PolicySlice,
+    frontier_for_trials,
+    run_finite_program_search,
+)
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts import FileSystemCAS, InputRef
@@ -79,6 +89,7 @@ _TRAJECTORY_SCHEMA = SchemaInfo(name=f"polisyos.{_PREFIX}", version="1.1")
 _Name = Annotated[str, Field(min_length=1, max_length=160, pattern=r"\S")]
 _Quantity = Annotated[int, Field(strict=True, ge=0, le=1_000_000_000)]
 _RouteStatus = Literal["feasible", "infeasible", "conditional"]
+_COMPARISON_MODEL_ID = "selected_local_operating_profile"
 
 
 class _Record(BaseModel):
@@ -431,6 +442,71 @@ class _Projection(_Record):
     decision: TrajectoryDecision
 
 
+class TrajectoryAlternativeComparison(_Record):
+    """Pareto comparison of saved plans, separate from the trajectory decision."""
+
+    rule_version: Literal["policy-trajectory-comparison.v1"] = "policy-trajectory-comparison.v1"
+    source_trajectory_ref: ArtifactRef
+    model_id: Literal["selected_local_operating_profile"]
+    axes: tuple[FiniteProgramAxis, ...]
+    run: FiniteProgramRun
+    frontier_ids: tuple[str, ...]
+    dominated_by: dict[str, tuple[str, ...]]
+    native_result_refs: dict[str, SimulationResultRef]
+    evaluation_timing: Literal["not_observed"] = "not_observed"
+    comparison_scope: Literal["verified_plans_same_local_profile"] = (
+        "verified_plans_same_local_profile"
+    )
+    action_selection_claim: Literal["none"] = "none"
+    may_not_use_for: tuple[str, ...] = (
+        "selected_action_or_effective_date",
+        "legal_action_authorization",
+        "publication_authority",
+        "cross_profile_comparison",
+    )
+
+    @model_validator(mode="after")
+    def _replay_comparison(self) -> Self:
+        if (
+            self.source_trajectory_ref.manifest_profile_sha256 is None
+            or not self.axes
+            or len({axis.metric_id for axis in self.axes}) != len(self.axes)
+        ):
+            raise ValueError("trajectory_comparison_axes_invalid")
+        expected_frontier, expected_dominated = frontier_for_trials(
+            self.axes, (self.model_id,), self.run.trials
+        )
+        expected_refs = {
+            row.candidate_id: artifact_ref_identity_key(row.joint_result_ref)
+            for row in self.run.trials
+            if row.joint_result_ref is not None
+        }
+        actual_refs = {
+            candidate_id: artifact_ref_identity_key(ref)
+            for candidate_id, ref in self.native_result_refs.items()
+        }
+        if (
+            self.frontier_ids != expected_frontier
+            or self.dominated_by != expected_dominated
+            or actual_refs != expected_refs
+            or any(
+                row.status != "feasible"
+                for row in self.run.trials
+                if row.candidate_id in self.frontier_ids
+            )
+            or self.run.strategy != "approximation_first"
+            or self.run.elapsed_ns != 0
+            or self.run.scheduled != tuple(sorted(expected_refs))
+            or self.run.cheap_order != tuple(sorted(expected_refs))
+            or self.run.budget.joint_trials != len(expected_refs)
+            or self.run.budget.work_units != len(expected_refs)
+            or self.run.native_stage_b != len(expected_refs)
+            or any(row.duration_ns != 0 or row.completed_ns is not None for row in self.run.trials)
+        ):
+            raise ValueError("trajectory_comparison_replay_mismatch")
+        return self
+
+
 class _VersionedProjection(_Projection):
     """A projection whose persisted rule version identifies its replay semantics."""
 
@@ -468,7 +544,35 @@ class PolicyTrajectoryRead(_Projection):
     ledger_available_at: AwareDatetime
     audited_through: date
     rule_version: Literal["policy-trajectory.v1", "policy-trajectory.v2", "policy-trajectory.v3"]
+    alternative_comparison: TrajectoryAlternativeComparison
     authority_purpose: Literal["local_candidate_trajectory"] = "local_candidate_trajectory"
+
+    @model_validator(mode="after")
+    def _comparison_matches_receipt(self) -> Self:
+        if artifact_ref_identity_key(
+            self.alternative_comparison.source_trajectory_ref
+        ) != artifact_ref_identity_key(self.result_ref):
+            raise ValueError("trajectory_comparison_receipt_mismatch")
+        plans = {plan.strategy_id: plan for plan in self.plans}
+        trials = {trial.candidate_id: trial for trial in self.alternative_comparison.run.trials}
+        if len(plans) != len(self.plans) or trials.keys() != plans.keys():
+            raise ValueError("trajectory_comparison_plan_denominator_mismatch")
+        for strategy_id, plan in plans.items():
+            trial = trials[strategy_id]
+            status, reasons = _trajectory_plan_comparison_status(plan)
+            if (
+                trial.status != status
+                or trial.reasons != reasons
+                or trial.model_values
+                != {self.alternative_comparison.model_id: _trajectory_plan_comparison_values(plan)}
+                or trial.joint_result_ref is None
+                or artifact_ref_identity_key(trial.joint_result_ref)
+                != artifact_ref_identity_key(plan.native_result_ref)
+                or not trial.cache_hit
+                or trial.work_units
+            ):
+                raise ValueError("trajectory_comparison_plan_binding_mismatch")
+        return self
 
     @model_serializer(mode="wrap")
     def _serialize_legacy_projection(
@@ -1657,6 +1761,95 @@ def execute_policy_trajectory(
     return _write(store, receipt, _PREFIX, _receipt_inputs(request, effects))
 
 
+def _trajectory_plan_comparison_values(plan: TrajectoryPlan) -> dict[str, float]:
+    """Project directly recorded queue, timely completion, and cost fields for comparison."""
+    return {
+        "peak_waiting_people": float(max((day.waiting_people for day in plan.calendar), default=0)),
+        "maximum_queue_wait_days": float(plan.maximum_observed_wait_days),
+        "completed_by_due_people": float(
+            sum(admitted for admitted, _total in plan.timely_access_by_group.values())
+        ),
+        "incurred_cost_minor": float(plan.incurred_cost_minor),
+    }
+
+
+def _trajectory_plan_comparison_status(
+    plan: TrajectoryPlan,
+) -> tuple[Literal["feasible", "infeasible", "limited"], tuple[str, ...]]:
+    """Keep conditional or incompletely covered calendar plans out of the frontier."""
+    if plan.plan_status == "feasible":
+        return "feasible", ()
+    if plan.plan_status == "infeasible":
+        return "infeasible", plan.limitations or ("trajectory_plan_infeasible",)
+    return "limited", plan.limitations or ("trajectory_plan_conditional",)
+
+
+def _compare_verified_trajectory_plans(
+    plans: tuple[TrajectoryPlan, ...], currency: str, source_trajectory_ref: ArtifactRef
+) -> TrajectoryAlternativeComparison:
+    """Compare calendar outcomes on named axes while reusing their native result refs."""
+    if len(plans) < 2 or len({plan.strategy_id for plan in plans}) != len(plans):
+        raise ValueError("trajectory_comparison_plan_denominator_invalid")
+    model_id = _COMPARISON_MODEL_ID
+    axes = (
+        FiniteProgramAxis(metric_id="peak_waiting_people", unit="people", direction="minimize"),
+        FiniteProgramAxis(metric_id="maximum_queue_wait_days", unit="days", direction="minimize"),
+        FiniteProgramAxis(metric_id="completed_by_due_people", unit="people", direction="maximize"),
+        FiniteProgramAxis(
+            metric_id="incurred_cost_minor",
+            unit=f"{currency}:minor_unit",
+            direction="minimize",
+        ),
+    )
+    by_id = {plan.strategy_id: plan for plan in plans}
+    candidates = tuple(
+        FiniteProgramCandidate(
+            candidate_id=plan.strategy_id,
+            mechanism_id="local_trajectory_plan",
+            effort_limit=1,
+        )
+        for plan in plans
+    )
+
+    def evaluate(candidate: FiniteProgramCandidate) -> FiniteProgramOutcome:
+        plan = by_id[candidate.candidate_id]
+        status, reasons = _trajectory_plan_comparison_status(plan)
+        return FiniteProgramOutcome(
+            status=status,
+            joint_result_ref=plan.native_result_ref,
+            model_values={model_id: _trajectory_plan_comparison_values(plan)},
+            cache_hit=True,
+            reasons=reasons,
+        )
+
+    run = run_finite_program_search(
+        candidates,
+        FiniteProgramBudget(joint_trials=len(candidates), work_units=len(candidates)),
+        "approximation_first",
+        evaluate,
+    )
+    run = run.model_copy(
+        update={
+            "elapsed_ns": 0,
+            "trials": tuple(
+                trial.model_copy(update={"duration_ns": 0, "completed_ns": None})
+                for trial in run.trials
+            ),
+        }
+    )
+    frontier, dominated = frontier_for_trials(axes, (model_id,), run.trials)
+    refs = {plan.strategy_id: plan.native_result_ref for plan in plans}
+    return TrajectoryAlternativeComparison(
+        source_trajectory_ref=source_trajectory_ref,
+        model_id=model_id,
+        axes=axes,
+        run=run,
+        frontier_ids=frontier,
+        dominated_by=dominated,
+        native_result_refs=refs,
+    )
+
+
 def read_policy_trajectory(
     store: FileSystemCAS, ref: ArtifactRef, *, trust: PolicyTrajectoryTrust
 ) -> PolicyTrajectoryRead:
@@ -1710,4 +1903,7 @@ def read_policy_trajectory(
             ],
         ),
         rule_version=_LEGACY_RULE if isinstance(receipt, _LegacyReceipt) else receipt.rule_version,
+        alternative_comparison=_compare_verified_trajectory_plans(
+            receipt.projection.plans, currency, ref
+        ),
     )

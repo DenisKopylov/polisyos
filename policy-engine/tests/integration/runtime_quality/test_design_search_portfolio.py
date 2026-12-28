@@ -414,6 +414,51 @@ def test_small_cas_marks_limited_frontier_and_names_unassessed_programs(
         DesignSearchRead.model_validate(excluded)
 
 
+def test_periodic_candidate_stays_limited_without_a_multi_period_effect_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A calendar action cannot inherit the outcome from the step-zero execution."""
+    from polisyos.ir.governance.schedule import ScheduleSpec
+    from tests._helpers import design_search_portfolio as fixture
+
+    original_arms = fixture._arms
+
+    def periodic_arms():
+        rows = []
+        for policy in original_arms():
+            if policy.policy_id != "small_subsidy":
+                rows.append(policy)
+                continue
+            (action,) = policy.interventions
+            rows.append(
+                policy.model_copy(
+                    update={
+                        "interventions": (
+                            action.model_copy(
+                                update={"schedule": ScheduleSpec(start_step=1, duration_steps=1)}
+                            ),
+                        )
+                    }
+                )
+            )
+        return tuple(rows)
+
+    monkeypatch.setattr(fixture, "_arms", periodic_arms)
+    case = fixture.build_design_search_case(tmp_path)
+    candidate_id = case.ids["small_subsidy"]
+    ref = execute_design_search_portfolio(case.store, case.request, trust=case.trust)
+    read = read_design_search_portfolio(case.store, ref, trust=case.trust)
+    trial = next(row for row in read.trials if row.candidate_id == candidate_id)
+
+    assert read.temporal_scope == "single_native_step_only"
+    assert trial.status == "limited"
+    assert trial.model_values == {}
+    assert trial.reasons == ("controlled:temporal_horizon_unsupported",)
+    assert candidate_id in read.unassessed_candidate_ids
+    assert read.native_result_refs[candidate_id] == {}
+    assert candidate_id not in read.frontier_ids
+
+
 def test_unlowered_governance_constraint_remains_limited_after_fresh_read(
     tmp_path: Path,
 ) -> None:

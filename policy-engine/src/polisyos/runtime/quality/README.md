@@ -2101,7 +2101,10 @@ through the existing policy-design execution and evaluation owners.
 incumbent obligations, and monetary postings. `policy_package.py` composes selected
 legal applicability and delivery evidence for joint package feasibility.
 `policy_trajectory.py` compares dated implementation schedules and switching
-conditions. `package_recompute.py` checks full and selective package calculations
+conditions. Its fresh read also exposes a replayable Pareto comparison over verified
+plans using queue peak, maximum wait, timely completion and recorded cost. That
+comparison reuses the plans' native result references and does not select or authorize
+an action. `package_recompute.py` checks full and selective package calculations
 using the existing Foundry non-parametric causal model engine for the declared service-slot
 profile. A fresh read checks the exact retained boundary and the shared capacity
 result. Assessments carry the selected local candidate scope. External acts and

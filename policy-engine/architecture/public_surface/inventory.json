@@ -4184,8 +4184,8 @@
                 "path": "src/polisyos/core/contracts/forecast_profile_member.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 5529,
-                "sha256": "aca9eb0cfc21f2349c35af52dd1569809b24bf4b2f0123b188f79a75eaa0ea37"
+                "bytes": 9567,
+                "sha256": "c4247d0c8491319c38607772b0ced6e567e9a2cdc903e7318865eea8044a79bf"
               }
             ],
             "unresolved_by_construction": [

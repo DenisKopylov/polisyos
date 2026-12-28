@@ -965,6 +965,18 @@ export class RuntimeApiClient {
         params,
         "include_retained_fabric_input_scope",
       ),
+      ["model_input_actions_cursor"]: this.readWireParam(
+        params,
+        "model_input_actions_cursor",
+      ),
+      ["model_input_observations_cursor"]: this.readWireParam(
+        params,
+        "model_input_observations_cursor",
+      ),
+      ["model_input_page_size"]: this.readWireParam(
+        params,
+        "model_input_page_size",
+      ),
     });
     return this.request("GET", path, query, undefined, undefined);
   }
@@ -1075,6 +1087,7 @@ export class RuntimeApiClient {
     const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/compare-candidates`;
     const query = this.buildQuery({
       ["limit"]: this.readWireParam(params, "limit"),
+      ["cursor"]: this.readWireParam(params, "cursor"),
       ["valid_at"]: this.readWireParam(params, "valid_at"),
       ["tx_at"]: this.readWireParam(params, "tx_at"),
       ["t"]: this.readWireParam(params, "t"),

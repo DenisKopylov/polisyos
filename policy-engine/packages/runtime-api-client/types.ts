@@ -8058,6 +8058,12 @@ export interface components {
             /** Candidates */
             candidates?: components["schemas"]["CompareCandidate"][];
             meta: components["schemas"]["ApiMeta"];
+            page: components["schemas"]["CursorPage"];
+            /**
+             * Ranking Scope
+             * @constant
+             */
+            ranking_scope: "page";
             /** Run Id */
             run_id: string;
         };
@@ -21921,10 +21927,77 @@ export interface components {
             group: string;
         };
         /**
+         * PolicyTargetAudienceProjection
+         * @description Optional audience-bound detail for the same candidate-only reading.
+         */
+        PolicyTargetAudienceProjection: {
+            audience: components["schemas"]["PolicyBundleAudience"];
+            /**
+             * Authority
+             * @default finite_candidate_comparison_only
+             * @constant
+             */
+            authority: "finite_candidate_comparison_only";
+            /** Budget */
+            budget: string;
+            /**
+             * Candidate Status
+             * @default candidate_only
+             * @constant
+             */
+            candidate_status: "candidate_only";
+            /**
+             * Decision Rule
+             * @default minimum_spend_reaching_target_else_best_eligible_level
+             * @constant
+             */
+            decision_rule: "minimum_spend_reaching_target_else_best_eligible_level";
+            /** Detail */
+            detail: components["schemas"]["PolicyTargetReaderDetail"] | components["schemas"]["PolicyTargetReviewerDetail"] | components["schemas"]["PolicyTargetExpertDetail"] | components["schemas"]["PolicyTargetMachineDetail"];
+            /**
+             * Event Equivalence
+             * @default not_established
+             * @constant
+             */
+            event_equivalence: "not_established";
+            /**
+             * Publication Status
+             * @default not_issued
+             * @constant
+             */
+            publication_status: "not_issued";
+            /** Remaining Gap Count */
+            remaining_gap_count: number;
+            /** Result Sha256 */
+            result_sha256: string;
+            /**
+             * Selection Basis
+             * @enum {string}
+             */
+            selection_basis: "minimum_spend_target_reacher" | "best_eligible_level";
+        };
+        /**
+         * PolicyTargetCandidateComparison
+         * @description One candidate row without private artifact locators.
+         */
+        PolicyTargetCandidateComparison: {
+            /** Conservative Successes */
+            conservative_successes: number;
+            /** Feasible */
+            feasible: boolean;
+            /** Program Id */
+            program_id: string;
+            /** Reaches Target */
+            reaches_target: boolean;
+            /** Spend */
+            spend: string;
+        };
+        /**
          * PolicyTargetContextLocalReading
          * @description User-facing local comparison fields, with no artifact or coverage links.
          */
         PolicyTargetContextLocalReading: {
+            audience_projection?: components["schemas"]["PolicyTargetAudienceProjection"] | null;
             /**
              * Authority
              * @default finite_candidate_comparison_only
@@ -22004,6 +22077,93 @@ export interface components {
             successes: number;
             /** World Id */
             world_id: string;
+        };
+        /**
+         * PolicyTargetExpertDetail
+         * @description Model-world sensitivity summary for an expert reader.
+         */
+        PolicyTargetExpertDetail: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "expert_world_sensitivity";
+            /** Maximum Successes */
+            maximum_successes: number;
+            /** Minimum Successes */
+            minimum_successes: number;
+            /** World Count */
+            world_count: number;
+            /** World Target Results */
+            world_target_results: components["schemas"]["PolicyTargetExpertWorldTarget"][];
+        };
+        /**
+         * PolicyTargetExpertWorldTarget
+         * @description One selected-program model-world result and its target comparison.
+         */
+        PolicyTargetExpertWorldTarget: {
+            /** Successes */
+            successes: number;
+            /** Target Reached */
+            target_reached: boolean;
+            /** World Id */
+            world_id: string;
+        };
+        /**
+         * PolicyTargetMachineDetail
+         * @description Canonical measurement and selection keys for a bound service reader.
+         */
+        PolicyTargetMachineDetail: {
+            /** Denominator */
+            denominator: number;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "machine_contract";
+            /** Metric Id */
+            metric_id: string;
+            /** Outcome Slot */
+            outcome_slot: string;
+            /**
+             * Selection Rule Id
+             * @default minimum_spend_reaching_target_else_best_eligible_level
+             * @constant
+             */
+            selection_rule_id: "minimum_spend_reaching_target_else_best_eligible_level";
+            /** Window Days */
+            window_days: number;
+        };
+        /**
+         * PolicyTargetReaderDetail
+         * @description Short stable explanation for a reader of the finite comparison.
+         */
+        PolicyTargetReaderDetail: {
+            /**
+             * Decision Summary
+             * @enum {string}
+             */
+            decision_summary: "lowest_cost_target_reacher" | "best_available_with_gap";
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "reader_summary";
+        };
+        /**
+         * PolicyTargetReviewerDetail
+         * @description Finite-menu comparison needed to review the selected candidate.
+         */
+        PolicyTargetReviewerDetail: {
+            /** Candidate Comparisons */
+            candidate_comparisons: components["schemas"]["PolicyTargetCandidateComparison"][];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "reviewer_comparison";
+            /** Minimum Spend Target Reacher Ids */
+            minimum_spend_target_reacher_ids: string[];
         };
         /**
          * PositiveCertificateRegister
@@ -27051,6 +27211,7 @@ export interface components {
             limitation_codes: ("initial_observation_frontier_inventory_truncated" | "initial_observation_history_unavailable")[];
             /** Observations */
             observations: components["schemas"]["RunModelInputInitialObservation"][];
+            page?: components["schemas"]["CursorPage"] | null;
             /**
              * Scope
              * @default exact_source_job
@@ -27093,6 +27254,7 @@ export interface components {
              * @default []
              */
             limitation_codes: ("action_inventory_truncated" | "action_binding_not_established")[];
+            page?: components["schemas"]["CursorPage"] | null;
             /**
              * Run Id
              * @description Owned Control alias used by result reads; may differ from the Core run ID.
@@ -44030,6 +44192,9 @@ export interface operations {
                 snapshot_id?: string | null;
                 scenario_id?: string | null;
                 include_retained_fabric_input_scope?: boolean;
+                model_input_actions_cursor?: string | null;
+                model_input_observations_cursor?: string | null;
+                model_input_page_size?: number;
             };
             header?: never;
             path: {
@@ -45441,6 +45606,7 @@ export interface operations {
         parameters: {
             query?: {
                 limit?: number;
+                cursor?: string | null;
                 valid_at?: string | null;
                 tx_at?: string | null;
                 t?: string | null;

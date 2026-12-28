@@ -1943,6 +1943,12 @@ export type PolicyRevisionSubmission =
 
 export type PolicySlice = RuntimeApiComponents["schemas"]["PolicySlice"];
 
+export type PolicyTargetAudienceProjection =
+  RuntimeApiComponents["schemas"]["PolicyTargetAudienceProjection"];
+
+export type PolicyTargetCandidateComparison =
+  RuntimeApiComponents["schemas"]["PolicyTargetCandidateComparison"];
+
 export type PolicyTargetContextLocalReading =
   RuntimeApiComponents["schemas"]["PolicyTargetContextLocalReading"];
 
@@ -1951,6 +1957,21 @@ export type PolicyTargetContextWindow =
 
 export type PolicyTargetContextWorldSummary =
   RuntimeApiComponents["schemas"]["PolicyTargetContextWorldSummary"];
+
+export type PolicyTargetExpertDetail =
+  RuntimeApiComponents["schemas"]["PolicyTargetExpertDetail"];
+
+export type PolicyTargetExpertWorldTarget =
+  RuntimeApiComponents["schemas"]["PolicyTargetExpertWorldTarget"];
+
+export type PolicyTargetMachineDetail =
+  RuntimeApiComponents["schemas"]["PolicyTargetMachineDetail"];
+
+export type PolicyTargetReaderDetail =
+  RuntimeApiComponents["schemas"]["PolicyTargetReaderDetail"];
+
+export type PolicyTargetReviewerDetail =
+  RuntimeApiComponents["schemas"]["PolicyTargetReviewerDetail"];
 
 export type PositiveCertificateRegister =
   RuntimeApiComponents["schemas"]["PositiveCertificateRegister"];
@@ -4603,6 +4624,9 @@ export class RuntimeApiClient {
     snapshot_id?: string | null;
     scenario_id?: string | null;
     include_retained_fabric_input_scope?: boolean;
+    model_input_actions_cursor?: string | null;
+    model_input_observations_cursor?: string | null;
+    model_input_page_size?: number;
   }): Promise<RunDetailsResponse> {
     const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}`;
     const query = this.buildQuery({
@@ -4615,6 +4639,18 @@ export class RuntimeApiClient {
       ["include_retained_fabric_input_scope"]: this.readWireParam(
         params,
         "include_retained_fabric_input_scope",
+      ),
+      ["model_input_actions_cursor"]: this.readWireParam(
+        params,
+        "model_input_actions_cursor",
+      ),
+      ["model_input_observations_cursor"]: this.readWireParam(
+        params,
+        "model_input_observations_cursor",
+      ),
+      ["model_input_page_size"]: this.readWireParam(
+        params,
+        "model_input_page_size",
       ),
     });
     return this.request<RunDetailsResponse>(
@@ -4862,6 +4898,7 @@ export class RuntimeApiClient {
   async getRunCompareCandidates(params: {
     run_id: string;
     limit?: number;
+    cursor?: string | null;
     valid_at?: string | null;
     tx_at?: string | null;
     t?: string | null;
@@ -4872,6 +4909,7 @@ export class RuntimeApiClient {
     const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/compare-candidates`;
     const query = this.buildQuery({
       ["limit"]: this.readWireParam(params, "limit"),
+      ["cursor"]: this.readWireParam(params, "cursor"),
       ["valid_at"]: this.readWireParam(params, "valid_at"),
       ["tx_at"]: this.readWireParam(params, "tx_at"),
       ["t"]: this.readWireParam(params, "t"),

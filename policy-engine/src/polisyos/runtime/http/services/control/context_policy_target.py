@@ -8,15 +8,23 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import TYPE_CHECKING, Literal
+from fractions import Fraction
+from typing import TYPE_CHECKING, Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.core.artifacts import ArtifactRef, FileSystemCAS
 from polisyos.core.contracts.variable_binding import WindowedRateDefinition
+from polisyos.runtime.http.services.policy_bundle_view import PolicyBundleAudience
 
 if TYPE_CHECKING:
-    from polisyos.runtime.quality.policy_target_reachability import PolicyTargetRead
+    from polisyos.runtime.quality.policy_target_reachability import (
+        PolicyTargetProgramReading,
+        PolicyTargetRead,
+    )
+
+
+_POLICY_TARGET_DECISION_RULE = "minimum_spend_reaching_target_else_best_eligible_level"
 
 
 class PolicyTargetContextBinding(BaseModel):
@@ -29,10 +37,133 @@ class PolicyTargetContextBinding(BaseModel):
     tenant_id: str = Field(min_length=1, max_length=128)
     cell_id: str = Field(min_length=1, max_length=128)
     subject: str = Field(min_length=1)
+    audience: PolicyBundleAudience | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     principal_type: Literal["user", "service"] = Field(
         default="user", exclude_if=lambda value: value == "user"
     )
     result_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+    @model_validator(mode="after")
+    def _audience_matches_principal_type(self) -> PolicyTargetContextBinding:
+        """Keep machine projections on service bindings and human views on users."""
+        if self.audience is None:
+            return self
+        expected = "service" if self.audience is PolicyBundleAudience.MACHINE else "user"
+        if self.principal_type != expected:
+            raise ValueError("policy_target_audience_principal_type_mismatch")
+        return self
+
+
+class PolicyTargetCandidateComparison(BaseModel):
+    """One candidate row without private artifact locators."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    program_id: str
+    spend: str
+    conservative_successes: int = Field(ge=0)
+    feasible: bool
+    reaches_target: bool
+
+
+class PolicyTargetReaderDetail(BaseModel):
+    """Short stable explanation for a reader of the finite comparison."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    kind: Literal["reader_summary"] = "reader_summary"
+    decision_summary: Literal["lowest_cost_target_reacher", "best_available_with_gap"]
+
+
+class PolicyTargetReviewerDetail(BaseModel):
+    """Finite-menu comparison needed to review the selected candidate."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    kind: Literal["reviewer_comparison"] = "reviewer_comparison"
+    candidate_comparisons: tuple[PolicyTargetCandidateComparison, ...]
+    minimum_spend_target_reacher_ids: tuple[str, ...]
+
+
+class PolicyTargetExpertWorldTarget(BaseModel):
+    """One selected-program model-world result and its target comparison."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    world_id: str
+    successes: int = Field(ge=0)
+    target_reached: bool
+
+
+class PolicyTargetExpertDetail(BaseModel):
+    """Model-world sensitivity summary for an expert reader."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    kind: Literal["expert_world_sensitivity"] = "expert_world_sensitivity"
+    minimum_successes: int = Field(ge=0)
+    maximum_successes: int = Field(ge=0)
+    world_count: int = Field(ge=1)
+    world_target_results: tuple[PolicyTargetExpertWorldTarget, ...] = Field(min_length=1)
+
+
+class PolicyTargetMachineDetail(BaseModel):
+    """Canonical measurement and selection keys for a bound service reader."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    kind: Literal["machine_contract"] = "machine_contract"
+    metric_id: str
+    outcome_slot: str
+    denominator: int = Field(gt=0)
+    window_days: int = Field(gt=0)
+    selection_rule_id: Literal["minimum_spend_reaching_target_else_best_eligible_level"] = (
+        "minimum_spend_reaching_target_else_best_eligible_level"
+    )
+
+
+PolicyTargetAudienceDetail = Annotated[
+    PolicyTargetReaderDetail
+    | PolicyTargetReviewerDetail
+    | PolicyTargetExpertDetail
+    | PolicyTargetMachineDetail,
+    Field(discriminator="kind"),
+]
+
+
+class PolicyTargetAudienceProjection(BaseModel):
+    """Optional audience-bound detail for the same candidate-only reading."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    audience: PolicyBundleAudience
+    result_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    budget: str
+    decision_rule: Literal["minimum_spend_reaching_target_else_best_eligible_level"] = (
+        "minimum_spend_reaching_target_else_best_eligible_level"
+    )
+    selection_basis: Literal["minimum_spend_target_reacher", "best_eligible_level"]
+    remaining_gap_count: int = Field(ge=0)
+    candidate_status: Literal["candidate_only"] = "candidate_only"
+    publication_status: Literal["not_issued"] = "not_issued"
+    authority: Literal["finite_candidate_comparison_only"] = "finite_candidate_comparison_only"
+    event_equivalence: Literal["not_established"] = "not_established"
+    detail: PolicyTargetAudienceDetail
+
+    @model_validator(mode="after")
+    def _detail_matches_audience(self) -> PolicyTargetAudienceProjection:
+        """Require each server-selected audience to carry its own detail type."""
+        expected = {
+            PolicyBundleAudience.READER: PolicyTargetReaderDetail,
+            PolicyBundleAudience.REVIEWER: PolicyTargetReviewerDetail,
+            PolicyBundleAudience.EXPERT: PolicyTargetExpertDetail,
+            PolicyBundleAudience.MACHINE: PolicyTargetMachineDetail,
+        }[self.audience]
+        if not isinstance(self.detail, expected):
+            raise ValueError("policy_target_audience_detail_mismatch")
+        return self
 
 
 class PolicyTargetContextWorld(BaseModel):
@@ -86,6 +217,9 @@ class PolicyTargetContextProjection(BaseModel):
     window: WindowedRateDefinition
     authority: Literal["finite_candidate_comparison_only"] = "finite_candidate_comparison_only"
     event_equivalence: Literal["not_established"] = "not_established"
+    audience_projection: PolicyTargetAudienceProjection | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class PolicyTargetContextWindow(BaseModel):
@@ -137,6 +271,9 @@ class PolicyTargetContextLocalReading(BaseModel):
     window: PolicyTargetContextWindow
     authority: Literal["finite_candidate_comparison_only"] = "finite_candidate_comparison_only"
     event_equivalence: Literal["not_established"] = "not_established"
+    audience_projection: PolicyTargetAudienceProjection | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 def policy_target_result_sha256(result: PolicyTargetRead) -> str:
@@ -196,6 +333,124 @@ def local_policy_target_reading(
         ),
         authority=projection.authority,
         event_equivalence=projection.event_equivalence,
+        audience_projection=projection.audience_projection,
+    )
+
+
+def _audience_projection(
+    result: PolicyTargetRead,
+    binding: PolicyTargetContextBinding,
+    selected: PolicyTargetProgramReading,
+) -> PolicyTargetAudienceProjection | None:
+    """Build configured role detail after independently recomputing the choice."""
+    audience = binding.audience
+    if audience is None:
+        return None
+
+    if (
+        len(result.readings) != len(result.total_program_ids)
+        or len({row.program_id for row in result.readings}) != len(result.readings)
+        or set(result.total_program_ids) != {row.program_id for row in result.readings}
+    ):
+        raise ValueError("policy_target_context_program_census_mismatch")
+
+    budget = result.current_limits.budget
+    target = Fraction(result.target)
+    eligible = tuple(
+        row
+        for row in result.readings
+        if row.hard_limits_pass and not row.operational_limits and row.spend <= budget
+    )
+    if not eligible:
+        raise ValueError("policy_target_context_no_eligible_program")
+    reaching = tuple(row for row in eligible if row.conservative_level.exact() >= target)
+    minimum_spend = min((row.spend for row in reaching), default=None)
+    minimum_spend_target_reacher_ids = tuple(
+        sorted(row.program_id for row in reaching if row.spend == minimum_spend)
+    )
+    best = min(
+        eligible,
+        key=lambda row: (-row.conservative_level.exact(), row.spend, row.program_id),
+    )
+
+    if result.reaches_target is not bool(reaching):
+        raise ValueError("policy_target_context_decision_mismatch")
+    if result.least_spend_program_ids != minimum_spend_target_reacher_ids:
+        raise ValueError("policy_target_context_decision_mismatch")
+    if result.best_program_id != best.program_id:
+        raise ValueError("policy_target_context_decision_mismatch")
+    if result.remaining_gap_count != max(
+        0, result.required_successes - best.conservative_level.successes
+    ):
+        raise ValueError("policy_target_context_decision_mismatch")
+
+    if reaching:
+        if selected.program_id not in minimum_spend_target_reacher_ids:
+            raise ValueError("policy_target_context_program_not_selected_by_rule")
+        selection_basis: Literal["minimum_spend_target_reacher", "best_eligible_level"] = (
+            "minimum_spend_target_reacher"
+        )
+    else:
+        if selected.program_id != best.program_id:
+            raise ValueError("policy_target_context_program_not_selected_by_rule")
+        selection_basis = "best_eligible_level"
+
+    selected_gap = max(
+        0,
+        result.required_successes - selected.conservative_level.successes,
+    )
+    if audience is PolicyBundleAudience.READER:
+        detail: PolicyTargetAudienceDetail = PolicyTargetReaderDetail(
+            decision_summary=(
+                "lowest_cost_target_reacher" if reaching else "best_available_with_gap"
+            )
+        )
+    elif audience is PolicyBundleAudience.REVIEWER:
+        feasible_ids = {row.program_id for row in eligible}
+        detail = PolicyTargetReviewerDetail(
+            candidate_comparisons=tuple(
+                PolicyTargetCandidateComparison(
+                    program_id=row.program_id,
+                    spend=str(row.spend),
+                    conservative_successes=row.conservative_level.successes,
+                    feasible=row.program_id in feasible_ids,
+                    reaches_target=row.conservative_level.exact() >= target,
+                )
+                for row in sorted(result.readings, key=lambda item: item.program_id)
+            ),
+            minimum_spend_target_reacher_ids=minimum_spend_target_reacher_ids,
+        )
+    elif audience is PolicyBundleAudience.EXPERT:
+        world_rows = tuple(
+            PolicyTargetExpertWorldTarget(
+                world_id=row.world_id,
+                successes=row.outcomes[result.target_metric].successes,
+                target_reached=row.outcomes[result.target_metric].exact() >= target,
+            )
+            for row in sorted(selected.world_results, key=lambda item: item.world_id)
+        )
+        successes = tuple(row.successes for row in world_rows)
+        detail = PolicyTargetExpertDetail(
+            minimum_successes=min(successes),
+            maximum_successes=max(successes),
+            world_count=len(world_rows),
+            world_target_results=world_rows,
+        )
+    else:
+        detail = PolicyTargetMachineDetail(
+            metric_id=result.target_metric,
+            outcome_slot=result.outcome_slots[result.target_metric],
+            denominator=result.outcome_basis[result.target_metric].denominator,
+            window_days=result.outcome_basis[result.target_metric].window.window_days,
+        )
+
+    return PolicyTargetAudienceProjection(
+        audience=audience,
+        result_sha256=binding.result_sha256,
+        budget=str(budget),
+        selection_basis=selection_basis,
+        remaining_gap_count=selected_gap,
+        detail=detail,
     )
 
 
@@ -247,6 +502,7 @@ def _project_policy_target_result(
         )
         for item in program.world_results
     )
+    audience_projection = _audience_projection(result, binding, program)
     return PolicyTargetContextProjection(
         result_ref=result.result_ref,
         space_ref=result.space_ref,
@@ -275,6 +531,7 @@ def _project_policy_target_result(
         ),
         worlds=worlds,
         window=basis.window,
+        audience_projection=audience_projection,
     )
 
 
@@ -286,6 +543,7 @@ def pin_policy_target_context(
     tenant_id: str,
     cell_id: str,
     subject: str,
+    audience: PolicyBundleAudience | None = None,
     principal_type: Literal["user", "service"] = "user",
 ) -> PolicyTargetContextBinding:
     """Create a local binding to the exact read that the profile accepted."""
@@ -298,6 +556,7 @@ def pin_policy_target_context(
         tenant_id=tenant_id,
         cell_id=cell_id,
         subject=subject,
+        audience=audience,
         principal_type=principal_type,
         result_sha256=policy_target_result_sha256(result),
     )

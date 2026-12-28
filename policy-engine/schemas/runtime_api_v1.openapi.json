@@ -12137,6 +12137,14 @@
           "meta": {
             "$ref": "#/components/schemas/ApiMeta"
           },
+          "page": {
+            "$ref": "#/components/schemas/CursorPage"
+          },
+          "ranking_scope": {
+            "const": "page",
+            "title": "Ranking Scope",
+            "type": "string"
+          },
           "run_id": {
             "title": "Run Id",
             "type": "string"
@@ -12144,7 +12152,9 @@
         },
         "required": [
           "meta",
-          "run_id"
+          "run_id",
+          "page",
+          "ranking_scope"
         ],
         "title": "CompareCandidatesResponse",
         "type": "object"
@@ -47390,10 +47400,153 @@
         "title": "PolicySlice",
         "type": "object"
       },
+      "PolicyTargetAudienceProjection": {
+        "additionalProperties": false,
+        "description": "Optional audience-bound detail for the same candidate-only reading.",
+        "properties": {
+          "audience": {
+            "$ref": "#/components/schemas/PolicyBundleAudience"
+          },
+          "authority": {
+            "const": "finite_candidate_comparison_only",
+            "default": "finite_candidate_comparison_only",
+            "title": "Authority",
+            "type": "string"
+          },
+          "budget": {
+            "title": "Budget",
+            "type": "string"
+          },
+          "candidate_status": {
+            "const": "candidate_only",
+            "default": "candidate_only",
+            "title": "Candidate Status",
+            "type": "string"
+          },
+          "decision_rule": {
+            "const": "minimum_spend_reaching_target_else_best_eligible_level",
+            "default": "minimum_spend_reaching_target_else_best_eligible_level",
+            "title": "Decision Rule",
+            "type": "string"
+          },
+          "detail": {
+            "discriminator": {
+              "mapping": {
+                "expert_world_sensitivity": "#/components/schemas/PolicyTargetExpertDetail",
+                "machine_contract": "#/components/schemas/PolicyTargetMachineDetail",
+                "reader_summary": "#/components/schemas/PolicyTargetReaderDetail",
+                "reviewer_comparison": "#/components/schemas/PolicyTargetReviewerDetail"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PolicyTargetReaderDetail"
+              },
+              {
+                "$ref": "#/components/schemas/PolicyTargetReviewerDetail"
+              },
+              {
+                "$ref": "#/components/schemas/PolicyTargetExpertDetail"
+              },
+              {
+                "$ref": "#/components/schemas/PolicyTargetMachineDetail"
+              }
+            ],
+            "title": "Detail"
+          },
+          "event_equivalence": {
+            "const": "not_established",
+            "default": "not_established",
+            "title": "Event Equivalence",
+            "type": "string"
+          },
+          "publication_status": {
+            "const": "not_issued",
+            "default": "not_issued",
+            "title": "Publication Status",
+            "type": "string"
+          },
+          "remaining_gap_count": {
+            "minimum": 0.0,
+            "title": "Remaining Gap Count",
+            "type": "integer"
+          },
+          "result_sha256": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Result Sha256",
+            "type": "string"
+          },
+          "selection_basis": {
+            "enum": [
+              "minimum_spend_target_reacher",
+              "best_eligible_level"
+            ],
+            "title": "Selection Basis",
+            "type": "string"
+          }
+        },
+        "required": [
+          "audience",
+          "result_sha256",
+          "budget",
+          "selection_basis",
+          "remaining_gap_count",
+          "detail"
+        ],
+        "title": "PolicyTargetAudienceProjection",
+        "type": "object"
+      },
+      "PolicyTargetCandidateComparison": {
+        "additionalProperties": false,
+        "description": "One candidate row without private artifact locators.",
+        "properties": {
+          "conservative_successes": {
+            "minimum": 0.0,
+            "title": "Conservative Successes",
+            "type": "integer"
+          },
+          "feasible": {
+            "title": "Feasible",
+            "type": "boolean"
+          },
+          "program_id": {
+            "title": "Program Id",
+            "type": "string"
+          },
+          "reaches_target": {
+            "title": "Reaches Target",
+            "type": "boolean"
+          },
+          "spend": {
+            "title": "Spend",
+            "type": "string"
+          }
+        },
+        "required": [
+          "program_id",
+          "spend",
+          "conservative_successes",
+          "feasible",
+          "reaches_target"
+        ],
+        "title": "PolicyTargetCandidateComparison",
+        "type": "object"
+      },
       "PolicyTargetContextLocalReading": {
         "additionalProperties": false,
         "description": "User-facing local comparison fields, with no artifact or coverage links.",
         "properties": {
+          "audience_projection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PolicyTargetAudienceProjection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "authority": {
             "const": "finite_candidate_comparison_only",
             "default": "finite_candidate_comparison_only",
@@ -47589,6 +47742,176 @@
           "denominator"
         ],
         "title": "PolicyTargetContextWorldSummary",
+        "type": "object"
+      },
+      "PolicyTargetExpertDetail": {
+        "additionalProperties": false,
+        "description": "Model-world sensitivity summary for an expert reader.",
+        "properties": {
+          "kind": {
+            "const": "expert_world_sensitivity",
+            "default": "expert_world_sensitivity",
+            "title": "Kind",
+            "type": "string"
+          },
+          "maximum_successes": {
+            "minimum": 0.0,
+            "title": "Maximum Successes",
+            "type": "integer"
+          },
+          "minimum_successes": {
+            "minimum": 0.0,
+            "title": "Minimum Successes",
+            "type": "integer"
+          },
+          "world_count": {
+            "minimum": 1.0,
+            "title": "World Count",
+            "type": "integer"
+          },
+          "world_target_results": {
+            "items": {
+              "$ref": "#/components/schemas/PolicyTargetExpertWorldTarget"
+            },
+            "minItems": 1,
+            "title": "World Target Results",
+            "type": "array"
+          }
+        },
+        "required": [
+          "minimum_successes",
+          "maximum_successes",
+          "world_count",
+          "world_target_results"
+        ],
+        "title": "PolicyTargetExpertDetail",
+        "type": "object"
+      },
+      "PolicyTargetExpertWorldTarget": {
+        "additionalProperties": false,
+        "description": "One selected-program model-world result and its target comparison.",
+        "properties": {
+          "successes": {
+            "minimum": 0.0,
+            "title": "Successes",
+            "type": "integer"
+          },
+          "target_reached": {
+            "title": "Target Reached",
+            "type": "boolean"
+          },
+          "world_id": {
+            "title": "World Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "world_id",
+          "successes",
+          "target_reached"
+        ],
+        "title": "PolicyTargetExpertWorldTarget",
+        "type": "object"
+      },
+      "PolicyTargetMachineDetail": {
+        "additionalProperties": false,
+        "description": "Canonical measurement and selection keys for a bound service reader.",
+        "properties": {
+          "denominator": {
+            "exclusiveMinimum": 0.0,
+            "title": "Denominator",
+            "type": "integer"
+          },
+          "kind": {
+            "const": "machine_contract",
+            "default": "machine_contract",
+            "title": "Kind",
+            "type": "string"
+          },
+          "metric_id": {
+            "title": "Metric Id",
+            "type": "string"
+          },
+          "outcome_slot": {
+            "title": "Outcome Slot",
+            "type": "string"
+          },
+          "selection_rule_id": {
+            "const": "minimum_spend_reaching_target_else_best_eligible_level",
+            "default": "minimum_spend_reaching_target_else_best_eligible_level",
+            "title": "Selection Rule Id",
+            "type": "string"
+          },
+          "window_days": {
+            "exclusiveMinimum": 0.0,
+            "title": "Window Days",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "metric_id",
+          "outcome_slot",
+          "denominator",
+          "window_days"
+        ],
+        "title": "PolicyTargetMachineDetail",
+        "type": "object"
+      },
+      "PolicyTargetReaderDetail": {
+        "additionalProperties": false,
+        "description": "Short stable explanation for a reader of the finite comparison.",
+        "properties": {
+          "decision_summary": {
+            "enum": [
+              "lowest_cost_target_reacher",
+              "best_available_with_gap"
+            ],
+            "title": "Decision Summary",
+            "type": "string"
+          },
+          "kind": {
+            "const": "reader_summary",
+            "default": "reader_summary",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "decision_summary"
+        ],
+        "title": "PolicyTargetReaderDetail",
+        "type": "object"
+      },
+      "PolicyTargetReviewerDetail": {
+        "additionalProperties": false,
+        "description": "Finite-menu comparison needed to review the selected candidate.",
+        "properties": {
+          "candidate_comparisons": {
+            "items": {
+              "$ref": "#/components/schemas/PolicyTargetCandidateComparison"
+            },
+            "title": "Candidate Comparisons",
+            "type": "array"
+          },
+          "kind": {
+            "const": "reviewer_comparison",
+            "default": "reviewer_comparison",
+            "title": "Kind",
+            "type": "string"
+          },
+          "minimum_spend_target_reacher_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Minimum Spend Target Reacher Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "candidate_comparisons",
+          "minimum_spend_target_reacher_ids"
+        ],
+        "title": "PolicyTargetReviewerDetail",
         "type": "object"
       },
       "PositiveCertificateRegister": {
@@ -61183,6 +61506,16 @@
             "title": "Observations",
             "type": "array"
           },
+          "page": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CursorPage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "scope": {
             "const": "exact_source_job",
             "default": "exact_source_job",
@@ -61271,6 +61604,16 @@
             },
             "title": "Limitation Codes",
             "type": "array"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CursorPage"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "run_id": {
             "description": "Owned Control alias used by result reads; may differ from the Core run ID.",
@@ -116444,6 +116787,50 @@
               "title": "Include Retained Fabric Input Scope",
               "type": "boolean"
             }
+          },
+          {
+            "in": "query",
+            "name": "model_input_actions_cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Model Input Actions Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "model_input_observations_cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Model Input Observations Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "model_input_page_size",
+            "required": false,
+            "schema": {
+              "default": 128,
+              "maximum": 128,
+              "minimum": 1,
+              "title": "Model Input Page Size",
+              "type": "integer"
+            }
           }
         ],
         "responses": {
@@ -120957,6 +121344,22 @@
               "minimum": 1,
               "title": "Limit",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
             }
           },
           {

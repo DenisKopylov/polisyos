@@ -27,6 +27,7 @@ from tests.unit.runtime.quality.test_generation_cycle import (
     _CounterexampleAwareGenerator,
     _CurrentValidGrounding,
     _problem,
+    _SingleActualN4OrganGenerator,
 )
 
 
@@ -132,11 +133,21 @@ def _track_currentness_observations(
     return observed
 
 
+@pytest.fixture(scope="module")
+def retained_n4_source(tmp_path_factory: pytest.TempPathFactory) -> tuple[Any, Any]:
+    """Create a real, explicitly synthetic N4 organ before the async owner runs."""
+    from tests.unit.runtime.quality.test_generation_source import actual_n4_source
+
+    return actual_n4_source.__wrapped__(tmp_path_factory)
+
+
 async def _owner_source_harness(
     tmp_path: Path,
     *,
     disposition: str,
     runtime_source_store: bool = False,
+    source: tuple[Any, Any] | None = None,
+    historical_v5: bool = False,
     identity_current: bool = False,
     historical_v1_source: bool = False,
     historical_v1_terminal_blocked: bool = False,
@@ -195,20 +206,25 @@ async def _owner_source_harness(
         source_root = await _source_root(tmp_path)
         grounding = _AlwaysLowGrounding() if disposition == "blocked" else _CurrentValidGrounding()
         promotion_runtime = PromotionRuntime(store=store) if runtime_source_store else None
+        if source is None:
+            problem = _problem(f"r11_direct_s8_{disposition}")
+            generator = _CounterexampleAwareGenerator()
+        else:
+            problem, organ = source
+            generator = _SingleActualN4OrganGenerator(problem=problem, organ=organ)
         controller = _N6DispositionController(
             disposition=disposition,
-            generation_port=_CounterexampleAwareGenerator(),
+            generation_port=generator,
             grounding_port=grounding,
             value_port=n6.PendingN8ValuePort(),
             repo_root=source_root,
             promotion_runtime=promotion_runtime,
         )
-        problem = _problem(f"r11_direct_s8_{disposition}")
         run = await controller.run(
             problem,
             budget_state=_budget(),
-            min_cycles=2,
-            max_cycles=3,
+            min_cycles=2 if source is None else 1,
+            max_cycles=3 if source is None else 1,
         )
         assert run.terminal_status == ("blocked" if disposition == "blocked" else "completed")
         if identity_current:
@@ -216,11 +232,37 @@ async def _owner_source_harness(
                 raise AssertionError("identity-current fixture requires the currentness test seam")
             run = _identity_current_test_run(run, tmp_path=tmp_path, monkeypatch=monkeypatch)
         if runtime_source_store:
-            assert n6.validate_generation_cycle_run(run, repo_root=source_root) == ()
+            receipt = run.source_preservation_receipt
+            assert receipt is not None
+            issues = n6.validate_generation_cycle_run(run, repo_root=source_root)
+            if source is None:
+                assert receipt.status == "not_established" and receipt.source_refs == ()
+                assert issues == (
+                    {
+                        "code": "generation_cycle_source_preservation_not_established",
+                        "reason": "not_established",
+                    },
+                )
+            else:
+                assert receipt.status == "strangled"
+                assert receipt.source_refs == run.source_handoff_refs and receipt.source_refs
+                assert receipt.expected_identity_count == receipt.retained_identity_count > 0
+                assert receipt.synthetic is run.synthetic is True
+                assert not issues, issues
         else:
             assert run.source_custody_limitation is not None
             assert run.source_custody_limitation.reason_code == "source_store_unavailable"
-        source_payload = run.model_dump(mode="json")
+        if historical_v5:
+            assert run.schema_version == n6.GENERATION_CYCLE_SCHEMA_VERSION
+            # Serialize through the versioned owner, then reopen exactly those bytes.
+            source_payload = run.model_copy(
+                update={"schema_version": "policyos.runtime.generation_cycle_controller.v5"}
+            ).model_dump(mode="json")
+            assert n6.validate_generation_cycle_run_history(source_payload) == ()
+            run = n6.GenerationCycleRun.model_validate(source_payload)
+            assert run.model_dump(mode="json") == source_payload
+        else:
+            source_payload = run.model_dump(mode="json")
 
     source_ref = str(
         store.put_json(
@@ -359,17 +401,23 @@ async def _owner_source_harness(
 
 @pytest.mark.asyncio
 async def test_actual_blocked_n6_source_is_persisted_as_blocked_s8_disposition(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, retained_n4_source: tuple[Any, Any]
 ) -> None:
     harness = await _owner_source_harness(
         tmp_path,
         disposition="blocked",
         runtime_source_store=True,
+        source=retained_n4_source,
         identity_current=True,
         monkeypatch=monkeypatch,
     )
     run = harness["run"]
-    assert run.synthetic is None  # R1 provenance remains unestablished in this fixture.
+    assert run.synthetic is True
+
+    def unexpected_ranking(*_args: Any, **_kwargs: Any) -> Any:
+        pytest.fail("a blocked source reached normative ranking")
+
+    monkeypatch.setattr(harness["owner"], "recommend", unexpected_ranking)
     disposition_ref = harness["owner"].produce_generation_disposition(
         binding=harness["binding"],
         evidence=harness["evidence"],
@@ -389,25 +437,29 @@ async def test_actual_blocked_n6_source_is_persisted_as_blocked_s8_disposition(
     persisted = canon.from_canonical_bytes(
         harness["store"].get_bytes(artifacts.ArtifactID.model_validate(disposition_ref))
     )
-    assert persisted["authorization_status"] == "blocked"
-    assert persisted["ranked_recommendations"] == []
+    assert persisted["schema_version"] == s8.NORMATIVE_GENERATION_DISPOSITION_V2_SCHEMA_VERSION
+    assert persisted["n6_currentness_at_admission"]["status"] == "current"
+    assert persisted["disposition_v1"] == disposition.model_dump(mode="json")
+    assert persisted["disposition_v1"]["authorization_status"] == "blocked"
+    assert persisted["disposition_v1"]["ranked_recommendations"] == []
 
 
 @pytest.mark.asyncio
 async def test_actual_nonblocked_n6_stop_preserves_signed_s8_control(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, retained_n4_source: tuple[Any, Any]
 ) -> None:
     harness = await _owner_source_harness(
         tmp_path,
         disposition="stop",
         runtime_source_store=True,
+        source=retained_n4_source,
         identity_current=True,
         monkeypatch=monkeypatch,
     )
     run = harness["run"]
     assert run.terminal_status == "completed"
     assert run.source_custody_limitation is None
-    assert run.synthetic is None  # R1 provenance remains unestablished in this fixture.
+    assert run.synthetic is True
     disposition_ref = harness["owner"].produce_generation_disposition(
         binding=harness["binding"],
         evidence=harness["evidence"],
@@ -420,6 +472,8 @@ async def test_actual_nonblocked_n6_stop_preserves_signed_s8_control(
 
     assert disposition.authorization_status == "authorized"
     assert disposition.ranked_recommendations
+    assert disposition.authoritative_for == "value_schedule_for_ranking"
+    assert "empirical_value_authority" in disposition.may_not_use_for
     assert disposition.compiled_membership_status == "not_established"
     assert disposition.generation_binding.source_run_ref == harness["source_ref"]
 
@@ -602,6 +656,7 @@ async def test_identity_current_v5_source_limited_run_is_refused_by_direct_s8_ow
         tmp_path,
         disposition="stop",
         runtime_source_store=False,
+        historical_v5=True,
         identity_current=True,
         monkeypatch=monkeypatch,
     )
@@ -631,6 +686,38 @@ async def test_identity_current_v5_source_limited_run_is_refused_by_direct_s8_ow
         }
         for item in observations
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("runtime_source_store", [False, True], ids=["absent", "empty"])
+async def test_direct_s8_requires_preserved_candidates_despite_current_identity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    runtime_source_store: bool,
+) -> None:
+    """A current code identity cannot replace a missing or empty source store."""
+    harness = await _owner_source_harness(
+        tmp_path,
+        disposition="stop",
+        runtime_source_store=runtime_source_store,
+        identity_current=True,
+        monkeypatch=monkeypatch,
+    )
+    run = harness["run"]
+    assert run.schema_version == n6.GENERATION_CYCLE_SCHEMA_VERSION
+    assert n6.currentness_for_generation_cycle_run(run).status == "current"
+    assert run.synthetic is None
+    assert run.source_handoff_refs == ()
+    (issue,) = n6.validate_generation_cycle_run(run)
+    assert issue["code"] == (
+        "generation_cycle_source_preservation_not_established"
+        if runtime_source_store
+        else "generation_cycle_source_custody_not_established"
+    )
+    with pytest.raises(s8.P20NormativeChoiceError, match="p20_normative_generation_source_invalid"):
+        harness["owner"].produce_generation_disposition(
+            binding=harness["binding"], evidence=harness["evidence"], evaluated_at=NOW
+        )
 
 
 @pytest.mark.asyncio

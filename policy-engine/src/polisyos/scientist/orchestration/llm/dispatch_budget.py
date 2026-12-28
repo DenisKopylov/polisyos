@@ -288,8 +288,8 @@ class GatewayRouteBudget:
 
     def _check_observed_probe(
         self, observed: _ObservedProbe, verification: ProviderCapabilityVerification
-    ) -> None:
-        """Rebuild the permitted synthetic body and compare its semantic result and bounds."""
+    ) -> int:
+        """Verify the exact synthetic body and recover its requested output ceiling."""
         from .factory import (
             GatewayLLMConfig,
             _normalize_probe_tool_calls,
@@ -389,6 +389,7 @@ class GatewayRouteBudget:
             )
         ):
             raise ValueError("gateway_capability_measurement_mismatch")
+        return int(request["max_tokens"])
 
     def bind_capability_observation(
         self, verification: ProviderCapabilityVerification, *, reply: LLMSettledResponse
@@ -512,9 +513,16 @@ class GatewayRouteBudget:
             raise ValueError("gateway_probe_connection_unverified")
 
     def reconcile_capability_observation(
-        self, verification: ProviderCapabilityVerification
+        self,
+        verification: ProviderCapabilityVerification,
+        *,
+        schema_completion_ceiling: int | None = None,
     ) -> bool:
-        """Resolve a functional observation. A connection alone cannot admit dispatch."""
+        """Recheck functional evidence and the selected schema response budget."""
+        if schema_completion_ceiling is not None and (
+            type(schema_completion_ceiling) is not int or schema_completion_ceiling <= 0
+        ):
+            return False
         if self.functional_probe_key is not None:
             if (
                 not self.functional_probe_key.strip()
@@ -522,12 +530,22 @@ class GatewayRouteBudget:
             ):
                 return False
             return replace(self, budget_key=self.functional_probe_key)._reconcile_observation(
-                verification, allow_connection=False
+                verification,
+                allow_connection=False,
+                schema_completion_ceiling=schema_completion_ceiling,
             )
-        return self._reconcile_observation(verification, allow_connection=False)
+        return self._reconcile_observation(
+            verification,
+            allow_connection=False,
+            schema_completion_ceiling=schema_completion_ceiling,
+        )
 
     def _reconcile_observation(
-        self, verification: ProviderCapabilityVerification, *, allow_connection: bool
+        self,
+        verification: ProviderCapabilityVerification,
+        *,
+        allow_connection: bool,
+        schema_completion_ceiling: int | None = None,
     ) -> bool:
         from .gateway_client import _is_explicit_loopback_stream_route
         from .probe_admission import GRANT_KIND
@@ -593,7 +611,13 @@ class GatewayRouteBudget:
                     or origin.operation_binding.operation_ref.kind == "scientist.gateway.chat_probe"
                 ):
                     return False
-            original._check_observed_probe(observed, verification)
+            observed_ceiling = original._check_observed_probe(observed, verification)
+            if (
+                schema_completion_ceiling is not None
+                and "json_schema" in verification.verified_capabilities
+                and schema_completion_ceiling > observed_ceiling
+            ):
+                return False
             return (
                 original.read_admitted(first.physical_attempt_id, first.probe_payload_sha256)
                 == record

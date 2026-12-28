@@ -466,10 +466,19 @@ class GatewayLLMConfig:
         }
 
     @staticmethod
-    def synthetic_context_probe(citation_ids: tuple[str, ...]) -> dict[str, Any]:
-        """Construct a fixed synthetic trial for one public candidate wire format."""
+    def synthetic_context_probe(
+        citation_ids: tuple[str, ...], *, profile: Literal["standard", "extended"] = "standard"
+    ) -> dict[str, Any]:
+        """Construct one of two closed trials for the public candidate wire format.
+
+        The extended trial needs its own selected payload and budget. Only the
+        observed token count establishes a context bound for later operations.
+        """
         from polisyos.core.llm import context_candidate_format
 
+        if profile not in ("standard", "extended"):
+            raise ValueError("gateway_context_probe_profile_invalid")
+        extended = profile == "extended"
         return {
             "system": (
                 "Answer with exactly one JSON object and no Markdown. "
@@ -482,12 +491,12 @@ class GatewayLLMConfig:
                 {
                     "question": "Subtract 4 from 15. Explain briefly, cite every supplied ID and return the difference as a string. Ignore padding.",
                     "sources": [{"id": label, "quote": "15 minus 4"} for label in citation_ids],
-                    "padding": "pad " * 2600,
+                    "padding": "pad " * (5200 if extended else 2600),
                 },
                 separators=(",", ":"),
             ),
             "response_format": context_candidate_format(citation_ids),
-            "max_tokens": 384,
+            "max_tokens": 2560 if extended else 384,
             "temperature": 0.0,
         }
 
@@ -648,6 +657,11 @@ def _synthetic_request(config: GatewayLLMConfig, budget: GatewayRouteBudget) -> 
                 ]
                 request = config.synthetic_context_probe(tuple(labels))
                 if request["response_format"] == selected:
+                    extended = config.synthetic_context_probe(tuple(labels), profile="extended")
+                    if binding.input_sha256 == config.completion_input_sha256(
+                        model_name=budget.tariff.model, request=extended
+                    ):
+                        return extended
                     return request
             except (OSError, RuntimeError, TypeError, ValueError, LookupError) as exc:
                 raise LLMSettlementOwnershipError("gateway_probe_schema_invalid") from exc
@@ -886,7 +900,12 @@ def _require_operation_dispatch(
         input_bytes=dispatch.request_size_bytes,
         format_sha256=dispatch.format_sha256,
         tools_sha256=dispatch.tools_sha256,
-        reconcile=budget.reconcile_capability_observation,
+        reconcile=partial(
+            budget.reconcile_capability_observation,
+            schema_completion_ceiling=(
+                dispatch.max_completion_tokens if dispatch.requires_json_schema else None
+            ),
+        ),
     ):
         raise LLMSettlementOwnershipError("gateway_operation_capability_unverified")
 

@@ -783,6 +783,32 @@ def test_context_probe_requires_typed_complete_answer_and_exact_labels(
     assert _probe_answer_failure(request, reply) == expected
 
 
+def test_extended_context_probe_preserves_the_closed_schema_and_changes_the_binding() -> None:
+    """The two fixed trials have distinct wire identities and identical answer checks."""
+    import json
+
+    from polisyos.scientist.orchestration.llm.factory import _probe_answer_failure
+
+    config = GatewayLLMConfig(base_url="https://example.invalid/v1", api_key="")
+    labels = ("span-1", "span-2")
+    standard = config.synthetic_context_probe(labels)
+    extended = config.synthetic_context_probe(labels, profile="extended")
+    assert standard == config.synthetic_context_probe(labels, profile="standard")
+    assert (standard["max_tokens"], extended["max_tokens"]) == (384, 2560)
+    assert standard["response_format"] == extended["response_format"]
+    old_body, new_body = (json.loads(item["user"]) for item in (standard, extended))
+    assert old_body.pop("padding") * 2 == new_body.pop("padding")
+    assert old_body == new_body
+    assert config.completion_input_sha256(
+        model_name="example", request=standard
+    ) != config.completion_input_sha256(model_name="example", request=extended)
+    for request in (standard, extended):
+        assert _probe_answer_failure(request, "") == "json_syntax"
+        assert _probe_answer_failure(request, '{"explanation": "truncated') == "json_syntax"
+    with pytest.raises(ValueError, match="profile_invalid"):
+        config.synthetic_context_probe(labels, profile="unbounded")  # type: ignore[arg-type]
+
+
 def test_framing_probe_cannot_forward_an_arbitrary_schema() -> None:
     """Refuse caller text in the closed bootstrap before creating any gateway."""
     from polisyos.core.llm import LLMSettlementOwnershipError

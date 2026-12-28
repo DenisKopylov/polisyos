@@ -13,7 +13,7 @@ from contextvars import ContextVar, Token
 from dataclasses import dataclass, fields
 from typing import TYPE_CHECKING, Any, Literal, TypeGuard, cast
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationInfo, model_validator
 
 from polisyos.core import artifacts, canon
 from polisyos.core.artifacts import (
@@ -63,6 +63,7 @@ if TYPE_CHECKING:
         CandidateSimulationN5InputV5,
     )
     from polisyos.runtime.quality.credal_reference import CredalReference
+    from polisyos.runtime.quality.credal_replay import CredalReplayPages
     from polisyos.runtime.quality.generation_cycle import (
         CandidateSummary,
         GenerationSourcePreservationReceipt,
@@ -159,11 +160,12 @@ def _validated_content_bound_record[ContentBoundModelT: BaseModel](
     )
 
 
-def _source_write_options() -> artifacts.ArtifactWriteOptions:
+def _source_write_options(*, input_refs: Sequence[InputRef] = ()) -> artifacts.ArtifactWriteOptions:
     return artifacts.ArtifactWriteOptions(
         kind=SOURCE_KIND,
         media_type="application/json",
         schema=artifacts.SchemaInfo(name=SOURCE_SCHEMA, version="1.0"),
+        inputs=list(input_refs) if input_refs else None,
         producer=artifacts.ProducerInfo(component=__name__, version="1.0"),
         canon=artifacts.CanonInfo.from_spec(_SOURCE_CANON),
     )
@@ -740,20 +742,31 @@ def _canonical_model_content_hash(value: BaseModel) -> str:
     return _source_content_hash(value.model_dump(mode="python"))
 
 
-def _organ_source_payload(organ: n4.DesignGenerationOrganRun) -> dict[str, Any]:
-    from polisyos.runtime.quality.promotion_sequence import _CredalReferenceReplayRecord
+@dataclass(frozen=True)
+class _ReplayReadContext:
+    """Give one checked handoff access to its own page reader, outside persisted data."""
 
+    reader: artifacts.VerifiableArtifactReader
+    require_owner: Callable[[GenerationSourceHandoff], None] | None = None
+
+
+def _replay_pages(payload: Mapping[str, Any] | None) -> CredalReplayPages | None:
+    """Dispatch the nested replay schema independently of native graph versions."""
+    if payload is None or "replay_schema" not in payload:
+        return None
+    from polisyos.runtime.quality.credal_replay import CredalReplayPages
+
+    return CredalReplayPages.from_payload(payload)
+
+
+def _organ_source_payload(
+    organ: n4.DesignGenerationOrganRun, *, replay: dict[str, Any] | None
+) -> dict[str, Any]:
     payload = {
         "generation_result": organ.result,
         "trinity_bundle": organ.trinity_bundle,
         "cycle_substrate_context": organ.cycle_substrate_context,
-        "credal_reference_payload": (
-            _CredalReferenceReplayRecord.from_reference(organ.credal_reference).model_dump(
-                mode="python"
-            )
-            if organ.credal_reference is not None
-            else None
-        ),
+        "credal_reference_payload": replay,
         "candidate_sources": organ.candidate_sources,
     }
     if organ.selected_program_graph_linkage is not None:
@@ -792,7 +805,20 @@ def generation_source_synthetic(
     if execution_scope == "contract_testing":
         return True
     if isinstance(source, n4.DesignGenerationOrganRun):
-        payload = _organ_source_payload(source)
+        # This preflight has no persistence authority. Inspect one edge at a
+        # time without constructing the historical inline replay just to find
+        # an ancestry marker.
+        reference = source.credal_reference
+        if reference is not None and (
+            _has_synthetic_source(reference.data_forge_catalog_source_profile)
+            or _has_synthetic_source(reference.component_versions)
+            or any(
+                _has_synthetic_source(edge.to_payload())
+                for edge in reference.essential_edges.values()
+            )
+        ):
+            return True
+        payload = _organ_source_payload(source, replay=None)
     elif isinstance(source, n4.GenerationUnderAResult):
         payload = source.model_dump(mode="python")
     else:
@@ -827,6 +853,7 @@ class GenerationSourceHandoff(_StrictModel):
     trinity_bundle: TrinityBundle | None
     cycle_substrate_context: CycleSubstrateContext | None
     credal_reference_payload: dict[str, Any] | None
+    _replay_context: _ReplayReadContext | None = PrivateAttr(default=None)
     candidate_sources: tuple[n4.GenerationCandidateSource, ...]
     selected_program_graph_linkage: n4.N4SelectedProgramGraphLinkage | None = Field(
         default=None,
@@ -839,7 +866,7 @@ class GenerationSourceHandoff(_StrictModel):
     content_hash: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
 
     @model_validator(mode="after")
-    def _validate_source_bindings(self) -> GenerationSourceHandoff:
+    def _validate_source_bindings(self, info: ValidationInfo) -> GenerationSourceHandoff:
         payload = self.model_dump(
             mode="python",
             exclude={"content_hash", "selected_program_graph_linkage"},
@@ -912,6 +939,12 @@ class GenerationSourceHandoff(_StrictModel):
             context = revalidate_cycle_substrate_context(context)
             if context.design_problem_ref != problem_ref:
                 raise ValueError("generation_source_substrate_problem_mismatch")
+        if type(info.context) is _ReplayReadContext and info.context.require_owner is not None:
+            info.context.require_owner(self)
+        if _replay_pages(self.credal_reference_payload) is not None:
+            if type(info.context) is not _ReplayReadContext:
+                raise ValueError("generation_source_page_reader_missing")
+            self._replay_context = _ReplayReadContext(info.context.reader)
         reference = self.reference()
         if (
             reference is not None
@@ -1048,6 +1081,11 @@ class GenerationSourceHandoff(_StrictModel):
         """Reuse the N9 full-reference replay owner, including every edge/hash check."""
         if self.credal_reference_payload is None:
             return None
+        pages = _replay_pages(self.credal_reference_payload)
+        if pages is not None:
+            if self._replay_context is None:
+                raise ValueError("generation_source_page_reader_missing")
+            return pages.to_reference(self._replay_context.reader)
         from polisyos.runtime.quality.promotion_sequence import (
             _CredalReferenceReplayRecord,
         )
@@ -1057,13 +1095,14 @@ class GenerationSourceHandoff(_StrictModel):
         ).to_reference()
 
     def source_identity_hash(self) -> str:
-        """Bind the entire source independently of its repeated cycle occurrence."""
-        return _source_content_hash(
-            self.model_dump(
-                mode="python",
-                exclude={"cycle_index", "content_hash"},
-            )
-        )
+        """Keep the historical logical identity independent of physical page breaks."""
+        payload = self.model_dump(mode="python", exclude={"cycle_index", "content_hash"})
+        if _replay_pages(self.credal_reference_payload) is None:
+            return _source_content_hash(payload)
+        reference = self.reference()
+        if reference is None:
+            raise ValueError("generation_source_replay_reference_missing")
+        return _paged_source_identity_hash(payload, reference)
 
     def identities(self) -> tuple[Identity, ...]:
         """Enumerate the actual typed candidate denominator in this source artifact."""
@@ -1074,6 +1113,110 @@ class GenerationSourceHandoff(_StrictModel):
                 item.atom.content_hash,
             )
             for item in self.generation_result.candidates
+        )
+
+
+def _paged_source_identity_hash(payload: dict[str, Any], reference: CredalReference) -> str:
+    """Hash the exact inline representation while retaining at most one replay edge."""
+    from polisyos.runtime.quality.promotion_sequence import (
+        _CredalEdgeReplayRecord,
+        _CredalReferenceReplayRecord,
+    )
+
+    # Use the historical serializer for the metadata, including omitted
+    # fields in older epochs. Locate the controlled array by varying only
+    # its length, so identical data elsewhere cannot capture the insertion.
+    header = _CredalReferenceReplayRecord(
+        schema_version=reference.schema_version,
+        reference_epoch=reference.reference_epoch,
+        reference_hash=reference.reference_hash,
+        as_of=reference.as_of,
+        component_versions=dict(reference.component_versions),
+        essential_edges=(),
+        data_forge_catalog_source_profile=reference.data_forge_catalog_source_profile,
+    ).model_dump(mode="python")
+    payload["credal_reference_payload"] = header
+    empty = canon.to_canonical_bytes(payload, _SOURCE_CANON)
+    header["essential_edges"] = (True,)
+    probe = canon.to_canonical_bytes(payload, _SOURCE_CANON)
+    start = next((i for i, (a, b) in enumerate(zip(empty, probe, strict=False)) if a != b), -1)
+    if (
+        start < 1
+        or empty[start - 1 : start + 1] != b"[]"
+        or empty[:start] + b"true" + empty[start:] != probe
+    ):
+        raise ValueError("generation_source_noncanonical_edge_array")
+    digest = hashlib.sha256(empty[:start])
+    for ordinal, edge in enumerate(reference.iter_edges_sorted(order_by="content_hash")):
+        if ordinal:
+            digest.update(b",")
+        item = _CredalEdgeReplayRecord.from_edge(edge).model_dump(mode="python")
+        digest.update(canon.to_canonical_bytes(item, _SOURCE_CANON))
+    digest.update(empty[start:])
+    return "sha256:" + digest.hexdigest()
+
+
+def _handoff_write_options(
+    artifact: GenerationSourceHandoff,
+    *,
+    job_id: str | None,
+    run_id: str,
+    tenant_id: str | None,
+    cell_id: str | None,
+    context_job_ref: ArtifactRef | None,
+    profile_ref: ArtifactRef | None,
+    n4_child_profile_family_ref: ArtifactRef | None,
+) -> artifacts.ArtifactWriteOptions:
+    """Reconcile every declared parent edge before reopening a child page."""
+    generic_source_inputs: tuple[InputRef, ...] = ()
+    if context_job_ref is not None and profile_ref is not None:
+        generic_source_inputs = (
+            input_ref_from_artifact_ref(
+                context_job_ref,
+                role="cycle_substrate_context_job",
+            ),
+            input_ref_from_artifact_ref(
+                profile_ref,
+                role="generic_cycle_simulation_profile",
+            ),
+        )
+        if n4_child_profile_family_ref is not None:
+            generic_source_inputs += (
+                input_ref_from_artifact_ref(
+                    n4_child_profile_family_ref,
+                    role="n4_child_profile_family",
+                ),
+            )
+    generic_source_inputs += _native_generation_source_inputs(
+        artifact,
+        context_job_ref=context_job_ref,
+        profile_ref=profile_ref,
+        n4_child_profile_family_ref=n4_child_profile_family_ref,
+    )
+    pages = _replay_pages(artifact.credal_reference_payload)
+    if pages is not None:
+        generic_source_inputs += pages.input_refs()
+    if job_id is None:
+        return _source_write_options(input_refs=generic_source_inputs)
+    else:
+        if tenant_id is None or cell_id is None:
+            raise ValueError("generation_source_job_scope_incomplete")
+        return _candidate_simulation_write_options(
+            kind=SOURCE_KIND,
+            schema_name=artifact.schema_version,
+            schema_version=(
+                "3.0"
+                if artifact.schema_version == NATIVE_REQUALIFIED_SOURCE_SCHEMA
+                else "2.0"
+                if artifact.schema_version == NATIVE_SOURCE_SCHEMA
+                else "1.0"
+            ),
+            job_id=job_id,
+            run_id=run_id,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            source_ref=artifact.content_hash,
+            input_refs=generic_source_inputs,
         )
 
 
@@ -5132,12 +5275,29 @@ class GenerationSourceRepository:
             or n4_child_profile_family_ref.media_type != "application/json"
         ):
             raise ValueError("generation_source_generic_child_family_input_ref_invalid")
+        replay = None
+        pages = None
+        reference = organ.credal_reference
+        if reference is not None:
+            from polisyos.runtime.quality.credal_replay import (
+                persist_credal_replay_pages,
+                requires_paged_credal_replay,
+            )
+            from polisyos.runtime.quality.promotion_sequence import _CredalReferenceReplayRecord
+
+            if requires_paged_credal_replay(reference):
+                pages = persist_credal_replay_pages(reference, self._writer())
+                replay = pages.model_dump(mode="python")
+            else:
+                replay = _CredalReferenceReplayRecord.from_reference(reference).model_dump(
+                    mode="python"
+                )
         payload = {
             "run_id": run_id,
             "cycle_index": cycle_index,
             "problem": problem,
             "execution_scope": execution_scope,
-            **_organ_source_payload(organ),
+            **_organ_source_payload(organ, replay=replay),
         }
         if organ.native_retained_candidate_origin is not None:
             if expected_run_id is None or not all(value is not None for value in scope):
@@ -5147,13 +5307,15 @@ class GenerationSourceRepository:
             payload["schema_version"] = NATIVE_SOURCE_SCHEMA
         draft = GenerationSourceHandoff.model_construct(
             **payload,
-            synthetic=generation_source_synthetic(
-                organ, problem=problem, execution_scope=execution_scope
-            ),
+            synthetic=True
+            if execution_scope == "contract_testing" or _has_synthetic_source(payload)
+            else None,
             content_hash="sha256:" + "0" * 64,
         ).model_dump(mode="python", exclude={"content_hash"})
         draft["content_hash"] = _source_content_hash(draft)
-        artifact = GenerationSourceHandoff.model_validate(draft)
+        artifact = GenerationSourceHandoff.model_validate(
+            draft, context=_ReplayReadContext(self.store)
+        )
         if artifact.selected_program_graph_linkage is not None:
             self._verify_selected_program_graph_source(
                 artifact,
@@ -5172,53 +5334,16 @@ class GenerationSourceRepository:
             cell_id=cell_id,
         )
         body = canon.to_canonical_bytes(artifact, _SOURCE_CANON)
-        generic_source_inputs = ()
-        if context_job_ref is not None and profile_ref is not None:
-            generic_source_inputs = (
-                input_ref_from_artifact_ref(
-                    context_job_ref,
-                    role="cycle_substrate_context_job",
-                ),
-                input_ref_from_artifact_ref(
-                    profile_ref,
-                    role="generic_cycle_simulation_profile",
-                ),
-            )
-            if n4_child_profile_family_ref is not None:
-                generic_source_inputs += (
-                    input_ref_from_artifact_ref(
-                        n4_child_profile_family_ref,
-                        role="n4_child_profile_family",
-                    ),
-                )
-        generic_source_inputs += _native_generation_source_inputs(
+        options = _handoff_write_options(
             artifact,
+            job_id=job_id,
+            run_id=expected_run_id or run_id,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
             context_job_ref=context_job_ref,
             profile_ref=profile_ref,
             n4_child_profile_family_ref=n4_child_profile_family_ref,
         )
-        if job_id is None:
-            options = _source_write_options()
-        else:
-            if tenant_id is None or cell_id is None:
-                raise ValueError("generation_source_job_scope_incomplete")
-            options = _candidate_simulation_write_options(
-                kind=SOURCE_KIND,
-                schema_name=artifact.schema_version,
-                schema_version=(
-                    "3.0"
-                    if artifact.schema_version == NATIVE_REQUALIFIED_SOURCE_SCHEMA
-                    else "2.0"
-                    if artifact.schema_version == NATIVE_SOURCE_SCHEMA
-                    else "1.0"
-                ),
-                job_id=job_id,
-                run_id=expected_run_id or run_id,
-                tenant_id=tenant_id,
-                cell_id=cell_id,
-                source_ref=artifact.content_hash,
-                input_refs=generic_source_inputs,
-            )
         self._verify_current_native_retained_candidate(
             artifact,
             job_id=job_id,
@@ -5229,7 +5354,7 @@ class GenerationSourceRepository:
         ref = self._writer().put_bytes(
             body,
             options,
-            return_selected_profile=return_selected_profile or bool(generic_source_inputs),
+            return_selected_profile=return_selected_profile or bool(options.inputs),
         )
         self._verify_current_native_retained_candidate(
             artifact,
@@ -5238,9 +5363,9 @@ class GenerationSourceRepository:
             tenant_id=tenant_id,
             cell_id=cell_id,
         )
-        if generic_source_inputs and ref.manifest_profile_sha256 is None:
+        if options.inputs and ref.manifest_profile_sha256 is None:
             raise ValueError("generation_source_generic_selected_profile_not_returned")
-        if artifact.selected_program_graph_linkage is not None:
+        if artifact.selected_program_graph_linkage is not None or pages is not None:
             readback = self.load(
                 ref,
                 run_id=run_id,
@@ -5314,61 +5439,29 @@ class GenerationSourceRepository:
         body = profile_read.raw_payload_bytes
         if "sha256:" + hashlib.sha256(body).hexdigest() != artifact_id:
             raise ValueError("generation_source_cas_content_mismatch")
-        artifact = GenerationSourceHandoff.model_validate(profile_read.value)
-        artifact = _mark_canonical_profile_read(artifact, profile_read, ref)
-        if artifact.run_id != run_id:
-            raise ValueError("generation_source_run_mismatch")
-        if artifact.native_retained_candidate_origin is not None and expected_run_id is None:
-            raise ValueError("native_retained_candidate_current_scope_missing")
-        generic_source_inputs = ()
-        if context_job_ref is not None and profile_ref is not None:
-            generic_source_inputs = (
-                input_ref_from_artifact_ref(
-                    context_job_ref,
-                    role="cycle_substrate_context_job",
-                ),
-                input_ref_from_artifact_ref(
-                    profile_ref,
-                    role="generic_cycle_simulation_profile",
-                ),
-            )
-            if n4_child_profile_family_ref is not None:
-                generic_source_inputs += (
-                    input_ref_from_artifact_ref(
-                        n4_child_profile_family_ref,
-                        role="n4_child_profile_family",
-                    ),
-                )
-        generic_source_inputs += _native_generation_source_inputs(
-            artifact,
-            context_job_ref=context_job_ref,
-            profile_ref=profile_ref,
-            n4_child_profile_family_ref=n4_child_profile_family_ref,
-        )
-        if expected_job_id is None:
-            owner_options = _source_write_options()
-        else:
-            if expected_tenant_id is None or expected_cell_id is None:
-                raise ValueError("generation_source_expected_job_scope_incomplete")
-            owner_options = _candidate_simulation_write_options(
-                kind=SOURCE_KIND,
-                schema_name=artifact.schema_version,
-                schema_version=(
-                    "3.0"
-                    if artifact.schema_version == NATIVE_REQUALIFIED_SOURCE_SCHEMA
-                    else "2.0"
-                    if artifact.schema_version == NATIVE_SOURCE_SCHEMA
-                    else "1.0"
-                ),
+
+        def require_owner(source: GenerationSourceHandoff) -> None:
+            if source.run_id != run_id:
+                raise ValueError("generation_source_run_mismatch")
+            if source.native_retained_candidate_origin is not None and expected_run_id is None:
+                raise ValueError("native_retained_candidate_current_scope_missing")
+            owner_options = _handoff_write_options(
+                source,
                 job_id=expected_job_id,
                 run_id=expected_run_id or run_id,
                 tenant_id=expected_tenant_id,
                 cell_id=expected_cell_id,
-                source_ref=artifact.content_hash,
-                input_refs=generic_source_inputs,
+                context_job_ref=context_job_ref,
+                profile_ref=profile_ref,
+                n4_child_profile_family_ref=n4_child_profile_family_ref,
             )
-        if not _has_owner_profile(manifest, owner_options):
-            raise ValueError("generation_source_owner_profile_mismatch")
+            if not _has_owner_profile(manifest, owner_options):
+                raise ValueError("generation_source_owner_profile_mismatch")
+
+        artifact = GenerationSourceHandoff.model_validate(
+            profile_read.value, context=_ReplayReadContext(self.store, require_owner)
+        )
+        artifact = _mark_canonical_profile_read(artifact, profile_read, ref)
         if artifact.selected_program_graph_linkage is not None:
             self._verify_selected_program_graph_source(
                 artifact,

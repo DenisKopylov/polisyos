@@ -215,6 +215,34 @@ def test_source_guard_rejects_kref_owner_removal_and_duplicate_setting_read() ->
     assert "resource_setting_inventory_drift" in codes
 
 
+def test_source_guard_rejects_kref_replay_page_budget_removal() -> None:
+    sources = checker._fixture()
+    sources[checker.KREF] = sources[checker.KREF].replace(
+        "os.environ.get(_CREDAL_REPLAY_PAGE_READ_SETTING)", "None"
+    )
+    codes = {issue["code"] for issue in checker.analyse_sources(sources)["issues"]}
+    assert "kref_replay_page_read_budget_owner_drift" in codes
+    assert "resource_setting_inventory_drift" in codes
+
+    sources = checker._fixture()
+    sources[checker.CREDAL_REPLAY] = sources[checker.CREDAL_REPLAY].replace(
+        "_read_page(store, ref, limits=read_limits)", "_read_page(store, ref)"
+    )
+    codes = {issue["code"] for issue in checker.analyse_sources(sources)["issues"]}
+    assert "kref_replay_page_read_budget_flow_drift" in codes
+
+
+def test_source_guard_rejects_duplicate_kref_replay_page_budget_read() -> None:
+    sources = checker._fixture()
+    sources[checker.KREF] += (
+        '\ndef duplicate_replay_setting_read(): return os.environ.get("POLISYOS_RUNTIME_KREF_PAGE_READ_BYTES")\n'
+    )
+
+    codes = {issue["code"] for issue in checker.analyse_sources(sources)["issues"]}
+
+    assert "resource_setting_inventory_drift" in codes
+
+
 def test_source_guard_requires_one_model_input_page_size_through_storage_and_get() -> None:
     sources = checker._fixture()
     sources[checker.RUNTIME_CONTRACTS] = sources[checker.RUNTIME_CONTRACTS].replace(

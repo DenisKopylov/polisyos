@@ -60,6 +60,26 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 _MISSING_FIXTURE_MARKER = object()
 
 
+def test_credal_replay_read_budget_is_independent_of_spill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.runtime.quality import credal_reference as owner
+
+    setting = "POLISYOS_RUNTIME_KREF_PAGE_READ_BYTES"
+    monkeypatch.delenv(setting, raising=False)
+    monkeypatch.setenv("POLISYOS_RUNTIME_KREF_INDEX_MEMORY_BYTES", "0")
+    assert owner.resolve_credal_replay_read_limits() is None
+    for value in (4096, 11, 2**35):
+        monkeypatch.setenv(setting, str(value))
+        limits = owner.resolve_credal_replay_read_limits()
+        assert limits is not None
+        assert limits.max_bytes == limits.max_elements == limits.max_manifest_bytes == value
+    for invalid in ("", "-1", "0", "3.14", "None"):
+        monkeypatch.setenv(setting, invalid)
+        with pytest.raises(ValueError, match="credal_reference_replay_page_read_limit_invalid"):
+            owner.resolve_credal_replay_read_limits()
+
+
 def test_credal_reference_index_storage_policy_is_deployment_owned(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

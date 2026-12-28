@@ -1282,6 +1282,82 @@ def _produce_source_variant(problem, original, *, bundle=None, run_budget=None):
     )
 
 
+def test_paged_reference_reopens_as_same_logical_source(actual_n4_source, tmp_path, monkeypatch):
+    """Physical page placement must never split or silently promote one logical candidate."""
+    from polisyos.core.artifacts import FileSystemCAS
+    from polisyos.runtime.quality.generation_source import (
+        GenerationSourceHandoff,
+        GenerationSourceRepository,
+        _source_write_options,
+        generation_source_synthetic,
+    )
+
+    problem, organ = actual_n4_source
+    run_id = "generation_cycle_" + organ.result.design_problem_ref.removeprefix("sha256:")[:16]
+    store = FileSystemCAS(tmp_path / "pages")
+    repository = GenerationSourceRepository(store)
+    common = {"run_id": run_id, "problem": problem, "organ": organ}
+    monkeypatch.delenv("POLISYOS_RUNTIME_KREF_INDEX_MEMORY_BYTES", raising=False)
+    inline_ref = repository.persist(**common, cycle_index=0)
+    inline = repository.load(inline_ref, run_id=run_id)
+    assert "essential_edges" in inline.credal_reference_payload
+    monkeypatch.setenv("POLISYOS_RUNTIME_KREF_INDEX_MEMORY_BYTES", "0")
+    paged_ref = repository.persist_ref(**common, cycle_index=1)
+    assert paged_ref.manifest_profile_sha256
+    page_inputs = store.get_manifest(paged_ref).inputs
+    assert page_inputs and all(
+        item.role == "credal_replay_page" and item.manifest_profile_sha256 for item in page_inputs
+    )
+    paged = repository.load(paged_ref, run_id=run_id)
+    assert (
+        paged.credal_reference_payload["replay_schema"] == "policyos.runtime.credal_replay_pages.v1"
+    )
+    assert "essential_edges" not in paged.credal_reference_payload
+    assert paged.content_hash != inline.content_hash
+    assert paged.source_identity_hash() == inline.source_identity_hash()
+    assert paged.reference() == organ.credal_reference
+    assert (
+        paged.synthetic
+        is generation_source_synthetic(organ, problem=problem, execution_scope="production")
+        is True
+    )
+    with pytest.raises(ValueError, match="generation_source_page_reader_missing"):
+        GenerationSourceHandoff.model_validate(paged.model_dump(mode="python"))
+    # The string locator must resolve the same source after a cold restart.
+    reader = GenerationSourceRepository(FileSystemCAS.open_existing_read_only(tmp_path / "pages"))
+    ref = str(paged_ref.artifact_id)
+    assert reader.load(ref, run_id=run_id).reference() == paged.reference()
+    identity = (
+        organ.result.design_problem_ref,
+        organ.result.candidates[0].candidate_id,
+        organ.result.candidates[0].atom.content_hash,
+    )
+    scope = {"run_id": run_id, "refs": (inline_ref, ref), "expected": (identity, identity)}
+    assert reader.preservation_receipt(**scope).status == "strangled"
+    # A valid copy of the exact parent bytes without the page lineage must be
+    # refused before any child read. Its own CAS does not contain those pages.
+    other = FileSystemCAS(tmp_path / "wrong-owner")
+    detached = other.put_bytes(
+        store.get_bytes(paged_ref), _source_write_options(), return_selected_profile=True
+    )
+    assert other.verify(detached).ok
+    with pytest.raises(ValueError, match="generation_source_owner_profile_mismatch"):
+        GenerationSourceRepository(other).load(detached, run_id=run_id)
+    with pytest.raises(ValueError, match="generation_source_run_mismatch"):
+        reader.load(ref, run_id="wrong-run")
+    # Remove only a page while the parent bytes and all claimed hashes remain intact.
+    blob, _ = store._paths(page_inputs[-1].artifact_id)
+    saved = blob.read_bytes()
+    blob.unlink()
+    try:
+        missing = reader.preservation_receipt(**scope)
+        assert "source_replay_failed" in missing.issues
+        assert missing.status != "strangled"
+    finally:
+        blob.write_bytes(saved)
+    assert reader.preservation_receipt(**scope).status == "strangled"
+
+
 def test_actual_source_roundtrip_and_repeat_identity(actual_n4_source, tmp_path):
     """The same exact owner source in two cycles is idempotent, not ambiguous."""
     from polisyos.core import artifacts

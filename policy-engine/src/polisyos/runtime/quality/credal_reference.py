@@ -39,7 +39,9 @@ from typing import (
 import duckdb
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from polisyos.core import artifacts
 from polisyos.core import contracts as core_contracts
+from polisyos.core.canon import CanonSpec
 from polisyos.data_forge.read_api.legal import (
     LEGAL_SOURCE_RELATION_REFUSAL,
     LegalSourceRelationVerificationMissingError,
@@ -119,6 +121,34 @@ class CredalReferenceIndexStoragePolicy:
         return value
 
 
+def resolve_credal_replay_read_limits() -> artifacts.CoreJsonReadLimits | None:
+    """Select a separate, optional deployment budget for each verified replay page."""
+    raw = os.environ.get(_CREDAL_REPLAY_PAGE_READ_SETTING)
+    if raw is None:
+        return None
+    try:
+        requested = int(raw)
+    except ValueError as exc:
+        raise ValueError("credal_reference_replay_page_read_limit_invalid") from exc
+    if requested <= 0:
+        raise ValueError("credal_reference_replay_page_read_limit_invalid")
+    selected = core_contracts.resolve_limit(
+        operation="credal_reference.replay_page_read",
+        unit="serialized_payload_bytes",
+        constraints={"deployment": requested},
+        profile_version="policyos.runtime.credal_reference.replay_page_read.v1",
+    ).effective
+    if selected is None:
+        raise ValueError("credal_reference_replay_page_read_limit_unknown")
+    # Each lexical node occupies at least one byte of a canonical JSON payload.
+    return artifacts.CoreJsonReadLimits(
+        max_bytes=selected,
+        max_depth=CanonSpec(forbid_floats=False, exclude_none=False).max_depth,
+        max_elements=selected,
+        max_manifest_bytes=selected,
+    )
+
+
 def resolve_credal_reference_index_storage_policy() -> CredalReferenceIndexStoragePolicy:
     """Resolve the deployment-owned K_ref spill threshold.
 
@@ -163,6 +193,7 @@ DEFAULT_REFERENCE_AS_OF = "2026-06-29"
 DEFAULT_DATA_FORGE_CATALOG_PATH = (
     "production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb"
 )
+_CREDAL_REPLAY_PAGE_READ_SETTING = "POLISYOS_RUNTIME_KREF_PAGE_READ_BYTES"
 _CREDAL_REFERENCE_INDEX_MEMORY_SETTING = "POLISYOS_RUNTIME_KREF_INDEX_MEMORY_BYTES"
 _CREDAL_REFERENCE_INDEX_MEMORY_DEFAULT_BYTES = 16 * 1024 * 1024
 _CREDAL_REFERENCE_INDEX_MEMORY_PROFILE_VERSION = "policyos.runtime.credal_reference.index_memory.v1"

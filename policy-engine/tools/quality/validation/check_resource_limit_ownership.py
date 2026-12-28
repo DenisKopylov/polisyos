@@ -46,6 +46,7 @@ REQUIRED_PYTHON_PATHS = (
     "src/polisyos/runtime/quality/workspace/s2_design_search_operation.py",
     "src/polisyos/pdc/_impl/layer2_design_search.py",
     "src/polisyos/runtime/quality/credal_reference.py",
+    "src/polisyos/runtime/quality/credal_replay.py",
     "src/polisyos/runtime/http/services/run_index.py",
     "src/polisyos/runtime/http/services/control_plane_store.py",
     "src/polisyos/runtime/http/routes/runs.py",
@@ -87,6 +88,7 @@ FOUNDRY_CONSUMPTION = "src/polisyos/runtime/quality/workspace/foundry_consumptio
 S2_OPERATION = "src/polisyos/runtime/quality/workspace/s2_design_search_operation.py"
 PDC_DESIGN_SEARCH = "src/polisyos/pdc/_impl/layer2_design_search.py"
 KREF = "src/polisyos/runtime/quality/credal_reference.py"
+CREDAL_REPLAY = "src/polisyos/runtime/quality/credal_replay.py"
 RUN_INDEX = "src/polisyos/runtime/http/services/run_index.py"
 CONTROL_PLANE_STORE = "src/polisyos/runtime/http/services/control_plane_store.py"
 RUNS_ROUTE = "src/polisyos/runtime/http/routes/runs.py"
@@ -102,6 +104,7 @@ CAPACITY_PROFILE_VERSION = "policyos.gy.constraint_store_capacity.v1"
 PDF_PAGE_SETTING = "POLISYOS_FABRIC_PDF_MAX_PAGES"
 PDF_CHARACTER_SETTING = "POLISYOS_FABRIC_PDF_MAX_TEXT_CHARACTERS"
 KREF_MEMORY_SETTING = "POLISYOS_RUNTIME_KREF_INDEX_MEMORY_BYTES"
+KREF_PAGE_READ_SETTING = "POLISYOS_RUNTIME_KREF_PAGE_READ_BYTES"
 MODEL_INPUT_PAGE_SIZE = "MODEL_INPUT_INVENTORY_PAGE_SIZE"
 DASHBOARD = "apps/runtime-dashboard/src/features/artifacts/routes/ArtifactInspectorPage.tsx"
 DASHBOARD_TEST = (
@@ -137,6 +140,7 @@ RESOURCE_SETTINGS = {
     "POLISYOS_RUNTIME_RAW_JSON_MAX_DEPTH",
     "POLISYOS_RUNTIME_RAW_JSON_MAX_ELEMENTS",
     KREF_MEMORY_SETTING,
+    KREF_PAGE_READ_SETTING,
     PDF_PAGE_SETTING,
     PDF_CHARACTER_SETTING,
 }
@@ -1071,7 +1075,8 @@ def analyse_sources(sources: dict[str, str]) -> dict[str, Any]:
     kref_owner_flow = (
         kref is not None
         and kref_setting_declarations == [(KREF, "_CREDAL_REFERENCE_INDEX_MEMORY_SETTING")]
-        and _environment_settings(kref) == [KREF_MEMORY_SETTING]
+        and sorted(_environment_settings(kref))
+        == sorted([KREF_MEMORY_SETTING, KREF_PAGE_READ_SETTING])
         and dict(_assignments(kref)).get("_CREDAL_REFERENCE_INDEX_MEMORY_PROFILE_VERSION")
         == "policyos.runtime.credal_reference.index_memory.v1"
         and kref_resolver is not None
@@ -1104,6 +1109,175 @@ def analyse_sources(sources: dict[str, str]) -> dict[str, Any]:
                 "kref_index_memory_owner_or_consumer_drift",
                 KREF,
                 "one deployment setting must resolve a typed spill threshold consumed by the full edge-index builder",
+            )
+        )
+
+    kref_page_read_setting_declarations = [
+        (path, name)
+        for path, tree in trees.items()
+        for name, value in _assignments(tree)
+        if value == KREF_PAGE_READ_SETTING
+    ]
+    kref_page_read_resolver = _function(kref, "resolve_credal_replay_read_limits")
+    kref_page_read_limit_calls = (
+        _calls(kref_page_read_resolver, "resolve_limit") if kref_page_read_resolver else []
+    )
+    kref_page_read_limit_is_bound = any(
+        any(
+            keyword.arg == "operation"
+            and isinstance(keyword.value, ast.Constant)
+            and keyword.value.value == "credal_reference.replay_page_read"
+            for keyword in call.keywords
+        )
+        and any(
+            keyword.arg == "unit"
+            and isinstance(keyword.value, ast.Constant)
+            and keyword.value.value == "serialized_payload_bytes"
+            for keyword in call.keywords
+        )
+        and any(
+            keyword.arg == "profile_version"
+            and isinstance(keyword.value, ast.Constant)
+            and keyword.value.value == "policyos.runtime.credal_reference.replay_page_read.v1"
+            for keyword in call.keywords
+        )
+        and any(
+            keyword.arg == "constraints"
+            and isinstance(keyword.value, ast.Dict)
+            and any(
+                isinstance(key, ast.Constant)
+                and key.value == "deployment"
+                and _is_name(value, "requested")
+                for key, value in zip(keyword.value.keys, keyword.value.values, strict=True)
+            )
+            for keyword in call.keywords
+        )
+        for call in kref_page_read_limit_calls
+    )
+    kref_page_read_limits_returned = (
+        kref_page_read_resolver is not None
+        and isinstance(kref_page_read_resolver.returns, ast.BinOp)
+        and isinstance(kref_page_read_resolver.returns.op, ast.BitOr)
+        and _name(kref_page_read_resolver.returns.left) == "artifacts.CoreJsonReadLimits"
+        and isinstance(kref_page_read_resolver.returns.right, ast.Constant)
+        and kref_page_read_resolver.returns.right.value is None
+        and any(
+            _name(call.func) == "artifacts.CoreJsonReadLimits"
+            and all(
+                _is_name(
+                    next(
+                        (keyword.value for keyword in call.keywords if keyword.arg == field),
+                        None,
+                    ),
+                    "selected",
+                )
+                for field in ("max_bytes", "max_elements", "max_manifest_bytes")
+            )
+            for call in _calls(kref_page_read_resolver, "CoreJsonReadLimits")
+        )
+    )
+    kref_page_read_owner_flow = (
+        kref_page_read_setting_declarations == [(KREF, "_CREDAL_REPLAY_PAGE_READ_SETTING")]
+        and kref_page_read_resolver is not None
+        and any(
+            _name(call.func) == "os.environ.get" for call in _calls(kref_page_read_resolver, "get")
+        )
+        and _has_name(kref_page_read_resolver, "_CREDAL_REPLAY_PAGE_READ_SETTING")
+        and _has_name(kref_page_read_resolver, "requested")
+        and _has_name(kref_page_read_resolver, "selected")
+        and kref_page_read_limit_is_bound
+        and kref_page_read_limits_returned
+    )
+    if not kref_page_read_owner_flow:
+        issues.append(
+            Issue(
+                "kref_replay_page_read_budget_owner_drift",
+                KREF,
+                "one deployment setting must resolve the typed optional byte budget under the replay-page policy",
+            )
+        )
+
+    credal_replay = trees.get(CREDAL_REPLAY)
+    pages_to_reference = _function(credal_replay, "_pages_to_reference")
+    read_page = _function(credal_replay, "_read_page")
+    replay_resolver_imports = _imports(credal_replay, "polisyos.runtime.quality.credal_reference")
+    replay_resolver_alias = next(
+        (
+            alias
+            for alias, source in replay_resolver_imports.items()
+            if source == "resolve_credal_replay_read_limits"
+        ),
+        None,
+    )
+    replay_resolver_calls = (
+        _calls(pages_to_reference, replay_resolver_alias) if replay_resolver_alias else []
+    )
+    page_loop = (
+        next(
+            (
+                node
+                for node in ast.walk(pages_to_reference)
+                if isinstance(node, ast.For)
+                and any(
+                    isinstance(child, ast.Attribute) and child.attr == "page_refs"
+                    for child in ast.walk(node.iter)
+                )
+            ),
+            None,
+        )
+        if pages_to_reference
+        else None
+    )
+    page_read_limits_default = _argument_default(read_page, "limits")
+    bounded_read_calls = _calls(read_page, "read_core_json_artifact_bounded") if read_page else []
+    bounded_read_branch = (
+        any(
+            isinstance(node, ast.If)
+            and isinstance(node.test, ast.Compare)
+            and _is_name(node.test.left, "limits")
+            and any(
+                isinstance(value, ast.Constant) and value.value is None
+                for value in node.test.comparators
+            )
+            and any(
+                isinstance(child, ast.Call)
+                and _name(child.func).split(".")[-1] == "read_core_json_artifact_bounded"
+                for statement in node.orelse
+                for child in ast.walk(statement)
+            )
+            and not any(
+                isinstance(child, ast.Call) and _name(child.func).split(".")[-1] == "get_bytes"
+                for statement in node.orelse
+                for child in ast.walk(statement)
+            )
+            for node in ast.walk(read_page)
+        )
+        if read_page
+        else False
+    )
+    replay_page_read_flow = (
+        pages_to_reference is not None
+        and read_page is not None
+        and replay_resolver_alias is not None
+        and len(replay_resolver_calls) == 1
+        and page_loop is not None
+        and replay_resolver_calls[0].lineno < page_loop.lineno
+        and _has_attribute(pages_to_reference, "CoreJSONArtifactBoundedMemberReader")
+        and _has_keyword_call(pages_to_reference, "_read_page", "limits", "read_limits")
+        and any(
+            isinstance(default, ast.Constant) and default.value is None
+            for default in (page_read_limits_default,)
+        )
+        and _has_keyword_call(read_page, "read_core_json_artifact_bounded", "limits", "limits")
+        and bounded_read_calls
+        and bounded_read_branch
+    )
+    if not replay_page_read_flow:
+        issues.append(
+            Issue(
+                "kref_replay_page_read_budget_flow_drift",
+                CREDAL_REPLAY,
+                "resolve before page iteration, pass the same limit to the bounded reader, and keep unbounded reads confined to the no-limit branch",
             )
         )
 
@@ -1279,7 +1453,7 @@ def analyse_sources(sources: dict[str, str]) -> dict[str, Any]:
             for path, setting in env_reads
             if path != LIMITS
             and not (path == PDF and setting in {PDF_PAGE_SETTING, PDF_CHARACTER_SETTING})
-            and not (path == KREF and setting == KREF_MEMORY_SETTING)
+            and not (path == KREF and setting in {KREF_MEMORY_SETTING, KREF_PAGE_READ_SETTING})
         }
     )
     if foreign_env:
@@ -2452,7 +2626,7 @@ def audit_repository(root: Path = ROOT) -> dict[str, Any]:
             for path, setting in whole_tree_resource_reads
             if path != LIMITS
             and not (path == PDF and setting in {PDF_PAGE_SETTING, PDF_CHARACTER_SETTING})
-            and not (path == KREF and setting == KREF_MEMORY_SETTING)
+            and not (path == KREF and setting in {KREF_MEMORY_SETTING, KREF_PAGE_READ_SETTING})
         )
         if whole_tree_foreign and not any(
             issue["code"] == "resource_setting_bypasses_owner" for issue in report["issues"]
@@ -2686,7 +2860,8 @@ def _constraint_store(capacity_profile=None, posture=None):
         WORKSPACE_TRANSITION_TEST: "def test_s2_design_search_real_http_worker_closes_run_bound_case(): pass\n",
         PDF_UNIT_TEST: "def test_default_pdf_profile_preserves_the_historical_v1_payload_hash(): pass\ndef test_pdf_profile_uses_host_limits_and_rejects_a_broader_replay(): pass\n",
         PDF_INTEGRATION_TEST: "def test_host_profile_reads_page_186_and_replays_only_under_current_authorization(): pass\n",
-        KREF: "import os\n_CREDAL_REFERENCE_INDEX_MEMORY_SETTING='POLISYOS_RUNTIME_KREF_INDEX_MEMORY_BYTES'\n_CREDAL_REFERENCE_INDEX_MEMORY_PROFILE_VERSION='policyos.runtime.credal_reference.index_memory.v1'\ndef resolve_credal_reference_index_storage_policy():\n    raw_value=os.environ.get(_CREDAL_REFERENCE_INDEX_MEMORY_SETTING)\n    return core_contracts.resolve_limit(profile_version=_CREDAL_REFERENCE_INDEX_MEMORY_PROFILE_VERSION)\nclass _CredalReferenceEdgeIndexBuilder:\n    def __init__(self, storage_policy): self._storage_policy=storage_policy\n    def add(self, edge): return self._storage_policy.in_memory_payload_bytes\ndef build_credal_reference(storage_policy=None):\n    resolved_storage_policy=resolve_credal_reference_index_storage_policy() if storage_policy is None else storage_policy\n    return _CredalReferenceEdgeIndexBuilder(resolved_storage_policy)\n",
+        KREF: "import os\n_CREDAL_REPLAY_PAGE_READ_SETTING='POLISYOS_RUNTIME_KREF_PAGE_READ_BYTES'\n_CREDAL_REFERENCE_INDEX_MEMORY_SETTING='POLISYOS_RUNTIME_KREF_INDEX_MEMORY_BYTES'\n_CREDAL_REFERENCE_INDEX_MEMORY_DEFAULT_BYTES=16777216\n_CREDAL_REFERENCE_INDEX_MEMORY_PROFILE_VERSION='policyos.runtime.credal_reference.index_memory.v1'\ndef resolve_credal_replay_read_limits() -> artifacts.CoreJsonReadLimits | None:\n    raw=os.environ.get(_CREDAL_REPLAY_PAGE_READ_SETTING)\n    requested=int(raw)\n    selected=core_contracts.resolve_limit(operation='credal_reference.replay_page_read', unit='serialized_payload_bytes', constraints={'deployment':requested}, profile_version='policyos.runtime.credal_reference.replay_page_read.v1').effective\n    return artifacts.CoreJsonReadLimits(max_bytes=selected, max_depth=CanonSpec().max_depth, max_elements=selected, max_manifest_bytes=selected)\ndef resolve_credal_reference_index_storage_policy():\n    raw_value=os.environ.get(_CREDAL_REFERENCE_INDEX_MEMORY_SETTING)\n    memory_payload_bytes=int(raw_value or _CREDAL_REFERENCE_INDEX_MEMORY_DEFAULT_BYTES)\n    return CredalReferenceIndexStoragePolicy(memory_payload_bytes=core_contracts.resolve_limit(operation='credal_reference.edge_index', unit='serialized_payload_bytes', constraints={'deployment':memory_payload_bytes}, profile_version=_CREDAL_REFERENCE_INDEX_MEMORY_PROFILE_VERSION))\nclass _CredalReferenceEdgeIndexBuilder:\n    def __init__(self, storage_policy): self._storage_policy=storage_policy\n    def add(self, edge): return self._storage_policy.in_memory_payload_bytes\ndef build_credal_reference(storage_policy=None):\n    resolved_storage_policy=resolve_credal_reference_index_storage_policy() if storage_policy is None else storage_policy\n    return _CredalReferenceEdgeIndexBuilder(resolved_storage_policy)\ndef replace_reference_edge(reference, edge):\n    return _CredalReferenceEdgeIndexBuilder(resolve_credal_reference_index_storage_policy())\n",
+        CREDAL_REPLAY: "from polisyos.core import artifacts\nfrom polisyos.core.artifacts import CoreJsonReadLimits\ndef _pages_to_reference(pages, store):\n    from polisyos.runtime.quality.credal_reference import resolve_credal_replay_read_limits\n    read_limits=resolve_credal_replay_read_limits()\n    if read_limits is not None and not isinstance(store, artifacts.CoreJSONArtifactBoundedMemberReader): raise ValueError()\n    for index, ref in enumerate(pages.page_refs):\n        page, raw=_read_page(store, ref, limits=read_limits)\ndef _read_page(store, ref, *, limits: CoreJsonReadLimits | None=None):\n    if limits is None:\n        return store.get_bytes(ref)\n    else:\n        bounded=artifacts.read_core_json_artifact_bounded(store, ref, limits=limits)\n        return bounded\n",
         RUN_INDEX: "from polisyos.core.contracts.runtime import MODEL_INPUT_INVENTORY_PAGE_SIZE\nclass RunInventoryWindow:\n    limit: int = MODEL_INPUT_INVENTORY_PAGE_SIZE\n    def select(self):\n        if self.limit > MODEL_INPUT_INVENTORY_PAGE_SIZE: raise ValueError()\n",
         CONTROL_PLANE_STORE: "from polisyos.core.contracts.runtime import MODEL_INPUT_INVENTORY_PAGE_SIZE\nclass ControlPlaneStore:\n    def _validate_model_input_inventory_page(self, limit):\n        if limit > MODEL_INPUT_INVENTORY_PAGE_SIZE: raise ValueError()\n    def list_generic_model_input_initial_frontiers_by_source(self, *, limit=128):\n        if limit > 128: raise ValueError()\n",
         RUNS_ROUTE: "from polisyos.core.contracts.runtime import MODEL_INPUT_INVENTORY_PAGE_SIZE\ndef get_run_details(model_input_page_size: int = Query(default=MODEL_INPUT_INVENTORY_PAGE_SIZE, ge=1, le=MODEL_INPUT_INVENTORY_PAGE_SIZE)):\n    return RunInventoryWindow(limit=model_input_page_size)\n",

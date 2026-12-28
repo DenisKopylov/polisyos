@@ -2868,6 +2868,381 @@ def test_selected_catalog_kref_replays_through_effect_bridge_to_cg2_consumer(
     assert missing_reference is None
 
 
+def _paged_effect_bridge_fixture(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    synthetic_edge: bool = False,
+) -> tuple[
+    CredalReference, Any, ArtifactRef, CanonicalPromotionInput, CanonicalPromotionInput, Any
+]:
+    from polisyos.runtime.quality import credal_reference as credal_reference_owner
+    from tests.unit.runtime.quality.test_credal_reference import (
+        _build_n4_reference_from_selected_catalog,
+        _selected_n4_catalog_source,
+        _write_n4_catalog,
+    )
+
+    monkeypatch.setenv("POLISYOS_RUNTIME_KREF_INDEX_MEMORY_BYTES", "0")
+    catalog_root = (tmp_path / "catalog-root").resolve()
+    selected_rows = (
+        ("selected-a", "tax", "policy.tax_rate", "a", 0.92, "A canonical", False, 0.0),
+        ("selected-a", "raw unknown", "unmapped.canonical", "a", 0.89, "A other", False, 0.0),
+    )
+    snapshot_root = catalog_root / "snapshots" / "catalog-a"
+    database_path = snapshot_root / "datasets" / "graph" / "dataset_catalog.duckdb"
+    _write_n4_catalog(database_path, selected_rows)
+    selected_reference = _build_n4_reference_from_selected_catalog(
+        monkeypatch,
+        catalog_root,
+        _selected_n4_catalog_source(catalog_root, snapshot_root),
+    )
+    profile = selected_reference.data_forge_catalog_source_profile
+    assert profile is not None
+    edges = {
+        **_credal_reference().essential_edges,
+        **selected_reference.essential_edges,
+    }
+    if synthetic_edge:
+        edge = next(iter(edges.values()))
+        edges[edge.key] = replace(
+            edge,
+            provenance={**edge.provenance, "synthetic": True},
+            content_hash="",
+        ).with_content_hash()
+    components = _component_versions(
+        edges,
+        world_model_record_hash=selected_reference.component_versions["WMR"],
+        l2_source_profile_hash=selected_reference.component_versions.get("L2_SOURCE_PROFILE"),
+        data_forge_catalog_profile_hash=profile.content_hash,
+    )
+    reference_hash = _reference_hash(
+        component_versions=components,
+        edge_index=edges,
+        as_of=selected_reference.as_of,
+        schema_version=CREDAL_REFERENCE_SCHEMA_VERSION,
+    )
+    index_builder = credal_reference_owner._CredalReferenceEdgeIndexBuilder(
+        credal_reference_owner.resolve_credal_reference_index_storage_policy()
+    )
+    try:
+        for edge in edges.values():
+            index_builder.add(edge)
+        assert (
+            index_builder.reference_hash(
+                component_versions=components,
+                as_of=selected_reference.as_of,
+                schema_version=CREDAL_REFERENCE_SCHEMA_VERSION,
+            )
+            == reference_hash
+        )
+        disk_edges = index_builder.seal()
+    finally:
+        index_builder.close()
+    reference = CredalReference(
+        schema_version=CREDAL_REFERENCE_SCHEMA_VERSION,
+        reference_epoch="kref:" + reference_hash.removeprefix("sha256:")[:16],
+        reference_hash=reference_hash,
+        as_of=selected_reference.as_of,
+        component_versions=components,
+        essential_edges=disk_edges,
+        data_forge_catalog_source_profile=profile,
+    )
+    _, decision = _cg2_contract_bind(reference)
+    promotion_input = _promotion_input(
+        credal_reference=reference,
+        grounding_decision_certificate=decision,
+    )
+    repository = promotion_sequence_module.N9PromotionEvidenceBridgeRepository(
+        store=FileSystemCAS(tmp_path / "cas")
+    )
+    bound = promotion_sequence_module._bind_production_promotion_evidence(
+        promotion_input,
+        context={"effect_obligation_writer_input": _effect_writer_input(promotion_input)},
+        repository=repository,
+    )
+    effect_refs = tuple(
+        ref for ref in bound.producer_root_refs if ref.artifact_type == "N9EffectObligationBridge"
+    )
+    assert len(effect_refs) == 1
+    owner_projection = promotion_sequence_module._owner_projection_from_input(bound)
+    replay_input = promotion_sequence_module._input_from_owner_projection(
+        owner_projection,
+        repo_root=None,
+    )
+    source_core_ref = core_artifacts.ArtifactRef(
+        artifact_id=core_artifacts.ArtifactID(effect_refs[0].artifact_id),
+        kind=promotion_sequence_module._PROMOTION_EVIDENCE_BRIDGE_KIND,
+        media_type="application/vnd.polisyos.chronology+json",
+        manifest_profile_sha256=effect_refs[0].manifest_profile_sha256,
+    )
+    source_input = repository._store.get_manifest(source_core_ref).inputs[0]
+    source_ref = core_artifacts.ArtifactRef(
+        artifact_id=source_input.artifact_id,
+        kind=promotion_sequence_module._EFFECT_OBLIGATION_SOURCE_KIND,
+        media_type="application/vnd.polisyos.chronology+json",
+        manifest_profile_sha256=source_input.manifest_profile_sha256,
+    )
+    source_manifest = repository._store.get_manifest(source_ref)
+    source = repository._read_effect_obligation_source(source_ref, source_manifest)
+    return reference, repository, effect_refs[0], promotion_input, replay_input, source
+
+
+@_requires_cp_sat
+def test_paged_effect_bridge_resolves_missing_page_then_recovers_before_authority_gate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.runtime.quality.credal_replay import CredalReplayPages
+
+    reference, repository, bridge_ref, _promotion_input_value, replay_input, source = (
+        _paged_effect_bridge_fixture(tmp_path, monkeypatch)
+    )
+    assert type(source.credal_reference) is CredalReplayPages
+    assert (
+        source.schema_version == promotion_sequence_module._EFFECT_OBLIGATION_SOURCE_SCHEMA_VERSION
+    )
+    assert source.synthetic is None
+    edge_statuses = {edge.status for edge in reference.iter_edges_sorted(order_by="key")}
+    assert "confirmed" in edge_statuses
+    assert "incomplete" in edge_statuses
+    bridge_core_ref = core_artifacts.ArtifactRef(
+        artifact_id=core_artifacts.ArtifactID(bridge_ref.artifact_id),
+        kind=promotion_sequence_module._PROMOTION_EVIDENCE_BRIDGE_KIND,
+        media_type="application/vnd.polisyos.chronology+json",
+        manifest_profile_sha256=bridge_ref.manifest_profile_sha256,
+    )
+    source_input = repository._store.get_manifest(bridge_core_ref).inputs[0]
+    source_ref = core_artifacts.ArtifactRef(
+        artifact_id=source_input.artifact_id,
+        kind=promotion_sequence_module._EFFECT_OBLIGATION_SOURCE_KIND,
+        media_type="application/vnd.polisyos.chronology+json",
+        manifest_profile_sha256=source_input.manifest_profile_sha256,
+    )
+    assert repository._store.get_manifest(source_ref).inputs == list(
+        source.credal_reference.input_refs()
+    )
+
+    resolution, replayed_reference = repository.resolve_with_credal_reference(
+        bridge_ref=bridge_ref,
+        promotion_input=replay_input,
+        evidence_kind="effect_obligation",
+    )
+    assert resolution.status == "established"
+    assert replayed_reference == reference
+
+    first_page = source.credal_reference.page_refs[0]
+    read_bytes = repository._store.get_bytes
+    with monkeypatch.context() as page_loss:
+
+        def _without_first_page(selector):
+            selected_id = getattr(selector, "artifact_id", selector)
+            if str(selected_id) == str(first_page.artifact_id):
+                raise FileNotFoundError("credal replay page missing")
+            return read_bytes(selector)
+
+        page_loss.setattr(repository._store, "get_bytes", _without_first_page)
+        missing_resolution, missing_reference = repository.resolve_with_credal_reference(
+            bridge_ref=bridge_ref,
+            promotion_input=replay_input,
+            evidence_kind="effect_obligation",
+        )
+        assert missing_resolution.status == "not_established"
+        assert missing_reference is None
+
+    recovered_resolution, recovered_reference = repository.resolve_with_credal_reference(
+        bridge_ref=bridge_ref,
+        promotion_input=replay_input,
+        evidence_kind="effect_obligation",
+    )
+    assert recovered_resolution.status == "established"
+    assert recovered_reference == reference
+
+
+@_requires_cp_sat
+def test_paged_effect_bridge_carries_synthetic_ancestry_as_blocked_outcome(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.runtime.quality.credal_replay import CredalReplayPages
+
+    reference, repository, bridge_ref, promotion_input, _replay_input, source = (
+        _paged_effect_bridge_fixture(tmp_path, monkeypatch, synthetic_edge=True)
+    )
+    assert type(source.credal_reference) is CredalReplayPages
+    assert source.credal_reference.synthetic is True
+    assert source.synthetic is True
+    resolution, replayed_reference = repository.resolve_with_credal_reference(
+        bridge_ref=bridge_ref,
+        promotion_input=promotion_input,
+        evidence_kind="effect_obligation",
+    )
+    assert resolution.status == "refused"
+    assert resolution.limitation_code == "synthetic_evidence_cannot_grant_authority"
+    assert replayed_reference == reference
+
+
+@_requires_cp_sat
+def test_effect_obligation_inline_v1_and_v2_sources_replay_with_exact_history(
+    tmp_path: Path,
+) -> None:
+    from polisyos.runtime.quality.promotion_sequence import (
+        _EFFECT_OBLIGATION_OWNER_REF,
+        _EFFECT_OBLIGATION_SOURCE_KIND,
+        _EFFECT_OBLIGATION_V1_SCHEMA_VERSION,
+        _EFFECT_OBLIGATION_V2_SCHEMA_VERSION,
+        _PROMOTION_EVIDENCE_BRIDGE_KIND,
+        _EffectObligationProducerRecord,
+    )
+
+    promotion_input = _promotion_input()
+    reference = promotion_input.credal_reference
+    assert isinstance(reference, CredalReference)
+    repository = promotion_sequence_module.N9PromotionEvidenceBridgeRepository(
+        store=FileSystemCAS(tmp_path / "cas")
+    )
+    current_bridge = repository.persist_effect_obligation(
+        promotion_input=promotion_input,
+        **_effect_writer_input(promotion_input),
+    )
+    current_resolution, current_reference = repository.resolve_with_credal_reference(
+        bridge_ref=current_bridge,
+        promotion_input=promotion_input,
+        evidence_kind="effect_obligation",
+    )
+    assert current_resolution.status in {"established", "refused"}
+    assert current_reference == reference
+
+    bridge_core_ref = core_artifacts.ArtifactRef(
+        artifact_id=core_artifacts.ArtifactID(current_bridge.artifact_id),
+        kind=_PROMOTION_EVIDENCE_BRIDGE_KIND,
+        media_type="application/vnd.polisyos.chronology+json",
+        manifest_profile_sha256=current_bridge.manifest_profile_sha256,
+    )
+    source_input = repository._store.get_manifest(bridge_core_ref).inputs[0]
+    source_ref = core_artifacts.ArtifactRef(
+        artifact_id=source_input.artifact_id,
+        kind=_EFFECT_OBLIGATION_SOURCE_KIND,
+        media_type="application/vnd.polisyos.chronology+json",
+        manifest_profile_sha256=source_input.manifest_profile_sha256,
+    )
+    source_record = promotion_sequence_module._read_model(
+        store=repository._store,
+        ref=source_ref,
+        model=_EffectObligationProducerRecord,
+        kind=_EFFECT_OBLIGATION_SOURCE_KIND,
+    )
+    assert type(source_record) is _EffectObligationProducerRecord
+    assert source_record.schema_version == _EFFECT_OBLIGATION_V2_SCHEMA_VERSION
+    assert repository._store.get_manifest(source_ref).inputs == []
+
+    historical_payload = source_record.model_dump(mode="json")
+    historical_payload["schema_version"] = _EFFECT_OBLIGATION_V1_SCHEMA_VERSION
+    historical_payload.pop("synthetic", None)
+    historical_source = _EffectObligationProducerRecord.model_validate(historical_payload)
+    assert "synthetic" not in historical_source.model_dump(mode="json")
+    historical_ref, historical_semantic_hash, _raw = promotion_sequence_module._persist_model(
+        store=repository._store,
+        value=historical_source,
+        kind=_EFFECT_OBLIGATION_SOURCE_KIND,
+        selected_profile=True,
+    )
+    historical_bridge = repository._persist_bridge(
+        promotion_input=promotion_input,
+        evidence_kind="effect_obligation",
+        source_owner_ref=_EFFECT_OBLIGATION_OWNER_REF,
+        source_ref=historical_ref,
+        source_artifact_kind=_EFFECT_OBLIGATION_SOURCE_KIND,
+        source_semantic_hash=historical_semantic_hash,
+        source_schema_ref=_EFFECT_OBLIGATION_V1_SCHEMA_VERSION,
+        source_root_ref=None,
+        disposition=historical_source.disposition,
+        limitation_code=historical_source.limitation_code,
+    )
+    historical_resolution, historical_reference = repository.resolve_with_credal_reference(
+        bridge_ref=historical_bridge,
+        promotion_input=promotion_input,
+        evidence_kind="effect_obligation",
+    )
+    assert historical_resolution.status == current_resolution.status
+    assert historical_reference == reference
+
+
+@_requires_cp_sat
+def test_paged_effect_obligation_preserves_synthetic_ancestry_and_blocks_authority(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.runtime.quality.credal_replay import CredalReplayPages
+
+    base = _credal_reference()
+    selected = next(iter(base.essential_edges.values()))
+    synthetic_edge = replace(
+        selected,
+        provenance={**selected.provenance, "synthetic": True},
+        content_hash="",
+    ).with_content_hash()
+    edges = {**base.essential_edges, synthetic_edge.key: synthetic_edge}
+    components = _component_versions(
+        edges,
+        world_model_record_hash=base.component_versions["WMR"],
+    )
+    reference_hash = _reference_hash(
+        component_versions=components,
+        edge_index=edges,
+        as_of=base.as_of,
+        schema_version=base.schema_version,
+    )
+    synthetic_reference = CredalReference(
+        schema_version=base.schema_version,
+        reference_epoch="kref:" + reference_hash.removeprefix("sha256:")[:16],
+        reference_hash=reference_hash,
+        as_of=base.as_of,
+        component_versions=components,
+        essential_edges=edges,
+    )
+    monkeypatch.setenv("POLISYOS_RUNTIME_KREF_INDEX_MEMORY_BYTES", "0")
+    _, decision = _cg2_contract_bind(synthetic_reference)
+    promotion_input = _promotion_input(
+        credal_reference=synthetic_reference,
+        grounding_decision_certificate=decision,
+    )
+    repository = promotion_sequence_module.N9PromotionEvidenceBridgeRepository(
+        store=FileSystemCAS(tmp_path / "cas")
+    )
+    bridge_ref = repository.persist_effect_obligation(
+        promotion_input=promotion_input,
+        **_effect_writer_input(promotion_input),
+    )
+    bridge_core_ref = core_artifacts.ArtifactRef(
+        artifact_id=core_artifacts.ArtifactID(bridge_ref.artifact_id),
+        kind=promotion_sequence_module._PROMOTION_EVIDENCE_BRIDGE_KIND,
+        media_type="application/vnd.polisyos.chronology+json",
+        manifest_profile_sha256=bridge_ref.manifest_profile_sha256,
+    )
+    source_input = repository._store.get_manifest(bridge_core_ref).inputs[0]
+    source_ref = core_artifacts.ArtifactRef(
+        artifact_id=source_input.artifact_id,
+        kind=promotion_sequence_module._EFFECT_OBLIGATION_SOURCE_KIND,
+        media_type="application/vnd.polisyos.chronology+json",
+        manifest_profile_sha256=source_input.manifest_profile_sha256,
+    )
+    source_manifest = repository._store.get_manifest(source_ref)
+    source = repository._read_effect_obligation_source(source_ref, source_manifest)
+    assert type(source) is promotion_sequence_module._EffectObligationProducerRecord
+    assert type(source.credal_reference) is CredalReplayPages
+    assert source.credal_reference.synthetic is True
+    assert source.synthetic is True
+    resolution, replayed_reference = repository.resolve_with_credal_reference(
+        bridge_ref=bridge_ref,
+        promotion_input=promotion_input,
+        evidence_kind="effect_obligation",
+    )
+    assert resolution.status == "refused"
+    assert resolution.limitation_code == "synthetic_evidence_cannot_grant_authority"
+    assert replayed_reference == synthetic_reference
+
+
 def test_v3_owner_projection_keeps_kref_narrow_until_full_record_resolves() -> None:
     from polisyos.runtime.quality.promotion_sequence import (
         CredalReferencePromotabilityProjection,
@@ -8604,7 +8979,34 @@ def test_credal_replay_persists_empty_v3_catalog_profile_and_preserves_v2_absenc
         admissible_completions=(AdmissibleCompletion("may_not_exist"),),
         provenance={"owner": "WMR", "source": "controlled_replay_fixture"},
     ).with_content_hash()
-    edge_index = {edge.key: edge}
+    additional_edges = (
+        CredalReferenceEdge(
+            modality="L2_CAUSAL_EDGE",
+            edge_id="controlled-causal-edge",
+            status="contested",
+            admissible_completions=(
+                AdmissibleCompletion(
+                    "alternative",
+                    {"src": "education.support", "dst": "learning_outcomes"},
+                    "owner_conflict",
+                ),
+            ),
+            provenance={"owner": "L2", "source": "controlled_replay_fixture"},
+        ).with_content_hash(),
+        CredalReferenceEdge(
+            modality="L3_REFERENCE_EDGE",
+            edge_id="controlled-legal-reference",
+            status="incomplete",
+            admissible_completions=(AdmissibleCompletion("may_exist"),),
+            provenance={"owner": "L3", "source": "controlled_replay_fixture"},
+        ).with_content_hash(),
+    )
+    source_order = tuple(
+        sorted((edge, *additional_edges), key=lambda item: item.content_hash, reverse=True)
+    )
+    edge_index = {item.key: item for item in source_order}
+    canonical_hash_order = tuple(sorted(item.content_hash for item in source_order))
+    assert tuple(item.content_hash for item in source_order) != canonical_hash_order
     profile_body = {
         "schema_version": ("runtime.quality.credal_reference_data_forge_catalog_source_profile.v1"),
         "selection_owner": "legacy.default_l1_catalog",
@@ -8682,6 +9084,10 @@ def test_credal_replay_persists_empty_v3_catalog_profile_and_preserves_v2_absenc
     current_record = _CredalReferenceReplayRecord.from_reference(current)
     current_payload = current_record.model_dump(mode="json")
     assert current_payload["data_forge_catalog_source_profile"]["alignment_row_count"] == 0
+    assert current_record.schema_version == CREDAL_REFERENCE_SCHEMA_VERSION
+    assert (
+        tuple(item.content_hash for item in current_record.essential_edges) == canonical_hash_order
+    )
     assert current_record.to_reference() == current
 
     historical_schema = CREDAL_REFERENCE_LEGACY_SCHEMA_VERSION
@@ -8703,6 +9109,11 @@ def test_credal_replay_persists_empty_v3_catalog_profile_and_preserves_v2_absenc
     historical_record = _CredalReferenceReplayRecord.from_reference(historical)
     historical_payload = historical_record.model_dump(mode="json")
     assert "data_forge_catalog_source_profile" not in historical_payload
+    assert historical_record.schema_version == historical_schema
+    assert (
+        tuple(item.content_hash for item in historical_record.essential_edges)
+        == canonical_hash_order
+    )
     assert historical_record.to_reference() == historical
 
     unsupported_payload = dict(historical_payload)

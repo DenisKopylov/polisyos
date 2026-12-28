@@ -104,6 +104,11 @@ from polisyos.runtime.quality.credal_reference import (
     CredalReferenceEdge,
     replace_reference_edge,
 )
+from polisyos.runtime.quality.credal_replay import (
+    CredalReplayPages,
+    persist_credal_replay_pages,
+    requires_paged_credal_replay,
+)
 from polisyos.runtime.quality.epoch_validity_cascade import (
     PersistedPromotionOwnerQueryContext,
     _persist_model,
@@ -235,9 +240,15 @@ _MEASUREMENT_ROOT_SOURCE_KIND: Literal["policyos.gy.measurement_root_payload"] =
 _EFFECT_OBLIGATION_SOURCE_KIND: Literal["polisyos.gy.n9_effect_obligation_producer_record"] = (
     "polisyos.gy.n9_effect_obligation_producer_record"
 )
-_EFFECT_OBLIGATION_SOURCE_SCHEMA_VERSION: Literal[
+_EFFECT_OBLIGATION_V1_SCHEMA_VERSION = (
+    "policyos.policy_design_case.layer3_gy.n9_effect_obligation_source.v1"
+)
+_EFFECT_OBLIGATION_V2_SCHEMA_VERSION = (
     "policyos.policy_design_case.layer3_gy.n9_effect_obligation_source.v2"
-] = "policyos.policy_design_case.layer3_gy.n9_effect_obligation_source.v2"
+)
+_EFFECT_OBLIGATION_SOURCE_SCHEMA_VERSION: Literal[
+    "policyos.policy_design_case.layer3_gy.n9_effect_obligation_source.v3"
+] = "policyos.policy_design_case.layer3_gy.n9_effect_obligation_source.v3"
 _MEASUREMENT_ROOT_SCHEMA_VERSION = "policyos.gy.fabric_measurement_root.v2"
 _LEGACY_MEASUREMENT_ROOT_SCHEMA_VERSION = "policyos.policy_design_case.layer3_gy_loop.v1"
 _PROMOTION_EVIDENCE_VERIFIER_KIND = "polisyos.gy.n9_promotion_evidence_verifier"
@@ -371,6 +382,13 @@ class _CredalReferenceReplayRecord(_StrictModel):
 
     @classmethod
     def from_reference(cls, reference: CredalReference) -> _CredalReferenceReplayRecord:
+        """Capture a complete reference in canonical hash order for deterministic replay.
+
+        The existing record contract retains every edge as a tuple, so this snapshot
+        is still proportional to the reference size. The canonical owner iterator
+        lets disk-backed references supply that order from SQLite without building a
+        second full edge list in this consumer.
+        """
         return cls(
             schema_version=reference.schema_version,
             reference_epoch=reference.reference_epoch,
@@ -379,7 +397,7 @@ class _CredalReferenceReplayRecord(_StrictModel):
             component_versions=dict(reference.component_versions),
             essential_edges=tuple(
                 _CredalEdgeReplayRecord.from_edge(edge)
-                for edge in reference.essential_edges.values()
+                for edge in reference.iter_edges_sorted(order_by="content_hash")
             ),
             data_forge_catalog_source_profile=reference.data_forge_catalog_source_profile,
         )
@@ -456,7 +474,8 @@ class _EffectObligationProducerRecord(_StrictModel):
     schema_version: Literal[
         "policyos.policy_design_case.layer3_gy.n9_effect_obligation_source.v1",
         "policyos.policy_design_case.layer3_gy.n9_effect_obligation_source.v2",
-    ] = _EFFECT_OBLIGATION_SOURCE_SCHEMA_VERSION
+        "policyos.policy_design_case.layer3_gy.n9_effect_obligation_source.v3",
+    ] = _EFFECT_OBLIGATION_V2_SCHEMA_VERSION
     synthetic: Literal[True] | None = None
     intervention_atom: InterventionAtomBinding
     intervention_substrate: InterventionSubstrateBundle
@@ -467,15 +486,27 @@ class _EffectObligationProducerRecord(_StrictModel):
     proposal_id: str = Field(min_length=1)
     declared_estimand: str | None = None
     causal_mechanism_ref: str | None = None
-    credal_reference: _CredalReferenceReplayRecord
+    credal_reference: _CredalReferenceReplayRecord | CredalReplayPages
     l6_resolution: InterventionLeverResolution
     grounding_relation: GroundingRelationCertificate
     disposition: Literal["established", "blocked"]
     limitation_code: str = Field(min_length=1)
 
+    @field_validator("credal_reference", mode="before")
+    @classmethod
+    def _decode_paged_reference(cls, value: object) -> object:
+        if isinstance(value, dict) and "replay_schema" in value:
+            return CredalReplayPages.from_payload(value)
+        return value
+
     @model_validator(mode="after")
     def _validate_marker_epoch(self) -> _EffectObligationProducerRecord:
         _validate_evidence_source_epoch(self)
+        if self.schema_version == _EFFECT_OBLIGATION_SOURCE_SCHEMA_VERSION:
+            if type(self.credal_reference) is not CredalReplayPages:
+                raise ValueError("effect_credal_reference_pages_required")
+        elif type(self.credal_reference) is not _CredalReferenceReplayRecord:
+            raise ValueError("historical_effect_credal_reference_pages_not_allowed")
         return self
 
     @model_serializer(mode="wrap")
@@ -1026,7 +1057,18 @@ class N9PromotionEvidenceBridgeRepository:
             declared_estimand=declared_estimand,
             causal_mechanism_ref=causal_mechanism_ref,
         )
+        paged_reference = requires_paged_credal_replay(reference)
+        credal_replay: _CredalReferenceReplayRecord | CredalReplayPages = (
+            persist_credal_replay_pages(reference, self._store)
+            if paged_reference
+            else _CredalReferenceReplayRecord.from_reference(reference)
+        )
         source = _EffectObligationProducerRecord(
+            schema_version=(
+                _EFFECT_OBLIGATION_SOURCE_SCHEMA_VERSION
+                if paged_reference
+                else _EFFECT_OBLIGATION_V2_SCHEMA_VERSION
+            ),
             intervention_atom=intervention_atom,
             intervention_substrate=intervention_substrate,
             world_model_record=world_model_record,
@@ -1036,7 +1078,7 @@ class N9PromotionEvidenceBridgeRepository:
             proposal_id=proposal_id,
             declared_estimand=declared_estimand,
             causal_mechanism_ref=causal_mechanism_ref,
-            credal_reference=_CredalReferenceReplayRecord.from_reference(reference),
+            credal_reference=credal_replay,
             l6_resolution=l6_resolution,
             grounding_relation=grounding_relation,
             disposition=disposition,
@@ -1049,6 +1091,7 @@ class N9PromotionEvidenceBridgeRepository:
             store=self._store,
             value=source,
             kind=_EFFECT_OBLIGATION_SOURCE_KIND,
+            inputs=(credal_replay.input_refs() if paged_reference else None),
             selected_profile=True,
         )
         return self._persist_bridge(
@@ -1312,8 +1355,24 @@ class N9PromotionEvidenceBridgeRepository:
             _EFFECT_OBLIGATION_SOURCE_KIND,
         }:
             source_manifest = self._store.get_manifest(source_ref)
+            effect_pages_required = (
+                record.source_artifact_kind == _EFFECT_OBLIGATION_SOURCE_KIND
+                and record.source_schema_ref == _EFFECT_OBLIGATION_SOURCE_SCHEMA_VERSION
+            )
+            selected_inputs_valid = (
+                isinstance(source_manifest.inputs, list)
+                and bool(source_manifest.inputs)
+                and all(
+                    item.role == "credal_replay_page" and item.manifest_profile_sha256 is not None
+                    for item in source_manifest.inputs
+                )
+                and len({str(item.artifact_id) for item in source_manifest.inputs})
+                == len(source_manifest.inputs)
+                if effect_pages_required
+                else source_manifest.inputs == []
+            )
             if (
-                source_manifest.inputs != []
+                not selected_inputs_valid
                 or source_manifest.producer is not None
                 or source_manifest.env is not None
                 or source_manifest.governance is not None
@@ -1441,19 +1500,20 @@ class N9PromotionEvidenceBridgeRepository:
         if (
             record.source_artifact_kind != _EFFECT_OBLIGATION_SOURCE_KIND
             or record.source_root_ref is not None
-            or record.source_schema_ref != _EFFECT_OBLIGATION_SOURCE_SCHEMA_VERSION
+            or record.source_schema_ref
+            not in {
+                _EFFECT_OBLIGATION_V1_SCHEMA_VERSION,
+                _EFFECT_OBLIGATION_V2_SCHEMA_VERSION,
+                _EFFECT_OBLIGATION_SOURCE_SCHEMA_VERSION,
+            }
         ):
             raise ValueError("effect_obligation_bridge_source_invalid")
         if source_ref.kind != _EFFECT_OBLIGATION_SOURCE_KIND:
             raise ValueError("effect_obligation_bridge_source_invalid")
-        source = _read_model(
-            store=self._store,
-            ref=source_ref,
-            model=_EffectObligationProducerRecord,  # type: ignore[arg-type]
-            kind=_EFFECT_OBLIGATION_SOURCE_KIND,
-        )
-        if not isinstance(source, _EffectObligationProducerRecord):
-            raise TypeError("effect_obligation_source_model_invalid")
+        source_manifest = self._store.get_manifest(source_ref)
+        if source_manifest.inputs is None:
+            raise ValueError("effect_obligation_source_manifest_inputs_missing")
+        source = self._read_effect_obligation_source(source_ref, source_manifest)
         if source.schema_version != record.source_schema_ref:
             raise ValueError("effect_obligation_source_schema_mismatch")
         if _semantic_hash(_EFFECT_OBLIGATION_SOURCE_KIND, source) != record.source_semantic_hash:
@@ -1461,7 +1521,11 @@ class N9PromotionEvidenceBridgeRepository:
         promotion_reference = promotion_input.credal_reference
         if promotion_reference is None:
             raise ValueError("effect_credal_reference_missing")
-        reference = source.credal_reference.to_reference()
+        reference = (
+            source.credal_reference.to_reference(self._store)
+            if isinstance(source.credal_reference, CredalReplayPages)
+            else source.credal_reference.to_reference()
+        )
         if (
             reference.schema_version != promotion_reference.schema_version
             or reference.reference_epoch != promotion_reference.reference_epoch
@@ -1507,6 +1571,34 @@ class N9PromotionEvidenceBridgeRepository:
             ),
             reference,
         )
+
+    def _read_effect_obligation_source(
+        self,
+        source_ref: core_artifacts.ArtifactRef,
+        source_manifest: core_artifacts.ArtifactManifest,
+    ) -> _EffectObligationProducerRecord:
+        """Reopen the selected chronology view before checking its semantic page inputs."""
+        if source_ref.manifest_profile_sha256 is None or source_manifest.inputs is None:
+            raise ValueError("effect_obligation_source_manifest_inputs_missing")
+        source = _read_model(
+            store=self._store,
+            ref=source_ref,
+            model=_EffectObligationProducerRecord,  # type: ignore[arg-type]
+            kind=_EFFECT_OBLIGATION_SOURCE_KIND,
+            input_closure=core_contracts.epoch._ExactManifestInputClosure(
+                tuple(source_manifest.inputs)
+            ),
+        )
+        if not isinstance(source, _EffectObligationProducerRecord):
+            raise TypeError("effect_obligation_source_model_invalid")
+        expected = (
+            list(source.credal_reference.input_refs())
+            if isinstance(source.credal_reference, CredalReplayPages)
+            else []
+        )
+        if source_manifest.inputs != expected:
+            raise ValueError("effect_credal_reference_page_input_binding_mismatch")
+        return source
 
     def _resolve_measurement_envelope(
         self, source_ref: core_artifacts.ArtifactRef

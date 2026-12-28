@@ -24,6 +24,7 @@ def persist_universal_policy_design_case(
     *,
     store: FileSystemCAS,
     case: UniversalPolicyDesignCase,
+    return_selected_profile: bool = False,
 ) -> CompiledUniversalPolicyDesignCaseArtifact:
     """Persist a compiled universal policy design case as a canonical JSON artifact."""
     payload = case.model_dump(mode="json", exclude={"persisted_artifact_ref"})
@@ -41,11 +42,14 @@ def persist_universal_policy_design_case(
                 version=(
                     _PRODUCER_VERSION
                     if case.schema_version == UNIVERSAL_POLICY_DESIGN_CASE_SCHEMA_VERSION
+                    else "w6a.v3"
+                    if case.schema_version == "policyos.universal_policy_design_case.v3"
                     else "w6a.v2"
                 ),
             ),
         ),
         canon_spec=CanonSpec(),
+        return_selected_profile=return_selected_profile,
     )
     return CompiledUniversalPolicyDesignCaseArtifact(
         case=case.model_copy(update={"persisted_artifact_ref": artifact_ref}),
@@ -63,9 +67,13 @@ def load_universal_policy_design_case(
     payload = load_core_json_artifact(store, artifact_ref)
     case = UniversalPolicyDesignCase.model_validate(payload)
     manifest = store.get_manifest(artifact_ref)
-    extended_profile = case.schema_version == "policyos.universal_policy_design_case.v2" or (
+    extended_versions = {
+        "policyos.universal_policy_design_case.v2",
+        "policyos.universal_policy_design_case.v3",
+    }
+    extended_profile = case.schema_version in extended_versions or (
         manifest.artifact_schema is not None
-        and manifest.artifact_schema.version == "policyos.universal_policy_design_case.v2"
+        and manifest.artifact_schema.version in extended_versions
     )
     if extended_profile and (
         manifest.kind != UNIVERSAL_POLICY_DESIGN_CASE_ARTIFACT_KIND

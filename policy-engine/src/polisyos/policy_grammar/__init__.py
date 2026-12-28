@@ -18,6 +18,12 @@ from ._impl.consumer import (
     require_compiled_universal_policy_design_case,
 )
 from ._impl.facets import identification_mode_origin_for_rule
+from ._impl.mechanisms import (
+    MechanismCandidate,
+    MechanismCandidateRegistry,
+    MechanismFacetCandidate,
+    MechanismParameterCandidates,
+)
 from ._impl.schema import (
     CompiledUniversalPolicyDesignCaseArtifact,
     PolicyGrammarConceptSpineRefs,
@@ -31,6 +37,10 @@ __all__ = [
     "UNIVERSAL_POLICY_DESIGN_CASE_ARTIFACT_KIND",
     "UNIVERSAL_POLICY_DESIGN_CASE_SCHEMA_VERSION",
     "CompiledUniversalPolicyDesignCaseArtifact",
+    "MechanismCandidate",
+    "MechanismCandidateRegistry",
+    "MechanismFacetCandidate",
+    "MechanismParameterCandidates",
     "PolicyGrammarCompiler",
     "PolicyGrammarConceptSpineRefs",
     "PolicyGrammarConsumerError",

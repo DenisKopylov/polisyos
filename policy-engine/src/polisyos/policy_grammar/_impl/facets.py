@@ -19,6 +19,7 @@ from polisyos.ir.observation import (
 if TYPE_CHECKING:
     from pydantic import JsonValue
 
+    from .mechanisms import MechanismCandidateRegistry
     from .normalizer import NormalizedPolicyIntent
     from .schema import PolicyGrammarConceptSpineRefs
 
@@ -191,8 +192,44 @@ def derive_facets(
     normalized: NormalizedPolicyIntent,
     authority_type: PolicyLayerLevel,
     concept_spine_refs: PolicyGrammarConceptSpineRefs,
+    mechanism_registry: MechanismCandidateRegistry | None = None,
+    mechanism_ref: str | None = None,
+    candidate_extensions_only: bool = False,
 ) -> FacetDerivationResult:
     """Derive typed facets from normalized intent and concept-spine refs."""
+    mechanism = None
+    strict_mechanism = mechanism_registry is not None or bool(
+        normalized.intervention_kinds and mechanism_ref is not None
+    )
+    if strict_mechanism:
+        if mechanism_registry is not None:
+            mechanism = mechanism_registry.resolve(mechanism_ref or "")
+        if mechanism is not None and (mechanism_ref or "").casefold() in _INSTRUMENT_TERM_VALUES:
+            return FacetDerivationResult(
+                facets=None,
+                blockers=(
+                    UniversalPolicyGrammarBlocker(
+                        code="policy_grammar_mechanism_shadows_builtin",
+                        message="A proposed mechanism cannot replace a built-in grammar term.",
+                        pattern_refs=("P05", "P10", "P15"),
+                        missing_capability_label="verification_missing",
+                        details={"mechanism_ref": mechanism_ref or ""},
+                    ),
+                ),
+            )
+        if mechanism is None and (mechanism_ref or "").casefold() not in _INSTRUMENT_TERM_VALUES:
+            return FacetDerivationResult(
+                facets=None,
+                blockers=(
+                    UniversalPolicyGrammarBlocker(
+                        code="policy_grammar_mechanism_unknown",
+                        message="The declared mechanism has no registered projection candidate.",
+                        pattern_refs=("P05", "P10", "P15"),
+                        missing_capability_label="producer_missing",
+                        details={"mechanism_ref": mechanism_ref or ""},
+                    ),
+                ),
+            )
     missing_refs = [
         facet_name for facet_name in FACET_NAMES if not concept_spine_refs.refs_for(facet_name)
     ]
@@ -260,9 +297,118 @@ def derive_facets(
             ),
         )
     warnings = _ambiguity_warnings(disclosures)
-    instrument = _instrument_type(normalized)
+    if mechanism is not None and mechanism_registry is not None:
+        warnings += (
+            UniversalPolicyGrammarBlocker(
+                code="policy_grammar_mechanism_candidate_unverified",
+                severity="warning",
+                message=(
+                    "The registered projection is a candidate. Its operator, effects, "
+                    "constraints, and proposed facets have not been independently validated."
+                ),
+                pattern_refs=("P05", "P10", "P15"),
+                missing_capability_label="verification_missing",
+                details={
+                    "registry_id": mechanism_registry.registry_id,
+                    "registry_version": mechanism_registry.version,
+                    "requested_term": mechanism_ref or "",
+                    "mechanism_id": mechanism.mechanism_id,
+                    "operator_ref": mechanism.operator_ref,
+                    "target_slot_ref": mechanism.target_slot_ref,
+                    "direct_effect_refs": list(mechanism.direct_effect_refs),
+                    "intended_effect_ref": mechanism.intended_effect_ref,
+                    "constraint_refs": list(mechanism.constraint_refs),
+                    "provenance_ref": mechanism.provenance_ref,
+                    "parameters": [
+                        parameter.model_dump(mode="json") for parameter in mechanism.parameters
+                    ],
+                    **(
+                        {
+                            "facet_extensions": [
+                                facet.model_dump(mode="json", exclude_none=True)
+                                for facet in mechanism.facet_extensions
+                            ]
+                        }
+                        if mechanism.facet_extensions
+                        else {}
+                    ),
+                },
+            ),
+        )
+    if mechanism is not None:
+        instrument = mechanism.instrument_type
+    elif strict_mechanism:
+        instrument = _INSTRUMENT_TERM_VALUES[(mechanism_ref or "").casefold()]
+    else:
+        instrument = _instrument_type(normalized)
     targeting = _targeting_type(normalized)
-    delivery = _delivery_channel(normalized)
+    if mechanism is not None:
+        delivery = mechanism.delivery_channel
+    elif strict_mechanism:
+        delivery = next(
+            (
+                value
+                for value, terms in _DELIVERY_RULES
+                if (mechanism_ref or "").casefold() in terms
+            ),
+            None,
+        )
+        if delivery is None:
+            candidates = {value for value, terms in _DELIVERY_RULES if normalized.has_any(*terms)}
+            if len(candidates) == 1:
+                delivery = next(iter(candidates))
+                warnings += (
+                    UniversalPolicyGrammarBlocker(
+                        code="policy_grammar_delivery_candidate_unverified",
+                        severity="warning",
+                        message=(
+                            "The declared mechanism does not select a delivery channel. "
+                            "A contextual channel is retained only as an unverified candidate."
+                        ),
+                        pattern_refs=("P05", "P10", "P15"),
+                        missing_capability_label="verification_missing",
+                        details={
+                            "mechanism_ref": mechanism_ref or "",
+                            "candidate_channel": delivery,
+                        },
+                    ),
+                )
+    else:
+        delivery = _delivery_channel(normalized)
+    if mechanism is not None and (
+        instrument is None
+        or delivery is None
+        or (candidate_extensions_only and mechanism.facet_extensions)
+    ):
+        missing = [
+            name
+            for name, value in (("instrument_type", instrument), ("delivery_channel", delivery))
+            if value is None
+        ]
+        return FacetDerivationResult(
+            facets=None,
+            blockers=(
+                *warnings,
+                UniversalPolicyGrammarBlocker(
+                    code="policy_grammar_candidate_facets_not_established",
+                    message=(
+                        "The registered facet extension is retained as a candidate until its "
+                        "meaning and compatibility are independently established."
+                    ),
+                    pattern_refs=("P05", "P10", "P15", "P37"),
+                    missing_capability_label="verification_missing",
+                    details={
+                        "mechanism_id": mechanism.mechanism_id,
+                        **({"missing_compatibility_facets": missing} if missing else {}),
+                        "facet_extensions": [
+                            facet.model_dump(mode="json", exclude_none=True)
+                            for facet in mechanism.facet_extensions
+                        ],
+                        "compatibility_status": "not_established",
+                    },
+                ),
+            ),
+        )
     funding = _funding_channel(normalized)
     risk = _risk_facet(normalized)
     population = _population_predicate(normalized)
@@ -313,13 +459,20 @@ def derive_facets(
             ),
         )
 
+    candidate_rule = "policyos.policy_grammar.mechanism_candidate_projection.v1"
+    vocabulary_refs = (_POLICY_SPEC_REF, _CANDIDATE_REF)
+    if mechanism is not None and mechanism_registry is not None:
+        vocabulary_refs = (
+            *vocabulary_refs,
+            f"candidate-registry:{mechanism_registry.registry_id}:{mechanism_registry.version}",
+        )
     return FacetDerivationResult(
         facets=UniversalPolicyFacets(
             instrument_type=UniversalPolicyInstrumentTypeFacet(
                 value=instrument,
                 concept_spine_refs=concept_spine_refs.refs_for("instrument_type"),
-                source_vocabulary_refs=(_POLICY_SPEC_REF, _CANDIDATE_REF),
-                derivation_rule_ref=_INSTRUMENT_RULE,
+                source_vocabulary_refs=vocabulary_refs,
+                derivation_rule_ref=candidate_rule if mechanism is not None else _INSTRUMENT_RULE,
             ),
             targeting_type=UniversalPolicyTargetingTypeFacet(
                 value=targeting,
@@ -330,8 +483,12 @@ def derive_facets(
             delivery_channel=UniversalPolicyDeliveryChannelFacet(
                 value=delivery,
                 concept_spine_refs=concept_spine_refs.refs_for("delivery_channel"),
-                source_vocabulary_refs=(_POLICY_SPEC_REF, _CANDIDATE_REF),
-                derivation_rule_ref=f"{_FACET_RULE_VERSION}:delivery_channel",
+                source_vocabulary_refs=vocabulary_refs,
+                derivation_rule_ref=(
+                    candidate_rule
+                    if mechanism is not None
+                    else f"{_FACET_RULE_VERSION}:delivery_channel"
+                ),
             ),
             funding_channel=UniversalPolicyFundingChannelFacet(
                 value=funding,

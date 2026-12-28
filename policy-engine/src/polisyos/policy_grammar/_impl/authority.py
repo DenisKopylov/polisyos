@@ -16,18 +16,37 @@ _LLM_PROTECTED_PURPOSES: tuple[UniversalPolicyAuthorityPurpose, ...] = (
     "closeout_authority",
     "publication_authority",
 )
+COMPILATION_ONLY_PURPOSES: frozenset[UniversalPolicyAuthorityPurpose] = frozenset(
+    {"compilation_facets", "projection_diagnostic"}
+)
+
+
+def withheld_authority_purposes(
+    profile: UniversalAuthorityProfile,
+) -> tuple[UniversalPolicyAuthorityPurpose, ...]:
+    """Identify requested purposes a compilation-only producer cannot establish."""
+    return _dedupe(
+        tuple(
+            purpose
+            for purpose in profile.authoritative_for
+            if purpose not in COMPILATION_ONLY_PURPOSES
+        )
+    )
 
 
 def bind_authority_profile(
     profile: UniversalAuthorityProfile,
 ) -> UniversalPolicyGrammarAuthorityEnvelope:
     """Bind a request authority profile into a compiler authority envelope."""
-    may_not_use_for = _dedupe((*profile.may_not_use_for, *_llm_may_not_use_for(profile)))
+    withheld = withheld_authority_purposes(profile)
+    may_not_use_for = _dedupe((*profile.may_not_use_for, *_llm_may_not_use_for(profile), *withheld))
     return UniversalPolicyGrammarAuthorityEnvelope(
         profile_id=profile.profile_id,
         authority_type=profile.authority_type,
         source_classification=profile.source_classification,
-        authoritative_for=profile.authoritative_for,
+        authoritative_for=tuple(
+            purpose for purpose in profile.authoritative_for if purpose in COMPILATION_ONLY_PURPOSES
+        ),
         may_not_use_for=may_not_use_for,
         rule_version_ref=profile.rule_version_ref,
     )

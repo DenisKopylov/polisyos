@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from polisyos.core import contracts
 
+from .authority import COMPILATION_ONLY_PURPOSES
 from .facets import identification_mode_origin_for_rule
 
 UniversalPolicyAuthorityPurpose = contracts.UniversalPolicyAuthorityPurpose
@@ -39,7 +40,7 @@ def facet_snapshots_for_obligation_graph(
 
     compiled = require_compiled_universal_policy_design_case(case)
     facets = compiled.facets
-    warnings = tuple(blocker for blocker in compiled.blockers if blocker.severity == "warning")
+    warnings = _grammar_warnings(compiled)
     limitation_metadata: dict[str, object] = (
         {
             "grammar_limitations": tuple(blocker.code for blocker in warnings),
@@ -147,7 +148,21 @@ def assert_authority_slot_eligible(
         raise PolicyGrammarConsumerError(f"case may_not_use_for {purpose}")
     if purpose not in case.authority_envelope.authoritative_for:
         raise PolicyGrammarConsumerError(f"case is not authoritative_for {purpose}")
+    if purpose not in COMPILATION_ONLY_PURPOSES:
+        # Projections label every grammar warning as unestablished scope.
+        if _grammar_warnings(case):
+            raise PolicyGrammarConsumerError(f"semantic scope is not established for {purpose}")
+        # A grammar case is compilation-only. A profile naming a protected
+        # purpose does not supply independent, content-bound authority evidence.
+        raise PolicyGrammarConsumerError(f"compilation-only case cannot establish {purpose}")
     return case
+
+
+def _grammar_warnings(
+    case: UniversalPolicyDesignCase,
+) -> tuple[contracts.UniversalPolicyGrammarBlocker, ...]:
+    """Use the same unresolved-scope signal in projections and authority checks."""
+    return tuple(blocker for blocker in case.blockers if blocker.severity == "warning")
 
 
 def _facet_value(facet: object) -> str:

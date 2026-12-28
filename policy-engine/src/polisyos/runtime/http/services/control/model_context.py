@@ -79,6 +79,11 @@ if TYPE_CHECKING:
 
 CANDIDATE_KIND = "runtime.model_context.candidate"
 _RULE_VERSION = "context_candidate.v1"
+# Frozen reading contract from before completion telemetry. Only an already
+# persisted v3 record can select it. No producer or dispatch may negotiate it.
+_V3_READING_SCHEMA_SHA256 = (
+    "sha256:1f69f01a398fe15c438891d82cf6700c17fe488cbbdea0377bc3cf6b58bfe5ad"
+)
 _LEGACY_QUESTION_CHARS = 2_000
 _LEGACY_CONTEXT_CHARS = 5_000
 _DEFAULT_COMPLETION_TOKENS = 384
@@ -810,6 +815,7 @@ def _check_bound_operation_artifacts(
     model_name: str,
     url: str,
     route_budget: GatewayRouteBudget | None = None,
+    persisted_record_version: str | None = None,
 ) -> int:
     tenant, cell, actor = _scope_identity(scope)
     store = cas.for_tenant(tenant, cell)
@@ -919,7 +925,20 @@ def _check_bound_operation_artifacts(
         tenant=tenant,
         cell=cell,
     )
-    if consumer != _consumer_contract_payload():
+    expected_consumer = _consumer_contract_payload()
+    if consumer != expected_consumer and not (
+        persisted_record_version == "3"
+        and route_budget is None
+        and consumer
+        == {
+            "consumer": (
+                "polisyos.runtime.http.services.control.model_context.read_context_candidate"
+            ),
+            "rule_version": "context_candidate.v1",
+            "reading_schema_sha256": _V3_READING_SCHEMA_SHA256,
+            "authority": "candidate_only",
+        }
+    ):
         raise ValueError("model_context_operation_consumer_changed")
     try:
         recipient = rights.model_recipient(provider=provider, model=model_name, url=url)
@@ -1914,6 +1933,7 @@ def read_context_candidate(
                     profile_id=record.operation_binding.profile_id,
                     profile_fingerprint=record.operation_binding.profile_fingerprint,
                     endpoint_fingerprint=record.operation_binding.endpoint_fingerprint,
+                    persisted_record_version=manifest.artifact_schema.version,
                     provider=provider,
                     model_name=model_name,
                     url=url,

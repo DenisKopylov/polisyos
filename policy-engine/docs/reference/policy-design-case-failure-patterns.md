@@ -1010,6 +1010,23 @@ canonical wire representation. Preserve the manifest profile, roles, times, valu
 limitations. Exercise a specialized reference on the producer path, reopen it in the
 consumer and change one material field to check that the mismatch is still rejected.
 
+**Historical reader identity (P07/P32/P38).** Does the compatibility test
+actually retain the earlier writer's input, reader contract and manifest? A
+new writer with an old version label cannot detect a change in the bound
+reader schema. Reopen a retained record with its exact historical contract,
+recheck current access and compare the decision, including refusals. Alter
+each binding independently and prove that a historical read grants no right
+to dispatch, settle or promote a new result.
+
+**JSON model selection.** Does the actual reader reopen a writer's nested tuple,
+decimal and optional fields in both historical and current versions? Decoding
+to a Python mapping first can lose the distinction between wire and native
+types. An ambiguous union can leave nested values unadapted. Select the
+concrete reader from the admitted artifact kind and version, keep the Core
+profile, alias and manifest checks, and use strict JSON validation at a plain
+JSON boundary. Test a real persisted round trip, the other version and a wrong
+type or incompatible profile. A constructor-only test misses this failure.
+
 ### P04/P10/P15 · A lost objection changes the decision
 
 **Diagnostic question.** Can matching a familiar word, accepting a contradictory

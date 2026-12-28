@@ -853,6 +853,48 @@ def test_bound_context_candidate_reads_live_source_event_and_independent_receipt
             model_name=model,
             url=model_url,
         )
+        if include_usage and explanation is None and completion_case == _CompletionFixture():
+            # Pin the actual pre-completion consumer contract. Changing just
+            # the candidate manifest in a modern fixture cannot exercise it.
+            historical = {
+                "consumer": "polisyos.runtime.http.services.control.model_context.read_context_candidate",
+                "rule_version": "context_candidate.v1",
+                "reading_schema_sha256": "sha256:1f69f01a398fe15c438891d82cf6700c17fe488cbbdea0377bc3cf6b58bfe5ad",
+                "authority": "candidate_only",
+            }
+
+            def verify_consumer(payload: dict[str, object], version: str | None) -> int:
+                consumer_ref = _put_binding_artifact(
+                    store=cas.for_tenant(local.tenant, local.cell),
+                    tenant=local.tenant,
+                    cell=local.cell,
+                    kind=binding.consumer_ref.kind,
+                    payload=payload,
+                )
+                return _check_bound_operation_artifacts(
+                    cas=cas,
+                    rights=rights,
+                    scope=scope,
+                    selection=selection,
+                    pack=pack,
+                    binding=binding.model_copy(update={"consumer_ref": consumer_ref}),
+                    profile_id=profile_id,
+                    profile_fingerprint=profile_fingerprint,
+                    endpoint_fingerprint=endpoint_fingerprint,
+                    provider=profile.provider,
+                    model_name=model,
+                    url=model_url,
+                    persisted_record_version=version,
+                )
+
+            assert verify_consumer(historical, "3") == token_limit
+            for wrong_version in (None, "2", "4"):
+                with pytest.raises(ValueError, match="model_context_operation_consumer_changed"):
+                    verify_consumer(historical, wrong_version)
+            for field_name in historical:
+                with pytest.raises(ValueError, match="model_context_operation_consumer_changed"):
+                    verify_consumer({**historical, field_name: "replaced"}, "3")
+
         request = _completion_request(selection, pack, max_completion_tokens=token_limit)
         assert config.completion_input_sha256(model_name=model, request=request) == (
             binding.input_sha256

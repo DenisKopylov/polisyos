@@ -241,16 +241,11 @@ def _real_n5_observation(
         runtime_hints=runtime_hints,
         ncm_spec=ncm_spec,
     )
-    producer = JointSimulationHorizonController()
     produced_results: list[object] = []
 
-    class _RecordingN5Controller:
-        def __init__(self) -> None:
-            self._physical_n5_budget_scope = producer._physical_n5_budget_scope
-            self._producer_budget_observer = producer._producer_budget_observer
-
+    class _RecordingN5Controller(JointSimulationHorizonController):
         def run(self, concrete_request):
-            result = producer.run(concrete_request)
+            result = super().run(concrete_request)
             produced_results.append(result)
             return result
 

@@ -5402,6 +5402,13 @@ class GenerationCycleRun(_StrictModel):
             payload = _generation_cycle_v5_wire_projection(payload)
         elif self.schema_version == _GENERATION_CYCLE_V6_SCHEMA_VERSION:
             payload = _generation_cycle_v6_wire_projection(payload)
+        # A fresh unqualified absence is omitted. Previously serialized explicit
+        # nulls must remain byte-replayable, as must any actual limitation.
+        if (
+            self.source_custody_limitation is None
+            and "source_custody_limitation" not in self.model_fields_set
+        ):
+            payload.pop("source_custody_limitation", None)
         if self.schema_version.endswith(".v1"):
             for key in (
                 "synthetic",
@@ -6507,6 +6514,8 @@ class JointSimulationPort:
     ) -> None:
         if controller is not None and _prepared_n5_configuration is not None:
             raise ValueError("n5_prepared_controller_conflict")
+        if controller is not None and not isinstance(controller, JointSimulationHorizonController):
+            raise TypeError("generation_cycle_n5_controller_invalid")
         if producer_budget_observer is not None and (
             type(producer_budget_observer) is not ProducerBudgetObserver
         ):
@@ -6521,12 +6530,24 @@ class JointSimulationPort:
             controller._physical_n5_budget_scope is not physical_n5_budget_scope
         ):
             raise ValueError("generation_cycle_n5_budget_scope_mismatch")
-        self._controller = controller or JointSimulationHorizonController(
-            producer_budget_observer=producer_budget_observer,
-            physical_n5_budget_scope=physical_n5_budget_scope,
-            model_state_limits=model_state_limits,
-            _prepared_configuration=_prepared_n5_configuration,
+        if controller is not None and model_state_limits is not None:
+            requested_limits = core_contracts.resolve_model_state_resource_limits(
+                model_state_limits
+            )
+            if controller._model_state_limits != requested_limits:
+                raise ValueError("generation_cycle_n5_model_state_limits_mismatch")
+        self._controller = (
+            controller
+            if controller is not None
+            else JointSimulationHorizonController(
+                producer_budget_observer=producer_budget_observer,
+                physical_n5_budget_scope=physical_n5_budget_scope,
+                model_state_limits=model_state_limits,
+                _prepared_configuration=_prepared_n5_configuration,
+            )
         )
+        # Both the state handoff and numerical run use the controller's resolved profile.
+        self._model_state_limits = self._controller._model_state_limits
         self._physical_n5_budget_scope = physical_n5_budget_scope
         if _prepared_n5_configuration is not None:
             require_prepared_joint_simulation_configuration(
@@ -7786,8 +7807,11 @@ class JointSimulationPort:
         from polisyos.core import registry as core_registry
         from polisyos.core.artifacts import (
             CoreJSONArtifactStore,
+            CoreJsonReadLimits,
             artifact_ref_identity_key,
             matches_artifact_store_protocol,
+            read_core_json_artifact_bounded,
+            read_core_manifest_profile_bounded,
             validate_core_model_json_artifact,
         )
         from polisyos.core.contracts import (
@@ -7977,6 +8001,9 @@ class JointSimulationPort:
                 or declared_ref.media_type != "application/json"
             ):
                 raise WorldModelRecordError("n5_wmr_input_bindings_mismatch")
+            if expected_kind == "foundry.state_snapshot":
+                # Its bounded payload verification below also checks the wrapper.
+                continue
             manifest = store.get_manifest(declared_ref)
             if (
                 manifest.kind != expected_kind
@@ -8000,21 +8027,36 @@ class JointSimulationPort:
             raise WorldModelRecordError("n5_wmr_state_slot_digest_mismatch")
         # The WMR selects the exact snapshot wrapper; its versioned lineage then
         # binds the state blob view transitively.
-        snapshot_manifest = store.get_manifest(snapshot_ref)
-        if not store.verify(snapshot_ref).ok:
-            raise WorldModelRecordError("n5_bound_state_owner_profile_invalid")
-        snapshot = StateSnapshot.model_validate(load_core_json_artifact(store, snapshot_ref))
+        limits = self._model_state_limits
+        wrapper_read = read_core_manifest_profile_bounded(
+            store,
+            snapshot_ref.artifact_id,
+            manifest_profile_sha256=snapshot_ref.manifest_profile_sha256,
+            max_manifest_bytes=limits.max_manifest_bytes,
+        )
+        snapshot_manifest = wrapper_read.manifest
+        bounded_snapshot = read_core_json_artifact_bounded(
+            store,
+            wrapper_read.effective_ref,
+            manifest_read=wrapper_read,
+            limits=CoreJsonReadLimits(
+                max_bytes=limits.max_snapshot_payload_bytes,
+                max_depth=32,
+                max_elements=limits.max_snapshot_json_nodes,
+                max_manifest_bytes=limits.max_manifest_bytes,
+            ),
+        )
+        snapshot = StateSnapshot.model_validate_json(bounded_snapshot.raw_payload_bytes)
         expected_snapshot_schema = _n5_snapshot_manifest_version(
             schema_version=snapshot.schema_version,
             layout=snapshot.layout,
         )
-        state_blob_ref = snapshot.state_ref
-        if snapshot.schema_version == "2.1":
-            # Historical N5 and the v2.1 loader consume only the default view.
-            if snapshot.state_ref.manifest_profile_sha256 is not None:
-                raise WorldModelRecordError("n5_bound_state_owner_profile_invalid")
-            state_blob_ref = snapshot.state_ref.artifact_id
-        state_blob_manifest = store.get_manifest(state_blob_ref)
+        # Historical N5 and the v2.1 loader consume only the default view.
+        if (
+            snapshot.schema_version == "2.1"
+            and snapshot.state_ref.manifest_profile_sha256 is not None
+        ):
+            raise WorldModelRecordError("n5_bound_state_owner_profile_invalid")
         if (
             expected_snapshot_schema is None
             or snapshot_manifest.kind != "foundry.state_snapshot"
@@ -8026,8 +8068,6 @@ class JointSimulationPort:
             )
             or snapshot.state_ref.kind != "foundry.state_blob"
             or snapshot.state_ref.media_type != "application/x-npz"
-            or state_blob_manifest.kind != "foundry.state_blob"
-            or state_blob_manifest.media_type != "application/x-npz"
         ):
             raise WorldModelRecordError("n5_bound_state_owner_profile_invalid")
         expected_lineage = (
@@ -8080,7 +8120,12 @@ class JointSimulationPort:
             program_base_state = load_state_snapshot(
                 store,
                 snapshot_ref=snapshot_ref,
-                limits=self._model_state_limits,
+                limits=limits,
+                expected_default_profile_sha256=(
+                    wrapper_read.effective_ref.manifest_profile_sha256
+                    if snapshot_ref.manifest_profile_sha256 is None
+                    else None
+                ),
             )
         registry_ref = CASArtifactRef.model_validate(
             selected_world_views.registry_bundle_ref.model_dump(mode="python")
@@ -13664,7 +13709,11 @@ class GenerationCycleController:
             ),
             source_handoff_refs=tuple(self._source_handoff_refs),
             source_preservation_receipt=source_receipt,
-            source_custody_limitation=self._source_custody_limitation,
+            **(
+                {"source_custody_limitation": self._source_custody_limitation}
+                if self._source_custody_limitation is not None
+                else {}
+            ),
             deployment_identity_status=deployment_identity_status,
             deployment_identity=deployment_identity,
             deployment_identity_reason=deployment_identity_reason,

@@ -103,6 +103,7 @@ from polisyos.runtime.quality.grounding_disposition_vocab import (
 )
 from polisyos.runtime.quality.intervention_atom_binding import InterventionAtomBinding
 from polisyos.runtime.quality.intervention_substrate import InterventionLeverRefusal
+from polisyos.runtime.quality.joint_simulation_horizon import JointSimulationHorizonController
 from polisyos.runtime.quality.open_world_risk import (
     OpenWorldRiskPromotionGate,
     OpenWorldRiskVectorArtifactRepository,
@@ -1614,7 +1615,13 @@ async def test_disposition_only_n4_result_never_falls_back_to_grammar() -> None:
     assert cycle.grounding.acquisition_requirement.metadata["source"] == ("cgf_grounding_coverage")
     assert cycle.terminal_kind == "acquisition_required"
     assert cycle.acquisition_routing_report is not None
-    assert cycle.acquisition_routing_report.status == "pass"
+    report = cycle.acquisition_routing_report
+    # A disposition identifies a need, but supplies no compiler-backed family.
+    assert report.status == "blocked"
+    assert report.basis_limitation_code == "requirement_basis_not_established"
+    assert report.acquisition_records == ()
+    assert report.cost_estimation_status == "not_estimated"
+    assert cycle.acquisition_receipt is None
     assert cycle.terminal_kind != "a_spec_gap"
     assert "grammar_fallback" not in json.dumps(cycle.model_dump(mode="json"))
 
@@ -3400,7 +3407,7 @@ def test_joint_port_owner_missing_ncm_blocks_with_bound_wmr_provenance() -> None
     problem, context, candidate = _cyc01_owner_bound_n5_case()
     controller_calls: list[JointSimulationRequest] = []
 
-    class _RecordingN5Controller:
+    class _RecordingN5Controller(JointSimulationHorizonController):
         def run(self, concrete_request: JointSimulationRequest) -> object:
             controller_calls.append(concrete_request)
             raise AssertionError("owner-blocked NCM path must not invoke N5")
@@ -4132,7 +4139,7 @@ def test_joint_port_uses_runtime_store_for_context_selected_ncm_and_keeps_no_con
     class _ReachedN5Error(RuntimeError):
         pass
 
-    class _RecordingN5Controller:
+    class _RecordingN5Controller(JointSimulationHorizonController):
         def run(self, concrete_request: JointSimulationRequest) -> object:
             request_seen.append(concrete_request)
             raise _ReachedN5Error("request reached the canonical N5 controller")
@@ -4586,7 +4593,7 @@ def test_joint_port_refuses_same_id_sibling_ncm_views_before_n5(
     )
     controller_calls = []
 
-    class _UnreachableN5Controller:
+    class _UnreachableN5Controller(JointSimulationHorizonController):
         def run(self, request: object) -> object:
             controller_calls.append(request)
             raise AssertionError("ambiguous selected NCM views must not reach N5")
@@ -4856,8 +4863,10 @@ def test_n5_fresh_reader_binds_canonical_json_state_types(tmp_path: Path) -> Non
     request = _request().model_copy(
         update={"horizon": HorizonSpec(start=0, end=0, step=1), "replications": 2}
     )
-    result = JointSimulationHorizonController().run(request)
-    payload = copy.deepcopy(result.content_bound_payload())
+    from polisyos.core.security.tenant_context import tenant_scope
+    from tests.unit.remediation.test_cyc_02 import _persist_legacy_n5_result
+
+    current = JointSimulationHorizonController().run(request)
     canon_spec = canon.CanonSpec(forbid_floats=False, forbid_nan_inf=True)
     cas = FileSystemCAS(tmp_path / "typed-state-fresh-cas")
 
@@ -4904,7 +4913,22 @@ def test_n5_fresh_reader_binds_canonical_json_state_types(tmp_path: Path) -> Non
         return generation_cycle_module.load_joint_simulation_result(ref, store=cas)
 
     try:
+        # Keep both the complete current quality-gate wire and actual v4 history.
+        projection = contract._replication_sampling_projection(current)
+        assert not contract._replication_sampling_issues(projection, expected_count=2)
+        with tenant_scope(None, tenant_id="tenant-n5-owner", cell_id="cell-n5-owner"):
+            source_ref = generation_cycle_module.persist_joint_simulation_result(current, store=cas)
+        _, result = _persist_legacy_n5_result(
+            current, store=cas, source_ref=source_ref, schema_version=4
+        )
+        payload = copy.deepcopy(result.content_bound_payload())
         _, sample_state, sidecar_state = _sample_point(payload)
+        current_altered = copy.deepcopy(projection)
+        _, current_sample, _ = _sample_point(current_altered)
+        current_sample["intervention"]["income_delta"] = True
+        issues = contract._replication_sampling_issues(current_altered, expected_count=2)
+        assert len(issues) == 1 and issues[0]["code"] == "replication_typed_result_invalid"
+        assert "replication_engine_state_binding_mismatch" in issues[0]["detail"]
         assert type(sample_state["intervention"]["income_delta"]) is float
         assert type(sidecar_state["intervention"]["income_delta"]) is float
         assert sample_state == sidecar_state
@@ -5149,6 +5173,25 @@ def test_owner_program_graph_n5_consumes_selected_state_blob_view(
             wrapper_manifest = witness.store.get_manifest(
                 witness.world_model_build.bound_state_snapshot_ref.artifact_id
             )
+            tiny = core_contracts.ModelStateResourceLimits(max_snapshot_payload_bytes=1)
+            controller = JointSimulationHorizonController(model_state_limits=tiny)
+            with pytest.raises(ValueError, match="n5_model_state_limits_mismatch"):
+                JointSimulationPort(
+                    controller=controller,
+                    model_state_limits=core_contracts.ModelStateResourceLimits(),
+                )
+            restricted = JointSimulationPort(
+                controller=controller,
+                repo_root=REPO_ROOT,
+                cycle_substrate_context=witness.context,
+                artifact_store=witness.store,
+            )
+            blocked = restricted(
+                candidate=witness.candidate, problem=witness.problem, cycle_index=0
+            )
+            assert blocked.status == "simulation_blocked"
+            assert "canon_profile_bounded_bytes_exceeded" in blocked.authority_blockers
+            assert blocked.diagnostics["program_binding_failures"]
             replayed = load_state_snapshot(
                 witness.store,
                 snapshot_ref=witness.world_model_build.bound_state_snapshot_ref,
@@ -6577,7 +6620,7 @@ def test_joint_port_rejects_unverified_ncm_authority_sources(hostile_location: s
     controller_calls: list[JointSimulationRequest] = []
     real_n5 = JointSimulationHorizonController()
 
-    class _RecordingN5Controller:
+    class _RecordingN5Controller(JointSimulationHorizonController):
         def run(self, concrete_request: JointSimulationRequest) -> JointSimulationResult:
             controller_calls.append(concrete_request)
             return real_n5.run(concrete_request)
@@ -6829,7 +6872,7 @@ def test_explicit_joint_request_cannot_bypass_context_wmr() -> None:
     assert context.world_model_record.content_hash == base_context.world_model_record.content_hash
     calls: list[object] = []
 
-    class _RecordingController:
+    class _RecordingController(JointSimulationHorizonController):
         def run(self, concrete_request: object) -> object:
             calls.append(concrete_request)
             return SimpleNamespace(
@@ -6896,7 +6939,7 @@ def test_explicit_joint_request_atom_refs_bind_before_injected_controller() -> N
     assert context.world_model_record.content_hash == base_context.world_model_record.content_hash
     calls: list[object] = []
 
-    class _RecordingController:
+    class _RecordingController(JointSimulationHorizonController):
         def run(self, concrete_request: object) -> object:
             calls.append(concrete_request)
             return SimpleNamespace(
@@ -6948,8 +6991,12 @@ def test_explicit_request_nested_atom_missing_slot_fails_world_identity() -> Non
     problem = problem.model_copy(update={"runtime_hints": {"joint_simulation_request": request}})
     calls: list[object] = []
 
+    class _RecordingController(JointSimulationHorizonController):
+        def run(self, concrete_request: object) -> None:
+            calls.append(concrete_request)
+
     observation = JointSimulationPort(
-        controller=SimpleNamespace(run=lambda concrete: calls.append(concrete)),
+        controller=_RecordingController(),
         repo_root=REPO_ROOT,
     )(candidate=candidate, problem=problem, cycle_index=0)
 
@@ -7776,6 +7823,9 @@ async def test_nonblocked_candidate_source_preserves_canonical_identity_gate(
     assert run.schema_version == generation_cycle_module.GENERATION_CYCLE_SCHEMA_VERSION
     assert run.source_custody_limitation is None
     assert "source_custody_limitation" not in run.model_dump(mode="json")
+    assert "source_custody_limitation" not in run.model_dump(mode="python")
+    legacy = {**run.model_dump(mode="json"), "source_custody_limitation": None}
+    assert type(run).model_validate(legacy).model_dump(mode="json") == legacy
     assert controller._source_repository is not None
     assert controller._source_repository.store is runtime.store
     assert run.cycles[-1].terminal_kind == "grounded_abstention"
@@ -11107,9 +11157,16 @@ def test_value_gate_receipt_replays_persisted_outer_set_width_checksum() -> None
     }
     assert ValueGateReceipt.model_validate(typed_outer_set) == receipt
 
-    live_mapping = copy.deepcopy(persisted)
-    live_mapping["value_outer_set"].pop("width")
-    assert ValueGateReceipt.model_validate(live_mapping) == receipt
+    missing_width = copy.deepcopy(persisted)
+    missing_width["value_outer_set"].pop("width")
+    with pytest.raises(ValueError, match="value_outer_set_persisted_width_missing"):
+        ValueGateReceipt.model_validate(missing_width)
+
+    historical = copy.deepcopy(missing_width)
+    historical["value_outer_set"].pop("numerical_profile")
+    reopened_history = ValueGateReceipt.model_validate(historical)
+    assert reopened_history.value_outer_set.numerical_profile is None
+    assert reopened_history.value_outer_set.width == receipt.value_outer_set.width
 
     wrong_width = copy.deepcopy(persisted)
     wrong_width["value_outer_set"]["width"] = [0.1]
@@ -16614,149 +16671,18 @@ def test_generic_n5_consumers_replay_scoped_source_before_using_candidate(
     expected_reason: str,
 ) -> None:
     """Both generic N5 consumers use real source bytes and enforce tenant scope."""
-    from polisyos.core.artifacts.manifest import ArtifactRef
-    from polisyos.runtime.quality.cycle_substrate import cycle_job_design_problem_ref
-    from polisyos.runtime.quality.design_generation import ShadowGeneratedCandidate
-    from polisyos.runtime.quality.generation_source import (
-        GenerationSourceHandoff,
-        GenerationSourceRepository,
-    )
-    from polisyos.runtime.quality.generic_simulation_admission import (
-        GenericCycleSimulationN5InputV1,
+    from tests.unit.runtime.quality.test_generic_n5_source_replay import (
+        assert_generic_n5_consumers_replay_scoped_source_before_using_candidate,
     )
 
-    case = _generic_n5_scoped_source_case(tmp_path, tenant_id="tenant-scoped")
-    owner, handoff, profile = _generic_n5_scope_owner_and_handoff(case)
-    handoff = handoff.model_copy(update={"tenant_id": tenant_id, "cell_id": cell_id})
-    candidate = ShadowGeneratedCandidate.model_construct(
-        candidate_id="candidate_0123456789abcdef",
-    )
-    input_record = GenericCycleSimulationN5InputV1.model_construct(
-        job_id=case["job_id"],
-        run_id=case["run_id"],
-        source_run_id=case["source_run_id"],
+    assert_generic_n5_consumers_replay_scoped_source_before_using_candidate(
+        tmp_path,
+        monkeypatch,
+        call_site=call_site,
         tenant_id=tenant_id,
         cell_id=cell_id,
-        design_problem_ref=cycle_job_design_problem_ref(case["problem"]),
-        cycle_index=0,
-        n4_source_ref=case["source_ref"],
-        n4_child_profile_family_ref=None,
-        n4_child_profile_set_ref=None,
-        child_selection=None,
-        context_job_ref=case["context_job_ref"],
-        profile_ref=case["profile_ref"],
-        profile=profile,
-        candidate_id=candidate.candidate_id,
-        candidate_atom_hash="sha256:" + "d" * 64,
-        outcome_variable="controlled-outcome",
-        n5=object(),
-        content_hash="sha256:" + "e" * 64,
+        expected_reason=expected_reason,
     )
-    input_ref = ArtifactRef(
-        artifact_id="sha256:" + "f" * 64,
-        kind="runtime.quality.generic_cycle_simulation_n5_input",
-        media_type="application/json",
-    )
-    monkeypatch.setattr(
-        owner,
-        "resolve_n5_input",
-        lambda _ref, *, expected: expected,
-    )
-    monkeypatch.setattr(
-        owner,
-        "resolve_profile",
-        lambda _ref, *, expected_profile, **_scope: expected_profile,
-    )
-    monkeypatch.setattr(
-        owner,
-        "context_for_profile",
-        lambda _profile, _problem: case["context"],
-    )
-    observed_loads: list[dict[str, object]] = []
-    original_load = GenerationSourceRepository.load
-
-    def recording_load(
-        repository: GenerationSourceRepository,
-        ref: ArtifactRef | str,
-        *,
-        run_id: str,
-        expected_run_id: str | None = None,
-        expected_job_id: str | None = None,
-        expected_tenant_id: str | None = None,
-        expected_cell_id: str | None = None,
-        context_job_ref: ArtifactRef | None = None,
-        profile_ref: ArtifactRef | None = None,
-        n4_child_profile_family_ref: ArtifactRef | None = None,
-    ) -> GenerationSourceHandoff:
-        observed_loads.append(
-            {
-                "expected_tenant_id": expected_tenant_id,
-                "expected_cell_id": expected_cell_id,
-            }
-        )
-        return original_load(
-            repository,
-            ref,
-            run_id=run_id,
-            expected_run_id=expected_run_id,
-            expected_job_id=expected_job_id,
-            expected_tenant_id=expected_tenant_id,
-            expected_cell_id=expected_cell_id,
-            context_job_ref=context_job_ref,
-            profile_ref=profile_ref,
-            n4_child_profile_family_ref=n4_child_profile_family_ref,
-        )
-
-    monkeypatch.setattr(GenerationSourceRepository, "load", recording_load)
-
-    if call_site == "request_builder":
-        port = JointSimulationPort(
-            repo_root=tmp_path,
-            cycle_substrate_context=case["context"],
-            artifact_store=case["store"],
-            generic_cycle_simulation_admission_owner=owner,
-            generic_cycle_simulation_handoff=handoff,
-        )
-        with pytest.raises(ValueError, match=expected_reason):
-            port._build_generic_cycle_simulation_request(
-                candidate=candidate,
-                problem=case["problem"],
-                input_record=input_record,
-                input_ref=input_ref,
-                currentness_resolver=lambda: True,
-            )
-    else:
-        port = JointSimulationPort(
-            repo_root=tmp_path,
-            cycle_substrate_context=case["context"],
-            artifact_store=case["store"],
-            generic_cycle_simulation_admission_owner=owner,
-            generic_cycle_simulation_handoff=handoff,
-        )
-        controller = GenerationCycleController(
-            repo_root=tmp_path,
-            artifact_store=case["store"],
-            authority_scope="contract_testing",
-            cycle_substrate_context=case["context"],
-            simulation_port=port,
-            generic_cycle_simulation_admission_owner=owner,
-            generic_cycle_simulation_handoff=handoff,
-            generic_cycle_simulation_currentness_resolver=lambda: True,
-        )
-        controller._begin_source_run(case["source_run_id"])
-        controller._generic_n4_source_refs_by_cycle[0] = case["source_ref"]
-        observation = controller._run_generic_cycle_simulation_n5(
-            candidate=candidate,
-            problem=case["problem"],
-            cycle_index=0,
-        )
-        assert observation.status == "simulation_blocked"
-        assert observation.authority_blockers == ("generic_cycle_simulation_n5_refused",)
-        assert observation.diagnostics["detail"] == expected_reason
-
-    assert len(observed_loads) == 1
-    assert observed_loads[0]["expected_tenant_id"] == tenant_id
-    assert observed_loads[0]["expected_cell_id"] == cell_id
 
 
 def test_n7_data_requirement_basis_keeps_noncanonical_typed_gap_ahead_of_stale_hint() -> None:

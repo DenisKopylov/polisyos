@@ -30,6 +30,16 @@ from ._integrity_ops import (
     ArtifactStoreReadUsage,
     VerificationReport,
 )
+from ._inventory_resume import (
+    _InventoryCursorPosition as InventoryCursorPosition,
+)
+from ._inventory_resume import (
+    _InventorySnapshotAnchor as InventorySnapshotAnchor,
+)
+from ._inventory_scratch import (
+    _InventoryResourceProfile as InventoryResourceProfile,
+)
+from ._inventory_scratch import open_inventory_scratch_index
 from ._manifest_lifecycle import ManifestLifecycle as ManifestLifecycle
 from ._profiled_ref import legacy_default_artifact_id, profile_bound_ref
 from ._transfer_ops import (
@@ -132,6 +142,14 @@ from .protocol import (
 )
 from .registry import RegistryBundle
 from .registry import RegistryBundlePayload as RegistryBundlePayload
+from .segmented import (
+    SegmentedArtifactCheckpoint,
+    SegmentedArtifactMetadata,
+    SegmentedArtifactProfile,
+    iter_segmented_artifact,
+    read_segmented_artifact_metadata,
+    write_segmented_artifact,
+)
 from .selected_verification import SelectedProfileVerificationReader
 from .signing import (
     ArtifactSigner,
@@ -160,6 +178,9 @@ from .store import (
     PutOptions,
     ReadOnlyFileSystemCAS,
 )
+from .store import (
+    _has_stock_verified_inventory_cursor as _has_stock_verified_inventory_cursor,
+)
 from .write_contract import ArtifactWriteOptions
 
 if TYPE_CHECKING:
@@ -171,6 +192,7 @@ if TYPE_CHECKING:
         aload_core_json_artifact,
         artifact_ref_for_manifest,
         decode_core_json_payload,
+        enforce_core_json_structure_bounds,
         load_core_json_artifact,
         load_core_json_frame_records,
         read_core_input_manifest_profile_bounded,
@@ -227,6 +249,7 @@ def __getattr__(name: str) -> Any:
         "aload_core_json_artifact",
         "artifact_ref_for_manifest",
         "decode_core_json_payload",
+        "enforce_core_json_structure_bounds",
         "load_core_json_artifact",
         "load_core_json_frame_records",
         "read_core_json_artifact",
@@ -420,6 +443,9 @@ __all__ = [
     "ImportSignatureVerificationError",
     "InputRef",
     "IntegrityInfo",
+    "InventoryCursorPosition",
+    "InventoryResourceProfile",
+    "InventorySnapshotAnchor",
     "KeyPair",
     "NodeStatus",
     "OwnershipIndexPublicationIndeterminateError",
@@ -431,6 +457,9 @@ __all__ = [
     "RegistryBundlePayload",
     "RootedArtifactStore",
     "SchemaInfo",
+    "SegmentedArtifactCheckpoint",
+    "SegmentedArtifactMetadata",
+    "SegmentedArtifactProfile",
     "SelectedProfileVerificationReader",
     "SignatureStatement",
     "SignatureVerificationResult",
@@ -452,6 +481,7 @@ __all__ = [
     "compute_key_id",
     "declare_core_json_writer_policy",
     "decode_core_json_payload",
+    "enforce_core_json_structure_bounds",
     "ensure_async_artifact_store",
     "ensure_directory_durable",
     "ensure_ir_artifact_store",
@@ -460,12 +490,14 @@ __all__ = [
     "fsync_directory",
     "input_ref_from_artifact_ref",
     "is_artifact_id",
+    "iter_segmented_artifact",
     "legacy_default_artifact_id",
     "load_core_json_artifact",
     "load_core_json_frame_records",
     "matches_artifact_store_protocol",
     "matches_runtime_protocol",
     "matches_runtime_protocol_definition",
+    "open_inventory_scratch_index",
     "profile_bound_ref",
     "put_core_json_artifact_bounded",
     "raise_artifact_read_access_error",
@@ -476,6 +508,7 @@ __all__ = [
     "read_core_json_writer_artifact_bounded",
     "read_core_manifest_profile",
     "read_core_manifest_profile_bounded",
+    "read_segmented_artifact_metadata",
     "require_return_selected_profile_writer",
     "resolve_authority_envelope_ref",
     "resolve_dependency_graph",
@@ -487,6 +520,7 @@ __all__ = [
     "with_ambient_ownership_enforcement_if_supported",
     "write_bytes_atomic",
     "write_bytes_once",
+    "write_segmented_artifact",
 ]
 
 

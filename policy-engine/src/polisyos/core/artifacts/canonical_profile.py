@@ -504,6 +504,42 @@ def _enforce_core_json_read_bounds(
             )
 
 
+def enforce_core_json_structure_bounds(payload: bytes, *, limits: CoreJsonReadLimits) -> None:
+    """Bound raw JSON structure before decoding without asserting artifact authority.
+
+    This is only a resource check. It does not validate JSON grammar, a
+    canonical encoding, an artifact manifest, or any claim about the payload.
+
+    Args:
+        payload: Actual serialized JSON bytes.
+        limits: The selected byte, lexical-node and nesting limits. Its
+            manifest limit does not apply to this raw-byte operation.
+
+    Raises:
+        ValueError: If the caller does not supply the expected concrete types.
+        CoreJsonReadBoundsRefusalError: If a selected resource limit is exceeded.
+    """
+    if type(payload) is not bytes or type(limits) is not CoreJsonReadLimits:
+        raise ValueError("core_json_structure_bounds_invalid_input")
+    scanner = _JsonStructureBoundsScanner()
+    _enforce_core_json_read_bounds(
+        limits,
+        observed_manifest_bytes=0,
+        observed_bytes=len(payload),
+        observed_depth=0,
+        observed_elements=0,
+    )
+    for offset in range(0, len(payload), 16_384):
+        scanner.feed(payload[offset : offset + 16_384])
+        _enforce_core_json_read_bounds(
+            limits,
+            observed_manifest_bytes=0,
+            observed_bytes=len(payload),
+            observed_depth=scanner.max_depth,
+            observed_elements=scanner.elements,
+        )
+
+
 def _core_json_next_payload_chunk_size(
     limits: CoreJsonReadLimits,
     *,
@@ -3007,6 +3043,7 @@ __all__ = [
     "aload_core_json_artifact",
     "artifact_ref_for_manifest",
     "decode_core_json_payload",
+    "enforce_core_json_structure_bounds",
     "load_core_json_artifact",
     "load_core_json_frame_records",
     "read_core_input_manifest_profile_bounded",

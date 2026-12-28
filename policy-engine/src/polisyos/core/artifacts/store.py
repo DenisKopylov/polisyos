@@ -6,17 +6,21 @@ import hashlib
 import os
 import re
 import shutil
+import sqlite3
 import stat
 import tempfile
 import threading
 import time
 import uuid
-from contextlib import AbstractContextManager, ExitStack, contextmanager, suppress
+from collections.abc import AsyncIterator as RuntimeAsyncIterator
+from collections.abc import Iterator as RuntimeIterator
+from collections.abc import Mapping as RuntimeMapping
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import wraps
-from inspect import signature
+from inspect import isawaitable, signature
 from pathlib import Path, PurePosixPath
 from types import FunctionType, MethodType, UnionType
 from typing import (
@@ -54,6 +58,7 @@ from ..canon.canon_json import (
 from ..observability import get_metrics, get_tracer
 from ..observability.config import is_hpc_observability_enabled
 from . import _atomic_write as _atomic_write_module
+from . import _inventory_scratch as _inventory_scratch_module
 from ._atomic_write import (
     AtomicFileDurabilityError as _AtomicFileDurabilityError,
 )
@@ -94,6 +99,11 @@ from ._integrity_ops import (
 )
 from ._integrity_ops import (
     verify_filesystem_artifact as _verify_filesystem_artifact,
+)
+from ._inventory_scratch import (
+    _inventory_scratch_workspace,
+    _InventoryResourceProfile,
+    _reserved_inventory_index,
 )
 from ._layout import CASPathLayout as _CASPathLayout
 from ._manifest_lifecycle import ManifestLifecycle as _ManifestLifecycle
@@ -150,6 +160,7 @@ from .manifest import (
     ArtifactRef,
     ArtifactTenantContextInfo,
     InputRef,
+    SchemaInfo,
     _canon_info_for_spec,
     _coerce_input_ref,
     artifact_ref_identity_key,
@@ -166,11 +177,13 @@ from .ownership import (
     ArtifactPublicReadClosureUnavailableError,
     ArtifactReadOnlyUnavailableError,
     ArtifactTransactionPendingError,
+    ArtifactUnavailableError,
     _ArtifactTransactionLease,
     _capture_stock_scoped_manifest_ownership,
     _has_stock_selected_blob_view_readers,
     _normal_cell_id,
     _normal_tenant_id,
+    _RootTransactionCoordinator,
 )
 from .protocol import (
     ArtifactReader,
@@ -196,6 +209,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
 
     from ..observability import MetricsRegistry, PolicyOSTracer
+    from ._inventory_resume import _InventoryCursorPosition, _InventorySnapshotAnchor
     from ._transfer_ops import CASMemberStream
     from .backends.config import ArtifactStoreConfig
     from .owned_json import _PreparedCoreJsonWrite
@@ -205,6 +219,7 @@ PutOptions = ArtifactWriteOptions
 ArtifactMemberKind = Literal["blob", "manifest", "signature"]
 _TransactionalParams = ParamSpec("_TransactionalParams")
 _TransactionalResult = TypeVar("_TransactionalResult")
+_ArtifactReadResult = TypeVar("_ArtifactReadResult")
 _READ_ONLY_READER_TOKEN = object()
 _DEFAULT_ARTIFACT_OWNERSHIP_EVIDENCE_METHOD = ArtifactOwnershipIndex.evidence
 _DEFAULT_ARTIFACT_OWNERSHIP_TOKEN_METHOD = ArtifactOwnershipIndex._current_generation_token
@@ -1711,6 +1726,242 @@ class FileSystemCAS:
         """Return a stable archive locator without exposing the local path."""
         path = self._member_path(artifact_id, member, manifest_profile_sha256)
         return path.relative_to(self.root).as_posix()
+
+    def apply_if_unprotected_artifact(
+        self,
+        ref: ArtifactRef,
+        *,
+        protected_kinds: frozenset[str],
+        allowed_protected_ref: ArtifactRef | None,
+        max_manifest_bytes: int,
+        max_total_manifest_bytes: int,
+        max_scanned_entries: int,
+        stop_probe: Callable[[], None],
+        apply: Callable[[], _ArtifactReadResult],
+        allowed_same_kind_schema: SchemaInfo | None = None,
+    ) -> _ArtifactReadResult:
+        """Census all same-ID profiles and apply under one artifact lease.
+
+        The caller must select ``protected_kinds`` and any allowed exact profile
+        from an independent authority. No profile names, counts, or protected
+        kinds are returned. A protected sibling, unavailable census, malformed
+        manifest, or exhausted budget yields the same unavailable result. The
+        census includes other tenant views, so shared content can cause a
+        cross-tenant denial; no stronger noninterference is claimed here. The
+        existing owner index may materialize a signed generation in memory.
+
+        ``stop_probe`` must signal a closed handoff and its exception propagates.
+        ``apply`` runs on this same thread while the exclusive lease remains
+        held. The caller owns cancellation and delivery barriers inside it.
+
+        Args:
+            ref: Authorized selected view whose content will be used.
+            protected_kinds: Trusted kinds that require an independent grant.
+            allowed_protected_ref: Exact independently admitted protected view.
+            allowed_same_kind_schema: Independently admitted schema whose other
+                profiles may coexist with that exact protected view.
+            max_manifest_bytes: Ceiling for each manifest read.
+            max_total_manifest_bytes: Ceiling for all manifest reads combined.
+            max_scanned_entries: Ceiling for shard entries and owner claims.
+            stop_probe: Raise if the owner's delivery handoff is closed.
+            apply: Complete the authorized operation before releasing the lease.
+
+        Returns:
+            The completed, non-lazy result of ``apply``.
+
+        Raises:
+            ArtifactUnavailableError: The owner, census, budget, or view is unavailable.
+        """
+        if (
+            type(ref) is not ArtifactRef
+            or type(protected_kinds) is not frozenset
+            or not protected_kinds
+            or any(
+                type(kind) is not str or not kind or kind != kind.strip()
+                for kind in protected_kinds
+            )
+            or any(
+                type(value) is not int or value < 1
+                for value in (max_manifest_bytes, max_total_manifest_bytes, max_scanned_entries)
+            )
+            or not callable(stop_probe)
+            or not callable(apply)
+        ):
+            raise ArtifactUnavailableError("artifact_unavailable")
+        interrupted: list[BaseException] = []
+
+        def probe() -> None:
+            try:
+                stop_probe()
+            except BaseException as exc:
+                interrupted.append(exc)
+                raise
+
+        probe()
+        try:
+            if _stock_filesystem_enforcement_refusal(self) is not None:
+                raise ArtifactUnavailableError("artifact_unavailable")
+            if not _has_stock_public_census(self):
+                raise ArtifactUnavailableError("artifact_unavailable")
+            aid, selected_profile, selected = _artifact_reference(ref)
+            if selected is None:
+                raise ArtifactUnavailableError("artifact_unavailable")
+            allowed = None
+            same_kind_schema = None
+            if allowed_protected_ref is not None:
+                if type(allowed_protected_ref) is not ArtifactRef:
+                    raise ArtifactUnavailableError("artifact_unavailable")
+                _allowed_id, _allowed_profile, allowed = _artifact_reference(allowed_protected_ref)
+                if (
+                    allowed is None
+                    or allowed.manifest_profile_sha256 is None
+                    or allowed != selected
+                    or allowed.kind not in protected_kinds
+                ):
+                    raise ArtifactUnavailableError("artifact_unavailable")
+            if allowed_same_kind_schema is not None:
+                if type(allowed_same_kind_schema) is not SchemaInfo or allowed is None:
+                    raise ArtifactUnavailableError("artifact_unavailable")
+                same_kind_schema = SchemaInfo.model_validate(allowed_same_kind_schema.model_dump())
+                if not same_kind_schema.name or not same_kind_schema.version:
+                    raise ArtifactUnavailableError("artifact_unavailable")
+        except (OSError, ValueError, TypeError, RuntimeError, ArtifactOwnershipError):
+            raise ArtifactUnavailableError("artifact_unavailable") from None
+
+        with self._coordinator.artifact_lease(
+            aid, exclusive=True, create_lock_files=not self._read_only
+        ):
+            try:
+                self._ownership_index.require_no_pending_transaction(
+                    aid, manifest_profile_sha256=selected_profile
+                )
+                self._require_blob_owner(aid, operation="bounded_public_census", ref=selected)
+                if selected_profile is None:
+                    self._require_default_manifest_access(
+                        aid, operation="bounded_public_census_manifest", ref=selected
+                    )
+                else:
+                    self._require_manifest_view_owner(
+                        aid,
+                        selected_profile,
+                        operation="bounded_public_census_manifest",
+                        ref=selected,
+                    )
+                shard = self.base / aid.hex[:2] / aid.hex[2:4]
+                if self._ownership_index._path_has_symlink_component(shard):
+                    raise ArtifactUnavailableError("artifact_unavailable")
+                pattern = re.compile(
+                    rf"^{aid.hex}(?:\.view\.(?P<profile>[0-9a-f]{{64}}))?"
+                    r"\.(?P<member>blob|manifest\.json|sig)$"
+                )
+                entries = total = 0
+                found_blob = found_default = found_selected = False
+                with os.scandir(shard) as scan:
+                    for entry in scan:
+                        probe()
+                        entries += 1
+                        if entries > max_scanned_entries:
+                            raise ArtifactUnavailableError("artifact_unavailable")
+                        if entry.name != aid.hex and not entry.name.startswith(aid.hex + "."):
+                            continue
+                        match = pattern.fullmatch(entry.name)
+                        if (
+                            match is None
+                            or entry.is_symlink()
+                            or not entry.is_file(follow_symlinks=False)
+                        ):
+                            raise ArtifactUnavailableError("artifact_unavailable")
+                        member = match.group("member")
+                        named_profile = match.group("profile")
+                        if member == "blob":
+                            if named_profile is not None:
+                                raise ArtifactUnavailableError("artifact_unavailable")
+                            found_blob = True
+                            continue
+                        if member != "manifest.json":
+                            continue
+                        remaining = max_total_manifest_bytes - total
+                        if remaining < 1:
+                            raise ArtifactUnavailableError("artifact_unavailable")
+                        raw = self._read_cas_file_no_follow(
+                            Path(entry.path),
+                            member="manifest",
+                            max_bytes=min(max_manifest_bytes, remaining),
+                            raise_read_limit=True,
+                        )
+                        total += len(raw)
+                        manifest = ArtifactManifest.model_validate_json(raw)
+                        _validate_manifest_identity(aid, manifest)
+                        actual_profile = self._manifests.profile_sha256(manifest)
+                        if (
+                            named_profile is not None
+                            and actual_profile != "sha256:" + named_profile
+                        ):
+                            raise ArtifactUnavailableError("artifact_unavailable")
+                        if named_profile is None:
+                            found_default = True
+                        if (
+                            None if named_profile is None else "sha256:" + named_profile
+                        ) == selected_profile:
+                            found_selected = (
+                                manifest.kind == selected.kind
+                                and manifest.media_type == selected.media_type
+                            )
+                            if same_kind_schema is not None and (
+                                manifest.artifact_schema != same_kind_schema
+                            ):
+                                raise ArtifactUnavailableError("artifact_unavailable")
+                        if manifest.kind in protected_kinds:
+                            exact_allowed = (
+                                allowed is not None
+                                and actual_profile == allowed.manifest_profile_sha256
+                                and manifest.kind == allowed.kind
+                                and manifest.media_type == allowed.media_type
+                            )
+                            equivalent_root = (
+                                allowed is not None
+                                and same_kind_schema is not None
+                                and manifest.kind == allowed.kind
+                                and manifest.media_type == allowed.media_type
+                                and manifest.artifact_schema == same_kind_schema
+                            )
+                            if not exact_allowed and not equivalent_root:
+                                raise ArtifactUnavailableError("artifact_unavailable")
+                if not (found_blob and found_default and found_selected):
+                    raise ArtifactUnavailableError("artifact_unavailable")
+                owner_snapshot = self._ownership_index._load_snapshot_for_claim_query()
+                owner_map = owner_snapshot.payload.get("artifacts")
+                if not isinstance(owner_map, RuntimeMapping):
+                    raise ArtifactUnavailableError("artifact_unavailable")
+                owner_rows = owner_map.get(str(aid), ())
+                if not isinstance(owner_rows, (list, tuple)) or (
+                    entries + len(owner_rows) > max_scanned_entries
+                ):
+                    raise ArtifactUnavailableError("artifact_unavailable")
+                for row in owner_rows:
+                    probe()
+                    if not isinstance(row, RuntimeMapping):
+                        raise ArtifactUnavailableError("artifact_unavailable")
+                    if "manifest_profile_sha256" not in row:
+                        continue
+                    profile = row["manifest_profile_sha256"]
+                    if (
+                        type(profile) is not str
+                        or re.fullmatch(r"sha256:[0-9a-f]{64}", profile) is None
+                    ):
+                        raise ArtifactUnavailableError("artifact_unavailable")
+                    expected = shard / f"{aid.hex}.view.{profile[7:]}.manifest.json"
+                    if not stat.S_ISREG(expected.lstat().st_mode):
+                        raise ArtifactUnavailableError("artifact_unavailable")
+            except (OSError, ValueError, TypeError, RuntimeError, ArtifactOwnershipError):
+                if interrupted:
+                    raise interrupted[-1] from None
+                raise ArtifactUnavailableError("artifact_unavailable") from None
+            probe()
+            result = apply()
+            if isawaitable(result) or isinstance(result, (RuntimeIterator, RuntimeAsyncIterator)):
+                raise ArtifactUnavailableError("artifact_unavailable")
+            return result
 
     @contextmanager
     def open_member(
@@ -3636,14 +3887,25 @@ class FileSystemCAS:
         max_workers: int = 8,
         pending_window: int | None = None,
         cancel_event: threading.Event | None = None,
+        inventory_scratch_directory: Path | None = None,
+        inventory_scratch_max_bytes: int | None = None,
     ) -> BulkSigningReport:
-        """Sign many artifacts concurrently and summarize signed/skipped/error counts."""
+        """Sign artifacts and summarize signed/skipped/error counts.
+
+        The optional scratch directory and byte ceiling govern only the private
+        index for implicit CAS inventory. Explicit artifact IDs do not need it.
+        A full or unavailable scratch volume aborts the inventory.
+        """
 
         def stop_probe() -> None:
             _raise_if_batch_stopped(cancel_event)
 
         ids = (
-            self._iter_artifact_ids_lazy(stop_probe=stop_probe)
+            self._iter_artifact_ids_lazy(
+                stop_probe=stop_probe,
+                scratch_directory=inventory_scratch_directory,
+                scratch_max_bytes=inventory_scratch_max_bytes,
+            )
             if artifact_ids is None
             else _iter_canonical_artifact_ids(artifact_ids, stop_probe=stop_probe)
         )
@@ -3673,13 +3935,17 @@ class FileSystemCAS:
         cancel_event: threading.Event | None = None,
         authorization_loss_signal: BatchAuthorizationLossSignal | None = None,
         request_authorizer: Callable[[str | None, str | None], None] | None = None,
+        inventory_scratch_directory: Path | None = None,
+        inventory_scratch_max_bytes: int | None = None,
     ) -> BulkVerificationReport:
         """Verify signatures with optional caller-owned request authorization.
 
         The authorizer receives the actual CAS tenant/cell scope. Only its typed
         ``AuthorizationDeniedError`` means request-wide loss; other failures
         remain inventory errors. Checks are cooperative admission boundaries,
-        not continuous revocation or preemption of running callbacks.
+        not continuous revocation or preemption of running callbacks. The
+        optional scratch directory and byte ceiling govern only the private
+        index for implicit CAS inventory. Explicit IDs do not need it.
         """
         if request_authorizer is not None and authorization_loss_signal is None:
             authorization_loss_signal = BatchAuthorizationLossSignal()
@@ -3699,7 +3965,11 @@ class FileSystemCAS:
             _raise_if_batch_stopped(cancel_event, authorization_loss_signal)
 
         ids = (
-            self._iter_artifact_ids_lazy(stop_probe=stop_probe)
+            self._iter_artifact_ids_lazy(
+                stop_probe=stop_probe,
+                scratch_directory=inventory_scratch_directory,
+                scratch_max_bytes=inventory_scratch_max_bytes,
+            )
             if artifact_ids is None
             else _iter_canonical_artifact_ids(artifact_ids, stop_probe=stop_probe)
         )
@@ -6358,20 +6628,101 @@ class FileSystemCAS:
             generation = self._owner_generation_token()
         return default_names, tuple(visible_ids), generation
 
+    @contextmanager
+    def _open_inventory_database(
+        self,
+        *,
+        operation: str,
+        scratch_directory: Path | None,
+        scratch_max_bytes: int | None,
+        scratch_slot_id: str | None = None,
+        resource_profile: _InventoryResourceProfile | None = None,
+    ) -> Iterator[sqlite3.Connection]:
+        """Open one private, bounded disk index for an inventory operation."""
+        from ..contracts.resource_policy import resolve_limit
+
+        if resource_profile is not None:
+            if type(resource_profile) is not _InventoryResourceProfile:
+                raise ArtifactIntegrityError("cas_inventory_resource_profile_invalid")
+            try:
+                resource_profile.__post_init__()
+            except (TypeError, ValueError) as exc:
+                raise ArtifactIntegrityError("cas_inventory_resource_profile_invalid") from exc
+        with _inventory_scratch_workspace(scratch_directory, scratch_slot_id) as scratch:
+            try:
+                free_bytes = shutil.disk_usage(scratch).free
+            except OSError as exc:
+                raise ArtifactIntegrityError("cas_batch_inventory_scratch_unavailable") from exc
+            minimum_free = resource_profile.minimum_free_bytes if resource_profile else 0
+            constraints: dict[str, int | None] = {"scratch_free": max(0, free_bytes - minimum_free)}
+            if resource_profile is not None:
+                constraints["profile"] = resource_profile.max_index_bytes
+            decision = resolve_limit(
+                operation=operation,
+                unit="bytes",
+                constraints=constraints,
+                requested=scratch_max_bytes,
+                profile_version=resource_profile.version if resource_profile else "v1",
+            )
+            if decision.effective is None or decision.effective == 0:
+                raise ArtifactIntegrityError("cas_batch_inventory_scratch_exhausted")
+            index_path = Path(scratch) / "inventory.sqlite3"
+            reservation = (
+                _reserved_inventory_index(
+                    index_path, size=decision.effective, profile=resource_profile
+                )
+                if resource_profile is not None
+                else nullcontext()
+            )
+            with reservation:
+                try:
+                    db = sqlite3.connect(index_path)
+                except sqlite3.Error as exc:
+                    raise ArtifactIntegrityError("cas_batch_inventory_scratch_unavailable") from exc
+                try:
+                    db.execute("PRAGMA temp_store=FILE")
+                    cache_kib = (
+                        resource_profile.sqlite_cache_bytes // 1024 if resource_profile else 1024
+                    )
+                    db.execute(f"PRAGMA cache_size=-{cache_kib}")
+                    db.execute("PRAGMA mmap_size=0")
+                    db.execute("PRAGMA journal_mode=OFF")
+                    page_size = db.execute("PRAGMA page_size").fetchone()[0]
+                    max_pages = decision.effective // page_size
+                    if max_pages < 1:
+                        raise ArtifactIntegrityError("cas_batch_inventory_scratch_exhausted")
+                    admitted_pages = db.execute(f"PRAGMA max_page_count={max_pages}").fetchone()[0]
+                    if admitted_pages > max_pages:
+                        raise ArtifactIntegrityError("cas_batch_inventory_scratch_exhausted")
+                    yield db
+                except sqlite3.Error as exc:
+                    raise ArtifactIntegrityError("cas_batch_inventory_scratch_unavailable") from exc
+                finally:
+                    db.set_progress_handler(None, 0)
+                    db.close()
+
     def _authenticated_default_inventory_cursor(
-        self, *, stop_probe: Callable[[], None] | None = None
+        self,
+        *,
+        stop_probe: Callable[[], None] | None = None,
+        scratch_directory: Path | None = None,
+        scratch_max_bytes: int | None = None,
+        resource_profile: _InventoryResourceProfile | None = None,
     ) -> Iterator[ArtifactID]:
         """Yield default IDs from the active-scope membership projection.
 
-        The first iteration walks the complete CAS name tree and materializes
-        its member map and visible default IDs before yielding. It does not read
-        every manifest or blob during that census. Cancellation stops later
-        item admission and cooperatively interrupts scanner/member preparation. On
-        successful exhaustion, the owner recomputes the active-scope default
-        IDs and their blob/manifest member names. The shared owner-generation
-        token is sampled but is not itself the completion predicate: unrelated
-        tenant claims and signature-only writes may advance it without changing
-        this scope's default membership.
+        A temporary disk index retains canonical member names and the selected
+        identities, so the iterator does not copy the complete CAS census into
+        Python memory. Each scan still validates the complete member namespace.
+        The visible identity sequence is independently recaptured at exhaustion.
+        Unrelated tenant claims or signature writes may advance the shared owner
+        generation without changing this scope's default membership. The owner
+        index itself may still materialize a signed generation in memory.
+
+        Temporary index storage is required. An unavailable or exhausted scratch
+        volume fails the inventory rather than establishing a partial result.
+        Closing the iterator early removes its private index and never establishes
+        exhaustion.
         """
         _probe_batch_stop(stop_probe)
         owner_scope = (
@@ -6379,45 +6730,593 @@ class FileSystemCAS:
             if self._ownership_enforced
             else (None, None)
         )
-        try:
-            with self._coordinator.root_exclusive():
-                names_before, ids_before, generation_before = self._capture_default_inventory_state(
-                    owner_scope=owner_scope, stop_probe=stop_probe
-                )
-        except (ArtifactIntegrityError, OSError, ValueError, TypeError) as exc:
-            raise ArtifactIntegrityError("cas_batch_inventory_capture_failed") from exc
+        with self._open_inventory_database(
+            operation="cas.batch.inventory",
+            scratch_directory=scratch_directory,
+            scratch_max_bytes=scratch_max_bytes,
+            resource_profile=resource_profile,
+        ) as db:
+            interrupted: list[Exception] = []
 
-        processed: set[str] = set()
-        for artifact_id in ids_before:
-            _probe_batch_stop(stop_probe)
-            processed.add(artifact_id.hex)
-            yield artifact_id
+            def progress() -> int:
+                try:
+                    _probe_batch_stop(stop_probe)
+                except Exception as exc:
+                    interrupted.append(exc)
+                    return 1
+                return 0
 
-        try:
-            with self._coordinator.root_exclusive():
-                names_after, ids_after, generation_after = self._capture_default_inventory_state(
-                    owner_scope=owner_scope, stop_probe=stop_probe
-                )
-        except (ArtifactIntegrityError, OSError, ValueError, TypeError) as exc:
-            raise ArtifactIntegrityError("cas_batch_inventory_recheck_failed") from exc
-        _probe_batch_stop(stop_probe)
-        after_hex: list[str] = []
-        for artifact_id in ids_after:
+            def capture(reason: str) -> tuple[int, str]:
+                db.set_progress_handler(progress, 1_000)
+                try:
+                    with self._coordinator.root_exclusive():
+                        return self._capture_default_inventory_disk(
+                            db, owner_scope=owner_scope, stop_probe=stop_probe
+                        )
+                except sqlite3.Error as exc:
+                    if interrupted:
+                        raise interrupted[-1] from exc
+                    raise ArtifactIntegrityError(reason) from exc
+                except (ArtifactIntegrityError, OSError, ValueError, TypeError) as exc:
+                    raise ArtifactIntegrityError(reason) from exc
+                finally:
+                    db.set_progress_handler(None, 0)
+
+            before = capture("cas_batch_inventory_capture_failed")
+
+            processed_hash = hashlib.sha256()
+            processed_count = 0
+            for (hex_id,) in db.execute("SELECT artifact FROM visible ORDER BY artifact"):
+                _probe_batch_stop(stop_probe)
+                processed_hash.update(hex_id.encode("ascii") + b"\n")
+                processed_count += 1
+                yield ArtifactID.model_validate("sha256:" + hex_id)
+
+            after = capture("cas_batch_inventory_recheck_failed")
             _probe_batch_stop(stop_probe)
-            after_hex.append(artifact_id.hex)
-        _probe_batch_stop(stop_probe)
-        visible_membership_changed = names_before != names_after or tuple(after_hex) != tuple(
-            sorted(processed)
+            processed = (processed_count, processed_hash.hexdigest())
+            if before != after or before != processed:
+                raise ArtifactIntegrityError("cas_batch_inventory_changed_during_scan")
+
+    def _capture_inventory_names_disk(
+        self,
+        db: sqlite3.Connection,
+        *,
+        stop_probe: Callable[[], None] | None,
+    ) -> None:
+        """Index and validate the complete canonical member namespace under a lease."""
+        db.executescript(
+            "DROP TABLE IF EXISTS pending_directories;"
+            "DROP TABLE IF EXISTS members;"
+            "CREATE TABLE pending_directories (path TEXT PRIMARY KEY);"
+            "CREATE TABLE members (artifact TEXT, selector TEXT, kind TEXT, "
+            "PRIMARY KEY (artifact, selector, kind)) WITHOUT ROWID;"
         )
-        owner_generation_changed = generation_before != generation_after
-        if visible_membership_changed:
-            raise ArtifactIntegrityError("cas_batch_inventory_changed_during_scan")
-        if owner_generation_changed:
-            # Owner-index generations are shared across tenants and can advance
-            # for signature-only writes. The complete active-scope projection
-            # above is re-read at exhaustion, so generation-only churn outside
-            # that projection does not make this batch incomplete.
-            return
+        db.execute("INSERT INTO pending_directories VALUES ('')")
+        member_pattern = re.compile(
+            r"^(?P<artifact>[0-9a-f]{64})(?:\.view\.(?P<profile>[0-9a-f]{64}))?"
+            r"\.(?P<kind>blob|manifest\.json|sig)$"
+        )
+        while row := db.execute(
+            "SELECT path FROM pending_directories ORDER BY path LIMIT 1"
+        ).fetchone():
+            _probe_batch_stop(stop_probe)
+            relative_parent = Path(row[0])
+            db.execute("DELETE FROM pending_directories WHERE path = ?", row)
+            with os.scandir(self.base / relative_parent) as entries:
+                for entry in entries:
+                    _probe_batch_stop(stop_probe)
+                    if entry.is_symlink():
+                        raise ArtifactIntegrityError("cas_inventory_symlink_member")
+                    relative = relative_parent / entry.name
+                    if entry.is_dir(follow_symlinks=False):
+                        db.execute(
+                            "INSERT INTO pending_directories VALUES (?)", (relative.as_posix(),)
+                        )
+                        continue
+                    if not entry.is_file(follow_symlinks=False):
+                        raise ArtifactIntegrityError("cas_inventory_nonregular_member")
+                    if len(relative.parts) != 3:
+                        raise ArtifactIntegrityError("cas_inventory_member_path_invalid")
+                    shard_a, shard_b, filename = relative.parts
+                    match = member_pattern.fullmatch(filename)
+                    if (
+                        match is None
+                        or shard_a != match.group("artifact")[:2]
+                        or shard_b != match.group("artifact")[2:4]
+                    ):
+                        raise ArtifactIntegrityError("cas_inventory_member_name_invalid")
+                    db.execute(
+                        "INSERT INTO members VALUES (?, ?, ?)",
+                        (
+                            match.group("artifact"),
+                            match.group("profile") or "default",
+                            match.group("kind"),
+                        ),
+                    )
+        _probe_batch_stop(stop_probe)
+        missing = db.execute(
+            "SELECT artifact, SUM(selector = 'default' AND kind = 'blob') "
+            "FROM members GROUP BY artifact HAVING "
+            "SUM(selector = 'default' AND kind = 'blob') != 1 "
+            "OR SUM(kind = 'manifest.json') = 0 LIMIT 1"
+        ).fetchone()
+        if missing:
+            if missing[1] != 1:
+                raise ArtifactIntegrityError("cas_inventory_blob_missing")
+            raise ArtifactIntegrityError("cas_inventory_manifest_missing")
+        dangling = db.execute(
+            "SELECT artifact FROM members AS signature WHERE kind = 'sig' "
+            "AND NOT EXISTS (SELECT 1 FROM members AS manifest "
+            "WHERE manifest.artifact = signature.artifact "
+            "AND manifest.selector = signature.selector AND manifest.kind = 'manifest.json') "
+            "LIMIT 1"
+        ).fetchone()
+        if dangling:
+            raise ArtifactIntegrityError("cas_inventory_signature_view_missing")
+
+    def _capture_default_inventory_disk(
+        self,
+        db: sqlite3.Connection,
+        *,
+        owner_scope: tuple[str | None, str | None],
+        stop_probe: Callable[[], None] | None,
+    ) -> tuple[int, str]:
+        """Capture and fingerprint the visible default IDs under a root lease.
+
+        The connection is private to one cursor. It records member identities,
+        not payloads or manifest contents. Canonical layout makes an artifact ID
+        uniquely determine the default blob and manifest member names.
+        """
+        self._capture_inventory_names_disk(db, stop_probe=stop_probe)
+        db.executescript(
+            "DROP TABLE IF EXISTS visible;"
+            "CREATE TABLE visible (artifact TEXT PRIMARY KEY) WITHOUT ROWID;"
+        )
+        tenant_id, cell_id = owner_scope
+        _probe_batch_stop(stop_probe)
+        includes, generation = self._capture_inventory_ownership(
+            tenant_id=tenant_id, cell_id=cell_id, root_exclusive=True
+        )
+        if generation is None:
+            _probe_batch_stop(stop_probe)
+            self._owner_generation_token()
+        digest = hashlib.sha256()
+        count = 0
+        ids = db.execute(
+            "SELECT artifact FROM members WHERE selector = 'default' AND kind = 'manifest.json' "
+            "ORDER BY artifact"
+        )
+        for (hex_id,) in ids:
+            _probe_batch_stop(stop_probe)
+            artifact_id = ArtifactID.model_validate("sha256:" + hex_id)
+            if not includes(artifact_id, None):
+                continue
+            db.execute("INSERT INTO visible VALUES (?)", (hex_id,))
+            digest.update(hex_id.encode("ascii") + b"\n")
+            count += 1
+        _probe_batch_stop(stop_probe)
+        db.commit()
+        return count, digest.hexdigest()
+
+    def _capture_verified_inventory_disk(
+        self,
+        db: sqlite3.Connection,
+        *,
+        owner_scope: tuple[str | None, str | None],
+        save_ids: bool,
+        stop_probe: Callable[[], None] | None,
+        max_manifest_bytes: int | None,
+    ) -> tuple[int, str, int, str, str, int, str]:
+        """Capture names, visible view identities, and owner generation under a lease."""
+        self._capture_inventory_names_disk(db, stop_probe=stop_probe)
+        db.executescript(
+            "DROP TABLE IF EXISTS verified_views;"
+            "CREATE TABLE verified_views (artifact TEXT, selector TEXT, "
+            "manifest_hash TEXT, kind TEXT, media_type TEXT, "
+            "PRIMARY KEY (artifact, selector)) WITHOUT ROWID;"
+        )
+        names_hash = hashlib.sha256()
+        names_count = 0
+        for artifact, selector, kind in db.execute(
+            "SELECT artifact, selector, kind FROM members ORDER BY artifact, selector, kind"
+        ):
+            _probe_batch_stop(stop_probe)
+            names_hash.update(f"{artifact}\0{selector}\0{kind}\n".encode())
+            names_count += 1
+
+        tenant_id, cell_id = owner_scope
+        _probe_batch_stop(stop_probe)
+        includes, generation = self._capture_inventory_ownership(
+            tenant_id=tenant_id, cell_id=cell_id, root_exclusive=True
+        )
+        if generation is None:
+            _probe_batch_stop(stop_probe)
+            generation = self._owner_generation_token()
+        views_hash = hashlib.sha256()
+        ids_hash = hashlib.sha256()
+        views_count = ids_count = 0
+        for hex_id, selector in db.execute(
+            "SELECT artifact, selector FROM members WHERE kind = 'manifest.json' "
+            "ORDER BY artifact, selector"
+        ):
+            _probe_batch_stop(stop_probe)
+            artifact_id = ArtifactID.model_validate("sha256:" + hex_id)
+            profile = None if selector == "default" else "sha256:" + selector
+            if not includes(artifact_id, profile):
+                continue
+            manifest_path = self._manifest_path_for_ref(artifact_id, profile)
+            manifest_bytes = (
+                manifest_path.read_bytes()
+                if max_manifest_bytes is None
+                else self._read_cas_file_no_follow(
+                    manifest_path,
+                    member="manifest",
+                    max_bytes=max_manifest_bytes,
+                    raise_read_limit=True,
+                )
+            )
+            manifest = ArtifactManifest.model_validate_json(manifest_bytes)
+            _validate_manifest_identity(artifact_id, manifest)
+            actual_profile = self._manifests.profile_sha256(manifest)
+            if profile is not None and actual_profile != profile:
+                raise ArtifactIntegrityError("cas_inventory_manifest_profile_mismatch")
+            manifest_hash = hashlib.sha256(manifest_bytes).hexdigest()
+            db.execute(
+                "INSERT INTO verified_views VALUES (?, ?, ?, ?, ?)",
+                (hex_id, selector, manifest_hash, manifest.kind, manifest.media_type),
+            )
+            views_hash.update(f"{hex_id}\0{selector}\0{manifest_hash}\0{actual_profile}\n".encode())
+            views_count += 1
+            if profile is None:
+                if save_ids:
+                    db.execute("INSERT INTO stable_ids VALUES (?)", (hex_id,))
+                ids_hash.update(hex_id.encode("ascii") + b"\n")
+                ids_count += 1
+        _probe_batch_stop(stop_probe)
+        db.commit()
+        return (
+            names_count,
+            names_hash.hexdigest(),
+            views_count,
+            views_hash.hexdigest(),
+            generation,
+            ids_count,
+            ids_hash.hexdigest(),
+        )
+
+    def _can_use_verified_inventory_cursor(self) -> bool:
+        """Keep customized legacy inventory dispatch on its existing path."""
+        return _has_stock_verified_inventory_cursor(self)
+
+    def _iter_verified_artifact_ids(
+        self,
+        *,
+        stop_probe: Callable[[], None] | None = None,
+        scratch_directory: Path | None = None,
+        scratch_max_bytes: int | None = None,
+        scratch_slot_id: str | None = None,
+        max_manifest_bytes: int | None = None,
+        resource_profile: _InventoryResourceProfile | None = None,
+        expected_snapshot: _InventorySnapshotAnchor | None = None,
+        resume_position: _InventoryCursorPosition | None = None,
+        on_snapshot: Callable[[_InventorySnapshotAnchor], None] | None = None,
+        on_resume_prefix: Callable[[ArtifactID, str], None] | None = None,
+        on_checkpoint: Callable[[_InventorySnapshotAnchor, _InventoryCursorPosition], None]
+        | None = None,
+    ) -> Iterator[ArtifactID]:
+        """Yield a fully verified default-ID snapshot without a full Python list.
+
+        No identity is yielded until all visible manifest profiles and their
+        blobs have been verified and the complete namespace, visible manifest
+        hashes, and signed owner generation have been recaptured. This retains
+        the complete-inventory meaning of ``iter_artifact_ids``. Selected files
+        still require normal authorization and verification when later read.
+        Direct filesystem writes outside the CAS lease protocol are unresolved.
+
+        A checkpoint records only a consumer-asserted prefix. The callback runs
+        when the caller requests the next item, after the previous yield. The
+        caller must first durably save its own results and bind the checkpoint
+        to them. A lost checkpoint can repeat work. On resume the exact source,
+        owner scope, contents and previously traversed prefix are recomputed.
+        An optional prefix observer receives each verified default manifest kind
+        only after the complete saved prefix has independently been checked.
+        The observer must stage its own reconciliation until cursor exhaustion.
+        The caller must exhaust the cursor before using its results: exhaustion
+        rechecks the namespace, visible views, and owner generation for changes.
+        Restartable use requires a caller-owned scratch slot ID. The same slot
+        reclaims only its own abandoned index before rebuilding under a lock.
+        A supplied manifest ceiling bounds each selection and verification read.
+        An owner-selected resource profile also bounds manifests, reserves work
+        capacity and physically preallocates the entire selected index ceiling.
+        Without either, historical unbounded manifest-read behavior remains.
+        """
+        from ._inventory_resume import _InventoryCursorPosition, _InventorySnapshotAnchor
+
+        _probe_batch_stop(stop_probe)
+        if max_manifest_bytes is not None and (
+            type(max_manifest_bytes) is not int or max_manifest_bytes < 1
+        ):
+            raise ArtifactIntegrityError("cas_verified_manifest_limit_invalid")
+        if resource_profile is not None:
+            if type(resource_profile) is not _InventoryResourceProfile:
+                raise ArtifactIntegrityError("cas_inventory_resource_profile_invalid")
+            try:
+                from ..contracts.resource_policy import resolve_limit
+
+                resource_profile.__post_init__()
+                manifest_decision = resolve_limit(
+                    operation="cas.verified.inventory.manifest",
+                    unit="bytes",
+                    constraints={"profile": resource_profile.max_manifest_bytes},
+                    requested=max_manifest_bytes,
+                    profile_version=resource_profile.version,
+                )
+            except (TypeError, ValueError) as exc:
+                raise ArtifactIntegrityError("cas_inventory_resource_profile_invalid") from exc
+            if manifest_decision.effective is None or manifest_decision.effective < 1:
+                raise ArtifactIntegrityError("cas_verified_manifest_limit_invalid")
+            max_manifest_bytes = manifest_decision.effective
+        try:
+            if expected_snapshot is not None:
+                if type(expected_snapshot) is not _InventorySnapshotAnchor:
+                    raise TypeError("inventory_snapshot_anchor_type_invalid")
+                expected_snapshot = _InventorySnapshotAnchor.model_validate(
+                    expected_snapshot.model_dump()
+                )
+            if resume_position is not None:
+                if type(resume_position) is not _InventoryCursorPosition:
+                    raise TypeError("inventory_resume_position_type_invalid")
+                resume_position = _InventoryCursorPosition.model_validate(
+                    resume_position.model_dump()
+                )
+                if expected_snapshot is None:
+                    raise ValueError("inventory_resume_snapshot_missing")
+                if resume_position.snapshot_sha256 != expected_snapshot.digest():
+                    raise ValueError("inventory_resume_snapshot_mismatch")
+            elif on_resume_prefix is not None:
+                raise ValueError("inventory_resume_position_missing")
+            if scratch_slot_id is not None and (
+                type(scratch_slot_id) is not str or not scratch_slot_id
+            ):
+                raise ValueError("inventory_resume_scratch_slot_invalid")
+            if (
+                expected_snapshot is not None
+                or on_snapshot is not None
+                or on_checkpoint is not None
+            ) and scratch_slot_id is None:
+                raise ValueError("inventory_resume_scratch_slot_missing")
+        except (TypeError, ValueError) as exc:
+            raise ArtifactIntegrityError("cas_verified_resume_binding_invalid") from exc
+        try:
+            owner_scope = (
+                self._resolve_owner(required=self._ownership_requires_scope)
+                if self._ownership_enforced
+                else (None, None)
+            )
+            root_before = None
+            if (
+                expected_snapshot is not None
+                or on_snapshot is not None
+                or on_checkpoint is not None
+            ):
+                root_before = os.stat(self.root, follow_symlinks=False)
+                if not stat.S_ISDIR(root_before.st_mode):
+                    raise OSError("cas_root_not_directory")
+            scratch_base = (
+                Path(
+                    scratch_directory if scratch_directory is not None else tempfile.gettempdir()
+                ).resolve(strict=True)
+                if scratch_slot_id is not None
+                else None
+            )
+        except (OSError, ValueError, TypeError) as exc:
+            raise ArtifactIntegrityError("bulk_cas_inventory_not_established") from exc
+        with self._open_inventory_database(
+            operation="cas.verified.inventory",
+            scratch_directory=scratch_directory,
+            scratch_max_bytes=scratch_max_bytes,
+            scratch_slot_id=scratch_slot_id,
+            resource_profile=resource_profile,
+        ) as db:
+            interrupted: list[Exception] = []
+
+            def progress() -> int:
+                try:
+                    _probe_batch_stop(stop_probe)
+                except Exception as exc:
+                    interrupted.append(exc)
+                    return 1
+                return 0
+
+            def capture(save_ids: bool) -> tuple[int, str, int, str, str, int, str]:
+                db.set_progress_handler(progress, 1_000)
+                try:
+                    with self._coordinator.root_exclusive():
+                        return self._capture_verified_inventory_disk(
+                            db,
+                            owner_scope=owner_scope,
+                            save_ids=save_ids,
+                            stop_probe=stop_probe,
+                            max_manifest_bytes=max_manifest_bytes,
+                        )
+                except sqlite3.Error as exc:
+                    if interrupted:
+                        raise interrupted[-1] from exc
+                    raise ArtifactIntegrityError("bulk_cas_inventory_not_established") from exc
+                except (OSError, ValueError, TypeError) as exc:
+                    raise ArtifactIntegrityError("bulk_cas_inventory_not_established") from exc
+                finally:
+                    db.set_progress_handler(None, 0)
+
+            try:
+                db.execute("CREATE TABLE stable_ids (artifact TEXT PRIMARY KEY) WITHOUT ROWID")
+            except sqlite3.Error as exc:
+                raise ArtifactIntegrityError("bulk_cas_inventory_not_established") from exc
+            before = capture(True)
+            for hex_id, selector, manifest_hash, kind, media_type in db.execute(
+                "SELECT artifact, selector, manifest_hash, kind, media_type "
+                "FROM verified_views ORDER BY artifact, selector"
+            ):
+                _probe_batch_stop(stop_probe)
+                artifact_id = ArtifactID.model_validate("sha256:" + hex_id)
+                ref: ArtifactID | ArtifactRef = artifact_id
+                if selector != "default":
+                    ref = ArtifactRef(
+                        artifact_id=artifact_id,
+                        kind=kind,
+                        media_type=media_type,
+                        manifest_profile_sha256="sha256:" + selector,
+                    )
+                options: dict[str, Any] = (
+                    {}
+                    if max_manifest_bytes is None
+                    else {
+                        "max_manifest_bytes": max_manifest_bytes,
+                        "expected_manifest_sha256": manifest_hash,
+                    }
+                )
+                try:
+                    with self.open_member(ref, "blob", **options) as blob_stream:
+                        while blob_stream.read(_VerifiedCASMemberStream._CHUNK_SIZE):
+                            _probe_batch_stop(stop_probe)
+                    if blob_stream.receipt.sha256 != hex_id:
+                        raise ArtifactIntegrityError("cas_inventory_blob_verification_mismatch")
+                    with self.open_member(ref, "manifest", **options) as manifest_stream:
+                        while manifest_stream.read(_VerifiedCASMemberStream._CHUNK_SIZE):
+                            _probe_batch_stop(stop_probe)
+                    if manifest_stream.receipt.sha256 != manifest_hash:
+                        raise ArtifactIntegrityError("cas_inventory_manifest_changed_during_scan")
+                except ArtifactIntegrityError:
+                    raise
+                except (OSError, RuntimeError, ValueError, TypeError) as exc:
+                    raise ArtifactIntegrityError("bulk_cas_inventory_not_established") from exc
+
+            after = capture(False)
+            _probe_batch_stop(stop_probe)
+            if before != after:
+                raise ArtifactIntegrityError("cas_verified_inventory_changed_during_scan")
+            snapshot = None
+            if root_before is not None:
+                if scratch_base is None or scratch_slot_id is None:
+                    raise ArtifactIntegrityError("cas_verified_resume_scratch_slot_missing")
+                try:
+                    root_after = os.stat(self.root, follow_symlinks=False)
+                except OSError as exc:
+                    raise ArtifactIntegrityError("cas_verified_inventory_root_changed") from exc
+                if not stat.S_ISDIR(root_after.st_mode) or (
+                    root_before.st_dev,
+                    root_before.st_ino,
+                ) != (root_after.st_dev, root_after.st_ino):
+                    raise ArtifactIntegrityError("cas_verified_inventory_root_changed")
+                snapshot = _InventorySnapshotAnchor(
+                    store_path=str(self.root),
+                    store_device=root_after.st_dev,
+                    store_inode=root_after.st_ino,
+                    tenant_id=owner_scope[0],
+                    cell_id=owner_scope[1],
+                    scratch_base=str(scratch_base),
+                    scratch_slot_sha256=hashlib.sha256(scratch_slot_id.encode("utf-8")).hexdigest(),
+                    captured_at=(
+                        expected_snapshot.captured_at
+                        if expected_snapshot is not None
+                        else datetime.now(UTC)
+                    ),
+                    namespace_count=before[0],
+                    namespace_sha256=before[1],
+                    views_count=before[2],
+                    views_sha256=before[3],
+                    owner_generation=before[4],
+                    default_count=before[5],
+                    default_sha256=before[6],
+                )
+                if expected_snapshot is not None and snapshot != expected_snapshot:
+                    raise ArtifactIntegrityError("cas_verified_resume_snapshot_changed")
+            if resume_position is not None and resume_position.processed_count > before[5]:
+                raise ArtifactIntegrityError("cas_verified_resume_prefix_invalid")
+            if resume_position is not None:
+                prefix_hash = hashlib.sha256()
+                prefix_count = 0
+                last_prefix = None
+                for (hex_id,) in db.execute(
+                    "SELECT artifact FROM stable_ids ORDER BY artifact LIMIT ?",
+                    (resume_position.processed_count,),
+                ):
+                    _probe_batch_stop(stop_probe)
+                    prefix_hash.update(hex_id.encode("ascii") + b"\n")
+                    prefix_count += 1
+                    last_prefix = "sha256:" + hex_id
+                if (
+                    prefix_count != resume_position.processed_count
+                    or last_prefix != resume_position.last_artifact_id
+                    or prefix_hash.hexdigest() != resume_position.prefix_sha256
+                ):
+                    raise ArtifactIntegrityError("cas_verified_resume_prefix_invalid")
+            if on_snapshot is not None:
+                if snapshot is None:
+                    raise ArtifactIntegrityError("cas_verified_resume_snapshot_missing")
+                try:
+                    on_snapshot(snapshot)
+                except Exception as exc:
+                    raise ArtifactIntegrityError("cas_verified_snapshot_consumer_failed") from exc
+            processed_hash = hashlib.sha256()
+            processed_count = 0
+            for (hex_id,) in db.execute("SELECT artifact FROM stable_ids ORDER BY artifact"):
+                _probe_batch_stop(stop_probe)
+                processed_hash.update(hex_id.encode("ascii") + b"\n")
+                processed_count += 1
+                artifact_id = ArtifactID.model_validate("sha256:" + hex_id)
+                if (
+                    resume_position is not None
+                    and processed_count <= resume_position.processed_count
+                ):
+                    if on_resume_prefix is not None:
+                        row = db.execute(
+                            "SELECT kind FROM verified_views WHERE artifact = ? "
+                            "AND selector = 'default'",
+                            (hex_id,),
+                        ).fetchone()
+                        if row is None:
+                            raise ArtifactIntegrityError("cas_verified_inventory_index_changed")
+                        try:
+                            on_resume_prefix(artifact_id, row[0])
+                        except Exception as exc:
+                            raise ArtifactIntegrityError(
+                                "cas_verified_resume_consumer_failed"
+                            ) from exc
+                    continue
+                yield artifact_id
+                if on_checkpoint is not None:
+                    if snapshot is None:
+                        raise ArtifactIntegrityError("cas_verified_resume_snapshot_missing")
+                    position = _InventoryCursorPosition(
+                        snapshot_sha256=snapshot.digest(),
+                        processed_count=processed_count,
+                        last_artifact_id=str(artifact_id),
+                        prefix_sha256=processed_hash.hexdigest(),
+                    )
+                    try:
+                        on_checkpoint(snapshot, position)
+                    except Exception as exc:
+                        raise ArtifactIntegrityError(
+                            "cas_verified_checkpoint_consumer_failed"
+                        ) from exc
+            if (processed_count, processed_hash.hexdigest()) != before[-2:]:
+                raise ArtifactIntegrityError("cas_verified_inventory_index_changed")
+            completed = capture(False)
+            _probe_batch_stop(stop_probe)
+            if before != completed:
+                raise ArtifactIntegrityError("cas_verified_inventory_changed_during_iteration")
+            if root_before is not None:
+                try:
+                    root_finished = os.stat(self.root, follow_symlinks=False)
+                except OSError as exc:
+                    raise ArtifactIntegrityError("cas_verified_inventory_root_changed") from exc
+                if not stat.S_ISDIR(root_finished.st_mode) or (
+                    root_before.st_dev,
+                    root_before.st_ino,
+                ) != (root_finished.st_dev, root_finished.st_ino):
+                    raise ArtifactIntegrityError("cas_verified_inventory_root_changed")
 
     def _capture_inventory_membership(
         self,
@@ -6831,10 +7730,18 @@ class FileSystemCAS:
         )
 
     def _iter_artifact_ids_lazy(
-        self, *, stop_probe: Callable[[], None] | None = None
+        self,
+        *,
+        stop_probe: Callable[[], None] | None = None,
+        scratch_directory: Path | None = None,
+        scratch_max_bytes: int | None = None,
     ) -> Iterator[ArtifactID]:
         """Yield authenticated default IDs through the bounded batch cursor."""
-        yield from self._authenticated_default_inventory_cursor(stop_probe=stop_probe)
+        yield from self._authenticated_default_inventory_cursor(
+            stop_probe=stop_probe,
+            scratch_directory=scratch_directory,
+            scratch_max_bytes=scratch_max_bytes,
+        )
 
     def export_subgraph(
         self,
@@ -7298,6 +8205,140 @@ _FILESYSTEM_CAS_SELECTED_JSON_READERS = tuple(
     )
 )
 _STOCK_MANIFEST_READ = _ManifestLifecycle.read
+_STOCK_MANIFEST_PROFILE = vars(_ManifestLifecycle)["profile_sha256"]
+_STOCK_PUBLIC_CENSUS_METHODS = tuple(
+    (name, vars(FileSystemCAS)[name])
+    for name in (
+        "apply_if_unprotected_artifact",
+        "has_stock_component_types",
+        "_resolve_owner",
+        "_require_blob_owner",
+        "_require_manifest_view_owner",
+        "_require_default_manifest_access",
+        "_require_current_public_read_if_active",
+        "_require_unclaimed_without_owner",
+        "_require_governed_public_read",
+        "_read_cas_file_no_follow",
+    )
+)
+_STOCK_PUBLIC_CENSUS_OWNERSHIP_METHODS = tuple(
+    (name, vars(ArtifactOwnershipIndex)[name])
+    for name in (
+        "require_no_pending_transaction",
+        "require_blob_reader",
+        "require_view_owner",
+        "require_owner",
+        "_path_has_symlink_component",
+    )
+)
+_STOCK_PUBLIC_CENSUS_COORDINATOR_METHODS = tuple(
+    (name, vars(_RootTransactionCoordinator)[name])
+    for name in ("artifact_lease", "_lock_file", "_stripe")
+)
+_STOCK_INVENTORY_SCRATCH = _inventory_scratch_workspace
+_STOCK_INVENTORY_RESERVATION = _reserved_inventory_index
+_STOCK_INVENTORY_MEMBER_STREAM = _VerifiedCASMemberStream
+_STOCK_INVENTORY_MEMBER_STREAM_METHODS = tuple(
+    (name, vars(_VerifiedCASMemberStream)[name])
+    for name in ("__init__", "read", "finish", "_read_raw", "_record", "receipt", "_CHUNK_SIZE")
+)
+_STOCK_COMPLETE_INVENTORY_LAYOUT = tuple(
+    (name, vars(_CASPathLayout)[name]) for name in ("paths", "view_manifest_path", "_profile_hex")
+)
+_STOCK_COMPLETE_INVENTORY_METHODS = tuple(
+    (name, vars(FileSystemCAS)[name])
+    for name in (
+        "has_stock_component_types",
+        "iter_artifact_ids",
+        "_bulk_inventory_artifact_ids",
+        "inventory_snapshot",
+        "_inventory_snapshot",
+        "_capture_inventory_membership",
+        "_capture_inventory_member_paths",
+        "_resolve_owner",
+        "_capture_inventory_ownership",
+        "_owner_generation_token",
+        "open_member",
+        "verify",
+        "get_manifest",
+        "_manifest_path_for_ref",
+        "_read_cas_file_no_follow",
+        "_member_path",
+        "_paths",
+        "_can_use_verified_inventory_cursor",
+        "_iter_verified_artifact_ids",
+        "_open_inventory_database",
+        "_capture_inventory_names_disk",
+        "_capture_verified_inventory_disk",
+    )
+)
+
+
+def _has_stock_public_census(store: FileSystemCAS) -> bool:
+    """Reject replacement of the census, selected-owner, or lease boundaries."""
+    if (
+        type(store) is not FileSystemCAS
+        or FileSystemCAS.__getattribute__ is not object.__getattribute__
+        or "__getattr__" in vars(FileSystemCAS)
+        or type(store._ownership_index) is not ArtifactOwnershipIndex
+        or type(store._coordinator) is not _RootTransactionCoordinator
+        or not _has_stock_selected_blob_view_readers(store._ownership_index)
+        or _ManifestLifecycle.__getattribute__ is not object.__getattribute__
+        or "__getattr__" in vars(_ManifestLifecycle)
+        or "profile_sha256" in vars(store._manifests)
+        or vars(_ManifestLifecycle).get("profile_sha256") is not _STOCK_MANIFEST_PROFILE
+    ):
+        return False
+    for instance, cls, methods in (
+        (store, FileSystemCAS, _STOCK_PUBLIC_CENSUS_METHODS),
+        (store._ownership_index, ArtifactOwnershipIndex, _STOCK_PUBLIC_CENSUS_OWNERSHIP_METHODS),
+        (store._coordinator, _RootTransactionCoordinator, _STOCK_PUBLIC_CENSUS_COORDINATOR_METHODS),
+    ):
+        if any(
+            name in vars(instance) or vars(cls).get(name) is not original
+            for name, original in methods
+        ):
+            return False
+    return True
+
+
+def _has_stock_verified_inventory_cursor(store: FileSystemCAS) -> bool:
+    """Preserve legacy dispatch when either inventory path is customized."""
+    if (
+        type(store) is not FileSystemCAS
+        or FileSystemCAS.__getattribute__ is not object.__getattribute__
+        or "__getattr__" in vars(FileSystemCAS)
+    ):
+        return False
+    instance_members = vars(store)
+    class_members = vars(FileSystemCAS)
+    if any(
+        name in instance_members or class_members.get(name) is not original
+        for name, original in _STOCK_COMPLETE_INVENTORY_METHODS
+    ):
+        return False
+    return (
+        FileSystemCAS.has_stock_component_types(store)
+        and _inventory_scratch_workspace is _STOCK_INVENTORY_SCRATCH
+        and _inventory_scratch_module._inventory_scratch_workspace is _STOCK_INVENTORY_SCRATCH
+        and _reserved_inventory_index is _STOCK_INVENTORY_RESERVATION
+        and _inventory_scratch_module._reserved_inventory_index is _STOCK_INVENTORY_RESERVATION
+        and _VerifiedCASMemberStream is _STOCK_INVENTORY_MEMBER_STREAM
+        and _VerifiedCASMemberStream.__getattribute__ is object.__getattribute__
+        and "__getattr__" not in vars(_VerifiedCASMemberStream)
+        and all(
+            vars(_VerifiedCASMemberStream).get(name) is original
+            for name, original in _STOCK_INVENTORY_MEMBER_STREAM_METHODS
+        )
+        and store.root == store._layout.root
+        and store.base == store._layout.base
+        and all(
+            name not in vars(store._layout) and vars(_CASPathLayout).get(name) is original
+            for name, original in _STOCK_COMPLETE_INVENTORY_LAYOUT
+        )
+        and "profile_sha256" not in vars(store._manifests)
+        and vars(_ManifestLifecycle).get("profile_sha256") is _STOCK_MANIFEST_PROFILE
+    )
 
 
 def _has_stock_selected_json_readers(store: FileSystemCAS) -> bool:

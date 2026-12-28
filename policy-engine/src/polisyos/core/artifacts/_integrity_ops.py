@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from typing import TYPE_CHECKING
@@ -254,13 +256,29 @@ def _validate_read_integrity_with_digest(
     actual_sha256_hex: str,
 ) -> None:
     """Validate a loaded pair without recomputing a caller-independent digest."""
+    _validate_integrity_measurements(
+        artifact_id,
+        byte_size=len(data),
+        manifest=manifest,
+        actual_sha256_hex=actual_sha256_hex,
+    )
+
+
+def _validate_integrity_measurements(
+    artifact_id: ArtifactID,
+    *,
+    byte_size: int,
+    manifest: ArtifactManifest,
+    actual_sha256_hex: str,
+) -> None:
+    """Validate measured content and manifest identity without loading the blob."""
     validate_manifest_identity(artifact_id, manifest)
     if actual_sha256_hex != artifact_id.hex:
         raise ArtifactIntegrityError(f"Blob sha256 mismatch for {artifact_id}: {actual_sha256_hex}")
-    if manifest.byte_size != len(data):
+    if manifest.byte_size != byte_size:
         raise ArtifactIntegrityError(
             f"Manifest byte_size mismatch for {artifact_id}: "
-            f"expected {manifest.byte_size}, got {len(data)}"
+            f"expected {manifest.byte_size}, got {byte_size}"
         )
 
 
@@ -348,15 +366,35 @@ def verify_filesystem_artifact(
                 error="manifest missing",
             )
 
-        data = blob_path.read_bytes()
-        actual = content_hash(data)
+        digest = hashlib.sha256()
+        byte_size = 0
+        with blob_path.open("rb") as blob:
+            opened = os.fstat(blob.fileno())
+            while chunk := blob.read(1024 * 1024):
+                digest.update(chunk)
+                byte_size += len(chunk)
+            after = os.fstat(blob.fileno())
+            selected = blob_path.stat()
+
+        def signature(st: os.stat_result) -> tuple[int, int, int, int, int]:
+            return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+        if signature(opened) != signature(after) or signature(after) != signature(selected):
+            return VerificationReport(
+                ok=False,
+                artifact_id=str(artifact_id),
+                expected_sha256_hex=artifact_id.hex,
+                byte_size=byte_size,
+                error="blob changed during verification",
+            )
+        actual = digest.hexdigest()
         if actual != artifact_id.hex:
             return VerificationReport(
                 ok=False,
                 artifact_id=str(artifact_id),
                 expected_sha256_hex=artifact_id.hex,
                 actual_sha256_hex=actual,
-                byte_size=len(data),
+                byte_size=byte_size,
                 error="sha256 mismatch",
             )
 
@@ -368,15 +406,29 @@ def verify_filesystem_artifact(
                 artifact_id=str(artifact_id),
                 expected_sha256_hex=artifact_id.hex,
                 actual_sha256_hex=actual,
-                byte_size=len(data),
+                byte_size=byte_size,
                 error=f"manifest invalid: {exc}",
             )
 
-        return _verification_report_from_loaded_artifact_with_digest(
-            artifact_id,
-            data=data,
-            manifest=manifest,
+        try:
+            _validate_integrity_measurements(
+                artifact_id, byte_size=byte_size, manifest=manifest, actual_sha256_hex=actual
+            )
+        except ArtifactIntegrityError as exc:
+            return VerificationReport(
+                ok=False,
+                artifact_id=str(artifact_id),
+                expected_sha256_hex=artifact_id.hex,
+                actual_sha256_hex=actual,
+                byte_size=byte_size,
+                error=_normalize_verification_error(str(exc)),
+            )
+        return VerificationReport(
+            ok=True,
+            artifact_id=str(artifact_id),
+            expected_sha256_hex=artifact_id.hex,
             actual_sha256_hex=actual,
+            byte_size=byte_size,
         )
     except (AttributeError, OSError, RuntimeError, TypeError, ValueError) as exc:
         return VerificationReport(

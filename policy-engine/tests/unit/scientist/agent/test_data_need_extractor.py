@@ -3,12 +3,15 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 pytest.importorskip("jax")
 
+from polisyos.fabric.catalog.contract import DataContract, DataContractCollection, DataType
+from polisyos.scientist.agent import DataNeedExtractionResult, DataNeedRegistryCoverage
 from polisyos.scientist.agent.data_need_extractor import (
     LLMDataNeedExtractorAgent,
     MockDataNeedExtractorAgent,
@@ -46,7 +49,37 @@ def _allow_metrics(agent: LLMDataNeedExtractorAgent, *metric_ids: str) -> None:
         def list_all(self) -> list[str]:
             return list(metric_ids)
 
+        def __contains__(self, metric_id: object) -> bool:
+            return metric_id in metric_ids
+
+        def __len__(self) -> int:
+            return len(metric_ids)
+
+        def metric_ids_page(self, *, offset: int, limit: int) -> tuple[str, ...]:
+            return tuple(metric_ids[offset : offset + limit])
+
     agent._registry = _Registry()
+
+
+def _agent_with_registry(
+    llm_client: object,
+    curated_dir: Path,
+    metric_ids: tuple[str, ...],
+    **kwargs: object,
+) -> LLMDataNeedExtractorAgent:
+    contracts = [
+        DataContract(
+            metric_id=metric_id,
+            display_name=metric_id.rsplit(".", maxsplit=1)[-1],
+            description=f"Synthetic contract for {metric_id}",
+            dtype=DataType.FLOAT,
+            source_system="test",
+        )
+        for metric_id in metric_ids
+    ]
+    collection = DataContractCollection(contracts=contracts)
+    (curated_dir / "data_contracts.json").write_text(collection.model_dump_json(), encoding="utf-8")
+    return LLMDataNeedExtractorAgent(llm_client, curated_dir=curated_dir, **kwargs)
 
 
 def test_extract_data_needs_json_parse_assertion_is_not_swallowed(
@@ -109,6 +142,141 @@ def test_extract_data_needs_parses_think_prefixed_json() -> None:
     assert needs[0].source_ref.source_kind == "problem_statement"
     assert needs[0].source_ref.binds_to("Support tertiary enrollment in 2024")
     assert not hasattr(needs[0], "source_excerpt")
+
+
+def test_exact_registered_metric_after_first_prompt_page_is_resolved_against_registry(
+    tmp_path: Path,
+) -> None:
+    metric_ids = tuple(f"catalog.metric_{index:03d}" for index in range(201))
+
+    class _FakeLLM:
+        async def generate(self, **kwargs):
+            system = kwargs["system"]
+            assert "Partial registry page: 1 of 201" in system
+            assert "catalog.metric_200" not in system
+            return SimpleNamespace(
+                content=(
+                    '{"data_needs":[{"metric":"catalog.metric_200","source_excerpt":"metric 200"}]}'
+                )
+            )
+
+    agent = _agent_with_registry(
+        _FakeLLM(),
+        tmp_path,
+        metric_ids,
+        allow_fallback=False,
+        metric_registry_page_size=1,
+    )
+    frame = _problem_frame(problem_statement="Use metric 200", goals=())
+
+    result = _run(agent.extract_data_needs_with_coverage(frame))
+
+    assert isinstance(result, DataNeedExtractionResult)
+    assert [need.metric for need in result.needs] == [metric_ids[-1]]
+    assert result.registry_coverage.status == "partial"
+    assert result.registry_coverage.registry_count == 201
+    assert result.registry_coverage.visible_count == 1
+
+
+def test_extract_data_needs_rejects_a_metric_missing_from_the_real_registry(
+    tmp_path: Path,
+) -> None:
+    class _FakeLLM:
+        async def generate(self, **kwargs):
+            del kwargs
+            return SimpleNamespace(
+                content=(
+                    '{"data_needs":[{"metric":"catalog.metric_999","source_excerpt":"metric 999"}]}'
+                )
+            )
+
+    agent = _agent_with_registry(
+        _FakeLLM(),
+        tmp_path,
+        ("catalog.metric_000", "catalog.metric_001"),
+        allow_fallback=False,
+    )
+
+    assert (
+        _run(agent.extract_data_needs(_problem_frame(problem_statement="Use metric 999", goals=())))
+        == []
+    )
+
+
+def test_extract_data_needs_reports_partial_inventory_under_small_request_budget(
+    tmp_path: Path,
+) -> None:
+    class _FakeLLM:
+        async def generate(self, **kwargs):
+            system = kwargs["system"]
+            assert "Partial registry page: 1 of 3" in system
+            assert "More registered IDs exist" in system
+            return SimpleNamespace(content='{"data_needs":[]}')
+
+    agent = _agent_with_registry(
+        _FakeLLM(),
+        tmp_path,
+        ("catalog.metric_000", "catalog.metric_001", "catalog.metric_002"),
+        allow_fallback=False,
+    )
+    frame = _problem_frame(
+        problem_statement="Plan a metric review.",
+        goals=(),
+        context={"data_need_metric_registry_page_size": 1},
+    )
+
+    result = _run(agent.extract_data_needs_with_coverage(frame))
+
+    assert result.needs == ()
+    assert result.registry_coverage.status == "partial"
+    assert result.registry_coverage.registry_count == 3
+    assert result.registry_coverage.visible_count == 1
+    assert result.registry_coverage.has_more
+    assert result.registry_coverage.resource_limit is not None
+    assert result.registry_coverage.resource_limit.effective == 1
+    assert result.registry_coverage.resource_limit.limiting_sources == ("request",)
+    overbudget_limit = result.registry_coverage.resource_limit.model_copy(update={"effective": 3})
+    with pytest.raises(ValueError, match="data_need_registry_coverage_limit_invalid"):
+        DataNeedRegistryCoverage(
+            status="complete",
+            registry_count=3,
+            visible_count=3,
+            resource_limit=overbudget_limit,
+        )
+    object.__setattr__(result.registry_coverage, "visible_count", 3)
+    with pytest.raises(ValueError, match="partial_data_need_registry_coverage_mismatch"):
+        result.registry_coverage.to_payload()
+
+
+def test_full_prompt_page_stops_before_scanning_more_request_or_registry() -> None:
+    class _Registry:
+        def __len__(self) -> int:
+            return 2
+
+        def __contains__(self, metric_id: object) -> bool:
+            if metric_id == "catalog.metric_202":
+                raise AssertionError("request_scan_continued_after_prompt_page_filled")
+            return metric_id == "catalog.metric_201"
+
+        def metric_ids_page(self, *, offset: int, limit: int) -> tuple[str, ...]:
+            del offset, limit
+            raise AssertionError("registry_page_read_after_prompt_page_filled")
+
+    class _FakeLLM:
+        async def generate(self, **kwargs):
+            del kwargs
+            return SimpleNamespace(content='{"data_needs":[]}')
+
+    agent = LLMDataNeedExtractorAgent(_FakeLLM(), allow_fallback=False, metric_registry_page_size=1)
+    agent._registry = _Registry()
+    frame = _problem_frame(
+        problem_statement="Use catalog.metric_201 and catalog.metric_202.", goals=()
+    )
+
+    result = _run(agent.extract_data_needs_with_coverage(frame))
+
+    assert result.registry_coverage.status == "partial"
+    assert result.registry_coverage.visible_count == 1
 
 
 def test_extract_data_needs_empty_result_is_an_unresolved_candidate_set() -> None:

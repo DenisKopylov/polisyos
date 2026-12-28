@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import threading
 from collections import defaultdict
-from collections.abc import Callable, Hashable, Iterable, Mapping
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from itertools import islice
 from typing import Generic, TypeVar
 
 K = TypeVar("K", bound=Hashable)
@@ -44,6 +45,7 @@ class GenericRegistry(Generic[K, T]):
             index_name: defaultdict(set) for index_name in self._indexers
         }
         self._lock = threading.RLock()
+        self._mutation_generation = 0
 
     @staticmethod
     def _normalize_index_values(raw: Hashable | Iterable[Hashable] | None) -> list[Hashable]:
@@ -81,20 +83,22 @@ class GenericRegistry(Generic[K, T]):
     def register(self, item: T, *, override: bool = False) -> K:
         key = self._key_fn(item)
         with self._lock:
-            existing = self._items.get(key)
-            if existing is not None and not override:
+            has_existing = key in self._items
+            if has_existing and not override:
                 raise ValueError(f"Duplicate registry key: {key}")
-            if existing is not None:
-                self._deindex_item(key, existing)
+            self._mutation_generation += 1
+            if has_existing:
+                self._deindex_item(key, self._items[key])
             self._items[key] = item
             self._index_item(key, item)
         return key
 
     def unregister(self, key: K) -> T | None:
         with self._lock:
-            item = self._items.pop(key, None)
-            if item is None:
+            if key not in self._items:
                 return None
+            item = self._items.pop(key)
+            self._mutation_generation += 1
             self._deindex_item(key, item)
             return item
 
@@ -119,12 +123,46 @@ class GenericRegistry(Generic[K, T]):
         with self._lock:
             return list(self._items.values())
 
+    def values_page(self, *, offset: int, limit: int) -> tuple[T, ...]:
+        """Return one bounded, insertion-ordered value page under the registry lock."""
+        if type(offset) is not int or offset < 0 or type(limit) is not int or limit < 0:
+            raise ValueError("registry_value_page_bounds_invalid")
+        if limit == 0:
+            return ()
+        with self._lock:
+            return tuple(islice(self._items.values(), offset, offset + limit))
+
+    def iter_values(self) -> Iterator[T]:
+        """Yield registry values without holding the lock across consumer work.
+
+        Each item is read under the registry lock. A registry mutation between
+        yielded items raises ``RuntimeError``; use :meth:`snapshot` when a stable
+        point-in-time view is required.
+        """
+
+        with self._lock:
+            expected_generation = self._mutation_generation
+            keys = iter(self._items)
+
+        while True:
+            with self._lock:
+                if self._mutation_generation != expected_generation:
+                    raise RuntimeError("registry_modified_during_iteration")
+                try:
+                    key = next(keys)
+                except StopIteration:
+                    return
+                item = self._items[key]
+            yield item
+
     def items(self) -> list[tuple[K, T]]:
         with self._lock:
             return list(self._items.items())
 
     def clear(self) -> None:
         with self._lock:
+            if self._items:
+                self._mutation_generation += 1
             self._items.clear()
             for index in self._indices.values():
                 index.clear()

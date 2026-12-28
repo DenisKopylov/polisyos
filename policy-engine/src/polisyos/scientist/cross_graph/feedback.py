@@ -289,7 +289,10 @@ def _assessment_terms(assessment: EvidenceNeedAssessment) -> list[str]:
         terms.append(f"{assessment.need.cause} {assessment.need.effect}")
     for label in assessment.need.labels:
         clean = str(label).strip()
-        if clean:
+        # This is an identity binding, not a search term or semantic match.
+        if clean and not clean.startswith(
+            ("domain-candidate:sha256:", "problem-frame-manifest:", "problem-frame-coverage:")
+        ):
             terms.append(clean)
     deduped: list[str] = []
     for term in terms:

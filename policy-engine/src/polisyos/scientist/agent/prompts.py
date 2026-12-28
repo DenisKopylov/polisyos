@@ -318,9 +318,14 @@ Given a ProblemFrame JSON, return an array `data_needs` where each element has:
 - quality_min: fixed value 0.6
 - purpose: short reason
 
+# REGISTRY VISIBILITY
+{registry_coverage}
+
 # IMPORTANT
 - Do NOT return connector_id or dataset_id.
-- Return metric IDs only from the provided catalog.
+- Return only canonical metric IDs from the visible page or exact IDs supplied in the request.
+- The runtime checks each proposed ID against the complete registered metric set. Never invent an
+  ID. When visibility is partial, an omitted ID is not evidence that the metric is unregistered.
 - Copy source_excerpt exactly from the problem statement, a goal, a constraint, or an assumption. Keep it to the exact phrase naming one metric.
 - Return no data need when the requested construct is unclear or no exact source phrase supports it.
 - Copy geography, dates, and granularity only when they are explicit in the same local clause as that metric. Never transfer qualifiers from another metric clause.
@@ -662,11 +667,35 @@ def get_drafter_prompt(hints: list[str] | None = None) -> str:
     return DRAFTER_SYSTEM_PROMPT.replace("{hints}", hints_text)
 
 
-def get_data_need_extractor_prompt(metric_ids: list[str] | None = None) -> str:
-    """Return data need extractor prompt."""
+def get_data_need_extractor_prompt(
+    metric_ids: list[str] | None = None,
+    *,
+    registry_total: int | None = None,
+    registry_coverage: str | None = None,
+) -> str:
+    """Return the extractor prompt with the actual completeness of its registry page."""
     ids = metric_ids or []
     rendered_ids = "\n".join(f"- {metric_id}" for metric_id in ids) if ids else "- (none provided)"
-    return DATA_NEED_EXTRACTOR_PROMPT.format(metric_ids=rendered_ids)
+    if registry_coverage is None or registry_total is None:
+        coverage_text = (
+            "The caller did not provide a completeness record. Treat this list as a candidate "
+            "view, not proof that the registry is exhausted."
+        )
+    elif registry_coverage == "complete":
+        coverage_text = (
+            f"Complete registry view: all {registry_total} registered metric IDs are listed."
+        )
+    elif registry_coverage == "partial":
+        coverage_text = (
+            f"Partial registry page: {len(ids)} of {registry_total} registered metric IDs are "
+            "visible in this bounded prompt. More registered IDs exist; this page is not exhaustive."
+        )
+    else:
+        raise ValueError("data_need_registry_coverage_status_invalid")
+    return DATA_NEED_EXTRACTOR_PROMPT.format(
+        metric_ids=rendered_ids,
+        registry_coverage=coverage_text,
+    )
 
 
 def get_formalizer_prompt(method_catalog_snapshot: dict | None = None) -> str:

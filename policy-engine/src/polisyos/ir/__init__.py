@@ -29,6 +29,16 @@ if TYPE_CHECKING:
     from polisyos.ir.analytics.uncertainty import (
         OutputContractDeclaration as OutputContractDeclaration,
     )
+    from polisyos.ir.governance.policy_spec import PolicyProgram as PolicyProgram
+    from polisyos.ir.governance.policy_spec import PolicyProgramPart as PolicyProgramPart
+    from polisyos.ir.governance.problem_frame import PolicyDomainIdentity as PolicyDomainIdentity
+    from polisyos.ir.governance.problem_frame import ProblemFrameCapacity as ProblemFrameCapacity
+    from polisyos.ir.governance.problem_frame import (
+        default_problem_frame_capacity as default_problem_frame_capacity,
+    )
+    from polisyos.ir.governance.problem_frame import (
+        problem_frame_capacity_scope as problem_frame_capacity_scope,
+    )
     from polisyos.ir.migrations import IR_CURRENT_VERSION as IR_CURRENT_VERSION
     from polisyos.ir.observation.contracts import IdentificationMode as IdentificationMode
 
@@ -340,10 +350,13 @@ __all__ = [
     "Phase4GateStatus",
     "Phase4TemporalPolicyGateVerdict",
     "PlaceboResult",
+    "PolicyDomainIdentity",
     "PolicyInteraction",
     "PolicyInterventionSpec",
     "PolicyOutcome",
     "PolicyPortfolio",
+    "PolicyProgram",
+    "PolicyProgramPart",
     "PolicyRecommendation",
     "PolicySpec",
     "PosteriorParameterSummary",
@@ -355,6 +368,7 @@ __all__ = [
     "ProblemConstraintSpec",
     "ProblemDomain",
     "ProblemFrame",
+    "ProblemFrameCapacity",
     "ProofBundle",
     "ProofBundleRef",
     "PropagationMethod",
@@ -476,6 +490,7 @@ __all__ = [
     "combine_envelopes",
     "compute_manski_bounds",
     "compute_outer_objective",
+    "default_problem_frame_capacity",
     "enumerate_ir_exports",
     "get_ir_schema_catalog",
     "get_ir_type",
@@ -571,6 +586,7 @@ __all__ = [
     "persist_welfare_bundle",
     "persist_welfare_sample_bundle",
     "prepare_ncm_spec_selected_values",
+    "problem_frame_capacity_scope",
     "project_graph_to_dag",
     "proof_bundle_from_identification_result",
     "proof_bundle_from_negative_certificate",
@@ -586,6 +602,18 @@ __all__ = [
 ]
 
 _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    "PolicyDomainIdentity": ("polisyos.ir.governance.problem_frame", "PolicyDomainIdentity"),
+    "ProblemFrameCapacity": ("polisyos.ir.governance.problem_frame", "ProblemFrameCapacity"),
+    "PolicyProgram": ("polisyos.ir.governance.policy_spec", "PolicyProgram"),
+    "PolicyProgramPart": ("polisyos.ir.governance.policy_spec", "PolicyProgramPart"),
+    "default_problem_frame_capacity": (
+        "polisyos.ir.governance.problem_frame",
+        "default_problem_frame_capacity",
+    ),
+    "problem_frame_capacity_scope": (
+        "polisyos.ir.governance.problem_frame",
+        "problem_frame_capacity_scope",
+    ),
     "IR_CURRENT_VERSION": ("polisyos.ir.migrations", "IR_CURRENT_VERSION"),
     "ArticleExtractionResult": (
         "polisyos.ir.analytics.literature",

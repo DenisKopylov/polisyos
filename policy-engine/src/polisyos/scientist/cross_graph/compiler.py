@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -67,6 +68,9 @@ from polisyos.ir.artifacts import ArtifactStore
 from polisyos.ir.governance.policy_spec import InterventionSpec, ParameterSpec
 from polisyos.ir.governance.problem_frame import (
     ConstraintSpec,
+    ProblemFrame,
+    ProblemFrameCapacity,
+    _problem_frame_capacity_scope,
 )
 from polisyos.ir.registry.refs import LatentBridgeHypothesisRef
 from polisyos.ir.trinity import TrinityBundle
@@ -88,7 +92,6 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from polisyos.data_forge.read_api.academic import PreparedSKGRead
-
 logger = logging.getLogger(__name__)
 
 _CROSS_GRAPH_QUERY_ERRORS = (
@@ -211,14 +214,36 @@ class CrossGraphEvidenceCompiler:
         literature_prior: LiteratureCausalPrior | None = None,
         literature_prior_ref: str | None = None,
         prepared_skg_read: PreparedSKGRead | None = None,
+        problem_frame_capacity: ProblemFrameCapacity | None = None,
     ) -> CrossGraphEvidenceProfile:
-        policy_domain = self.config.policy_domain or bundle.problem_frame.domain.value
+        """Assess a frame under the operation's explicitly selected capacity."""
+        with _problem_frame_capacity_scope(problem_frame_capacity):
+            return self._compile(
+                _read_frame_bundle(bundle),
+                target_context=target_context,
+                causal_graph=causal_graph,
+                literature_prior=literature_prior,
+                literature_prior_ref=literature_prior_ref,
+                prepared_skg_read=prepared_skg_read,
+            )
+
+    def _compile(
+        self,
+        bundle: TrinityBundle,
+        *,
+        target_context: ContextProfile | None = None,
+        causal_graph: CausalGraphModel | None = None,
+        literature_prior: LiteratureCausalPrior | None = None,
+        literature_prior_ref: str | None = None,
+        prepared_skg_read: PreparedSKGRead | None = None,
+    ) -> CrossGraphEvidenceProfile:
+        policy_domain = _routing_domain(bundle.problem_frame, self.config.policy_domain)
         jurisdiction = (
             self.config.jurisdiction or self.config.country_code or _country_code(target_context)
         )
         target_year = self.config.target_year or _target_year(target_context)
 
-        needs = extract_evidence_needs(
+        needs = _extract_evidence_needs(
             bundle,
             target_context=target_context,
             causal_graph=causal_graph,
@@ -377,8 +402,84 @@ class CrossGraphEvidenceCompiler:
                 if callable(close):
                     close()
 
+        # Schema 1.0 historically allowed dangling/duplicate objective links.
+        # Keep those frames readable while refusing an authoritative evidence
+        # assessment for the affected objective until the link is repaired.
+        missing_links = _invalid_objective_links(bundle.problem_frame)
+        if missing_links:
+            limited = []
+            for item in assessments:
+                bad = missing_links.get(item.need.source_path)
+                if bad is None:
+                    limited.append(item)
+                    continue
+                diagnostic = CrossGraphDiagnostic(
+                    code="cross_graph.problem_frame.objective_kpi_links_unresolved",
+                    severity="warn",
+                    need_id=item.need.need_id,
+                    message="Objective KPI references are missing or repeated in the frame.",
+                    details=bad,
+                )
+                diagnostics.append(diagnostic)
+                limited.append(
+                    _limit_frame_assessment(
+                        item,
+                        reason="problem_frame_objective_kpi_links_unresolved",
+                        action="Resolve and independently verify the objective KPI references.",
+                        diagnostic=diagnostic,
+                    )
+                )
+            assessments = limited
+
+        normative_gaps = _invalid_normative_links(bundle.problem_frame)
+        if normative_gaps:
+            diagnostic = CrossGraphDiagnostic(
+                code="cross_graph.problem_frame.normative_refs_repeated",
+                severity="warn",
+                message="The historical frame repeats normative references.",
+                details=normative_gaps,
+            )
+            diagnostics.append(diagnostic)
+            assessments = [
+                _limit_frame_assessment(
+                    item,
+                    reason="problem_frame_normative_refs_repeated",
+                    action="Resolve and independently verify the normative references.",
+                    diagnostic=diagnostic,
+                )
+                for item in assessments
+            ]
+
+        if bundle.problem_frame.assembly_coverage == "manifest_declared":
+            assessments = [
+                _limit_frame_assessment(
+                    item,
+                    reason="problem_frame_source_completeness_not_established",
+                    action="Independently reconcile the frame with its source problem.",
+                )
+                for item in assessments
+            ]
+
         assessments.sort(key=lambda item: item.need.need_id)
         summary = _build_summary(assessments)
+        if normative_gaps:
+            summary = summary.model_copy(update={"status": "warning"})
+        if bundle.problem_frame.assembly_coverage == "manifest_declared":
+            summary = summary.model_copy(update={"status": "warning"})
+            diagnostics.append(
+                CrossGraphDiagnostic(
+                    code="cross_graph.problem_frame.source_completeness_not_established",
+                    severity="warn",
+                    message=(
+                        "The verified part manifest declares a frame's composition; "
+                        "it does not establish completeness against the source problem."
+                    ),
+                    details={
+                        "manifest_ref": bundle.problem_frame.assembly_manifest_ref,
+                        "coverage": "manifest_declared",
+                    },
+                )
+            )
         source_statuses = {
             EvidenceSourceKind.ACADEMIC.value: academic_status,
             EvidenceSourceKind.DATASETS.value: dataset_status,
@@ -417,7 +518,102 @@ class CrossGraphEvidenceCompiler:
         )
 
 
+def _limit_frame_assessment(
+    item: EvidenceNeedAssessment,
+    *,
+    reason: str,
+    action: str,
+    diagnostic: CrossGraphDiagnostic | None = None,
+) -> EvidenceNeedAssessment:
+    return item.model_copy(
+        update={
+            "transport_status": TransportStatus.UNSUPPORTED,
+            "transport_mode": TransportMode.NONE,
+            "confidence": 0.0,
+            "requires_expert_review": True,
+            "blocking_reasons": [*item.blocking_reasons, reason],
+            "recommended_actions": [*item.recommended_actions, action],
+            "diagnostics": [*item.diagnostics, *([diagnostic] if diagnostic else [])],
+        }
+    )
+
+
+def _invalid_normative_links(problem_frame: ProblemFrame) -> dict[str, Any]:
+    normative = problem_frame.normative_frame
+    if normative is None:
+        return {}
+    duplicate_constraints = sorted(
+        ref for ref, count in Counter(normative.hard_constraint_refs).items() if count > 1
+    )
+    duplicate_bindings = {
+        term.term_id: sorted(ref for ref, count in Counter(term.binding_refs).items() if count > 1)
+        for term in normative.utility_terms
+        if len(term.binding_refs) != len(set(term.binding_refs))
+    }
+    if not duplicate_constraints and not duplicate_bindings:
+        return {}
+    return {
+        "duplicate_hard_constraint_refs": duplicate_constraints,
+        "duplicate_utility_binding_refs": duplicate_bindings,
+    }
+
+
+def _invalid_objective_links(problem_frame: ProblemFrame) -> dict[str, dict[str, Any]]:
+    kpi_ids = {item.kpi_id for item in problem_frame.kpis}
+    invalid: dict[str, dict[str, Any]] = {}
+    for index, objective in enumerate(problem_frame.objectives):
+        refs = objective.kpi_refs
+        missing = sorted(set(refs) - kpi_ids)
+        duplicate = sorted(ref for ref, count in Counter(refs).items() if count > 1)
+        if missing or duplicate:
+            invalid[f"problem_frame.objectives[{index}]"] = {
+                "objective_id": objective.objective_id,
+                "missing_kpi_ids": missing,
+                "duplicate_kpi_ids": duplicate,
+            }
+    return invalid
+
+
+def _routing_domain(problem_frame: ProblemFrame, requested: str | None) -> str | None:
+    """Do not treat the generic fallback as the meaning of a new domain."""
+    if requested:
+        return requested
+    if problem_frame.domain.value == "custom" and problem_frame.domain_identity is not None:
+        return None
+    return problem_frame.domain.value
+
+
+def _read_frame_bundle(bundle: TrinityBundle) -> TrinityBundle:
+    """Take a freshly validated snapshot of the mutable frame collections."""
+    frame = ProblemFrame.model_validate(bundle.problem_frame.model_dump(mode="python"))
+    return bundle.model_copy(update={"problem_frame": frame})
+
+
 def extract_evidence_needs(
+    bundle: TrinityBundle,
+    *,
+    target_context: ContextProfile | None = None,
+    causal_graph: CausalGraphModel | None = None,
+    jurisdiction: str | None = None,
+    policy_domain: str | None = None,
+    country_code: str | None = None,
+    target_year: int | None = None,
+    problem_frame_capacity: ProblemFrameCapacity | None = None,
+) -> list[EvidenceNeed]:
+    """Derive candidate needs under the caller's selected frame capacity."""
+    with _problem_frame_capacity_scope(problem_frame_capacity):
+        return _extract_evidence_needs(
+            _read_frame_bundle(bundle),
+            target_context=target_context,
+            causal_graph=causal_graph,
+            jurisdiction=jurisdiction,
+            policy_domain=policy_domain,
+            country_code=country_code,
+            target_year=target_year,
+        )
+
+
+def _extract_evidence_needs(
     bundle: TrinityBundle,
     *,
     target_context: ContextProfile | None = None,
@@ -430,7 +626,7 @@ def extract_evidence_needs(
     """Derive the evidence needs implied by a policy bundle, causal graph, and target context."""
     problem_frame = bundle.problem_frame
     policy_spec = bundle.policy_spec
-    resolved_policy_domain = policy_domain or problem_frame.domain.value
+    resolved_policy_domain = _routing_domain(problem_frame, policy_domain)
     time_window = str(target_year) if target_year is not None else _time_window(target_context)
     target_context_id = target_context.context_id if target_context else None
 
@@ -579,6 +775,38 @@ def extract_evidence_needs(
                 )
             )
 
+    identity = problem_frame.domain_identity
+    source_labels = []
+    if identity is not None:
+        source_labels.append(identity.candidate_ref())
+    if problem_frame.assembly_manifest_ref is not None:
+        source_labels.extend(
+            (
+                f"problem-frame-manifest:{problem_frame.assembly_manifest_ref}",
+                "problem-frame-coverage:manifest_declared",
+            )
+        )
+    if source_labels:
+        # Keep the established routing category. A candidate name is not an
+        # ontology match, and therefore must not be used as legal authority.
+        # Scope the reusable need to the candidate identity and preserve the
+        # manifest reference in the existing evidence-need labels.
+        needs = [
+            need.model_copy(
+                update={
+                    "need_id": build_evidence_need_id(
+                        need.need_type,
+                        source_path=need.source_path,
+                        payload={
+                            "unscoped_need_id": need.need_id,
+                            "candidate_scope_refs": source_labels,
+                        },
+                    ),
+                    "labels": [*need.labels, *source_labels],
+                }
+            )
+            for need in needs
+        ]
     return needs
 
 
@@ -916,6 +1144,9 @@ def _assess_academic_need(
         best = _best_parameter_candidate(candidates)
         distance = _candidate_distance(best, target_context)
         score = _parameter_candidate_score(best)
+        uncertainty_missing = (
+            best.parameter.confidence_interval is None and best.parameter.std_error is None
+        )
         critical_quality_flags = {
             flag
             for flag in set(best.quality_flags) | set(best.transport_notes)
@@ -923,10 +1154,14 @@ def _assess_academic_need(
             in {
                 "raw_parameter_fallback",
                 "no_uncertainty",
+                "uncertainty_missing",
+                "simulation_ready_missing",
                 "context_mismatch",
                 "canonical_gap_resolved",
             }
         }
+        if uncertainty_missing:
+            critical_quality_flags.add("uncertainty_missing")
         status = (
             EvidenceStatus.SUPPORTED
             if score >= 0.75 and not critical_quality_flags
@@ -942,6 +1177,8 @@ def _assess_academic_need(
         recommended_actions: list[str] = []
         if distance is not None and distance > 0.1:
             recommended_actions.append("Review context mismatch for selected literature parameter.")
+        if uncertainty_missing:
+            recommended_actions.append(_parameter_reason_to_action("uncertainty_missing"))
         for note in best.transport_notes:
             action = _parameter_reason_to_action(note)
             if action:
@@ -953,7 +1190,7 @@ def _assess_academic_need(
         return _AcademicResult(
             status=status,
             confidence=score,
-            requires_expert_review=bool(best.requires_expert_review),
+            requires_expert_review=bool(best.requires_expert_review or critical_quality_flags),
             recommended_actions=tuple(_dedupe_preserve(recommended_actions)),
             provenance_refs=tuple(_dedupe_preserve(refs)),
             diagnostics=(),
@@ -1743,7 +1980,7 @@ def _parameter_reason_to_action(reason: str) -> str:
         return "Transport rationale: target_profile_missing_or_transport_score_unavailable."
     if reason == "raw_parameter_fallback":
         return "Prefer a simulation-ready literature estimate instead of raw parameter fallback."
-    if reason == "no_uncertainty":
+    if reason in {"no_uncertainty", "uncertainty_missing"}:
         return "Add uncertainty-bearing evidence (CI or SE) before relying on this parameter in simulation."
     if reason == "context_mismatch":
         return "Context mismatch detected between source evidence and target context."

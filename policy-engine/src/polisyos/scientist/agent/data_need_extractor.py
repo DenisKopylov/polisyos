@@ -11,14 +11,26 @@ from typing import Any
 
 from polisyos.common.logger import get_logger
 from polisyos.common.serialization import extract_llm_json_object
-from polisyos.core.contracts import DataNeedSourceRefV1
+from polisyos.core.contracts import DataNeedSourceRefV1, resolve_limit
 from polisyos.fabric.catalog.registry import DataContractRegistry
 from polisyos.scientist.agent.prompts import get_data_need_extractor_prompt
-from polisyos.scientist.agent.protocols import DataNeedExtractorAgent, DataNeedSpec, ProblemFrame
+from polisyos.scientist.agent.protocols import (
+    DataNeedExtractionResult,
+    DataNeedExtractorAgent,
+    DataNeedRegistryCoverage,
+    DataNeedSpec,
+    ProblemFrame,
+)
 from polisyos.scientist.orchestration.llm import TracedLLMClient
 
 logger = get_logger(__name__)
 
+_DEFAULT_METRIC_REGISTRY_PAGE_SIZE = 200
+_METRIC_REGISTRY_PAGE_BUDGET_KEY = "data_need_metric_registry_page_size"
+_METRIC_ID_TOKEN_RE = re.compile(
+    r"(?<![\w.])[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*(?![\w.])",
+    flags=re.IGNORECASE,
+)
 _YEAR_RE = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 _METRIC_KEYWORDS: tuple[tuple[str, str], ...] = (
     ("nominal gross domestic product", "us.macro.gdp_nominal"),
@@ -141,6 +153,48 @@ def _source_ref_for_excerpt(
         offset_start=offset_start,
         offset_end=offset_end,
     )
+
+
+def _requested_metric_registry_page_size(problem_frame: ProblemFrame) -> int | None:
+    """Read a per-request narrowing budget without allowing it to widen the profile."""
+
+    value = problem_frame.context.get(_METRIC_REGISTRY_PAGE_BUDGET_KEY)
+    if value is None:
+        return None
+    if type(value) is not int or value < 0:
+        raise ValueError("data_need_metric_registry_page_budget_invalid")
+    return value
+
+
+def _metric_registry_prompt_page(
+    problem_frame: ProblemFrame,
+    registry: DataContractRegistry,
+    *,
+    page_size: int,
+) -> tuple[str, ...]:
+    """Build one bounded page, prioritizing exact registered IDs in the request."""
+
+    if page_size == 0:
+        return ()
+    page: list[str] = []
+    seen: set[str] = set()
+    for _, _, source_text in _problem_frame_source_texts(problem_frame):
+        for match in _METRIC_ID_TOKEN_RE.finditer(source_text):
+            metric_id = match.group().casefold()
+            if metric_id in seen or metric_id not in registry:
+                continue
+            page.append(metric_id)
+            seen.add(metric_id)
+            if len(page) == page_size:
+                return tuple(page)
+    registry_page_limit = min(len(registry), page_size + len(page))
+    for metric_id in registry.metric_ids_page(offset=0, limit=registry_page_limit):
+        if metric_id not in seen:
+            page.append(metric_id)
+            seen.add(metric_id)
+        if len(page) == page_size:
+            break
+    return tuple(page)
 
 
 def _metric_source_anchor_spans(source_text: str) -> tuple[tuple[int, int, str], ...]:
@@ -312,6 +366,19 @@ class MockDataNeedExtractorAgent:
             )
         return needs
 
+    async def extract_data_needs_with_coverage(
+        self, problem_frame: ProblemFrame
+    ) -> DataNeedExtractionResult:
+        """Return deterministic candidates and note that no registry page was shown."""
+
+        needs = await self.extract_data_needs(problem_frame)
+        return DataNeedExtractionResult(
+            needs=tuple(needs),
+            registry_coverage=DataNeedRegistryCoverage(
+                status="not_used", registry_count=0, visible_count=0
+            ),
+        )
+
 
 def _source_ref_for_keyword(
     problem_frame: ProblemFrame,
@@ -339,26 +406,62 @@ class LLMDataNeedExtractorAgent:
         curated_dir: Path = Path("data/curated"),
         dataset_catalog: object | None = None,
         allow_fallback: bool = True,
+        metric_registry_page_size: int = _DEFAULT_METRIC_REGISTRY_PAGE_SIZE,
     ) -> None:
+        if type(metric_registry_page_size) is not int or metric_registry_page_size < 0:
+            raise ValueError("data_need_metric_registry_page_size_invalid")
         if llm_client is not None and not isinstance(llm_client, TracedLLMClient):
             self._llm = TracedLLMClient(llm_client, model_name=model_name)
         else:
             self._llm = llm_client
         self._fallback = MockDataNeedExtractorAgent()
         self._allow_fallback = allow_fallback
+        self._metric_registry_page_size = metric_registry_page_size
         self._registry = DataContractRegistry(curated_dir=curated_dir, strict=False)
         del dataset_catalog  # Retained for callers; catalog hits are not request evidence.
 
     async def extract_data_needs(self, problem_frame: ProblemFrame) -> list[DataNeedSpec]:
+        """Return candidate needs while preserving the historical list API."""
+
+        result = await self.extract_data_needs_with_coverage(problem_frame)
+        return list(result.needs)
+
+    async def extract_data_needs_with_coverage(
+        self, problem_frame: ProblemFrame
+    ) -> DataNeedExtractionResult:
+        """Extract candidates with an explicit bounded registry-visibility record."""
+
         if self._llm is None:
             if not self._allow_fallback:
                 raise RuntimeError("data_need_extractor_llm_unavailable")
-            fallback = await self._fallback.extract_data_needs(problem_frame)
-            return self._filter_registered_metrics(fallback)
+            return await self._fallback_result(problem_frame)
 
-        metric_ids = self._registry.list_all()[:200]
-        allowed_metric_ids = set(metric_ids)
-        prompt = get_data_need_extractor_prompt(metric_ids=metric_ids)
+        registry_count = len(self._registry)
+        page_limit = resolve_limit(
+            operation="scientist.data_need.metric_registry_prompt",
+            unit="metric_ids",
+            constraints={"agent_profile": self._metric_registry_page_size},
+            requested=_requested_metric_registry_page_size(problem_frame),
+        )
+        effective_page_size = page_limit.effective
+        if effective_page_size is None:  # The configured profile always supplies a ceiling.
+            raise ValueError("data_need_metric_registry_page_capacity_unknown")
+        metric_ids = _metric_registry_prompt_page(
+            problem_frame,
+            self._registry,
+            page_size=effective_page_size,
+        )
+        coverage = DataNeedRegistryCoverage(
+            status="complete" if len(metric_ids) == registry_count else "partial",
+            registry_count=registry_count,
+            visible_count=len(metric_ids),
+            resource_limit=page_limit,
+        )
+        prompt = get_data_need_extractor_prompt(
+            metric_ids=list(metric_ids),
+            registry_total=registry_count,
+            registry_coverage=coverage.status,
+        )
         payload = {
             "frame_id": problem_frame.frame_id,
             "domain": problem_frame.domain,
@@ -389,7 +492,7 @@ class LLMDataNeedExtractorAgent:
                 source_ref = _source_ref_for_excerpt(problem_frame, source_excerpt)
                 if (
                     not metric
-                    or metric not in allowed_metric_ids
+                    or metric not in self._registry
                     or source_ref is None
                     or not isinstance(source_excerpt, str)
                     or not _metric_supported_by_excerpt(metric, source_excerpt)
@@ -411,23 +514,32 @@ class LLMDataNeedExtractorAgent:
                     )
                 )
             if needs:
-                return needs
+                return DataNeedExtractionResult(tuple(needs), coverage)
             if not self._allow_fallback:
-                return []
+                return DataNeedExtractionResult((), coverage)
         except _DATA_NEED_PARSE_ERRORS as exc:
             if not self._allow_fallback:
                 raise ValueError("llm_data_need_extraction_failed") from exc
             logger.debug("Falling back to mock data-need extraction after parse error: %s", exc)
-        if not self._allow_fallback:
-            return []
+        return await self._fallback_result(problem_frame)
+
+    async def _fallback_result(self, problem_frame: ProblemFrame) -> DataNeedExtractionResult:
+        """Return filtered deterministic candidates without claiming an LLM page was shown."""
+
         fallback = await self._fallback.extract_data_needs(problem_frame)
-        return self._filter_registered_metrics(fallback)
+        return DataNeedExtractionResult(
+            needs=tuple(self._filter_registered_metrics(fallback)),
+            registry_coverage=DataNeedRegistryCoverage(
+                status="not_used",
+                registry_count=len(self._registry),
+                visible_count=0,
+            ),
+        )
 
     def _filter_registered_metrics(self, needs: list[DataNeedSpec]) -> list[DataNeedSpec]:
         """Keep fallback suggestions that resolve to a registered metric contract."""
 
-        allowed_metric_ids = set(self._registry.list_all())
-        return [need for need in needs if need.metric in allowed_metric_ids]
+        return [need for need in needs if need.metric in self._registry]
 
 
 def _opt_string(value: object) -> str | None:

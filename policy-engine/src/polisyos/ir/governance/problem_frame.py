@@ -10,16 +10,24 @@ success means" and "what cannot be violated".
 
 from __future__ import annotations
 
+import hashlib
+import json
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from decimal import Decimal
 from enum import Enum
+from itertools import chain
 from typing import TYPE_CHECKING, Annotated, Literal
 
-from pydantic import BeforeValidator, Field, model_validator
+from pydantic import BeforeValidator, Field, ValidationInfo, field_validator, model_validator
 
 from polisyos.ir._internal.validation import ensure_unique_ids
 from polisyos.ir.kernel.base import SLOT_ID_PATTERN, KernelModel, reject_float
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from polisyos.ir.kernel.numbers import DecimalValue, NonNegativeDecimal
     from polisyos.ir.kernel.values import (
         CountValue,
@@ -65,6 +73,165 @@ class ProblemDomain(str, Enum):
     REGULATORY = "regulatory"
     TRADE = "trade"
     CUSTOM = "custom"
+
+
+class PolicyDomainIdentity(KernelModel):
+    """Preserve a declared domain independently of the routing category.
+
+    The identity is a candidate description, never proof that a domain,
+    method, data source, or intervention is admissible. Namespace and revision
+    are both absent for an unresolved name and both present for a scoped name.
+    Labels may be translated without changing identity.
+    """
+
+    name: str = Field(min_length=1, strict=True)
+    namespace: str | None = Field(default=None, min_length=1, strict=True)
+    revision: str | None = Field(default=None, min_length=1, strict=True)
+    labels: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("name", "namespace", "revision")
+    @classmethod
+    def _reject_padded_identity(cls, value: str | None) -> str | None:
+        if value is not None and (not value.strip() or value != value.strip()):
+            raise ValueError("domain identity must be nonempty and unpadded")
+        return value
+
+    @model_validator(mode="after")
+    def _complete_scope(self) -> PolicyDomainIdentity:
+        if (self.namespace is None) != (self.revision is None):
+            raise ValueError("domain identity needs both namespace and revision")
+        if any(not key.strip() or not value.strip() for key, value in self.labels.items()):
+            raise ValueError("domain identity labels must be nonempty")
+        return self
+
+    def candidate_ref(self) -> str:
+        """Return a stable scoped reference without conferring authority."""
+        payload = json.dumps(
+            [self.namespace, self.name, self.revision],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return f"domain-candidate:sha256:{hashlib.sha256(payload).hexdigest()}"
+
+
+class ProblemFrameCapacity(KernelModel):
+    """Versioned operational limits selected by a trusted caller.
+
+    Limits govern one materialized frame and are not authority to weaken any
+    substantive goal, obligation, norm, or stakeholder right.
+    """
+
+    profile_id: str = Field(min_length=1, max_length=200, strict=True)
+    version: str = Field(min_length=1, max_length=100, strict=True)
+    max_objectives: int = Field(default=MAX_OBJECTIVES, ge=0, strict=True)
+    max_kpis: int = Field(default=MAX_KPIS, ge=0, strict=True)
+    max_success_criteria: int = Field(default=MAX_SUCCESS_CRITERIA, ge=0, strict=True)
+    max_hard_constraints: int = Field(default=MAX_CONSTRAINTS, ge=0, strict=True)
+    max_soft_constraints: int = Field(default=MAX_CONSTRAINTS, ge=0, strict=True)
+    max_stakeholders: int = Field(default=MAX_STAKEHOLDERS, ge=0, strict=True)
+    max_stakeholder_bindings: int = Field(default=MAX_STAKEHOLDERS * 5, ge=0, strict=True)
+    max_utility_terms: int = Field(default=MAX_STAKEHOLDERS * 5, ge=0, strict=True)
+    max_rights: int = Field(default=MAX_STAKEHOLDERS * 5, ge=0, strict=True)
+    max_normative_constraint_refs: int = Field(default=MAX_CONSTRAINTS, ge=0, strict=True)
+
+    @field_validator("profile_id", "version")
+    @classmethod
+    def _reject_unstable_name(cls, value: str) -> str:
+        if not value.strip() or value != value.strip():
+            raise ValueError("capacity profile identity must be nonempty and unpadded")
+        return value
+
+
+_DEFAULT_FRAME_CAPACITY = ProblemFrameCapacity(profile_id="legacy", version="1.0")
+_FRAME_CAPACITY_FIELDS = (
+    "max_objectives",
+    "max_kpis",
+    "max_success_criteria",
+    "max_hard_constraints",
+    "max_soft_constraints",
+    "max_stakeholders",
+    "max_stakeholder_bindings",
+    "max_utility_terms",
+    "max_rights",
+    "max_normative_constraint_refs",
+)
+
+
+@dataclass(slots=True)
+class _FrameCapacityLease:
+    profile: ProblemFrameCapacity
+    parent: _FrameCapacityLease | None
+    active: bool = True
+
+
+_ACTIVE_FRAME_CAPACITY: ContextVar[_FrameCapacityLease | None] = ContextVar(
+    "policyos_problem_frame_capacity", default=None
+)
+
+
+def _capacity_lease_is_live(lease: _FrameCapacityLease | None) -> bool:
+    if lease is None:
+        return False
+    while lease is not None:
+        if not lease.active:
+            return False
+        lease = lease.parent
+    return True
+
+
+def _problem_frame_capacity_scope_is_live() -> bool:
+    """Identify whether an admitted operation currently constrains reads."""
+    return _capacity_lease_is_live(_ACTIVE_FRAME_CAPACITY.get())
+
+
+def _profile_fits_parent(child: ProblemFrameCapacity, parent: ProblemFrameCapacity) -> bool:
+    return all(getattr(child, name) <= getattr(parent, name) for name in _FRAME_CAPACITY_FIELDS)
+
+
+def _check_frame_capacity_scope(profile: ProblemFrameCapacity) -> None:
+    if not isinstance(profile, ProblemFrameCapacity):
+        raise TypeError("problem frame capacity must be a ProblemFrameCapacity")
+    # A frozen Pydantic object can still have been forged with model_copy.
+    ProblemFrameCapacity.model_validate(profile.model_dump(mode="python"))
+    parent = _ACTIVE_FRAME_CAPACITY.get()
+    if parent is not None:
+        if not _capacity_lease_is_live(parent):
+            raise ValueError("problem frame capacity scope expired")
+        if not _profile_fits_parent(profile, parent.profile):
+            raise ValueError("nested problem frame capacity cannot expand its parent")
+
+
+@contextmanager
+def _problem_frame_capacity_scope(profile: ProblemFrameCapacity | None) -> Iterator[None]:
+    """Carry a selected capacity across nested owner calls without widening it."""
+    parent = _ACTIVE_FRAME_CAPACITY.get()
+    if parent is not None and not _capacity_lease_is_live(parent):
+        raise ValueError("problem frame capacity scope expired")
+    if profile is None:
+        yield
+        return
+    _check_frame_capacity_scope(profile)
+    lease = _FrameCapacityLease(profile=profile, parent=parent)
+    token = _ACTIVE_FRAME_CAPACITY.set(lease)
+    try:
+        yield
+    finally:
+        lease.active = False
+        _ACTIVE_FRAME_CAPACITY.reset(token)
+
+
+@contextmanager
+def problem_frame_capacity_scope(profile: ProblemFrameCapacity) -> Iterator[None]:
+    """Bind one trusted operation's capacity to nested frame consumers.
+
+    A child scope may narrow capacity. A task that outlives its parent scope
+    cannot keep using the expired permission. This scope is not authority to
+    select a profile from an untrusted candidate or bypass artifact admission.
+    """
+    if not isinstance(profile, ProblemFrameCapacity):
+        raise TypeError("problem frame capacity must be a ProblemFrameCapacity")
+    with _problem_frame_capacity_scope(profile):
+        yield
 
 
 class ConstraintType(str, Enum):
@@ -279,18 +446,158 @@ class NormativeFrame(KernelModel):
     )
     stakeholder_bindings: list[StakeholderOutcomeBinding] = Field(
         default_factory=list,
-        max_length=MAX_STAKEHOLDERS * 5,
     )
     utility_terms: list[StakeholderUtilityTerm] = Field(
         default_factory=list,
-        max_length=MAX_STAKEHOLDERS * 5,
     )
     rights_catalog: list[StakeholderRightSpec] = Field(
         default_factory=list,
-        max_length=MAX_STAKEHOLDERS * 5,
     )
-    hard_constraint_refs: list[str] = Field(default_factory=list, max_length=MAX_CONSTRAINTS)
+    hard_constraint_refs: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list, max_length=20)
+
+    @model_validator(mode="after")
+    def _validate_capacity(self, info: ValidationInfo) -> NormativeFrame:
+        profile = _capacity_from_context(info)
+        _check_collection_capacity(_normative_counts(self, profile))
+        return self
+
+
+class ProblemFrameCounts(KernelModel):
+    """Number of records declared for each collection in a frame manifest."""
+
+    objectives: int = Field(ge=0, strict=True)
+    kpis: int = Field(ge=0, strict=True)
+    success_criteria: int = Field(ge=0, strict=True)
+    hard_constraints: int = Field(ge=0, strict=True)
+    soft_constraints: int = Field(ge=0, strict=True)
+    stakeholders: int = Field(ge=0, strict=True)
+
+
+class ProblemFramePart(KernelModel):
+    """One content-bound part of a candidate problem frame."""
+
+    schema_version: Literal["1.0"] = "1.0"
+    problem_id: str = Field(pattern=ID_PATTERN)
+    part_id: str = Field(pattern=ID_PATTERN)
+    objectives: list[ObjectiveSpec] = Field(default_factory=list)
+    kpis: list[KPISpec] = Field(default_factory=list)
+    success_criteria: list[SuccessCriterion] = Field(default_factory=list)
+    hard_constraints: list[ConstraintSpec] = Field(default_factory=list)
+    soft_constraints: list[ConstraintSpec] = Field(default_factory=list)
+    stakeholders: list[StakeholderSpec] = Field(default_factory=list)
+
+
+class ProblemFramePartReference(KernelModel):
+    """Pin the bytes and identity of a part without granting read access."""
+
+    part_id: str = Field(pattern=ID_PATTERN)
+    content_ref: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
+    bytes: int = Field(ge=0, strict=True)
+
+
+class ProblemFrameManifest(KernelModel):
+    """Declare one frame's part sequence and expected collection sizes.
+
+    The declaration is candidate input. It does not establish that an external
+    source or human-authored problem was completely captured.
+    """
+
+    schema_version: Literal["1.0"] = "1.0"
+    problem_id: str = Field(pattern=ID_PATTERN)
+    domain: ProblemDomain
+    domain_identity: PolicyDomainIdentity | None = None
+    capacity_profile: ProblemFrameCapacity
+    expected_counts: ProblemFrameCounts
+    parts: list[ProblemFramePartReference]
+    normative_frame: NormativeFrame | None = None
+    narrative: str | None = Field(default=None, max_length=5000)
+    labels: list[str] = Field(default_factory=list, max_length=20)
+    notes: list[str] = Field(default_factory=list, max_length=50)
+
+    @model_validator(mode="after")
+    def _unique_parts(self) -> ProblemFrameManifest:
+        ensure_unique_ids(self.parts, key_fn=lambda item: item.part_id, label="part_id")
+        return self
+
+
+def _capacity_from_context(info: ValidationInfo) -> ProblemFrameCapacity:
+    lease = _ACTIVE_FRAME_CAPACITY.get()
+    live = _capacity_lease_is_live(lease)
+    if lease is not None and not live:
+        raise ValueError("problem frame capacity scope expired")
+    if isinstance(info.context, dict) and "problem_frame_capacity" in info.context:
+        profile = info.context["problem_frame_capacity"]
+        if not isinstance(profile, ProblemFrameCapacity):
+            raise ValueError("problem_frame_capacity must be a trusted ProblemFrameCapacity")
+        ProblemFrameCapacity.model_validate(profile.model_dump(mode="python"))
+        if live and lease is not None and not _profile_fits_parent(profile, lease.profile):
+            raise ValueError("nested problem frame capacity cannot expand its parent")
+        return profile
+    if live and lease is not None:
+        return lease.profile
+    return _DEFAULT_FRAME_CAPACITY
+
+
+def _check_collection_capacity(counts: tuple[tuple[str, int, int], ...]) -> None:
+    for label, actual, limit in counts:
+        if actual > limit:
+            raise ValueError(f"{label} exceeds selected capacity: {actual} > {limit}")
+
+
+def _normative_counts(
+    normative: NormativeFrame, profile: ProblemFrameCapacity
+) -> tuple[tuple[str, int, int], ...]:
+    return (
+        (
+            "stakeholder_bindings",
+            len(normative.stakeholder_bindings),
+            profile.max_stakeholder_bindings,
+        ),
+        ("utility_terms", len(normative.utility_terms), profile.max_utility_terms),
+        ("rights_catalog", len(normative.rights_catalog), profile.max_rights),
+        (
+            "hard_constraint_refs",
+            len(normative.hard_constraint_refs),
+            profile.max_normative_constraint_refs,
+        ),
+    )
+
+
+def _legacy_capacity(profile: ProblemFrameCapacity) -> ProblemFrameCapacity:
+    """Allow a caller to narrow, but never expand, historical frame limits."""
+    return profile.model_copy(
+        update={
+            name: min(getattr(profile, name), getattr(_DEFAULT_FRAME_CAPACITY, name))
+            for name in _FRAME_CAPACITY_FIELDS
+        }
+    )
+
+
+def default_problem_frame_capacity() -> ProblemFrameCapacity:
+    """Return legacy capacity intersected with a live enclosing operation.
+
+    The derived identity binds both the parent profile and the versioned
+    intersection rule. An expired parent cannot grant a new default scope.
+    """
+    lease = _ACTIVE_FRAME_CAPACITY.get()
+    if lease is None:
+        return _DEFAULT_FRAME_CAPACITY
+    if not _capacity_lease_is_live(lease):
+        raise ValueError("problem frame capacity scope expired")
+    payload = json.dumps(
+        {"rule": "legacy_intersection.v1", "parent": lease.profile.model_dump(mode="json")},
+        sort_keys=True,
+        ensure_ascii=True,
+        separators=(",", ":"),
+    ).encode("ascii")
+    derived = _legacy_capacity(lease.profile)
+    return derived.model_copy(
+        update={
+            "profile_id": f"legacy-intersection:{hashlib.sha256(payload).hexdigest()}",
+            "version": "1.0",
+        }
+    )
 
 
 class ProblemFrame(KernelModel):
@@ -320,40 +627,49 @@ class ProblemFrame(KernelModel):
     # Identity
     problem_id: str = Field(..., pattern=ID_PATTERN, description="Unique problem identifier")
     domain: ProblemDomain = Field(..., description="Policy domain classification")
+    domain_identity: PolicyDomainIdentity | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    capacity_profile: ProblemFrameCapacity | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    assembly_manifest_ref: str | None = Field(
+        default=None,
+        pattern=r"^sha256:[a-f0-9]{64}$",
+        exclude_if=lambda value: value is None,
+        description="Candidate part manifest; source completeness is not established by this ref.",
+    )
+    assembly_coverage: Literal["manifest_declared"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     # Goals and Metrics
     objectives: list[ObjectiveSpec] = Field(
         default_factory=list,
-        max_length=MAX_OBJECTIVES,
         description="Formal optimization objectives",
     )
     kpis: list[KPISpec] = Field(
         default_factory=list,
-        max_length=MAX_KPIS,
         description="Key Performance Indicators",
     )
     success_criteria: list[SuccessCriterion] = Field(
         default_factory=list,
-        max_length=MAX_SUCCESS_CRITERIA,
         description="Formal success thresholds",
     )
 
     # Constraints
     hard_constraints: list[ConstraintSpec] = Field(
         default_factory=list,
-        max_length=MAX_CONSTRAINTS,
         description="Inviolable constraints",
     )
     soft_constraints: list[ConstraintSpec] = Field(
         default_factory=list,
-        max_length=MAX_CONSTRAINTS,
         description="Preferred but flexible constraints",
     )
 
     # Stakeholders
     stakeholders: list[StakeholderSpec] = Field(
         default_factory=list,
-        max_length=MAX_STAKEHOLDERS,
         description="Entities affected by the problem",
     )
     normative_frame: NormativeFrame | None = Field(
@@ -371,8 +687,35 @@ class ProblemFrame(KernelModel):
     notes: list[str] = Field(default_factory=list, max_length=50)
 
     @model_validator(mode="after")
-    def validate_problem_frame(self) -> ProblemFrame:
+    def validate_problem_frame(self, info: ValidationInfo) -> ProblemFrame:
         """Validate internal consistency of the problem frame."""
+
+        profile = _capacity_from_context(info)
+        if (self.assembly_manifest_ref is None) != (self.assembly_coverage is None):
+            raise ValueError("problem frame assembly reference and coverage must appear together")
+        if self.capacity_profile is not None:
+            if self.schema_version != "1.1":
+                raise ValueError("capacity profile requires problem frame schema 1.1")
+            if (
+                not (
+                    (isinstance(info.context, dict) and "problem_frame_capacity" in info.context)
+                    or _capacity_lease_is_live(_ACTIVE_FRAME_CAPACITY.get())
+                )
+                or self.capacity_profile != profile
+            ):
+                raise ValueError("problem frame capacity profile is not authorized by caller")
+        else:
+            profile = _legacy_capacity(profile)
+        _check_collection_capacity(
+            (
+                ("objectives", len(self.objectives), profile.max_objectives),
+                ("kpis", len(self.kpis), profile.max_kpis),
+                ("success_criteria", len(self.success_criteria), profile.max_success_criteria),
+                ("hard_constraints", len(self.hard_constraints), profile.max_hard_constraints),
+                ("soft_constraints", len(self.soft_constraints), profile.max_soft_constraints),
+                ("stakeholders", len(self.stakeholders), profile.max_stakeholders),
+            )
+        )
 
         ensure_unique_ids(
             self.objectives,
@@ -386,7 +729,7 @@ class ProblemFrame(KernelModel):
             label="criterion_id",
         )
         ensure_unique_ids(
-            self.hard_constraints + self.soft_constraints,
+            chain(self.hard_constraints, self.soft_constraints),
             key_fn=lambda item: item.constraint_id,
             label="constraint_id",
         )
@@ -397,6 +740,20 @@ class ProblemFrame(KernelModel):
         )
 
         kpi_ids = {kpi.kpi_id for kpi in self.kpis}
+        # Previously accepted frames did not carry a bound capacity profile.
+        # New profiled frames validate links without changing historical replay.
+        if self.capacity_profile is not None:
+            for objective in self.objectives:
+                if len(set(objective.kpi_refs)) != len(objective.kpi_refs):
+                    raise ValueError(
+                        f"Objective '{objective.objective_id}' has duplicate KPI references"
+                    )
+                for kpi_ref in objective.kpi_refs:
+                    if kpi_ref not in kpi_ids:
+                        raise ValueError(
+                            f"Objective '{objective.objective_id}' references "
+                            f"unknown KPI '{kpi_ref}'"
+                        )
         for criterion in self.success_criteria:
             if criterion.kpi_id not in kpi_ids:
                 raise ValueError(
@@ -418,6 +775,7 @@ class ProblemFrame(KernelModel):
                 )
 
         if self.normative_frame is not None:
+            _check_collection_capacity(_normative_counts(self.normative_frame, profile))
             self._validate_normative_frame()
 
         return self
@@ -464,6 +822,12 @@ class ProblemFrame(KernelModel):
                     "normative_frame.utility_terms references unknown stakeholder "
                     f"'{term.stakeholder_id}'"
                 )
+            if self.capacity_profile is not None and len(set(term.binding_refs)) != len(
+                term.binding_refs
+            ):
+                raise ValueError(
+                    f"normative_frame.utility_terms '{term.term_id}' has duplicate binding refs"
+                )
             for binding_ref in term.binding_refs:
                 if binding_ref not in binding_ids:
                     raise ValueError(
@@ -482,6 +846,10 @@ class ProblemFrame(KernelModel):
                     f"'{right.binding_ref}'"
                 )
 
+        if self.capacity_profile is not None and len(set(normative.hard_constraint_refs)) != len(
+            normative.hard_constraint_refs
+        ):
+            raise ValueError("normative_frame.hard_constraint_refs contains duplicate refs")
         for constraint_ref in normative.hard_constraint_refs:
             if constraint_ref not in hard_constraint_ids:
                 raise ValueError(

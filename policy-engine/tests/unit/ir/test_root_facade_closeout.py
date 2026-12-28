@@ -102,6 +102,41 @@ def test_ir_phase_5_3_has_no_last_mile_import_shims() -> None:
     assert "polisyos.ir.refs" not in shim_fqns
 
 
+def _live_ir_roots(ir_root: Path) -> set[str]:
+    """Exclude only the bytecode remnants of a removed package."""
+    roots: set[str] = set()
+    for path in ir_root.iterdir():
+        if not path.is_dir() or path.name == "__pycache__":
+            continue
+        cache = path / "__pycache__"
+        if (
+            not path.is_symlink()
+            and list(path.iterdir()) == [cache]
+            and cache.is_dir()
+            and not cache.is_symlink()
+            and all(
+                entry.is_file() and not entry.is_symlink() and entry.suffix == ".pyc"
+                for entry in cache.iterdir()
+            )
+        ):
+            continue
+        roots.add(path.name)
+    return roots
+
+
+def test_ir_root_inventory_distinguishes_bytecode_from_live_payloads(tmp_path: Path) -> None:
+    old = tmp_path / "retired"
+    cache = old / "__pycache__"
+    cache.mkdir(parents=True)
+    (cache / "__init__.cpython-314.pyc").write_bytes(b"stale")
+    assert _live_ir_roots(tmp_path) == set()
+    (old / "contract.json").write_text("{}", encoding="utf-8")
+    assert _live_ir_roots(tmp_path) == {"retired"}
+    (old / "contract.json").unlink()
+    (old / "__init__.py").touch()
+    assert _live_ir_roots(tmp_path) == {"retired"}
+
+
 def test_ir_package_contract_covers_live_first_level_roots() -> None:
     repo_root = Path(__file__).resolve().parents[3]
     ir_root = repo_root / "src" / "polisyos" / "ir"
@@ -117,9 +152,7 @@ def test_ir_package_contract_covers_live_first_level_roots() -> None:
     declared_roots = {
         Path(entry).name for entry in package_contract["layout"]["implementation_roots"]
     }
-    live_roots = {
-        path.name for path in ir_root.iterdir() if path.is_dir() and path.name != "__pycache__"
-    }
+    live_roots = _live_ir_roots(ir_root)
 
     assert live_roots <= declared_roots
     for module_name in single_file_surface_modules:

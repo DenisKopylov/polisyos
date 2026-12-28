@@ -179,6 +179,14 @@ class DataContractRegistry:
 
         return self._contracts.keys()
 
+    def metric_ids_page(self, *, offset: int, limit: int) -> tuple[str, ...]:
+        """Return a bounded page of metric IDs without copying the full catalog."""
+
+        return tuple(
+            contract.metric_id
+            for contract in self._contracts.values_page(offset=offset, limit=limit)
+        )
+
     def __contains__(self, metric_id: str) -> bool:
         """Check if a metric_id exists in the registry."""
 
@@ -190,9 +198,9 @@ class DataContractRegistry:
         return self._contracts.count
 
     def __iter__(self) -> Iterator[DataContract]:
-        """Iterate over all contracts."""
+        """Yield contracts without materializing a second copy of the catalog."""
 
-        return iter(self._contracts.values())
+        return self._contracts.iter_values()
 
     @property
     def schema_version(self) -> str | None:

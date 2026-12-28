@@ -25,7 +25,7 @@ from pydantic import (
     model_validator,
 )
 
-from polisyos.core.contracts import DataNeedSourceRefV1
+from polisyos.core.contracts import DataNeedSourceRefV1, ResolvedLimit
 from polisyos.scientist.orchestration.engine.convergence import (
     ConvergenceObservation,
     ConvergenceState,
@@ -145,6 +145,104 @@ class DataNeedSpec:
     granularity: str = "annual"
     quality_min: float = 0.6
     purpose: str = "policy_drafting"
+
+
+@dataclass(frozen=True, slots=True)
+class DataNeedRegistryCoverage:
+    """Bounded metric-registry visibility used by one extraction attempt.
+
+    The record describes what the model could inspect. A returned metric is
+    separately resolved against the full registry before it is accepted.
+    """
+
+    status: Literal["complete", "partial", "not_used"]
+    registry_count: int
+    visible_count: int
+    resource_limit: ResolvedLimit | None = None
+
+    def __post_init__(self) -> None:
+        """Reject counts or status that overstate the declared inventory view."""
+        if self.status not in {"complete", "partial", "not_used"} or (
+            type(self.registry_count) is not int
+            or type(self.visible_count) is not int
+            or self.registry_count < 0
+            or self.visible_count < 0
+            or self.visible_count > self.registry_count
+        ):
+            raise ValueError("data_need_registry_coverage_counts_invalid")
+        if self.status == "complete" and self.visible_count != self.registry_count:
+            raise ValueError("complete_data_need_registry_coverage_mismatch")
+        if self.status == "partial" and self.visible_count >= self.registry_count:
+            raise ValueError("partial_data_need_registry_coverage_mismatch")
+        if self.status == "not_used" and self.visible_count != 0:
+            raise ValueError("unused_data_need_registry_coverage_has_visible_ids")
+        if self.status == "not_used":
+            if self.resource_limit is not None:
+                raise ValueError("unused_data_need_registry_coverage_has_resource_limit")
+            return
+        if not isinstance(self.resource_limit, ResolvedLimit):
+            raise ValueError("data_need_registry_coverage_limit_missing")
+        try:
+            reconciled_limit = ResolvedLimit.model_validate(
+                self.resource_limit.model_dump(mode="python")
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError("data_need_registry_coverage_limit_invalid") from exc
+        if (
+            reconciled_limit != self.resource_limit
+            or reconciled_limit.operation != "scientist.data_need.metric_registry_prompt"
+            or reconciled_limit.unit != "metric_ids"
+            or reconciled_limit.effective is None
+            or self.visible_count > reconciled_limit.effective
+        ):
+            raise ValueError("data_need_registry_coverage_limit_mismatch")
+
+    @property
+    def has_more(self) -> bool | None:
+        """Return whether this model page omits registered IDs, when a page was used."""
+        return None if self.status == "not_used" else self.status == "partial"
+
+    def revalidate(self) -> DataNeedRegistryCoverage:
+        """Rebuild this record and rerun its invariants before a consumer readback."""
+
+        return DataNeedRegistryCoverage(
+            status=self.status,
+            registry_count=self.registry_count,
+            visible_count=self.visible_count,
+            resource_limit=self.resource_limit,
+        )
+
+    def to_payload(self) -> dict[str, object]:
+        """Return a small JSON-compatible coverage record for run surfaces."""
+        checked = self.revalidate()
+        return {
+            "status": checked.status,
+            "registry_count": checked.registry_count,
+            "visible_count": checked.visible_count,
+            "has_more": checked.has_more,
+            "resource_limit": (
+                checked.resource_limit.model_dump(mode="json")
+                if checked.resource_limit is not None
+                else None
+            ),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class DataNeedExtractionResult:
+    """Data-need candidates together with their registry discovery coverage."""
+
+    needs: tuple[DataNeedSpec, ...]
+    registry_coverage: DataNeedRegistryCoverage
+
+    def __post_init__(self) -> None:
+        """Keep the boundary result typed and immutable at runtime."""
+        if type(self.needs) is not tuple or any(
+            not isinstance(need, DataNeedSpec) for need in self.needs
+        ):
+            raise ValueError("data_need_extraction_result_needs_invalid")
+        if not isinstance(self.registry_coverage, DataNeedRegistryCoverage):
+            raise ValueError("data_need_extraction_result_coverage_invalid")
 
 
 UnresolvedDraftCheckStage: TypeAlias = Literal[
@@ -497,6 +595,18 @@ class DataNeedExtractorAgent(Protocol):
     @abstractmethod
     async def extract_data_needs(self, problem_frame: ProblemFrame) -> list[DataNeedSpec]:
         """Extract normalized retrieval needs from the problem frame."""
+        ...
+
+
+@runtime_checkable
+class DataNeedExtractorWithCoverageAgent(Protocol):
+    """Optional extractor interface that preserves bounded registry coverage."""
+
+    @abstractmethod
+    async def extract_data_needs_with_coverage(
+        self, problem_frame: ProblemFrame
+    ) -> DataNeedExtractionResult:
+        """Extract candidate needs and the registry visibility used to select them."""
         ...
 
 

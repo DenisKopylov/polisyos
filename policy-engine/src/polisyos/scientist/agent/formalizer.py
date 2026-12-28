@@ -23,7 +23,7 @@ from polisyos.core.llm import LLMManagedProducerOutcomeError, has_managed_prepar
 from polisyos.ir.governance import ORDERED_POLICY_SPEC_SCHEMA_VERSION, schedule_range
 from polisyos.ir.governance.policy_spec import InterventionSpec as TrinityInterventionSpec
 from polisyos.ir.governance.policy_spec import ParameterSpec, PolicySpec
-from polisyos.ir.governance.problem_frame import ProblemDomain
+from polisyos.ir.governance.problem_frame import PolicyDomainIdentity, ProblemDomain
 from polisyos.ir.governance.problem_frame import (
     ProblemFrame as TrinityProblemFrame,
 )
@@ -767,13 +767,8 @@ def _unique_id(base: str, used: set[str], *, prefix: str, discriminator: str) ->
 
 
 def _infer_domain(text: str) -> ProblemDomain:
-    lowered = text.lower()
-    if any(token in lowered for token in {"tax", "income", "poverty", "gdp", "budget"}):
-        return ProblemDomain.FISCAL
-    if any(token in lowered for token in {"health", "hospital", "medical"}):
-        return ProblemDomain.HEALTHCARE
-    if any(token in lowered for token in {"school", "education", "student"}):
-        return ProblemDomain.EDUCATION
+    """Leave domain unspecified when the draft carries only a frame reference."""
+    del text
     return ProblemDomain.CUSTOM
 
 
@@ -1129,9 +1124,23 @@ def _normalize_problem_frame_metric_aliases_for_validation(
 
     raw_domain = problem_frame.get("domain")
     normalized_domain = _PROBLEM_DOMAIN_ALIASES.get(_enum_alias_key(raw_domain))
-    if normalized_domain is not None:
+    if normalized_domain is not None and normalized_domain != ProblemDomain.CUSTOM.value:
         problem_frame["domain"] = normalized_domain
         _append_healing("problem_frame.domain", raw_domain, normalized_domain)
+    elif (
+        isinstance(raw_domain, str)
+        and raw_domain.strip()
+        and raw_domain not in {item.value for item in ProblemDomain}
+    ):
+        raw_name = raw_domain.strip()
+        candidate = problem_frame.get("domain_identity")
+        if candidate is None:
+            candidate = PolicyDomainIdentity(name=raw_name).model_dump(mode="json")
+        elif not isinstance(candidate, dict) or candidate.get("name") != raw_name:
+            raise ValueError("formalizer domain and candidate identity disagree")
+        problem_frame["domain_identity"] = candidate
+        problem_frame["domain"] = ProblemDomain.CUSTOM.value
+        _append_healing("problem_frame.domain", raw_domain, ProblemDomain.CUSTOM.value)
 
     for collection_name in ("hard_constraints", "soft_constraints"):
         collection = problem_frame.get(collection_name)
@@ -1883,6 +1892,7 @@ def _build_trinity_bundle_from_draft(draft: DraftResult, *, schema_version: str)
         soft_constraints=[],
         narrative=draft.narrative,
         labels=["scientist", "trinity"],
+        notes=["formalizer_domain_not_declared_in_draft"],
     )
 
     assumptions: list[AssumptionSpec] = []

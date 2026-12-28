@@ -23,7 +23,10 @@ from polisyos.scientist.agent.protocols import (
     CritiqueIssue,
     CritiqueReport,
     CritiqueSeverity,
+    DataNeedExtractionResult,
     DataNeedExtractorAgent,
+    DataNeedExtractorWithCoverageAgent,
+    DataNeedRegistryCoverage,
     DataNeedSpec,
     DelegationResult,
     DrafterAgent,
@@ -91,7 +94,7 @@ if TYPE_CHECKING:
         NormPackLoader,
         StaticNormPackLoader,
     )
-    from polisyos.scientist.agent.pi import LLMPIAgent, MockPIAgent
+    from polisyos.scientist.agent.pi import LLMPIAgent, MockPIAgent, PIDomainResolutionError
     from polisyos.scientist.agent.rag import CASRAGIndex, RAGConfig
     from polisyos.scientist.agent.reasoning import (
         LATSAgentSearch,
@@ -155,7 +158,10 @@ __all__ = [
     "CritiqueIssue",
     "CritiqueReport",
     "CritiqueSeverity",
+    "DataNeedExtractionResult",
     "DataNeedExtractorAgent",
+    "DataNeedExtractorWithCoverageAgent",
+    "DataNeedRegistryCoverage",
     "DataNeedSpec",
     "DelegationResult",
     "DraftResult",
@@ -188,6 +194,7 @@ __all__ = [
     "NormPackLoader",
     "NullFeasibilityProbe",
     "PIAgent",
+    "PIDomainResolutionError",
     "PolicyConstitution",
     "ProblemFrame",
     "RAGConfig",
@@ -326,6 +333,10 @@ _LAZY_IMPORTS = _MappingProxyType(
         # pi
         "LLMPIAgent": ("polisyos.scientist.agent.pi", "LLMPIAgent"),
         "MockPIAgent": ("polisyos.scientist.agent.pi", "MockPIAgent"),
+        "PIDomainResolutionError": (
+            "polisyos.scientist.agent.pi",
+            "PIDomainResolutionError",
+        ),
         # reflexion
         "ReflexionConfig": ("polisyos.scientist.agent.reflexion", "ReflexionConfig"),
         "ReflexionDecision": ("polisyos.scientist.agent.reflexion", "ReflexionDecision"),

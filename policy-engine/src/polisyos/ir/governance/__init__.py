@@ -12,11 +12,21 @@ import importlib
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from polisyos.ir.governance.domain_resolution import (
+        CandidateDomainSelection as CandidateDomainSelection,
+    )
+    from polisyos.ir.governance.domain_resolution import (
+        candidate_domain_name as candidate_domain_name,
+    )
+    from polisyos.ir.governance.domain_resolution import (
+        select_candidate_domain as select_candidate_domain,
+    )
     from polisyos.ir.governance.policy_spec import PolicySearchLevel as PolicySearchLevel
 
 __all__ = [
     "ORDERED_POLICY_SPEC_SCHEMA_VERSION",
     "BayesianTypeSpec",
+    "CandidateDomainSelection",
     "CompiledLexIntervention",
     "ConstraintSpec",
     "ConstraintType",
@@ -117,16 +127,30 @@ __all__ = [
     "ValidationReport",
     "build_phase1_gate_summary",
     "build_validation_report",
+    "candidate_domain_name",
     "diff_payloads",
     "issues_from_validation_error",
     "load_phase1_flagship_dataset_ids",
     "load_validation_report",
     "persist_validation_report",
     "schedule_range",
+    "select_candidate_domain",
     "summarize_issues",
 ]
 
 _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    "CandidateDomainSelection": (
+        "polisyos.ir.governance.domain_resolution",
+        "CandidateDomainSelection",
+    ),
+    "candidate_domain_name": (
+        "polisyos.ir.governance.domain_resolution",
+        "candidate_domain_name",
+    ),
+    "select_candidate_domain": (
+        "polisyos.ir.governance.domain_resolution",
+        "select_candidate_domain",
+    ),
     "GateVerdict": ("polisyos.ir.governance.gate", "GateVerdict"),
     "GatePriority": ("polisyos.ir.governance.gate", "GatePriority"),
     "GateEventType": ("polisyos.ir.governance.gate", "GateEventType"),

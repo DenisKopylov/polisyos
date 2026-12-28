@@ -9,6 +9,7 @@ should be changed" layer, not the "how the world evolves" layer.
 
 from __future__ import annotations
 
+import heapq
 from datetime import date
 from enum import Enum
 from itertools import pairwise
@@ -25,6 +26,8 @@ from polisyos.ir.kernel.base import KernelModel
 from polisyos.ir.observation.contracts import IdentificationMode, StrategicResponseChannel
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from polisyos.ir.governance.game_design import MechanismDesignSpec
     from polisyos.ir.governance.policy_composition import PolicyCompositionPlan
     from polisyos.ir.governance.schedule import ScheduleSpec
@@ -454,3 +457,166 @@ class PolicySpec(KernelModel):
                 )
 
         return self
+
+
+class PolicyProgramPart(KernelModel):
+    """One bounded policy fragment inside a versioned policy program."""
+
+    part_id: str = Field(pattern=ID_PATTERN)
+    policy: PolicySpec
+
+
+class PolicyProgramLink(KernelModel):
+    """A declared relation between two actions, with its source and condition."""
+
+    link_id: str = Field(pattern=ID_PATTERN)
+    source_intervention_id: str = Field(pattern=ID_PATTERN)
+    target_intervention_id: str = Field(pattern=ID_PATTERN)
+    relation: Literal["execution", "causal", "shared_resource", "constraint"]
+    source_ref: str = Field(min_length=1)
+    condition_ref: str | None = Field(default=None, min_length=1)
+
+
+class PolicyProgram(KernelModel):
+    """A complete declared set of bounded fragments and relations.
+
+    Execution dependencies form a DAG. Causal and shared-resource relations
+    remain distinct and require their own joint verification before a program
+    can be relied on. The part list is a declared inventory, not proof that the
+    original user request was completely interpreted.
+    """
+
+    schema_version: Literal["1.0"] = "1.0"
+    program_id: str = Field(pattern=ID_PATTERN)
+    version_tag: str = Field(min_length=1)
+    source_ref: str = Field(min_length=1)
+    problem_frame_ref: str | None = Field(default=None, pattern=ARTIFACT_ID_PATTERN)
+    expected_part_ids: tuple[str, ...] = Field(min_length=1)
+    parts: tuple[PolicyProgramPart, ...] = Field(min_length=1)
+    links: tuple[PolicyProgramLink, ...] = ()
+
+    @model_validator(mode="after")
+    def validate_program(self) -> PolicyProgram:
+        """Validate inventory, identities, references and execution topology."""
+        expected = self.expected_part_ids
+        actual = [part.part_id for part in self.parts]
+        if len(set(expected)) != len(expected) or len(set(actual)) != len(actual):
+            raise ValueError("policy_program_part_ids_not_unique")
+        if set(expected) != set(actual):
+            raise ValueError("policy_program_part_inventory_incomplete")
+
+        actions: dict[str, InterventionSpec] = {}
+        layers: dict[str, Any] = {}
+        precedences: dict[int, str] = {}
+        for part in self.parts:
+            # Revalidate the supplied value, including a caller's model_copy or
+            # a mutation of an otherwise frozen model's nested lists.
+            policy = PolicySpec.model_validate(part.policy.model_dump(mode="python"))
+            if policy.problem_frame_ref != self.problem_frame_ref:
+                raise ValueError("policy_program_problem_frame_mismatch")
+            for intervention in policy.interventions:
+                if intervention.intervention_id in actions:
+                    raise ValueError("policy_program_intervention_id_not_unique")
+                actions[intervention.intervention_id] = intervention
+            if policy.composition is not None:
+                for layer in policy.composition.layers:
+                    previous = layers.get(layer.layer_id)
+                    if previous is not None and previous != layer:
+                        raise ValueError("policy_program_layer_definition_conflict")
+                    other = precedences.get(layer.precedence)
+                    if other is not None and other != layer.layer_id:
+                        raise ValueError("policy_program_layer_precedence_conflict")
+                    layers[layer.layer_id] = layer
+                    precedences[layer.precedence] = layer.layer_id
+
+        if not actions:
+            raise ValueError("policy_program_has_no_interventions")
+        link_ids: set[str] = set()
+        relations: set[tuple[str, str, str, str, str | None]] = set()
+        for link in self.links:
+            if link.link_id in link_ids:
+                raise ValueError("policy_program_link_id_not_unique")
+            link_ids.add(link.link_id)
+            source = actions.get(link.source_intervention_id)
+            target = actions.get(link.target_intervention_id)
+            if source is None or target is None:
+                raise ValueError("policy_program_link_intervention_missing")
+            relation = (
+                link.source_intervention_id,
+                link.target_intervention_id,
+                link.relation,
+                link.source_ref,
+                link.condition_ref,
+            )
+            if relation in relations:
+                raise ValueError("policy_program_relation_not_unique")
+            relations.add(relation)
+            if link.relation == "execution" and target.enabled and not source.enabled:
+                raise ValueError("policy_program_prerequisite_disabled")
+        self._execution_order(actions)
+        return self
+
+    def iter_interventions(self) -> Iterator[tuple[str, InterventionSpec]]:
+        """Yield every declared intervention alongside its source part."""
+        for part in self.parts:
+            for intervention in part.policy.interventions:
+                yield part.part_id, intervention
+
+    def execution_order(self) -> tuple[str, ...]:
+        """Return a deterministic dependency order for active interventions."""
+        checked = PolicyProgram.model_validate(self.model_dump(mode="python"))
+        actions = {item.intervention_id: item for _, item in checked.iter_interventions()}
+        return tuple(name for name in checked._execution_order(actions) if actions[name].enabled)
+
+    def _execution_order(self, actions: dict[str, InterventionSpec]) -> tuple[str, ...]:
+        outgoing: dict[str, set[str]] = {name: set() for name in actions}
+        for action in actions.values():
+            for predecessor in action.execution_prerequisites:
+                outgoing[predecessor].add(action.intervention_id)
+        for link in self.links:
+            if link.relation == "execution":
+                outgoing[link.source_intervention_id].add(link.target_intervention_id)
+
+        indegree = dict.fromkeys(actions, 0)
+        for successors in outgoing.values():
+            for target in successors:
+                indegree[target] += 1
+        ready = [name for name, degree in indegree.items() if degree == 0]
+        heapq.heapify(ready)
+        order: list[str] = []
+        while ready:
+            source = heapq.heappop(ready)
+            order.append(source)
+            for target in sorted(outgoing[source]):
+                indegree[target] -= 1
+                if indegree[target] == 0:
+                    heapq.heappush(ready, target)
+        if len(order) != len(actions):
+            raise ValueError("policy_program_execution_cycle:" + "->".join(_cycle_path(outgoing)))
+        return tuple(order)
+
+
+def _cycle_path(outgoing: dict[str, set[str]]) -> tuple[str, ...]:
+    """Find a directed cycle without depending on Python's recursion depth."""
+    completed: set[str] = set()
+    for start in sorted(outgoing):
+        if start in completed:
+            continue
+        path = [start]
+        positions = {start: 0}
+        stack = [iter(sorted(outgoing[start]))]
+        while stack:
+            target = next(stack[-1], None)
+            if target is None:
+                finished = path.pop()
+                completed.add(finished)
+                positions.pop(finished)
+                stack.pop()
+                continue
+            if target in positions:
+                return (*path[positions[target] :], target)
+            if target not in completed:
+                positions[target] = len(path)
+                path.append(target)
+                stack.append(iter(sorted(outgoing[target])))
+    return ()

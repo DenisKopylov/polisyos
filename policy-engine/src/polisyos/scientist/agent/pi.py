@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from polisyos.common.serialization import extract_llm_json_object
 from polisyos.core.canon import truncated_hash
+from polisyos.ir.governance import candidate_domain_name, select_candidate_domain
 from polisyos.scientist.agent.prompts import get_pi_prompt
 from polisyos.scientist.agent.protocols import (
     AgentRole,
@@ -176,6 +178,50 @@ class MockPIAgent:
         self._delegation_count = 0
 
 
+_PI_DOMAIN_MISSING = object()
+
+
+class PIDomainResolutionError(ValueError):
+    """Refuse a lost or inconsistent PI domain candidate at a consumer boundary."""
+
+    def __init__(self, code: str) -> None:
+        self.code = code
+        super().__init__(code)
+
+
+def _pi_domain_resolution(
+    raw_domain: object,
+    domain_hint: str | None,
+    *,
+    parse_failed: bool,
+) -> tuple[str, dict[str, Any]]:
+    """Keep the declared domain and model proposal as non-authoritative inputs."""
+    candidate = raw_domain if isinstance(raw_domain, str) else None
+    proposed = candidate_domain_name(candidate)
+    selection = select_candidate_domain(domain_hint, candidate)
+    if parse_failed:
+        reason = "llm_frame_unparseable"
+    elif selection.status == "contested":
+        reason = "domain_candidates_disagree"
+    elif raw_domain is _PI_DOMAIN_MISSING:
+        reason = "llm_domain_not_supplied"
+    elif candidate is None or not candidate.strip():
+        reason = "llm_domain_invalid"
+    elif not proposed:
+        reason = "llm_domain_unspecified"
+    else:
+        reason = "domain_candidate_only"
+    return selection.name, {
+        "status": selection.status,
+        "source": selection.source,
+        "reason_code": reason,
+        "user_hint": domain_hint,
+        "llm_candidate": raw_domain if isinstance(raw_domain, str) else None,
+        "authoritative_for": [],
+        "may_not_use_for": ["domain_semantic_support", "source_authority"],
+    }
+
+
 class LLMPIAgent:
     """
     LLM-powered Principal Investigator agent.
@@ -203,6 +249,65 @@ class LLMPIAgent:
         self._current_problem_frame: ProblemFrame | None = None
         self._enable_response_healing = bool(enable_response_healing)
 
+    @staticmethod
+    def read_domain_resolution(problem_frame: ProblemFrame) -> dict[str, Any]:
+        """Reconcile the frame's domain with its original candidate inputs.
+
+        Returns:
+            A copy of the non-authoritative PI domain resolution.
+
+        Raises:
+            PIDomainResolutionError: If the candidate status was lost or changed.
+        """
+        context = problem_frame.context
+        if not isinstance(context, dict) or context.get("source") != "llm_pi":
+            raise PIDomainResolutionError("pi_domain_resolution_source_missing")
+        resolution = context.get("domain_resolution")
+        if not isinstance(resolution, dict):
+            raise PIDomainResolutionError("pi_domain_resolution_missing")
+        if set(resolution) != {
+            "status",
+            "source",
+            "reason_code",
+            "user_hint",
+            "llm_candidate",
+            "authoritative_for",
+            "may_not_use_for",
+        }:
+            raise PIDomainResolutionError("pi_domain_resolution_shape_invalid")
+        hint = resolution["user_hint"]
+        candidate = resolution["llm_candidate"]
+        if hint is not None and not isinstance(hint, str):
+            raise PIDomainResolutionError("pi_domain_resolution_hint_invalid")
+        if candidate is not None and not isinstance(candidate, str):
+            raise PIDomainResolutionError("pi_domain_resolution_candidate_invalid")
+        frame_status = context.get("frame_status")
+        if not isinstance(frame_status, str) or frame_status not in {
+            "candidate_unverified",
+            "unparsed",
+        }:
+            raise PIDomainResolutionError("pi_frame_status_missing")
+        parse_failed = frame_status == "unparsed"
+        reason = resolution["reason_code"]
+        raw_domain: object = candidate
+        if reason == "llm_domain_not_supplied" or (parse_failed and candidate is None):
+            raw_domain = _PI_DOMAIN_MISSING
+        expected_domain, expected_resolution = _pi_domain_resolution(
+            raw_domain, hint, parse_failed=parse_failed
+        )
+        if expected_domain != problem_frame.domain or expected_resolution != resolution:
+            raise PIDomainResolutionError("pi_domain_resolution_mismatch")
+        if (
+            not isinstance(context.get("original_request"), str)
+            or not context["original_request"].strip()
+        ):
+            raise PIDomainResolutionError("pi_original_request_missing")
+        return {
+            **resolution,
+            "authoritative_for": list(resolution["authoritative_for"]),
+            "may_not_use_for": list(resolution["may_not_use_for"]),
+        }
+
     async def create_problem_frame(
         self,
         request: str,
@@ -212,6 +317,8 @@ class LLMPIAgent:
         """Create a ProblemFrame from a user request using LLM."""
         if not request or not request.strip():
             raise ValueError("Request cannot be empty")
+        if domain_hint is not None and not isinstance(domain_hint, str):
+            raise TypeError("domain_hint must be a string or None")
 
         prompt = get_pi_prompt()
         user_message = f"USER REQUEST: {request}"
@@ -227,26 +334,46 @@ class LLMPIAgent:
         )
 
         content = response.content if hasattr(response, "content") else str(response)
+        raw_domain: object = _PI_DOMAIN_MISSING
         try:
             data = extract_llm_json_object(content)
             pf_data = data.get("problem_frame", data)
+            if not isinstance(pf_data, Mapping):
+                raise ValueError("problem_frame must be an object")
+            raw_domain = pf_data.get("domain", _PI_DOMAIN_MISSING)
+            problem_statement = pf_data["problem_statement"]
+            if not isinstance(problem_statement, str) or not problem_statement.strip():
+                raise ValueError("problem_statement must be nonempty text")
+            domain, resolution = _pi_domain_resolution(raw_domain, domain_hint, parse_failed=False)
             return ProblemFrame(
                 frame_id=pf_data.get("frame_id", str(uuid.uuid4())),
-                domain=pf_data.get("domain", domain_hint or "economic"),
-                problem_statement=pf_data["problem_statement"],
+                domain=domain,
+                problem_statement=problem_statement,
                 actors=tuple(pf_data.get("actors", [])),
                 goals=tuple(pf_data.get("goals", [])),
                 constraints=tuple(pf_data.get("constraints", [])),
                 success_criteria=pf_data.get("success_criteria", {}),
                 assumptions=tuple(pf_data.get("assumptions", [])),
+                context={
+                    "source": "llm_pi",
+                    "original_request": request,
+                    "frame_status": "candidate_unverified",
+                    "domain_resolution": resolution,
+                },
                 created_at=datetime.now(UTC),
             )
-        except (json.JSONDecodeError, KeyError):
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+            domain, resolution = _pi_domain_resolution(raw_domain, domain_hint, parse_failed=True)
             return ProblemFrame(
                 frame_id=str(uuid.uuid4()),
-                domain=domain_hint or "economic",
-                problem_statement=request[:500],
-                goals=(request[:200],),
+                domain=domain,
+                problem_statement=request,
+                context={
+                    "source": "llm_pi",
+                    "original_request": request,
+                    "frame_status": "unparsed",
+                    "domain_resolution": resolution,
+                },
                 created_at=datetime.now(UTC),
             )
 

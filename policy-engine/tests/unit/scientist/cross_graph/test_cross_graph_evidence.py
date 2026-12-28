@@ -575,6 +575,14 @@ def test_assess_academic_parameter_need_surfaces_raw_fallback_and_no_uncertainty
     con = duckdb.connect(str(db_path))
     try:
         ensure_skg_schema(con)
+        version_id = next_skg_version(con, description="parameter-uncertainty-test")
+        con.execute(
+            """
+            INSERT INTO ac_skg_articles(openalex_id, title, extraction_json, retracted, skg_version)
+            VALUES ('W1', 'Parameter source', '{}', FALSE, ?)
+            """,
+            [version_id],
+        )
         con.execute(
             """
             INSERT INTO ac_skg_parameters(param_id, canonical_name, openalex_id, parameter_json, context_json)
@@ -620,6 +628,70 @@ def test_assess_academic_parameter_need_surfaces_raw_fallback_and_no_uncertainty
     assert result.status is not EvidenceStatus.SUPPORTED
     assert any("simulation-ready" in action.lower() for action in result.recommended_actions)
     assert any("uncertainty" in action.lower() for action in result.recommended_actions)
+    assert result.requires_expert_review
+
+    con = duckdb.connect(str(db_path))
+    try:
+        con.execute(
+            """
+            INSERT INTO ac_skg_simulation_parameters(
+                numeric_id, openalex_id, canonical_name, estimate_type, point_estimate,
+                evidence_strength, context_json, quality_flags_json
+            ) VALUES ('n1', 'W1', 'fiscal_multiplier', 'coefficient', 1.1,
+                      'rct', '{"context_id":"PL"}', '[]')
+            """
+        )
+        con.execute("CHECKPOINT")
+    finally:
+        con.close()
+    query = SKGQuery(db_path=db_path, index_dir=tmp_path / "idx")
+    try:
+        unflagged = _assess_academic_need(
+            need, concepts=[], academic_query=query, target_context=None
+        )
+    finally:
+        query.close()
+    assert unflagged.status is not EvidenceStatus.SUPPORTED
+    assert unflagged.requires_expert_review
+    assert any("uncertainty" in action.lower() for action in unflagged.recommended_actions)
+
+    con = duckdb.connect(str(db_path))
+    try:
+        con.execute(
+            "UPDATE ac_skg_simulation_parameters SET std_error = 0.2 WHERE numeric_id = 'n1'"
+        )
+        con.execute("CHECKPOINT")
+    finally:
+        con.close()
+    query = SKGQuery(db_path=db_path, index_dir=tmp_path / "idx")
+    try:
+        uncertainty_present = _assess_academic_need(
+            need, concepts=[], academic_query=query, target_context=None
+        )
+    finally:
+        query.close()
+    assert not any(
+        "uncertainty" in action.lower() for action in uncertainty_present.recommended_actions
+    )
+
+    con = duckdb.connect(str(db_path))
+    try:
+        con.execute("UPDATE ac_skg_articles SET retracted = TRUE WHERE openalex_id = 'W1'")
+        con.execute("CHECKPOINT")
+    finally:
+        con.close()
+    query = SKGQuery(db_path=db_path, index_dir=tmp_path / "idx")
+    try:
+        retracted = _assess_academic_need(
+            need,
+            concepts=[],
+            academic_query=query,
+            target_context=ContextProfile(context_id="UA", context_label="Ukraine"),
+        )
+    finally:
+        query.close()
+    assert retracted.status is EvidenceStatus.UNSUPPORTED
+    assert not retracted.provenance_refs
 
 
 def test_assess_academic_need_treats_moderated_conflict_as_supported_when_replicated(

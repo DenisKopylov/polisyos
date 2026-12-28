@@ -519,3 +519,127 @@ def test_projection_refuses_measurement_without_positive_net_choice_change() -> 
             comparison=unchanged_comparison,
             cost_basis=SimpleNamespace(total_amount=125.0),
         )
+
+
+def test_route_consumer_reopens_real_measurement_offer_and_refuses_lost_binding(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The served route exposes a verified offer for review and withdraws lost bindings."""
+    from polisyos.runtime.http.services import acquisition_action_service as action_service_module
+    from polisyos.runtime.http.services.acquisition_action_service import (
+        AcquisitionActionService,
+        AcquisitionRouteReplayPins,
+    )
+
+    store, report_ref, scope, supplier_refs, _supplier, cost_basis = _persisted_positive_voi_case(
+        tmp_path
+    )
+    supplier_ref = supplier_refs[0]
+
+    class FixedDateTime(datetime):
+        now_value = datetime(2029, 12, 15, tzinfo=UTC)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.now_value
+
+    handoff = construct_measurement_acquisition_handoff(
+        store,
+        report_ref=report_ref,
+        objective_id="service_loss",
+        scope=scope,
+        supplier_ref=supplier_ref,
+        cost_basis=cost_basis,
+        maximum_connector_cost_usd=Decimal("5"),
+        at=FixedDateTime.now_value,
+        observation_rule=MeasurementObservationRule(
+            threshold=Decimal("0.5"), at_or_above="positive", below="negative"
+        ),
+    )
+    cost_basis_record = SimpleNamespace(
+        currency="USD",
+        total_amount=cost_basis.total_amount,
+        model_dump=lambda **_kwargs: {"currency": "USD", "total_amount": "3"},
+    )
+    closure = SimpleNamespace(
+        tenant_id="tenant-a",
+        cell_id="cell-a",
+        run_id="service-access",
+        source_job_id="source-job",
+        route_id="sha256:" + "5" * 64,
+        current_projection_hash="sha256:" + "6" * 64,
+        planner_report={"fixture": "persisted positive measurement decision"},
+        planner_record=SimpleNamespace(
+            acquisition_id="acquisition-a",
+            recommended_strategy=SimpleNamespace(value="targeted_primary_data_collection"),
+        ),
+        cost_basis_record=cost_basis_record,
+        ordinary_offer=SimpleNamespace(
+            measurement_handoff=handoff,
+            supplier_ref=supplier_ref,
+            scope=scope,
+        ),
+        prior_paid_input_admission=None,
+    )
+    service = object.__new__(AcquisitionActionService)
+    service.control_service = SimpleNamespace(_artifact_store=store)
+    service._authority_provider = SimpleNamespace(
+        authority_available=False,
+        external_nonclosures=("acquisition_permission:not_established",),
+    )
+    service._production_execution_port = None
+    service._production_execution_bridge_installed = lambda: False
+    service._production_execution_bridge_ready = lambda _closure: True
+    service._pins = lambda _closure: AcquisitionRouteReplayPins(
+        source_job_id="source-job",
+        compiled_ref="sha256:" + "1" * 64,
+        compiled_content_hash="sha256:" + "2" * 64,
+        terminal_event_id="terminal-event",
+        design_problem_ref=scope.design_problem_ref,
+        cost_basis_hash="sha256:" + "3" * 64,
+    )
+    service._native_custody_recovery_descriptor = lambda _closure: None
+    monkeypatch.setattr(action_service_module, "datetime", FixedDateTime)
+
+    current = service._projection(closure)
+
+    assert current.measurement_request is not None
+    assert current.measurement_request.net_value is not None
+    assert current.measurement_request.net_value > 0
+    assert current.measurement_request.authority == "recommendation_only"
+    assert current.measurement_request_status == "candidate"
+    assert current.measurement_request_reason == "current_recommendation"
+    assert current.measurement_action_readiness == "review_required"
+    assert current.authority_capability == "producer_missing"
+    assert service._projection(closure).measurement_request == current.measurement_request
+
+    detached_report = handoff.model_copy(
+        update={"report_ref": _ref("e", "scientist.voi_run_report")}
+    )
+    closure.ordinary_offer = SimpleNamespace(
+        measurement_handoff=detached_report,
+        supplier_ref=supplier_ref,
+        scope=scope,
+    )
+    withdrawn = service._projection(closure)
+
+    assert withdrawn.measurement_request is None
+    assert withdrawn.measurement_request_status == "review_required"
+    assert withdrawn.measurement_request_reason == "measurement_evidence_unverified"
+    assert withdrawn.measurement_action_readiness == "review_required"
+
+    closure.ordinary_offer = SimpleNamespace(
+        measurement_handoff=handoff,
+        supplier_ref=supplier_ref,
+        scope=scope,
+    )
+    deadline = current.measurement_request.request_deadline
+
+    FixedDateTime.now_value = deadline
+    expired = service._projection(closure)
+
+    assert expired.measurement_request is None
+    assert expired.measurement_request_status == "stale"
+    assert expired.measurement_request_reason == "measurement_deadline_elapsed"
+    assert expired.measurement_action_readiness == "blocked"

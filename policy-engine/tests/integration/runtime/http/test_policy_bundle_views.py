@@ -311,17 +311,18 @@ def test_four_private_readers_share_exact_bundle_with_distinct_statuses(editions
         )
     assert alternate.artifact_id == limited.packet.artifact_id
     assert _selection(alternate) != _selection(limited.packet)
-    for recipient, tenant, ref in (
-        ("expert", _TENANT, alternate),
-        ("expert", _FOREIGN, limited.packet),
-    ):
-        refused = client.get(
-            _artifact_url(ref, "/policy-view"),
-            params=_selection(ref),
-            headers=headers(recipient, tenant=tenant),
-        )
-        assert refused.status_code in {403, 404, 409}, refused.text
-        _expect_hidden(refused, EXPERT_ASSUMPTION, REVIEWER_CONSTRAINT)
+    for recipient in _ROLES:
+        for tenant, ref in (
+            (_TENANT, alternate),
+            (_FOREIGN, limited.packet),
+        ):
+            refused = client.get(
+                _artifact_url(ref, "/policy-view"),
+                params={**_selection(ref), "audience": "expert"},
+                headers=headers(recipient, tenant=tenant),
+            )
+            assert refused.status_code in {403, 404, 409}, refused.text
+            _expect_hidden(refused, EXPERT_ASSUMPTION, REVIEWER_CONSTRAINT)
 
 
 def test_queued_response_checks_current_recipient_before_releasing_bytes(

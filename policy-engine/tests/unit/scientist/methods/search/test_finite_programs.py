@@ -368,6 +368,87 @@ def test_cheap_score_does_not_turn_an_unrun_hidden_winner_into_a_loser() -> None
     assert run.stopping_reason == "joint_trial_limit"
 
 
+def test_exact_and_bounded_search_share_registry_and_mark_unseen_winner_open() -> None:
+    axes = (
+        FiniteProgramAxis(metric_id="coverage", unit="households", direction="maximize"),
+        FiniteProgramAxis(metric_id="cost", unit="USD", direction="minimize"),
+    )
+    model_ids = ("baseline", "capacity_shift")
+    outcome_values = {
+        "program-a": {
+            "baseline": {"coverage": 20.0, "cost": 10.0},
+            "capacity_shift": {"coverage": 18.0, "cost": 11.0},
+        },
+        "program-b": {
+            "baseline": {"coverage": 40.0, "cost": 12.0},
+            "capacity_shift": {"coverage": 37.0, "cost": 13.0},
+        },
+        "program-c": {
+            "baseline": {"coverage": 60.0, "cost": 14.0},
+            "capacity_shift": {"coverage": 57.0, "cost": 15.0},
+        },
+        "program-d": {
+            "baseline": {"coverage": 100.0, "cost": 4.0},
+            "capacity_shift": {"coverage": 91.0, "cost": 5.0},
+        },
+    }
+    candidates = tuple(
+        FiniteProgramCandidate(
+            candidate_id=candidate_id,
+            mechanism_id=f"mechanism:{candidate_id}",
+            cheap_score=float(4 - index),
+            effort_limit=1,
+        )
+        for index, candidate_id in enumerate(outcome_values)
+    )
+
+    def evaluate(candidate: FiniteProgramCandidate) -> FiniteProgramOutcome:
+        return FiniteProgramOutcome(
+            status="feasible",
+            joint_result_ref=_ref(130 + tuple(outcome_values).index(candidate.candidate_id)),
+            model_values=outcome_values[candidate.candidate_id],
+            work_units=1,
+        )
+
+    exact = run_finite_program_search(
+        candidates,
+        FiniteProgramBudget(joint_trials=4, work_units=4),
+        "approximation_first",
+        evaluate,
+    )
+    limited = run_finite_program_search(
+        candidates,
+        FiniteProgramBudget(joint_trials=3, work_units=3),
+        "approximation_first",
+        evaluate,
+    )
+
+    exact_frontier, exact_dominated = frontier_for_trials(axes, model_ids, exact.trials)
+    oracle_frontier, oracle_dominated = _independent_oracle(axes, model_ids, exact.trials)
+    limited_frontier, limited_dominated = frontier_for_trials(axes, model_ids, limited.trials)
+    assert exact_frontier == ("program-d",)
+    assert set(exact_frontier) == oracle_frontier
+    assert {candidate_id: set(owners) for candidate_id, owners in exact_dominated.items()} == (
+        oracle_dominated
+    )
+    assert set(exact_dominated) == {"program-a", "program-b", "program-c"}
+    assert set(limited_frontier) == {"program-a", "program-b", "program-c"}
+    assert limited_dominated == {}
+    unseen_winner = next(row for row in limited.trials if row.candidate_id == "program-d")
+    assert unseen_winner.status == "open"
+    assert unseen_winner.reasons == ("joint_trial_limit",)
+    assert limited.stopping_reason == "joint_trial_limit"
+    assert limited.scheduled == exact.scheduled[:3]
+    assert tuple(row.candidate_id for row in exact.trials) == tuple(
+        row.candidate_id for row in limited.trials
+    )
+
+    restored = type(limited).model_validate_json(limited.model_dump_json())
+    restored_frontier, _ = frontier_for_trials(axes, model_ids, restored.trials)
+    assert restored_frontier == limited_frontier
+    assert next(row for row in restored.trials if row.candidate_id == "program-d").status == "open"
+
+
 def test_work_limit_has_distinct_reason_when_trial_count_is_not_full() -> None:
     candidates = (
         FiniteProgramCandidate(

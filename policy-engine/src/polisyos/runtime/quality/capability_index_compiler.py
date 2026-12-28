@@ -75,6 +75,7 @@ CAPABILITY_INDEX_PROV = "capability_index_v1.prov.ttl"
 CAPABILITY_WHITE_SPACE_REPORT = "capability_white_space_report_v1.json"
 CAPABILITY_CONFLICT_REPORT = "capability_conflict_report_v1.json"
 _FIXTURE_SELECTION_SNAPSHOT_AT = "2026-05-25T00:00:00Z"
+_UNRESOLVED_LEGAL_GEOGRAPHY = "unresolved"
 _DATETIME_JSON_ADAPTER: TypeAdapter[datetime] = TypeAdapter(datetime)
 
 PHASE1_ARTIFACT_PROFILE_SCHEMA_VERSION = "policyos.capability_index.phase1_artifact_profile.v1"
@@ -1860,13 +1861,7 @@ def load_lex_capabilities(
                 modality=("lex_norm",),
                 evidence_mode="legal_threshold",
                 concept_spine_refs=(f"concept:{construct}",),
-                scope=CapabilityScope(
-                    geography=_optional_str(row.get("jurisdiction")) or "UA",
-                    time_start=_optional_str(row.get("effective_from")),
-                    time_end=_optional_str(row.get("effective_to")),
-                    entity_scope="legal_subject",
-                    jurisdiction=_optional_str(row.get("jurisdiction")) or "UA",
-                ),
+                scope=_legal_capability_scope_from_row(row),
                 identification_mode="legal_threshold",
                 trust_tier=_optional_str(row.get("trust_tier")) or "legal_kg_candidate",
                 quality_score=QualityScore(
@@ -1906,6 +1901,23 @@ def load_lex_capabilities(
             )
         )
     return tuple(capabilities)
+
+
+def _legal_capability_scope_from_row(row: Mapping[str, Any]) -> CapabilityScope:
+    """Preserve missing legal jurisdiction as unresolved, never as a country.
+
+    CapabilityScope currently requires a non-empty geography string. The
+    jurisdiction remains nullable, while geography uses a nonmatching sentinel
+    for an unresolved source value so it cannot satisfy a country-scoped query.
+    """
+    jurisdiction = _optional_str(row.get("jurisdiction"))
+    return CapabilityScope(
+        geography=jurisdiction or _UNRESOLVED_LEGAL_GEOGRAPHY,
+        time_start=_optional_str(row.get("effective_from")),
+        time_end=_optional_str(row.get("effective_to")),
+        entity_scope="legal_subject",
+        jurisdiction=jurisdiction,
+    )
 
 
 def _build_legal_norm_owner_truth(

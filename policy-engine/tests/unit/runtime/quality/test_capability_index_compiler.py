@@ -64,6 +64,17 @@ def test_legal_candidate_source_count_accepts_one_nonnegative_integer() -> None:
     assert compiler._legal_candidate_source_count_from_row((7,)) == 7
 
 
+def test_legal_capability_scope_preserves_unknown_jurisdiction() -> None:
+    """An unknown source jurisdiction stays unresolved, while an explicit one is retained."""
+    unknown = compiler._legal_capability_scope_from_row({"jurisdiction": None})
+    explicit = compiler._legal_capability_scope_from_row({"jurisdiction": "UA"})
+
+    assert unknown.jurisdiction is None
+    assert unknown.geography == "unresolved"
+    assert explicit.jurisdiction == "UA"
+    assert explicit.geography == "UA"
+
+
 def test_scholar_compiler_consumes_bound_layer_vintage_before_forwarding_confidence(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

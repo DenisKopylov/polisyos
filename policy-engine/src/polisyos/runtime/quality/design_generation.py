@@ -33,6 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from polisyos.common.producer_request import issue_producer_request_args as _issue_args
 from polisyos.common.serialization import extract_llm_json
 from polisyos.core.artifacts import ArtifactRef, artifact_ref_identity_key
+from polisyos.core.contracts import resolve_limit
 from polisyos.ir import LinkedIntervention, TrinityBundle
 from polisyos.ir.analytics.interventions import (
     InterventionContext,
@@ -5181,6 +5182,11 @@ def derive_lever_space_prompt_slice(
         LeverSpaceSliceEntry.model_validate(item)
         for item in _cap_lever_space_entries(entries, design_problem=design_problem)
     )
+    if not selected:
+        return LeverSpacePromptSlice(
+            status="unavailable",
+            failure_reason="owner_slice_budget_exhausted",
+        )
     selected_owner_refs = tuple(item for item in owner_refs if item)
     payload = _lever_space_prompt_slice_payload(
         design_problem_id=design_problem.design_problem_id,
@@ -5372,6 +5378,7 @@ def _with_lever_space_prompt_slice(
     payload = {
         "content_hash": lever_space_prompt_slice.content_hash,
         "non_constraining": True,
+        "catalog_coverage": "not_established",
         "entries": [
             _compact_slice_entry_payload(entry) for entry in lever_space_prompt_slice.entries
         ],
@@ -5523,8 +5530,36 @@ def _compact_parameter_facts(
             bounds[output_key] = value
     values = _string_values(raw_knob.get("values") or raw_knob.get("allowed_values"))
     if values:
-        bounds["allowed_values"] = values[:8]
+        value_limit = _lever_slice_limit(
+            "POLISYOS_GY_N4_LEVER_SLICE_MAX_VALUES", default=8, unit="values"
+        )
+        bounds["allowed_values"] = values[: value_limit if value_limit is not None else 0]
+        if value_limit is None:
+            bounds["allowed_values_limit_unavailable"] = True
+        if value_limit is None or len(values) > value_limit:
+            bounds["allowed_values_total"] = len(values)
+            bounds["allowed_values_complete"] = False
     return parameter_key, bounds, unit
+
+
+def _lever_slice_limit(name: str, *, default: int, unit: str) -> int | None:
+    """Resolve a deployment's prompt-slice limit without inventing capacity."""
+    raw = os.getenv(name)
+    if raw is None:
+        value = default
+    else:
+        try:
+            value = int(raw.strip())
+        except ValueError:
+            value = None
+        if value is not None and value < 0:
+            value = None
+    return resolve_limit(
+        operation="n4.lever_space_prompt_slice",
+        unit=unit,
+        constraints={"deployment": value},
+        profile_version="policyos.n4.lever-slice.v1",
+    ).effective
 
 
 def _cap_lever_space_entries(
@@ -5532,8 +5567,12 @@ def _cap_lever_space_entries(
     *,
     design_problem: DesignProblem,
 ) -> tuple[LeverSpaceSliceEntry, ...]:
-    top_k = max(1, min(_int_env("POLISYOS_GY_N4_LEVER_SLICE_TOP_K", 20), 20))
-    max_chars = max(800, _int_env("POLISYOS_GY_N4_LEVER_SLICE_MAX_CHARS", 3000))
+    top_k = _lever_slice_limit("POLISYOS_GY_N4_LEVER_SLICE_TOP_K", default=20, unit="entries")
+    max_chars = _lever_slice_limit(
+        "POLISYOS_GY_N4_LEVER_SLICE_MAX_CHARS", default=3000, unit="characters"
+    )
+    if top_k is None or max_chars is None or top_k == 0 or max_chars == 0:
+        return ()
     problem_tokens = _design_problem_filter_tokens(design_problem)
 
     def score(entry: LeverSpaceSliceEntry) -> tuple[int, str]:
@@ -5547,10 +5586,11 @@ def _cap_lever_space_entries(
         char_count = len(json.dumps(compact, sort_keys=True, separators=(",", ":")))
         if len(selected) >= top_k:
             break
-        if selected and running_chars + char_count > max_chars:
+        added_chars = char_count + int(bool(selected))
+        if running_chars + added_chars > max_chars:
             continue
         selected.append(entry)
-        running_chars += char_count
+        running_chars += added_chars
     return tuple(selected)
 
 

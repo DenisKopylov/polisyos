@@ -4006,7 +4006,7 @@ def _authority_payload(
     if isinstance(envelope, str | bytes):
         try:
             loaded = json.loads(envelope)
-        except (TypeError, json.JSONDecodeError):
+        except (TypeError, json.JSONDecodeError, UnicodeDecodeError):
             return {}
         return loaded if isinstance(loaded, Mapping) else {}
     if isinstance(envelope, Mapping):

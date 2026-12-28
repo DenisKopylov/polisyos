@@ -409,6 +409,114 @@ def test_run_coro_sync_times_out_instead_of_hanging() -> None:
     assert time.monotonic() - started < 0.5
 
 
+@pytest.mark.asyncio
+async def test_bridge_distinguishes_inner_timeout_from_a_worker_that_did_not_stop() -> None:
+    original = TimeoutError("upstream budget elapsed")
+
+    async def fail() -> None:
+        raise original
+
+    with pytest.raises(TimeoutError) as raised:
+        run_coro_sync(fail(), timeout_seconds=2)
+    assert raised.value is original
+
+
+@pytest.mark.asyncio
+async def test_bridge_refuses_late_result_even_if_coroutine_suppresses_cancellation() -> None:
+    cancelled = threading.Event()
+
+    async def suppress_cancel() -> str:
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            cancelled.set()
+        return "too late"
+
+    with pytest.raises(TimeoutError, match="did not complete within"):
+        run_coro_sync(suppress_cancel(), timeout_seconds=0.2)
+    assert cancelled.is_set()
+
+
+@pytest.mark.parametrize("seconds", [float("nan"), float("inf"), threading.TIMEOUT_MAX])
+def test_bridge_invalid_wait_bound_releases_only_fresh_coroutines(seconds: float) -> None:
+    fresh = asyncio.sleep(0)
+    with pytest.raises(ValueError, match="timeout_seconds"):
+        run_coro_sync(fresh, timeout_seconds=seconds)
+    assert inspect.getcoroutinestate(fresh) == inspect.CORO_CLOSED
+
+
+def test_invalid_wait_type_does_not_leak_an_unstarted_coroutine() -> None:
+    fresh = asyncio.sleep(0)
+    with pytest.raises(TypeError):
+        run_coro_sync(fresh, timeout_seconds=object())  # type: ignore[arg-type]
+    assert inspect.getcoroutinestate(fresh) == inspect.CORO_CLOSED
+
+
+def test_bridge_refuses_a_late_synchronous_value() -> None:
+    async def blocking() -> str:
+        time.sleep(0.05)
+        return "late"
+
+    with pytest.raises(TimeoutError, match="did not complete within"):
+        run_coro_sync(blocking(), timeout_seconds=0.01)
+
+
+@pytest.mark.asyncio
+async def test_bridge_queue_wait_reduces_execution_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    from polisyos.common import async_tools
+
+    executor = async_tools._SharedExecutor(max_workers=1, max_queued=1)
+    monkeypatch.setattr(async_tools, "_get_shared_executor", lambda: executor)
+    admitted = threading.Event()
+    occupied = threading.Event()
+    started = threading.Event()
+
+    def hold_worker() -> None:
+        occupied.set()
+        assert admitted.wait(timeout=5)
+        time.sleep(0.10)
+
+    async def queued() -> None:
+        started.set()
+
+    with executor:
+        blocker = executor.submit(hold_worker)
+        assert occupied.wait(timeout=5)
+        submit = executor.submit
+
+        def notify_after_submit(*args, **kwargs):
+            future = submit(*args, **kwargs)
+            admitted.set()
+            return future
+
+        monkeypatch.setattr(executor, "submit", notify_after_submit)
+        pending = queued()
+        with pytest.raises(TimeoutError, match="before execution"):
+            run_coro_sync(pending, timeout_seconds=0.03)
+        blocker.result(timeout=2)
+        assert not started.is_set()
+        assert inspect.getcoroutinestate(pending) == inspect.CORO_CLOSED
+
+
+def test_bridge_expired_queue_admission_does_not_start_pending_operation() -> None:
+    from polisyos.common import async_tools
+
+    observed: list[str] = []
+
+    async def operation() -> None:
+        observed.append("started")
+
+    pending = operation()
+    with pytest.raises(TimeoutError, match="before execution"):
+        async_tools._run_coro_in_fresh_loop(
+            pending,
+            timeout_seconds=1,
+            deadline=time.monotonic() - 1,
+        )
+    assert not observed
+    assert inspect.getcoroutinestate(pending) == inspect.CORO_CLOSED
+
+
 def test_run_blocking_async_keeps_event_loop_responsive() -> None:
     async def _exercise() -> bool:
         ticked = False

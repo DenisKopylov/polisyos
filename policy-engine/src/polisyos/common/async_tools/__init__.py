@@ -9,6 +9,7 @@ import contextvars
 import functools
 import hashlib
 import inspect as _inspect
+import math
 import os
 import sys
 import threading
@@ -773,8 +774,8 @@ def submit_shared_executor_cancellable[T](func: Callable[[], T], /) -> SharedExe
 
 def _normalize_timeout(timeout_seconds: float | None) -> float:
     timeout = _DEFAULT_TIMEOUT_SECONDS if timeout_seconds is None else float(timeout_seconds)
-    if timeout <= 0:
-        raise ValueError("timeout_seconds must be > 0")
+    if not math.isfinite(timeout) or not 0 < timeout <= threading.TIMEOUT_MAX - 1.0:
+        raise ValueError("timeout_seconds must be > 0, finite, and within the platform wait range")
     return timeout
 
 
@@ -782,14 +783,23 @@ async def _await_awaitable[T](awaitable: Awaitable[T]) -> T:
     return await awaitable
 
 
-def _run_coro_in_fresh_loop[T](coro: Awaitable[T], *, timeout_seconds: float) -> T:
+def _close_unstarted_coroutine(coro: object) -> None:
+    if _inspect.iscoroutine(coro) and _inspect.getcoroutinestate(coro) == _inspect.CORO_CREATED:
+        coro.close()
+
+
+def _run_coro_in_fresh_loop[T](coro: Awaitable[T], *, timeout_seconds: float, deadline: float) -> T:
     loop = asyncio.new_event_loop()
     task: asyncio.Task[T] | None = None
     try:
         asyncio.set_event_loop(loop)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            _close_unstarted_coroutine(coro)
+            raise TimeoutError("Coroutine deadline elapsed before execution")
         task = loop.create_task(_await_awaitable(coro))
         try:
-            return loop.run_until_complete(asyncio.wait_for(task, timeout=timeout_seconds))
+            result = loop.run_until_complete(asyncio.wait_for(task, timeout=remaining))
         except TimeoutError as exc:
             # Preserve inner timeout semantics from the coroutine itself, such as
             # shared-executor blocking-call timeouts raised by `run_blocking_async`.
@@ -799,6 +809,11 @@ def _run_coro_in_fresh_loop[T](coro: Awaitable[T], *, timeout_seconds: float) ->
                 task.cancel()
                 loop.run_until_complete(asyncio.gather(task, return_exceptions=True))
             raise TimeoutError(f"Coroutine did not complete within {timeout_seconds:.3f}s") from exc
+        # A non-yielding step or a coroutine which swallowed cancellation can
+        # return successfully after wait_for's deadline. Never admit a late result.
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"Coroutine did not complete within {timeout_seconds:.3f}s")
+        return result
     finally:
         pending = [
             pending_task for pending_task in asyncio.all_tasks(loop) if not pending_task.done()
@@ -812,8 +827,17 @@ def _run_coro_in_fresh_loop[T](coro: Awaitable[T], *, timeout_seconds: float) ->
 
 
 def run_coro_sync[T](coro: Awaitable[T], *, timeout_seconds: float | None = None) -> T:
-    """Run a coroutine from sync code with bounded timeout and cleanup semantics."""
-    timeout = _normalize_timeout(timeout_seconds)
+    """Apply one deadline across queueing and execution with cooperative cancellation.
+
+    The cleanup grace period cannot authorize late results. A running synchronous
+    step may still need to drain after the caller has stopped waiting.
+    """
+    try:
+        timeout = _normalize_timeout(timeout_seconds)
+    except (TypeError, ValueError, OverflowError):
+        _close_unstarted_coroutine(coro)
+        raise
+    deadline = time.monotonic() + timeout
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
@@ -825,6 +849,7 @@ def run_coro_sync[T](coro: Awaitable[T], *, timeout_seconds: float | None = None
             _run_coro_in_fresh_loop,
             coro,
             timeout_seconds=timeout,
+            deadline=deadline,
         )
         try:
             future = _get_shared_executor().submit(context.run, call)
@@ -832,21 +857,22 @@ def run_coro_sync[T](coro: Awaitable[T], *, timeout_seconds: float | None = None
             # These typed refusals occur before the shared executor takes
             # ownership. Close only an unstarted coroutine owned by this call;
             # Tasks, Futures and already-suspended work retain their owners.
-            if (
-                _inspect.iscoroutine(coro)
-                and _inspect.getcoroutinestate(coro) == _inspect.CORO_CREATED
-            ):
-                coro.close()
+            _close_unstarted_coroutine(coro)
             raise
         try:
-            return future.result(timeout=timeout + 1.0)
+            return future.result(timeout=max(0.0, deadline - time.monotonic()) + 1.0)
         except concurrent.futures.TimeoutError as exc:
-            future.cancel()
+            # TimeoutError is also a valid exception from the coroutine. Only
+            # the waiter's own expiry is evidence of an undrained worker.
+            if future.done() and not future.cancelled() and future.exception() is exc:
+                raise
+            if future.cancel():
+                _close_unstarted_coroutine(coro)
             raise TimeoutError(
                 f"Coroutine worker did not stop cleanly within {timeout + 1.0:.3f}s"
             ) from exc
 
-    return _run_coro_in_fresh_loop(coro, timeout_seconds=timeout)
+    return _run_coro_in_fresh_loop(coro, timeout_seconds=timeout, deadline=deadline)
 
 
 SHARED_EXECUTOR_CALL_EVENT_NAME = "polisyos.common.shared_executor_call"

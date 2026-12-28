@@ -77,7 +77,7 @@ export function BureaucraticDraftEditor({
       JSON.stringify([
         sourceRef ? evidenceArtifactRefKey(sourceRef) : null,
         request.genre,
-        request.jurisdiction ?? "ua",
+        request.jurisdiction ?? "unselected",
         request.templateVersion ?? rendered.document.template.version,
         language,
         request.temporalScope ?? null,
@@ -132,6 +132,7 @@ export function BureaucraticDraftEditor({
     reader.permissions?.includes("artifacts.render"),
   );
   const mayEdit = Boolean(
+    request.jurisdiction === "ua" &&
     exactSourceSelected &&
     hasEditPermission &&
     editablePath &&
@@ -146,7 +147,7 @@ export function BureaucraticDraftEditor({
   const saveOperationKey = JSON.stringify([
     sourceRef ? evidenceArtifactRefKey(sourceRef) : null,
     request.genre,
-    request.jurisdiction ?? "ua",
+    request.jurisdiction ?? "unselected",
     request.templateVersion ?? rendered.document.template.version,
     request.temporalScope ?? null,
     request.trustView ?? false,
@@ -204,7 +205,15 @@ export function BureaucraticDraftEditor({
   }
 
   async function saveVersion() {
-    if (!canSave || !sourceRef || !reader || !editablePath) return;
+    if (
+      !canSave ||
+      request.jurisdiction !== "ua" ||
+      !sourceRef ||
+      !reader ||
+      !editablePath
+    ) {
+      return;
+    }
     const authoredAt =
       authoredAtState?.operationKey === saveOperationKey
         ? authoredAtState.authoredAt

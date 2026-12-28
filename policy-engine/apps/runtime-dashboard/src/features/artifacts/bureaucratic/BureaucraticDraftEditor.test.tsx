@@ -7,6 +7,7 @@ import type {
   BureaucraticDraftVersion,
   BureaucraticRenderResponse,
 } from "@/api/validators";
+import type { BureaucraticRenderRequest } from "@/api/hooks/useBureaucraticRender";
 
 const {
   exportCapturedResponseBytesMock,
@@ -65,7 +66,7 @@ const reader = {
   permissions: ["artifacts.render"],
 };
 
-const request = {
+const request: BureaucraticRenderRequest = {
   genre: "postanova_kmu" as const,
   jurisdiction: "ua",
   templateVersion: "1.0.0",

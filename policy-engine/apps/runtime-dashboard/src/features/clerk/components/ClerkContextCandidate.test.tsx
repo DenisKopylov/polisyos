@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { expect, it, vi } from "vitest";
@@ -242,6 +242,12 @@ it("reads an exact artifact by GET and exposes producer, binding, and billing au
     status: "candidate_unverified",
     explanation: "Candidate text",
     context_sha256: "sha256:" + "5".repeat(64),
+    completion: {
+      finish_reason: "stop",
+      empty: false,
+      max_completion_tokens: 384,
+      ceiling: "below",
+    },
     citations: [],
     omissions: [],
     authoritative_for: [],
@@ -279,6 +285,13 @@ it("reads an exact artifact by GET and exposes producer, binding, and billing au
   renderAuthorizedCandidate(`/?${query}`);
   const user = userEvent.setup();
   expect(await screen.findByText("Unverified model candidate")).toBeVisible();
+  const completion = screen.getByRole("region", {
+    name: "Provider completion observation",
+  });
+  expect(within(completion).getByText("Completed normally")).toBeVisible();
+  expect(within(completion).getByText("No")).toBeVisible();
+  expect(within(completion).getByText("Below requested limit")).toBeVisible();
+  expect(within(completion).getByText("384")).toBeVisible();
   await user.click(screen.getByText("Model attempt and context version"));
   expect(await screen.findByText("Operation binding")).toBeVisible();
   expect(screen.getByText("Producer event")).toBeVisible();
@@ -292,6 +305,44 @@ it("reads an exact artifact by GET and exposes producer, binding, and billing au
   expect(requests[0]?.searchParams.get("manifest_profile_sha256")).toBe(
     ref.manifest_profile_sha256,
   );
+});
+
+it("shows completion observations for blocked responses without exposing their answer", async () => {
+  const blockedWithCompletion = {
+    status: "blocked",
+    reason: "model_candidate_response_incomplete",
+    explanation: "This partial model answer must remain hidden",
+    citations: [],
+    omissions: [],
+    authoritative_for: [],
+    completion: {
+      finish_reason: "length",
+      empty: false,
+      max_completion_tokens: 384,
+      ceiling: "at",
+    },
+  } satisfies components["schemas"]["ContextCandidateReading"];
+  server.use(
+    http.get(requestPath, () => HttpResponse.json(blockedWithCompletion)),
+  );
+  const query = new URLSearchParams({
+    candidateCase: "training-case",
+    candidate: ref.artifact_id,
+    candidateProfile: ref.manifest_profile_sha256,
+  });
+  renderAuthorizedCandidate(`/?${query}`);
+
+  expect(await screen.findByText("Candidate blocked")).toBeVisible();
+  const completion = screen.getByRole("region", {
+    name: "Provider completion observation",
+  });
+  expect(
+    within(completion).getByText("Stopped at the length limit"),
+  ).toBeVisible();
+  expect(within(completion).getByText("At requested limit")).toBeVisible();
+  expect(
+    screen.queryByText(blockedWithCompletion.explanation),
+  ).not.toBeInTheDocument();
 });
 
 const liveWitness = process.env.POLISYOS_L04_CONTEXT_WITNESS;

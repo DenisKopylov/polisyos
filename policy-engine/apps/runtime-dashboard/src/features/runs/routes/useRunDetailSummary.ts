@@ -174,9 +174,10 @@ export function useRunDetailSummary(
     },
   );
   const decisionArtifact = decisionArtifactQuery.data?.artifact ?? null;
-  const decisionView = parseDecisionCardPayload(
-    resolveArtifactPreviewPayload(decisionArtifact),
-  );
+  const decisionArtifactPreviewTruncated = Boolean(decisionArtifact?.truncated);
+  const decisionView = decisionArtifactPreviewTruncated
+    ? null
+    : parseDecisionCardPayload(resolveArtifactPreviewPayload(decisionArtifact));
 
   const blockerCount = governanceBlockerProjection.blockerCount;
   const selectedNeed = findRunEvidenceNeed(
@@ -239,6 +240,7 @@ export function useRunDetailSummary(
     coreRunId,
     decisionArtifact,
     decisionArtifactQuery,
+    decisionArtifactPreviewTruncated,
     decisionHeadline,
     decisionScore,
     decisionScoreStyle,

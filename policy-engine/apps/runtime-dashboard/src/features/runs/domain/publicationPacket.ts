@@ -651,7 +651,7 @@ function buildDeterministicExplanations(input: {
           quantity: fallbackQuantity,
         },
       ];
-  return metrics.slice(0, 4).map(({ metric, quantity }, index) => {
+  return metrics.map(({ metric, quantity }, index) => {
     const hasInterval = metric.ciLower !== null && metric.ciUpper !== null;
     const intervalShare = hasInterval ? 0.25 : 0.1;
     const provenanceShare = input.evidenceContext?.evidenceBundleRef
@@ -726,7 +726,7 @@ function buildComprehensionDescriptors(input: {
       freshness: input.decision.generatedAt ?? FALLBACK_GENERATED_AT,
       id: "phase35.publicViewer",
       intent:
-        "Presents only signed public packet data; no privileged API context is required.",
+        "Provides a read-only public packet preview without privileged API context; this projection does not assert a signature or establish publication authority.",
       label: "Public viewer",
       provenance: input.decision.runId,
     },

@@ -101,8 +101,54 @@ describe("BureaucraticArtifactView", () => {
     setAuthAccessToken(null);
   });
 
-  it("renders genre picker, watermark, quantity and AST/export validation", () => {
+  async function selectUkraine(user = userEvent.setup()) {
+    await user.selectOptions(
+      screen.getByRole("combobox", {
+        name: /jurisdiction|юрисдикц/i,
+      }),
+      "ua",
+    );
+    return user;
+  }
+
+  it("requires a jurisdiction choice before rendering a new document", async () => {
     render(<BureaucraticArtifactView artifactId="sha256:abc" />);
+
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Select a jurisdiction to generate a document.",
+    );
+    expect(screen.queryByRole("article")).not.toBeInTheDocument();
+    expect(useBureaucraticRenderMock).toHaveBeenLastCalledWith("sha256:abc", {
+      genre: "postanova_kmu",
+      jurisdiction: null,
+      language: "uk",
+      temporalScope: {
+        txAt: "2026-02-11T12:05:00Z",
+        validAt: "2026-02-11T12:00:00Z",
+      },
+      trustView: false,
+    });
+
+    await selectUkraine();
+    expect(useBureaucraticRenderMock).toHaveBeenLastCalledWith("sha256:abc", {
+      genre: "postanova_kmu",
+      jurisdiction: "ua",
+      language: "uk",
+      temporalScope: {
+        txAt: "2026-02-11T12:05:00Z",
+        validAt: "2026-02-11T12:00:00Z",
+      },
+      trustView: false,
+    });
+    expect(screen.getByRole("article")).toBeInTheDocument();
+    expect(
+      screen.getByRole("combobox", { name: /jurisdiction|юрисдикц/i }),
+    ).toHaveValue("ua");
+  });
+
+  it("renders genre picker, watermark, quantity and AST/export validation", async () => {
+    render(<BureaucraticArtifactView artifactId="sha256:abc" />);
+    await selectUkraine();
 
     expect(
       screen.getByText("Native bureaucratic rendering"),
@@ -144,7 +190,7 @@ describe("BureaucraticArtifactView", () => {
     });
   });
 
-  it("renders selected decision quantity and scope without a source Epoch", () => {
+  it("renders selected decision quantity and scope without a source Epoch", async () => {
     const { temporal_semantics: _sourceEpoch, ...document } =
       fixtureDocument("postanova_kmu");
     const selectedResponse = bureaucraticRenderSchema.parse({
@@ -172,6 +218,7 @@ describe("BureaucraticArtifactView", () => {
       isLoading: false,
     });
     render(<BureaucraticArtifactView artifactId="sha256:abc" />);
+    await selectUkraine();
 
     const documentView = screen.getByRole("article", {
       name: "Постанова КМУ: Test document",
@@ -205,7 +252,7 @@ describe("BureaucraticArtifactView", () => {
     ).toBeVisible();
   });
 
-  it("keeps malformed valid time unknown while rendering a selected transaction time", () => {
+  it("keeps malformed valid time unknown while rendering a selected transaction time", async () => {
     const txAt = "2026-02-11T12:05:00Z";
     useMaybeTemporalCursorMock.mockReturnValue({ effectiveScope: { txAt } });
     const response = bureaucraticRenderSchema.parse({
@@ -221,6 +268,7 @@ describe("BureaucraticArtifactView", () => {
     useBureaucraticRenderMock.mockReturnValue({ data: response });
 
     render(<BureaucraticArtifactView artifactId="sha256:abc" />);
+    await selectUkraine();
 
     const draft = within(
       screen.getByRole("article", {
@@ -322,6 +370,7 @@ describe("BureaucraticArtifactView", () => {
 
     const user = userEvent.setup();
     render(<BureaucraticArtifactView artifactRef={artifactRef} />);
+    await selectUkraine(user);
     await user.click(screen.getByRole("radio", { name: /Draft law/ }));
     await user.click(
       screen.getByLabelText("Include source references appendix"),
@@ -391,6 +440,7 @@ describe("BureaucraticArtifactView", () => {
   it("preserves packet content while switching genre and trust view", async () => {
     const user = userEvent.setup();
     render(<BureaucraticArtifactView artifactId="sha256:abc" />);
+    await selectUkraine(user);
 
     await user.click(screen.getByRole("radio", { name: /Draft law/ }));
     const trustView = screen.getByLabelText(
@@ -411,9 +461,10 @@ describe("BureaucraticArtifactView", () => {
     });
   });
 
-  it("uses the interface locale for genre controls independently of the document", () => {
+  it("uses the interface locale for genre controls independently of the document", async () => {
     window.localStorage.setItem(LOCALE_STORAGE_KEY, "uk");
     render(<BureaucraticArtifactView artifactId="sha256:abc" />);
+    await selectUkraine();
 
     expect(screen.getByRole("radio", { name: /Законопроєкт/ })).toBeVisible();
     expect(screen.getByRole("button", { name: "Друк" })).toBeEnabled();
@@ -424,6 +475,7 @@ describe("BureaucraticArtifactView", () => {
 
   it("passes the same checked HTML to browser printing and download", async () => {
     render(<BureaucraticArtifactView artifactId="sha256:abc" />);
+    await selectUkraine();
 
     expect(screen.getByRole("button", { name: "Print" })).toBeEnabled();
     expect(
@@ -487,6 +539,7 @@ describe("BureaucraticArtifactView", () => {
       isLoading: false,
     });
     render(<BureaucraticArtifactView artifactRef={ref} />);
+    await selectUkraine(user);
 
     await user.click(
       screen.getByRole("button", { name: "Download editable DOCX" }),
@@ -553,6 +606,7 @@ describe("BureaucraticArtifactView", () => {
       .mockReturnValueOnce(lateResponse);
     const user = userEvent.setup();
     render(<BureaucraticArtifactView artifactRef={ref} />);
+    await selectUkraine(user);
 
     await user.click(screen.getByRole("button", { name: "Print" }));
     await waitFor(() =>
@@ -610,6 +664,7 @@ describe("BureaucraticArtifactView", () => {
 
     const user = userEvent.setup();
     render(<BureaucraticArtifactView artifactRef={artifactRef} />);
+    await selectUkraine(user);
     await user.click(screen.getByRole("button", { name: "Download HTML" }));
 
     const [filename, bytes, mediaType] =
@@ -637,7 +692,7 @@ describe("BureaucraticArtifactView", () => {
     expect(printBureaucraticHtmlMock).toHaveBeenCalledExactlyOnceWith(html);
   });
 
-  it("disables print and download for a structurally invalid document", () => {
+  it("disables print and download for a structurally invalid document", async () => {
     const fixture = { ...fixtureDocument("postanova_kmu"), title: "" };
     useBureaucraticRenderMock.mockReturnValue({
       data: { document: fixture },
@@ -645,6 +700,7 @@ describe("BureaucraticArtifactView", () => {
       isLoading: false,
     });
     render(<BureaucraticArtifactView artifactId="sha256:abc" />);
+    await selectUkraine();
 
     expect(screen.getByRole("button", { name: "Print" })).toBeDisabled();
     expect(
@@ -652,7 +708,7 @@ describe("BureaucraticArtifactView", () => {
     ).toBeDisabled();
   });
 
-  it("forwards the selected full artifact ref to the render query", () => {
+  it("forwards the selected full artifact ref to the render query", async () => {
     const artifactRef = {
       artifact_id: "sha256:abc",
       kind: "decision_packet",
@@ -660,6 +716,7 @@ describe("BureaucraticArtifactView", () => {
       manifest_profile_sha256: `sha256:${"a".repeat(64)}`,
     };
     render(<BureaucraticArtifactView artifactRef={artifactRef} />);
+    await selectUkraine();
 
     expect(useBureaucraticRenderMock).toHaveBeenCalledWith(artifactRef, {
       genre: "postanova_kmu",

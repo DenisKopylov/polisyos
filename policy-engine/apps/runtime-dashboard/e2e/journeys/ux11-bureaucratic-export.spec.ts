@@ -91,6 +91,7 @@ test("selected draft HTML carries the actual render profile and temporal scope",
   await expect(page.getByTestId("artifact-reference-selection")).toContainText(
     evidenceArtifactRefKey(selectedRef),
   );
+  await page.getByLabel("Document jurisdiction").selectOption("ua");
 
   const renderResponse = await renderResponsePromise;
   expect(renderResponse.status()).toBe(200);

@@ -2,12 +2,14 @@ import { startTransition, useEffect, useMemo, useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 
 import { useRuns } from "@/api/hooks/useRuns";
+import { isRuntimeApiRequestError } from "@/api/http";
 import { PrefetchLink } from "@/app/routes/PrefetchLink";
 import { useTelemetryReadyMark } from "@/app/providers/TelemetryProvider";
 import { buildEvidenceHref } from "@/features/evidence";
 import { useEpochStaleness } from "@/features/runs/api/useEpochStaleness";
 import { epochSemanticsFromProjection } from "@/features/runs/components/EpochStalenessView";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import { RUNS_DEFAULT_LIMIT } from "@/shared/lib/constants";
 import { formatDate, formatDuration } from "@/shared/lib/utils";
 import {
   buildRunDeckHref,
@@ -127,7 +129,7 @@ export default function RunsList() {
 
   const runsFilters = useMemo(
     () => ({
-      limit: 50,
+      limit: RUNS_DEFAULT_LIMIT,
       cursor: cursor || undefined,
       q: query.trim() || undefined,
       status: status || undefined,
@@ -260,6 +262,7 @@ export default function RunsList() {
       export_scope: "current_page",
       exported_row_count: displayedRuns.length,
       page_cursor: page?.cursor ?? null,
+      page_limit: page?.limit ?? null,
       page_total: page?.total ?? null,
       has_next_page: Boolean(page?.next_cursor),
       applied_filters: {
@@ -516,6 +519,17 @@ export default function RunsList() {
     startTransition(() => setSearchParams(new URLSearchParams()));
   }
 
+  function restartFromFirstPage() {
+    resetCursorTrail();
+    updateParams({
+      status,
+      from,
+      to,
+      q: query,
+      cursor: null,
+    });
+  }
+
   function goNext() {
     const nextCursor = runsQuery.data?.page.next_cursor;
     if (!nextCursor) {
@@ -747,7 +761,43 @@ export default function RunsList() {
 
       <AsyncSection
         query={runsQuery}
-        renderError={renderApiErrorAlert}
+        renderError={(presentation) => {
+          const isExpiredCursor =
+            isRuntimeApiRequestError(presentation.error) &&
+            presentation.error.status === 409 &&
+            presentation.error.code === "run_list_cursor_expired";
+          const isInvalidCursor =
+            isRuntimeApiRequestError(presentation.error) &&
+            presentation.error.status === 400 &&
+            presentation.error.code === "run_list_cursor_invalid";
+          if (!isExpiredCursor && !isInvalidCursor) {
+            return renderApiErrorAlert(presentation);
+          }
+
+          return (
+            <div className="space-y-3">
+              {renderApiErrorAlert(presentation)}
+              <p
+                className="text-muted text-sm"
+                data-testid="runs-cursor-recovery"
+                role="status"
+              >
+                {t(
+                  isExpiredCursor
+                    ? "pages.runs.cursorExpiredBody"
+                    : "pages.runs.cursorInvalidBody",
+                )}
+              </p>
+              <Button
+                type="button"
+                onClick={restartFromFirstPage}
+                variant="secondary"
+              >
+                {t("pages.runs.restartFromFirstPage")}
+              </Button>
+            </div>
+          );
+        }}
         loading={<PanelSkeleton rows={6} />}
         errorTitle={t("pages.runs.loadError")}
         empty={displayedRuns.length === 0}
@@ -779,6 +829,15 @@ export default function RunsList() {
                   : t("pages.runs.pageCount", {
                       count: runsQuery.data?.page.count ?? 0,
                     })}
+              </p>
+              <p className="mt-1" data-testid="runs-page-scope" role="status">
+                {t("pages.runs.pageScope", {
+                  count: runsQuery.data?.page.count ?? 0,
+                  limit: runsQuery.data?.page.limit ?? 0,
+                })}{" "}
+                {runsQuery.data?.page.next_cursor
+                  ? t("pages.runs.pageContinuationAvailable")
+                  : t("pages.runs.pageContinuationMissing")}
               </p>
               {activeRunId ? (
                 <p className="mt-1 font-mono text-xs">{activeRunId}</p>

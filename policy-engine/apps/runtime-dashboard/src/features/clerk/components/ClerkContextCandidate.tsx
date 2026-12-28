@@ -517,6 +517,56 @@ function CandidatePanel({
               <code>{reading.reason}</code>
             </p>
           )}
+          {reading.completion && (
+            <section
+              aria-label={t("clerk.contextCandidate.completionObservation")}
+              className="border-border rounded-md border p-3 text-sm"
+            >
+              <h4 className="font-semibold">
+                {t("clerk.contextCandidate.completionObservation")}
+              </h4>
+              <dl className="mt-2 grid gap-2 sm:grid-cols-2">
+                <div>
+                  <dt className="text-muted-foreground">
+                    {t("clerk.contextCandidate.finishReason")}
+                  </dt>
+                  <dd>
+                    {t(
+                      `clerk.contextCandidate.finishReasons.${reading.completion.finish_reason}`,
+                    )}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">
+                    {t("clerk.contextCandidate.emptyResponse")}
+                  </dt>
+                  <dd>
+                    {t(
+                      reading.completion.empty
+                        ? "clerk.contextCandidate.yes"
+                        : "clerk.contextCandidate.no",
+                    )}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">
+                    {t("clerk.contextCandidate.reportedUsageVsLimit")}
+                  </dt>
+                  <dd>
+                    {t(
+                      `clerk.contextCandidate.completionRelation.${reading.completion.ceiling}`,
+                    )}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">
+                    {t("clerk.contextCandidate.requestedCompletionLimit")}
+                  </dt>
+                  <dd>{reading.completion.max_completion_tokens}</dd>
+                </div>
+              </dl>
+            </section>
+          )}
           {visible && reading.explanation && (
             <AuthoredText
               author="drafter"

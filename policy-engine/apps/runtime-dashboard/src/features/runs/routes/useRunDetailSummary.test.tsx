@@ -293,6 +293,47 @@ describe("useRunDetailSummary", () => {
     expect(result.current.governanceBlockerProjection.state).toBe("blocked");
   });
 
+  it("does not parse a truncated decision artifact as a complete run summary", () => {
+    const ref = {
+      artifact_id: "decision-card",
+      kind: "scientist.decision_packet",
+      media_type: "application/json",
+    };
+    useRunDetailsMock.mockReturnValue({
+      data: { run: { run_id: "core-run", source_kind: "core_run" } },
+      error: null,
+      isError: false,
+      isLoading: false,
+    });
+    useRunAgentsMock.mockReturnValue({
+      data: { pipeline: { decision_packet_ref: ref } },
+      error: null,
+      isError: false,
+      isLoading: false,
+    });
+    useArtifactContentMock.mockReturnValue({
+      data: {
+        artifact: {
+          ...ref,
+          max_bytes: 256 * 1024,
+          mode: "json",
+          preview: { verdict: "APPROVE" },
+          size_bytes: 512 * 1024,
+          truncated: true,
+        },
+      },
+      error: null,
+      isError: false,
+      isLoading: false,
+    });
+
+    const { result } = renderHook(() => useRunDetailSummary("core-run", t));
+
+    expect(result.current.decisionArtifactPreviewTruncated).toBe(true);
+    expect(result.current.decisionView).toBeNull();
+    expect(parseDecisionCardPayloadMock).not.toHaveBeenCalled();
+  });
+
   it("keeps the summary in bootstrap mode while run details are still unavailable", () => {
     useRunDetailsMock.mockReturnValue({
       data: undefined,

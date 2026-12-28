@@ -27,6 +27,7 @@ test("saved bureaucratic edits reopen by exact ref and respect source export aut
     `/artifacts/${selectedRef.artifact_id}?tab=bureaucratic&artifactRefKey=${encodeURIComponent(evidenceArtifactRefKey(selectedRef))}`,
   );
   await waitForDashboardSurface(page, "artifact");
+  await page.getByLabel("Document jurisdiction").selectOption("ua");
   const rendered = await renderResponsePromise;
   expect(rendered.status()).toBe(200);
   const initialRender = record(await rendered.json(), "initial render");
@@ -202,6 +203,7 @@ test("stale saved source is visible and cannot be edited or exported as current"
     `/artifacts/${selectedRef.artifact_id}?tab=bureaucratic&artifactRefKey=${encodeURIComponent(evidenceArtifactRefKey(selectedRef))}`,
   );
   await waitForDashboardSurface(page, "artifact");
+  await page.getByLabel("Document jurisdiction").selectOption("ua");
   const editor = page.getByRole("region", { name: "Edit permitted text" });
   const field = editor.getByRole("textbox", { name: "Editable text" });
   await field.fill("Draft with a source that becomes stale.");

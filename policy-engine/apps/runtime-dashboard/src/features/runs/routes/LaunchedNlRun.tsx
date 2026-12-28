@@ -4,11 +4,18 @@ import { Link } from "react-router-dom";
 import { Card } from "@polisyos/atlas-ui";
 
 import { controlPreAdmissionRecoveryRepository } from "@/api/controlPreAdmissionRecovery";
+import { useVerifiedControlScope } from "@/api/controlOperationIdentity";
 import { fetchControlPreAdmissionAttemptStatus } from "@/api/hooks/useControlPreAdmissionAttemptStatus";
 import { queryKeys } from "@/api/queryKeys";
 import { useControlJobStatus } from "@/api/hooks/useControlJobStatus";
-import { useControlPreAdmissionRecovery } from "@/api/hooks/useControlPreAdmissionRecovery";
-import { readAuthSessionGeneration } from "@/app/auth/authSession";
+import {
+  useControlPreAdmissionRecovery,
+  verifiedRecoveryScopeForRequest,
+} from "@/api/hooks/useControlPreAdmissionRecovery";
+import {
+  captureAuthSessionGuard,
+  readAuthSessionGeneration,
+} from "@/app/auth/authSession";
 import { useMaybeAuthz } from "@/app/authz/AuthzProvider";
 import {
   matchedNlJob,
@@ -63,6 +70,7 @@ export function LaunchedNlRun({
 }) {
   const { t, label } = useI18n();
   const authz = useMaybeAuthz();
+  const verifiedScope = useVerifiedControlScope();
   const cursor = useMaybeTemporalCursor();
   const scope =
     authz?.status === "ready" &&
@@ -73,9 +81,7 @@ export function LaunchedNlRun({
     !hasTemporalScope(cursor?.effectiveScope)
       ? nlJobScope(authz)
       : null;
-  const owner = scope
-    ? { tenantId: scope.tenantId, cellId: scope.cellId, userId: scope.userId }
-    : null;
+  const owner = verifiedRecoveryScopeForRequest(scope, verifiedScope);
   const recovery = useControlPreAdmissionRecovery(owner);
   const attempt = scopedAttempt(recovery.data, recovery.error, scope);
   const current =
@@ -102,13 +108,16 @@ export function LaunchedNlRun({
     queryKey: [
       ...queryKeys.controlPreAdmissionAttempt(attemptId ?? ""),
       "displaced",
-      displaced ? { scope, revision, expectedJobId, runId } : null,
+      displaced ? { scope: owner, revision, expectedJobId, runId } : null,
     ],
     enabled: displaced,
     queryFn: async ({ signal }) => {
       if (!owner || !scope || !attemptId || !expectedJobId) return false;
+      if (scope.sessionGeneration !== readAuthSessionGeneration()) return false;
+      const requireCurrentSession = captureAuthSessionGuard();
       const response = await fetchControlPreAdmissionAttemptStatus(attemptId);
       signal.throwIfAborted();
+      requireCurrentSession();
       if (!response) return false;
       await controlPreAdmissionRecoveryRepository.verifyAdmitted(
         owner,
@@ -120,6 +129,7 @@ export function LaunchedNlRun({
         },
       );
       signal.throwIfAborted();
+      requireCurrentSession();
       return readAuthSessionGeneration() === scope.sessionGeneration;
     },
     staleTime: 0,

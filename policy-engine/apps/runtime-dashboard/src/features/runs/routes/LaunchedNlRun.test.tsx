@@ -10,22 +10,32 @@ import { runtimeApiClient } from "@/api/client";
 import { queryKeys } from "@/api/queryKeys";
 import { LaunchedNlRun, launchedJobId } from "./LaunchedNlRun";
 
-const { identity, recovery, cursor, historyRead, verifyAdmitted } = vi.hoisted(
-  () => ({
-    identity: vi.fn(),
-    recovery: vi.fn(),
-    cursor: vi.fn(),
-    historyRead: vi.fn(),
-    verifyAdmitted: vi.fn(),
-  }),
-);
+const {
+  identity,
+  recovery,
+  cursor,
+  historyRead,
+  verifyAdmitted,
+  verifiedControlScope,
+} = vi.hoisted(() => ({
+  identity: vi.fn(),
+  recovery: vi.fn(),
+  cursor: vi.fn(),
+  historyRead: vi.fn(),
+  verifyAdmitted: vi.fn(),
+  verifiedControlScope: vi.fn(),
+}));
 vi.mock("@/app/providers/FeatureFlagProvider", () => ({
   useFeatureFlags: () => ({ flags: { enableRunsWorkspace: true } }),
 }));
 vi.mock("@/app/auth/authSession", () => ({
+  captureAuthSessionGuard: () => vi.fn(),
   readAuthSessionGeneration: () => 8,
 }));
 vi.mock("@/app/authz/AuthzProvider", () => ({ useMaybeAuthz: identity }));
+vi.mock("@/api/controlOperationIdentity", () => ({
+  useVerifiedControlScope: verifiedControlScope,
+}));
 vi.mock("@/shared/ui/temporal/TemporalRuntimeBridge", () => ({
   useMaybeTemporalCursor: cursor,
 }));
@@ -37,6 +47,29 @@ vi.mock("@/shared/i18n/LocaleProvider", () => ({
 }));
 vi.mock("@/api/hooks/useControlPreAdmissionRecovery", () => ({
   useControlPreAdmissionRecovery: recovery,
+  verifiedRecoveryScopeForRequest: (
+    requested: {
+      tenantId: string;
+      cellId: string;
+      userId: string;
+      controlActorRef?: string;
+    } | null,
+    verified: {
+      tenantId: string;
+      cellId: string;
+      userId: string;
+      controlActorRef: string;
+    } | null,
+  ) =>
+    requested &&
+    verified &&
+    requested.tenantId === verified.tenantId &&
+    requested.cellId === verified.cellId &&
+    requested.userId === verified.userId &&
+    (requested.controlActorRef === undefined ||
+      requested.controlActorRef === verified.controlActorRef)
+      ? verified
+      : null,
 }));
 vi.mock("@/api/hooks/useControlPreAdmissionAttemptStatus", () => ({
   fetchControlPreAdmissionAttemptStatus: historyRead,
@@ -47,6 +80,8 @@ vi.mock("@/api/controlPreAdmissionRecovery", () => ({
 vi.mock("@/api/client", () => ({ runtimeApiClient: { GET: vi.fn() } }));
 
 const scope = { tenantId: "t", cellId: "c", userId: "u", sessionGeneration: 8 };
+const controlActorRef = "sha256:" + "1".repeat(64);
+const owner = { tenantId: "t", cellId: "c", userId: "u", controlActorRef };
 const verified = {
   status: "ready",
   decision: { kind: "verified" },
@@ -56,6 +91,7 @@ const verified = {
     cell_id: "c",
     user_id: "u",
     auth_session_revision: "session-8",
+    control_actor_ref: controlActorRef,
   },
   sessionGeneration: 8,
 };
@@ -106,6 +142,7 @@ beforeEach(() => {
   });
   cursor.mockReturnValue(null);
   identity.mockReturnValue(verified);
+  verifiedControlScope.mockReturnValue(owner);
   recovery.mockReturnValue(receipt);
   get.mockReset();
   historyRead.mockReset().mockResolvedValue(attempt);
@@ -287,7 +324,9 @@ it.each([
   "wrong actor",
   "absent",
   "same record",
+  "same subject, another issuer",
   "missing pointer",
+  "missing issuer proof",
   "new session",
   "malformed",
   "changed route",
@@ -309,6 +348,19 @@ it.each([
     });
     if (condition === "wrong actor")
       verifyAdmitted.mockRejectedValueOnce(new Error("actor mismatch"));
+    if (condition === "same subject, another issuer") {
+      const otherOwner = {
+        ...owner,
+        controlActorRef: "sha256:" + "2".repeat(64),
+      };
+      verifiedControlScope.mockReturnValue(otherOwner);
+      recovery.mockReturnValueOnce({ ...receipt, data: null });
+      historyRead.mockResolvedValueOnce(null);
+    }
+    if (condition === "missing issuer proof") {
+      verifiedControlScope.mockReturnValueOnce(null);
+      recovery.mockReturnValueOnce({ ...receipt, data: null });
+    }
     if (condition === "absent") historyRead.mockResolvedValueOnce(null);
     if (condition === "new session")
       identity.mockReturnValue({ ...verified, sessionGeneration: 7 });
@@ -353,14 +405,21 @@ it.each([
       ? await screen.findByTestId("nl-launch-waiting")
       : await screen.findByText("common.accessDenied");
     expect(visible).toBeInTheDocument();
+    const expectedOwner =
+      condition === "same subject, another issuer"
+        ? { ...owner, controlActorRef: "sha256:" + "2".repeat(64) }
+        : condition === "missing issuer proof"
+          ? null
+          : owner;
+    expect(recovery).toHaveBeenCalledWith(expectedOwner);
     expect(get).toHaveBeenCalledTimes(valid ? 1 : 0);
     expect(verifyAdmitted.mock.calls).toEqual(
-      valid || condition === "wrong actor"
-        ? [[{ tenantId: "t", cellId: "c", userId: "u" }, attempt, pointer]]
-        : [],
+      valid || condition === "wrong actor" ? [[owner, attempt, pointer]] : [],
     );
     expect(historyRead.mock.calls).toEqual(
-      valid || ["wrong actor", "absent"].includes(condition)
+      valid ||
+        ["wrong actor", "absent"].includes(condition) ||
+        condition === "same subject, another issuer"
         ? [[attempt.attempt_id]]
         : [],
     );

@@ -1984,6 +1984,21 @@ describe("OverviewTab", () => {
         },
       ],
     ]);
+
+    overviewState.decisionArtifact = {
+      ...selectedRef,
+      max_bytes: 256 * 1024,
+      mode: "json",
+      preview: { verdict: "APPROVE" },
+      size_bytes: 512 * 1024,
+      truncated: true,
+    };
+    view.rerender(<OverviewTab />);
+
+    expect(
+      screen.getByTestId("overview-artifact-preview-limited"),
+    ).toBeVisible();
+    expect(screen.getByTestId("overview-reading-view-link")).toBeVisible();
   });
 
   it("shows empirical predictive evidence with explicit authority and time limits", () => {

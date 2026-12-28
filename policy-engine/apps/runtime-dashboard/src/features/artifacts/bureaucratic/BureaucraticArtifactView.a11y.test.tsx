@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 
 const { useBureaucraticRenderMock } = vi.hoisted(() => ({
   useBureaucraticRenderMock: vi.fn(),
@@ -27,7 +28,7 @@ vi.mock("@/shared/ui/quantity", () => ({
 import { BureaucraticArtifactView } from "./BureaucraticArtifactView";
 
 describe("BureaucraticArtifactView accessibility", () => {
-  it("exposes genre choices, document label and draft note semantically", () => {
+  it("requires an accessible jurisdiction choice before rendering", async () => {
     useBureaucraticRenderMock.mockReturnValue({
       data: { document: documentFixture },
       isError: false,
@@ -36,6 +37,16 @@ describe("BureaucraticArtifactView accessibility", () => {
 
     render(<BureaucraticArtifactView artifactId="sha256:abc" />);
 
+    const jurisdiction = screen.getByRole("combobox", {
+      name: "Document jurisdiction",
+    });
+    expect(jurisdiction).toHaveAttribute("aria-required", "true");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Select a jurisdiction to generate a document.",
+    );
+    expect(screen.queryByRole("article")).not.toBeInTheDocument();
+
+    await userEvent.selectOptions(jurisdiction, "ua");
     expect(
       screen.getByRole("radiogroup", { name: /Render as/ }),
     ).toBeInTheDocument();

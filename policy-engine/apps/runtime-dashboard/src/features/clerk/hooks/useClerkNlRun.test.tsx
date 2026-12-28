@@ -58,8 +58,8 @@ vi.mock("@/app/realtime/sseTransport", () => ({
 
 vi.mock("@/features/composer", async () => {
   const { modelProfileRecipientEndpoint, resolveLaunchProfiles } =
-    await vi.importActual<typeof import("@/features/composer/domain/forms")>(
-      "@/features/composer/domain/forms",
+    await vi.importActual<typeof import("@/features/composer")>(
+      "@/features/composer",
     );
   return {
     buildNaturalLanguageLaunchRequest: buildNaturalLanguageLaunchRequestMock,

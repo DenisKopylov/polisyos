@@ -1,4 +1,11 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Download, FileCheck2, Printer } from "lucide-react";
 
 import {
@@ -47,6 +54,7 @@ export function BureaucraticArtifactView({
   const sourceArtifactId =
     typeof renderSource === "string" ? renderSource : renderSource.artifact_id;
   const [genre, setGenre] = useState<BureaucraticGenre>("postanova_kmu");
+  const [jurisdiction, setJurisdiction] = useState<"ua" | null>(null);
   const [language, setLanguage] = useState<"en" | "uk">("uk");
   const [trustView, setTrustView] = useState(false);
   const [selectedDraftDocument, setSelectedDraftDocument] = useState<{
@@ -56,16 +64,22 @@ export function BureaucraticArtifactView({
   const { t } = useOptionalI18n();
   const readScope = useArtifactReadScope();
   const temporal = useMaybeTemporalCursor();
-  const query = useBureaucraticRender(renderSource, {
+  const instanceId = useId();
+  const jurisdictionSelectId = `bureaucratic-jurisdiction-${instanceId}`;
+  const jurisdictionHelpId = `${jurisdictionSelectId}-help`;
+  const request: BureaucraticRenderRequest = {
     genre,
-    jurisdiction: "ua",
+    jurisdiction,
     language,
     temporalScope: temporal?.effectiveScope ?? null,
     trustView,
+  };
+  const query = useBureaucraticRender(renderSource, {
+    ...request,
   });
-  const renderedDocument = query.data?.document as
-    | BureaucraticDocumentAST
-    | undefined;
+  const renderedDocument = jurisdiction
+    ? (query.data?.document as BureaucraticDocumentAST | undefined)
+    : undefined;
   const editorKey = JSON.stringify([
     typeof renderSource === "string"
       ? [renderSource, null, null, null]
@@ -76,6 +90,7 @@ export function BureaucraticArtifactView({
           renderSource.manifest_profile_sha256 ?? null,
         ],
     genre,
+    jurisdiction,
     language,
     temporal?.effectiveScope ?? null,
     trustView,
@@ -104,12 +119,15 @@ export function BureaucraticArtifactView({
     !query.isError && validation?.valid && parity?.passed,
   );
   const selection =
-    artifactRef?.manifest_profile_sha256 && document && readScope
+    jurisdiction === "ua" &&
+    artifactRef?.manifest_profile_sha256 &&
+    document &&
+    readScope
       ? {
           source: artifactRef,
           request: {
             genre,
-            jurisdiction: "ua",
+            jurisdiction,
             templateVersion: document.template.version,
             language,
             temporalScope: fromApiTemporalScope(document.temporal_scope),
@@ -148,12 +166,44 @@ export function BureaucraticArtifactView({
 
       <BureaucraticGenrePicker value={genre} onChange={setGenre} />
 
-      {query.isLoading ? (
+      <div className="space-y-1">
+        <label htmlFor={jurisdictionSelectId} className="text-sm font-medium">
+          {t("pages.artifacts.bureaucratic.jurisdiction")}
+        </label>
+        <select
+          id={jurisdictionSelectId}
+          aria-describedby={jurisdictionHelpId}
+          aria-required="true"
+          value={jurisdiction ?? ""}
+          onChange={(event) =>
+            setJurisdiction(event.target.value === "ua" ? "ua" : null)
+          }
+          className="border-line bg-panel rounded-md border px-2 py-1 text-sm"
+        >
+          <option value="" disabled={jurisdiction !== null}>
+            {t("pages.artifacts.bureaucratic.jurisdictionPlaceholder")}
+          </option>
+          <option value="ua">
+            {t("pages.artifacts.bureaucratic.jurisdictions.ua")}
+          </option>
+        </select>
+        <p id={jurisdictionHelpId} className="text-muted text-xs">
+          {t("pages.artifacts.bureaucratic.jurisdictionSupport")}
+        </p>
+      </div>
+
+      {jurisdiction === null ? (
+        <p role="status" className="text-muted text-sm">
+          {t("pages.artifacts.bureaucratic.jurisdictionRequired")}
+        </p>
+      ) : null}
+
+      {jurisdiction !== null && query.isLoading ? (
         <p className="text-muted text-sm">
           {t("pages.artifacts.bureaucratic.loading")}
         </p>
       ) : null}
-      {query.isError ? (
+      {jurisdiction !== null && query.isError ? (
         <p className="text-danger text-sm">
           {t("pages.artifacts.bureaucratic.error")}
         </p>
@@ -187,18 +237,15 @@ export function BureaucraticArtifactView({
           >
             <RendererForGenre document={document} />
           </div>
-          {query.data ? (
+          {jurisdiction !== null && query.data ? (
             <div className="print:hidden">
               <BureaucraticDraftEditor
                 sourceRef={artifactRef}
                 rendered={query.data}
                 request={{
-                  genre,
-                  jurisdiction: "ua",
+                  ...request,
+                  jurisdiction,
                   templateVersion: renderedDocument?.template.version,
-                  language,
-                  temporalScope: temporal?.effectiveScope ?? null,
-                  trustView,
                 }}
                 onLanguageChange={setLanguage}
                 onDraftDocumentChange={onDraftDocumentChange}

@@ -656,11 +656,28 @@ describe("RunsListPage", () => {
     expect(
       screen.getByRole("columnheader", { name: "epochChrome.epoch" }),
     ).toBeInTheDocument();
+    expect(screen.getByTestId("runs-page-scope")).toHaveTextContent(
+      "pages.runs.pageScope",
+    );
+    expect(screen.getByTestId("runs-page-scope")).toHaveTextContent(
+      "pages.runs.pageContinuationAvailable",
+    );
 
     await user.click(screen.getByRole("button", { name: "common.exportCsv" }));
     await user.click(screen.getByRole("button", { name: "common.exportJson" }));
     await user.click(screen.getByRole("button", { name: "pages.runs.next" }));
     await screen.findByRole("link", { name: "second-page" });
+    expect(useRunsMock).toHaveBeenLastCalledWith({
+      cursor: "cursor-next",
+      from_ts: new Date(from).toISOString(),
+      limit: 50,
+      q,
+      status: "running",
+      to_ts: new Date(to).toISOString(),
+    });
+    expect(screen.getByTestId("runs-page-scope")).toHaveTextContent(
+      "pages.runs.pageContinuationMissing",
+    );
     await user.click(screen.getByRole("button", { name: "common.exportCsv" }));
 
     expect(downloads).toEqual([
@@ -689,6 +706,7 @@ describe("RunsListPage", () => {
       "export_scope",
       "exported_row_count",
       "page_cursor",
+      "page_limit",
       "page_total",
       "has_next_page",
       "applied_filters",
@@ -702,11 +720,11 @@ describe("RunsListPage", () => {
     };
     const filterCell = `"${JSON.stringify(appliedFilters).replaceAll('"', '""')}"`;
     expect(firstPageRows.slice(1)).toEqual([
-      `epoch-received,running,not_established,2026-03-09T10:00:00Z,1400,0,core_run,runs-view.v1,current_page,2,,3,true,${filterCell},false`,
-      `epoch-unavailable,running,not_established,2026-03-09T10:00:00Z,,0,core_run,runs-view.v1,current_page,2,,3,true,${filterCell},false`,
+      `epoch-received,running,not_established,2026-03-09T10:00:00Z,1400,0,core_run,runs-view.v1,current_page,2,,50,3,true,${filterCell},false`,
+      `epoch-unavailable,running,not_established,2026-03-09T10:00:00Z,,0,core_run,runs-view.v1,current_page,2,,50,3,true,${filterCell},false`,
     ]);
     expect(secondPageRows.slice(1)).toEqual([
-      `second-page,running,not_established,2026-03-09T10:00:00Z,4000,0,core_run,runs-view.v1,current_page,1,cursor-next,3,false,${filterCell},false`,
+      `second-page,running,not_established,2026-03-09T10:00:00Z,4000,0,core_run,runs-view.v1,current_page,1,cursor-next,50,3,false,${filterCell},false`,
     ]);
 
     const json = await readExport(createObjectURL.mock.calls[1][0] as Blob);
@@ -722,6 +740,7 @@ describe("RunsListPage", () => {
         export_scope: "current_page",
         exported_row_count: 2,
         page_cursor: null,
+        page_limit: 50,
         page_total: 3,
         has_next_page: true,
         applied_filters: appliedFilters,
@@ -738,4 +757,90 @@ describe("RunsListPage", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("pages.runs.emptyBody")).toBeInTheDocument();
   });
+
+  it.each([
+    [409, "run_list_cursor_expired", "pages.runs.cursorExpiredBody"],
+    [400, "run_list_cursor_invalid", "pages.runs.cursorInvalidBody"],
+  ] as const)(
+    "offers a new first page when the API refuses a %s cursor",
+    async (status, code, recoveryMessage) => {
+      const user = userEvent.setup();
+      const from = "2026-03-09T08:15";
+      const to = "2026-03-09T14:45";
+      const q = "policy, reviewed";
+      const staleResult = {
+        data: undefined,
+        error: {
+          code,
+          detail: "Run-list continuation cannot be used.",
+          status,
+        },
+        isError: true,
+        isLoading: false,
+        isFetching: false,
+      };
+      useRunsMock.mockImplementation(({ cursor }: { cursor?: string }) => {
+        if (cursor === "cursor-stale") {
+          return staleResult;
+        }
+        return {
+          data: {
+            page: {
+              count: 0,
+              cursor: null,
+              limit: 50,
+              next_cursor: null,
+              total: 0,
+            },
+            runs: [],
+          },
+          error: null,
+          isError: false,
+          isLoading: false,
+          isFetching: false,
+        };
+      });
+
+      const search = new URLSearchParams({
+        cursor: "cursor-stale",
+        from,
+        q,
+        status: "running",
+        to,
+      });
+      renderRunsListPage(`/runs?${search}`);
+
+      expect(screen.getByTestId("runs-cursor-recovery")).toHaveTextContent(
+        recoveryMessage,
+      );
+      await user.click(
+        screen.getByRole("button", {
+          name: "pages.runs.restartFromFirstPage",
+        }),
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId("location")).not.toHaveTextContent(
+          "cursor-stale",
+        );
+      });
+      const location = new URL(
+        screen.getByTestId("location").textContent ?? "/runs",
+        "http://localhost",
+      );
+      expect(location.searchParams.get("cursor")).toBeNull();
+      expect(location.searchParams.get("from")).toBe(from);
+      expect(location.searchParams.get("q")).toBe(q);
+      expect(location.searchParams.get("status")).toBe("running");
+      expect(location.searchParams.get("to")).toBe(to);
+      expect(useRunsMock).toHaveBeenLastCalledWith({
+        cursor: undefined,
+        from_ts: new Date(from).toISOString(),
+        limit: 50,
+        q,
+        status: "running",
+        to_ts: new Date(to).toISOString(),
+      });
+    },
+  );
 });

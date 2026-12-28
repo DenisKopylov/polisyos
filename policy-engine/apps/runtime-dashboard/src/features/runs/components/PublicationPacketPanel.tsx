@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react";
+
 import {
   BookOpen,
   FileText,
@@ -14,7 +16,7 @@ import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { cn, formatDate, formatNumber } from "@/shared/lib/utils";
 import { Quantity } from "@/shared/ui/quantity";
 import { TimeSemanticsLabel } from "@/shared/ui/temporal/TimeSemanticsLabel";
-import { Badge } from "@polisyos/atlas-ui";
+import { Badge, Button } from "@polisyos/atlas-ui";
 
 export function PublicationPacketPanel({
   packet,
@@ -24,6 +26,24 @@ export function PublicationPacketPanel({
   publicMode?: boolean;
 }) {
   const { t } = useI18n();
+  const [explanationPage, setExplanationPage] = useState(0);
+  const explanationPageSize = 4;
+  const explanationPageCount = Math.ceil(
+    packet.deterministicExplanations.length / explanationPageSize,
+  );
+  const visibleExplanationPage = Math.min(
+    explanationPage,
+    Math.max(explanationPageCount - 1, 0),
+  );
+  const explanationStart = visibleExplanationPage * explanationPageSize;
+  const visibleExplanations = packet.deterministicExplanations.slice(
+    explanationStart,
+    explanationStart + explanationPageSize,
+  );
+
+  useEffect(() => {
+    setExplanationPage(0);
+  }, [packet.packetHash]);
 
   return (
     <section
@@ -237,7 +257,48 @@ export function PublicationPacketPanel({
           </h4>
         </div>
         <div className="mt-4 grid gap-3 lg:grid-cols-2">
-          {packet.deterministicExplanations.map((explanation) => (
+          {explanationPageCount > 1 ? (
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 lg:col-span-2"
+              data-testid="deterministic-explanation-pagination"
+            >
+              <p
+                className="text-muted text-sm"
+                data-testid="deterministic-explanation-range"
+                role="status"
+              >
+                {t("phase35.explanations.range", {
+                  end: Math.min(
+                    explanationStart + visibleExplanations.length,
+                    packet.deterministicExplanations.length,
+                  ),
+                  start: explanationStart + 1,
+                  total: packet.deterministicExplanations.length,
+                })}
+              </p>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  disabled={visibleExplanationPage === 0}
+                  onClick={() => setExplanationPage(visibleExplanationPage - 1)}
+                  size="sm"
+                  variant="secondary"
+                >
+                  {t("phase35.explanations.previous")}
+                </Button>
+                <Button
+                  type="button"
+                  disabled={visibleExplanationPage >= explanationPageCount - 1}
+                  onClick={() => setExplanationPage(visibleExplanationPage + 1)}
+                  size="sm"
+                  variant="secondary"
+                >
+                  {t("phase35.explanations.next")}
+                </Button>
+              </div>
+            </div>
+          ) : null}
+          {visibleExplanations.map((explanation) => (
             <article
               key={explanation.id}
               className="border-line bg-background/55 rounded-xl border p-3"

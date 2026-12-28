@@ -1830,10 +1830,11 @@ test.describe("runtime-dashboard visual baselines", () => {
     );
     const surface = await openPrintSurface(page, {
       path: `/artifacts/${fixtureMetadata.decision_packet_artifact_id}?tab=bureaucratic&genre=postanova_kmu&trust=expanded`,
-      readySelector: ".bureaucratic-document",
       readyTestId: "artifact-page",
       selector: '[data-testid="artifact-page"]',
     });
+    await page.getByLabel("Document jurisdiction").selectOption("ua");
+    await expect(surface.locator(".bureaucratic-document")).toBeVisible();
     const related = surface.locator('a[href*="artifactRefKey"]');
     expect(await related.count()).toBeGreaterThan(0);
     expect(

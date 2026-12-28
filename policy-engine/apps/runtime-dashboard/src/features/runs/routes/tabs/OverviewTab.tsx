@@ -100,6 +100,7 @@ function DecisionPanelContent({
     (artifactRef.manifest_profile_sha256 == null ||
       decisionArtifact.manifest_profile_sha256 ===
         artifactRef.manifest_profile_sha256);
+  const decisionView = decisionArtifact.truncated ? null : summary.decisionView;
 
   useEffect(() => {
     if (!artifactMatchesRef) {
@@ -141,7 +142,7 @@ function DecisionPanelContent({
       })
     : null;
 
-  if (summary.decisionView) {
+  if (decisionView) {
     return (
       <div className="space-y-4">
         {readingViewHref ? (
@@ -158,13 +159,13 @@ function DecisionPanelContent({
         <AuthoredText
           author="drafter"
           timestamp={
-            summary.decisionView.generatedAt ??
+            decisionView.generatedAt ??
             summary.run?.finished_at ??
             summary.run?.started_at ??
             undefined
           }
         >
-          {summary.decisionView.policySummary}
+          {decisionView.policySummary}
         </AuthoredText>
         <div className="grid gap-3 md:grid-cols-2">
           <MetricCard
@@ -202,6 +203,15 @@ function DecisionPanelContent({
 
   return (
     <div className="bg-surface/75 border-line rounded-2xl border p-4">
+      {decisionArtifact.truncated ? (
+        <div
+          className="border-line bg-surface/80 mb-3 rounded-xl border p-3 text-sm"
+          data-testid="overview-artifact-preview-limited"
+          role="status"
+        >
+          {t("pages.runs.artifactPreviewTruncated")}
+        </div>
+      ) : null}
       {readingViewHref ? (
         <div className="mb-3 flex justify-end">
           <Link
@@ -941,7 +951,10 @@ function AcquisitionHistorySection({
   rows: readonly unknown[];
   limitation?: string | null;
   projectionKnown: boolean;
-  artifactStatus: "resolved" | "not_established";
+  artifactStatus: NonNullable<
+    | RunDetailsView["candidate_simulation"]
+    | RunDetailsView["generic_cycle_simulation"]
+  >["artifact_status"];
   testIdPrefix?: string;
   allowCandidateBlockedHistory?: boolean;
 }) {

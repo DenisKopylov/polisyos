@@ -24,7 +24,6 @@ import {
 } from "@/features/composer/state/composerDraftRepository";
 import { useComposerDraftStore } from "@/features/composer/state/useComposerDraftStore";
 import * as runsFeature from "@/features/runs";
-import type { RunPaperPacket } from "@/features/runs/api/useRunPaper";
 import { candidateCapacityPacketFixture } from "@/test/fixtures/candidateCapacity";
 import { renderRouteWithProviders } from "@/test/routes";
 
@@ -476,7 +475,7 @@ function measuredProblemFramingReadback(
   };
 }
 
-function measuredReplayEntry(packet: RunPaperPacket) {
+function measuredReplayEntry(packet: components["schemas"]["RunPaperPacket"]) {
   const replayPins = packet.replay_pins;
   return `/compose?${new URLSearchParams({
     mode: "nl",
@@ -2759,13 +2758,16 @@ describe("LaunchRunPage", () => {
       try {
         const user = userEvent.setup();
         renderLaunchRunPage();
+        const pending = "common.admissionRecovery.program.pendingChoice";
+        const admitted = "common.admissionRecovery.serverObserved";
+        // Wait for the recovery read before searching the whole form by role.
+        expect(
+          await screen.findByText(retry ? pending : admitted),
+        ).toBeVisible();
         const button = await screen.findByRole("button", {
           name: /program.choose.*cash \+ relocation/,
         });
         expect(button).toBeDisabled();
-        const pending = "common.admissionRecovery.program.pendingChoice";
-        const admitted = "common.admissionRecovery.serverObserved";
-        expect(screen.getByText(retry ? pending : admitted)).toBeVisible();
         expect(
           screen.queryByText(retry ? admitted : pending),
         ).not.toBeInTheDocument();

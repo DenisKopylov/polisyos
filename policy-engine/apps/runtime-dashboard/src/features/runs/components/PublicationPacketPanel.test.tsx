@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import type { DecisionCardViewModel } from "@/shared/lib/domain/decision";
@@ -147,6 +147,41 @@ function governanceIssue(): GovernanceIssueView {
 }
 
 describe("PublicationPacketPanel trust framing", () => {
+  it("keeps all metrics available through explicit explanation pages", () => {
+    const metrics = Array.from({ length: 5 }, (_, index) => ({
+      ciLevel: null,
+      ciLower: null,
+      ciUpper: null,
+      formatted: String(index + 1),
+      name: index === 4 ? "Critical legal restriction" : `Outcome ${index + 1}`,
+      unit: "",
+      value: index + 1,
+    }));
+    const packet = buildPublicDecisionPacket({
+      decisionView: { ...baseDecisionView, keyMetrics: metrics },
+      runId: "run-five-metrics",
+    });
+
+    expect(packet.deterministicExplanations).toHaveLength(5);
+    renderWithProviders(<PublicationPacketPanel packet={packet} />);
+
+    expect(
+      screen.getByTestId("deterministic-explanation-range"),
+    ).toHaveTextContent("Showing 1–4 of 5 metrics");
+    expect(
+      screen.queryByText("Critical legal restriction is 5 because"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Next metrics" }));
+
+    expect(
+      screen.getByTestId("deterministic-explanation-range"),
+    ).toHaveTextContent("Showing 5–5 of 5 metrics");
+    expect(
+      screen.getByText(/Critical legal restriction is 5 because/u),
+    ).toBeVisible();
+  });
+
   it("keeps the packet and issuance when the owner epoch becomes unestablished", async () => {
     const runId = "R_core_api_001";
     const input = {

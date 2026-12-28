@@ -468,6 +468,16 @@ describe("publication packet domain", () => {
     expect(packet).not.toHaveProperty("signature");
     expect(packet).not.toHaveProperty("signedId");
     expect(packet).not.toHaveProperty("publicUrlPath");
+    const publicViewer = packet.comprehension.find(
+      ({ id }) => id === "phase35.publicViewer",
+    );
+    expect(publicViewer?.intent).toBe(
+      "Provides a read-only public packet preview without privileged API context; this projection does not assert a signature or establish publication authority.",
+    );
+    expect(packet.trustFraming.authorityRole).toBe("not_closeout_authority");
+    expect(packet.trustFraming.integritySignatureNotice.signatureCue).toBe(
+      "unsigned_preview_not_authoritative",
+    );
     expect(packet.projectionSemantics.primaryDisplayState.label).toBe(
       "projection_absent",
     );

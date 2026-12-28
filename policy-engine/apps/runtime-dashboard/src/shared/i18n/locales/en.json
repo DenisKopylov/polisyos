@@ -1347,6 +1347,12 @@
       "activeRunAnnouncement": "Selected run {runId}, status {status}, row {position} of {count}.",
       "pageCount": "page count={count}",
       "pageCountWithTotal": "page count={count} of {total}",
+      "pageScope": "Showing {count} results on this page, up to {limit} per page.",
+      "pageContinuationAvailable": "Another page is available.",
+      "pageContinuationMissing": "The API provided no next page.",
+      "cursorExpiredBody": "This page continuation expired. Load the first page again with the same filters.",
+      "cursorInvalidBody": "This page continuation is invalid for the current request. Load the first page again with the current filters.",
+      "restartFromFirstPage": "Restart from first page",
       "prev": "Prev",
       "next": "Next",
       "auditReport": "Audit report",
@@ -2322,6 +2328,7 @@
       "manifestProfile": "Manifest profile",
       "manifestProfileUnqualified": "Unqualified ref (no producer profile asserted)",
       "artifactProfileMismatch": "The returned artifact view does not match the selected full artifact reference. Content is withheld.",
+      "artifactPreviewTruncated": "This preview shows only part of the decision. Check the source artifact before using the summary.",
       "artifactEmptyTitle": "Artifact preview unavailable",
       "artifactEmptyBody": "No related artifact is selected for inline inspection.",
       "selectedNode": "Selected node",
@@ -2638,6 +2645,13 @@
       "bureaucratic": {
         "renderAs": "Render as...",
         "title": "Native bureaucratic rendering",
+        "jurisdiction": "Document jurisdiction",
+        "jurisdictionPlaceholder": "Select a jurisdiction",
+        "jurisdictions": {
+          "ua": "Ukraine"
+        },
+        "jurisdictionRequired": "Select a jurisdiction to generate a document.",
+        "jurisdictionSupport": "Current render templates support Ukraine only.",
         "trustView": "Include source references appendix",
         "loading": "Rendering bureaucratic document...",
         "error": "Could not render this packet as a bureaucratic document.",
@@ -4344,6 +4358,25 @@
       "sources": "Verified quotations",
       "calculation": "Independently checked calculation",
       "contextAudit": "Context selection audit",
+      "completionObservation": "Provider completion observation",
+      "finishReason": "Provider finish reason",
+      "finishReasons": {
+        "stop": "Completed normally",
+        "length": "Stopped at the length limit",
+        "other": "Other provider termination",
+        "missing": "Not reported"
+      },
+      "emptyResponse": "Empty response",
+      "reportedUsageVsLimit": "Reported completion tokens relative to requested limit",
+      "completionRelation": {
+        "at": "At requested limit",
+        "below": "Below requested limit",
+        "above": "Above requested limit",
+        "unknown": "Not established"
+      },
+      "requestedCompletionLimit": "Requested completion-token limit",
+      "yes": "Yes",
+      "no": "No",
       "complete": "The audit retained all required material.",
       "partial": "The audit kept the required material and recorded exclusions.",
       "materialOmission": "The audit detected missing required material.",
@@ -4979,7 +5012,10 @@
     },
     "explanations": {
       "eyebrow": "Explanations (E3, E6)",
-      "title": "Deterministic explanations"
+      "title": "Deterministic explanations",
+      "range": "Showing {start}–{end} of {total} metrics",
+      "previous": "Previous metrics",
+      "next": "Next metrics"
     },
     "modelCard": {
       "eyebrow": "Model card (F1)"

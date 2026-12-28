@@ -668,6 +668,71 @@ class UniversalPolicyComponentFacets(BaseModel):
     source_contract_refs: tuple[str, ...] = Field(min_length=1)
 
 
+class UniversalPolicyCandidateFacetValue(BaseModel):
+    """One source-declared facet value that has not been independently verified."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    facet_ref: str = Field(min_length=1, strict=True)
+    value_ref: str = Field(min_length=1, strict=True)
+    source_refs: tuple[StrictStr, ...] = Field(min_length=1)
+    meaning_ref: str | None = Field(default=None, min_length=1, strict=True)
+    status: Literal["candidate_unverified"] = "candidate_unverified"
+
+    @model_validator(mode="after")
+    def _validate_references(self) -> UniversalPolicyCandidateFacetValue:
+        references = (self.facet_ref, self.value_ref, *self.source_refs)
+        if self.meaning_ref is not None:
+            references += (self.meaning_ref,)
+        if any(not ref.strip() or ref != ref.strip() for ref in references):
+            raise ValueError("facet candidate references must be nonempty and trimmed")
+        if len(set(self.source_refs)) != len(self.source_refs):
+            raise ValueError("facet candidate source references must be unique")
+        return self
+
+
+class UniversalPolicyCandidateFacetProjection(BaseModel):
+    """A declared extension with unresolved compatibility, not a compiled facet."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    registry_id: str = Field(min_length=1, strict=True)
+    registry_version: str = Field(min_length=1, strict=True)
+    mechanism_id: str = Field(min_length=1, strict=True)
+    component_id: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_]*$", strict=True)
+    source_intervention_sha256: str | None = Field(
+        default=None, pattern=r"^sha256:[0-9a-f]{64}$", strict=True
+    )
+    facet_extensions: tuple[UniversalPolicyCandidateFacetValue, ...] = Field(min_length=1)
+    # Optional diagnostics from older W6.A producers. Candidate consumers do not
+    # require these closed-vocabulary fields to retain an open facet extension.
+    missing_compatibility_facets: tuple[StrictStr, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
+    status: Literal["candidate_unverified"] = "candidate_unverified"
+
+    @model_validator(mode="after")
+    def _validate_projection(self) -> UniversalPolicyCandidateFacetProjection:
+        if any(
+            not value.strip() or value != value.strip()
+            for value in (self.registry_id, self.registry_version, self.mechanism_id)
+        ):
+            raise ValueError("candidate facet projection identity invalid")
+        if (self.component_id is None) != (self.source_intervention_sha256 is None):
+            raise ValueError("candidate facet projection component binding incomplete")
+        keys = tuple((facet.facet_ref, facet.value_ref) for facet in self.facet_extensions)
+        if len(set(keys)) != len(keys):
+            raise ValueError("candidate facet projection values must be distinct")
+        if any(
+            not facet.strip() or facet != facet.strip()
+            for facet in self.missing_compatibility_facets
+        ):
+            raise ValueError("candidate facet compatibility diagnostics must be trimmed")
+        if len(set(self.missing_compatibility_facets)) != len(self.missing_compatibility_facets):
+            raise ValueError("candidate facet compatibility gaps must be distinct")
+        return self
+
+
 class UniversalPolicyDesignCase(BaseModel):
     """Compilation-only universal policy design case produced by W6.A."""
 
@@ -676,6 +741,7 @@ class UniversalPolicyDesignCase(BaseModel):
     schema_version: Literal[
         "policyos.universal_policy_design_case.v1",
         "policyos.universal_policy_design_case.v2",
+        "policyos.universal_policy_design_case.v3",
     ] = "policyos.universal_policy_design_case.v1"
     case_id: str = Field(min_length=1)
     intent_id: str = Field(min_length=1)
@@ -686,6 +752,9 @@ class UniversalPolicyDesignCase(BaseModel):
     jurisdiction_spine_ref: str = Field(min_length=1)
     facets: UniversalPolicyFacets | None = None
     components: tuple[UniversalPolicyComponentFacets, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
+    candidate_facet_projections: tuple[UniversalPolicyCandidateFacetProjection, ...] = Field(
         default=(), exclude_if=lambda value: not value
     )
     source_intent_sha256: str | None = Field(
@@ -711,6 +780,11 @@ class UniversalPolicyDesignCase(BaseModel):
 
     @model_validator(mode="after")
     def _validate_compilation_state(self) -> UniversalPolicyDesignCase:
+        if self.schema_version != "policyos.universal_policy_design_case.v3" and (
+            self.candidate_facet_projections
+            or "candidate_facet_projections" in self.model_fields_set
+        ):
+            raise ValueError("historical universal policy case cannot carry candidate facets")
         if self.schema_version == "policyos.universal_policy_design_case.v1":
             if (
                 self.components
@@ -722,7 +796,7 @@ class UniversalPolicyDesignCase(BaseModel):
                 raise ValueError("v1 universal policy design case cannot carry blocker details")
             if self.status == "compiled" and self.facets is None:
                 raise ValueError("compiled universal policy design case requires facets")
-        else:
+        elif self.schema_version == "policyos.universal_policy_design_case.v2":
             if self.facets is not None and self.components:
                 raise ValueError("v2 case cannot mix scalar facets and components")
             if self.source_intent_sha256 is None:
@@ -738,6 +812,39 @@ class UniversalPolicyDesignCase(BaseModel):
             ids = tuple(component.component_id for component in self.components)
             if len(ids) != len(set(ids)):
                 raise ValueError("v2 component case requires unique component identities")
+        else:
+            if (
+                self.status != "candidate_unverified"
+                or self.source_intent_sha256 is None
+                or self.facets is not None
+                or not self.candidate_facet_projections
+                or any(blocker.severity == "blocked" for blocker in self.blockers)
+            ):
+                raise ValueError("v3 candidate facets require an explicitly limited case")
+            compiled_ids = tuple(component.component_id for component in self.components)
+            candidate_ids = tuple(item.component_id for item in self.candidate_facet_projections)
+            if (
+                len(compiled_ids) != len(set(compiled_ids))
+                or len(candidate_ids) != len(set(candidate_ids))
+                or set(compiled_ids) & set(candidate_ids)
+            ):
+                raise ValueError("candidate facet component identities overlap")
+            for projection in self.candidate_facet_projections:
+                expected_facets = [
+                    facet.model_dump(mode="json", exclude_none=True)
+                    for facet in projection.facet_extensions
+                ]
+                matches = [
+                    blocker
+                    for blocker in self.blockers
+                    if blocker.code == "policy_grammar_candidate_facets_not_established"
+                    and blocker.severity == "warning"
+                    and blocker.details.get("mechanism_id") == projection.mechanism_id
+                    and blocker.details.get("component_id") == projection.component_id
+                    and blocker.details.get("facet_extensions") == expected_facets
+                ]
+                if len(matches) != 1:
+                    raise ValueError("candidate facet limitation binding missing")
         if self.status == "blocked" and not self.blockers:
             raise ValueError("blocked universal policy design case requires blockers")
         return self

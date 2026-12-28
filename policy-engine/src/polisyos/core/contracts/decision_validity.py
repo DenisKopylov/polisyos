@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import AbstractContextManager
 from datetime import UTC, datetime
 from enum import Enum
 from typing import Any, ClassVar, Literal, Protocol
@@ -1069,6 +1070,15 @@ class PersistedEpochValidityBatchEvidence(BaseModel):
     receipt: EpochValidityBatchReceipt
 
 
+class EpochValidityOwnerSnapshot(BaseModel):
+    """Both durable phases observed under the decision-validity owner lock."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    completed: tuple[PersistedEpochValidityBatchEvidence, ...]
+    pending: tuple[EpochValidityPendingBatch, ...]
+
+
 class EpochValidityCompletedBatchEvidenceResolver(Protocol):
     """Owner reader for exact completed Decision Validity batch evidence."""
 
@@ -1088,6 +1098,16 @@ class EpochValidityCompletedBatchEvidenceDenominator(Protocol):
         self,
     ) -> tuple[PersistedEpochValidityBatchEvidence, ...]:
         """Return a complete, content-verified receipt denominator."""
+        ...
+
+    def hold_completed_epoch_snapshot(
+        self,
+    ) -> AbstractContextManager[EpochValidityOwnerSnapshot]:
+        """Try to hold the producer's commit boundary through a consumer result.
+
+        Raise ``BlockingIOError`` instead of waiting when the owner is busy.
+        Both completed and durable pending batches use that same boundary.
+        """
         ...
 
 

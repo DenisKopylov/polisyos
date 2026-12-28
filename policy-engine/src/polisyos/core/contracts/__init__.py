@@ -27,8 +27,11 @@ _MODULE_SYMBOLS: dict[str, tuple[str, ...]] = {
     ".resource_policy": (
         "ARTIFACT_PREVIEW_MAX_BYTES",
         "EFFECTIVE_INDEPENDENCE_PAIR_DETAILS",
+        "JSON_SAFE_INTEGER_MAX",
         "MAX_NL_ITERATIONS",
         "MAX_PARALLEL_MODELS",
+        "NL_RESOURCE_EDITION_APPROVED_V2",
+        "NL_RESOURCE_EDITION_V1",
         "ResolvedLimit",
         "next_window",
         "resolve_limit",
@@ -194,6 +197,7 @@ _MODULE_SYMBOLS: dict[str, tuple[str, ...]] = {
         "EpochValidityCompletedBatchEvidenceResolver",
         "EpochValidityN9EvidenceResolver",
         "EpochValidityN9Projection",
+        "EpochValidityOwnerSnapshot",
         "EpochValidityPendingBatch",
         "EpochValidityPreN9SubjectAuthority",
         "PersistedEpochValidityBatchEvidence",
@@ -602,6 +606,13 @@ _MODULE_SYMBOLS: dict[str, tuple[str, ...]] = {
         "ModelScalarStateSlot",
         "model_scalar_state_layout_digest",
         "model_scalar_state_slot_spec_digest",
+        "ModelAgentBooleanStateLayout",
+        "ModelAgentBooleanStateLayoutRef",
+        "ModelAgentBooleanStateSeed",
+        "ModelAgentBooleanStateSeedRef",
+        "ModelAgentBooleanStateSeedSlot",
+        "ModelAgentBooleanStateSlot",
+        "model_agent_boolean_state_layout_digest",
     ),
     ".model_input_requirements": (
         "ModelInputContext",
@@ -797,6 +808,8 @@ _MODULE_SYMBOLS: dict[str, tuple[str, ...]] = {
         "UniversalPolicyAuthorityPurpose",
         "UniversalPolicyAuthorityTypeFacet",
         "UniversalPolicyCapabilityRealityLabel",
+        "UniversalPolicyCandidateFacetProjection",
+        "UniversalPolicyCandidateFacetValue",
         "UniversalPolicyDeliveryChannel",
         "UniversalPolicyDeliveryChannelFacet",
         "UniversalPolicyComponentFacets",
@@ -1429,6 +1442,7 @@ if TYPE_CHECKING:
         EpochValidityGateReceipt,
         EpochValidityN9EvidenceResolver,
         EpochValidityN9Projection,
+        EpochValidityOwnerSnapshot,
         EpochValidityPendingBatch,
         EpochValidityPreN9SubjectAuthority,
         PersistedDecisionValidityEpochImpactSnapshot,
@@ -1771,12 +1785,17 @@ if TYPE_CHECKING:
     from .resource_policy import (
         EFFECTIVE_INDEPENDENCE_PAIR_DETAILS as EFFECTIVE_INDEPENDENCE_PAIR_DETAILS,
     )
+    from .resource_policy import JSON_SAFE_INTEGER_MAX as JSON_SAFE_INTEGER_MAX
     from .resource_policy import (
         MAX_NL_ITERATIONS as MAX_NL_ITERATIONS,
     )
     from .resource_policy import (
         MAX_PARALLEL_MODELS as MAX_PARALLEL_MODELS,
     )
+    from .resource_policy import (
+        NL_RESOURCE_EDITION_APPROVED_V2 as NL_RESOURCE_EDITION_APPROVED_V2,
+    )
+    from .resource_policy import NL_RESOURCE_EDITION_V1 as NL_RESOURCE_EDITION_V1
     from .resource_policy import (
         ResolvedLimit as ResolvedLimit,
     )
@@ -1925,6 +1944,8 @@ if TYPE_CHECKING:
         UniversalGeographyPredicate,
         UniversalPolicyAuthorityPurpose,
         UniversalPolicyAuthorityTypeFacet,
+        UniversalPolicyCandidateFacetProjection,
+        UniversalPolicyCandidateFacetValue,
         UniversalPolicyCapabilityRealityLabel,
         UniversalPolicyComponentFacets,
         UniversalPolicyDeliveryChannel,
@@ -2126,8 +2147,11 @@ _LAZY_IMPORTS.update(
 __all__ = [
     "ARTIFACT_PREVIEW_MAX_BYTES",
     "EFFECTIVE_INDEPENDENCE_PAIR_DETAILS",
+    "JSON_SAFE_INTEGER_MAX",
     "MAX_NL_ITERATIONS",
     "MAX_PARALLEL_MODELS",
+    "NL_RESOURCE_EDITION_APPROVED_V2",
+    "NL_RESOURCE_EDITION_V1",
     "ResolvedLimit",
     "next_window",
     "resolve_limit",
@@ -2446,6 +2470,7 @@ __all__ = [
     "EpochValidityGateReceipt",
     "EpochValidityN9EvidenceResolver",
     "EpochValidityN9Projection",
+    "EpochValidityOwnerSnapshot",
     "EpochValidityPendingBatch",
     "EpochValidityPreN9SubjectAuthority",
     "EquilibriumBasinInterval",
@@ -2813,6 +2838,8 @@ __all__ = [
     "UniversalPolicyAuthorityPurpose",
     "UniversalPolicyAuthorityTypeFacet",
     "UniversalPolicyCapabilityRealityLabel",
+    "UniversalPolicyCandidateFacetProjection",
+    "UniversalPolicyCandidateFacetValue",
     "UniversalPolicyDeliveryChannel",
     "UniversalPolicyDeliveryChannelFacet",
     "UniversalPolicyComponentFacets",
@@ -2911,6 +2938,12 @@ __all__.extend(
         "FeedbackSolveResult",
         "FoundrySelectedMethodInputAtStep",
         "FoundrySelectedMethodVectorInput",
+        "ModelAgentBooleanStateLayout",
+        "ModelAgentBooleanStateLayoutRef",
+        "ModelAgentBooleanStateSeed",
+        "ModelAgentBooleanStateSeedRef",
+        "ModelAgentBooleanStateSeedSlot",
+        "ModelAgentBooleanStateSlot",
         "ModelInputPeriodStepProfile",
         "ModelInputStepScope",
         "ModelScalarStateLayout",

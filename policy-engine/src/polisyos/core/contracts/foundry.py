@@ -30,7 +30,10 @@ from .entity_axis import EntityAxisValueIdentity, SelectedEntityVectorSourceDesc
 from .execution_plan import ExecutionPlanRef, PreflightReportRef
 from .method_input import MethodInputPortSource, validate_method_input_port_name
 from .model_input_period_steps import ModelInputStepScope
-from .model_state_layout import ModelScalarStateLayoutRef
+from .model_state_layout import (
+    ModelAgentBooleanStateLayoutRef,
+    ModelScalarStateLayoutRef,
+)
 from .scientist import FairnessAuditReportRef, MetricValidationReportRef
 from .semantic_input_binding import ResolvedInputBindingManifestRef
 from .uncertainty import UncertaintyEnvelopeRef
@@ -3671,8 +3674,9 @@ class StateSnapshot(BaseModel):
     its historical bare state-blob edge; versions 2.2 and 2.3 bind the exact
     selected state-blob view. Version 2.3 is reserved for sparse method-input
     slot maps. Version 2.4 is reserved for the persistent model-scalar-state
-    carrier and binds its exact selected layout artifact. Older payloads omit
-    both layout fields and retain their historical GlobalState wire bytes.
+    carrier. Version 2.5 binds any selected scalar and/or per-agent Boolean
+    model-state layouts. Older payloads omit the layout fields and retain their
+    historical GlobalState wire bytes.
     """
 
     SCHEMA_MANIFEST_VERSION_BY_PAYLOAD_VERSION: ClassVar[Mapping[str, str]] = MappingProxyType(
@@ -3682,14 +3686,17 @@ class StateSnapshot(BaseModel):
             "2.2": "2.2.0",
             "2.3": "2.3.0",
             "2.4": "2.4.0",
+            "2.5": "2.5.0",
         }
     )
     METHOD_INPUT_SCHEMA_VERSION: ClassVar[str] = "2.3"
     METHOD_INPUT_LAYOUT: ClassVar[Literal["method_input_slots"]] = "method_input_slots"
     MODEL_SCALAR_STATE_SCHEMA_VERSION: ClassVar[str] = "2.4"
+    MODEL_STATE_SCHEMA_VERSION: ClassVar[str] = "2.5"
     MODEL_SCALAR_STATE_LAYOUT: ClassVar[Literal["model_scalar_state_slots"]] = (
         "model_scalar_state_slots"
     )
+    MODEL_STATE_LAYOUT: ClassVar[Literal["model_state_slots"]] = "model_state_slots"
 
     model_config = ConfigDict(extra="forbid")
 
@@ -3703,11 +3710,22 @@ class StateSnapshot(BaseModel):
     codec: str = "numpy-npz"
     lineage_inputs: list[InputRef] | None = None
     notes: list[str] = Field(default_factory=list)
-    layout: Literal["method_input_slots", "model_scalar_state_slots"] | None = Field(
+    layout: (
+        Literal[
+            "method_input_slots",
+            "model_scalar_state_slots",
+            "model_state_slots",
+        ]
+        | None
+    ) = Field(
         default=None,
         exclude_if=lambda value: value is None,
     )
     model_scalar_state_layout_ref: ModelScalarStateLayoutRef | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+    model_agent_boolean_state_layout_ref: ModelAgentBooleanStateLayoutRef | None = Field(
         default=None,
         exclude_if=lambda value: value is None,
     )
@@ -3718,6 +3736,9 @@ class StateSnapshot(BaseModel):
 
         layout_was_supplied = "layout" in self.model_fields_set
         model_layout_ref_was_supplied = "model_scalar_state_layout_ref" in self.model_fields_set
+        agent_boolean_layout_ref_was_supplied = (
+            "model_agent_boolean_state_layout_ref" in self.model_fields_set
+        )
         if self.schema_version == self.METHOD_INPUT_SCHEMA_VERSION:
             if (
                 not layout_was_supplied
@@ -3731,12 +3752,23 @@ class StateSnapshot(BaseModel):
                 or self.layout != self.MODEL_SCALAR_STATE_LAYOUT
                 or not model_layout_ref_was_supplied
                 or self.model_scalar_state_layout_ref is None
+                or agent_boolean_layout_ref_was_supplied
             ):
                 raise ValueError("state_snapshot_2_4_requires_explicit_model_scalar_state_layout")
+        elif self.schema_version == self.MODEL_STATE_SCHEMA_VERSION:
+            if (
+                not layout_was_supplied
+                or self.layout != self.MODEL_STATE_LAYOUT
+                or not (
+                    self.model_scalar_state_layout_ref is not None
+                    or self.model_agent_boolean_state_layout_ref is not None
+                )
+            ):
+                raise ValueError("state_snapshot_2_5_requires_explicit_model_state_layout")
         elif layout_was_supplied:
             raise ValueError("state_snapshot_layout_requires_schema_2_3")
-        elif model_layout_ref_was_supplied:
-            raise ValueError("state_snapshot_model_scalar_state_ref_requires_schema_2_4")
+        elif model_layout_ref_was_supplied or agent_boolean_layout_ref_was_supplied:
+            raise ValueError("state_snapshot_model_state_ref_requires_schema_2_4_or_2_5")
         return self
 
 

@@ -145,5 +145,11 @@ def next_window(
 # Versioned wire maxima. A deployment can choose a narrower operating profile.
 MAX_PARALLEL_MODELS = 16
 MAX_NL_ITERATIONS = 10
+# JSON numbers are consumed by generated TypeScript clients as JavaScript numbers.
+# Keep request values inside the largest exactly representable integer; the
+# selected runtime edition supplies the actual operational ceiling.
+JSON_SAFE_INTEGER_MAX = 9_007_199_254_740_991
+NL_RESOURCE_EDITION_V1 = "policyos.nl.resource.v1"
+NL_RESOURCE_EDITION_APPROVED_V2 = "policyos.nl.resource.approved.v2"
 ARTIFACT_PREVIEW_MAX_BYTES = 2_000_000
 EFFECTIVE_INDEPENDENCE_PAIR_DETAILS = 4096

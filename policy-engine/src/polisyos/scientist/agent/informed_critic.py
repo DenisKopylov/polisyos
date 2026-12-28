@@ -25,6 +25,7 @@ from polisyos.ir.governance.selector_expr import (
 from polisyos.ir.kernel import MoneyValue
 from polisyos.ir.loading.norm_pack import RuleType
 from polisyos.ir.trinity import TrinityBundle
+from polisyos.scientist.agent.constraint_context import program_budget_constraints
 from polisyos.scientist.agent.feasibility import (
     FeasibilityProbe,
     NullFeasibilityProbe,
@@ -59,8 +60,8 @@ _AMOUNT_PARAM_HINTS = (
     "benefit",
     "grant",
 )
-_BUDGET_CONSTRAINT_HINT = re.compile(
-    r"budget|spend|spending|cost|envelope|cap|ceiling|allocation",
+_BUDGET_TEXT_HINT = re.compile(
+    r"(?<![a-z0-9])(?:budget|spend(?:ing)?)(?![a-z0-9])",
     flags=re.IGNORECASE,
 )
 
@@ -640,22 +641,10 @@ class InformedCriticAgent:
         problem_frame: ProblemFrame,
     ) -> _BudgetLimitAssessment:
         """Resolve one typed cap; textual budget statements remain unknown."""
-        candidates = [
-            constraint
-            for constraint in bundle.problem_frame.hard_constraints
-            if _BUDGET_CONSTRAINT_HINT.search(
-                " ".join(
-                    (
-                        constraint.constraint_id,
-                        constraint.slot_id or "",
-                        *constraint.notes,
-                    )
-                )
-            )
-        ]
+        candidates = program_budget_constraints(bundle.problem_frame)
         if not candidates:
             if any(
-                _BUDGET_CONSTRAINT_HINT.search(str(constraint))
+                _BUDGET_TEXT_HINT.search(str(constraint))
                 for constraint in problem_frame.constraints
             ):
                 return _BudgetLimitAssessment(

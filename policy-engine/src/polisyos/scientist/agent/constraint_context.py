@@ -10,16 +10,31 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from typing import Literal
 
 from polisyos.ir.governance.problem_frame import ConstraintSpec
 from polisyos.ir.governance.problem_frame import ProblemFrame as IRProblemFrame
 from polisyos.ir.kernel.values import CountValue, DurationValue, MoneyValue, RateValue
 from polisyos.scientist.agent.protocols import ProblemFrame as AgentProblemFrame
 
-_BUDGET_HINT_RE = re.compile(
-    r"(budget|spend|spending|cost|envelope|cap|ceiling|allocation)",
-    flags=re.IGNORECASE,
+_PROGRAM_BUDGET_CONSTRAINT_IDS = frozenset(
+    {
+        "budget",
+        "budget_cap",
+        "budget_ceiling",
+        "budget_limit",
+        "policy_budget",
+        "policy_budget_cap",
+        "policy_budget_limit",
+        "program_budget",
+        "program_budget_cap",
+        "program_budget_limit",
+        "total_budget",
+        "total_budget_cap",
+        "total_budget_limit",
+    }
 )
+_PROGRAM_BUDGET_SLOT_IDS = frozenset({"budget", "fiscal_cost"})
 _NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?")
 _PATH_NUMBER_RE = re.compile(r"\[(\d+)\]")
 
@@ -57,6 +72,7 @@ class ConstraintContext:
     source_kind: str
     budget_currency: str | None = None
     budget_nominal_year: int | None = None
+    budget_operator: Literal["<", "<="] | None = None
 
     @property
     def total_constraints(self) -> int:
@@ -87,32 +103,42 @@ class ConstraintContextAssembler:
     def _from_ir(self, problem_frame: IRProblemFrame) -> ConstraintContext:
         hard: list[NormalizedConstraint] = []
         soft: list[NormalizedConstraint] = []
-        budget_candidates: list[tuple[Decimal, str | None, int | None]] = []
+        budget_candidates: list[tuple[Decimal, str, int | None, Literal["<", "<="]]] = []
 
         for spec in problem_frame.hard_constraints:
             normalized = self._normalize_ir_constraint(spec, hard=True)
             hard.append(normalized)
             maybe_budget = self._extract_budget_candidate_from_ir(spec)
-            if maybe_budget is not None:
-                if isinstance(spec.value, MoneyValue):
-                    budget_candidates.append(
-                        (maybe_budget, spec.value.currency, spec.value.nominal_year)
-                    )
-                else:
-                    budget_candidates.append((maybe_budget, None, None))
+            if (
+                maybe_budget is not None
+                and isinstance(spec.value, MoneyValue)
+                and spec.operator in {"<", "<="}
+            ):
+                budget_candidates.append(
+                    (maybe_budget, spec.value.currency, spec.value.nominal_year, spec.operator)
+                )
 
         for spec in problem_frame.soft_constraints:
             soft.append(self._normalize_ir_constraint(spec, hard=False))
 
         domain = str(getattr(problem_frame.domain, "value", problem_frame.domain or "general"))
         budget_envelope: Decimal | None = None
+        budget_operator: Literal["<", "<="] | None = None
         budget_currency: str | None = None
         budget_nominal_year: int | None = None
-        dimensions = {(currency, year) for _, currency, year in budget_candidates}
+        dimensions = {(currency, year) for _, currency, year, _ in budget_candidates}
         if budget_candidates and len(dimensions) == 1:
             budget_currency, budget_nominal_year = next(iter(dimensions))
-            if budget_currency != "XXX":
-                budget_envelope = min(amount for amount, _, _ in budget_candidates)
+            if budget_currency != "XXX" and budget_nominal_year is not None:
+                budget_envelope = min(amount for amount, _, _, _ in budget_candidates)
+                budget_operator = (
+                    "<"
+                    if any(
+                        amount == budget_envelope and operator == "<"
+                        for amount, _, _, operator in budget_candidates
+                    )
+                    else "<="
+                )
 
         return ConstraintContext(
             domain=domain,
@@ -120,14 +146,13 @@ class ConstraintContextAssembler:
             soft_constraints=tuple(soft),
             budget_envelope=budget_envelope,
             source_kind="ir_problem_frame",
+            budget_operator=budget_operator,
             budget_currency=budget_currency,
             budget_nominal_year=budget_nominal_year,
         )
 
     def _from_agent(self, problem_frame: AgentProblemFrame) -> ConstraintContext:
         hard: list[NormalizedConstraint] = []
-        budget_candidates: list[Decimal] = []
-
         for idx, raw in enumerate(problem_frame.constraints):
             text = str(raw).strip()
             if not text:
@@ -143,14 +168,11 @@ class ConstraintContextAssembler:
                     numeric_value=numeric,
                 )
             )
-            if self._looks_like_budget(text) and numeric is not None:
-                budget_candidates.append(numeric.copy_abs())
-
         return ConstraintContext(
             domain=(problem_frame.domain or "general"),
             hard_constraints=tuple(hard),
             soft_constraints=(),
-            budget_envelope=min(budget_candidates) if budget_candidates else None,
+            budget_envelope=None,
             source_kind="agent_problem_frame",
         )
 
@@ -196,20 +218,14 @@ class ConstraintContextAssembler:
         )
 
     def _extract_budget_candidate_from_ir(self, spec: ConstraintSpec) -> Decimal | None:
-        id_or_slot = f"{spec.constraint_id} {spec.slot_id or ''}".lower()
-        notes_blob = " ".join(spec.notes).lower()
-        hint_blob = f"{id_or_slot} {notes_blob}"
-        if not _BUDGET_HINT_RE.search(hint_blob):
+        if not is_program_budget_constraint(spec):
             return None
 
-        if isinstance(spec.value, MoneyValue):
-            if spec.operator not in {"<", "<="} or spec.value.amount <= 0:
-                return None
-            return spec.value.amount
-        numeric = self._extract_first_decimal(str(spec.value))
-        if numeric is None:
+        if not isinstance(spec.value, MoneyValue) or spec.operator not in {"<", "<="}:
             return None
-        return numeric.copy_abs()
+        if spec.value.amount < 0:
+            return None
+        return spec.value.amount
 
     @staticmethod
     def _extract_first_decimal(text: str) -> Decimal | None:
@@ -220,10 +236,6 @@ class ConstraintContextAssembler:
             return Decimal(match.group(0))
         except InvalidOperation:
             return None
-
-    @staticmethod
-    def _looks_like_budget(text: str) -> bool:
-        return _BUDGET_HINT_RE.search(text) is not None
 
     @staticmethod
     def normalize_location(location: str) -> str:
@@ -247,9 +259,38 @@ def extract_budget_envelope(
     return assembler.build(problem_frame).budget_envelope
 
 
+def _normalize_constraint_name(value: str) -> str:
+    """Normalize a typed constraint identifier or slot for exact matching."""
+    return re.sub(r"[^a-z0-9]+", "_", value.casefold()).strip("_")
+
+
+def is_program_budget_constraint(spec: ConstraintSpec) -> bool:
+    """Return whether an explicit constraint identity denotes whole-program budget.
+
+    A concrete slot is the strongest scope signal: only the known global budget
+    slots qualify. An unrelated slot blocks a generic budget ID from widening a
+    per-unit or population-specific quantity into the whole-program envelope.
+    Notes are descriptive and never establish budget authority.
+    """
+    constraint_id = _normalize_constraint_name(spec.constraint_id)
+    if spec.slot_id is not None:
+        slot_id = _normalize_constraint_name(spec.slot_id)
+        return slot_id in _PROGRAM_BUDGET_SLOT_IDS
+    return constraint_id in _PROGRAM_BUDGET_CONSTRAINT_IDS
+
+
+def program_budget_constraints(problem_frame: IRProblemFrame) -> tuple[ConstraintSpec, ...]:
+    """Select hard constraints whose declared ID or slot denotes programme budget."""
+    return tuple(
+        spec for spec in problem_frame.hard_constraints if is_program_budget_constraint(spec)
+    )
+
+
 __all__ = [
     "ConstraintContext",
     "ConstraintContextAssembler",
     "NormalizedConstraint",
     "extract_budget_envelope",
+    "is_program_budget_constraint",
+    "program_budget_constraints",
 ]

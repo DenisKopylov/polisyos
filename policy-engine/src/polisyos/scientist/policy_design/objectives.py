@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
@@ -31,6 +30,7 @@ from polisyos.ir.analytics.uncertainty import (
     UncertaintyEnvelope as IRUncertaintyEnvelope,
 )
 from polisyos.ir.kernel import MoneyValue
+from polisyos.scientist.agent.constraint_context import program_budget_constraints
 from polisyos.scientist.governance.report import GovernanceReport
 from polisyos.scientist.methods.search.objective import (
     _BALANCE_ALIASES,
@@ -1593,30 +1593,16 @@ def _metadata_score(
     return max(0.0, min(1.0, value))
 
 
-_BUDGET_CONSTRAINT_HINT = re.compile(
-    r"budget|spend|spending|cost|envelope|cap|ceiling|allocation",
-    flags=re.IGNORECASE,
-)
-
-
 def _budget_ratio(candidate: PolicyCandidateSchema | None) -> _BudgetRatioAssessment:
-    """Measure allocated money against one explicit, dimension-matched budget cap."""
+    """Compare declared allocation entries against one explicit programme cap.
+
+    The result describes the candidate's typed allocation, not proof that the
+    candidate listed every real-world cost.
+    """
     if candidate is None:
         return _BudgetRatioAssessment(None, "not_established", "candidate_missing")
 
-    budget_caps = [
-        constraint
-        for constraint in candidate.trinity_bundle.problem_frame.hard_constraints
-        if _BUDGET_CONSTRAINT_HINT.search(
-            " ".join(
-                (
-                    constraint.constraint_id,
-                    constraint.slot_id or "",
-                    *constraint.notes,
-                )
-            )
-        )
-    ]
+    budget_caps = program_budget_constraints(candidate.trinity_bundle.problem_frame)
     if not budget_caps:
         return _BudgetRatioAssessment(None, "not_applicable", "no_budget_cap_declared")
     if len(budget_caps) != 1:

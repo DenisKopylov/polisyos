@@ -348,10 +348,14 @@ class PolicyCandidateSchema(KernelModel):
             total_allocated = exact_decimal_sum(
                 _budget_entry_total(budget_entry) for budget_entry in self.budget_allocation
             )
-            if total_allocated > budget_envelope:
+            exceeds_budget = total_allocated > budget_envelope or (
+                budget_context.budget_operator == "<" and total_allocated == budget_envelope
+            )
+            if exceeds_budget:
+                breach = ">=" if budget_context.budget_operator == "<" else ">"
                 raise ValueError(
                     "budget allocation exceeds ProblemFrame budget envelope: "
-                    f"{total_allocated} > {budget_envelope}"
+                    f"{total_allocated} {breach} {budget_envelope}"
                 )
 
         for budget_entry in self.budget_allocation:

@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import json
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from types import SimpleNamespace
 
 import pytest
 
+from polisyos.ir.governance.problem_frame import ConstraintSpec, ConstraintType
 from polisyos.ir.kernel.values import MoneyValue
+from polisyos.scientist.agent.constraint_context import ConstraintContextAssembler
+from polisyos.scientist.agent.protocols import ProblemFrame as AgentProblemFrame
 from polisyos.scientist.methods.autotune.models import BenchmarkSplitManifest
 from polisyos.scientist.methods.doe.designs import ParameterSpec as DOEParameterSpec
 from polisyos.scientist.methods.search.objective import CompositeObjective, GDPGrowthObjective
@@ -27,7 +30,7 @@ from polisyos.scientist.policy_design.output import (
     SubgroupImpactReport,
     UncertaintyReport,
 )
-from polisyos.scientist.policy_design.schema import BudgetAllocationEntry
+from polisyos.scientist.policy_design.schema import BudgetAllocationEntry, PolicyCandidateSchema
 from polisyos.scientist.policy_design.translator import (
     DeterministicPolicyTranslator,
     PolicyTranslatorWorker,
@@ -36,6 +39,50 @@ from polisyos.scientist.policy_design.translator import (
 )
 
 from .test_phase_b_output import _candidate, _evaluation_vector
+
+
+def _candidate_with_budget_limit(
+    *,
+    value: object,
+    operator: str | None,
+    constraint_id: str = "budget_cap",
+    slot_id: str | None = None,
+    notes: tuple[str, ...] = (),
+    additional_constraints: tuple[ConstraintSpec, ...] = (),
+    allocated: Decimal = Decimal("90"),
+    allocation_currency: str = "USD",
+    allocation_year: int | None = 2026,
+) -> PolicyCandidateSchema:
+    candidate = _candidate()
+    constraints = [
+        ConstraintSpec(
+            constraint_id=constraint_id,
+            constraint_type=ConstraintType.HARD,
+            value=value,
+            operator=operator,
+            slot_id=slot_id,
+            notes=list(notes),
+        ),
+        *additional_constraints,
+    ]
+    frame = candidate.trinity_bundle.problem_frame.model_copy(
+        update={"hard_constraints": constraints}
+    )
+    bundle = candidate.trinity_bundle.model_copy(update={"problem_frame": frame})
+    payload = candidate.model_dump(mode="python")
+    payload["trinity_bundle"] = bundle
+    payload["budget_allocation"] = [
+        BudgetAllocationEntry(
+            allocation_id="alloc_policy",
+            intervention_id="tax_cut",
+            amount=MoneyValue(
+                amount=allocated,
+                currency=allocation_currency,
+                nominal_year=allocation_year,
+            ),
+        )
+    ]
+    return PolicyCandidateSchema.model_validate(payload)
 
 
 def _readiness_contract() -> DecisionReadinessContract:
@@ -589,16 +636,10 @@ def test_translator_compliance_flags_all_anti_spin_invariants() -> None:
 
 
 def test_constraint_critic_surfaces_budget_and_not_assessed_findings() -> None:
-    candidate = _candidate()
-    candidate = candidate.model_copy(
-        update={
-            "budget_allocation": [
-                item.model_copy(
-                    update={"amount": item.amount.model_copy(update={"amount": Decimal("95")})}
-                )
-                for item in candidate.budget_allocation
-            ]
-        }
+    candidate = _candidate_with_budget_limit(
+        value=MoneyValue(amount=Decimal("100"), currency="USD", nominal_year=2026),
+        operator="<=",
+        allocated=Decimal("95"),
     )
     critique = ConstraintCritic().evaluate(
         ConstraintCriticInput(
@@ -615,7 +656,11 @@ def test_constraint_critic_surfaces_budget_and_not_assessed_findings() -> None:
 
 
 def test_constraint_critic_counts_every_declared_budget_period() -> None:
-    candidate = _candidate().model_copy(
+    candidate = _candidate_with_budget_limit(
+        value=MoneyValue(amount=Decimal("100"), currency="USD", nominal_year=2026),
+        operator="<=",
+        allocated=Decimal("60"),
+    ).model_copy(
         update={
             "schema_version": "1.1",
             "budget_allocation": [
@@ -635,6 +680,252 @@ def test_constraint_critic_counts_every_declared_budget_period() -> None:
     budget = next(item for item in critique.findings if item.check_name == "budget_envelope")
     assert budget.status == "blocker"
     assert "120 against envelope 100" in budget.description
+
+
+@pytest.mark.parametrize(
+    "constraint",
+    [
+        "Spend at least 200 USD and keep the annual total below 500 USD.",
+        "Keep spending strictly below 500 USD.",
+        "The ceiling covers 100 USD plus 200 USD in 2026.",
+        "The budget ceiling is -500 USD in 2026.",
+    ],
+)
+def test_free_text_numbers_do_not_create_budget_envelopes(constraint: str) -> None:
+    problem = AgentProblemFrame(
+        frame_id="untyped_budget_constraint",
+        domain="fiscal",
+        problem_statement="Preserve the policy's original constraints.",
+        constraints=(constraint,),
+    )
+
+    context = ConstraintContextAssembler().build(problem)
+
+    assert context.budget_envelope is None
+    assert context.hard_constraints[0].text == constraint
+
+
+@pytest.mark.parametrize(
+    ("value", "operator"),
+    [
+        (MoneyValue(amount=Decimal("200"), currency="USD", nominal_year=2026), ">="),
+        ("100 USD plus 200 USD", "<="),
+        (MoneyValue(amount=Decimal("-500"), currency="USD", nominal_year=2026), "<="),
+        (MoneyValue(amount=Decimal("500"), currency="USD", nominal_year=None), "<="),
+        (MoneyValue(amount=Decimal("500"), currency="XXX", nominal_year=2026), "<="),
+    ],
+)
+def test_only_typed_comparable_money_ceilings_define_budget_context(
+    value: object, operator: str
+) -> None:
+    candidate = _candidate_with_budget_limit(
+        value=value,
+        operator=operator,
+        allocated=Decimal("300"),
+    )
+
+    context = ConstraintContextAssembler().build(candidate.trinity_bundle.problem_frame)
+    finding = next(
+        item
+        for item in ConstraintCritic().evaluate(ConstraintCriticInput(candidate=candidate)).findings
+        if item.check_name == "budget_envelope"
+    )
+
+    assert context.budget_envelope is None
+    assert context.budget_operator is None
+    assert finding.status == "not_assessed"
+
+
+@pytest.mark.parametrize(
+    ("constraint_id", "slot_id"),
+    [
+        ("budget", None),
+        ("budget_cap", None),
+        ("budget_limit", None),
+        ("other_constraint", "budget"),
+        ("other_constraint", "fiscal_cost"),
+    ],
+)
+def test_known_whole_program_budget_names_preserve_typed_caps(
+    constraint_id: str, slot_id: str | None
+) -> None:
+    candidate = _candidate_with_budget_limit(
+        value=MoneyValue(amount=Decimal("200"), currency="USD", nominal_year=2026),
+        operator="<=",
+        constraint_id=constraint_id,
+        slot_id=slot_id,
+        allocated=Decimal("100"),
+    )
+
+    context = ConstraintContextAssembler().build(candidate.trinity_bundle.problem_frame)
+
+    assert context.budget_envelope == Decimal("200")
+    assert context.budget_currency == "USD"
+
+
+@pytest.mark.parametrize(
+    ("constraint_id", "notes"),
+    [
+        ("capacity", ()),
+        ("unit_cost", ("budget cap",)),
+        ("per_beneficiary_cap", ()),
+        ("unrelated_limit", ("overall budget ceiling",)),
+    ],
+)
+def test_non_program_constraints_and_notes_do_not_define_budget_envelopes(
+    constraint_id: str, notes: tuple[str, ...]
+) -> None:
+    candidate = _candidate_with_budget_limit(
+        value=MoneyValue(amount=Decimal("100"), currency="USD", nominal_year=2026),
+        operator="<=",
+        constraint_id=constraint_id,
+        notes=notes,
+        allocated=Decimal("100"),
+    )
+
+    context = ConstraintContextAssembler().build(candidate.trinity_bundle.problem_frame)
+    finding = next(
+        item
+        for item in ConstraintCritic().evaluate(ConstraintCriticInput(candidate=candidate)).findings
+        if item.check_name == "budget_envelope"
+    )
+
+    assert context.budget_envelope is None
+    assert finding.status == "not_assessed"
+
+
+def test_non_budget_amount_cannot_lower_a_real_program_budget_cap() -> None:
+    candidate = _candidate_with_budget_limit(
+        value=MoneyValue(amount=Decimal("200"), currency="USD", nominal_year=2026),
+        operator="<=",
+        allocated=Decimal("100"),
+        additional_constraints=(
+            ConstraintSpec(
+                constraint_id="unit_cost",
+                constraint_type=ConstraintType.HARD,
+                value=MoneyValue(amount=Decimal("100"), currency="USD", nominal_year=2026),
+                operator="<=",
+                notes=["budget cap"],
+            ),
+        ),
+    )
+
+    context = ConstraintContextAssembler().build(candidate.trinity_bundle.problem_frame)
+    finding = next(
+        item
+        for item in ConstraintCritic().evaluate(ConstraintCriticInput(candidate=candidate)).findings
+        if item.check_name == "budget_envelope"
+    )
+
+    assert context.budget_envelope == Decimal("200")
+    assert finding.status == "passed"
+    assert finding.metadata["envelope"] == "200"
+
+
+def test_budget_id_cannot_override_a_specific_non_budget_slot() -> None:
+    candidate = _candidate_with_budget_limit(
+        value=MoneyValue(amount=Decimal("100"), currency="USD", nominal_year=2026),
+        operator="<=",
+        constraint_id="budget_cap",
+        slot_id="unit_cost",
+        allocated=Decimal("90"),
+    )
+
+    context = ConstraintContextAssembler().build(candidate.trinity_bundle.problem_frame)
+    finding = next(
+        item
+        for item in ConstraintCritic().evaluate(ConstraintCriticInput(candidate=candidate)).findings
+        if item.check_name == "budget_envelope"
+    )
+
+    assert context.budget_envelope is None
+    assert finding.status == "not_assessed"
+
+
+def test_policy_candidate_and_critic_preserve_open_and_closed_budget_boundaries() -> None:
+    closed = _candidate_with_budget_limit(
+        value=MoneyValue(amount=Decimal("100"), currency="USD", nominal_year=2026),
+        operator="<=",
+        allocated=Decimal("100"),
+    )
+    closed_finding = next(
+        item
+        for item in ConstraintCritic().evaluate(ConstraintCriticInput(candidate=closed)).findings
+        if item.check_name == "budget_envelope"
+    )
+    assert closed_finding.status == "warning"
+    assert closed_finding.metadata["operator"] == "<="
+
+    with pytest.raises(ValueError, match="budget allocation exceeds ProblemFrame budget envelope"):
+        _candidate_with_budget_limit(
+            value=MoneyValue(amount=Decimal("100"), currency="USD", nominal_year=2026),
+            operator="<",
+            allocated=Decimal("100"),
+        )
+
+    strict = _candidate_with_budget_limit(
+        value=MoneyValue(amount=Decimal("100"), currency="USD", nominal_year=2026),
+        operator="<",
+        allocated=Decimal("99"),
+    )
+    equal_spend = strict.model_copy(
+        update={
+            "budget_allocation": [
+                BudgetAllocationEntry(
+                    allocation_id="alloc_equal",
+                    intervention_id="tax_cut",
+                    amount=MoneyValue(amount=Decimal("100"), currency="USD", nominal_year=2026),
+                )
+            ]
+        }
+    )
+    strict_finding = next(
+        item
+        for item in ConstraintCritic()
+        .evaluate(ConstraintCriticInput.model_construct(candidate=equal_spend))
+        .findings
+        if item.check_name == "budget_envelope"
+    )
+    assert strict_finding.status == "blocker"
+    assert strict_finding.metadata["operator"] == "<"
+
+
+def test_critic_does_not_round_a_valid_allocation_onto_an_excluded_limit() -> None:
+    candidate = _candidate_with_budget_limit(
+        value=MoneyValue(amount=Decimal("100"), currency="USD", nominal_year=2026),
+        operator="<",
+        allocated=Decimal("99.999"),
+    )
+    with localcontext() as context:
+        context.prec = 4
+        findings = ConstraintCritic().evaluate(ConstraintCriticInput(candidate=candidate)).findings
+    budget = next(item for item in findings if item.check_name == "budget_envelope")
+    assert budget.status == "warning"
+    assert Decimal(budget.metadata["allocated"]) == Decimal("99.999")
+
+
+@pytest.mark.parametrize(
+    ("currency", "year"),
+    [("EUR", 2026), ("USD", 2025), ("USD", None)],
+)
+def test_critic_does_not_compare_budget_amounts_with_mismatched_money_context(
+    currency: str, year: int | None
+) -> None:
+    candidate = _candidate_with_budget_limit(
+        value=MoneyValue(amount=Decimal("100"), currency="USD", nominal_year=2026),
+        operator="<=",
+        allocated=Decimal("90"),
+        allocation_currency=currency,
+        allocation_year=year,
+    )
+
+    finding = next(
+        item
+        for item in ConstraintCritic().evaluate(ConstraintCriticInput(candidate=candidate)).findings
+        if item.check_name == "budget_envelope"
+    )
+
+    assert finding.status == "not_assessed"
 
 
 def test_scenario_adversary_fallback_and_execution(tmp_path) -> None:

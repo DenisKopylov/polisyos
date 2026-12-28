@@ -25,6 +25,7 @@ from polisyos.scientist.governance.pass_entrypoints import (
 from polisyos.scientist.governance.report import GovernanceReport
 from polisyos.scientist.methods.search.funnel.orchestrator import FunnelOutcome
 from polisyos.scientist.methods.search.lessons import LessonCard, lesson_from_failure_card
+from polisyos.scientist.policy_design._period_capacity import exact_decimal_sum
 from polisyos.scientist.policy_design.objectives import PolicyEvaluationVector
 from polisyos.scientist.policy_design.schema import PolicyCandidateSchema, _budget_entry_total
 
@@ -181,32 +182,47 @@ class ConstraintCritic:
         payload: ConstraintCriticInput,
     ) -> list[ConstraintFinding]:
         context = ConstraintContextAssembler().build(payload.candidate.trinity_bundle.problem_frame)
-        if context.budget_envelope is None:
+        allocations = payload.candidate.budget_allocation
+        budget_envelope = context.budget_envelope
+        budget_currency = context.budget_currency
+        budget_nominal_year = context.budget_nominal_year
+        if (
+            budget_envelope is None
+            or budget_currency is None
+            or budget_nominal_year is None
+            or not allocations
+            or any(
+                entry.amount.currency != budget_currency
+                or entry.amount.nominal_year != budget_nominal_year
+                for entry in allocations
+            )
+        ):
             return [
                 ConstraintFinding(
                     check_name="budget_envelope",
                     status="not_assessed",
                     severity="warning",
-                    description="Problem frame did not expose a budget envelope.",
+                    description=(
+                        "Problem frame and candidate do not expose a typed, comparable "
+                        "monetary budget envelope."
+                    ),
                     source="constraint_context",
                     failure_type="budget_envelope_not_assessed",
                     uncertainty_type=UncertaintyType.OPTIMIZATION,
                 )
             ]
-        total_allocated = sum(
-            (_budget_entry_total(entry) for entry in payload.candidate.budget_allocation),
-            start=Decimal("0"),
-        )
+        total_allocated = exact_decimal_sum(_budget_entry_total(entry) for entry in allocations)
         status = "passed"
         severity = "info"
         failure_type = "budget_driver"
-        if total_allocated > context.budget_envelope:
+        exceeds_budget = total_allocated > budget_envelope or (
+            context.budget_operator == "<" and total_allocated == budget_envelope
+        )
+        if exceeds_budget:
             status = "blocker"
             severity = "blocker"
             failure_type = "budget_overrun"
-        elif context.budget_envelope > 0 and (
-            total_allocated / context.budget_envelope >= Decimal("0.9")
-        ):
+        elif budget_envelope > 0 and (total_allocated / budget_envelope >= Decimal("0.9")):
             status = "warning"
             severity = "warning"
         return [
@@ -215,15 +231,15 @@ class ConstraintCritic:
                 status=status,
                 severity=severity,
                 description=(
-                    f"Budget allocation {total_allocated} against envelope "
-                    f"{context.budget_envelope}."
+                    f"Budget allocation {total_allocated} against envelope {budget_envelope}."
                 ),
                 source="constraint_context",
                 failure_type=failure_type,
                 uncertainty_type=UncertaintyType.OPTIMIZATION,
                 metadata={
                     "allocated": str(total_allocated),
-                    "envelope": str(context.budget_envelope),
+                    "envelope": str(budget_envelope),
+                    "operator": context.budget_operator,
                 },
             )
         ]

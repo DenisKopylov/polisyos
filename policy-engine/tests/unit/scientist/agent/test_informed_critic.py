@@ -36,6 +36,9 @@ def _bundle_with_selector(
     budget_currency: str = "USD",
     budget_year: int | None = 2026,
     budget_cap: bool = True,
+    budget_constraint_id: str = "budget_cap",
+    budget_slot_id: str | None = None,
+    budget_notes: tuple[str, ...] = (),
 ) -> TrinityBundle:
     problem_frame = IRProblemFrame(
         problem_id="pf_informed",
@@ -44,13 +47,15 @@ def _bundle_with_selector(
         hard_constraints=(
             [
                 ConstraintSpec(
-                    constraint_id="budget_cap",
+                    constraint_id=budget_constraint_id,
+                    slot_id=budget_slot_id,
                     value=MoneyValue(
                         amount=Decimal("1000"),
                         currency=budget_currency,
                         nominal_year=budget_year,
                     ),
                     operator="<=",
+                    notes=list(budget_notes),
                 ),
             ]
             if budget_cap
@@ -372,6 +377,44 @@ def test_informed_critic_keeps_text_only_budget_cap_unknown() -> None:
         item for item in report.issues if item.issue_id == "feasibility_budget_limit_unknown_0"
     )
     assert issue.evidence["budget_reason"] == "budget_declared_only_as_untyped_text"
+
+
+@pytest.mark.parametrize(
+    ("constraint_id", "slot_id", "notes", "expected_status"),
+    [
+        ("budget_cap", None, (), "established"),
+        ("budget_limit", None, (), "established"),
+        ("other_constraint", "budget", (), "established"),
+        ("other_constraint", "fiscal_cost", (), "established"),
+        ("budget_cap", "unit_cost", (), "not_applicable"),
+        ("capacity", None, (), "not_applicable"),
+        ("unit_cost", None, ("budget cap",), "not_applicable"),
+        ("per_beneficiary_cap", None, (), "not_applicable"),
+        ("other_constraint", None, ("overall budget ceiling",), "not_applicable"),
+    ],
+)
+def test_informed_critic_uses_explicit_program_budget_identity(
+    constraint_id: str,
+    slot_id: str | None,
+    notes: tuple[str, ...],
+    expected_status: str,
+) -> None:
+    critic = InformedCriticAgent(inner=MockCriticAgent(default_verdict="APPROVE"))
+    bundle = _bundle_with_selector(
+        "1000",
+        budget_constraint_id=constraint_id,
+        budget_slot_id=slot_id,
+        budget_notes=notes,
+    )
+    agent_frame = ProblemFrame(
+        frame_id="pf_empty_agent_constraints",
+        domain="fiscal",
+        problem_statement="Review the typed budget identity.",
+    )
+
+    assessment = critic._budget_limit(bundle, agent_frame)
+
+    assert assessment.status == expected_status
 
 
 @pytest.mark.parametrize(

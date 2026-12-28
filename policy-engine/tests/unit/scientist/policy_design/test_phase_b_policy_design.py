@@ -534,9 +534,9 @@ def test_objective_stack_preserves_strict_budget_cap_operator() -> None:
             ]
         }
     )
-    candidate = PolicyCandidateSchema(
+    original = PolicyCandidateSchema(
         candidate_id="candidate_a",
-        trinity_bundle=bundle.model_copy(update={"problem_frame": strict_problem_frame}),
+        trinity_bundle=bundle,
         target_population=TargetPopulationSpec(
             population_id="population_a",
             description="Default target population",
@@ -550,13 +550,21 @@ def test_objective_stack_preserves_strict_budget_cap_operator() -> None:
         ],
     )
 
-    vector = ObjectiveStack().evaluate(
-        PolicyEvaluationBundle(
-            candidate=candidate,
-            simulation_metrics={"policy_value": 8.0},
-            uncertainty_envelope=_uncertainty(statistical=0.2, transport=0.2),
-        )
+    # A previously admitted candidate still needs reassessment after the rule changes.
+    candidate = original.model_copy(
+        update={"trinity_bundle": bundle.model_copy(update={"problem_frame": strict_problem_frame})}
     )
+    with pytest.raises(ValueError, match="100 >= 100"):
+        PolicyCandidateSchema.model_validate(candidate.model_dump())
+    initial = PolicyEvaluationBundle(
+        candidate=original,
+        simulation_metrics={"policy_value": 8.0},
+        uncertainty_envelope=_uncertainty(statistical=0.2, transport=0.2),
+    )
+    revised = initial.model_copy(update={"candidate": candidate})
+    with pytest.raises(ValueError, match="100 >= 100"):
+        PolicyEvaluationBundle.model_validate(revised.model_dump())
+    vector = ObjectiveStack().evaluate(revised)
 
     assert vector.feasible is False
     assert vector.hard_constraints["policy_budget_constraint"].status is ConstraintStatus.VIOLATED
@@ -912,6 +920,50 @@ def test_budget_rechecks_decimal_excess_when_a_prior_allocation_is_repriced() ->
         assert assessment.violates_cap
         assert assessment.ratio is not None and assessment.ratio > 1.0
         assert Decimal(assessment.headroom_amount) == Decimal("100") - Decimal(amount)
+
+
+def test_budget_ratio_uses_program_budget_identity_and_ignores_unit_cost() -> None:
+    from polisyos.scientist.policy_design.objectives import _budget_ratio
+
+    candidate = PolicyCandidateSchema(
+        candidate_id="scoped_budget",
+        trinity_bundle=_bundle(),
+        target_population=TargetPopulationSpec(
+            population_id="scoped_budget_target", description="Scope control"
+        ),
+        budget_allocation=[
+            BudgetAllocationEntry(
+                allocation_id="declared_allocation",
+                amount=MoneyValue(amount=Decimal("50"), currency="USD", nominal_year=2026),
+            )
+        ],
+    )
+    budget_cap = candidate.trinity_bundle.problem_frame.hard_constraints[0]
+    unit_cost = ConstraintSpec(
+        constraint_id="unit_cost",
+        constraint_type=ConstraintType.HARD,
+        value=MoneyValue(amount=Decimal("50"), currency="USD", nominal_year=2026),
+        operator="<=",
+        notes=["budget ceiling"],
+    )
+
+    def assess(constraints: list[ConstraintSpec]):
+        bundle = candidate.trinity_bundle.model_copy(
+            update={
+                "problem_frame": candidate.trinity_bundle.problem_frame.model_copy(
+                    update={"hard_constraints": constraints}
+                )
+            }
+        )
+        return _budget_ratio(candidate.model_copy(update={"trinity_bundle": bundle}))
+
+    shadowed_budget_id = assess([budget_cap.model_copy(update={"slot_id": "unit_cost"})])
+    with_unit_cost = assess([budget_cap, unit_cost])
+
+    assert shadowed_budget_id.status == "not_applicable"
+    assert with_unit_cost.status == "established"
+    assert with_unit_cost.cap_amount == "100"
+    assert with_unit_cost.ratio == pytest.approx(0.5)
 
 
 @pytest.mark.parametrize("precision", [28, 130])

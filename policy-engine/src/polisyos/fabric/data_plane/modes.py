@@ -512,6 +512,8 @@ def _cursor_aware_dependencies(
         tracer=dependencies.tracer,
         metrics=dependencies.metrics,
         store_factory=dependencies.store_factory,
+        source_progress_readers=dependencies.source_progress_readers,
+        rest_attempt_bindings=dependencies.rest_attempt_bindings,
     )
 
 

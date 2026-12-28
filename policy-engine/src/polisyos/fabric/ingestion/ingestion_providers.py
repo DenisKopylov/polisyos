@@ -194,15 +194,25 @@ class _BatchIngestionDependencies(Protocol):
     @property
     def store_factory(self) -> ArtifactStoreFactory: ...
 
+    @property
+    def source_progress_readers(self) -> tuple[FiniteSourceProgressReader, ...]: ...
+
+    @property
+    def rest_attempt_bindings(
+        self,
+    ) -> Mapping[tuple[str, str], RESTIngestionAttemptBinding]: ...
+
 
 @dataclass(frozen=True, slots=True)
 class _BatchIngestionDependenciesView:
-    """Private batch-only dependency view for the cursor-aware registry facade."""
+    """Private batch dependency view preserving all ingestion owner metadata."""
 
     registry: _BatchConnectorRegistry
     tracer: _core_observability.PolicyOSTracer
     metrics: MetricsRegistry
     store_factory: ArtifactStoreFactory
+    source_progress_readers: tuple[FiniteSourceProgressReader, ...]
+    rest_attempt_bindings: Mapping[tuple[str, str], RESTIngestionAttemptBinding]
 
 
 @dataclass(frozen=True, slots=True)

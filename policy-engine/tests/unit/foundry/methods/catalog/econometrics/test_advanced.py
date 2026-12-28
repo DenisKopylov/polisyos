@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 import os
 from pathlib import Path
@@ -14,8 +15,13 @@ from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.foundry.methods.backends.dispatch import MethodDispatcher
 from polisyos.foundry.methods.catalog.econometrics import _ruptures_worker
 from polisyos.foundry.methods.catalog.econometrics.advanced import (
+    ChangePointEstimator,
     _build_nonstationary_uncertainty_bundle,
+    _detect_group_breaks,
     _summarize_interval_diagnostics,
+)
+from polisyos.foundry.methods.catalog.econometrics.protocols import (
+    VolatilityBreakDetectionMethod,
 )
 from polisyos.foundry.methods.econometrics import (
     PanelData,
@@ -576,3 +582,49 @@ def test_selected_break_estimator_does_not_change_algorithm_on_outage(
     method = MethodRegistry.get_instance().get("econometrics.timeseries.change_point@1.0.0")
     with pytest.raises(_ruptures_worker.WorkerUnavailableError):
         method.pure_step(_make_time_series(), {})
+
+
+def test_both_production_callers_consume_operator_selected_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configured = os.environ.get("POLISYOS_RUPTURES_WORKER_PYTHON")
+    if not configured:
+        pytest.skip("locked Python 3.12 worker environment is not installed")
+    executable = Path(configured)
+    if not executable.is_absolute() or not executable.is_file():
+        pytest.skip("locked Python 3.12 worker environment is not installed")
+    profile_setting = json.dumps(
+        {
+            "schema": "polisyos.ruptures.resource-profile.v2",
+            "max_rows": 100_003,
+            "rbf_max_rows": 3_200,
+            "max_working_set_bytes": 384 * 1024 * 1024,
+        }
+    )
+    monkeypatch.setenv(_ruptures_worker._RESOURCE_PROFILE_ENV, profile_setting)
+    operator_profile = _ruptures_worker._selected_operator_resource_profile()
+    monkeypatch.setenv("POLISYOS_RESOURCE_RESERVATION_DIR", str(tmp_path / "leases"))
+    pelt_receipts: list[dict] = []
+    _detect_group_breaks(
+        np.exp(np.r_[np.zeros(4), np.ones(4)]),
+        method=VolatilityBreakDetectionMethod.PELT_LOG_VARIANCE,
+        max_breaks=1,
+        min_segment_length=2,
+        penalty=1.0,
+        receipts=pelt_receipts,
+    )
+    change_point = ChangePointEstimator.pure_step(
+        TimeSeriesData(endog=np.r_[np.zeros(4), np.ones(4)]), {}
+    )
+
+    receipts = [pelt_receipts[0], change_point["result"].model_info["break_worker"]]
+    assert len(receipts) == 2
+    for receipt in receipts:
+        assert receipt["operator_resource_profile"] == operator_profile.to_worker_mapping()
+        assert receipt["active_max_rows"] == 100_003
+        assert receipt["resource_preflight"]["partition_strategy"] == "whole_input_only"
+        assert receipt["resource_preflight"]["profile_version"] == (operator_profile.profile_id)
+    assert (
+        receipts[0]["operator_resource_profile"]["profile_id"]
+        == (receipts[1]["operator_resource_profile"]["profile_id"])
+    )

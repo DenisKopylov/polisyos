@@ -8,22 +8,197 @@ import itertools
 import json
 import math
 import numbers
+import os
 import re
 import sys
 import tomllib
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 REQUEST_SCHEMA = "polisyos.ruptures.request.v1"
-RESPONSE_SCHEMA = "polisyos.ruptures.response.v1"
+RESPONSE_SCHEMA = "polisyos.ruptures.response.v2"
 MAX_BYTES = 8 * 1024 * 1024
-MAX_SIGNAL_POINTS = 100_000
+RESOURCE_PROFILE_ENV = "POLISYOS_RUPTURES_RESOURCE_PROFILE"
+RESOURCE_PROFILE_SCHEMA: Final = "polisyos.ruptures.resource-profile.v2"
+RESOURCE_ESTIMATE_SCHEMA: Final = "ruptures.memory-estimate.v1"
+MAX_RUNTIME_MS: Final = 60_000
+MAX_PROFILE_INTEGER: Final = (1 << 63) - 1
+LINEAR_BASE_BYTES: Final = 64 * 1024 * 1024
+LINEAR_BYTES_PER_ROW: Final = 256
+RBF_BYTES_PER_PAIR: Final = 24
+RBF_LINEAR_BYTES_PER_ROW: Final = 256
+MAX_JSON_FLOAT_BYTES: Final = 24
+REQUEST_FIXED_ESTIMATE_BYTES: Final = 512
 _REQUEST_KEYS = {"schema", "operation", "signal", "model", "min_size", "penalty", "breaks"}
 _MODELS = {"ar", "l1", "l2", "normal", "rbf"}
+_RESOURCE_PROFILE_KEYS: Final[frozenset[str]] = frozenset(
+    {
+        "schema",
+        "estimate_schema",
+        "profile_id",
+        "max_rows",
+        "rbf_max_rows",
+        "max_working_set_bytes",
+        "max_request_bytes",
+        "max_response_bytes",
+        "max_runtime_ms",
+        "partition_strategy",
+    }
+)
 
 
 class WorkerError(ValueError):
     """A bounded request, profile, or backend failure safe to report to the caller."""
+
+
+def _profile_identity_fields(
+    *, max_rows: int, rbf_max_rows: int, max_working_set_bytes: int
+) -> dict[str, object]:
+    """Build the canonical profile inputs that are covered by its derived identity."""
+    return {
+        "schema": RESOURCE_PROFILE_SCHEMA,
+        "estimate_schema": RESOURCE_ESTIMATE_SCHEMA,
+        "max_rows": max_rows,
+        "rbf_max_rows": rbf_max_rows,
+        "max_working_set_bytes": max_working_set_bytes,
+        "max_request_bytes": MAX_BYTES,
+        "max_response_bytes": MAX_BYTES,
+        "max_runtime_ms": MAX_RUNTIME_MS,
+        "partition_strategy": "whole_input_only",
+    }
+
+
+def _request_bytes_upper_bound(rows: int) -> int:
+    return min(MAX_BYTES, REQUEST_FIXED_ESTIMATE_BYTES + (MAX_JSON_FLOAT_BYTES + 1) * rows)
+
+
+def _estimated_peak_bytes(model: str, rows: int, request_bytes: int) -> int:
+    linear = LINEAR_BASE_BYTES + LINEAR_BYTES_PER_ROW * rows + 8 * request_bytes
+    if model == "rbf":
+        return linear + RBF_BYTES_PER_PAIR * rows**2
+    return linear
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerResourceProfile:
+    """Independently validated resource controls injected by the owning adapter."""
+
+    profile_id: str
+    max_rows: int
+    rbf_max_rows: int
+    max_working_set_bytes: int
+    max_request_bytes: int
+    max_response_bytes: int
+    max_runtime_ms: int
+
+    @classmethod
+    def from_mapping(cls, value: object) -> WorkerResourceProfile:
+        """Validate exact profile controls and their content-derived identity."""
+        if not isinstance(value, dict) or set(value) != _RESOURCE_PROFILE_KEYS:
+            raise WorkerError("resource profile fields are incomplete or unknown")
+        if (
+            value["schema"] != RESOURCE_PROFILE_SCHEMA
+            or value["estimate_schema"] != RESOURCE_ESTIMATE_SCHEMA
+            or value["partition_strategy"] != "whole_input_only"
+        ):
+            raise WorkerError("resource profile schema or execution policy is unsupported")
+        numeric_names = (
+            "max_rows",
+            "rbf_max_rows",
+            "max_working_set_bytes",
+            "max_request_bytes",
+            "max_response_bytes",
+            "max_runtime_ms",
+        )
+        if any(type(value[name]) is not int for name in numeric_names):
+            raise WorkerError("resource profile limits must be strict integers")
+        for name in ("max_rows", "rbf_max_rows", "max_working_set_bytes"):
+            if not 1 <= value[name] <= MAX_PROFILE_INTEGER:
+                raise WorkerError("resource profile capacity is outside its integer range")
+        if value["rbf_max_rows"] > value["max_rows"]:
+            raise WorkerError("resource profile RBF row limit exceeds its row limit")
+        if value["max_request_bytes"] != MAX_BYTES or value["max_response_bytes"] != MAX_BYTES:
+            raise WorkerError("resource profile exceeds the fixed v2 byte budget")
+        if value["max_runtime_ms"] != MAX_RUNTIME_MS:
+            raise WorkerError("resource profile exceeds the fixed v2 deadline")
+        max_response_estimate = 1024 + 12 * max(0, value["max_rows"] // 2 - 1)
+        if max_response_estimate > MAX_BYTES:
+            raise WorkerError("resource profile exceeds the fixed v2 response budget")
+        if (
+            _estimated_peak_bytes(
+                "linear", value["max_rows"], _request_bytes_upper_bound(value["max_rows"])
+            )
+            > value["max_working_set_bytes"]
+        ):
+            raise WorkerError("resource profile linear capacity exceeds its memory budget")
+        if (
+            _estimated_peak_bytes(
+                "rbf", value["rbf_max_rows"], _request_bytes_upper_bound(value["rbf_max_rows"])
+            )
+            > value["max_working_set_bytes"]
+        ):
+            raise WorkerError("resource profile RBF capacity exceeds its memory budget")
+        profile_id = value["profile_id"]
+        if not isinstance(profile_id, str):
+            raise WorkerError("resource profile identity must be text")
+        identity_fields = {name: item for name, item in value.items() if name != "profile_id"}
+        expected_id = (
+            "ruptures-1110.resource.v2."
+            + hashlib.sha256(
+                json.dumps(
+                    identity_fields, sort_keys=True, separators=(",", ":"), allow_nan=False
+                ).encode("utf-8")
+            ).hexdigest()
+        )
+        if profile_id != expected_id:
+            raise WorkerError("resource profile identity does not match its limits")
+        return cls(
+            profile_id=profile_id,
+            max_rows=value["max_rows"],
+            rbf_max_rows=value["rbf_max_rows"],
+            max_working_set_bytes=value["max_working_set_bytes"],
+            max_request_bytes=value["max_request_bytes"],
+            max_response_bytes=value["max_response_bytes"],
+            max_runtime_ms=value["max_runtime_ms"],
+        )
+
+    def to_mapping(self) -> dict[str, object]:
+        """Return the exact profile shape echoed in the worker response."""
+        return {
+            **_profile_identity_fields(
+                max_rows=self.max_rows,
+                rbf_max_rows=self.rbf_max_rows,
+                max_working_set_bytes=self.max_working_set_bytes,
+            ),
+            "profile_id": self.profile_id,
+        }
+
+
+def _reject_profile_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    value: dict[str, Any] = {}
+    for key, item in pairs:
+        if key in value:
+            raise WorkerError("resource profile contains duplicate JSON keys")
+        value[key] = item
+    return value
+
+
+def selected_resource_profile(model: str) -> tuple[WorkerResourceProfile, int]:
+    """Parse the one trusted child-environment profile and select model-specific rows."""
+    raw = os.environ.get(RESOURCE_PROFILE_ENV)
+    if raw is None:
+        raise WorkerError("trusted operator resource profile was not provided")
+    if not raw or len(raw) > 2048:
+        raise WorkerError("resource profile environment value is outside its size bound")
+    try:
+        value = json.loads(raw, object_pairs_hook=_reject_profile_duplicate_keys)
+    except WorkerError:
+        raise
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        raise WorkerError("resource profile environment value is malformed") from exc
+    profile = WorkerResourceProfile.from_mapping(value)
+    return profile, profile.rbf_max_rows if model == "rbf" else profile.max_rows
 
 
 def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -75,18 +250,23 @@ def validate_request(value: object) -> dict[str, Any]:
         raise WorkerError("request must contain exactly the supported fields")
     if value["schema"] != REQUEST_SCHEMA:
         raise WorkerError("unsupported request schema")
-
     operation = value["operation"]
     if not isinstance(operation, str) or operation not in {"probe", "pelt", "binseg"}:
         raise WorkerError("unsupported operation")
     signal_value = value["signal"]
-    if not isinstance(signal_value, list) or len(signal_value) > MAX_SIGNAL_POINTS:
-        raise WorkerError("signal must be a list of at most 100000 finite numbers")
-    signal = [_finite_number(item, "signal value") for item in signal_value]
+    if not isinstance(signal_value, list):
+        raise WorkerError("signal must be a list of finite numbers")
 
     model = value["model"]
     if not isinstance(model, str) or model not in _MODELS:
         raise WorkerError("unsupported ruptures model")
+    resource_profile, max_rows = selected_resource_profile(model)
+    if len(signal_value) > max_rows:
+        raise WorkerError(
+            f"signal must be a list of at most {max_rows} finite numbers for "
+            f"{resource_profile.profile_id}"
+        )
+    signal = [_finite_number(item, "signal value") for item in signal_value]
     min_size = value["min_size"]
     if isinstance(min_size, bool) or not isinstance(min_size, int) or min_size < 2:
         raise WorkerError("min_size must be an integer of at least 2")
@@ -119,6 +299,8 @@ def validate_request(value: object) -> dict[str, Any]:
         "min_size": min_size,
         "penalty": penalty,
         "breaks": breaks,
+        "resource_profile": resource_profile.to_mapping(),
+        "max_rows": max_rows,
     }
 
 
@@ -223,6 +405,8 @@ def execute(request: dict[str, Any], request_bytes: bytes) -> dict[str, Any]:
         "python": ".".join(str(part) for part in sys.version_info[:3]),
         "versions": versions,
         "breakpoints": breakpoints,
+        "resource_profile": request["resource_profile"],
+        "active_max_rows": request["max_rows"],
     }
     encoded = json.dumps(response, allow_nan=False, separators=(",", ":")).encode("utf-8")
     if len(encoded) > MAX_BYTES:

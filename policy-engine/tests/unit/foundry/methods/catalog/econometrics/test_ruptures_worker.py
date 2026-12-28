@@ -45,6 +45,24 @@ def _profile(tmp_path: Path) -> Path:
     return _write_profile(tmp_path / "workers" / worker.PROFILE_ID)
 
 
+def _profile_setting(max_rows: int, rbf_max_rows: int, max_working_set_bytes: int) -> str:
+    return json.dumps(
+        {
+            "schema": "polisyos.ruptures.resource-profile.v2",
+            "max_rows": max_rows,
+            "rbf_max_rows": rbf_max_rows,
+            "max_working_set_bytes": max_working_set_bytes,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
+@pytest.fixture(autouse=True)
+def _default_operator_resource_profile(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(worker._RESOURCE_PROFILE_ENV, worker._DEFAULT_RESOURCE_PROFILE_ID)
+
+
 def test_worker_directory_uses_only_fixed_source_layout(tmp_path, monkeypatch):
     checkout = tmp_path / "checkout"
     product = checkout / "policy-engine"
@@ -110,6 +128,188 @@ def test_invalid_request_options_fail_before_worker_launch(monkeypatch):
     assert caught.value.capacity_decision.effective == 100_000
 
 
+def test_operator_profile_selects_row_capacity_without_task_input(monkeypatch):
+    monkeypatch.setattr(
+        worker,
+        "_exchange",
+        lambda *args, **kwargs: pytest.fail("over-limit default input reached worker launch"),
+    )
+    monkeypatch.setattr(
+        worker,
+        "_worker_directory",
+        lambda: pytest.fail("over-limit default input reached profile resolution"),
+    )
+    signal = [0.0] * 100_001
+
+    with pytest.raises(worker.WorkerUnavailableError, match="selected capacity 100000 row"):
+        worker.run_breaks(signal, operation="pelt", model="l2")
+
+    monkeypatch.setenv(worker._RESOURCE_PROFILE_ENV, worker._EXTENDED_RESOURCE_PROFILE_ID)
+    profile = worker._selected_operator_resource_profile()
+    assert profile.invocation_profile.max_rows == 200_000
+    assert profile.max_rows == 200_000
+    assert profile.max_working_set_bytes == 384 * 1024 * 1024
+
+
+def test_operator_profile_identity_is_stable_for_presets_and_typed_settings():
+    preset = worker._parse_operator_resource_profile(worker._EXTENDED_RESOURCE_PROFILE_ID)
+    custom = worker._parse_operator_resource_profile(
+        _profile_setting(200_000, 3_200, 384 * 1024 * 1024)
+    )
+    reordered_setting = json.dumps(
+        {
+            "max_working_set_bytes": 384 * 1024 * 1024,
+            "rbf_max_rows": 3_200,
+            "max_rows": 200_000,
+            "schema": "polisyos.ruptures.resource-profile.v2",
+        }
+    )
+
+    assert preset.profile_id == custom.profile_id
+    assert worker._parse_operator_resource_profile(reordered_setting).profile_id == (
+        custom.profile_id
+    )
+    assert custom.profile_id.startswith("ruptures-1110.resource.v2.")
+    assert custom.to_worker_mapping() == json.loads(custom.to_worker_json())
+
+
+def test_extended_operator_profile_admits_100001_rows_and_binds_response(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from polisyos.core.resources import reservation as shared_reservation
+
+    profile_dir = _profile(tmp_path)
+    executable = tmp_path / "fake-python"
+    executable.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    executable.chmod(0o700)
+    monkeypatch.setattr(worker, "_worker_directory", lambda: profile_dir)
+    monkeypatch.setenv("POLISYOS_RUPTURES_WORKER_PYTHON", str(executable))
+    custom_setting = _profile_setting(100_003, 3_200, 384 * 1024 * 1024)
+    monkeypatch.setenv(worker._RESOURCE_PROFILE_ENV, custom_setting)
+    monkeypatch.setenv("POLISYOS_RESOURCE_RESERVATION_DIR", str(tmp_path / "leases"))
+    operator_profile = worker._selected_operator_resource_profile()
+    signal = [0.0] * 100_001
+    request_bytes = worker._request_bytes(
+        operation="pelt",
+        signal_values=signal,
+        model="l2",
+        min_size=2,
+        penalty=1.0,
+        breaks=0,
+    )
+    estimated_peak = worker._estimated_peak_bytes("l2", len(signal), len(request_bytes))
+    available = max(estimated_peak, operator_profile.max_working_set_bytes)
+    monkeypatch.setattr(
+        worker._worker_process,
+        "observe_available_worker_memory",
+        lambda: (available, "test_extended_profile"),
+    )
+    monkeypatch.setattr(
+        shared_reservation,
+        "available_memory_bytes",
+        lambda: (available, "test_extended_profile"),
+    )
+
+    def exchange(executable, script, directory, raw_request, *, resource_profile):
+        assert resource_profile.profile_id == operator_profile.profile_id
+        return json.dumps(
+            {
+                "schema": "polisyos.ruptures.response.v2",
+                "request_sha256": hashlib.sha256(raw_request).hexdigest(),
+                "python": "3.12.4",
+                "versions": {"ruptures": "1.1.10"},
+                "breakpoints": [50_000],
+                "resource_profile": resource_profile.to_worker_mapping(),
+                "active_max_rows": 100_003,
+            }
+        ).encode()
+
+    monkeypatch.setattr(worker, "_exchange", exchange)
+    breakpoints, provenance = worker.run_breaks(signal, operation="pelt", model="l2")
+
+    assert breakpoints == [50_000]
+    assert provenance["operator_resource_profile"] == operator_profile.to_worker_mapping()
+    assert provenance["active_max_rows"] == 100_003
+    assert provenance["resource_preflight"]["rows"] == len(signal)
+    assert provenance["resource_preflight"]["profile_version"] == (operator_profile.profile_id)
+
+
+def test_unknown_operator_profile_refuses_before_worker_launch(monkeypatch):
+    monkeypatch.setenv(worker._RESOURCE_PROFILE_ENV, "ruptures-1110.rows-999k.v1")
+    monkeypatch.setattr(
+        worker,
+        "_worker_directory",
+        lambda: pytest.fail("unknown operator profile reached profile resolution"),
+    )
+
+    with pytest.raises(worker.WorkerUnavailableError, match="profile is invalid"):
+        worker.run_breaks([0.0, 1.0], operation="pelt", model="l2")
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        _profile_setting(100_003, True, 384 * 1024 * 1024),
+        _profile_setting(100_003, 100_004, 384 * 1024 * 1024),
+        _profile_setting(100_003, 3_200, 128 * 1024 * 1024),
+        '{"schema":"polisyos.ruptures.resource-profile.v2",'
+        '"max_rows":100003,"max_rows":100003,"rbf_max_rows":3200,'
+        '"max_working_set_bytes":402653184}',
+        _profile_setting(100_003, 3_200, 384 * 1024 * 1024).replace(
+            '"schema":"polisyos.ruptures.resource-profile.v2"',
+            '"schema":"polisyos.ruptures.resource-profile.v1"',
+        ),
+        _profile_setting(100_003, 3_200, 384 * 1024 * 1024).replace(
+            '"max_working_set_bytes":402653184',
+            '"max_working_set_bytes":402653184,"max_runtime_ms":60001',
+        ),
+    ],
+)
+def test_malformed_operator_profile_controls_fail_closed(setting, monkeypatch):
+    monkeypatch.setenv(worker._RESOURCE_PROFILE_ENV, setting)
+    with pytest.raises(worker.WorkerUnavailableError, match="profile is invalid"):
+        worker.run_breaks([0.0, 1.0], operation="pelt", model="l2")
+
+
+@pytest.mark.parametrize(
+    ("profile_id", "rows", "effective_rows"),
+    [
+        (worker._DEFAULT_RESOURCE_PROFILE_ID, 2_501, 2_500),
+        (worker._EXTENDED_RESOURCE_PROFILE_ID, 3_201, 3_200),
+    ],
+)
+def test_rbf_quadratic_memory_model_has_profile_specific_row_refusal(
+    profile_id: str,
+    rows: int,
+    effective_rows: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(worker._RESOURCE_PROFILE_ENV, profile_id)
+    monkeypatch.setattr(
+        worker,
+        "_worker_directory",
+        lambda: pytest.fail("RBF over-limit input reached profile resolution"),
+    )
+
+    with pytest.raises(worker.WorkerUnavailableError, match="selected capacity") as caught:
+        worker.run_breaks([0.0] * rows, operation="pelt", model="rbf")
+
+    assert caught.value.capacity_decision.effective == effective_rows
+
+
+def test_input_json_byte_estimate_refuses_before_full_request_encoding():
+    signal = [1.7976931348623157e308] * 350_000
+    with pytest.raises(ValueError, match="8-MiB protocol limit"):
+        worker._request_bytes(
+            operation="pelt",
+            signal_values=signal,
+            model="l2",
+            min_size=2,
+            penalty=1.0,
+            breaks=0,
+        )
+
+
 def test_insufficient_or_unknown_worker_memory_refuses_before_profile_or_launch(monkeypatch):
     monkeypatch.setattr(
         worker._worker_process, "observe_available_worker_memory", lambda: (1, "test")
@@ -148,13 +348,64 @@ def test_fake_worker_duplicate_response_is_a_binding_refusal(tmp_path, monkeypat
     monkeypatch.setattr(
         worker,
         "_exchange",
-        lambda executable, script, directory, request_bytes: (
-            b'{"schema":"polisyos.ruptures.response.v1","schema":"polisyos.ruptures.response.v1"}'
+        lambda executable, script, directory, request_bytes, **kwargs: (
+            b'{"schema":"polisyos.ruptures.response.v2","schema":"polisyos.ruptures.response.v2"}'
         ),
     )
 
     with pytest.raises(worker.WorkerBindingError, match="duplicate"):
         worker.run_breaks([0.0, 0.0, 10.0, 10.0], operation="pelt", model="l2")
+
+
+def test_response_from_different_operator_profile_is_refused():
+    expected_profile = worker._parse_operator_resource_profile(worker._DEFAULT_RESOURCE_PROFILE_ID)
+    wrong_profile = worker._parse_operator_resource_profile(worker._EXTENDED_RESOURCE_PROFILE_ID)
+    response = {
+        "schema": "polisyos.ruptures.response.v2",
+        "request_sha256": "a" * 64,
+        "python": "3.12.1",
+        "versions": {"ruptures": "1.1.10"},
+        "breakpoints": [2],
+        "resource_profile": wrong_profile.to_worker_mapping(),
+        "active_max_rows": 200_000,
+    }
+    with pytest.raises(worker.WorkerBindingError, match="does not match operator selection"):
+        worker._validate_response(
+            json.dumps(response).encode(),
+            request_sha256="a" * 64,
+            expected_versions={"ruptures": "1.1.10"},
+            signal_size=4,
+            min_size=2,
+            operation="pelt",
+            breaks=0,
+            model="l2",
+            resource_profile=expected_profile,
+        )
+
+
+def test_response_active_model_limit_is_bound_to_the_selected_profile():
+    profile = worker._parse_operator_resource_profile(worker._DEFAULT_RESOURCE_PROFILE_ID)
+    response = {
+        "schema": "polisyos.ruptures.response.v2",
+        "request_sha256": "a" * 64,
+        "python": "3.12.1",
+        "versions": {"ruptures": "1.1.10"},
+        "breakpoints": [2],
+        "resource_profile": profile.to_worker_mapping(),
+        "active_max_rows": profile.max_rows_for_model("l2") - 1,
+    }
+    with pytest.raises(worker.WorkerBindingError, match="active row limit"):
+        worker._validate_response(
+            json.dumps(response).encode(),
+            request_sha256="a" * 64,
+            expected_versions={"ruptures": "1.1.10"},
+            signal_size=4,
+            min_size=2,
+            operation="pelt",
+            breaks=0,
+            model="l2",
+            resource_profile=profile,
+        )
 
 
 def test_actual_adapter_reserves_last_capacity_and_preserves_completed_receipt(
@@ -194,7 +445,7 @@ def test_actual_adapter_reserves_last_capacity_and_preserves_completed_receipt(
     release = threading.Event()
     calls = 0
 
-    def exchange(executable, script, directory, request_bytes):
+    def exchange(executable, script, directory, request_bytes, *, resource_profile):
         nonlocal calls
         calls += 1
         entered.set()
@@ -202,11 +453,13 @@ def test_actual_adapter_reserves_last_capacity_and_preserves_completed_receipt(
             raise AssertionError("test did not release the first worker")
         return json.dumps(
             {
-                "schema": "polisyos.ruptures.response.v1",
+                "schema": "polisyos.ruptures.response.v2",
                 "request_sha256": hashlib.sha256(request_bytes).hexdigest(),
                 "python": "3.12.4",
                 "versions": {"ruptures": "1.1.10"},
                 "breakpoints": [2],
+                "resource_profile": resource_profile.to_worker_mapping(),
+                "active_max_rows": resource_profile.max_rows_for_model("l2"),
             }
         ).encode()
 
@@ -249,11 +502,15 @@ def test_actual_adapter_reserves_last_capacity_and_preserves_completed_receipt(
 def test_invalid_breakpoint_results_are_refused(operation, points, signal_size, breaks, message):
     request_sha256 = "a" * 64
     response = {
-        "schema": "polisyos.ruptures.response.v1",
+        "schema": "polisyos.ruptures.response.v2",
         "request_sha256": request_sha256,
         "python": "3.12.1",
         "versions": {"ruptures": "1.1.10"},
         "breakpoints": points,
+        "resource_profile": worker._parse_operator_resource_profile(
+            worker._DEFAULT_RESOURCE_PROFILE_ID
+        ).to_worker_mapping(),
+        "active_max_rows": 100_000,
     }
     with pytest.raises(worker.WorkerBindingError, match=message):
         worker._validate_response(
@@ -264,6 +521,10 @@ def test_invalid_breakpoint_results_are_refused(operation, points, signal_size, 
             min_size=2,
             operation=operation,
             breaks=breaks,
+            model="l2",
+            resource_profile=worker._parse_operator_resource_profile(
+                worker._DEFAULT_RESOURCE_PROFILE_ID
+            ),
         )
 
 
@@ -277,7 +538,19 @@ def selected_worker(monkeypatch):
     monkeypatch.setenv("POLISYOS_RUPTURES_WORKER_PYTHON", str(executable))
 
 
-def test_real_profile_probe_and_bounded_pelt_binseg_results(selected_worker, monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "resource_setting",
+    [
+        worker._DEFAULT_RESOURCE_PROFILE_ID,
+        worker._EXTENDED_RESOURCE_PROFILE_ID,
+        _profile_setting(100_003, 3_200, 384 * 1024 * 1024),
+    ],
+)
+def test_real_profile_probe_and_bounded_pelt_binseg_results(
+    selected_worker, monkeypatch, tmp_path, resource_setting
+):
+    monkeypatch.setenv(worker._RESOURCE_PROFILE_ENV, resource_setting)
+    operator_profile = worker._selected_operator_resource_profile()
     assert worker.worker_available() is True
 
     signal_values = [0.0] * 40 + [10.0] * 40
@@ -296,6 +569,7 @@ def test_real_profile_probe_and_bounded_pelt_binseg_results(selected_worker, mon
         assert len(provenance["request_sha256"]) == 64
         assert provenance["python"].startswith("3.12.")
         assert provenance["versions"]["ruptures"] == "1.1.10"
+        assert provenance["operator_resource_profile"] == operator_profile.to_worker_mapping()
 
     monkeypatch.setenv("POLISYOS_RUPTURES_WORKER_PYTHON", str(tmp_path / "changed-worker-profile"))
     assert worker.worker_available() is False

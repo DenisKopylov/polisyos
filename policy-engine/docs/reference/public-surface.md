@@ -11456,7 +11456,7 @@ run_legal_benchmark
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
 | `polisyos.scholar` | `src/polisyos/scholar/__init__.py` | `lazy_facade` | 33 |
-| `polisyos.scholar.search` | `src/polisyos/scholar/search/__init__.py` | `eager_exports` | 61 |
+| `polisyos.scholar.search` | `src/polisyos/scholar/search/__init__.py` | `eager_exports` | 69 |
 
 #### `polisyos.scholar`
 
@@ -11510,11 +11510,17 @@ validate_web_evidence_source_binding
 - Facade: `eager_exports`
 - Summary: Scholar web-search and deep-research package.
 
-<details><summary>Entrypoint exports (61)</summary>
+<details><summary>Entrypoint exports (69)</summary>
 
 ```text
+CURSOR_LIMITS
+MAX_OPERATOR_CURSOR_CHARS
+MAX_PROVIDER_NAME_CHARS
 MAX_PROVIDER_SEARCH_CURSOR_CHARS
 MAX_PUBLIC_SEARCH_CURSOR_CHARS
+PROVIDER_NAME_LIMIT_ENV
+PROVIDER_SEARCH_CURSOR_LIMIT_ENV
+PUBLIC_SEARCH_CURSOR_LIMIT_ENV
 BraveSearchProvider
 CachedPageRecord
 CheckNewsHit
@@ -11537,6 +11543,7 @@ ResearchJobCheckpoint
 ResearchJobStatus
 ResearchProgressEvent
 ScholarDeepSearchService
+ScholarSearchCursorLimits
 ScopedSearchRequest
 SearchBudgetControls
 SearchConstraints
@@ -11566,6 +11573,7 @@ lexical_match_score
 local_source_key_from_url_and_content
 plan_query_graph
 reconstruct_openalex_abstract
+resolve_search_cursor_limits
 sanitize_untrusted_text
 score_search_hit
 search_spam_penalty

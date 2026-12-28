@@ -24576,11 +24576,17 @@
         {
           "module": "polisyos.scholar.search",
           "facade_mode_observed": "eager_exports",
-          "export_count": 61,
-          "known_export_count": 61,
+          "export_count": 69,
+          "known_export_count": 69,
           "exports": [
+            "CURSOR_LIMITS",
+            "MAX_OPERATOR_CURSOR_CHARS",
+            "MAX_PROVIDER_NAME_CHARS",
             "MAX_PROVIDER_SEARCH_CURSOR_CHARS",
             "MAX_PUBLIC_SEARCH_CURSOR_CHARS",
+            "PROVIDER_NAME_LIMIT_ENV",
+            "PROVIDER_SEARCH_CURSOR_LIMIT_ENV",
+            "PUBLIC_SEARCH_CURSOR_LIMIT_ENV",
             "BraveSearchProvider",
             "CachedPageRecord",
             "CheckNewsHit",
@@ -24603,6 +24609,7 @@
             "ResearchJobStatus",
             "ResearchProgressEvent",
             "ScholarDeepSearchService",
+            "ScholarSearchCursorLimits",
             "ScopedSearchRequest",
             "SearchBudgetControls",
             "SearchConstraints",
@@ -24632,6 +24639,7 @@
             "local_source_key_from_url_and_content",
             "plan_query_graph",
             "reconstruct_openalex_abstract",
+            "resolve_search_cursor_limits",
             "sanitize_untrusted_text",
             "score_search_hit",
             "search_spam_penalty",
@@ -24665,8 +24673,8 @@
                 "path": "src/polisyos/scholar/search/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 3678,
-                "sha256": "91f43fbc0c475d1bb7fa2d9f5fd4cef851c2027382b52b3e231ce70ac3c44f1b"
+                "bytes": 4201,
+                "sha256": "1d4709bea919dccbad9153d30b17206352d33c7d94ed1f16860a2c0e525016f5"
               },
               {
                 "path": "src/polisyos/scholar/search",

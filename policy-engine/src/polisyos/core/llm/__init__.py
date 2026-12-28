@@ -2,6 +2,7 @@
 
 from .context_schema import (
     CONTEXT_CITATIONS_PER_WINDOW,
+    CONTEXT_LEGACY_JSON_CHARS,
     ConnectionProbeProfile,
     ContextOutputProfile,
     ContextProbeProfile,
@@ -31,6 +32,7 @@ from .traced_client import LLMAccountingError, PreparedLLMInput, TracedLLMClient
 
 __all__ = [
     "CONTEXT_CITATIONS_PER_WINDOW",
+    "CONTEXT_LEGACY_JSON_CHARS",
     "SECRET_AND_PII_SCAN_SCOPES",
     "SECRET_PII_DETECTOR_VERSION",
     "ConnectionProbeProfile",

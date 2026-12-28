@@ -9,14 +9,39 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 CONTEXT_CITATIONS_PER_WINDOW = 12
 CONTEXT_EXPLANATION_WIRE_CHARS = 2_000
 CONTEXT_LEGACY_EXPLANATION_CHARS = 500
+CONTEXT_LEGACY_JSON_CHARS = 12_000
 
 
 class ContextOutputProfile(BaseModel):
     """Bound one explanation by characters within the candidate wire version."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
-    schema_version: Literal["policyos.context_output.v1"] = "policyos.context_output.v1"
-    explanation_chars: int = Field(gt=0, le=CONTEXT_EXPLANATION_WIRE_CHARS)
+    schema_version: Literal["policyos.context_output.v1", "policyos.context_output.v2"] = (
+        "policyos.context_output.v1"
+    )
+    explanation_chars: int = Field(gt=0)
+
+    @model_validator(mode="after")
+    def _wire_edition(self) -> ContextOutputProfile:
+        if not self.variable_shape and self.explanation_chars > CONTEXT_EXPLANATION_WIRE_CHARS:
+            raise ValueError("context_legacy_explanation_limit")
+        return self
+
+    @property
+    def variable_shape(self) -> bool:
+        """Only the selected second edition allows wider input and output windows."""
+        return self.schema_version == "policyos.context_output.v2"
+
+    @property
+    def candidate_json_chars(self) -> int:
+        """Budget for the encoded explanation and envelope before decoding JSON.
+
+        A supplementary code point can take two six-character JSON escapes.
+        Provider byte and token limits remain independently enforced.
+        """
+        if not self.variable_shape:
+            return CONTEXT_LEGACY_JSON_CHARS
+        return CONTEXT_LEGACY_JSON_CHARS + 12 * self.explanation_chars
 
 
 def explanation_limit(profile: ContextOutputProfile | Literal["concise"] | None) -> int:
@@ -71,7 +96,9 @@ class ContextProbeProfile(BaseModel):
 class _ModelOutput(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    explanation: str = Field(min_length=1, max_length=CONTEXT_EXPLANATION_WIRE_CHARS)
+    # The structural decoder is shared. Both readers enforce the exact selected
+    # format's explanation limit before accepting any text.
+    explanation: str = Field(min_length=1)
     citation_ids: tuple[str, ...] = Field(min_length=1, max_length=CONTEXT_CITATIONS_PER_WINDOW)
     difference: _Difference | None = None
 
@@ -94,8 +121,13 @@ def context_candidate_format(
         raise ValueError("context_candidate_format_profile_invalid")
     # Preserve the exact schema for retained operations and grants.
     schema = _ModelOutput.model_json_schema()
-    if concise or output_profile is not None:
-        schema["properties"]["explanation"]["maxLength"] = explanation_limit(output_profile)
+    properties = schema["properties"]
+    limit = (
+        explanation_limit(output_profile)
+        if concise or output_profile is not None
+        else CONTEXT_EXPLANATION_WIRE_CHARS
+    )
+    properties["explanation"] = {"maxLength": limit, **properties["explanation"]}
     ids = list(citation_ids)
     schema["properties"]["citation_ids"].update(
         items={"type": "string", "enum": ids}, minItems=len(ids), maxItems=len(ids)

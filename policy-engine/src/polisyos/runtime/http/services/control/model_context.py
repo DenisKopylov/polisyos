@@ -26,6 +26,7 @@ from polisyos.core.artifacts import (
 from polisyos.core.contracts import SelectedArtifactRef
 from polisyos.core.llm import (
     CONTEXT_CITATIONS_PER_WINDOW,
+    CONTEXT_LEGACY_JSON_CHARS,
     ContextOutputProfile,
     LLMProducerOperationBinding,
     LLMSettlementOwnershipError,
@@ -78,7 +79,8 @@ if TYPE_CHECKING:
 
 CANDIDATE_KIND = "runtime.model_context.candidate"
 _RULE_VERSION = "context_candidate.v1"
-_MAX_OUTPUT_CHARS = 12_000
+_LEGACY_QUESTION_CHARS = 2_000
+_LEGACY_CONTEXT_CHARS = 5_000
 _DEFAULT_COMPLETION_TOKENS = 384
 _OPERATION_BINDING_OPERATION_KIND = "runtime.model_context.operation_binding.operation"
 _OPERATION_BINDING_INPUT_KIND = "runtime.model_context.operation_binding.input"
@@ -141,8 +143,8 @@ class ContextSelection(_ContextContract):
     case_edition: _Identifier
     task_role: _Identifier
     audience: _Identifier
-    question: str = Field(min_length=1, max_length=2_000)
-    max_context_chars: int = Field(ge=200, le=5_000)
+    question: str = Field(min_length=1)
+    max_context_chars: int = Field(ge=200)
     sources: tuple[ContextSourceSelection, ...] = Field(
         min_length=1, max_length=CONTEXT_CITATIONS_PER_WINDOW
     )
@@ -155,6 +157,17 @@ class ContextSelection(_ContextContract):
 
     @model_validator(mode="after")
     def _validate_audience(self) -> ContextSelection:
+        profile = self.response_profile
+        if isinstance(profile, ContextOutputProfile) and profile.variable_shape:
+            # A wider question uses the selected source-window budget. The
+            # encoded request still has to fit the measured route profile.
+            question_chars = max(_LEGACY_QUESTION_CHARS, self.max_context_chars)
+        else:
+            question_chars = _LEGACY_QUESTION_CHARS
+            if self.max_context_chars > _LEGACY_CONTEXT_CHARS:
+                raise ValueError("context_legacy_window_limit")
+        if len(self.question) > question_chars:
+            raise ValueError("context_question_exceeds_window")
         if self.audience.casefold() == "public":
             raise ValueError("model_context_public_candidate_forbidden")
         if any(
@@ -326,6 +339,9 @@ def _assemble_context(
     selection: ContextSelection,
     effect: Literal["release", "model"],
 ) -> _ContextPack:
+    # Internal callers also supply model_copy results, which bypass validators.
+    # Reopen the selected shape before reading source bytes or dispatching.
+    selection = ContextSelection.model_validate(selection.model_dump())
     citations: list[ContextCitation] = []
     omissions: list[_ContextOmission] = []
     remaining = selection.max_context_chars
@@ -414,6 +430,13 @@ def _model_prompt(selection: ContextSelection, pack: _ContextPack) -> str:
     )
 
 
+def _candidate_json_limit(selection: ContextSelection) -> int:
+    profile = selection.response_profile
+    if isinstance(profile, ContextOutputProfile):
+        return ContextOutputProfile.model_validate(profile.model_dump()).candidate_json_chars
+    return CONTEXT_LEGACY_JSON_CHARS
+
+
 def _read_output(
     raw: str,
     pack: _ContextPack,
@@ -421,6 +444,8 @@ def _read_output(
     *,
     selection: ContextSelection,
 ) -> tuple[_ModelOutput | None, str | None]:
+    if len(raw) > _candidate_json_limit(selection):
+        return None, "model_candidate_output_too_long"
     try:
         output = _ModelOutput.model_validate_json(raw)
     except ValidationError:
@@ -470,6 +495,13 @@ def _completion_token_limit(
     return min(ceilings, default=_DEFAULT_COMPLETION_TOKENS)
 
 
+def _candidate_instructions(profile: ContextOutputProfile | Literal["concise"] | None) -> str:
+    prompt = _CONTEXT_CANDIDATE_SYSTEM_PROMPT
+    if isinstance(profile, ContextOutputProfile) and profile.variable_shape:
+        prompt = prompt.replace("2–4 complete sentences", "complete sentences")
+    return prompt.format(characters=explanation_limit(profile))
+
+
 def _completion_request(
     selection: ContextSelection,
     pack: _ContextPack,
@@ -479,9 +511,7 @@ def _completion_request(
     if type(max_completion_tokens) is not int or max_completion_tokens < 1:
         raise ValueError("model_context_completion_token_limit_invalid")
     return {
-        "system": _CONTEXT_CANDIDATE_SYSTEM_PROMPT.format(
-            characters=explanation_limit(selection.response_profile)
-        ),
+        "system": _candidate_instructions(selection.response_profile),
         "user": _model_prompt(selection, pack),
         "response_format": _response_format(pack, selection),
         "temperature": 0,
@@ -1591,7 +1621,7 @@ async def produce_context_candidate(
             ):
                 raw = None
                 reason = "model_context_producer_binding_mismatch"
-            elif len(raw) > _MAX_OUTPUT_CHARS:
+            elif len(raw) > _candidate_json_limit(selection):
                 raw = None
                 reason = "model_candidate_output_too_long"
             elif not (audit.gateway_request_id or audit.provider_response_id):

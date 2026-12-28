@@ -2905,7 +2905,7 @@ def test_context_schema_probe_receipt_reopens_only_with_matching_large_profile(
     assert changed_profile_reading.authoritative_for == ()
 
 
-@pytest.mark.parametrize("ceiling", [1_217, 8_192, 65_537, 3_072])
+@pytest.mark.parametrize("ceiling", [1_217, 8_192, 65_537, 3_072, 4_096, 4_097])
 def test_parametric_probe_binds_wire_budget_and_reader(
     authenticated_runtime: SimpleNamespace,
     context_origin: tuple[str, _CapturedPrompts],
@@ -2931,14 +2931,30 @@ def test_parametric_probe_binds_wire_budget_and_reader(
         model_recipients=(_model_recipient(url, _BOUND_MODEL),),
     )
     selected = ContextOutputProfile(explanation_chars=913) if ceiling == 3_072 else None
+    if ceiling in (4_096, 4_097):
+        selected = ContextOutputProfile(
+            schema_version="policyos.context_output.v2", explanation_chars=2_111
+        )
     if selected:
-        received.bound_explanation = "λ" * selected.explanation_chars
+        received.bound_explanation = "λ" * (selected.explanation_chars + int(ceiling == 4_097))
     selection = _selection(documents[_READERS[0]]).model_copy(
         update={
             "response_profile": selected or "concise",
             "question": "Сравни данные. قارن البيانات.",
         }
     )
+    if selected and selected.variable_shape:
+        with pytest.raises(ValueError, match="context_legacy_explanation_limit"):
+            ContextOutputProfile(explanation_chars=selected.explanation_chars)
+        original = selection.model_dump()
+        selection = ContextSelection.model_validate(
+            {**original, "max_context_chars": 6_000, "question": "Q" * 2_100}
+        )
+        with pytest.raises(ValueError, match="context_legacy_window_limit"):
+            ContextSelection.model_validate({**selection.model_dump(), "response_profile": None})
+        with pytest.raises(ValueError, match="context_question_exceeds_window"):
+            ContextSelection.model_validate({**selection.model_dump(), "question": "Q" * 6_001})
+        assert len(json.dumps(received.bound_explanation)) > 12_000
     config = GatewayLLMConfig(
         base_url=url,
         api_key="",
@@ -3047,7 +3063,12 @@ def test_parametric_probe_binds_wire_budget_and_reader(
         record_ref=record,
         expected_operation_binding=budget.operation_binding,
     )
-    if ceiling == 65_537:
+    if ceiling == 4_097:
+        assert len(received.request_bodies) == 1
+        assert reading.status == "blocked"
+        assert reading.reason == "model_candidate_explanation_too_long"
+        assert reading.authoritative_for == () and reading.explanation is None
+    elif ceiling == 65_537:
         assert reading.status == "blocked"
         assert reading.reason == "model_context_dispatch_refused"
         assert not received.request_bodies
@@ -3064,7 +3085,7 @@ def test_parametric_probe_binds_wire_budget_and_reader(
                 probe["response_format"]["json_schema"]["schema"]["properties"]["explanation"][
                     "maxLength"
                 ]
-                == 913
+                == selected.explanation_chars
             )
             changed = read_context_candidate(
                 cas=FileSystemCAS(library),

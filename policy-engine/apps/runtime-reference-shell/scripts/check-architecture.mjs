@@ -5,12 +5,16 @@ const projectRoot = process.cwd();
 const allowedFiles = new Set([
   "README.md",
   "app.js",
+  "artifactReadPresentation.js",
+  "artifactReadPresentation.test.mjs",
   "eslint.config.mjs",
   "governedProjectionProof.js",
   "governedProjectionProof.test.mjs",
   "index.html",
   "nodeGraphPresentation.js",
   "package.json",
+  "runListPresentation.js",
+  "runListPresentation.test.mjs",
   "scripts/check-architecture.mjs",
   "styles.css",
   "tsconfig.json",
@@ -21,9 +25,26 @@ const expectedImports = new Map([
     "app.js",
     [
       "../../packages/runtime-api-client/canonicalRuntimeApiClient.js",
+      "./artifactReadPresentation.js",
       "./governedProjectionProof.js",
       "./nodeGraphPresentation.js",
+      "./runListPresentation.js",
     ],
+  ],
+  ["artifactReadPresentation.js", []],
+  ["runListPresentation.js", []],
+  [
+    "runListPresentation.test.mjs",
+    [
+      "../../packages/runtime-api-client/canonicalRuntimeApiClient.js",
+      "./runListPresentation.js",
+      "node:assert/strict",
+      "node:test",
+    ],
+  ],
+  [
+    "artifactReadPresentation.test.mjs",
+    ["./artifactReadPresentation.js", "node:assert/strict", "node:test"],
   ],
   ["governedProjectionProof.js", []],
   ["nodeGraphPresentation.js", []],
@@ -48,7 +69,7 @@ async function listFiles(directory) {
   const entries = await fs.readdir(directory, { withFileTypes: true });
   const files = await Promise.all(
     entries.map(async (entry) => {
-      if (entry.name === "node_modules") {
+      if (entry.name === "node_modules" || entry.name === ".DS_Store") {
         return [];
       }
       const resolved = path.join(directory, entry.name);

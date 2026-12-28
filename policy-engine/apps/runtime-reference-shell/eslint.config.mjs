@@ -10,7 +10,12 @@ export default [
   },
   js.configs.recommended,
   {
-    files: ["app.js", "governedProjectionProof.js"],
+    files: [
+      "app.js",
+      "artifactReadPresentation.js",
+      "governedProjectionProof.js",
+      "runListPresentation.js",
+    ],
     languageOptions: {
       ecmaVersion: "latest",
       sourceType: "module",
@@ -21,7 +26,9 @@ export default [
   },
   {
     files: [
+      "artifactReadPresentation.test.mjs",
       "governedProjectionProof.test.mjs",
+      "runListPresentation.test.mjs",
       "scripts/**/*.mjs",
       "eslint.config.mjs",
     ],

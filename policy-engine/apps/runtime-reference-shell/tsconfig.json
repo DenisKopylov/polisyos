@@ -11,5 +11,10 @@
     "skipLibCheck": true,
     "verbatimModuleSyntax": true
   },
-  "include": ["app.js", "governedProjectionProof.js"]
+  "include": [
+    "app.js",
+    "artifactReadPresentation.js",
+    "governedProjectionProof.js",
+    "runListPresentation.js"
+  ]
 }

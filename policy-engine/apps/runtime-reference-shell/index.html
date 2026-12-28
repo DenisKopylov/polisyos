@@ -48,7 +48,14 @@
         <form id="runs-form" class="inline-form">
           <label>
             Limit
-            <input id="runs-limit" type="number" min="1" max="200" value="50" />
+            <input
+              id="runs-limit"
+              type="number"
+              min="1"
+              max="200"
+              step="1"
+              value="50"
+            />
           </label>
           <label>
             Status
@@ -60,7 +67,27 @@
           </label>
           <button type="submit">Load Runs</button>
         </form>
-        <div id="runs-state" class="state"></div>
+        <div
+          id="runs-state"
+          class="state"
+          role="status"
+          aria-live="polite"
+        ></div>
+        <p
+          id="runs-page-scope"
+          class="state"
+          role="status"
+          aria-live="polite"
+        ></p>
+        <div class="inline-form" aria-label="Run list page navigation">
+          <button type="button" id="runs-prev-btn" disabled>
+            Previous page
+          </button>
+          <button type="button" id="runs-next-btn" disabled>Next page</button>
+          <button type="button" id="runs-restart-btn" disabled>
+            Restart from first page
+          </button>
+        </div>
         <div class="table-wrap">
           <table>
             <thead>
@@ -70,6 +97,7 @@
                 <th>Status</th>
                 <th>Started</th>
                 <th>Tenant</th>
+                <th>Cell</th>
                 <th>Duration (ms)</th>
               </tr>
             </thead>
@@ -149,6 +177,39 @@
             Artifact ID
             <input id="artifact-id" type="text" placeholder="sha256:..." />
           </label>
+          <label>
+            Preview bytes (1 KiB–2,000,000)
+            <input
+              id="artifact-content-max-bytes"
+              type="number"
+              min="1024"
+              max="2000000"
+              step="1"
+              value="4096"
+            />
+          </label>
+          <label>
+            Lineage depth (1–256)
+            <input
+              id="artifact-lineage-max-depth"
+              type="number"
+              min="1"
+              max="256"
+              step="1"
+              value="16"
+            />
+          </label>
+          <label>
+            Lineage node cap (1–20,000)
+            <input
+              id="artifact-lineage-max-nodes"
+              type="number"
+              min="1"
+              max="20000"
+              step="1"
+              value="500"
+            />
+          </label>
           <button type="button" id="artifact-manifest-btn">
             Artifact manifest
           </button>
@@ -160,6 +221,12 @@
             Artifact schema
           </button>
         </form>
+        <p
+          id="artifact-read-status"
+          class="state"
+          role="status"
+          aria-live="polite"
+        ></p>
         <pre id="artifact-view" class="json-view"></pre>
       </section>
     </main>

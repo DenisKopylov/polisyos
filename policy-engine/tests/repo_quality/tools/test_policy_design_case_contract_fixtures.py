@@ -167,14 +167,21 @@ def test_phase_1_1_policy_design_case_contract_fixtures_are_frozen() -> None:
                     "runtime_blocker",
                 }
                 assert envelope["validation_status"] in {"blocked", "fail"}
-                assert envelope["same_input_closure"]["status"] != "closed"
                 assert envelope["rejection"]["failure_code"] == fixture["expected_failure_code"]
                 if envelope["provenance_kind"] == "static_inventory":
+                    assert envelope["same_input_closure"]["status"] != "closed"
                     assert envelope["authority_role"] == "not_authoritative"
                     assert envelope["cas_ref"] is None
                     assert envelope["static_inventory_ref"].startswith("repo://")
                     assert fixture["payload"]["static_inventory_candidate"]
                 else:
+                    # A complete comparison of the same inputs can still
+                    # establish that jurisdictional competence is unverified.
+                    expected_closure = {
+                        "jurisdiction_spine_unresolved_competence_rejected": "blocked",
+                        "jurisdiction_spine_multi_jurisdiction_unverified_rejected": "closed",
+                    }[path.stem]
+                    assert envelope["same_input_closure"]["status"] == expected_closure
                     assert envelope["authority_role"] == "runtime_blocker"
                     assert envelope["cas_ref"].startswith("cas://sha256/")
                     assert fixture["payload"]["blockers"]

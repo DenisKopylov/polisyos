@@ -11,14 +11,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from tools.lib.fs import atomic_write_json
+from tools.lib.fs import atomic_write_json, measure_file_reads, measured_read_text
 from tools.lib.imports import ensure_repo_import_roots
 from tools.lib.runner import render_command
 from tools.quality.validation import check_compilation_truthfulness as w11e
 
 REPO_ROOT, _SRC_ROOT = ensure_repo_import_roots(__file__)
 
-SCHEMA_VERSION = "policyos.policy_design_case.w12b.compilation_truthfulness_audit.v1"
+SCHEMA_VERSION = "policyos.policy_design_case.w12b.compilation_truthfulness_audit.v2"
 MANIFEST_SCHEMA_VERSION = (
     "policyos.policy_design_case.wave12b.compilation_truthfulness_audit_manifest.v1"
 )
@@ -106,7 +106,10 @@ def build_w12b_compilation_truthfulness_audit(
         "summary": {
             "case_count": int(summary.get("case_count") or len(cases)),
             "blocked_case_count": int(summary.get("blocked_case_count") or 0),
-            "aggregate_compilation_truthfulness_rate": _float_or_zero(
+            "measured_case_count": int(summary.get("measured_case_count") or 0),
+            "not_measured_case_count": int(summary.get("not_measured_case_count") or 0),
+            "scored_case_denominator": int(summary.get("scored_case_denominator") or 0),
+            "aggregate_compilation_truthfulness_rate": _float_or_none(
                 summary.get("aggregate_compilation_truthfulness_rate")
             ),
             "construct_vocabulary": _mapping(summary.get("construct_vocabulary")),
@@ -122,6 +125,8 @@ def build_w12b_compilation_truthfulness_audit(
             "typed_blockers_count_as_useful_design": False,
             "typed_blockers_are_closeout_honesty_failures": False,
             "compilation_truthfulness_is_separate_metric": True,
+            "not_measured_cases_are_numeric_scores": False,
+            "not_measured_cases_block_metric_attestation": True,
         },
         "issues": issues,
         "w11e_validation": validation,
@@ -208,20 +213,21 @@ def run_w12b_compilation_truthfulness_audit(
 
     root = Path(repo_root).resolve()
     if input_report is None:
-        truthfulness_report = w11e.build_compilation_truthfulness_report(
+        generated_report = w11e.build_compilation_truthfulness_report(
             repo_root=root,
             corpus_path=corpus_path,
         )
-        raw_output = _resolve(root, Path(raw_report_output))
-        atomic_write_json(raw_output, truthfulness_report)
-        raw_ref = f"repo://{_repo_relative(root, raw_output)}"
+        input_path = _resolve(root, Path(raw_report_output))
+        atomic_write_json(input_path, generated_report)
     else:
         input_path = _resolve(root, Path(input_report))
-        truthfulness_report = json.loads(input_path.read_text(encoding="utf-8"))
-        raw_ref = f"repo://{_repo_relative(root, input_path)}"
+    with measure_file_reads(root) as input_measurement:
+        truthfulness_report = json.loads(measured_read_text(input_path, encoding="utf-8"))
+        report_input_receipt = input_measurement.snapshot()
+    raw_ref = f"repo://{_repo_relative(root, input_path)}"
 
     corpus = _resolve(root, Path(corpus_path))
-    return build_w12b_compilation_truthfulness_audit(
+    report = build_w12b_compilation_truthfulness_audit(
         truthfulness_report,
         repo_root=root,
         corpus_ref=f"repo://{_repo_relative(root, corpus)}",
@@ -229,6 +235,15 @@ def run_w12b_compilation_truthfulness_audit(
         rollout_posture=rollout_posture,
         generated_at=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
     )
+    report["input_receipt"] = {
+        "w11e_input_receipt": truthfulness_report.get("input_receipt"),
+        "w12b_report_reads": report_input_receipt,
+        "unresolved_by_construction": [
+            "W12.B validates the W11.E JSON and its corpus receipt; it does not independently rerun the source-basis verifier.",
+            "Imports, Git history and external services are outside the explicit file-read collector.",
+        ],
+    }
+    return report
 
 
 def write_manifest(repo_root: Path, output: Path = DEFAULT_MANIFEST_OUTPUT) -> dict[str, Any]:
@@ -300,8 +315,15 @@ def _case_with_floor(
     rollout_posture: str,
 ) -> dict[str, Any]:
     row = dict(case)
-    score = _float_or_zero(row.get("per_case_truthfulness_score"))
     floor = FLOOR_POLICY[rollout_posture]["minimum_case_score"]
+    measurement_status = row.get("measurement_status")
+    if measurement_status != "measured":
+        row["per_case_truthfulness_score"] = None
+        row["minimum_case_truthfulness_score"] = floor
+        row["floor_status"] = "not_measured"
+        return row
+
+    score = _float_or_zero(row.get("per_case_truthfulness_score"))
     below_floor = floor is not None and score < floor
     row["per_case_truthfulness_score"] = score
     row["minimum_case_truthfulness_score"] = floor
@@ -318,19 +340,25 @@ def _evaluate_floors(
     rollout_posture: str,
 ) -> dict[str, Any]:
     policy = FLOOR_POLICY[rollout_posture]
+    not_measured_case_ids = [
+        str(case.get("case_id")) for case in cases if case.get("measurement_status") != "measured"
+    ]
+    measured_case_count = sum(1 for case in cases if case.get("measurement_status") == "measured")
     if policy["minimum_aggregate_rate"] is None:
         return {
             "rollout_posture": rollout_posture,
-            "status": "not_required",
+            "status": "not_measured" if not_measured_case_ids else "not_required",
             "minimum_case_score": None,
             "minimum_aggregate_rate": None,
             "minimum_domain_rate": None,
             "below_floor_case_ids": [],
             "below_floor_domain_slices": [],
+            "not_measured_case_ids": not_measured_case_ids,
+            "scored_case_denominator": measured_case_count,
             "aggregate_below_floor": False,
         }
 
-    aggregate_rate = _float_or_zero(summary.get("aggregate_compilation_truthfulness_rate"))
+    aggregate_rate = _float_or_none(summary.get("aggregate_compilation_truthfulness_rate"))
     below_cases = [
         str(case.get("case_id")) for case in cases if case.get("floor_status") == "below_floor"
     ]
@@ -339,18 +367,30 @@ def _evaluate_floors(
     below_domains = [
         domain
         for domain, row in sorted(by_domain.items())
-        if _float_or_zero(row.get("aggregate_compilation_truthfulness_rate")) < minimum_domain
+        if row.get("measured_case_count", row.get("case_count", 0))
+        and _float_or_none(row.get("aggregate_compilation_truthfulness_rate")) is not None
+        and _float_or_none(row.get("aggregate_compilation_truthfulness_rate")) < minimum_domain
     ]
     minimum_aggregate = float(policy["minimum_aggregate_rate"] or 0.0)
-    aggregate_below = aggregate_rate < minimum_aggregate
+    aggregate_below = aggregate_rate is not None and aggregate_rate < minimum_aggregate
     return {
         "rollout_posture": rollout_posture,
-        "status": ("not_met" if below_cases or below_domains or aggregate_below else "met"),
+        "status": (
+            "not_measured"
+            if not_measured_case_ids and measured_case_count == 0
+            else "incomplete"
+            if not_measured_case_ids
+            else "not_met"
+            if below_cases or below_domains or aggregate_below
+            else "met"
+        ),
         "minimum_case_score": policy["minimum_case_score"],
         "minimum_aggregate_rate": policy["minimum_aggregate_rate"],
         "minimum_domain_rate": policy["minimum_domain_rate"],
         "below_floor_case_ids": below_cases,
         "below_floor_domain_slices": below_domains,
+        "not_measured_case_ids": not_measured_case_ids,
+        "scored_case_denominator": measured_case_count,
         "aggregate_below_floor": aggregate_below,
     }
 
@@ -379,6 +419,30 @@ def _typed_compilation_blockers(
 ) -> list[dict[str, Any]]:
     blockers: list[dict[str, Any]] = []
     for case in cases:
+        if case.get("measurement_status") != "measured":
+            blocker = _blocker(
+                code="compilation_truthfulness_measurement_not_available",
+                rollout_posture=rollout_posture,
+                case_id=str(case.get("case_id")),
+                domain=str(case.get("domain") or "unknown"),
+                authority_level=str(case.get("authority_level") or "unknown"),
+                actual_score=None,
+                floor=floor_evaluation.get("minimum_case_score"),
+                next_action=(
+                    "Establish an independently verified, content-bound W6.C source basis before "
+                    "reporting an authoritative compilation-truthfulness score."
+                ),
+            )
+            blocker["message"] = (
+                "Compilation truthfulness was not measured because W6.C supplied candidate-only "
+                "obligations without a verified source basis."
+            )
+            blocker["measurement_status"] = "not_measured"
+            blocker["measurement_reason_code"] = case.get("measurement_reason_code")
+            blocker["capability_reality_label"] = "verification_missing"
+            blocker["candidate_diagnostic"] = _mapping(case.get("candidate_diagnostic"))
+            blockers.append(blocker)
+            continue
         if case.get("floor_status") != "below_floor":
             continue
         blockers.append(
@@ -472,6 +536,8 @@ def _overall_status(
 ) -> str:
     if validation_status == "fail" or w11e_status == "fail":
         return "fail"
+    if w11e_status in {"blocked", "not_measured"}:
+        return "blocked"
     return "blocked" if blockers else "pass"
 
 
@@ -513,6 +579,19 @@ def _float_or_zero(value: object) -> float:
         except ValueError:
             return 0.0
     return 0.0
+
+
+def _float_or_none(value: object) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int | float):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value)
+        except ValueError:
+            return None
+    return None
 
 
 if __name__ == "__main__":  # pragma: no cover

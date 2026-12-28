@@ -90,6 +90,10 @@ _MEASUREMENTS = {
     "health_intervention": ("clinic_coverage", "mobile_clinic_observations"),
     "housing_subsidy": ("housing_rent_burden", "household_rent_observations"),
 }
+_SYNTHETIC_MEASUREMENTS = {
+    **_MEASUREMENTS,
+    "msme_credit": ("employment_preservation", "msme_employment_observations"),
+}
 
 
 @pytest.mark.parametrize(
@@ -105,7 +109,15 @@ _MEASUREMENTS = {
 def test_i8_compiled_pdc_graph_smoke_passes_or_emits_typed_blocker(
     intent_id: str, text: str, domain: ProblemDomain, scope: str
 ) -> None:
-    artifacts = _compile_w6_artifacts(intent_id=intent_id, text=text, domain=domain, scope=scope)
+    artifacts = _compile_synthetic_downstream_artifacts(
+        intent_id=intent_id, text=text, domain=domain, scope=scope
+    )
+    candidate_graph = artifacts["w6_candidate_graph"]
+    assert candidate_graph.schema_version == "policyos.obligation_graph.v2"
+    assert candidate_graph.source_basis_status == "not_established"
+    assert candidate_graph.blocking_frontier == ()
+    assert candidate_graph.candidate_frontier
+    assert artifacts["fixture_kind"] == "synthetic_downstream_contract"
     report = run_requirement_spec_producer_pipeline(
         run_id=f"run-i8-smoke-{intent_id}",
         job_id=f"job-i8-smoke-{intent_id}",
@@ -148,19 +160,25 @@ def test_i8_compiled_pdc_graph_smoke_passes_or_emits_typed_blocker(
         }
 
     smoke = report["compiled_pdc_graph_smoke"]
-    assert gate["status"] == "pass"
+    assert gate["status"] == "pass", gate
     assert smoke["status"] == "pass"
     assert smoke["runtime_pdc_graph_ref"].startswith("sha256:")
     assert smoke["capability_reality_label"] == "implemented"
 
 
-def _compile_w6_artifacts(
+def _compile_synthetic_downstream_artifacts(
     *,
     intent_id: str,
     text: str,
     domain: ProblemDomain,
     scope: str = "undeclared",
 ) -> dict[str, Any]:
+    """Build a synthetic downstream PDC fixture independent of W6.C candidates.
+
+    The compiled W6.C graph is retained as candidate-only evidence. A separate,
+    test-owned obligation seeds the existing downstream contract checks; it is
+    never described as a verified result from that graph.
+    """
     from polisyos.data_requirement import DataRequirementCompiler
     from polisyos.legal_requirement import LegalAuthorityRequirementCompiler
     from polisyos.method_requirement import MethodValidityRequirementCompiler
@@ -196,16 +214,23 @@ def _compile_w6_artifacts(
         }
         for snapshot in facet_snapshots_for_obligation_graph(case)
     ]
+    synthetic_obligation_id = f"synthetic-test-obligation-{intent_id}"
     obligations = [
         {
-            "obligation_id": item.frontier_id,
-            "family": item.bundle_key.family,
-            "description": item.obligation_text,
+            "obligation_id": synthetic_obligation_id,
+            "family": "implementation",
+            "description": (
+                "Test-owned synthetic input for downstream PDC contract coverage; "
+                "independent of the W6.C candidate graph."
+            ),
             "facet_refs": [facet["facet_id"] for facet in facets],
             "concept_spine_refs": [case.concept_spine_ref],
             "authority_profile_refs": [case.authority_profile.profile_id],
+            "metadata": {
+                "fixture_kind": "synthetic_downstream_contract",
+                "w6_candidate_graph_used_as_source": False,
+            },
         }
-        for item in graph.blocking_frontier
     ]
     claim_ledger = compile_claim_decomposition(
         {
@@ -224,6 +249,12 @@ def _compile_w6_artifacts(
             "authority_profile_refs": [case.authority_profile.profile_id],
         }
     )
+    runtime_claims = list(claim_ledger.claims[:3])
+    synthetic_obligation_claim = next(
+        claim for claim in claim_ledger.claims if synthetic_obligation_id in claim.obligation_refs
+    )
+    if synthetic_obligation_claim not in runtime_claims:
+        runtime_claims.append(synthetic_obligation_claim)
     claims = [
         {
             **claim.model_dump(mode="json", exclude_none=True),
@@ -240,13 +271,20 @@ def _compile_w6_artifacts(
             "authority_level": "production",
             "population_scope": "affected_population",
         }
-        for claim in claim_ledger.claims[:3]
+        for claim in runtime_claims
     ]
     aliases = None
-    if intent_id in _MEASUREMENTS and scope != "undeclared":
-        construct, family = _MEASUREMENTS[intent_id]
+    if intent_id in _SYNTHETIC_MEASUREMENTS and scope != "undeclared":
+        construct, family = _SYNTHETIC_MEASUREMENTS[intent_id]
         facets = [
-            {**facet, "required_evidence_constructs": [construct]}
+            {
+                **facet,
+                "required_evidence_constructs": [construct],
+                "metadata": {
+                    "fixture_kind": "synthetic_downstream_contract",
+                    "source": "test_declared_synthetic_data_need",
+                },
+            }
             if facet["facet_type"] == "population_predicate"
             else facet
             for facet in facets
@@ -287,7 +325,7 @@ def _compile_w6_artifacts(
     method_artifact = MethodValidityRequirementCompiler().compile(
         run_id=f"run-{intent_id}",
         claims=claims,
-        requirement_graph_ref=graph.graph_id,
+        requirement_graph_ref=f"synthetic-test-graph:{intent_id}",
     )
     scholar_result = ScholarSupportRequirementCompiler().compile(
         {
@@ -318,6 +356,8 @@ def _compile_w6_artifacts(
         }
     )
     return {
+        "fixture_kind": "synthetic_downstream_contract",
+        "w6_candidate_graph": graph,
         "claim_ledger": claim_ledger,
         "claims": claims,
         "universal_grammar_compilation": {
@@ -327,8 +367,10 @@ def _compile_w6_artifacts(
         },
         "obligation_graph": {
             "status": "pass",
-            "graph_ref": graph.graph_id,
-            "frontier_count": len(graph.blocking_frontier),
+            "graph_ref": f"synthetic-test-graph:{intent_id}",
+            "frontier_count": len(obligations),
+            "fixture_kind": "synthetic_downstream_contract",
+            "source_obligation_ref": synthetic_obligation_id,
         },
         "claim_decomposition": {
             "status": "pass",

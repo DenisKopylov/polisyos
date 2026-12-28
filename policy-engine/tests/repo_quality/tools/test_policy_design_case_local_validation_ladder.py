@@ -8,6 +8,9 @@ from types import SimpleNamespace
 import pytest
 
 from tools.quality.validation import (
+    check_domain_coverage_breadth as w11f_domain,
+)
+from tools.quality.validation import (
     run_policy_design_case_local_validation_ladder as ladder,
 )
 
@@ -377,6 +380,177 @@ def test_w12a_compilation_truthfulness_metric_has_separate_floor() -> None:
     assert any(
         issue["code"] == "compilation_truthfulness_domain_floor_not_met"
         for issue in metrics["issues"]
+    )
+
+
+def test_w12a_preserves_real_w11f_candidate_scope_and_blocks_the_gate() -> None:
+    w11f_report = w11f_domain.build_domain_coverage_breadth_report(
+        repo_root=REPO_ROOT,
+        corpus_path=REPO_ROOT / "tests/fixtures/universal-corpus",
+    )
+
+    metrics = ladder.build_domain_coverage_metrics(
+        w11f_report,
+        report_ref="repo://_build/w11f-real-corpus.json",
+    )
+    blockers = ladder._typed_blockers_for_metric_reports((metrics,))
+    status = ladder._overall_status(
+        plan_only=False,
+        command_summary={"total": 1, "pass": 1, "fail": 0, "skipped": 0},
+        typed_blockers=blockers,
+        metric_reports=(metrics,),
+    )
+
+    assert w11f_report["summary"]["coverage_status"] == "partial"
+    assert w11f_report["summary"]["candidate_only_case_count"] > 0
+    assert w11f_report["summary"]["blocked_case_count"] > 0
+    assert metrics["status"] == "partial"
+    assert metrics["coverage_status"] == "partial"
+    assert metrics["source_basis_status"] == "not_established"
+    assert metrics["domain_coverage_breadth"] == 0
+    assert (
+        metrics["candidate_domain_coverage_breadth"]
+        == w11f_report["summary"]["candidate_domain_coverage_breadth"]
+    )
+    assert metrics["unpassed_domain_count"] == w11f_report["summary"]["unpassed_domain_count"]
+    assert metrics["input_receipt"] == w11f_report["input_receipt"]
+    assert status == "blocked"
+    blocker = next(
+        blocker
+        for blocker in blockers
+        if blocker["code"] == "domain_coverage_source_basis_not_verified"
+    )
+    assert blocker["counts_as_closeout_honesty"] is False
+    assert blocker["counts_as_useful_design"] is False
+
+
+def test_w12a_falsifier_removing_w11f_coverage_status_cannot_pass() -> None:
+    w11f_report = w11f_domain.build_domain_coverage_breadth_report(
+        repo_root=REPO_ROOT,
+        corpus_path=REPO_ROOT / "tests/fixtures/universal-corpus",
+    )
+    forged = json.loads(json.dumps(w11f_report))
+    forged["summary"]["status"] = "pass"
+    forged["summary"].pop("coverage_status")
+
+    metrics = ladder.build_domain_coverage_metrics(
+        forged,
+        report_ref="repo://_build/forged-w11f.json",
+    )
+    blockers = ladder._typed_blockers_for_metric_reports((metrics,))
+    status = ladder._overall_status(
+        plan_only=False,
+        command_summary={"total": 0, "pass": 0, "fail": 0, "skipped": 0},
+        typed_blockers=blockers,
+        metric_reports=(metrics,),
+    )
+
+    assert metrics["coverage_status"] == "not_measured"
+    assert (
+        metrics["candidate_domain_coverage_breadth"]
+        == w11f_report["summary"]["candidate_domain_coverage_breadth"]
+    )
+    assert metrics["status"] == "fail"
+    assert status == "blocked"
+    assert any(
+        issue["code"] == "domain_coverage_breadth_report_contract_invalid"
+        for issue in metrics["issues"]
+    )
+
+    malformed_status = json.loads(json.dumps(w11f_report))
+    malformed_status["summary"]["coverage_status"] = []
+    malformed_metrics = ladder.build_domain_coverage_metrics(
+        malformed_status,
+        report_ref="repo://_build/malformed-w11f.json",
+    )
+    malformed_blockers = ladder._typed_blockers_for_metric_reports((malformed_metrics,))
+    malformed_gate_status = ladder._overall_status(
+        plan_only=False,
+        command_summary={"total": 0, "pass": 0, "fail": 0, "skipped": 0},
+        typed_blockers=malformed_blockers,
+        metric_reports=(malformed_metrics,),
+    )
+
+    assert malformed_metrics["coverage_status"] == "not_measured"
+    assert malformed_metrics["status"] == "fail"
+    assert malformed_gate_status == "blocked"
+
+
+def test_w12a_missing_w11f_report_is_unmeasured_and_blocks_cloud_gate() -> None:
+    metrics = ladder.build_domain_coverage_metrics(
+        None,
+        report_ref="repo://_build/missing-w11f.json",
+    )
+    blockers = ladder._typed_blockers_for_metric_reports((metrics,))
+    status = ladder._overall_status(
+        plan_only=False,
+        command_summary={"total": 0, "pass": 0, "fail": 0, "skipped": 0},
+        typed_blockers=blockers,
+        metric_reports=(metrics,),
+    )
+
+    assert metrics["status"] == "not_measured"
+    assert metrics["coverage_status"] == "not_measured"
+    assert metrics["source_basis_status"] == "not_established"
+    assert status == "blocked"
+    assert blockers[0]["code"] == "domain_coverage_breadth_report_missing"
+
+
+def test_w12a_real_ladder_consumer_cannot_pass_with_candidate_only_domain_breadth(
+    tmp_path: Path,
+) -> None:
+    w11f_report = w11f_domain.build_domain_coverage_breadth_report(
+        repo_root=REPO_ROOT,
+        corpus_path=REPO_ROOT / "tests/fixtures/universal-corpus",
+    )
+    domain_report_path = tmp_path / "w11f-domain.json"
+    domain_report_path.write_text(json.dumps(w11f_report), encoding="utf-8")
+    local_corpus_path = tmp_path / "local-corpus.json"
+    local_corpus_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "policyos.policy_design_case.local_outcome_corpus.v1",
+                "cases": [
+                    {
+                        "case_id": "local-pass",
+                        "domain_slice": "health",
+                        "outcome": "pass",
+                        "authority_laundering": False,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def _pass(command: ladder.LadderCommand, _repo_root: Path) -> ladder.CommandResult:
+        return ladder.CommandResult(
+            command_id=command.command_id,
+            status="pass",
+            exit_code=0,
+            duration_ms=1,
+        )
+
+    report = ladder.run_local_validation_ladder(
+        repo_root=tmp_path,
+        profile="quick",
+        rollout_posture="research-only",
+        local_corpus_json=local_corpus_path,
+        compilation_truthfulness_json=tmp_path / "missing-compilation.json",
+        domain_coverage_json=domain_report_path,
+        critic_diversity_json=tmp_path / "missing-critic.json",
+        w12d_report_json=tmp_path / "missing-w12d.json",
+        executor=_pass,
+    )
+
+    assert report["schema_version"] == "policyos.policy_design_case.local_validation_ladder.v2"
+    assert report["command_summary"]["fail"] == 0
+    assert report["domain_coverage_metrics"]["coverage_status"] == "partial"
+    assert report["domain_coverage_metrics"]["candidate_domain_coverage_breadth"] > 0
+    assert report["status"] == "blocked"
+    assert any(
+        blocker["code"] == "domain_coverage_source_basis_not_verified"
+        for blocker in report["typed_blockers"]
     )
 
 

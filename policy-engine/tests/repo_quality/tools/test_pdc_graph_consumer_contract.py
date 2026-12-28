@@ -47,7 +47,7 @@ from polisyos.scientist.evidence.claims.models import ClaimLedger, ClaimUse
 from polisyos.scientist.policy_design.baseline_compiler import BaselineComparisonCompiler
 from tests.repo_quality.tools.test_compiled_pdc_graph_smoke import (
     INTENTS,
-    _compile_w6_artifacts,
+    _compile_synthetic_downstream_artifacts,
 )
 
 NOW = datetime(2026, 5, 24, 12, 0, tzinfo=UTC)
@@ -55,7 +55,11 @@ NOW = datetime(2026, 5, 24, 12, 0, tzinfo=UTC)
 
 def test_wave8_pdc_graph_consumer_contract_closes_runtime_bridges() -> None:
     for intent_id, text, domain in INTENTS:
-        artifacts = _compile_w6_artifacts(intent_id=intent_id, text=text, domain=domain)
+        artifacts = _compile_synthetic_downstream_artifacts(
+            intent_id=intent_id, text=text, domain=domain
+        )
+        assert artifacts["fixture_kind"] == "synthetic_downstream_contract"
+        assert artifacts["w6_candidate_graph"].source_basis_status == "not_established"
         report = run_requirement_spec_producer_pipeline(
             run_id=f"run-w8-contract-{intent_id}",
             job_id=f"job-w8-contract-{intent_id}",
@@ -80,6 +84,7 @@ def test_wave8_pdc_graph_consumer_contract_closes_runtime_bridges() -> None:
             ],
         )
         graph = report["runtime_pdc_graph"]
+        assert artifacts["obligation_graph"]["fixture_kind"] == "synthetic_downstream_contract"
 
         projection = build_policy_design_case_projection_from_runtime_graph(
             runtime_pdc_graph=graph,

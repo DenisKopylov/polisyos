@@ -5,17 +5,25 @@ from __future__ import annotations
 
 # ruff: noqa: ANN401
 import argparse
+import hashlib
 import json
 import re
 import sys
 import tempfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from tools.lib.fs import atomic_write_json
+from tools.lib.fs import (
+    FileReadMeasurement,
+    atomic_write_json,
+    measure_file_reads,
+    measured_is_dir,
+    measured_is_file,
+    measured_read_text,
+)
 from tools.lib.imports import ensure_repo_import_roots
 
 REPO_ROOT, _SRC_ROOT = ensure_repo_import_roots(__file__)
@@ -37,18 +45,13 @@ from polisyos.policy_grammar import (  # noqa: E402
 )
 from polisyos.runtime.quality.capability_ratchet import PURPOSE_MULTIPLIERS  # noqa: E402
 from polisyos.runtime.quality.construct_registry import load_construct_registry  # noqa: E402
-from polisyos.runtime.quality.producer_pipeline import (  # noqa: E402
-    run_eight_stage_producer_pipeline,
-)
-from polisyos.scientist.policy_design.claim_decomposition import (  # noqa: E402
-    ClaimDecompositionCompiler,
-)
 
-SCHEMA_VERSION = "policyos.policy_design_case.compilation_truthfulness.v1"
+SCHEMA_VERSION = "policyos.policy_design_case.compilation_truthfulness.v2"
 TOOL_NAME = "quality.validation.check-compilation-truthfulness"
 GENERATED_AT = "2026-05-24T00:00:00Z"
 DEFAULT_CORPUS_PATH = Path("tests/fixtures/universal-corpus")
 DEFAULT_OUTPUT = Path("_build/.tmp/production-quality/compilation_truthfulness_report.json")
+SOURCE_BASIS_NOT_ESTABLISHED = "w11e_w6c_source_basis_not_established"
 
 W11E_BUCKETS = (
     "true_positive_obligations",
@@ -105,13 +108,23 @@ def build_compilation_truthfulness_report(
     """
 
     root = Path(repo_root).resolve()
-    corpus = Path(corpus_path)
+    corpus = Path(corpus_path).expanduser()
     if not corpus.is_absolute():
         corpus = root / corpus
-    cases, load_issues = _load_cases(corpus)
-    case_reports = [
-        _audit_case(case, repo_root=root, source_path=case.get("_source_path")) for case in cases
-    ]
+    corpus = corpus.resolve()
+    with measure_file_reads(root) as input_measurement:
+        cases, load_issues = _load_cases(corpus, measurement=input_measurement)
+        case_reports = [
+            _audit_case(case, repo_root=root, source_path=case.get("_source_path"))
+            for case in cases
+        ]
+        input_receipt = input_measurement.snapshot(complete_verdict=not load_issues)
+        input_receipt["unresolved_by_construction"].extend(
+            [
+                "The governed construct registry is read by its package loader through a direct reader outside this explicit corpus-read receipt.",
+                "Imported W6.A/W6.C code, the seed obligation catalog and runtime services are not observed by this file-read collector.",
+            ]
+        )
     issues = [*load_issues, *(issue for case in case_reports for issue in case["issues"])]
     if not cases:
         issues.append(
@@ -122,7 +135,11 @@ def build_compilation_truthfulness_report(
             )
         )
     validation_status = (
-        "fail" if any(issue.get("severity") == "fail" for issue in issues) else "pass"
+        "fail"
+        if any(issue.get("severity") == "fail" for issue in issues)
+        else "blocked"
+        if any(issue.get("severity") == "blocked" for issue in issues)
+        else "pass"
     )
     summary = _summary(case_reports, status=validation_status)
     return {
@@ -131,6 +148,16 @@ def build_compilation_truthfulness_report(
         "generated_at": generated_at,
         "repo_root": str(root),
         "corpus_path": str(corpus),
+        "input_receipt": input_receipt,
+        "measurement_capability": {
+            "status": "verification_missing",
+            "reason_code": SOURCE_BASIS_NOT_ESTABLISHED,
+            "boundary": (
+                "W11.E has no independent, content-bound W6.C facet-source verifier with "
+                "verifier provenance, so candidate bundles cannot supply measured authoritative "
+                "outcomes."
+            ),
+        },
         "score_weights": dict(SCORE_WEIGHTS),
         "summary": summary,
         "cases": case_reports,
@@ -152,6 +179,19 @@ def validate_compilation_truthfulness_report(payload: Mapping[str, Any]) -> dict
                 actual=payload.get("schema_version"),
             )
         )
+    issues.extend(_validate_input_receipt(payload))
+    capability = payload.get("measurement_capability")
+    if not isinstance(capability, Mapping) or (
+        capability.get("status") != "verification_missing"
+        or capability.get("reason_code") != SOURCE_BASIS_NOT_ESTABLISHED
+    ):
+        issues.append(
+            _issue(
+                "compilation_truthfulness_capability_status_invalid",
+                "W11.E must preserve its missing source-basis verification capability.",
+                severity="fail",
+            )
+        )
     cases = payload.get("cases")
     if not isinstance(cases, list):
         issues.append(
@@ -162,6 +202,16 @@ def validate_compilation_truthfulness_report(payload: Mapping[str, Any]) -> dict
             )
         )
         cases = []
+    if not cases:
+        issues.append(
+            _issue(
+                "compilation_truthfulness_cases_empty",
+                "W11.E cannot validate a report without a non-empty selected case denominator.",
+                severity="fail",
+            )
+        )
+    measured_cases: list[Mapping[str, Any]] = []
+    not_measured_cases: list[Mapping[str, Any]] = []
     for index, case in enumerate(cases):
         if not isinstance(case, Mapping):
             issues.append(
@@ -197,11 +247,71 @@ def validate_compilation_truthfulness_report(payload: Mapping[str, Any]) -> dict
                         bucket=bucket,
                     )
                 )
-        if not isinstance(case.get("per_case_truthfulness_score"), int | float):
+        measurement_status = case.get("measurement_status")
+        if measurement_status not in {"measured", "not_measured"}:
+            issues.append(
+                _issue(
+                    "compilation_truthfulness_measurement_status_missing",
+                    "Each case must distinguish measured outcomes from not_measured cases.",
+                    severity="fail",
+                    case_id=case.get("case_id"),
+                )
+            )
+            continue
+        if measurement_status == "not_measured":
+            not_measured_cases.append(case)
+            if (
+                case.get("status") != "blocked"
+                or case.get("per_case_truthfulness_score") is not None
+                or any(case.get(bucket) for bucket in W11E_BUCKETS)
+            ):
+                issues.append(
+                    _issue(
+                        "compilation_truthfulness_unmeasured_score_invalid",
+                        "Unmeasured cases cannot carry an authoritative score or outcome buckets.",
+                        severity="fail",
+                        case_id=case.get("case_id"),
+                    )
+                )
+            if case.get("measurement_reason_code") == SOURCE_BASIS_NOT_ESTABLISHED:
+                diagnostic = case.get("candidate_diagnostic")
+                if (
+                    not isinstance(diagnostic, Mapping)
+                    or diagnostic.get("status") != "candidate_only_not_measured"
+                    or diagnostic.get("reason_code") != SOURCE_BASIS_NOT_ESTABLISHED
+                    or diagnostic.get("source_basis_status") != "not_established"
+                    or diagnostic.get("capability_reality_label") != "verification_missing"
+                    or not _candidate_denominator_is_complete(diagnostic)
+                ):
+                    issues.append(
+                        _issue(
+                            "compilation_truthfulness_candidate_only_integrity_invalid",
+                            "Candidate-only cases must retain the reason and exact W6.C denominators.",
+                            severity="fail",
+                            case_id=case.get("case_id"),
+                        )
+                    )
+            continue
+
+        measured_cases.append(case)
+        issues.append(
+            _issue(
+                "compilation_truthfulness_verified_path_missing",
+                (
+                    "W11.E has no independently verified W6.C source-basis path, so a measured "
+                    "outcome is not currently admissible."
+                ),
+                severity="fail",
+                case_id=case.get("case_id"),
+            )
+        )
+        if not isinstance(case.get("per_case_truthfulness_score"), int | float) or isinstance(
+            case.get("per_case_truthfulness_score"), bool
+        ):
             issues.append(
                 _issue(
                     "compilation_truthfulness_score_missing",
-                    "Each case must report per_case_truthfulness_score.",
+                    "Measured cases must report a numeric per_case_truthfulness_score.",
                     severity="fail",
                     case_id=case.get("case_id"),
                 )
@@ -215,7 +325,318 @@ def validate_compilation_truthfulness_report(payload: Mapping[str, Any]) -> dict
                 severity="fail",
             )
         )
+    elif (
+        summary.get("case_count") != len(cases)
+        or summary.get("blocked_case_count")
+        != sum(1 for case in cases if isinstance(case, Mapping) and case.get("status") == "blocked")
+        or summary.get("measured_case_count") != len(measured_cases)
+        or summary.get("not_measured_case_count") != len(not_measured_cases)
+        or summary.get("scored_case_denominator") != len(measured_cases)
+        or (not_measured_cases and summary.get("status") not in {"blocked", "fail"})
+        or (
+            not measured_cases
+            and summary.get("aggregate_compilation_truthfulness_rate") is not None
+        )
+        or (not not_measured_cases and summary.get("status") == "blocked")
+    ):
+        issues.append(
+            _issue(
+                "compilation_truthfulness_denominator_invalid",
+                "Summary must report only measured cases in its score denominator.",
+                severity="fail",
+            )
+        )
     return {"status": "fail" if issues else "pass", "issues": issues}
+
+
+def _candidate_denominator_is_complete(diagnostic: Mapping[str, Any]) -> bool:
+    """Check candidate counts without treating them as measured obligations."""
+    values = tuple(
+        diagnostic.get(field)
+        for field in (
+            "candidate_frontier_count",
+            "candidate_bundle_denominator",
+            "candidate_proposal_denominator",
+        )
+    )
+    return (
+        all(
+            isinstance(value, int) and not isinstance(value, bool) and value >= 0
+            for value in values
+        )
+        and values[0] <= values[1] <= values[2]
+        and diagnostic.get("selection_partition_complete") is True
+    )
+
+
+def _validate_input_receipt(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Reconcile W11.E's selected corpus members with the exact bytes still available."""
+    receipt = payload.get("input_receipt")
+    if not isinstance(receipt, Mapping):
+        return [
+            _issue(
+                "compilation_truthfulness_input_receipt_missing",
+                "W11.E must retain the explicit corpus selection and file-read receipt.",
+                severity="fail",
+            )
+        ]
+    inputs = receipt.get("inputs")
+    if not isinstance(inputs, list):
+        return [
+            _issue(
+                "compilation_truthfulness_input_receipt_invalid",
+                "The corpus input receipt must contain an inputs array.",
+                severity="fail",
+            )
+        ]
+    issues: list[dict[str, Any]] = []
+    if receipt.get("complete_verdict") is not True:
+        issues.append(
+            _issue(
+                "compilation_truthfulness_input_selection_incomplete",
+                "A W11.E report with an incomplete corpus-read receipt cannot be validated.",
+                severity="fail",
+            )
+        )
+    selectors = [
+        row
+        for row in inputs
+        if isinstance(row, Mapping) and row.get("operation") == "select_w11e_case_files"
+    ]
+    if len(selectors) != 1:
+        return [
+            _issue(
+                "compilation_truthfulness_selection_receipt_invalid",
+                "W11.E must retain exactly one corpus selector and its denominator.",
+                severity="fail",
+            )
+        ]
+    selection = selectors[0]
+    selected_paths = selection.get("selected_paths")
+    selected_count = selection.get("selected_file_count")
+    excluded_paths = selection.get("excluded_paths")
+    excluded_count = selection.get("excluded_file_count")
+    if (
+        not isinstance(selected_paths, list)
+        or not all(isinstance(path, str) and path for path in selected_paths)
+        or len(set(selected_paths)) != len(selected_paths)
+        or not isinstance(excluded_paths, list)
+        or not all(isinstance(path, str) and path for path in excluded_paths)
+        or len(set(excluded_paths)) != len(excluded_paths)
+        or not isinstance(selected_count, int)
+        or isinstance(selected_count, bool)
+        or selected_count != len(selected_paths)
+        or not isinstance(excluded_count, int)
+        or isinstance(excluded_count, bool)
+        or excluded_count != len(excluded_paths)
+    ):
+        return [
+            _issue(
+                "compilation_truthfulness_selection_receipt_invalid",
+                "The selected corpus file count must match the enumerated selected paths.",
+                severity="fail",
+            )
+        ]
+
+    repo_root = Path(str(payload.get("repo_root") or REPO_ROOT)).resolve()
+
+    def resolved(value: str) -> Path:
+        path = Path(value)
+        return (path if path.is_absolute() else repo_root / path).resolve()
+
+    selected = {resolved(path) for path in selected_paths}
+    excluded = {resolved(path) for path in excluded_paths}
+    if len(selected) != len(selected_paths) or len(excluded) != len(excluded_paths):
+        issues.append(
+            _issue(
+                "compilation_truthfulness_selection_receipt_invalid",
+                "The selected and excluded corpus paths must be unique after resolution.",
+                severity="fail",
+            )
+        )
+    reads = [
+        row for row in inputs if isinstance(row, Mapping) and row.get("operation") == "read_text"
+    ]
+    read_path_values = [resolved(str(row.get("path"))) for row in reads if row.get("path")]
+    read_paths = set(read_path_values)
+    if read_paths != selected or len(read_path_values) != len(reads) or len(reads) != len(selected):
+        issues.append(
+            _issue(
+                "compilation_truthfulness_read_set_mismatch",
+                "Every selected corpus file must have exactly one recorded content-read attempt.",
+                severity="fail",
+                selected_file_count=len(selected),
+                read_file_count=len(read_paths),
+            )
+        )
+    for row in reads:
+        if row.get("status") != "read":
+            issues.append(
+                _issue(
+                    "compilation_truthfulness_input_read_incomplete",
+                    "Every selected corpus member must have a successful recorded read.",
+                    severity="fail",
+                    source_path=row.get("path"),
+                    read_status=row.get("status"),
+                )
+            )
+            continue
+        path_value = str(row.get("path") or "")
+        digest_value = row.get("text_sha256")
+        characters_value = row.get("characters")
+        if (
+            not isinstance(digest_value, str)
+            or len(digest_value) != 64
+            or any(character not in "0123456789abcdef" for character in digest_value)
+            or not isinstance(characters_value, int)
+            or isinstance(characters_value, bool)
+            or characters_value < 0
+        ):
+            issues.append(
+                _issue(
+                    "compilation_truthfulness_input_digest_invalid",
+                    "Each successful corpus read must retain a valid content digest and character count.",
+                    severity="fail",
+                    source_path=path_value,
+                )
+            )
+            continue
+        try:
+            text_value = resolved(path_value).read_text(
+                encoding=str(row.get("encoding") or "utf-8")
+            )
+        except (OSError, UnicodeError) as exc:
+            issues.append(
+                _issue(
+                    "compilation_truthfulness_input_changed_or_unreadable",
+                    str(exc),
+                    severity="fail",
+                    source_path=path_value,
+                )
+            )
+            continue
+        digest = hashlib.sha256(text_value.encode("utf-8")).hexdigest()
+        if digest != row.get("text_sha256") or len(text_value) != row.get("characters"):
+            issues.append(
+                _issue(
+                    "compilation_truthfulness_input_content_changed",
+                    "A corpus file no longer matches the bytes read by the deciding W11.E run.",
+                    severity="fail",
+                    source_path=path_value,
+                )
+            )
+
+    corpus_value = payload.get("corpus_path")
+    selector_path = selection.get("path")
+    if not isinstance(corpus_value, str) or not corpus_value or not isinstance(selector_path, str):
+        issues.append(
+            _issue(
+                "compilation_truthfulness_corpus_path_missing",
+                "W11.E must bind the selected corpus receipt to its declared corpus path.",
+                severity="fail",
+            )
+        )
+    else:
+        corpus_path = resolved(corpus_value)
+        if resolved(selector_path) != corpus_path:
+            issues.append(
+                _issue(
+                    "compilation_truthfulness_corpus_path_mismatch",
+                    "The selector receipt does not match the declared W11.E corpus path.",
+                    severity="fail",
+                )
+            )
+        with measure_file_reads(repo_root) as current_measurement:
+            current_cases, current_load_issues = _load_cases(
+                corpus_path,
+                measurement=current_measurement,
+            )
+            current_receipt = current_measurement.snapshot(complete_verdict=not current_load_issues)
+        if current_load_issues:
+            issues.append(
+                _issue(
+                    "compilation_truthfulness_current_corpus_unreadable",
+                    "The current corpus cannot reproduce its recorded selected-case denominator.",
+                    severity="fail",
+                    load_issue_count=len(current_load_issues),
+                )
+            )
+        current_selectors = [
+            row
+            for row in current_receipt["inputs"]
+            if row.get("operation") == "select_w11e_case_files"
+        ]
+        if len(current_selectors) != 1:
+            issues.append(
+                _issue(
+                    "compilation_truthfulness_current_selection_invalid",
+                    "The current corpus must produce exactly one selector receipt.",
+                    severity="fail",
+                )
+            )
+        else:
+            current_selection = current_selectors[0]
+            current_selected_paths = current_selection.get("selected_paths", [])
+            current_excluded_paths = current_selection.get("excluded_paths", [])
+            if {resolved(path) for path in current_selected_paths} != selected or {
+                resolved(path) for path in current_excluded_paths
+            } != excluded:
+                issues.append(
+                    _issue(
+                        "compilation_truthfulness_corpus_selection_changed",
+                        "The current corpus file census differs from the W11.E recorded selection.",
+                        severity="fail",
+                        recorded_selected_file_count=len(selected),
+                        current_selected_file_count=len(current_selected_paths),
+                    )
+                )
+
+        def case_identity(case: Mapping[str, Any], *, source_field: str) -> tuple[Path, str] | None:
+            source = case.get(source_field)
+            case_id = _to_trimmed_text(case.get("case_id") or case.get("id") or case.get("name"))
+            if not isinstance(source, str) or not source or not case_id:
+                return None
+            return resolved(source), case_id
+
+        current_identities = [
+            case_identity(case, source_field="_source_path") for case in current_cases
+        ]
+        report_cases = payload.get("cases")
+        reported_identities = (
+            [
+                case_identity(case, source_field="source_path")
+                if isinstance(case, Mapping)
+                else None
+                for case in report_cases
+            ]
+            if isinstance(report_cases, list)
+            else []
+        )
+        if (
+            any(identity is None for identity in current_identities)
+            or any(identity is None for identity in reported_identities)
+            or Counter(current_identities) != Counter(reported_identities)
+        ):
+            issues.append(
+                _issue(
+                    "compilation_truthfulness_case_denominator_mismatch",
+                    "Reported W11.E case identities must match every selected corpus case exactly.",
+                    severity="fail",
+                    selected_case_count=len(current_identities),
+                    reported_case_count=len(reported_identities),
+                )
+            )
+    if not isinstance(receipt.get("unresolved_by_construction"), list) or not receipt.get(
+        "unresolved_by_construction"
+    ):
+        issues.append(
+            _issue(
+                "compilation_truthfulness_receipt_boundary_missing",
+                "The input receipt must retain named operations it does not observe.",
+                severity="fail",
+            )
+        )
+    return issues
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -256,26 +677,58 @@ def main(argv: Sequence[str] | None = None) -> int:
                 repo_root=args.repo_root,
                 corpus_path=corpus_dir,
             )
-    else:
-        report = build_compilation_truthfulness_report(
-            repo_root=args.repo_root,
-            corpus_path=args.corpus,
-        )
+            return _finish_report(
+                report,
+                output=output,
+                fail_under=args.fail_under,
+                expected_candidate_only_smoke=True,
+            )
+    report = build_compilation_truthfulness_report(
+        repo_root=args.repo_root,
+        corpus_path=args.corpus,
+    )
+    return _finish_report(report, output=output, fail_under=args.fail_under)
 
+
+def _finish_report(
+    report: dict[str, Any],
+    *,
+    output: Path | None,
+    fail_under: float | None,
+    expected_candidate_only_smoke: bool = False,
+) -> int:
     validation = validate_compilation_truthfulness_report(report)
     if validation["issues"]:
         report["issues"] = [*report.get("issues", []), *validation["issues"]]
         report["summary"]["status"] = "fail"
+    if expected_candidate_only_smoke:
+        report["input_receipt"]["complete_verdict"] = False
+        report["input_receipt"]["unresolved_by_construction"].append(
+            "The synthetic self-test corpus is deleted after this command and cannot be replayed from the retained report."
+        )
     if output is not None:
         atomic_write_json(output, report)
     else:
         json.dump(report, sys.stdout, indent=2, ensure_ascii=False)
         sys.stdout.write("\n")
 
-    aggregate = float(report["summary"]["aggregate_compilation_truthfulness_rate"])
-    if validation["status"] == "fail" or report["summary"]["status"] == "fail":
+    status = report["summary"]["status"]
+    if expected_candidate_only_smoke:
+        expected = (
+            status == "blocked"
+            and validation["status"] == "pass"
+            and report["summary"].get("not_measured_case_count") == 1
+            and report["summary"].get("scored_case_denominator") == 0
+        )
+        return 0 if expected else 1
+    if validation["status"] == "fail" or status == "fail":
         return 1
-    if args.fail_under is not None and aggregate < args.fail_under:
+    if status == "blocked":
+        return 2
+    aggregate = report["summary"].get("aggregate_compilation_truthfulness_rate")
+    if fail_under is not None and (
+        not isinstance(aggregate, int | float) or aggregate < fail_under
+    ):
         return 1
     return 0
 
@@ -288,9 +741,10 @@ def test_self_test_cli_contract(tmp_path: Path) -> None:
     if exit_code != 0:
         raise AssertionError(f"W11.E self-test exited with {exit_code}")
     payload = json.loads(output.read_text(encoding="utf-8"))
-    validation = validate_compilation_truthfulness_report(payload)
-    if validation["status"] != "pass":
-        raise AssertionError(validation["issues"])
+    if payload["summary"]["status"] != "blocked":
+        raise AssertionError("W11.E self-test must preserve the candidate-only block.")
+    if payload["summary"]["scored_case_denominator"] != 0:
+        raise AssertionError("W11.E self-test must not produce a truthfulness score.")
 
 
 def _audit_case(
@@ -333,19 +787,62 @@ def _audit_case(
         )
 
     compiled_obligations: list[dict[str, Any]] = []
+    candidate_diagnostic: dict[str, Any] | None = None
     obligation_graph_ref = None
     claim_decomposition_ref = None
     producer_pipeline_status = "blocked"
     producer_pipeline_ref = None
     compilation_status = "blocked"
+    measurement_status = "not_measured"
+    measurement_reason_code = "w11e_compilation_failed"
+    annotations = _expected_annotation_records(case)
     try:
         compiled = _run_w6_w7(case, repo_root=repo_root, case_id=case_id)
-        compiled_obligations = _compiled_obligation_records(compiled["obligation_graph"])
-        obligation_graph_ref = compiled["obligation_graph"].graph_id
-        claim_decomposition_ref = compiled["claim_decomposition_ref"]
-        producer_pipeline_status = str(compiled["producer_pipeline"].get("status") or "blocked")
-        producer_pipeline_ref = compiled["producer_pipeline"].get("producer_pipeline_ref")
-        compilation_status = "pass"
+        graph = compiled["obligation_graph"]
+        obligation_graph_ref = graph.graph_id
+        if compiled.get("measurement_status") == "not_measured":
+            measurement_reason_code = str(compiled["measurement_reason_code"])
+            candidate_records = list(compiled["candidate_obligations"])
+            candidate_buckets = _compare_obligations(
+                compiled_obligations=candidate_records,
+                annotations=annotations,
+            )
+            candidate_diagnostic = {
+                **dict(compiled["candidate_diagnostic"]),
+                "diagnostic_buckets": candidate_buckets,
+                "construct_vocabulary": _compare_construct_vocabulary(
+                    case_id=case_id,
+                    case=case,
+                    compiled_obligations=candidate_records,
+                    annotations=annotations,
+                    obligation_buckets=candidate_buckets,
+                ),
+            }
+            compilation_status = "candidate_only_not_measured"
+            producer_pipeline_status = "not_run"
+            issues.append(
+                _issue(
+                    measurement_reason_code,
+                    (
+                        "W6.C returned candidate-only bundles without a verified facet-source "
+                        "basis; W11.E cannot calculate authoritative truthfulness."
+                    ),
+                    severity="blocked",
+                    case_id=case_id,
+                    source_basis_status=graph.source_basis_status,
+                    candidate_frontier_count=len(graph.candidate_frontier),
+                    candidate_bundle_denominator=len(graph.bundle_ledger),
+                    candidate_proposal_denominator=len(graph.candidate_ledger),
+                )
+            )
+        else:
+            compiled_obligations = _compiled_obligation_records(graph)
+            claim_decomposition_ref = compiled["claim_decomposition_ref"]
+            producer_pipeline_status = str(compiled["producer_pipeline"].get("status") or "blocked")
+            producer_pipeline_ref = compiled["producer_pipeline"].get("producer_pipeline_ref")
+            compilation_status = "pass"
+            measurement_status = "measured"
+            measurement_reason_code = ""
     except Exception as exc:
         code = getattr(exc, "code", "w11e_compilation_failed")
         issues.append(
@@ -357,28 +854,44 @@ def _audit_case(
             )
         )
 
-    annotations = _expected_annotation_records(case)
-    buckets = _compare_obligations(
-        compiled_obligations=compiled_obligations,
-        annotations=annotations,
+    buckets = (
+        _compare_obligations(compiled_obligations=compiled_obligations, annotations=annotations)
+        if measurement_status == "measured"
+        else {bucket: [] for bucket in W11E_BUCKETS}
     )
-    construct_vocabulary = _compare_construct_vocabulary(
-        case_id=case_id,
-        case=case,
-        compiled_obligations=compiled_obligations,
-        annotations=annotations,
-        obligation_buckets=buckets,
+    construct_vocabulary = (
+        _compare_construct_vocabulary(
+            case_id=case_id,
+            case=case,
+            compiled_obligations=compiled_obligations,
+            annotations=annotations,
+            obligation_buckets=buckets,
+        )
+        if measurement_status == "measured"
+        else _unmeasured_construct_vocabulary()
     )
-    score = (
-        0.0 if any(issue.get("severity") == "fail" for issue in issues) else _score_buckets(buckets)
+    score = _score_buckets(buckets) if measurement_status == "measured" else None
+    status = (
+        "blocked"
+        if measurement_status != "measured"
+        or any(issue.get("severity") == "fail" for issue in issues)
+        else "pass"
     )
-    status = "blocked" if any(issue.get("severity") == "fail" for issue in issues) else "pass"
     return {
         "case_id": case_id,
         "source_path": str(source_path) if source_path else None,
         "domain": domain,
         "authority_level": authority_level,
         "status": status,
+        "measurement_status": measurement_status,
+        "measurement_reason_code": measurement_reason_code,
+        "measurement_denominator": {
+            "expected_annotation_obligation_count": len(annotations),
+            "authoritative_compiled_obligation_count": len(compiled_obligations),
+            "scored_obligation_count": len(compiled_obligations)
+            if measurement_status == "measured"
+            else 0,
+        },
         "compilation_status": compilation_status,
         "producer_pipeline_status": producer_pipeline_status,
         "obligation_graph_ref": obligation_graph_ref,
@@ -389,6 +902,7 @@ def _audit_case(
         ),
         "score_weights": dict(SCORE_WEIGHTS),
         **buckets,
+        "candidate_diagnostic": candidate_diagnostic,
         "construct_vocabulary": construct_vocabulary,
         "per_case_truthfulness_score": score,
         "issues": issues,
@@ -466,98 +980,57 @@ def _run_w6_w7(
         graph_id=f"obligation-graph-{_slug(case_id)}",
         intent_text=intent_text,
     )
-    if not graph.blocking_frontier:
+    try:
+        graph = ObligationGraph.model_validate(graph.model_dump(mode="python"))
+    except Exception as exc:
         raise CompilationTruthfulnessInputError(
-            "W6.C compiled no blocking frontier obligations for W11.E audit."
+            f"W6.C obligation graph failed receiver integrity validation: {exc}"
+        ) from exc
+
+    if (
+        graph.schema_version != "policyos.obligation_graph.v2"
+        or graph.source_basis_status != "not_established"
+        or graph.blocking_frontier
+    ):
+        raise CompilationTruthfulnessInputError(
+            "W11.E has no independent source verifier for this W6.C graph version or basis."
         )
 
-    claim_payload = {
-        "run_id": run_id,
-        "intent": intent_text,
-        "facets": _claim_facets(compiled_case),
-        "obligations": _claim_obligations(graph),
-        "named_alternatives": _named_alternatives(case, case_id=case_id),
-        "concept_spine_refs": [compiled_case.concept_spine_ref],
-        "authority_profile_refs": [compiled_case.authority_profile.profile_id],
-        "metadata": {"producer": "w11e_compilation_truthfulness_audit"},
-    }
-    claim_ledger = ClaimDecompositionCompiler().compile(claim_payload)
-    claim_decomposition_ref = f"claim-ledger:{_slug(run_id)}"
-    pipeline = _run_producer_pipeline(
-        case,
-        run_id=run_id,
-        authority_level=authority_level,
-        compiled_case=compiled_case,
-        graph=graph,
-        claim_ledger=claim_ledger,
-        claim_decomposition_ref=claim_decomposition_ref,
-    )
+    candidate_records = _candidate_obligation_records(graph)
     return {
         "compiled_case": compiled_case,
         "obligation_graph": graph,
-        "claim_ledger": claim_ledger,
-        "claim_decomposition_ref": claim_decomposition_ref,
-        "producer_pipeline": pipeline,
-    }
-
-
-def _run_producer_pipeline(
-    case: Mapping[str, Any],
-    *,
-    run_id: str,
-    authority_level: str,
-    compiled_case: Any,
-    graph: ObligationGraph,
-    claim_ledger: Any,
-    claim_decomposition_ref: str,
-) -> dict[str, Any]:
-    pipeline_payload = _mapping(case.get("producer_pipeline"))
-    producers = _sequence(pipeline_payload.get("producers") or case.get("producers"))
-    claims = _pipeline_claims(
-        claim_ledger,
-        requirement_refs=[item.frontier_id for item in graph.blocking_frontier],
-    )
-    return run_eight_stage_producer_pipeline(
-        run_id=run_id,
-        job_id=_to_trimmed_text(case.get("job_id")) or f"job-{_slug(run_id)}",
-        tenant_id=_to_trimmed_text(case.get("tenant_id")) or "w11e-truthfulness-audit",
-        request_ref=_to_trimmed_text(case.get("request_ref")) or f"request:{_slug(run_id)}",
-        authority_profile=authority_level,
-        spine_context=_spine_context(case, compiled_case=compiled_case),
-        claims=claims,
-        producers=producers,
-        scenario_refs=_sequence(case.get("scenario_refs")),
-        universal_grammar_compilation={
-            "status": "pass",
-            "artifact_ref": compiled_case.case_id,
+        "measurement_status": "not_measured",
+        "measurement_reason_code": SOURCE_BASIS_NOT_ESTABLISHED,
+        "candidate_obligations": candidate_records,
+        "candidate_diagnostic": {
+            "status": "candidate_only_not_measured",
+            "capability_reality_label": "verification_missing",
+            "missing_capability_labels": ["verification_missing"],
+            "reason_code": SOURCE_BASIS_NOT_ESTABLISHED,
+            "source_basis_status": graph.source_basis_status,
+            "authority_boundary": {
+                "authoritative_for": list(graph.authority_boundary.get("authoritative_for", ())),
+                "may_not_use_for": list(graph.authority_boundary.get("may_not_use_for", ())),
+            },
+            "candidate_frontier_count": len(graph.candidate_frontier),
+            "candidate_bundle_denominator": len(graph.bundle_ledger),
+            "candidate_proposal_denominator": len(graph.candidate_ledger),
+            "deferred_or_rejected_count": len(graph.deferred_or_rejected),
+            "selection_partition_complete": graph.selection_partition_complete,
+            "complexity_budget": graph.complexity_budget.model_dump(mode="json"),
+            "unresolved_by_construction": [
+                (
+                    "W11.E receives no independently resolved, content-bound W6.C facet-source "
+                    "basis or verifier provenance."
+                ),
+                (
+                    "Case evidence outside the selected intent, governed_rules and candidate_sources "
+                    "inputs is not reconciled by this caller."
+                ),
+            ],
         },
-        obligation_graph={"status": "pass", "graph_ref": graph.graph_id},
-        claim_decomposition={"status": "pass", "artifact_ref": claim_decomposition_ref},
-    )
-
-
-def _pipeline_claims(claim_ledger: Any, *, requirement_refs: Sequence[str]) -> list[dict[str, Any]]:
-    baseline_refs = [
-        record.baseline_id
-        for record in getattr(claim_ledger, "baseline_records", ())
-        if getattr(record, "baseline_id", None)
-    ]
-    alternative_refs = [
-        record.alternative_id
-        for record in getattr(claim_ledger, "alternative_records", ())
-        if getattr(record, "alternative_id", None)
-    ]
-    claims: list[dict[str, Any]] = []
-    for claim in getattr(claim_ledger, "claims", ()):
-        row = claim.model_dump(mode="json", exclude_none=True)
-        if not row.get("baseline_refs"):
-            row["baseline_refs"] = baseline_refs
-        if not row.get("alternative_refs"):
-            row["alternative_refs"] = alternative_refs
-        if not row.get("requirement_refs"):
-            row["requirement_refs"] = list(requirement_refs)
-        claims.append(row)
-    return claims
+    }
 
 
 def _compare_obligations(
@@ -738,6 +1211,47 @@ def _compiled_obligation_records(graph: ObligationGraph) -> list[dict[str, Any]]
     return records
 
 
+def _candidate_obligation_records(graph: ObligationGraph) -> list[dict[str, Any]]:
+    """Project W6.C proposals for diagnostics without assigning them measured authority."""
+    records: list[dict[str, Any]] = []
+    for item in graph.candidate_frontier:
+        metadata = dict(item.metadata)
+        records.append(
+            {
+                "candidate_bundle_id": item.bundle_id,
+                "compiled_obligation_id": item.bundle_id,
+                "annotation_obligation_id": _to_trimmed_text(
+                    metadata.get("annotation_obligation_id")
+                ),
+                "family": item.bundle_key.family,
+                "remedy_path": item.bundle_key.remedy_path,
+                "scope": item.bundle_key.scope,
+                "authority_level": item.bundle_key.authority_profile,
+                "temporal_window": item.bundle_key.temporal_window,
+                "obligation_text": item.canonical_obligation_text,
+                "candidate_priority_class": item.canonical_priority.value,
+                "source_classes": [source.value for source in item.source_classes],
+                "candidate_refs": list(item.candidate_refs),
+                "required_evidence_constructs": _construct_refs(
+                    metadata.get("required_evidence_constructs") or metadata.get("construct_refs")
+                ),
+                "truthfulness_scope": (
+                    "vertical_case_annotation"
+                    if metadata.get("annotation_obligation_id")
+                    else "horizontal_governance"
+                ),
+            }
+        )
+    records.sort(
+        key=lambda row: (
+            str(row["family"]),
+            str(row["remedy_path"]),
+            str(row["candidate_bundle_id"]),
+        )
+    )
+    return records
+
+
 def _expected_annotation_records(case: Mapping[str, Any]) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     for index, row in enumerate(_annotation_obligations(case)):
@@ -765,6 +1279,22 @@ def _expected_annotation_records(case: Mapping[str, Any]) -> list[dict[str, Any]
             }
         )
     return records
+
+
+def _unmeasured_construct_vocabulary() -> dict[str, Any]:
+    """Expose the shape without implying missing or matched construct evidence."""
+    return {
+        "reported": False,
+        "measurement_status": "not_measured",
+        "construct_expectation_status": "not_measured",
+        "expected_construct_sources": [],
+        "compiled_constructs": [],
+        "expected_constructs": [],
+        "true_positive_constructs": [],
+        "missed_constructs": [],
+        "hallucinated_constructs": [],
+        "authority_drift_constructs": [],
+    }
 
 
 def _compare_construct_vocabulary(
@@ -871,30 +1401,91 @@ def _annotation_obligations(case: Mapping[str, Any]) -> tuple[Mapping[str, Any],
     return ()
 
 
-def _load_cases(path: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _load_cases(
+    path: Path,
+    *,
+    measurement: FileReadMeasurement | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     issues: list[dict[str, Any]] = []
-    if not path.exists():
+    try:
+        if measured_is_file(path):
+            files = (path,)
+            selector = "explicit_file"
+            excluded: tuple[Path, ...] = ()
+        elif measured_is_dir(path):
+            cases_path = path / "cases"
+            if measured_is_dir(cases_path):
+                files = tuple(sorted(cases_path.glob("*.json")))
+                selector = "cases/*.json"
+                excluded = ()
+            else:
+                discovered = tuple(sorted(path.rglob("*.json")))
+                excluded = tuple(
+                    file_path for file_path in discovered if _is_non_case_fixture_path(file_path)
+                )
+                files = tuple(file_path for file_path in discovered if file_path not in excluded)
+                selector = "**/*.json excluding producer stub fixtures"
+        else:
+            if measurement is not None:
+                measurement.record(
+                    path,
+                    "select_w11e_case_files",
+                    status="absent",
+                    selector="explicit file or corpus directory",
+                    selected_file_count=0,
+                )
+            return [], [
+                _issue(
+                    "w11e_corpus_path_missing",
+                    f"W11.E corpus path does not exist: {path}",
+                    severity="fail",
+                )
+            ]
+    except OSError as exc:
+        if measurement is not None:
+            measurement.record(
+                path,
+                "select_w11e_case_files",
+                status="unreadable",
+                selector="explicit file or corpus directory",
+                selected_file_count=0,
+                selected_paths=[],
+                error=type(exc).__name__,
+            )
         return [], [
             _issue(
-                "w11e_corpus_path_missing",
-                f"W11.E corpus path does not exist: {path}",
+                "w11e_corpus_path_unreadable",
+                str(exc),
                 severity="fail",
+                source_path=str(path),
             )
         ]
-    if path.is_file():
-        files = (path,)
-    elif (path / "cases").is_dir():
-        files = tuple(sorted((path / "cases").glob("*.json")))
-    else:
-        files = tuple(
-            file_path
-            for file_path in sorted(path.rglob("*.json"))
-            if not _is_non_case_fixture_path(file_path)
+
+    if measurement is not None:
+        measurement.record(
+            path,
+            "select_w11e_case_files",
+            status="selected",
+            selector=selector,
+            selected_file_count=len(files),
+            selected_paths=[str(file_path) for file_path in files],
+            excluded_file_count=len(excluded),
+            excluded_paths=[str(file_path) for file_path in excluded],
         )
     cases: list[dict[str, Any]] = []
     for file_path in files:
         try:
-            payload = json.loads(file_path.read_text(encoding="utf-8"))
+            payload = json.loads(measured_read_text(file_path, encoding="utf-8"))
+        except (OSError, UnicodeError) as exc:
+            issues.append(
+                _issue(
+                    "w11e_case_json_unreadable",
+                    str(exc),
+                    severity="fail",
+                    source_path=str(file_path),
+                )
+            )
+            continue
         except json.JSONDecodeError as exc:
             issues.append(
                 _issue(
@@ -945,19 +1536,45 @@ def _looks_like_w11e_case(payload: Mapping[str, Any]) -> bool:
 
 
 def _summary(case_reports: Sequence[Mapping[str, Any]], *, status: str) -> dict[str, Any]:
-    scores = [float(case.get("per_case_truthfulness_score") or 0.0) for case in case_reports]
+    measured_cases = [case for case in case_reports if case.get("measurement_status") == "measured"]
+    not_measured_cases = [
+        case for case in case_reports if case.get("measurement_status") == "not_measured"
+    ]
+    scores = [float(case["per_case_truthfulness_score"]) for case in measured_cases]
     construct_rows = [
         _mapping(case.get("construct_vocabulary"))
-        for case in case_reports
+        for case in measured_cases
         if isinstance(case.get("construct_vocabulary"), Mapping)
+    ]
+    candidate_rows = [
+        _mapping(case.get("candidate_diagnostic"))
+        for case in not_measured_cases
+        if isinstance(case.get("candidate_diagnostic"), Mapping)
     ]
     return {
         "status": status,
         "case_count": len(case_reports),
         "blocked_case_count": sum(1 for case in case_reports if case.get("status") == "blocked"),
+        "measured_case_count": len(measured_cases),
+        "not_measured_case_count": len(not_measured_cases),
+        "scored_case_denominator": len(scores),
         "aggregate_compilation_truthfulness_rate": _average(scores),
+        "candidate_diagnostic_summary": {
+            "status": "candidate_only_not_measured" if candidate_rows else "not_available",
+            "candidate_only_case_count": len(candidate_rows),
+            "candidate_frontier_count": sum(
+                int(row.get("candidate_frontier_count") or 0) for row in candidate_rows
+            ),
+            "candidate_bundle_denominator": sum(
+                int(row.get("candidate_bundle_denominator") or 0) for row in candidate_rows
+            ),
+            "candidate_proposal_denominator": sum(
+                int(row.get("candidate_proposal_denominator") or 0) for row in candidate_rows
+            ),
+        },
         "construct_vocabulary": {
-            "reported": True,
+            "reported": bool(measured_cases),
+            "measurement_status": "measured" if measured_cases else "not_measured",
             "case_count": len(construct_rows),
             "compiled_construct_count": len(
                 {
@@ -999,59 +1616,25 @@ def _slice_summary(
         key: {
             "case_count": len(rows),
             "blocked_case_count": sum(1 for row in rows if row.get("status") == "blocked"),
+            "measured_case_count": sum(
+                1 for row in rows if row.get("measurement_status") == "measured"
+            ),
+            "not_measured_case_count": sum(
+                1 for row in rows if row.get("measurement_status") == "not_measured"
+            ),
+            "scored_case_denominator": sum(
+                1 for row in rows if row.get("measurement_status") == "measured"
+            ),
             "aggregate_compilation_truthfulness_rate": _average(
-                [float(row.get("per_case_truthfulness_score") or 0.0) for row in rows]
+                [
+                    float(row["per_case_truthfulness_score"])
+                    for row in rows
+                    if row.get("measurement_status") == "measured"
+                ]
             ),
         }
         for key, rows in sorted(grouped.items())
     }
-
-
-def _claim_facets(compiled_case: Any) -> list[dict[str, Any]]:
-    return [
-        {
-            "facet_id": snapshot["facet_id"],
-            "facet_type": snapshot["facet_type"],
-            "value": snapshot["value"],
-            "concept_spine_refs": [snapshot["concept_ref"]],
-            "authority_profile_refs": [snapshot["authority_profile"]],
-        }
-        for snapshot in facet_snapshots_for_obligation_graph(compiled_case)
-    ]
-
-
-def _claim_obligations(graph: ObligationGraph) -> list[dict[str, Any]]:
-    facet_refs = [facet.facet_id for facet in graph.facets]
-    concept_refs = [facet.concept_ref for facet in graph.facets]
-    authority_refs = [facet.authority_profile for facet in graph.facets]
-    return [
-        {
-            "obligation_id": item.frontier_id,
-            "family": item.bundle_key.family,
-            "description": item.obligation_text,
-            "facet_refs": facet_refs,
-            "concept_spine_refs": concept_refs,
-            "authority_profile_refs": authority_refs,
-        }
-        for item in graph.blocking_frontier
-    ]
-
-
-def _named_alternatives(case: Mapping[str, Any], *, case_id: str) -> list[dict[str, str]]:
-    alternatives = [
-        dict(item)
-        for item in _sequence(case.get("named_alternatives"))
-        if isinstance(item, Mapping)
-    ]
-    if alternatives:
-        return alternatives
-    return [
-        {
-            "alternative_id": f"alternative-{_slug(case_id)}-direct-transfer",
-            "label": "Direct transfer alternative",
-            "description": "A direct transfer comparator retained for W6.D superiority claims.",
-        }
-    ]
 
 
 def _compilation_intent_text(
@@ -1089,20 +1672,6 @@ def _concept_spine_refs(case: Mapping[str, Any], *, case_id: str) -> PolicyGramm
         ),
         facet_concept_refs=_mapping(refs.get("facet_concept_refs")),
     )
-
-
-def _spine_context(case: Mapping[str, Any], *, compiled_case: Any) -> dict[str, Any]:
-    pipeline_context = _mapping(_nested(case, ("producer_pipeline", "spine_context")))
-    if pipeline_context:
-        return dict(pipeline_context)
-    concept_refs = [
-        snapshot["concept_ref"] for snapshot in facet_snapshots_for_obligation_graph(compiled_case)
-    ]
-    return {
-        "concept_spine_ref": compiled_case.concept_spine_ref,
-        "jurisdiction_spine_ref": compiled_case.jurisdiction_spine_ref,
-        "canonical_concept_refs": list(dict.fromkeys(concept_refs)),
-    }
 
 
 def _self_test_case_payload() -> dict[str, Any]:
@@ -1383,9 +1952,9 @@ def _authority_type_for_level(authority_level: str) -> str:
     return "local"
 
 
-def _average(values: Sequence[float]) -> float:
+def _average(values: Sequence[float]) -> float | None:
     if not values:
-        return 0.0
+        return None
     return round(sum(values) / len(values), 2)
 
 

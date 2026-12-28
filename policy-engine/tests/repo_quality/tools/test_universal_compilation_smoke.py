@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from polisyos.core.contracts.runtime import UniversalAuthorityProfile, UniversalPolicyDesignCase
+from polisyos.data_requirement import DataRequirementCompiler
 from polisyos.ir.governance.policy_composition import PolicyLayerLevel
 from polisyos.ir.governance.problem_frame import ProblemDomain
 from polisyos.obligation_graph import (
@@ -21,7 +22,6 @@ from polisyos.policy_grammar import (
 )
 from polisyos.runtime.quality.candidate_firewall import candidate_firewall_issues_for_payload
 from polisyos.runtime.quality.hypothesis_ledger import HypothesisLedger
-from polisyos.scientist.policy_design.claim_decomposition import compile_claim_decomposition
 from polisyos.scientist.policy_design.critic_ensemble import MultiCriticEnsemble
 from polisyos.scientist.policy_design.formulator import LLMFormulator, LLMFormulatorInput
 
@@ -80,40 +80,51 @@ def test_i7_universal_compilation_smoke_for_three_policy_intents() -> None:
         )
         assert graph.candidate_ledger
         assert graph.bundle_ledger
-        assert graph.blocking_frontier
-
-        claim_ledger = compile_claim_decomposition(
-            {
-                "run_id": f"run-{intent_id}",
-                "intent": text,
-                "facets": _claim_facets(case),
-                "obligations": _claim_obligations(graph),
-                "named_alternatives": [
-                    {
-                        "alternative_id": f"alternative-{intent_id}-cash-transfer",
-                        "label": "Cash transfer alternative",
-                        "description": "Direct transfer instead of the proposed instrument.",
-                    }
-                ],
-                "concept_spine_refs": [case.concept_spine_ref],
-                "authority_profile_refs": [case.authority_profile.profile_id],
-            }
+        assert graph.schema_version == "policyos.obligation_graph.v2"
+        assert graph.source_basis_status == "not_established"
+        assert graph.blocking_frontier == ()
+        assert graph.candidate_frontier
+        candidate_ids = {bundle.bundle_id for bundle in graph.candidate_frontier}
+        assert len(candidate_ids) <= graph.complexity_budget.max_frontier_items
+        assert candidate_ids <= {bundle.bundle_id for bundle in graph.bundle_ledger}
+        assert candidate_ids == {
+            record.bundle_id
+            for record in graph.deferred_or_rejected
+            if record.reason == "facet_source_not_established"
+        }
+        assert "candidate_frontier_selection" in graph.authority_boundary["authoritative_for"]
+        assert "obligation_frontier_selection" not in graph.authority_boundary["authoritative_for"]
+        assert (
+            "closeout_effect_without_verified_facet_source"
+            in graph.authority_boundary["may_not_use_for"]
         )
-        assert claim_ledger.family_assignments
-        assert claim_ledger.baseline_records
-        assert claim_ledger.alternative_records
+
+        data_report = DataRequirementCompiler().compile_for_claim_ledger(
+            run_id=f"run-{intent_id}",
+            claim_ledger={"claims": ()},
+            facet_snapshots=_claim_facets(case),
+            obligation_graph=graph,
+            authority_profile_refs=(case.authority_profile.profile_id,),
+        )
+        assert not data_report.specs
+        selection = data_report.metadata["obligation_selection"]
+        assert selection["source_basis_status"] == "not_established"
+        assert "obligation_facet_source_not_established" in selection["issues"]
+        assert selection["candidate_frontier_count"] == len(graph.candidate_frontier)
 
         formulator_input = LLMFormulatorInput(
             run_id=f"run-{intent_id}",
             intent=text,
             facets={facet["facet_type"]: facet["value"] for facet in _claim_facets(case)},
-            obligations=list(_claim_obligations(graph)),
-            claim_decomposition=[
-                claim.model_dump(mode="json", exclude_none=True) for claim in claim_ledger.claims
-            ],
+            obligations=_candidate_obligation_inputs(graph),
+            claim_decomposition=(),
             authority_profile_ref=case.authority_profile.profile_id,
             concept_spine_refs=(case.concept_spine_ref,),
             source_refs=(case.case_id, graph.graph_id),
+            metadata={
+                "w6c_source_basis_status": graph.source_basis_status,
+                "w6c_candidate_frontier_ref": graph.evidence_ref,
+            },
         )
         formulator_output = LLMFormulator().formulate(formulator_input)
         critic_report = MultiCriticEnsemble.default().evaluate(
@@ -140,6 +151,12 @@ def test_i7_universal_compilation_smoke_for_three_policy_intents() -> None:
         )
 
         assert runtime_ledger.summary["candidate_unverified_count"] >= 1
+        assert all(
+            candidate.admission_state == "candidate_unverified"
+            and not candidate.authority_envelope.authoritative_for
+            and "closeout" in candidate.authority_envelope.may_not_use_for
+            for candidate in formulator_output.candidates
+        )
         assert critic_report.diversity.basis_count == 8
         issues = candidate_firewall_issues_for_payload(
             {"selected_norm_refs": [runtime_ledger.entries[0].candidate_ref]},
@@ -171,18 +188,19 @@ def _claim_facets(case: UniversalPolicyDesignCase) -> list[dict[str, Any]]:
     ]
 
 
-def _claim_obligations(graph: ObligationGraph) -> list[dict[str, Any]]:
-    facet_refs = [facet.facet_id for facet in graph.facets]
-    concept_refs = [facet.concept_ref for facet in graph.facets]
-    authority_refs = [facet.authority_profile for facet in graph.facets]
+def _candidate_obligation_inputs(graph: ObligationGraph) -> list[dict[str, Any]]:
+    """Expose graph proposals to the LLM candidate channel without claim promotion."""
     return [
         {
-            "obligation_id": item.frontier_id,
-            "family": item.bundle_key.family,
-            "description": item.obligation_text,
-            "facet_refs": facet_refs,
-            "concept_spine_refs": concept_refs,
-            "authority_profile_refs": authority_refs,
+            "candidate_id": bundle.bundle_id,
+            "description": (
+                "Unverified obligation proposal; source basis not established: "
+                f"{bundle.canonical_obligation_text}"
+            ),
+            "source_ref": graph.evidence_ref,
+            "lineage_refs": bundle.lineage_refs,
+            "source_class": "deterministic_producer",
+            "metadata": {"source_basis_status": graph.source_basis_status},
         }
-        for item in graph.blocking_frontier
+        for bundle in graph.candidate_frontier
     ]

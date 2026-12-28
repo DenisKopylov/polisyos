@@ -54,6 +54,11 @@ def test_w12c_w11f_loaders_ignore_corpus_stub_files() -> None:
         str(case.get("source_path")).endswith(".producer_stubs.json")
         for case in critic_report["cases"]
     )
+    assert domain_report["summary"]["domain_coverage_breadth"] == 0
+    assert domain_report["summary"]["candidate_domain_coverage_breadth"] > 0
+    assert domain_report["summary"]["coverage_status"] == "partial"
+    assert domain_report["summary"]["candidate_only_case_count"] > 0
+    assert domain_report["summary"]["blocked_case_count"] > 0
     assert "unknown" not in {case["domain"] for case in domain_report["cases"]}
 
 
@@ -113,6 +118,10 @@ def test_w12c_can_measure_critic_diversity_from_w12d_runtime_report_refs(
     )
 
     assert report["status"] == "pass"
+    assert report["summary"]["domain_coverage_status"] == "candidate_only"
+    assert report["summary"]["domain_coverage_breadth"] == 0
+    assert report["summary"]["candidate_domain_coverage_breadth"] == 1
+    assert report["metric_policy"]["candidate_domain_coverage_counts_as_verified"] is False
     assert report["critic_diversity_jaccard_summary"]["cases"][0]["case_id"] == "case-a"
     assert not any(issue["code"] == "critic_verdicts_missing" for issue in report["issues"])
     assert not any(warning["code"] == "critic_roles_missing" for warning in report["warnings"])
@@ -178,7 +187,7 @@ def test_zero_useful_domain_authority_slice_becomes_typed_blocker() -> None:
     assert blocker["blocks_rollout_posture"] is True
 
 
-def test_negative_control_only_domain_slice_is_held_not_blocking_governed_pilot() -> None:
+def test_negative_control_slice_is_held_while_unverified_source_blocks_governed_pilot() -> None:
     positive_cases = [
         _domain_case(
             case_id=f"useful-{index}",
@@ -207,7 +216,7 @@ def test_negative_control_only_domain_slice_is_held_not_blocking_governed_pilot(
         rollout_posture="governed-pilot",
     )
 
-    assert report["status"] == "pass"
+    assert report["status"] == "blocked"
     assert (
         "housing:research" not in report["floor_evaluation"]["below_floor_domain_authority_slices"]
     )
@@ -220,6 +229,11 @@ def test_negative_control_only_domain_slice_is_held_not_blocking_governed_pilot(
     assert {"housing:research", "housing:governed"} <= held_refs
     assert not any(
         blocker["code"] == "domain_coverage_zero_useful_design" and blocker["domain"] == "housing"
+        for blocker in report["typed_domain_coverage_blockers"]
+    )
+    assert any(
+        blocker["code"] == "domain_coverage_source_basis_not_measured"
+        and blocker["coverage_status"] == "candidate_only"
         for blocker in report["typed_domain_coverage_blockers"]
     )
 
@@ -250,7 +264,7 @@ def test_low_critic_diversity_emits_monoculture_warning_and_caps_rollout() -> No
         rollout_posture="production-capable",
     )
 
-    assert report["status"] == "warning"
+    assert report["status"] == "blocked"
     assert (
         report["critic_diversity_jaccard_summary"]["aggregate_critic_ensemble_diversity_jaccard"]
         == 0.0
@@ -325,7 +339,7 @@ def _domain_report(cases: list[dict[str, object]]) -> dict[str, object]:
         for authority in ("governed", "production", "research")
     }
     return {
-        "schema_version": "policyos.policy_design_case.domain_coverage_breadth.v1",
+        "schema_version": w11f_domain.SCHEMA_VERSION,
         "tool": "quality.validation.check-domain-coverage-breadth",
         "generated_at": "2026-05-24T00:00:00Z",
         "repo_root": str(REPO_ROOT),
@@ -335,11 +349,33 @@ def _domain_report(cases: list[dict[str, object]]) -> dict[str, object]:
             "min_family_layers": 2,
         },
         "summary": {
-            "status": "pass",
+            "status": "partial" if cases else "fail",
             "case_count": len(cases),
             "committed_domain_count": len(domains),
-            "domain_coverage_breadth": len(domains),
-            "non_trivial_domain_ids": domains,
+            "domain_coverage_breadth": 0,
+            "non_trivial_domain_ids": [],
+            "verified_non_trivial_domain_ids": [],
+            "candidate_domain_coverage_breadth": len(domains),
+            "candidate_non_trivial_domain_ids": domains,
+            "coverage_status": "candidate_only" if cases else "not_measured",
+            "unpassed_domain_count": len(domains),
+            "unpassed_domain_ids": domains,
+            "verified_case_count": 0,
+            "candidate_only_case_count": len(cases),
+            "blocked_case_count": 0,
+            "unpassed_case_count": len(cases),
+            "coverage_denominator": {
+                "case_count": len(cases),
+                "domain_count": len(domains),
+                "selected_case_file_count": len(cases),
+                "input_read_complete": True,
+                "verified_case_count": 0,
+                "candidate_only_case_count": len(cases),
+                "blocked_case_count": 0,
+                "verified_domain_count": 0,
+                "candidate_domain_count": len(domains),
+                "unpassed_domain_count": len(domains),
+            },
             "min_candidates_per_family_layer": 1,
             "min_family_layers": 2,
             "per_authority_expert_useful_design_ceiling": per_authority,
@@ -347,16 +383,42 @@ def _domain_report(cases: list[dict[str, object]]) -> dict[str, object]:
         "domains": {
             domain: {
                 "case_count": sum(1 for case in cases if case["domain"] == domain),
-                "non_trivial_graph": True,
-                "non_trivial_case_ids": [
+                "non_trivial_graph": False,
+                "verified_non_trivial_graph": False,
+                "candidate_non_trivial_graph": True,
+                "non_trivial_case_ids": [],
+                "verified_non_trivial_case_ids": [],
+                "candidate_non_trivial_case_ids": [
                     str(case["case_id"]) for case in cases if case["domain"] == domain
                 ],
+                "verified_case_count": 0,
+                "candidate_only_case_count": sum(1 for case in cases if case["domain"] == domain),
                 "graph_blocked_case_count": 0,
-                "max_family_layer_count": 2,
+                "max_family_layer_count": 0,
+                "max_candidate_family_layer_count": 2,
             }
             for domain in domains
         },
         "cases": cases,
+        "input_receipt": {
+            "configured_corpus_path": "fixture://w12c/corpus",
+            "resolved_corpus_path": "fixture://w12c/corpus",
+            "loaded_case_count": len(cases),
+            "selection": {
+                "selector": "test_fixture",
+                "path_present": True,
+                "enumeration_complete": True,
+                "selected_case_file_count": len(cases),
+                "selected_files": [f"{case['case_id']}.json" for case in cases],
+                "excluded_files": [],
+                "enumeration_errors": [],
+            },
+            "explicit_file_reads": {
+                "complete_verdict": True,
+                "inputs": [],
+                "unresolved_by_construction": ["Synthetic W12.C test report."],
+            },
+        },
         "issues": [],
     }
 
@@ -374,13 +436,20 @@ def _domain_case(
         "case_id": case_id,
         "source_path": f"fixture://{case_id}",
         "domain": domain,
-        "graph_status": "pass",
+        "graph_status": "candidate_only",
+        "graph_compilation_status": "compiled",
+        "source_basis_status": "not_established",
         "obligation_graph_ref": f"obligation-graph-{case_id}",
-        "family_layer_counts": {"data": 1, "legal": 1},
-        "qualifying_family_layers": ["data", "legal"],
-        "family_layer_count": 2,
+        "family_layer_counts": {},
+        "qualifying_family_layers": [],
+        "family_layer_count": 0,
         "frontier_candidate_count": 2,
-        "non_trivial_graph": True,
+        "verified_frontier_item_count": 0,
+        "candidate_family_layer_counts": {"data": 1, "legal": 1},
+        "candidate_qualifying_family_layers": ["data", "legal"],
+        "candidate_family_layer_count": 2,
+        "non_trivial_graph": False,
+        "candidate_non_trivial_graph": True,
         "authority_useful_design": [
             {
                 "case_id": case_id,

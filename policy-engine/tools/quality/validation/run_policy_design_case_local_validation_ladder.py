@@ -17,10 +17,11 @@ from typing import Any, Literal
 from tools.lib.fs import atomic_write_json
 from tools.lib.imports import ensure_repo_import_roots
 from tools.lib.runner import render_command, run_command
+from tools.quality.validation import check_domain_coverage_breadth as w11f_domain
 
 REPO_ROOT, _SRC_ROOT = ensure_repo_import_roots(__file__)
 
-SCHEMA_VERSION = "policyos.policy_design_case.local_validation_ladder.v1"
+SCHEMA_VERSION = "policyos.policy_design_case.local_validation_ladder.v2"
 MANIFEST_SCHEMA_VERSION = "policyos.policy_design_case.wave6.local_validation_ladder_manifest.v1"
 TOOL_NAME = "quality.validation.run-policy-design-case-local-validation-ladder"
 GENERATED_AT = "2026-05-23T00:00:00Z"
@@ -743,41 +744,72 @@ def build_domain_coverage_metrics(
 
     if report_payload is None:
         return {
-            "status": "not_available",
+            "status": "not_measured",
             "source": "W11.F",
+            "metric_id": "domain_coverage_breadth",
             "report_ref": report_ref,
+            "coverage_status": "not_measured",
+            "source_basis_status": "not_established",
             "domain_coverage_breadth": None,
-            # ``per_authority_expert_useful_design_ceiling`` reflects what
-            # corpus annotations say is achievable per authority level. The
-            # runtime achievement is reported separately in
-            # ``runtime_useful_design_rate`` from the W12.D ladder block, and
-            # the alignment between them is ``useful_design_alignment_rate``.
+            "verified_domain_coverage_breadth": None,
+            "candidate_domain_coverage_breadth": None,
+            "unpassed_domain_count": None,
             "per_authority_expert_useful_design_ceiling": {},
             "issues": [
                 {
                     "code": "domain_coverage_breadth_report_missing",
-                    "severity": "warn",
+                    "severity": "blocker",
                     "owner": "team-evaluation",
+                    "coverage_status": "not_measured",
+                    "counts_as_closeout_honesty": False,
+                    "counts_as_useful_design": False,
                     "next_action": (
-                        "Run the W11.F domain coverage breadth command before "
-                        "rollout posture decisions."
+                        "Run W11.F and establish a verified W6.C facet-source basis before "
+                        "using domain breadth as a rollout gate."
                     ),
                 }
             ],
         }
+
     summary = report_payload.get("summary")
+    summary = summary if isinstance(summary, Mapping) else {}
+    try:
+        validation = w11f_domain.validate_domain_coverage_breadth_report(report_payload)
+    except Exception as exc:
+        validation = {
+            "status": "fail",
+            "issues": [
+                {
+                    "code": "domain_coverage_report_validation_error",
+                    "error_type": type(exc).__name__,
+                }
+            ],
+        }
+    reported_coverage_status = summary.get("coverage_status")
+    coverage_status = (
+        reported_coverage_status
+        if isinstance(reported_coverage_status, str)
+        and reported_coverage_status in {"verified", "partial", "candidate_only", "not_measured"}
+        else "not_measured"
+    )
+    report_status = str(summary.get("status") or "fail")
     issues: list[dict[str, Any]] = []
-    if not isinstance(summary, Mapping):
+    if validation["status"] == "fail":
         issues.append(
             {
-                "code": "domain_coverage_breadth_summary_missing",
+                "code": "domain_coverage_breadth_report_contract_invalid",
                 "severity": "fail",
                 "owner": "team-evaluation",
-                "next_action": "Regenerate the W11.F domain coverage report.",
+                "validation_issues": validation["issues"],
+                "counts_as_closeout_honesty": False,
+                "counts_as_useful_design": False,
+                "next_action": (
+                    "Regenerate W11.F from its real producer and preserve its verified/candidate "
+                    "coverage distinction."
+                ),
             }
         )
-        summary = {}
-    if str(summary.get("status") or "fail") == "fail":
+    if report_status == "fail":
         issues.append(
             {
                 "code": "domain_coverage_breadth_report_failed",
@@ -789,15 +821,56 @@ def build_domain_coverage_metrics(
                 ),
             }
         )
+    elif coverage_status != "verified":
+        issues.append(
+            {
+                "code": "domain_coverage_source_basis_not_verified",
+                "severity": "blocker",
+                "owner": "team-evaluation",
+                "coverage_status": coverage_status,
+                "counts_as_closeout_honesty": False,
+                "counts_as_useful_design": False,
+                "next_action": (
+                    "Establish and verify W6.C facet-source provenance, then rerun W11.F; "
+                    "retain candidate breadth as diagnostic evidence only."
+                ),
+            }
+        )
+
+    verified_breadth = _nonnegative_count(summary.get("domain_coverage_breadth"))
+    candidate_breadth = _nonnegative_count(summary.get("candidate_domain_coverage_breadth"))
+    unpassed_domain_count = _nonnegative_count(summary.get("unpassed_domain_count"))
+    effective_status = (
+        "fail"
+        if validation["status"] == "fail" or report_status == "fail"
+        else "pass"
+        if coverage_status == "verified"
+        else coverage_status
+    )
     return {
-        "status": "fail" if any(issue["severity"] == "fail" for issue in issues) else "pass",
+        "status": effective_status,
         "source": "W11.F",
+        "metric_id": "domain_coverage_breadth",
         "report_ref": report_ref,
         "schema_version": report_payload.get("schema_version"),
-        "case_count": int(summary.get("case_count") or 0),
-        "committed_domain_count": int(summary.get("committed_domain_count") or 0),
-        "domain_coverage_breadth": summary.get("domain_coverage_breadth"),
-        "non_trivial_domain_ids": list(summary.get("non_trivial_domain_ids") or []),
+        "report_status": report_status,
+        "coverage_status": coverage_status,
+        "reported_coverage_status": reported_coverage_status,
+        "source_basis_status": "recomputed" if coverage_status == "verified" else "not_established",
+        "case_count": _nonnegative_count(summary.get("case_count")),
+        "committed_domain_count": _nonnegative_count(summary.get("committed_domain_count")),
+        "domain_coverage_breadth": verified_breadth,
+        "verified_domain_coverage_breadth": verified_breadth,
+        "candidate_domain_coverage_breadth": candidate_breadth,
+        "non_trivial_domain_ids": _string_list(summary.get("non_trivial_domain_ids")),
+        "candidate_non_trivial_domain_ids": _string_list(
+            summary.get("candidate_non_trivial_domain_ids")
+        ),
+        "unpassed_domain_count": unpassed_domain_count,
+        "unpassed_domain_ids": _string_list(summary.get("unpassed_domain_ids")),
+        "coverage_denominator": _mapping(summary.get("coverage_denominator")),
+        "input_receipt": _mapping(report_payload.get("input_receipt")),
+        "w11f_validation": validation,
         "per_authority_expert_useful_design_ceiling": _mapping_of_mappings(
             summary.get("per_authority_expert_useful_design_ceiling")
         ),
@@ -1610,6 +1683,11 @@ def _overall_status(
         return "blocked"
     if any(metric.get("status") == "fail" for metric in metric_reports):
         return "blocked"
+    if any(
+        metric.get("metric_id") == "domain_coverage_breadth" and metric.get("status") != "pass"
+        for metric in metric_reports
+    ):
+        return "blocked"
     if command_summary.get("fail", 0) > 0:
         return "fail"
     return "pass"
@@ -1676,7 +1754,8 @@ def _typed_blockers_for_metric_reports(
                     "next_action": issue.get("next_action")
                     or "Classify and repair the metric failure.",
                     "blocks_cloud_validation": True,
-                    "counts_as_closeout_honesty": True,
+                    "counts_as_closeout_honesty": issue.get("counts_as_closeout_honesty")
+                    is not False,
                     "counts_as_useful_design": False,
                 }
             )
@@ -1832,6 +1911,16 @@ def _sequence_of_mappings(value: object) -> list[Mapping[str, Any]]:
 
 def _mapping(value: object) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
+
+
+def _nonnegative_count(value: object) -> int | None:
+    return value if type(value) is int and value >= 0 else None
+
+
+def _string_list(value: object) -> list[str]:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
+        return []
+    return [item for item in value if isinstance(item, str)]
 
 
 def _mapping_of_mappings(value: object) -> dict[str, Mapping[str, Any]]:

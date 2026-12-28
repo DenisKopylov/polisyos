@@ -6,6 +6,7 @@ from __future__ import annotations
 # ruff: noqa: ANN401
 import argparse
 import json
+import os
 import re
 import sys
 import tempfile
@@ -15,7 +16,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from tools.lib.fs import atomic_write_json
+from tools.lib.fs import (
+    atomic_write_json,
+    measure_file_reads,
+    measured_is_dir,
+    measured_is_file,
+    measured_read_text,
+)
 from tools.lib.imports import ensure_repo_import_roots
 
 REPO_ROOT, _SRC_ROOT = ensure_repo_import_roots(__file__)
@@ -36,7 +43,7 @@ from polisyos.policy_grammar import (  # noqa: E402
     facet_snapshots_for_obligation_graph,
 )
 
-SCHEMA_VERSION = "policyos.policy_design_case.domain_coverage_breadth.v1"
+SCHEMA_VERSION = "policyos.policy_design_case.domain_coverage_breadth.v2"
 TOOL_NAME = "quality.validation.check-domain-coverage-breadth"
 GENERATED_AT = "2026-05-24T00:00:00Z"
 DEFAULT_CORPUS_PATH = Path("tests/fixtures/universal-corpus")
@@ -48,7 +55,7 @@ NON_USEFUL_CLOSEOUT_STATES = frozenset(
     {"accepted_deficit", "blocked", "contested", "review_required", "typed_blocker"}
 )
 USEFUL_ADJUDICATION_LABELS = frozenset({"semantic_pass", "limitation_required"})
-PATTERN_REFS = ("P01", "P02", "P03", "P05", "P10", "P13", "P15")
+PATTERN_REFS = ("P01", "P02", "P03", "P05", "P10", "P13", "P15", "P29", "P35", "P37", "P38")
 
 
 class DomainCoverageInputError(ValueError):
@@ -88,7 +95,17 @@ def build_domain_coverage_breadth_report(
 
     root = Path(repo_root).resolve()
     corpus = _resolve_path(root, Path(corpus_path))
-    cases, load_issues = _load_cases(corpus)
+    with measure_file_reads(root) as reads:
+        cases, load_issues, input_selection = _load_cases(corpus)
+        input_read_complete = (
+            bool(input_selection["path_present"])
+            and bool(input_selection["enumeration_complete"])
+            and not any(
+                issue.get("code") in {"w11f_case_json_invalid", "w11f_case_file_unreadable"}
+                for issue in load_issues
+            )
+        )
+        explicit_file_reads = reads.snapshot(complete_verdict=input_read_complete)
     case_reports = [
         _evaluate_case(
             case,
@@ -112,6 +129,8 @@ def build_domain_coverage_breadth_report(
         issues=issues,
         min_candidates_per_family_layer=min_candidates_per_family_layer,
         min_family_layers=min_family_layers,
+        input_read_complete=input_read_complete,
+        selected_case_file_count=int(input_selection["selected_case_file_count"]),
     )
     return {
         "schema_version": SCHEMA_VERSION,
@@ -127,10 +146,25 @@ def build_domain_coverage_breadth_report(
         "domains": _domain_summary(case_reports),
         "cases": case_reports,
         "issues": issues,
+        "input_receipt": {
+            "configured_corpus_path": str(corpus_path),
+            "resolved_corpus_path": str(corpus),
+            "selection": input_selection,
+            "loaded_case_count": len(cases),
+            "explicit_file_reads": explicit_file_reads,
+            "unresolved_by_construction": [
+                "Imported Python modules and runtime behavior are outside the explicit file-read receipt.",
+                "The receipt binds these reads, not an atomic corpus snapshot or future contents.",
+                "Corpus domain, closeout, and expert-adjudication values are declared inputs, not independently reconciled evidence.",
+                "W6.C source_basis_status=not_established supports candidate diagnostics only, not verified domain coverage.",
+            ],
+        },
         "capability_trace": {
             "capability_id": "w11f_domain_coverage_breadth",
             "capability_reality_label": (
-                "implemented" if summary["status"] != "fail" else "verification_missing"
+                "implemented"
+                if summary["coverage_status"] == "verified"
+                else "verification_missing"
             ),
             "typed_contract_ref": "repo://tools/quality/validation/check_domain_coverage_breadth.py",
             "producer_ref": "repo://src/polisyos/obligation_graph",
@@ -144,20 +178,20 @@ def build_domain_coverage_breadth_report(
                 "#test_domain_coverage_breadth_does_not_launder_expected_fixture_slice_as_w6c_graph"
             ),
             "missing_capability_labels": (
-                [] if summary["status"] != "fail" else ["verification_missing"]
+                [] if summary["coverage_status"] == "verified" else ["verification_missing"]
             ),
         },
         "pattern_pass": {
             "relevant_patterns": list(PATTERN_REFS),
             "target_correct_pattern": (
-                "W11.F counts committed domains only when a W6.C frontier graph is "
-                "actually produced and non-trivial; expected fixture slices remain "
-                "annotations, not producer authority."
+                "W11.F reports selected W6.C candidate breadth separately from verified "
+                "domain breadth; source_basis_status=not_established never promotes a "
+                "candidate graph to verified domain coverage."
             ),
             "existing_anti_patterns_found": _anti_patterns(case_reports),
             "acceptance_signal": (
-                "report exposes domain breadth, per-case graph provenance/status, "
-                "and per-authority useful-design rates with blockers excluded"
+                "report exposes candidate and verified breadth with a complete denominator, "
+                "actual input reads, source-basis status, and useful-design ceiling"
             ),
         },
     }
@@ -187,7 +221,10 @@ def validate_domain_coverage_breadth_report(payload: Mapping[str, Any]) -> dict[
             )
         )
         summary = {}
-    if not isinstance(summary.get("domain_coverage_breadth"), int):
+    if (
+        type(summary.get("domain_coverage_breadth")) is not int
+        or summary.get("domain_coverage_breadth") < 0
+    ):
         issues.append(
             _issue(
                 "domain_coverage_breadth_missing",
@@ -216,6 +253,158 @@ def validate_domain_coverage_breadth_report(payload: Mapping[str, Any]) -> dict[
                         authority_level=authority_level,
                     )
                 )
+    if (
+        type(summary.get("candidate_domain_coverage_breadth")) is not int
+        or summary.get("candidate_domain_coverage_breadth") < 0
+    ):
+        issues.append(
+            _issue(
+                "candidate_domain_coverage_breadth_missing",
+                "Summary must include integer candidate_domain_coverage_breadth.",
+                severity="fail",
+            )
+        )
+    if summary.get("coverage_status") not in {
+        "verified",
+        "partial",
+        "candidate_only",
+        "not_measured",
+    }:
+        issues.append(
+            _issue(
+                "domain_coverage_status_invalid",
+                "Summary must identify whether verified coverage was measured.",
+                severity="fail",
+            )
+        )
+    if summary.get("coverage_status") != "verified" and summary.get("status") == "pass":
+        issues.append(
+            _issue(
+                "domain_coverage_pass_without_verified_basis",
+                "Candidate-only or incomplete coverage cannot report a passing domain result.",
+                severity="fail",
+            )
+        )
+    if (
+        summary.get("coverage_status") == "verified"
+        or summary.get("domain_coverage_breadth") != 0
+        or summary.get("verified_case_count") != 0
+        or summary.get("non_trivial_domain_ids") not in (None, [])
+    ):
+        issues.append(
+            _issue(
+                "w11f_verified_coverage_without_source_verifier",
+                "W6.C has no verified source-basis route; summary markers cannot establish one.",
+                severity="fail",
+            )
+        )
+    denominator = summary.get("coverage_denominator")
+    denominator_fields = (
+        "case_count",
+        "domain_count",
+        "selected_case_file_count",
+        "input_read_complete",
+        "verified_case_count",
+        "candidate_only_case_count",
+        "blocked_case_count",
+        "verified_domain_count",
+        "candidate_domain_count",
+        "unpassed_domain_count",
+    )
+    if not isinstance(denominator, Mapping) or any(
+        field not in denominator for field in denominator_fields
+    ):
+        issues.append(
+            _issue(
+                "domain_coverage_denominator_missing",
+                "Summary must expose the complete case/domain/input denominator.",
+                severity="fail",
+            )
+        )
+    elif any(
+        type(denominator.get(field)) is not int or denominator[field] < 0
+        for field in denominator_fields
+        if field != "input_read_complete"
+    ) or not isinstance(denominator.get("input_read_complete"), bool):
+        issues.append(
+            _issue(
+                "domain_coverage_denominator_invalid",
+                "W11.F counts must be non-negative integers and completeness must be boolean.",
+                severity="fail",
+            )
+        )
+    elif (
+        denominator.get("verified_case_count") != 0 or denominator.get("verified_domain_count") != 0
+    ):
+        issues.append(
+            _issue(
+                "w11f_verified_denominator_without_source_verifier",
+                "The current W6.C integration cannot contribute verified cases or domains.",
+                severity="fail",
+            )
+        )
+    elif (
+        denominator.get("case_count") != summary.get("case_count")
+        or denominator.get("verified_domain_count") != summary.get("domain_coverage_breadth")
+        or denominator.get("candidate_domain_count")
+        != summary.get("candidate_domain_coverage_breadth")
+        or denominator.get("input_read_complete")
+        != _mapping(_mapping(payload.get("input_receipt")).get("explicit_file_reads")).get(
+            "complete_verdict"
+        )
+    ):
+        issues.append(
+            _issue(
+                "domain_coverage_denominator_mismatch",
+                "Summary counts and explicit-read completeness must match the report receipts.",
+                severity="fail",
+            )
+        )
+    input_receipt = payload.get("input_receipt")
+    if not isinstance(input_receipt, Mapping):
+        issues.append(
+            _issue(
+                "domain_coverage_input_receipt_missing",
+                "W11.F report must include actual corpus selection and read receipts.",
+                severity="fail",
+            )
+        )
+    elif not isinstance(input_receipt.get("explicit_file_reads"), Mapping) or not isinstance(
+        input_receipt.get("selection"), Mapping
+    ):
+        issues.append(
+            _issue(
+                "domain_coverage_input_receipt_incomplete",
+                "W11.F input receipt must include path selection and explicit file reads.",
+                severity="fail",
+            )
+        )
+    else:
+        explicit_reads = input_receipt["explicit_file_reads"]
+        selection = input_receipt["selection"]
+        denominator_file_count_matches = isinstance(denominator, Mapping) and selection.get(
+            "selected_case_file_count"
+        ) == denominator.get("selected_case_file_count")
+        if (
+            not isinstance(explicit_reads.get("inputs"), list)
+            or not isinstance(explicit_reads.get("complete_verdict"), bool)
+            or not isinstance(selection.get("enumeration_complete"), bool)
+            or not isinstance(selection.get("selected_files"), list)
+            or not isinstance(selection.get("excluded_files"), list)
+            or input_receipt.get("loaded_case_count") != summary.get("case_count")
+            or not denominator_file_count_matches
+            or explicit_reads.get("complete_verdict")
+            != (
+                denominator.get("input_read_complete") if isinstance(denominator, Mapping) else None
+            )
+        ):
+            issues.append(
+                _issue(
+                    "domain_coverage_input_receipt_invalid",
+                    "W11.F receipts must bind the selected set, read operations and loaded cases.",
+                    severity="fail",
+                )
+            )
     cases = payload.get("cases")
     if not isinstance(cases, list):
         issues.append(
@@ -237,7 +426,21 @@ def validate_domain_coverage_breadth_report(payload: Mapping[str, Any]) -> dict[
                     )
                 )
                 continue
-            for field_name in ("case_id", "domain", "graph_status", "family_layer_count"):
+            for field_name in (
+                "case_id",
+                "domain",
+                "graph_status",
+                "graph_compilation_status",
+                "source_basis_status",
+                "family_layer_count",
+                "frontier_candidate_count",
+                "verified_frontier_item_count",
+                "candidate_family_layer_count",
+                "family_layer_counts",
+                "candidate_family_layer_counts",
+                "non_trivial_graph",
+                "candidate_non_trivial_graph",
+            ):
                 if field_name not in case:
                     issues.append(
                         _issue(
@@ -248,6 +451,104 @@ def validate_domain_coverage_breadth_report(payload: Mapping[str, Any]) -> dict[
                             field=field_name,
                         )
                     )
+            for field_name in (
+                "family_layer_count",
+                "frontier_candidate_count",
+                "verified_frontier_item_count",
+                "candidate_family_layer_count",
+            ):
+                value = case.get(field_name)
+                if type(value) is not int or value < 0:
+                    issues.append(
+                        _issue(
+                            "domain_coverage_case_count_invalid",
+                            "Case-level coverage counts must be non-negative integers.",
+                            severity="fail",
+                            case_id=case.get("case_id"),
+                            field=field_name,
+                        )
+                    )
+            for field_name in ("family_layer_counts", "candidate_family_layer_counts"):
+                if not isinstance(case.get(field_name), Mapping):
+                    issues.append(
+                        _issue(
+                            "domain_coverage_case_layers_invalid",
+                            "Case-level layer counts must be mappings.",
+                            severity="fail",
+                            case_id=case.get("case_id"),
+                            field=field_name,
+                        )
+                    )
+            for field_name in ("non_trivial_graph", "candidate_non_trivial_graph"):
+                if not isinstance(case.get(field_name), bool):
+                    issues.append(
+                        _issue(
+                            "domain_coverage_case_flag_invalid",
+                            "Case-level non-trivial flags must be booleans.",
+                            severity="fail",
+                            case_id=case.get("case_id"),
+                            field=field_name,
+                        )
+                    )
+            graph_status = case.get("graph_status")
+            if graph_status == "verified":
+                issues.append(
+                    _issue(
+                        "w11f_verified_source_not_available",
+                        "W6.C has no verified source-basis path; a report marker cannot establish one.",
+                        severity="fail",
+                        case_id=case.get("case_id"),
+                    )
+                )
+            elif graph_status == "candidate_only":
+                if (
+                    case.get("graph_compilation_status") != "compiled"
+                    or case.get("source_basis_status") != "not_established"
+                ):
+                    issues.append(
+                        _issue(
+                            "w11f_candidate_source_status_invalid",
+                            "Candidate-only graph must retain not_established source basis.",
+                            severity="fail",
+                            case_id=case.get("case_id"),
+                        )
+                    )
+                if case.get("non_trivial_graph") or case.get("verified_frontier_item_count") != 0:
+                    issues.append(
+                        _issue(
+                            "w11f_candidate_promoted_to_verified_coverage",
+                            "Candidate-only graph cannot contribute to verified domain breadth.",
+                            severity="fail",
+                            case_id=case.get("case_id"),
+                        )
+                    )
+            elif graph_status == "blocked":
+                if (
+                    case.get("graph_compilation_status") != "blocked"
+                    or case.get("non_trivial_graph")
+                    or case.get("candidate_non_trivial_graph")
+                    or case.get("source_basis_status") is not None
+                    or case.get("verified_frontier_item_count") != 0
+                    or case.get("frontier_candidate_count") != 0
+                ):
+                    issues.append(
+                        _issue(
+                            "w11f_blocked_graph_has_coverage_claim",
+                            "A blocked graph cannot contribute verified or candidate coverage.",
+                            severity="fail",
+                            case_id=case.get("case_id"),
+                        )
+                    )
+            else:
+                issues.append(
+                    _issue(
+                        "w11f_graph_status_invalid",
+                        "Graph status must be candidate_only or blocked until a verified source path exists.",
+                        severity="fail",
+                        case_id=case.get("case_id"),
+                        graph_status=graph_status,
+                    )
+                )
     return {"status": "fail" if issues else "pass", "issues": issues}
 
 
@@ -353,12 +654,25 @@ def _evaluate_case(
     issues: list[dict[str, Any]] = []
     graph_ref = None
     graph_status = "blocked"
-    records: list[dict[str, Any]] = []
+    graph_compilation_status = "blocked"
+    source_basis_status = "not_established"
+    candidate_records: list[dict[str, Any]] = []
     try:
         graph = _compile_w6c_graph(case, case_id=case_id)
         graph_ref = graph.graph_id
-        graph_status = "pass"
-        records = _compiled_obligation_records(graph)
+        graph_compilation_status = "compiled"
+        source_basis_status = _graph_source_basis_status(graph)
+        candidate_records = _candidate_obligation_records(graph)
+        graph_status = "candidate_only"
+        issues.append(
+            _issue(
+                "w6c_source_basis_not_established",
+                "W6.C produced candidate obligations without a verified facet source basis.",
+                severity="warn",
+                case_id=case_id,
+                source_basis_status=source_basis_status,
+            )
+        )
     except Exception as exc:
         code = getattr(exc, "code", "w6c_obligation_graph_unavailable")
         issues.append(
@@ -370,24 +684,37 @@ def _evaluate_case(
             )
         )
 
-    family_counts = dict(sorted(Counter(row["family"] for row in records).items()))
-    qualifying_layers = [
+    family_counts: dict[str, int] = {}
+    qualifying_layers: list[str] = []
+    non_trivial_graph = False
+    candidate_family_counts = dict(
+        sorted(Counter(row["family"] for row in candidate_records).items())
+    )
+    candidate_qualifying_layers = [
         family
-        for family, count in family_counts.items()
+        for family, count in candidate_family_counts.items()
         if count >= min_candidates_per_family_layer
     ]
-    non_trivial_graph = len(qualifying_layers) >= min_family_layers
     return {
         "case_id": case_id,
         "source_path": str(source_path) if source_path else None,
         "domain": domain or "unknown",
         "graph_status": graph_status,
+        "graph_compilation_status": graph_compilation_status,
+        "source_basis_status": source_basis_status
+        if graph_compilation_status == "compiled"
+        else None,
         "obligation_graph_ref": graph_ref,
         "family_layer_counts": family_counts,
         "qualifying_family_layers": qualifying_layers,
         "family_layer_count": len(qualifying_layers),
-        "frontier_candidate_count": len(records),
+        "frontier_candidate_count": len(candidate_records),
+        "verified_frontier_item_count": 0,
+        "candidate_family_layer_counts": candidate_family_counts,
+        "candidate_qualifying_family_layers": candidate_qualifying_layers,
+        "candidate_family_layer_count": len(candidate_qualifying_layers),
         "non_trivial_graph": non_trivial_graph,
+        "candidate_non_trivial_graph": len(candidate_qualifying_layers) >= min_family_layers,
         "authority_useful_design": _authority_useful_design_rows(case, case_id=case_id),
         "issues": issues,
     }
@@ -481,6 +808,38 @@ def _compiled_obligation_records(graph: ObligationGraph) -> list[dict[str, Any]]
     return records
 
 
+def _candidate_obligation_records(graph: ObligationGraph) -> list[dict[str, Any]]:
+    candidate_frontier = getattr(graph, "candidate_frontier", None)
+    if candidate_frontier is None:
+        return _compiled_obligation_records(graph)
+    records = [
+        {
+            "compiled_obligation_id": item.bundle_id,
+            "family": _normalized_token(item.bundle_key.family),
+            "remedy_path": item.bundle_key.remedy_path,
+            "scope": item.bundle_key.scope,
+            "authority_level": item.bundle_key.authority_profile,
+            "candidate_refs": list(item.candidate_refs),
+        }
+        for item in candidate_frontier
+    ]
+    return sorted(
+        records,
+        key=lambda row: (
+            str(row["family"]),
+            str(row["remedy_path"]),
+            str(row["compiled_obligation_id"]),
+        ),
+    )
+
+
+def _graph_source_basis_status(graph: ObligationGraph) -> str:
+    status = getattr(graph, "source_basis_status", None)
+    if status is None:
+        return "not_established"
+    return _normalized_token(getattr(status, "value", status)) or "not_established"
+
+
 def _authority_useful_design_rows(
     case: Mapping[str, Any],
     *,
@@ -555,18 +914,70 @@ def _summary(
     issues: Sequence[Mapping[str, Any]],
     min_candidates_per_family_layer: int,
     min_family_layers: int,
+    input_read_complete: bool,
+    selected_case_file_count: int,
 ) -> dict[str, Any]:
     domains = _domain_summary(case_reports)
-    non_trivial_domains = [domain for domain, row in domains.items() if row["non_trivial_graph"]]
+    verified_domains = [
+        domain for domain, row in domains.items() if row["verified_non_trivial_graph"]
+    ]
+    candidate_domains = [
+        domain for domain, row in domains.items() if row["candidate_non_trivial_graph"]
+    ]
+    verified_case_count = sum(row.get("graph_status") == "verified" for row in case_reports)
+    candidate_only_case_count = sum(
+        row.get("graph_status") == "candidate_only" for row in case_reports
+    )
+    blocked_case_count = sum(row.get("graph_status") == "blocked" for row in case_reports)
+    if not input_read_complete:
+        coverage_status = "not_measured"
+    elif verified_case_count and (candidate_only_case_count or blocked_case_count):
+        coverage_status = "partial"
+    elif verified_case_count:
+        coverage_status = "verified"
+    elif candidate_only_case_count and blocked_case_count:
+        coverage_status = "partial"
+    elif candidate_only_case_count:
+        coverage_status = "candidate_only"
+    else:
+        coverage_status = "not_measured"
+    unpassed_domains = [domain for domain in domains if domain not in verified_domains]
     return {
-        "status": "fail" if any(issue.get("severity") == "fail" for issue in issues) else "pass",
+        "status": (
+            "fail"
+            if any(issue.get("severity") == "fail" for issue in issues)
+            else "partial"
+            if coverage_status != "verified"
+            else "pass"
+        ),
+        "coverage_status": coverage_status,
         "case_count": len(case_reports),
         "committed_domain_count": len(domains),
-        "domain_coverage_breadth": len(non_trivial_domains),
-        "non_trivial_domain_ids": non_trivial_domains,
+        "domain_coverage_breadth": len(verified_domains),
+        "non_trivial_domain_ids": verified_domains,
+        "verified_non_trivial_domain_ids": verified_domains,
+        "candidate_domain_coverage_breadth": len(candidate_domains),
+        "candidate_non_trivial_domain_ids": candidate_domains,
+        "unpassed_domain_count": len(unpassed_domains),
+        "unpassed_domain_ids": unpassed_domains,
+        "verified_case_count": verified_case_count,
+        "candidate_only_case_count": candidate_only_case_count,
+        "blocked_case_count": blocked_case_count,
+        "unpassed_case_count": candidate_only_case_count + blocked_case_count,
+        "coverage_denominator": {
+            "case_count": len(case_reports),
+            "domain_count": len(domains),
+            "selected_case_file_count": selected_case_file_count,
+            "input_read_complete": input_read_complete,
+            "verified_case_count": verified_case_count,
+            "candidate_only_case_count": candidate_only_case_count,
+            "blocked_case_count": blocked_case_count,
+            "verified_domain_count": len(verified_domains),
+            "candidate_domain_count": len(candidate_domains),
+            "unpassed_domain_count": len(unpassed_domains),
+        },
         "min_candidates_per_family_layer": min_candidates_per_family_layer,
         "min_family_layers": min_family_layers,
-        # W11.F reports the expert ceiling — the rate of corpus cases whose
         # expert adjudication says the system SHOULD be able to deliver useful
         # design. It is not the runtime achievement; that comes from W12.D
         # under the name ``runtime_useful_design_rate``. The plan distinguishes
@@ -579,22 +990,35 @@ def _domain_summary(case_reports: Sequence[Mapping[str, Any]]) -> dict[str, dict
     grouped: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for case in case_reports:
         grouped[str(case.get("domain") or "unknown")].append(case)
+    return {domain: _domain_summary_row(rows) for domain, rows in sorted(grouped.items())}
+
+
+def _domain_summary_row(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    verified_case_ids = [str(row["case_id"]) for row in rows if row.get("non_trivial_graph")]
+    candidate_case_ids = [
+        str(row["case_id"]) for row in rows if row.get("candidate_non_trivial_graph")
+    ]
     return {
-        domain: {
-            "case_count": len(rows),
-            "non_trivial_graph": any(bool(row.get("non_trivial_graph")) for row in rows),
-            "non_trivial_case_ids": [
-                str(row["case_id"]) for row in rows if row.get("non_trivial_graph")
-            ],
-            "graph_blocked_case_count": sum(
-                1 for row in rows if row.get("graph_status") == "blocked"
-            ),
-            "max_family_layer_count": max(
-                (int(row.get("family_layer_count") or 0) for row in rows),
-                default=0,
-            ),
-        }
-        for domain, rows in sorted(grouped.items())
+        "case_count": len(rows),
+        "non_trivial_graph": bool(verified_case_ids),
+        "verified_non_trivial_graph": bool(verified_case_ids),
+        "candidate_non_trivial_graph": bool(candidate_case_ids),
+        "non_trivial_case_ids": verified_case_ids,
+        "verified_non_trivial_case_ids": verified_case_ids,
+        "candidate_non_trivial_case_ids": candidate_case_ids,
+        "verified_case_count": sum(row.get("graph_status") == "verified" for row in rows),
+        "candidate_only_case_count": sum(
+            row.get("graph_status") == "candidate_only" for row in rows
+        ),
+        "graph_blocked_case_count": sum(row.get("graph_status") == "blocked" for row in rows),
+        "max_family_layer_count": max(
+            (int(row.get("family_layer_count") or 0) for row in rows),
+            default=0,
+        ),
+        "max_candidate_family_layer_count": max(
+            (int(row.get("candidate_family_layer_count") or 0) for row in rows),
+            default=0,
+        ),
     }
 
 
@@ -636,21 +1060,39 @@ def _authority_rate_row(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _load_cases(path: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _load_cases(
+    path: Path,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     issues: list[dict[str, Any]] = []
-    if not path.exists():
-        return [], [
+    selection = _case_json_selection(path)
+    for error in selection["enumeration_errors"]:
+        issues.append(
+            _issue(
+                "w11f_corpus_enumeration_incomplete",
+                "W11.F could not enumerate the complete corpus selector.",
+                severity="fail",
+                source_path=error["path"],
+                error=error["error"],
+            )
+        )
+    selected_paths = selection.pop("_selected_paths")
+    if not selection["path_present"]:
+        issues.append(
             _issue(
                 "w11f_corpus_path_missing",
-                f"W11.F corpus path does not exist: {path}",
+                f"W11.F corpus path does not exist or cannot be inspected: {path}",
                 severity="fail",
             )
-        ]
-    files = _case_json_files(path)
+        )
+        selection["loaded_case_count"] = 0
+        return [], issues, selection
+
     cases: list[dict[str, Any]] = []
-    for file_path in files:
+    non_case_payloads: list[str] = []
+    selection_base = path.parent if selection["selector"] == "explicit_json_file" else path
+    for file_path in selected_paths:
         try:
-            payload = json.loads(file_path.read_text(encoding="utf-8"))
+            payload = json.loads(measured_read_text(file_path))
         except json.JSONDecodeError as exc:
             issues.append(
                 _issue(
@@ -661,10 +1103,150 @@ def _load_cases(path: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]
                 )
             )
             continue
-        for case in _cases_from_payload(payload):
+        except (OSError, UnicodeError) as exc:
+            issues.append(
+                _issue(
+                    "w11f_case_file_unreadable",
+                    "W11.F selected a corpus file that could not be read.",
+                    severity="fail",
+                    source_path=str(file_path),
+                    error=type(exc).__name__,
+                )
+            )
+            continue
+        file_cases = _cases_from_payload(payload)
+        if not file_cases:
+            non_case_payloads.append(_selection_path_label(selection_base, file_path))
+        for case in file_cases:
             case["_source_path"] = str(file_path)
             cases.append(case)
-    return cases, issues
+    selection["loaded_case_count"] = len(cases)
+    selection["non_case_payload_files"] = non_case_payloads
+    return cases, issues, selection
+
+
+def _case_json_selection(path: Path) -> dict[str, Any]:
+    """Enumerate the complete JSON path denominator and preserve exclusions."""
+    try:
+        if measured_is_file(path):
+            return _selection_receipt(
+                path=path,
+                selector="explicit_json_file",
+                enumerated=(path,),
+                selected=(path,),
+                excluded=(),
+                errors=(),
+            )
+        if not measured_is_dir(path):
+            return _selection_receipt(
+                path=path,
+                selector="missing_path",
+                enumerated=(),
+                selected=(),
+                excluded=(),
+                errors=(),
+                path_present=False,
+            )
+    except OSError as error:
+        return _selection_receipt(
+            path=path,
+            selector="path_probe_unreadable",
+            enumerated=(),
+            selected=(),
+            excluded=(),
+            errors=((str(path), type(error).__name__),),
+            path_present=False,
+        )
+
+    cases_dir = path / "cases"
+    try:
+        if measured_is_dir(cases_dir):
+            selector = "cases_directory_top_level_json"
+            enumerated, errors = _enumerate_json_files(cases_dir, recursive=False)
+            selected = enumerated
+            excluded: tuple[Path, ...] = ()
+        else:
+            selector = "recursive_json_except_producer_stubs"
+            enumerated, errors = _enumerate_json_files(path, recursive=True)
+            excluded = tuple(
+                file_path for file_path in enumerated if _is_non_case_fixture_path(file_path)
+            )
+            selected = tuple(file_path for file_path in enumerated if file_path not in excluded)
+    except OSError as error:
+        enumerated, selected, excluded = (), (), ()
+        selector = "directory_enumeration_unreadable"
+        errors = ((str(path), type(error).__name__),)
+    return _selection_receipt(
+        path=path,
+        selector=selector,
+        enumerated=enumerated,
+        selected=selected,
+        excluded=excluded,
+        errors=errors,
+    )
+
+
+def _enumerate_json_files(
+    root: Path,
+    *,
+    recursive: bool,
+) -> tuple[tuple[Path, ...], tuple[tuple[str, str], ...]]:
+    files: list[Path] = []
+    errors: list[tuple[str, str]] = []
+    if not recursive:
+        try:
+            with os.scandir(root) as entries:
+                files.extend(root / entry.name for entry in entries if entry.name.endswith(".json"))
+        except OSError as error:
+            errors.append((str(root), type(error).__name__))
+        return tuple(sorted(files)), tuple(errors)
+
+    def record_error(error: OSError) -> None:
+        errors.append((str(error.filename or root), type(error).__name__))
+
+    for directory, names, filenames in os.walk(root, topdown=True, onerror=record_error):
+        names.sort()
+        files.extend(
+            Path(directory) / filename
+            for filename in sorted(filenames)
+            if filename.endswith(".json")
+        )
+    return tuple(files), tuple(errors)
+
+
+def _selection_receipt(
+    *,
+    path: Path,
+    selector: str,
+    enumerated: Sequence[Path],
+    selected: Sequence[Path],
+    excluded: Sequence[Path],
+    errors: Sequence[tuple[str, str]],
+    path_present: bool = True,
+) -> dict[str, Any]:
+    selection_base = path.parent if selector == "explicit_json_file" else path
+    return {
+        "selector": selector,
+        "path_present": path_present,
+        "enumeration_complete": not errors,
+        "enumerated_json_file_count": len(enumerated),
+        "selected_case_file_count": len(selected),
+        "excluded_json_file_count": len(excluded),
+        "selected_files": [_selection_path_label(selection_base, item) for item in selected],
+        "excluded_files": [_selection_path_label(selection_base, item) for item in excluded],
+        "enumeration_errors": [
+            {"path": error_path, "error": error_type} for error_path, error_type in errors
+        ],
+        "_selected_paths": tuple(selected),
+        "selection_base_path": str(selection_base),
+    }
+
+
+def _selection_path_label(base: Path, path: Path) -> str:
+    try:
+        return path.relative_to(base).as_posix()
+    except ValueError:
+        return str(path)
 
 
 def _cases_from_payload(payload: Any) -> tuple[dict[str, Any], ...]:
@@ -828,6 +1410,10 @@ def _anti_patterns(case_reports: Sequence[Mapping[str, Any]]) -> list[str]:
     found: list[str] = []
     if any(row.get("graph_status") == "blocked" for row in case_reports):
         found.append("producer_missing: one or more committed cases lack actual W6.C graph inputs")
+    if any(row.get("graph_status") == "candidate_only" for row in case_reports):
+        found.append(
+            "P05/P37: W6.C facet source basis is not established; candidate frontier is not authority"
+        )
     if any(
         issue.get("code") == "w6c_obligation_graph_unavailable"
         for case in case_reports

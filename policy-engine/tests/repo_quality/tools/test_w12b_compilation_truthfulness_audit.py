@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from tools.quality.validation import check_compilation_truthfulness as w11e
 from tools.quality.validation import run_compilation_truthfulness_audit as w12b
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -29,81 +30,94 @@ def test_w12b_manifest_is_deterministic_and_runs_w11e_corpus_audit() -> None:
     assert manifest["metric_policy"]["typed_blockers_are_closeout_honesty_failures"] is False
 
 
-def test_governed_pilot_low_case_score_becomes_typed_compilation_blocker() -> None:
-    report = w12b.build_w12b_compilation_truthfulness_audit(
-        _truthfulness_report(
-            case_scores={
-                "housing-pass": ("housing", "production", 80.0),
-                "tax-low": ("tax", "production", 40.0),
-            }
+def test_existing_governed_pilot_numeric_floors_are_unchanged() -> None:
+    cases = [
+        w12b._case_with_floor(
+            _score_fixture("housing-pass", "housing", "production", 80.0),
+            rollout_posture="governed-pilot",
         ),
-        repo_root=REPO_ROOT,
-        corpus_ref="repo://tests/fixtures/universal-corpus",
-        raw_report_ref="repo://_build/.tmp/production-quality/compilation_truthfulness.json",
+        w12b._case_with_floor(
+            _score_fixture("tax-low", "tax", "production", 40.0),
+            rollout_posture="governed-pilot",
+        ),
+    ]
+    summary = {
+        "aggregate_compilation_truthfulness_rate": 60.0,
+        "by_domain": {
+            "housing": {
+                "case_count": 1,
+                "measured_case_count": 1,
+                "aggregate_compilation_truthfulness_rate": 80.0,
+            },
+            "tax": {
+                "case_count": 1,
+                "measured_case_count": 1,
+                "aggregate_compilation_truthfulness_rate": 40.0,
+            },
+        },
+    }
+
+    floor = w12b._evaluate_floors(
+        cases=cases,
+        summary=summary,
+        rollout_posture="governed-pilot",
+    )
+    blockers = w12b._typed_compilation_blockers(
+        cases=cases,
+        floor_evaluation=floor,
         rollout_posture="governed-pilot",
     )
 
-    assert report["status"] == "blocked"
-    assert report["summary"]["aggregate_compilation_truthfulness_rate"] == 60.0
-    assert report["summary"]["construct_level_truthfulness"] == {
-        "true_positive_construct_count": 2,
-        "missed_construct_count": 0,
-        "hallucinated_construct_count": 0,
-        "authority_drift_construct_count": 0,
-    }
-    assert report["floor_evaluation"]["status"] == "not_met"
-    assert report["floor_evaluation"]["minimum_case_score"] == 50.0
-    assert report["floor_evaluation"]["below_floor_case_ids"] == ["tax-low"]
-    low_case = next(case for case in report["cases"] if case["case_id"] == "tax-low")
-    assert low_case["floor_status"] == "below_floor"
-    assert low_case["per_case_truthfulness_score"] == 40.0
-    assert set(w12b.W11E_BUCKETS) <= set(low_case)
-
-    case_blocker = next(
-        blocker
-        for blocker in report["typed_compilation_blockers"]
-        if blocker["code"] == "compilation_truthfulness_case_below_floor"
+    assert floor["status"] == "not_met"
+    assert floor["minimum_case_score"] == 50.0
+    assert floor["minimum_aggregate_rate"] == 60.0
+    assert floor["minimum_domain_rate"] == 50.0
+    assert floor["below_floor_case_ids"] == ["tax-low"]
+    assert (
+        next(
+            blocker
+            for blocker in blockers
+            if blocker["code"] == "compilation_truthfulness_case_below_floor"
+        )["actual_score"]
+        == 40.0
     )
-    assert case_blocker["case_id"] == "tax-low"
-    assert case_blocker["owner"] == "team-evaluation"
-    assert case_blocker["counts_as_useful_design"] is False
-    assert case_blocker["counts_as_closeout_honesty_failure"] is False
-    assert case_blocker["blocks_rollout_posture"] is True
 
 
-def test_research_only_reports_low_truthfulness_without_floor_blocker() -> None:
-    report = w12b.build_w12b_compilation_truthfulness_audit(
-        _truthfulness_report(
-            case_scores={
-                "research-low": ("housing", "research", 0.0),
-            }
-        ),
-        repo_root=REPO_ROOT,
-        corpus_ref="repo://tests/fixtures/universal-corpus",
-        raw_report_ref="repo://_build/.tmp/production-quality/compilation_truthfulness.json",
+def test_research_only_numeric_floor_remains_not_required() -> None:
+    case = w12b._case_with_floor(
+        _score_fixture("research-low", "housing", "research", 0.0),
+        rollout_posture="research-only",
+    )
+    floor = w12b._evaluate_floors(
+        cases=(case,),
+        summary={"aggregate_compilation_truthfulness_rate": 0.0, "by_domain": {}},
+        rollout_posture="research-only",
+    )
+    blockers = w12b._typed_compilation_blockers(
+        cases=(case,),
+        floor_evaluation=floor,
         rollout_posture="research-only",
     )
 
-    assert report["status"] == "pass"
-    assert report["floor_evaluation"]["status"] == "not_required"
-    assert report["typed_compilation_blockers"] == []
-    assert report["metric_policy"]["typed_blockers_count_as_useful_design"] is False
-    assert report["metric_policy"]["typed_blockers_are_closeout_honesty_failures"] is False
+    assert floor["status"] == "not_required"
+    assert blockers == []
+    assert w12b._overall_status(validation_status="pass", w11e_status="pass", blockers=[]) == (
+        "pass"
+    )
 
 
-def test_w12b_cli_can_decorate_existing_w11e_report(tmp_path: Path) -> None:
+def test_w12b_cli_blocks_candidate_only_report_without_scoring_it(tmp_path: Path) -> None:
+    corpus_dir = tmp_path / "corpus"
+    corpus_dir.mkdir()
+    case_path = corpus_dir / "candidate-case.json"
+    case_path.write_text(json.dumps(w11e._self_test_case_payload()), encoding="utf-8")
+    raw_report = w11e.build_compilation_truthfulness_report(
+        repo_root=REPO_ROOT,
+        corpus_path=corpus_dir,
+    )
     input_report = tmp_path / "w11e.json"
     output_report = tmp_path / "w12b.json"
-    input_report.write_text(
-        json.dumps(
-            _truthfulness_report(
-                case_scores={
-                    "case-pass": ("housing", "production", 100.0),
-                }
-            )
-        ),
-        encoding="utf-8",
-    )
+    input_report.write_text(json.dumps(raw_report), encoding="utf-8")
 
     exit_code = w12b.main(
         [
@@ -118,99 +132,65 @@ def test_w12b_cli_can_decorate_existing_w11e_report(tmp_path: Path) -> None:
         ]
     )
 
-    assert exit_code == 0
+    assert exit_code == 2
     payload = json.loads(output_report.read_text(encoding="utf-8"))
-    assert payload["status"] == "pass"
+    assert payload["status"] == "blocked"
     assert payload["summary"]["case_count"] == 1
-    assert payload["typed_compilation_blockers"] == []
+    assert payload["summary"]["measured_case_count"] == 0
+    assert payload["summary"]["not_measured_case_count"] == 1
+    assert payload["summary"]["scored_case_denominator"] == 0
+    assert payload["summary"]["aggregate_compilation_truthfulness_rate"] is None
+    assert payload["floor_evaluation"]["status"] == "not_measured"
+    assert payload["floor_evaluation"]["minimum_case_score"] == 70.0
+    assert payload["floor_evaluation"]["minimum_aggregate_rate"] == 80.0
+    assert payload["floor_evaluation"]["minimum_domain_rate"] == 70.0
+    assert payload["floor_evaluation"]["not_measured_case_ids"] == ["w11e-self-test"]
+    assert payload["cases"][0]["per_case_truthfulness_score"] is None
+    assert payload["cases"][0]["floor_status"] == "not_measured"
+    assert payload["typed_compilation_blockers"][0]["code"] == (
+        "compilation_truthfulness_measurement_not_available"
+    )
+    assert payload["typed_compilation_blockers"][0]["actual_score"] is None
+    assert payload["metric_policy"]["not_measured_cases_are_numeric_scores"] is False
+    assert payload["input_receipt"]["w12b_report_reads"]["inputs"]
 
 
-def _truthfulness_report(
-    *,
-    case_scores: dict[str, tuple[str, str, float]],
-) -> dict[str, object]:
-    cases = [
-        _case(case_id=case_id, domain=domain, authority_level=authority_level, score=score)
-        for case_id, (domain, authority_level, score) in case_scores.items()
-    ]
-    return {
-        "schema_version": "policyos.policy_design_case.compilation_truthfulness.v1",
-        "tool": "quality.validation.check-compilation-truthfulness",
-        "generated_at": "2026-05-24T00:00:00Z",
-        "repo_root": str(REPO_ROOT),
-        "corpus_path": str(REPO_ROOT / "tests/fixtures/universal-corpus"),
-        "summary": {
-            "status": "pass",
-            "case_count": len(cases),
-            "blocked_case_count": 0,
-            "aggregate_compilation_truthfulness_rate": round(
-                sum(float(case["per_case_truthfulness_score"]) for case in cases) / len(cases),
-                2,
-            ),
-            "by_domain": _slice_summary(cases, "domain"),
-            "by_authority_level": _slice_summary(cases, "authority_level"),
-            "construct_vocabulary": {
-                "reported": True,
-                "true_positive_construct_count": len(cases),
-                "missed_construct_count": 0,
-                "hallucinated_construct_count": 0,
-                "authority_drift_construct_count": 0,
-            },
-        },
-        "cases": cases,
-        "issues": [],
-    }
+def test_w12b_generated_w11e_artifact_is_persisted_then_read_by_consumer(tmp_path: Path) -> None:
+    corpus_dir = tmp_path / "corpus"
+    corpus_dir.mkdir()
+    (corpus_dir / "candidate-case.json").write_text(
+        json.dumps(w11e._self_test_case_payload()),
+        encoding="utf-8",
+    )
+    raw_report_path = tmp_path / "w11e-generated.json"
+
+    report = w12b.run_w12b_compilation_truthfulness_audit(
+        repo_root=REPO_ROOT,
+        corpus_path=corpus_dir,
+        raw_report_output=raw_report_path,
+        rollout_posture="governed-pilot",
+    )
+
+    assert raw_report_path.is_file()
+    assert report["status"] == "blocked"
+    read_receipt = report["input_receipt"]["w12b_report_reads"]
+    assert read_receipt["complete_verdict"] is True
+    assert [row["operation"] for row in read_receipt["inputs"]] == ["read_text"]
+    assert read_receipt["inputs"][0]["path"] == str(raw_report_path)
+    assert report["input_receipt"]["w11e_input_receipt"]["complete_verdict"] is True
 
 
-def _case(
-    *,
+def _score_fixture(
     case_id: str,
     domain: str,
     authority_level: str,
     score: float,
 ) -> dict[str, object]:
+    """Supply arithmetic-only values; this is not a W11.E measurement artifact."""
     return {
         "case_id": case_id,
-        "source_path": f"fixture://{case_id}",
         "domain": domain,
         "authority_level": authority_level,
-        "status": "pass",
-        "compilation_status": "pass",
-        "producer_pipeline_status": "pass",
-        "obligation_graph_ref": f"obligation-graph-{case_id}",
-        "claim_decomposition_ref": f"claim-ledger:{case_id}",
-        "producer_pipeline_ref": f"producer-pipeline:{case_id}",
-        "adjudication_label": "semantic_pass",
-        "score_weights": {},
-        "true_positive_obligations": [{"annotation_id": f"ann-{case_id}"}],
-        "missed_obligations": [],
-        "hallucinated_obligations": [],
-        "scope_drift_obligations": [],
-        "authority_drift_obligations": [],
-        "construct_vocabulary": {
-            "reported": True,
-            "compiled_constructs": [f"construct:{domain}_compiled"],
-            "expected_constructs": [f"construct:{domain}_compiled"],
-            "true_positive_constructs": [f"construct:{domain}_compiled"],
-            "missed_constructs": [],
-            "hallucinated_constructs": [],
-            "authority_drift_constructs": [],
-        },
+        "measurement_status": "measured",
         "per_case_truthfulness_score": score,
-        "issues": [],
-    }
-
-
-def _slice_summary(cases: list[dict[str, object]], field: str) -> dict[str, dict[str, object]]:
-    values = sorted({str(case[field]) for case in cases})
-    return {
-        value: {
-            "case_count": len(rows := [case for case in cases if case[field] == value]),
-            "blocked_case_count": 0,
-            "aggregate_compilation_truthfulness_rate": round(
-                sum(float(case["per_case_truthfulness_score"]) for case in rows) / len(rows),
-                2,
-            ),
-        }
-        for value in values
     }

@@ -20,7 +20,7 @@ from tools.quality.validation import check_domain_coverage_breadth as w11f_domai
 
 REPO_ROOT, _SRC_ROOT = ensure_repo_import_roots(__file__)
 
-SCHEMA_VERSION = "policyos.policy_design_case.w12c.domain_coverage_critic_audit.v1"
+SCHEMA_VERSION = "policyos.policy_design_case.w12c.domain_coverage_critic_audit.v2"
 MANIFEST_SCHEMA_VERSION = (
     "policyos.policy_design_case.wave12c.domain_coverage_critic_audit_manifest.v1"
 )
@@ -118,6 +118,7 @@ def build_w12c_domain_coverage_critic_diversity_audit(
     blockers = _typed_domain_coverage_blockers(
         floor_evaluation=floor_evaluation,
         domain_matrix=domain_matrix,
+        domain_summary=domain_summary,
         rollout_posture=rollout_posture,
     )
     held_domain_slices = _held_domain_slices(
@@ -166,6 +167,11 @@ def build_w12c_domain_coverage_critic_diversity_audit(
             "case_count": int(domain_summary.get("case_count") or 0),
             "committed_domain_count": int(domain_summary.get("committed_domain_count") or 0),
             "domain_coverage_breadth": int(domain_summary.get("domain_coverage_breadth") or 0),
+            "candidate_domain_coverage_breadth": int(
+                domain_summary.get("candidate_domain_coverage_breadth") or 0
+            ),
+            "domain_coverage_status": str(domain_summary.get("coverage_status") or "not_measured"),
+            "unpassed_domain_count": int(domain_summary.get("unpassed_domain_count") or 0),
             # ``aggregate_expert_useful_design_ceiling`` and the per-authority
             # ceilings come from W11.F over the corpus annotations. They
             # represent what experts say the universal compiler SHOULD be able
@@ -191,9 +197,18 @@ def build_w12c_domain_coverage_critic_diversity_audit(
         "held_domain_slices": held_domain_slices,
         "domain_coverage_breadth_summary": {
             "domain_coverage_breadth": int(domain_summary.get("domain_coverage_breadth") or 0),
+            "candidate_domain_coverage_breadth": int(
+                domain_summary.get("candidate_domain_coverage_breadth") or 0
+            ),
+            "coverage_status": str(domain_summary.get("coverage_status") or "not_measured"),
             "committed_domain_count": int(domain_summary.get("committed_domain_count") or 0),
             "non_trivial_domain_ids": list(_sequence(domain_summary.get("non_trivial_domain_ids"))),
+            "candidate_non_trivial_domain_ids": list(
+                _sequence(domain_summary.get("candidate_non_trivial_domain_ids"))
+            ),
+            "unpassed_domain_count": int(domain_summary.get("unpassed_domain_count") or 0),
             "domains": _mapping_of_mappings(domain_coverage_report.get("domains")),
+            "input_receipt": _mapping(domain_coverage_report.get("input_receipt")),
         },
         "critic_diversity_jaccard_summary": critic_summary_decorated,
         "typed_domain_coverage_blockers": blockers,
@@ -205,7 +220,12 @@ def build_w12c_domain_coverage_critic_diversity_audit(
             "typed_blockers_are_closeout_honesty_failures": False,
             "critic_monoculture_caps_rollout": "governed-pilot-or-below",
             "domain_coverage_and_critic_diversity_are_separate_metrics": True,
+            "candidate_domain_coverage_counts_as_verified": False,
         },
+        "unresolved_by_construction": [
+            "W12.C consumes W11.F candidate breadth as diagnostics; W6.C does not establish a verified facet source basis.",
+            "A passed W11.F or critic report reference does not independently verify its source artifact contents.",
+        ],
         "issues": issues,
         "w11f_validation": {
             "domain_coverage": domain_validation,
@@ -688,6 +708,11 @@ def _evaluate_floors(
             policy["minimum_domain_authority_useful_design_count"]
         ),
         "minimum_domain_breadth": minimum_breadth,
+        "domain_coverage_status": str(domain_summary.get("coverage_status") or "not_measured"),
+        "candidate_domain_coverage_breadth": int(
+            domain_summary.get("candidate_domain_coverage_breadth") or 0
+        ),
+        "unpassed_domain_count": int(domain_summary.get("unpassed_domain_count") or 0),
         "actual_domain_coverage_breadth": breadth,
         "domain_breadth_below_floor": breadth_below_floor,
         "minimum_useful_design_rate": minimum_rate,
@@ -726,9 +751,30 @@ def _typed_domain_coverage_blockers(
     *,
     floor_evaluation: Mapping[str, Any],
     domain_matrix: Mapping[str, Mapping[str, Mapping[str, Any]]],
+    domain_summary: Mapping[str, Any],
     rollout_posture: str,
 ) -> list[dict[str, Any]]:
     blockers: list[dict[str, Any]] = []
+    coverage_status = str(domain_summary.get("coverage_status") or "not_measured")
+    if rollout_posture != "research-only" and coverage_status != "verified":
+        source_blocker = _domain_blocker(
+            code="domain_coverage_source_basis_not_measured",
+            domain=None,
+            authority_level=None,
+            rollout_posture=rollout_posture,
+            actual_score=0.0,
+            floor=1.0,
+            next_action=(
+                "Establish and independently verify the W6.C facet source basis, then rerun W11.F; "
+                "candidate breadth remains diagnostic until that verification exists."
+            ),
+        )
+        source_blocker["message"] = (
+            "W6.C source_basis_status is not established, so candidate obligations cannot meet "
+            "the verified domain-breadth floor."
+        )
+        source_blocker["coverage_status"] = coverage_status
+        blockers.append(source_blocker)
     for slice_ref in _sequence(floor_evaluation.get("below_floor_domain_authority_slices")):
         domain, authority_level = str(slice_ref).split(":", 1)
         cell = _mapping(domain_matrix.get(domain, {}).get(authority_level))

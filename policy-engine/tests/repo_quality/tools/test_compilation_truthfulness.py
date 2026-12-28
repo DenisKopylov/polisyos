@@ -24,59 +24,85 @@ def test_compilation_truthfulness_separates_obligation_error_classes(tmp_path: P
     assert validation["status"] == "pass", validation["issues"]
     assert report["schema_version"] == truthfulness.SCHEMA_VERSION
     assert report["summary"]["case_count"] == 1
-    assert report["summary"]["status"] == "pass"
+    assert report["summary"]["status"] == "blocked"
+    assert report["summary"]["measured_case_count"] == 0
+    assert report["summary"]["not_measured_case_count"] == 1
+    assert report["summary"]["scored_case_denominator"] == 0
+    assert report["summary"]["aggregate_compilation_truthfulness_rate"] is None
+    assert report["measurement_capability"]["status"] == "verification_missing"
     case = report["cases"][0]
     assert case["case_id"] == "w11e-mixed-obligation-case"
-    assert case["producer_pipeline_status"] == "pass"
+    assert case["measurement_status"] == "not_measured"
+    assert case["measurement_reason_code"] == truthfulness.SOURCE_BASIS_NOT_ESTABLISHED
+    assert case["per_case_truthfulness_score"] is None
+    assert case["producer_pipeline_status"] == "not_run"
     assert case["obligation_graph_ref"].startswith("obligation-graph-")
-    assert case["claim_decomposition_ref"].startswith("claim-ledger:")
-    assert [item["annotation_id"] for item in case["true_positive_obligations"]] == [
+    assert case["claim_decomposition_ref"] is None
+    candidate = case["candidate_diagnostic"]
+    assert candidate["status"] == "candidate_only_not_measured"
+    assert candidate["capability_reality_label"] == "verification_missing"
+    assert candidate["source_basis_status"] == "not_established"
+    assert candidate["candidate_bundle_denominator"] == 4
+    assert candidate["candidate_proposal_denominator"] == 4
+    diagnostic_buckets = candidate["diagnostic_buckets"]
+    assert [item["annotation_id"] for item in diagnostic_buckets["true_positive_obligations"]] == [
         "ann-data-freshness"
     ]
-    assert [item["annotation_id"] for item in case["missed_obligations"]] == ["ann-fiscal-envelope"]
-    assert [item["family"] for item in case["hallucinated_obligations"]] == ["participation"]
-    assert [item["annotation_id"] for item in case["scope_drift_obligations"]] == [
+    assert [item["annotation_id"] for item in diagnostic_buckets["missed_obligations"]] == [
+        "ann-fiscal-envelope"
+    ]
+    assert [item["family"] for item in diagnostic_buckets["hallucinated_obligations"]] == [
+        "participation"
+    ]
+    assert [item["annotation_id"] for item in diagnostic_buckets["scope_drift_obligations"]] == [
         "ann-legal-competence"
     ]
-    assert case["scope_drift_obligations"][0]["expected_scope"] == "lviv:housing"
-    assert case["scope_drift_obligations"][0]["compiled_scope"] == "kyiv:housing"
-    assert [item["annotation_id"] for item in case["authority_drift_obligations"]] == [
-        "ann-method-validity"
-    ]
-    assert case["authority_drift_obligations"][0]["expected_authority_level"] == "governed"
-    assert case["authority_drift_obligations"][0]["compiled_authority_level"] == "production"
+    assert diagnostic_buckets["scope_drift_obligations"][0]["expected_scope"] == "lviv:housing"
+    assert diagnostic_buckets["scope_drift_obligations"][0]["compiled_scope"] == "kyiv:housing"
+    assert [
+        item["annotation_id"] for item in diagnostic_buckets["authority_drift_obligations"]
+    ] == ["ann-method-validity"]
+    assert diagnostic_buckets["authority_drift_obligations"][0]["expected_authority_level"] == (
+        "governed"
+    )
+    assert diagnostic_buckets["authority_drift_obligations"][0]["compiled_authority_level"] == (
+        "production"
+    )
 
     positive = PURPOSE_MULTIPLIERS["evidence_producer"]
-    penalty = (
-        PURPOSE_MULTIPLIERS["authority_gate"]
-        + PURPOSE_MULTIPLIERS["authority_gate"]
-        + PURPOSE_MULTIPLIERS["closeout_input"]
-        + PURPOSE_MULTIPLIERS["authority_gate"]
-    )
     assert case["score_weights"]["true_positive_obligations"] == positive
     assert case["score_weights"]["missed_obligations"] == PURPOSE_MULTIPLIERS["authority_gate"]
     assert (
         case["score_weights"]["scope_drift_obligations"] == (PURPOSE_MULTIPLIERS["closeout_input"])
     )
-    assert case["per_case_truthfulness_score"] == round(100.0 * positive / (positive + penalty), 2)
-    assert (
-        report["summary"]["aggregate_compilation_truthfulness_rate"]
-        == (case["per_case_truthfulness_score"])
-    )
-    assert report["summary"]["construct_vocabulary"]["reported"] is True
-    assert case["construct_vocabulary"]["compiled_constructs"] == ["construct:housing_rent_burden"]
-    assert case["construct_vocabulary"]["true_positive_constructs"] == [
+    assert case["true_positive_obligations"] == []
+    assert case["missed_obligations"] == []
+    assert case["hallucinated_obligations"] == []
+    assert case["scope_drift_obligations"] == []
+    assert case["authority_drift_obligations"] == []
+    assert case["construct_vocabulary"]["reported"] is False
+    assert case["construct_vocabulary"]["measurement_status"] == "not_measured"
+    assert candidate["construct_vocabulary"]["compiled_constructs"] == [
         "construct:housing_rent_burden"
     ]
-    assert case["construct_vocabulary"]["authority_drift_constructs"] == [
+    assert candidate["construct_vocabulary"]["true_positive_constructs"] == [
         "construct:housing_rent_burden"
     ]
-    assert report["summary"]["construct_vocabulary"]["authority_drift_construct_count"] == 1
+    assert candidate["construct_vocabulary"]["authority_drift_constructs"] == [
+        "construct:housing_rent_burden"
+    ]
+    assert report["summary"]["construct_vocabulary"]["reported"] is False
+    assert report["summary"]["construct_vocabulary"]["authority_drift_construct_count"] == 0
     assert report["summary"]["by_domain"]["housing"]["case_count"] == 1
     assert report["summary"]["by_authority_level"]["production"]["case_count"] == 1
+    assert report["input_receipt"]["complete_verdict"] is True
+    assert any(
+        "governed construct registry" in boundary
+        for boundary in report["input_receipt"]["unresolved_by_construction"]
+    )
 
 
-def test_w11b_vertical_seed_rules_are_scored_without_horizontal_catalog_noise() -> None:
+def test_w11b_vertical_seed_rules_remain_diagnostic_candidates_without_source_proof() -> None:
     case_files = (
         REPO_ROOT / "tests/fixtures/universal-corpus/cases/w11a_ghana_free_shs_2017.json",
         REPO_ROOT
@@ -90,21 +116,33 @@ def test_w11b_vertical_seed_rules_are_scored_without_horizontal_catalog_noise() 
         )
 
         case = report["cases"][0]
-        assert case["missed_obligations"] == []
-        assert case["hallucinated_obligations"] == []
-        assert case["true_positive_obligations"]
-        assert case["per_case_truthfulness_score"] == 100.0
+        assert case["measurement_status"] == "not_measured"
+        assert case["per_case_truthfulness_score"] is None
+        candidate = case["candidate_diagnostic"]
+        if candidate is None:
+            assert case["status"] == "blocked"
+            assert case["measurement_reason_code"] != truthfulness.SOURCE_BASIS_NOT_ESTABLISHED
+            assert case["measurement_denominator"]["scored_obligation_count"] == 0
+            assert any(issue["severity"] == "fail" for issue in case["issues"])
+            continue
+
+        diagnostic = candidate["diagnostic_buckets"]
+        assert diagnostic["missed_obligations"] == []
+        assert diagnostic["hallucinated_obligations"] == []
+        assert diagnostic["true_positive_obligations"]
 
 
-def test_universal_corpus_construct_truthfulness_uses_registry_expectations() -> None:
+def test_universal_corpus_construct_candidates_stay_out_of_measured_truthfulness() -> None:
     report = truthfulness.build_compilation_truthfulness_report(
         repo_root=REPO_ROOT,
         corpus_path=REPO_ROOT / "tests/fixtures/universal-corpus",
     )
 
     construct_summary = report["summary"]["construct_vocabulary"]
-    assert construct_summary["reported"] is True
-    assert construct_summary["true_positive_construct_count"] >= 1
+    assert construct_summary["reported"] is False
+    assert construct_summary["measurement_status"] == "not_measured"
+    assert report["summary"]["scored_case_denominator"] == 0
+    assert report["summary"]["aggregate_compilation_truthfulness_rate"] is None
     assert {
         "missed_construct_count",
         "hallucinated_construct_count",
@@ -113,13 +151,25 @@ def test_universal_corpus_construct_truthfulness_uses_registry_expectations() ->
     labeled_cases = [
         case
         for case in report["cases"]
-        if case["construct_vocabulary"]["construct_expectation_status"] == "labeled"
+        if case.get("candidate_diagnostic")
+        and case["candidate_diagnostic"]["construct_vocabulary"]["construct_expectation_status"]
+        == "labeled"
     ]
     assert labeled_cases
-    assert any(case["construct_vocabulary"]["true_positive_constructs"] for case in labeled_cases)
+    assert any(
+        case["candidate_diagnostic"]["construct_vocabulary"]["true_positive_constructs"]
+        for case in labeled_cases
+    )
     for case in report["cases"]:
-        vocabulary = case["construct_vocabulary"]
-        if vocabulary["construct_expectation_status"] == "unlabeled":
+        assert case["measurement_status"] == "not_measured"
+        candidate = case.get("candidate_diagnostic")
+        if candidate is None:
+            assert case["status"] == "blocked"
+            assert case["measurement_denominator"]["scored_obligation_count"] == 0
+            assert any(issue["severity"] == "fail" for issue in case["issues"])
+            continue
+        vocabulary = candidate.get("construct_vocabulary", {})
+        if vocabulary.get("construct_expectation_status") == "unlabeled":
             assert vocabulary["hallucinated_constructs"] == []
 
 
@@ -148,7 +198,8 @@ def test_case_without_expert_adjudication_is_blocked_from_truthfulness_metric(
     assert report["summary"]["status"] == "fail"
     case = report["cases"][0]
     assert case["status"] == "blocked"
-    assert case["per_case_truthfulness_score"] == 0.0
+    assert case["measurement_status"] == "not_measured"
+    assert case["per_case_truthfulness_score"] is None
     assert "w11c_adjudication_missing" in {issue["code"] for issue in case["issues"]}
 
 
@@ -170,6 +221,129 @@ def test_report_validation_rejects_missing_w11e_error_buckets(tmp_path: Path) ->
     }
 
 
+def test_report_validation_rejects_removed_measurement_marker(tmp_path: Path) -> None:
+    corpus_dir = tmp_path / "corpus"
+    corpus_dir.mkdir()
+    _write_case(corpus_dir / "candidate-case.json", _mixed_case_payload())
+    report = truthfulness.build_compilation_truthfulness_report(
+        repo_root=REPO_ROOT,
+        corpus_path=corpus_dir,
+    )
+    report["cases"][0].pop("measurement_status")
+
+    validation = truthfulness.validate_compilation_truthfulness_report(report)
+
+    assert "compilation_truthfulness_measurement_status_missing" in {
+        issue["code"] for issue in validation["issues"]
+    }
+
+
+def test_report_validation_rejects_incomplete_or_duplicate_input_receipts(tmp_path: Path) -> None:
+    corpus_dir = tmp_path / "corpus"
+    corpus_dir.mkdir()
+    _write_case(corpus_dir / "candidate-case.json", _mixed_case_payload())
+    report = truthfulness.build_compilation_truthfulness_report(
+        repo_root=REPO_ROOT,
+        corpus_path=corpus_dir,
+    )
+
+    incomplete = json.loads(json.dumps(report))
+    incomplete["input_receipt"]["complete_verdict"] = False
+    incomplete_validation = truthfulness.validate_compilation_truthfulness_report(incomplete)
+    assert "compilation_truthfulness_input_selection_incomplete" in {
+        issue["code"] for issue in incomplete_validation["issues"]
+    }
+
+    duplicated = json.loads(json.dumps(report))
+    read_row = next(
+        row for row in duplicated["input_receipt"]["inputs"] if row["operation"] == "read_text"
+    )
+    duplicated["input_receipt"]["inputs"].append(dict(read_row))
+    duplicate_validation = truthfulness.validate_compilation_truthfulness_report(duplicated)
+    assert "compilation_truthfulness_read_set_mismatch" in {
+        issue["code"] for issue in duplicate_validation["issues"]
+    }
+
+    omitted_case = json.loads(json.dumps(report))
+    omitted_case["cases"] = []
+    omitted_case["summary"].update(
+        {
+            "status": "pass",
+            "case_count": 0,
+            "blocked_case_count": 0,
+            "measured_case_count": 0,
+            "not_measured_case_count": 0,
+            "scored_case_denominator": 0,
+            "aggregate_compilation_truthfulness_rate": None,
+        }
+    )
+    omitted_validation = truthfulness.validate_compilation_truthfulness_report(omitted_case)
+    omitted_codes = {issue["code"] for issue in omitted_validation["issues"]}
+    assert "compilation_truthfulness_cases_empty" in omitted_codes
+    assert "compilation_truthfulness_case_denominator_mismatch" in omitted_codes
+
+
+def test_report_validation_rejects_changed_input_bytes_and_candidate_marker(tmp_path: Path) -> None:
+    corpus_dir = tmp_path / "corpus"
+    corpus_dir.mkdir()
+    source = corpus_dir / "candidate-case.json"
+    _write_case(source, _mixed_case_payload())
+    report = truthfulness.build_compilation_truthfulness_report(
+        repo_root=REPO_ROOT,
+        corpus_path=corpus_dir,
+    )
+    report["cases"][0]["candidate_diagnostic"]["source_basis_status"] = "verified"
+    source.write_text(source.read_text(encoding="utf-8") + " ", encoding="utf-8")
+
+    validation = truthfulness.validate_compilation_truthfulness_report(report)
+
+    codes = {issue["code"] for issue in validation["issues"]}
+    assert "compilation_truthfulness_input_content_changed" in codes
+    assert "compilation_truthfulness_candidate_only_integrity_invalid" in codes
+
+
+def test_input_selector_discloses_unverified_evidence_outside_its_compilation_inputs(
+    tmp_path: Path,
+) -> None:
+    corpus_dir = tmp_path / "corpus"
+    corpus_dir.mkdir()
+    payload = _mixed_case_payload()
+    payload["independently_verified_sources"] = [
+        {"source_ref": "verified://source/1", "content_sha256": "sha256:" + "a" * 64}
+    ]
+    _write_case(corpus_dir / "outside-selector.json", payload)
+
+    report = truthfulness.build_compilation_truthfulness_report(
+        repo_root=REPO_ROOT,
+        corpus_path=corpus_dir,
+    )
+
+    case = report["cases"][0]
+    assert case["measurement_status"] == "not_measured"
+    assert case["candidate_diagnostic"]["source_basis_status"] == "not_established"
+    assert any(
+        "outside the selected intent" in boundary
+        for boundary in case["candidate_diagnostic"]["unresolved_by_construction"]
+    )
+
+
+def test_unreadable_corpus_member_is_not_reported_as_empty_or_not_measured(tmp_path: Path) -> None:
+    corpus_dir = tmp_path / "corpus"
+    corpus_dir.mkdir()
+    (corpus_dir / "unreadable.json").write_bytes(b"\xff\xfe")
+
+    report = truthfulness.build_compilation_truthfulness_report(
+        repo_root=REPO_ROOT,
+        corpus_path=corpus_dir,
+    )
+
+    assert report["summary"]["status"] == "fail"
+    assert "w11e_case_json_unreadable" in {issue["code"] for issue in report["issues"]}
+    assert report["input_receipt"]["complete_verdict"] is False
+    read = next(row for row in report["input_receipt"]["inputs"] if row["operation"] == "read_text")
+    assert read["status"] == "unreadable"
+
+
 def test_self_test_cli_runs_and_writes_report(tmp_path: Path) -> None:
     output_path = tmp_path / "self-test-report.json"
 
@@ -177,8 +351,12 @@ def test_self_test_cli_runs_and_writes_report(tmp_path: Path) -> None:
 
     assert exit_code == 0
     payload = json.loads(output_path.read_text(encoding="utf-8"))
-    assert payload["summary"]["status"] == "pass"
-    assert payload["cases"][0]["per_case_truthfulness_score"] > 0.0
+    assert payload["summary"]["status"] == "blocked"
+    assert payload["summary"]["not_measured_case_count"] == 1
+    assert payload["summary"]["scored_case_denominator"] == 0
+    assert payload["cases"][0]["measurement_status"] == "not_measured"
+    assert payload["cases"][0]["per_case_truthfulness_score"] is None
+    assert payload["input_receipt"]["complete_verdict"] is False
 
 
 def _write_case(path: Path, payload: dict[str, object]) -> None:

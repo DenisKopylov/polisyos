@@ -166,12 +166,22 @@ def _run_transportability_node(
     request_params: dict[str, Any] | None = None,
     run_id: str | None = None,
     control_job_id: str | None = None,
+    legal_policy_ref: ArtifactRef | None = None,
+    legal_norm_pack_ref: ArtifactRef | None = None,
 ) -> tuple[str, ArtifactRef | None, Any | None, Any, list[ArtifactRef]]:
     """Run the real node and persist its selected refs into a terminal Core run."""
+    from polisyos.core.artifacts import PutOptions, SchemaInfo
+    from polisyos.core.contracts import ExecPlanRef, Metrics, MetricsRef, SimulationResult
     from polisyos.ir.analytics.causal import CausalEffectReportRef
     from polisyos.ir.analytics.transportability import (
         TransportabilityCandidateRequestV1,
         TransportabilityResultRef,
+    )
+    from polisyos.scientist.nodes.builtins.governance.legal_check import LegalCheckNode
+    from polisyos.scientist.nodes.builtins.state_keys import (
+        ARTIFACT_SIMULATION_RESULT_REF,
+        INPUT_NORM_PACK_REF,
+        INPUT_POLICY_SPEC_REF,
     )
     from polisyos.scientist.orchestration.workflows.causal_full import (
         CAUSAL_FULL_TRANSPORT_RESOURCE_POLICY_PARAM,
@@ -242,28 +252,68 @@ def _run_transportability_node(
             transport_node_params[CAUSAL_FULL_TRANSPORT_RESOURCE_POLICY_PARAM] = frozen_policy
         if canonical_transport_node.timeout_s is None:
             raise AssertionError("the canonical transport node must carry its supervised timeout")
+        nodes = [
+            NodeInvocation(
+                alias="run_transportability",
+                node_id=ComponentId.parse("scientist.node_run_transportability@1.0.0"),
+                params=transport_node_params,
+                timeout_s=canonical_transport_node.timeout_s,
+            )
+        ]
+        inputs = {}
+        artifacts_index = {
+            ARTIFACT_CAUSAL_REPORT_REF: CausalEffectReportRef.model_validate(
+                source_report_ref.model_dump(mode="python")
+            ),
+            ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF: graph_ref,
+        }
+        if (legal_policy_ref is None) != (legal_norm_pack_ref is None):
+            raise AssertionError("legal review needs both policy and NormPack refs")
+        if legal_policy_ref is not None and legal_norm_pack_ref is not None:
+            registry.register(LegalCheckNode())
+            nodes.append(
+                NodeInvocation(
+                    alias="legal_check",
+                    node_id=ComponentId.parse("scientist.node_legal_check@1.0.1"),
+                )
+            )
+            metrics_ref = store.put_json(
+                Metrics(values={"notice_days": 15}).model_dump(mode="json"),
+                PutOptions(
+                    kind="foundry.metrics",
+                    media_type="application/json",
+                    schema=SchemaInfo(name="polisyos.core.Metrics", version="1.0"),
+                ),
+                return_selected_profile=True,
+            )
+            simulation_ref = store.put_json(
+                SimulationResult(
+                    exec_plan_ref=ExecPlanRef(artifact_id="sha256:" + "e" * 64),
+                    metrics_ref=MetricsRef.model_validate(metrics_ref.model_dump(mode="json")),
+                ).model_dump(mode="json"),
+                PutOptions(
+                    kind="foundry.simulation_result",
+                    media_type="application/json",
+                    schema=SchemaInfo(name="polisyos.core.SimulationResult", version="1.0"),
+                ),
+                return_selected_profile=True,
+            )
+            inputs = {
+                INPUT_POLICY_SPEC_REF: legal_policy_ref,
+                INPUT_NORM_PACK_REF: legal_norm_pack_ref,
+            }
+            artifacts_index[ARTIFACT_SIMULATION_RESULT_REF] = simulation_ref
         workflow = WorkflowSpec(
             workflow_id="conditional_transport_candidate_served",
             required_binds=["run_id"],
-            nodes=[
-                NodeInvocation(
-                    alias="run_transportability",
-                    node_id=ComponentId.parse("scientist.node_run_transportability@1.0.0"),
-                    params=transport_node_params,
-                    timeout_s=canonical_transport_node.timeout_s,
-                )
-            ],
+            nodes=nodes,
         )
         state = ExperimentState(
             run_id=run_id,
             control_job_id=control_job_id,
             execution_profile="research",
-            artifacts_index={
-                ARTIFACT_CAUSAL_REPORT_REF: CausalEffectReportRef.model_validate(
-                    source_report_ref.model_dump(mode="python")
-                ),
-                ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF: graph_ref,
-            },
+            artifacts_index=artifacts_index,
+            inputs=inputs,
             params=dict(request.params),
         )
         execution = WorkflowExecutor(ctx, registry).execute(workflow, state)

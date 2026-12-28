@@ -36,6 +36,7 @@ from polisyos.core.artifacts import (
 from polisyos.core.artifacts.manifest import input_ref_from_artifact_ref
 from polisyos.core.components import ComponentId
 from polisyos.core.contracts import ExecPlanRef, Metrics, MetricsRef, SimulationResult
+from polisyos.core.contracts.lex import LegalReportRef
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.run import RunContext
 from polisyos.data_forge.read_api.legal import read_legal_source_relation
@@ -82,6 +83,7 @@ from polisyos.runtime.quality.legal_action_applicability import (
     LegalCheckReviewSelection,
     LegalCompetenceAppointment,
     LegalCompetenceWindow,
+    _same_review_selection,
     execute_legal_action_applicability,
     legal_action_target_digest,
     persist_legal_action_rule,
@@ -777,6 +779,8 @@ def test_native_legal_execution_requires_independent_exact_report_mandate(tmp_pa
     completed = _native_run(case, root, pack, "controlled_legal_complete", LegalCheckNode())
     ref = completed.report_ref
     assert ref is not None and ref.manifest_profile_sha256 is not None
+    typed_report_ref = LegalReportRef.model_validate(ref.model_dump(mode="json"))
+    completed = completed.model_copy(update={"report_ref": typed_report_ref})
     assert input_ref_from_artifact_ref(pack, role="norm_pack") in store.get_manifest(ref).inputs
     assert (
         input_ref_from_artifact_ref(completed.target.policy_ref, role="policy_spec")
@@ -831,6 +835,24 @@ def test_native_legal_execution_requires_independent_exact_report_mandate(tmp_pa
         mandate_ref=mandate_ref,
         decision_ref=decision_ref,
     )
+    direct_request = base.model_copy(update={"legal_checks": (selected_input,)})
+    direct_result_ref = execute_legal_action_applicability(store, direct_request, trust=trust)
+    direct_read = read_legal_action_applicability(store, direct_result_ref, trust=trust)
+    assert direct_read.legal_checks[0].authority_status == "confirmed"
+    assert direct_read.legal_checks[0].verified_mandate_ref == mandate_ref
+    assert direct_read.legal_checks[0].verified_decision_ref == decision_ref
+
+    wrong_profile_selection = completed.model_copy(
+        update={
+            "report_ref": typed_report_ref.model_copy(
+                update={"manifest_profile_sha256": "sha256:" + "0" * 64}
+            )
+        }
+    )
+    reread_selection = LegalCheckReviewSelection.model_validate(completed.model_dump(mode="json"))
+    assert _same_review_selection(completed, reread_selection)
+    assert not _same_review_selection(completed, wrong_profile_selection)
+    wrong_profile_input = selected_input.model_copy(update={"selection": wrong_profile_selection})
     link_only = completed.model_copy(update={"run_ref": None, "finalization_ref": None})
     absent = link_only.model_copy(update={"report_ref": None})
     checks = (
@@ -838,6 +860,7 @@ def test_native_legal_execution_requires_independent_exact_report_mandate(tmp_pa
         LegalCheckReviewInput(selection=skipped),
         LegalCheckReviewInput(selection=lost),
         selected_input,
+        wrong_profile_input,
         LegalCheckReviewInput(selection=absent),
         selected_input.model_copy(update={"mandate_ref": None}),
         selected_input.model_copy(update={"decision_ref": wrong_signed_decision}),
@@ -884,6 +907,7 @@ def test_native_legal_execution_requires_independent_exact_report_mandate(tmp_pa
         ("not_executed", "blocked"),
         ("executed_without_report", "blocked"),
         ("executed_with_report", "confirmed"),
+        ("executed_without_report", "blocked"),
         ("absent", "blocked"),
         ("executed_with_report", "blocked"),
         ("executed_with_report", "blocked"),

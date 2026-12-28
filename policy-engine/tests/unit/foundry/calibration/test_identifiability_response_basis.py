@@ -1717,6 +1717,576 @@ def _reselect_report(store, output_simulation_ref, output_simulation, altered_re
     )
 
 
+def _assert_single_draw_foundry_graph_binding(tmp_path, store, simulation_result_ref, view):
+    """Bind one Scientist draw through a selected semantic input and real graph."""
+    from collections.abc import Mapping
+    from dataclasses import replace
+    from decimal import Decimal
+
+    from polisyos.common.async_tools import run_coro_sync
+    from polisyos.core.artifacts import validate_core_model_json_artifact
+    from polisyos.core.artifacts.async_store import ensure_async_artifact_store
+    from polisyos.core.contracts.epoch import load_verified_epoch_statement
+    from polisyos.core.contracts.execution_plan import ExecutionPlan, MethodDagNode
+    from polisyos.core.contracts.foundry import MethodExecutionBundle
+    from polisyos.core.contracts.method_input import (
+        MethodOutputInputPortSource,
+        RegistrySlotInputPortSource,
+    )
+    from polisyos.core.contracts.model_input_requirements import (
+        ModelInputPhysicalEncoding,
+        ModelInputPortDeclaration,
+        load_model_input_obligation_set,
+        load_model_input_port_declaration,
+        load_program_graph_input_interface,
+        persist_model_input_port_declaration,
+    )
+    from polisyos.core.contracts.semantic_input_binding import (
+        ResolvedInputBindingManifest,
+        ResolvedMeasurementInput,
+        persist_resolved_input_binding_manifest,
+    )
+    from polisyos.core.contracts.variable_binding import (
+        ScopedMeasurementOccurrence,
+        SelectedVariableBindingRef,
+    )
+    from polisyos.data_forge.domains.catalog.knowledge.measurement_binding import (
+        assess_measurement_to_model_candidate,
+    )
+    from polisyos.fabric.data_plane.orchestrator import _build_snapshot_from_evidence_async
+    from polisyos.fabric.evidence import build_evidence_bundle, persist_evidence_bundle
+    from polisyos.foundry.data_plane.bindings import build_input_bindings
+    from polisyos.foundry.execute.api import execute as execute_foundry
+    from polisyos.foundry.methods.base import ComputeBackend, MethodKind, SideEffectProfile
+    from polisyos.foundry.methods.catalog.policy.accounting import PeriodFlowToStock
+    from polisyos.foundry.methods.registry import MethodRegistry
+    from polisyos.foundry.uncertainty import (
+        load_single_draw_input_witness,
+        persist_single_draw_execution_binding,
+        persist_single_draw_input_witness,
+    )
+    from polisyos.ir.trinity.loaders import load_trinity_bundle_artifact
+    from polisyos.runtime.quality.acquisition_executor import AdmissionPassport
+    from polisyos.scientist.nodes.builtins.simulate.uncertainty_source_projection import (
+        _persist_verified_state_slot_draw_input_witness,
+        read_verified_single_draw_execution_binding,
+    )
+    from tests._helpers.program_graph_tax_subsidy_input import (
+        prepare_program_graph_tax_subsidy_input_case,
+    )
+    from tests._helpers.selected_method_output_input import (
+        persist_and_compile_selected_method_output_plan,
+    )
+    from tests._helpers.semantic_epoch_native import make_native_multivariable_active_projections
+    from tests.unit.foundry.runtime.test_execute_input_bindings import (
+        _context,
+        _interface,
+        _preflight,
+        _stock_declaration_in_source_scope,
+    )
+
+    subject_ids = ("government.balance",)
+    witness_ref = _persist_verified_state_slot_draw_input_witness(
+        store, simulation_result_ref, draw_index=17, subject_ids=subject_ids
+    )
+    witness = load_single_draw_input_witness(store, witness_ref)
+    (column,) = witness.columns
+    base_signature = PeriodFlowToStock.signature
+    base_metadata = PeriodFlowToStock.metadata
+    base_input = base_signature.get_input_slot("period_flow")
+    base_output = base_signature.get_output_slot("result")
+    assert base_input is not None and base_output is not None
+    producer_input = replace(base_input, name="balance")
+    producer_output = replace(base_output, name="balance_output")
+    consumer_input = replace(producer_output, name="balance_input")
+    consumer_output = replace(base_output, name="combined")
+
+    def probe_method(name, input_slot, output_slot, calculate):
+        signature = replace(
+            base_signature,
+            namespace="tests.single_draw_probe",
+            name=name,
+            version="1.0.0",
+            input_slots=frozenset({input_slot}),
+            output_slots=frozenset({output_slot}),
+            parameters=(),
+            kind=MethodKind.PURE,
+            backend=ComputeBackend.NUMPY,
+            patch_targets=(),
+            supports_jit=False,
+            supports_vmap=False,
+            supports_grad=False,
+        )
+        metadata = replace(
+            base_metadata,
+            description=f"Test-only scalar transfer probe {name}.",
+            equations={output_slot.name: "controlled_test_fixture_arithmetic"},
+            assumptions={"empirical_status": "not_established"},
+            output_interpretation="Test fixture only; no policy or domain claim.",
+            side_effect_profile=SideEffectProfile.NONE,
+        )
+
+        def pure_step(state, params):
+            del params
+            values = (
+                {key: float(np.asarray(value).item()) for key, value in state.items()}
+                if isinstance(state, Mapping)
+                else {input_slot.name: float(np.asarray(state).item())}
+            )
+            return {output_slot.name: np.float64(calculate(values))}
+
+        return type(
+            f"SingleDrawProbe_{name}",
+            (PeriodFlowToStock,),
+            {
+                "signature": signature,
+                "metadata": metadata,
+                "side_effect_profile": SideEffectProfile.NONE,
+                "runtime_stack": ("numpy",),
+                "pure_step": staticmethod(pure_step),
+            },
+        )
+
+    producer = probe_method(
+        "balance_source", producer_input, producer_output, lambda v: v["balance"]
+    )
+    consumer = probe_method(
+        "consumer", consumer_input, consumer_output, lambda v: v["balance_input"] * 2
+    )
+    methods = (producer, consumer)
+    registry = MethodRegistry.get_instance()
+    case = None
+    owner = None
+    try:
+
+        def draw_declaration(selected_store):
+            base_ref = _stock_declaration_in_source_scope(selected_store)
+            declaration = load_model_input_port_declaration(selected_store, base_ref)
+            (base_port,) = declaration.ports
+            assert base_port.physical_encoding is not None
+            encoding = ModelInputPhysicalEncoding.model_validate(
+                base_port.physical_encoding.model_dump(mode="python")
+                | {"max_absolute_error": Decimal("0.000001")}
+            )
+            port = base_port.model_copy(update={"physical_encoding": encoding})
+            return persist_model_input_port_declaration(
+                selected_store, declaration.model_copy(update={"ports": (port,)})
+            )
+
+        case = prepare_program_graph_tax_subsidy_input_case(
+            tmp_path / "single-draw-foundry-case",
+            opening_balance_usd=None,
+            subsidy_targets=(),
+            model_input_port_declaration_builder=draw_declaration,
+            store=store,
+        )
+        for method in methods:
+            registry.register(method, override=True)
+
+        value = column.value
+        owner = make_native_multivariable_active_projections(
+            tmp_path / "single-draw-source",
+            source_rows=[
+                {
+                    "country_code": "UA",
+                    "year": 2022,
+                    "opening_usd": value,
+                    "condition_json": {
+                        "population_ref": "population:treasury",
+                        "jurisdiction_ref": "jurisdiction:fixture",
+                        "time_period_basis": "calendar_year",
+                    },
+                }
+            ],
+            variable_specs=(
+                {
+                    "target_variable": "test.treasury.opening-stock",
+                    "raw_field": "opening_usd",
+                    "raw_unit": "usd",
+                    "canonical_unit": "usd",
+                    "unit_transform_ref": "fabric://units/usd-identity/v1",
+                    "valid_min": min(value, 0.0) - 1.0,
+                    "valid_max": max(value, 0.0) + 1.0,
+                },
+            ),
+            artifact_store=store,
+            return_selected_raw_profile=True,
+        )
+        projection = owner.projections["test.treasury.opening-stock"]
+        (row,) = projection.observations
+        passport = AdmissionPassport.model_validate(
+            load_verified_epoch_statement(
+                store=store,
+                ref=projection.passport_ref,
+                expected_kind="epoch.acquisition_passport_snapshot",
+            )
+        )
+        plan = ExecutionPlan(
+            schema_version="1.2",
+            plan_id="single-draw-foundry-transfer-probe",
+            method_dag=[
+                MethodDagNode(
+                    node_id="balance",
+                    method_fqn=producer.signature.fqn,
+                    method_version=producer.signature.version,
+                    backend=producer.signature.execution_backend.value,
+                    params={},
+                    depends_on=[],
+                    reads_slots=sorted(producer.signature.input_slot_names),
+                    writes_slots=sorted(producer.signature.output_slot_names),
+                    state_writes=[],
+                    input_ports={
+                        "balance": RegistrySlotInputPortSource(
+                            source_kind="registry_slot", slot_id="government.balance"
+                        )
+                    },
+                ),
+                MethodDagNode(
+                    node_id="consumer",
+                    method_fqn=consumer.signature.fqn,
+                    method_version=consumer.signature.version,
+                    backend=consumer.signature.execution_backend.value,
+                    params={},
+                    depends_on=["balance"],
+                    reads_slots=sorted(consumer.signature.input_slot_names),
+                    writes_slots=sorted(consumer.signature.output_slot_names),
+                    state_writes=[],
+                    input_ports={
+                        "balance_input": MethodOutputInputPortSource(
+                            source_kind="method_output",
+                            producer_node_id="balance",
+                            output_slot_id="balance_output",
+                        )
+                    },
+                ),
+            ],
+        )
+        compiled = persist_and_compile_selected_method_output_plan(case, plan)
+        assert compiled.ok and compiled.exec_plan_ref is not None, compiled.notes
+        (program_graph_ref,) = [
+            item.ref for item in compiled.derived_refs if item.role == "program_graph"
+        ]
+        case = replace(
+            case,
+            exec_plan_ref=compiled.exec_plan_ref,
+            program_graph_ref=program_graph_ref,
+            compile_report_ref=compiled.compile_report_ref,
+        )
+        interface_ref = _interface(case)
+        (port,) = load_program_graph_input_interface(store, interface_ref).ports
+        preliminary_correspondence = assess_measurement_to_model_candidate(
+            store,
+            owner.overlay,
+            receipt_ref=projection.receipt_ref,
+            passport=passport,
+            authority=owner.authority,
+            observation_id=row.observation.observation_id,
+            source_definition_ref=port.semantic_definition_ref,
+            source_representation_ref=port.representation_ref,
+            model_interface_ref=SelectedVariableBindingRef.model_validate(
+                interface_ref.model_dump()
+            ),
+            port_id=port.port_id,
+        )
+        assert preliminary_correspondence.status == "candidate", (
+            preliminary_correspondence.refusal_codes
+        )
+        occurrence_ref = preliminary_correspondence.occurrence_ref
+        assert occurrence_ref is not None
+        occurrence = validate_core_model_json_artifact(
+            ScopedMeasurementOccurrence, store, occurrence_ref
+        )
+        source = store.put_json(
+            {
+                "measurement": {"value": Decimal(occurrence.canonical_value)},
+            },
+            PutOptions(
+                kind="tests.single_draw.semantic_input",
+                media_type="application/json",
+                inputs=[
+                    input_ref_from_artifact_ref(
+                        occurrence_ref, role="binding.stock.occurrence:measurement.value"
+                    )
+                ],
+            ),
+            return_selected_profile=True,
+        )
+        evidence_ref = persist_evidence_bundle(
+            store, build_evidence_bundle(sources=[source]), return_selected_profile=True
+        )
+        data_snapshot_ref = run_coro_sync(
+            _build_snapshot_from_evidence_async(
+                store=ensure_async_artifact_store(store),
+                evidence_ref=evidence_ref,
+                datasets_fetched=1,
+                source="single_draw_catalog_stock_input",
+            )
+        )
+        assert data_snapshot_ref is not None
+
+        trinity = load_trinity_bundle_artifact(ensure_ir_artifact_store(store), case.trinity_ref)
+        trinity = trinity.model_copy(
+            update={
+                "model_spec": trinity.model_spec.model_copy(
+                    update={
+                        "data_snapshot_ref": str(data_snapshot_ref.artifact_id),
+                        "registry_bundle_ref": str(case.registry_bundle_ref.artifact_id),
+                    }
+                )
+            }
+        )
+        candidate = PolicyCandidateSchema.from_trinity_bundle(
+            trinity,
+            candidate_id="single_draw_foundry_transfer_probe",
+            metadata={"evidence_grade": "candidate", "purpose": "test-only graph transfer"},
+        )
+        candidate_inputs = [
+            input_ref_from_artifact_ref(data_snapshot_ref, role="world_model_data_snapshot"),
+            input_ref_from_artifact_ref(case.registry_bundle_ref, role="world_model_registry"),
+        ]
+        if case.model_input_port_declaration_ref is not None:
+            candidate_inputs.append(
+                input_ref_from_artifact_ref(
+                    case.model_input_port_declaration_ref, role="model_input_port_declaration"
+                )
+            )
+        candidate_ref = persist_policy_candidate_schema(
+            store, candidate, inputs=candidate_inputs, return_selected_profile=True
+        )
+        trinity_inputs = [input_ref_from_artifact_ref(candidate_ref, role="policy_candidate")]
+        if case.model_input_port_declaration_ref is not None:
+            trinity_inputs.append(
+                input_ref_from_artifact_ref(
+                    case.model_input_port_declaration_ref, role="model_input_port_declaration"
+                )
+            )
+        trinity_ref = persist_trinity_bundle_artifact(
+            ensure_ir_artifact_store(store), trinity, inputs=trinity_inputs
+        )
+        case = replace(
+            case,
+            data_snapshot_ref=data_snapshot_ref,
+            policy_candidate_ref=candidate_ref,
+            trinity_ref=trinity_ref,
+        )
+        compiled = persist_and_compile_selected_method_output_plan(case, plan)
+        assert compiled.ok and compiled.exec_plan_ref is not None, compiled.notes
+        (program_graph_ref,) = [
+            item.ref for item in compiled.derived_refs if item.role == "program_graph"
+        ]
+        case = replace(
+            case,
+            exec_plan_ref=compiled.exec_plan_ref,
+            program_graph_ref=program_graph_ref,
+            compile_report_ref=compiled.compile_report_ref,
+        )
+
+        interface_ref = _interface(case)
+        (port,) = load_program_graph_input_interface(store, interface_ref).ports
+        preflight = _preflight(
+            case,
+            interface_ref,
+            _context(case),
+            steps=(0,),
+        )
+        correspondence = assess_measurement_to_model_candidate(
+            store,
+            owner.overlay,
+            receipt_ref=projection.receipt_ref,
+            passport=passport,
+            authority=owner.authority,
+            observation_id=row.observation.observation_id,
+            source_definition_ref=port.semantic_definition_ref,
+            source_representation_ref=port.representation_ref,
+            model_interface_ref=SelectedVariableBindingRef.model_validate(
+                interface_ref.model_dump()
+            ),
+            port_id=port.port_id,
+        )
+        assert correspondence.status == "candidate", correspondence.refusal_codes
+        occurrence_ref = correspondence.occurrence_ref
+        correspondence_ref = correspondence.correspondence_basis_ref
+        assert occurrence_ref is not None and correspondence_ref is not None
+        obligation_set, _ = load_model_input_obligation_set(store, preflight.obligation_set_ref)
+        (obligation_ref,) = obligation_set.obligation_refs
+        measurement = ResolvedMeasurementInput(
+            binding_id="stock",
+            model_input_obligation_ref=SelectedVariableBindingRef.model_validate(
+                obligation_ref.model_dump()
+            ),
+            selected_occurrence_ref=occurrence_ref,
+            correspondence_ref=correspondence_ref,
+            source_path="measurement.value",
+        )
+        selection = ResolvedInputBindingManifest(
+            data_snapshot_ref=SelectedVariableBindingRef.model_validate(
+                data_snapshot_ref.model_dump()
+            ),
+            model_input_obligation_set_ref=SelectedVariableBindingRef.model_validate(
+                preflight.obligation_set_ref.model_dump()
+            ),
+            measurements=(measurement,),
+        )
+        selection_ref = persist_resolved_input_binding_manifest(store, selection)
+        bindings = build_input_bindings(
+            store,
+            data_snapshot_ref=data_snapshot_ref,
+            registry_bundle_ref=case.registry_bundle_ref,
+            resolved_binding_manifest_ref=selection_ref,
+            return_selected_profile=True,
+        )
+        case = replace(
+            case,
+            input_bindings_ref=bindings.input_bindings_ref,
+            bound_state_snapshot_ref=bindings.bound_state_snapshot_ref,
+        )
+        executed = execute_foundry(
+            store,
+            ExecuteRequest(
+                exec_plan_ref=case.exec_plan_ref,
+                input_bindings_ref=bindings.input_bindings_ref,
+                registry_bundle_ref=case.registry_bundle_ref,
+                exec_config=FoundryExecConfig(seed=29),
+                return_selected_profile=True,
+            ),
+        )
+        assert executed.ok, executed.notes
+        assert executed.method_execution_bundle_ref is not None
+        binding_ref = persist_single_draw_execution_binding(
+            store,
+            witness_ref=witness_ref,
+            input_bindings_ref=bindings.input_bindings_ref,
+            method_execution_bundle_ref=executed.method_execution_bundle_ref,
+            consumer_node_id="consumer",
+            consumer_output_slot_id="combined",
+        )
+        fresh = FileSystemCAS(store.root)
+        record = read_verified_single_draw_execution_binding(fresh, binding_ref)
+        assert record.candidate_only and not record.gate_eligible
+        assert not record.joint_candidate_eligible
+        assert tuple(branch.subject_id for branch in record.branches) == subject_ids
+        assert tuple(branch.producer_node_id for branch in record.branches) == ("balance",)
+        assert record.consumer_method_fqn == consumer.signature.fqn
+        assert record.consumer_output_value == pytest.approx(column.value * 2, rel=1e-6)
+
+        original_bundle = validate_core_model_json_artifact(
+            MethodExecutionBundle, store, executed.method_execution_bundle_ref
+        )
+        producer_occurrence = next(
+            item for item in original_bundle.occurrences if item.node_id == "balance"
+        )
+        consumer_occurrence = next(
+            item for item in original_bundle.occurrences if item.node_id == "consumer"
+        )
+        assert producer_occurrence.dispatch is not None
+        assert consumer_occurrence.dispatch is not None
+        assert record.branches[0].producer_input_state_status == (
+            producer_occurrence.dispatch.input_state_status
+        )
+        assert record.branches[0].producer_input_state_limitation == (
+            producer_occurrence.dispatch.input_state_limitation
+        )
+        assert record.consumer_input_state_status == consumer_occurrence.dispatch.input_state_status
+        assert record.consumer_input_state_limitation == (
+            consumer_occurrence.dispatch.input_state_limitation
+        )
+        assert record.consumer_input_state_status == "not_established"
+        assert record.consumer_input_state_limitation is not None
+        bundle_manifest = store.get_manifest(executed.method_execution_bundle_ref)
+
+        def persist_bundle_variant(variant):
+            return store.put_json(
+                variant,
+                PutOptions(
+                    kind=bundle_manifest.kind,
+                    media_type=bundle_manifest.media_type,
+                    schema=bundle_manifest.artifact_schema,
+                    producer=bundle_manifest.producer,
+                    canon=bundle_manifest.canon,
+                    inputs=list(bundle_manifest.inputs),
+                ),
+                canon_spec=CanonSpec(forbid_floats=False),
+                return_selected_profile=True,
+            )
+
+        consumption = tuple(original_bundle.method_output_consumptions or ())
+        assert len(consumption) == 1
+        missing_link_ref = persist_bundle_variant(
+            original_bundle.model_copy(update={"method_output_consumptions": ()})
+        )
+        with pytest.raises(ValueError, match="single_draw_consumer_branch_count_mismatch"):
+            persist_single_draw_execution_binding(
+                store,
+                witness_ref=witness_ref,
+                input_bindings_ref=bindings.input_bindings_ref,
+                method_execution_bundle_ref=missing_link_ref,
+                consumer_node_id="consumer",
+                consumer_output_slot_id="combined",
+            )
+
+        (consumer_row,) = consumer_occurrence.dispatch.input_slot_values
+        changed_row = consumer_row.model_copy(update={"value_sha256": "0" * 64})
+        changed_dispatch = consumer_occurrence.dispatch.model_copy(
+            update={"input_slot_values": (changed_row,)}
+        )
+        changed_occurrence = consumer_occurrence.model_copy(update={"dispatch": changed_dispatch})
+        changed_bundle = original_bundle.model_copy(
+            update={
+                "occurrences": tuple(
+                    changed_occurrence if item.node_id == "consumer" else item
+                    for item in original_bundle.occurrences
+                )
+            }
+        )
+        changed_consumer_ref = persist_bundle_variant(changed_bundle)
+        with pytest.raises(
+            ValueError, match="method_execution_bundle_output_consumption_input_mismatch"
+        ):
+            persist_single_draw_execution_binding(
+                store,
+                witness_ref=witness_ref,
+                input_bindings_ref=bindings.input_bindings_ref,
+                method_execution_bundle_ref=changed_consumer_ref,
+                consumer_node_id="consumer",
+                consumer_output_slot_id="combined",
+            )
+
+        substituted = witness.model_copy(
+            update={"columns": (column.model_copy(update={"value": column.value + 1.0}),)}
+        )
+        substituted_ref = persist_single_draw_input_witness(store, substituted)
+        with pytest.raises(ValueError, match="single_draw_semantic_source_value_mismatch"):
+            persist_single_draw_execution_binding(
+                store,
+                witness_ref=substituted_ref,
+                input_bindings_ref=bindings.input_bindings_ref,
+                method_execution_bundle_ref=executed.method_execution_bundle_ref,
+                consumer_node_id="consumer",
+                consumer_output_slot_id="combined",
+            )
+        foreign_draw_ref = _persist_verified_state_slot_draw_input_witness(
+            store, simulation_result_ref, draw_index=18, subject_ids=subject_ids
+        )
+        foreign = load_single_draw_input_witness(store, foreign_draw_ref)
+        assert foreign.columns[0].value != column.value
+        with pytest.raises(ValueError, match="single_draw_semantic_source_value_mismatch"):
+            persist_single_draw_execution_binding(
+                store,
+                witness_ref=foreign_draw_ref,
+                input_bindings_ref=bindings.input_bindings_ref,
+                method_execution_bundle_ref=executed.method_execution_bundle_ref,
+                consumer_node_id="consumer",
+                consumer_output_slot_id="combined",
+            )
+    finally:
+        for method in methods:
+            registry.unregister(method.signature.fqn)
+        if owner is not None:
+            owner.overlay.close()
+        if case is not None:
+            case.close()
+
+
 def _assert_joint_state_slot_replay(
     tmp_path, store, source_simulation_ref, parameter, report_ref, execute_node
 ):
@@ -1785,6 +2355,7 @@ def _assert_joint_state_slot_replay(
         )
 
     prior = None
+    single_draw_checked = False
     for index, order in enumerate((list(slots.values()), list(reversed(slots.values())))):
         outcome, _ = execute_node(
             selected_report_ref=report_ref,
@@ -1800,6 +2371,9 @@ def _assert_joint_state_slot_replay(
         assert "calibration_source_attestation_not_established" in view.limitation_codes
         assert view.joint_draw_indices == tuple(range(100))
         assert [item.subject_id for item in view.joint_columns] == order
+        if not single_draw_checked:
+            _assert_single_draw_foundry_graph_binding(tmp_path, store, result_ref, view)
+            single_draw_checked = True
         samples = {item.subject_id: item.samples for item in view.joint_columns}
         assert len(set(samples["government.balance"])) > 1
         assert set(samples["global.tax_rate"]) == {0.125}
@@ -2089,19 +2663,21 @@ def test_native_response_calibration_report_reaches_fresh_state_slot_consumer(
         *, selected_report_ref, run_id, source_ref=selected_simulation_ref, subjects=None
     ):
         intake_store = FileSystemCAS(tmp_path / "cas") if scoped_subset else store
+        run_scope = "scoped-subset" if scoped_subset else "legacy"
+        isolated_run_id = f"{run_id}-{run_scope}"
         run = RunContext.start(
             store=intake_store,
             registry_bundle=registry_ref,
-            run_dir=tmp_path / run_id,
-            run_id=run_id,
+            run_dir=tmp_path / "runs" / run_scope / run_id,
+            run_id=isolated_run_id,
         )
         context = ExecutionContext(
             store=intake_store,
             run=run,
-            logger=logging.getLogger(f"test.execute-response-bridge.{run_id}"),
+            logger=logging.getLogger(f"test.execute-response-bridge.{isolated_run_id}"),
         )
         state = ExperimentState(
-            run_id=run_id,
+            run_id=isolated_run_id,
             inputs=(
                 {INPUT_CALIBRATION_REPORT_REF: selected_report_ref}
                 if selected_report_ref is not None
@@ -2121,7 +2697,13 @@ def test_native_response_calibration_report_reaches_fresh_state_slot_consumer(
                 },
             },
         )
-        return PropagateUncertaintyNode().execute(context, state), state
+        status = "failed"
+        try:
+            result = PropagateUncertaintyNode().execute(context, state)
+            status = "ok" if result.status == "ok" else "failed"
+            return result, state
+        finally:
+            run.finalize(status=status)
 
     outcome, input_state = execute_node(selected_report_ref=report_ref, run_id="b190-positive")
     assert outcome.status == "ok", outcome.error
@@ -2403,7 +2985,12 @@ def test_native_response_calibration_report_reaches_fresh_state_slot_consumer(
                 },
             },
         )
-        observed = PropagateWelfareNode().execute(context, state)
+        status = "failed"
+        try:
+            observed = PropagateWelfareNode().execute(context, state)
+            status = "ok" if observed.status == "ok" else "failed"
+        finally:
+            run.finalize(status=status)
         if observed.status != "ok":
             return observed, None, None
         bundle_ref = observed.state.artifacts_index[ARTIFACT_WELFARE_BUNDLE_REF]

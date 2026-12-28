@@ -94,6 +94,9 @@ if TYPE_CHECKING:
     from polisyos.ir.analytics.sensitivity import (
         validate_binary_event_estimand as validate_binary_event_estimand,
     )
+    from polisyos.ir.analytics.transportability import (
+        transportability_candidate_query_sha256 as transportability_candidate_query_sha256,
+    )
     from polisyos.ir.analytics.uncertainty import (
         MethodOutputBindingIdentity as MethodOutputBindingIdentity,
     )

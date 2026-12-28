@@ -988,6 +988,14 @@ user-supplied map values. Test Python and JSON replay, rejection of explicitly i
 values, field projection and a second real consumer. Check the published schema and
 generated client separately. Establish origin before interpreting older ambiguous rows.
 
+**Reference subclasses.** Does the first execution reach the same decision as a fresh
+reader when a producer supplies a specialized artifact reference? A nested reference can
+reopen as its declared base type. Comparing Python classes can then change the result
+even though every persisted field agrees. Compare the full validated selection in its
+canonical wire representation. Preserve the manifest profile, roles, times, values and
+limitations. Exercise a specialized reference on the producer path, reopen it in the
+consumer and change one material field to check that the mismatch is still rejected.
+
 ### P04/P10/P15 · A lost objection changes the decision
 
 **Diagnostic question.** Can matching a familiar word, accepting a contradictory

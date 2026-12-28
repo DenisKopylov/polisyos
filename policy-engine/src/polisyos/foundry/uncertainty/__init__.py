@@ -15,6 +15,19 @@ from .fabric_quality import (
 from .protocol import PropagationResult, PropagationStrategy
 
 if TYPE_CHECKING:
+    from polisyos.foundry.agent_sim.mpc import (
+        SingleDrawExecutionBindingRecord,
+        SingleDrawExecutionBindingRef,
+        SingleDrawExecutionBranch,
+        SingleDrawInputColumn,
+        SingleDrawInputWitness,
+        SingleDrawInputWitnessRef,
+        load_single_draw_input_witness,
+        persist_single_draw_execution_binding,
+        persist_single_draw_input_witness,
+        replay_single_draw_execution_binding_candidate,
+    )
+
     from .covariance import (
         CALIBRATION_COVARIANCE_RECONCILIATION_ATOL_V1,
         CALIBRATION_COVARIANCE_RECONCILIATION_RTOL_V1,
@@ -93,6 +106,30 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
         "polisyos.foundry.uncertainty.monte_carlo",
         "MonteCarloDrawOutcomeLedger",
     ),
+    "SingleDrawExecutionBindingRecord": (
+        "polisyos.foundry.agent_sim.mpc",
+        "SingleDrawExecutionBindingRecord",
+    ),
+    "SingleDrawExecutionBindingRef": (
+        "polisyos.foundry.agent_sim.mpc",
+        "SingleDrawExecutionBindingRef",
+    ),
+    "SingleDrawExecutionBranch": (
+        "polisyos.foundry.agent_sim.mpc",
+        "SingleDrawExecutionBranch",
+    ),
+    "SingleDrawInputColumn": (
+        "polisyos.foundry.agent_sim.mpc",
+        "SingleDrawInputColumn",
+    ),
+    "SingleDrawInputWitness": (
+        "polisyos.foundry.agent_sim.mpc",
+        "SingleDrawInputWitness",
+    ),
+    "SingleDrawInputWitnessRef": (
+        "polisyos.foundry.agent_sim.mpc",
+        "SingleDrawInputWitnessRef",
+    ),
     "EmpiricalJointRows": (
         "polisyos.foundry.uncertainty.empirical",
         "EmpiricalJointRows",
@@ -157,9 +194,25 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
         "polisyos.foundry.uncertainty.evaluation_failures",
         "classify_evaluation_failure",
     ),
+    "load_single_draw_input_witness": (
+        "polisyos.foundry.agent_sim.mpc",
+        "load_single_draw_input_witness",
+    ),
+    "persist_single_draw_execution_binding": (
+        "polisyos.foundry.agent_sim.mpc",
+        "persist_single_draw_execution_binding",
+    ),
+    "persist_single_draw_input_witness": (
+        "polisyos.foundry.agent_sim.mpc",
+        "persist_single_draw_input_witness",
+    ),
     "preserve_singular_covariance": (
         "polisyos.foundry.uncertainty.covariance",
         "preserve_singular_covariance",
+    ),
+    "replay_single_draw_execution_binding_candidate": (
+        "polisyos.foundry.agent_sim.mpc",
+        "replay_single_draw_execution_binding_candidate",
     ),
 }
 
@@ -216,7 +269,10 @@ __all__ = [
     "aggregate_envelopes",
     "aggregate_persisted_envelope_views",
     "load_aggregated_envelope_fresh",
+    "load_single_draw_input_witness",
     "persist_aggregated_envelope",
+    "persist_single_draw_execution_binding",
+    "persist_single_draw_input_witness",
     "persist_synthetic_gaussian_location_estimates",
     "compute_first_order_indices",
     "empirical_indices_from_cdf",
@@ -227,4 +283,11 @@ __all__ = [
     "normalize_empirical_masses",
     "prepare_empirical_cdf",
     "prepare_empirical_joint",
+    "SingleDrawExecutionBindingRecord",
+    "SingleDrawExecutionBindingRef",
+    "SingleDrawExecutionBranch",
+    "SingleDrawInputColumn",
+    "SingleDrawInputWitness",
+    "SingleDrawInputWitnessRef",
+    "replay_single_draw_execution_binding_candidate",
 ]

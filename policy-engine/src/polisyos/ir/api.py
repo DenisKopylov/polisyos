@@ -199,6 +199,10 @@ ANALYTICS_FACADE_EXPORTS: dict[str, tuple[str, str]] = {
     "UncertaintyJoinSource": ("polisyos.ir.analytics.uncertainty", "UncertaintyJoinSource"),
     "prepare_uncertainty_join": ("polisyos.ir.analytics.uncertainty", "prepare_uncertainty_join"),
     "graph_content_sha256": ("polisyos.ir.analytics.causal_graph", "graph_content_sha256"),
+    "transportability_candidate_query_sha256": (
+        "polisyos.ir.analytics.transportability",
+        "transportability_candidate_query_sha256",
+    ),
     "load_data_readiness_report": ("polisyos.ir.analytics.causal", "load_data_readiness_report"),
     "BoundMethod": ("polisyos.ir.analytics.partial_identification", "BoundMethod"),
     "BoundsBundle": ("polisyos.ir.analytics.partial_identification", "BoundsBundle"),

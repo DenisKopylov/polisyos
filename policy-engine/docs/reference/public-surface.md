@@ -2639,7 +2639,7 @@ security
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
 | `polisyos.ir` | `src/polisyos/ir/__init__.py` | `lazy_facade` | 550 |
-| `polisyos.ir.analytics` | `src/polisyos/ir/analytics/__init__.py` | `lazy_facade` | 351 |
+| `polisyos.ir.analytics` | `src/polisyos/ir/analytics/__init__.py` | `lazy_facade` | 352 |
 | `polisyos.ir.analytics.calibration_diagnostics` | `src/polisyos/ir/analytics/calibration_diagnostics.py` | `eager_exports` | 6 |
 | `polisyos.ir.analytics.intervention_query` | `src/polisyos/ir/analytics/intervention_query.py` | `eager_exports` | 3 |
 | `polisyos.ir.api` | `src/polisyos/ir/api.py` | `eager_exports` | 14 |
@@ -3223,7 +3223,7 @@ transportability_proof_review_grade
 - Facade: `lazy_facade`
 - Summary: Curated lazy facade for analytics IR contracts.
 
-<details><summary>Entrypoint exports (351)</summary>
+<details><summary>Entrypoint exports (352)</summary>
 
 ```text
 ABMBifurcationReport
@@ -3573,6 +3573,7 @@ to_dowhy_graph_bridge
 to_econml_design_bridge
 to_pgmpy_graph_bridge
 to_tigramite_pcmci_bridge
+transportability_candidate_query_sha256
 truthfulness_depth
 validate_binary_event_estimand
 validate_truthfulness_receipt
@@ -6173,7 +6174,7 @@ world
 | `polisyos.foundry.methods.backends` | `src/polisyos/foundry/methods/backends/__init__.py` | `lazy_facade` | 25 |
 | `polisyos.foundry.methods.causal` | `src/polisyos/foundry/methods/causal/__init__.py` | `lazy_facade` | 233 |
 | `polisyos.foundry.methods.selection` | `src/polisyos/foundry/methods/selection/__init__.py` | `lazy_facade` | 42 |
-| `polisyos.foundry.uncertainty` | `src/polisyos/foundry/uncertainty/__init__.py` | `lazy_facade` | 40 |
+| `polisyos.foundry.uncertainty` | `src/polisyos/foundry/uncertainty/__init__.py` | `lazy_facade` | 50 |
 | `polisyos.foundry.validation` | `src/polisyos/foundry/validation/__init__.py` | `eager_exports` | 21 |
 
 #### `polisyos.foundry`
@@ -7191,7 +7192,7 @@ verify_value_method_selection_receipt
 - Facade: `lazy_facade`
 - Summary: Expose uncertainty propagation helpers used around Foundry simulation outputs.
 
-<details><summary>Entrypoint exports (40)</summary>
+<details><summary>Entrypoint exports (50)</summary>
 
 ```text
 CALIBRATION_COVARIANCE_RECONCILIATION_ATOL_V1
@@ -7223,7 +7224,10 @@ QuasiMCSampler
 aggregate_envelopes
 aggregate_persisted_envelope_views
 load_aggregated_envelope_fresh
+load_single_draw_input_witness
 persist_aggregated_envelope
+persist_single_draw_execution_binding
+persist_single_draw_input_witness
 persist_synthetic_gaussian_location_estimates
 compute_first_order_indices
 empirical_indices_from_cdf
@@ -7234,6 +7238,13 @@ fabric_uncertainty_context_from_decision_data
 normalize_empirical_masses
 prepare_empirical_cdf
 prepare_empirical_joint
+SingleDrawExecutionBindingRecord
+SingleDrawExecutionBindingRef
+SingleDrawExecutionBranch
+SingleDrawInputColumn
+SingleDrawInputWitness
+SingleDrawInputWitnessRef
+replay_single_draw_execution_binding_candidate
 ```
 
 </details>

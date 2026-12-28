@@ -3,6 +3,20 @@
 `uncertainty` - propagation layer for mapping input uncertainty envelopes to
 output metric uncertainty in Foundry simulations.
 
+## Single-draw execution records
+
+Use `polisyos.foundry.uncertainty` for the single-draw witness, execution binding
+and candidate replay helpers. A witness selects a particular draw, column and
+value. The binding follows it through the recorded producer and consumer in
+one Foundry execution. `replay_single_draw_execution_binding_candidate` checks
+this execution against the stored witness. Scientist also reconstructs the
+selected draw from the calibration source before reporting a match.
+
+For a local audit, `scientist inspect-single-draw-binding --cas-root PATH
+--binding-ref REF.json` opens the existing store read-only and performs both
+checks. The result describes only this draw and edge. It retains input-state
+limitations and cannot certify the other draws or authorize a decision.
+
 ## Role in System
 
 - **Depends on:** `polisyos.ir.analytics.uncertainty`, JAX

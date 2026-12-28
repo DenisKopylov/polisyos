@@ -548,6 +548,20 @@ def _review_selection_edges(selection: LegalCheckReviewSelection) -> list[InputR
     ]
 
 
+def _same_review_selection(
+    left: LegalCheckReviewSelection, right: LegalCheckReviewSelection
+) -> bool:
+    """Compare every review selector field by its persisted artifact identity.
+
+    A selected reference can be a typed subclass in a live workflow state and
+    a base ``ArtifactRef`` after persistence. The wire fields and exact
+    manifest profiles must match across that round trip.
+    """
+    return to_canonical_bytes(left.model_dump(mode="json"), _CANON) == to_canonical_bytes(
+        right.model_dump(mode="json"), _CANON
+    )
+
+
 def _mandate_edges(mandate: LegalCheckReviewMandate) -> list[InputRef]:
     return [
         *_review_selection_edges(mandate.selection),
@@ -1638,7 +1652,7 @@ def _review_check(
         _verify_inputs(store, decision_ref, [_edge(mandate_ref, "legal_check_mandate")])
         _verified_signature(store, mandate_ref, trust.registrar, trust.registrar_public_key_pem)
         if (
-            mandate.selection != selection
+            not _same_review_selection(mandate.selection, selection)
             or _identity(decision.mandate_ref) != _identity(mandate_ref)
             or decision.reviewed_at < finished_at
             or decision.reviewed_at > min(request.known_at, docket.published_at)

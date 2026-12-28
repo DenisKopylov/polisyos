@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from typing import Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from pydantic import (
     BaseModel,
@@ -47,6 +47,14 @@ from polisyos.ir.analytics.uncertainty import (
     load_simulation_result_uncertainty_admission,
 )
 from polisyos.ir.registry import ArtifactRefModel
+
+if TYPE_CHECKING:
+    from polisyos.foundry.uncertainty import (
+        SingleDrawExecutionBindingRecord,
+        SingleDrawExecutionBindingRef,
+        SingleDrawInputWitness,
+        SingleDrawInputWitnessRef,
+    )
 
 _SHA256_PATTERN = r"^(?:sha256:)?[0-9a-f]{64}$"
 
@@ -1079,6 +1087,119 @@ def load_science_simulation_result_subject_uncertainty_projection(
     return verified
 
 
+def _verified_single_draw_witness_payload(
+    store: FileSystemCAS,
+    simulation_result_ref: SimulationResultRef | ArtifactRefModel,
+    *,
+    draw_index: int,
+    subject_ids: tuple[str, ...],
+) -> SingleDrawInputWitness:
+    """Build an in-memory witness only from a freshly replayed paired projection."""
+    from polisyos.foundry.uncertainty import SingleDrawInputColumn, SingleDrawInputWitness
+
+    if type(draw_index) is not int or draw_index < 0:
+        raise ValueError("single_draw_index_invalid")
+    if not subject_ids or len(set(subject_ids)) != len(subject_ids):
+        raise ValueError("single_draw_subject_set_requires_unique_values")
+    if any(not subject or subject != subject.strip() for subject in subject_ids):
+        raise ValueError("single_draw_subject_id_invalid")
+    projection = load_science_simulation_result_subject_uncertainty_projection(
+        store,
+        simulation_result_ref,
+        subject_kind="state_slot",
+        subject_id=subject_ids[0],
+    )
+    if not isinstance(projection, VerifiedStateSlotDrawProjection):
+        raise ValueError("single_draw_requires_recomputed_joint_state_slot_projection")
+    if (
+        projection.draw_ledger_ref.manifest_profile_sha256 is None
+        or draw_index not in projection.joint_draw_indices
+        or len(projection.joint_draw_indices) != len(set(projection.joint_draw_indices))
+    ):
+        raise ValueError("single_draw_index_not_in_selected_draw_ledger")
+    position = projection.joint_draw_indices.index(draw_index)
+    columns_by_id = {column.subject_id: column for column in projection.joint_columns}
+    if len(columns_by_id) != len(projection.joint_columns):
+        raise ValueError("single_draw_projection_subjects_not_unique")
+    selected_columns = []
+    for subject_id in subject_ids:
+        column = columns_by_id.get(subject_id)
+        if (
+            column is None
+            or column.aggregation is not None
+            or len(column.samples) != len(projection.joint_draw_indices)
+            or column.envelope_ref.manifest_profile_sha256 is None
+        ):
+            raise ValueError("single_draw_requires_direct_scalar_state_slot_columns")
+        selected_columns.append(
+            SingleDrawInputColumn(
+                subject_id=column.subject_id,
+                unit_id=column.unit_id,
+                envelope_ref=column.envelope_ref,
+                value=float(column.samples[position]),
+            )
+        )
+    return SingleDrawInputWitness(
+        simulation_result_ref=_neutral_ref(_simulation_result_ref(simulation_result_ref)),
+        draw_ledger_ref=projection.draw_ledger_ref,
+        draw_index=draw_index,
+        columns=tuple(selected_columns),
+    )
+
+
+def _persist_verified_state_slot_draw_input_witness(
+    store: FileSystemCAS,
+    simulation_result_ref: SimulationResultRef | ArtifactRefModel,
+    *,
+    draw_index: int,
+    subject_ids: tuple[str, ...],
+) -> SingleDrawInputWitnessRef:
+    """Persist one exact pair from Scientist's verified draw replay for Foundry."""
+    from polisyos.foundry.uncertainty import persist_single_draw_input_witness
+
+    witness = _verified_single_draw_witness_payload(
+        store,
+        simulation_result_ref,
+        draw_index=draw_index,
+        subject_ids=subject_ids,
+    )
+    return persist_single_draw_input_witness(store, witness)
+
+
+def read_verified_single_draw_execution_binding(
+    store: FileSystemCAS, ref: SingleDrawExecutionBindingRef
+) -> SingleDrawExecutionBindingRecord:
+    """Reopen one candidate graph binding and recheck its exact Science draw.
+
+    This is the read entry point for offline inspection. It replays both the
+    Foundry semantic input and output chain and the Scientist draw provenance;
+    the lower-level Foundry artifact reader remains private so callers cannot
+    mistake an unchecked witness for a verified draw.
+    """
+    from polisyos.foundry.uncertainty import (
+        SingleDrawExecutionBindingRef,
+        load_single_draw_input_witness,
+        replay_single_draw_execution_binding_candidate,
+    )
+
+    selected_ref = SingleDrawExecutionBindingRef.model_validate(ref, strict=True)
+    record = replay_single_draw_execution_binding_candidate(store, selected_ref)
+    witness = load_single_draw_input_witness(store, record.witness_ref)
+    expected = _verified_single_draw_witness_payload(
+        store,
+        witness.simulation_result_ref,
+        draw_index=witness.draw_index,
+        subject_ids=tuple(column.subject_id for column in witness.columns),
+    )
+    # The fresh projection may carry more specific ArtifactRef subclasses
+    # than the generic ref fields in the persisted witness. Compare their
+    # validated full payloads so profiles and values stay exact without
+    # making Python subclass identity part of the evidence.
+    if expected.model_dump(mode="json") != witness.model_dump(mode="json"):
+        raise ValueError("single_draw_input_witness_science_replay_mismatch")
+    return record
+
+
 __all__ = [
     "PropagationReportV11",
     "PropagationReportV12",
@@ -1088,4 +1209,5 @@ __all__ = [
     "VerifiedStateSlotDrawProjection",
     "load_science_simulation_result_subject_uncertainty_projection",
     "load_science_simulation_result_uncertainty_admission",
+    "read_verified_single_draw_execution_binding",
 ]

@@ -146,6 +146,32 @@ def main(argv: list[str] | None = None) -> int:
         return run_lifecycle_review(args)
     if args.command == "scientist" and args.scientist_command == "burn-in":
         return _cmd_scientist_burn_in(args)
+    if args.command == "scientist" and args.scientist_command == "review-transport-legal-basis":
+        from tools.ops_runners._cli_transport_legal_basis import (
+            run_transport_legal_basis_review,
+        )
+
+        return run_transport_legal_basis_review(args)
+    if args.command == "scientist" and args.scientist_command == "inspect-single-draw-binding":
+        from polisyos.core.artifacts import FileSystemCAS
+        from polisyos.foundry.uncertainty import SingleDrawExecutionBindingRef
+        from polisyos.scientist.nodes.builtins.simulate.uncertainty_source_projection import (
+            read_verified_single_draw_execution_binding,
+        )
+
+        try:
+            store = FileSystemCAS.open_existing_read_only(Path(args.cas_root))
+            binding_ref = SingleDrawExecutionBindingRef.model_validate_json(
+                args.binding_ref.read_bytes()
+            )
+            record = read_verified_single_draw_execution_binding(store, binding_ref)
+        except (OSError, TypeError, ValueError, KeyError, RuntimeError) as exc:
+            print(
+                f"ERROR: selected single-draw binding could not be verified: {exc}", file=sys.stderr
+            )
+            return 1
+        print(record.model_dump_json(indent=2))
+        return 0
     if args.command == "scientist" and args.scientist_command in {
         "n5-blind-replay",
         "n5-original-producer",
@@ -1556,6 +1582,30 @@ def _build_parser() -> argparse.ArgumentParser:
 
     cmd_scientist = components.add_parser("scientist")
     scientist_sub = cmd_scientist.add_subparsers(dest="scientist_command")
+    transport_legal_basis = scientist_sub.add_parser(
+        "review-transport-legal-basis",
+        help="Reopen a current local action basis for one exact transport candidate run",
+    )
+    transport_legal_basis.add_argument("--run-id", required=True)
+    transport_legal_basis.add_argument("--tenant-id", required=True)
+    transport_legal_basis.add_argument("--cell-id", required=True)
+    transport_legal_basis.add_argument("--assessment", type=Path, required=True)
+    transport_legal_basis.add_argument(
+        "--trust",
+        type=Path,
+        required=True,
+        help="Caller-supplied LegalActionTrust JSON; trust-root provenance remains unestablished",
+    )
+    transport_legal_basis.add_argument("--cas-root", type=Path, default=Path(".polisyos/cas"))
+    transport_legal_basis.add_argument("--runs-dir", type=Path, default=Path(".polisyos/runs"))
+
+    single_draw_binding = scientist_sub.add_parser(
+        "inspect-single-draw-binding",
+        help="Reopen a verified single-draw Foundry execution binding",
+    )
+    single_draw_binding.add_argument("--cas-root", type=Path, default=Path(".polisyos/cas"))
+    single_draw_binding.add_argument("--binding-ref", type=Path, required=True)
+
     for command, summary in (
         ("compare-legal-amendments", "Compare exact program, act and mixed amendments"),
         ("compare-policy-delivery", "Read group-level delivery, resources and cash balances"),

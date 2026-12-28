@@ -359,6 +359,28 @@ def test_expanded_normative_frame_preserves_all_hard_constraint_refs() -> None:
         _read(manifest, parts, profile)
 
 
+def test_profiled_manifest_metadata_roundtrips_and_rejects_capacity_excess() -> None:
+    manifest, parts, base_profile = _parts()
+    profile = base_profile.model_copy(
+        update={"max_narrative_chars": 6000, "max_labels": 21, "max_notes": 51}
+    )
+    manifest.update(
+        capacity_profile=profile.model_dump(mode="json"),
+        narrative="n" * 5500,
+        labels=[f"label-{index}" for index in range(21)],
+        notes=[f"note-{index}" for index in range(51)],
+    )
+    frame = _read(manifest, parts, profile)
+    assert frame.narrative == manifest["narrative"]
+    assert frame.labels == manifest["labels"]
+    assert frame.notes == manifest["notes"]
+
+    narrow = profile.model_copy(update={"max_notes": 50})
+    narrowed_manifest = {**manifest, "capacity_profile": narrow.model_dump(mode="json")}
+    with pytest.raises(ValidationError, match="notes exceeds selected capacity"):
+        _read(narrowed_manifest, parts, narrow)
+
+
 def test_frame_capacity_is_bound_to_trusted_caller_and_budgets_checked_before_opening() -> None:
     manifest, parts, profile = _parts()
     raw = _json(manifest)

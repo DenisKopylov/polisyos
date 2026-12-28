@@ -64,3 +64,14 @@ def test_default_capacity_intersects_parent_without_widening_or_identity_ambigui
         other = default_problem_frame_capacity()
         assert other.max_objectives == 20
     assert first.profile_id != other.profile_id
+
+
+def test_nested_capacity_cannot_expand_metadata_limits() -> None:
+    parent = ProblemFrameCapacity(profile_id="parent", version="1", max_notes=51)
+    child = ProblemFrameCapacity(profile_id="child", version="1", max_notes=52)
+    with (
+        problem_frame_capacity_scope(parent),
+        pytest.raises(ValueError, match="cannot expand"),
+        problem_frame_capacity_scope(child),
+    ):
+        pass

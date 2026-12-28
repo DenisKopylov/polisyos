@@ -108,6 +108,52 @@ def test_historical_frame_does_not_gain_serialized_fields() -> None:
     assert "capacity_profile" not in saved
 
 
+def test_profiled_metadata_growth_survives_real_frame_reload_and_legacy_stays_bounded() -> None:
+    profile = ProblemFrameCapacity(
+        profile_id="expanded_metadata",
+        version="1",
+        max_narrative_chars=6000,
+        max_labels=21,
+        max_notes=51,
+    )
+    data = {
+        **_base(),
+        "schema_version": "1.1",
+        "capacity_profile": profile.model_dump(mode="json"),
+        "narrative": "n" * 5500,
+        "labels": [f"label-{index}" for index in range(21)],
+        "notes": [f"note-{index}" for index in range(51)],
+    }
+    context = {"problem_frame_capacity": profile}
+    frame = ProblemFrame.model_validate(data, context=context)
+    reopened = load_problem_frame(
+        json.dumps(frame.model_dump(mode="json")),
+        target_schema_version="1.1",
+        validation_context=context,
+    )
+    assert reopened.narrative == data["narrative"]
+    assert reopened.labels == data["labels"]
+    assert reopened.notes == data["notes"]
+
+    default_profile_dump = ProblemFrameCapacity(profile_id="legacy", version="1.0").model_dump(
+        mode="json"
+    )
+    assert not {"max_narrative_chars", "max_labels", "max_notes"} & default_profile_dump.keys()
+    with pytest.raises(ValidationError, match="labels exceeds selected capacity"):
+        ProblemFrame.model_validate(
+            {
+                **data,
+                "capacity_profile": profile.model_copy(update={"max_labels": 20}).model_dump(
+                    mode="json"
+                ),
+            },
+            context={"problem_frame_capacity": profile.model_copy(update={"max_labels": 20})},
+        )
+    legacy = {**_base(), "narrative": "n" * 5001}
+    with pytest.raises(ValidationError, match="narrative_chars exceeds selected capacity"):
+        ProblemFrame.model_validate(legacy)
+
+
 def test_even_legacy_sized_explicit_profile_requires_caller_binding() -> None:
     profile = ProblemFrameCapacity(profile_id="legacy", version="1.0")
     data = {**_base(), "schema_version": "1.1", "capacity_profile": profile.model_dump()}

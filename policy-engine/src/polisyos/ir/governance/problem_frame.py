@@ -133,6 +133,11 @@ class ProblemFrameCapacity(KernelModel):
     max_utility_terms: int = Field(default=MAX_STAKEHOLDERS * 5, ge=0, strict=True)
     max_rights: int = Field(default=MAX_STAKEHOLDERS * 5, ge=0, strict=True)
     max_normative_constraint_refs: int = Field(default=MAX_CONSTRAINTS, ge=0, strict=True)
+    max_narrative_chars: int = Field(
+        default=5000, ge=0, strict=True, exclude_if=lambda value: value == 5000
+    )
+    max_labels: int = Field(default=20, ge=0, strict=True, exclude_if=lambda value: value == 20)
+    max_notes: int = Field(default=50, ge=0, strict=True, exclude_if=lambda value: value == 50)
 
     @field_validator("profile_id", "version")
     @classmethod
@@ -154,6 +159,9 @@ _FRAME_CAPACITY_FIELDS = (
     "max_utility_terms",
     "max_rights",
     "max_normative_constraint_refs",
+    "max_narrative_chars",
+    "max_labels",
+    "max_notes",
 )
 
 
@@ -511,9 +519,22 @@ class ProblemFrameManifest(KernelModel):
     expected_counts: ProblemFrameCounts
     parts: list[ProblemFramePartReference]
     normative_frame: NormativeFrame | None = None
-    narrative: str | None = Field(default=None, max_length=5000)
-    labels: list[str] = Field(default_factory=list, max_length=20)
-    notes: list[str] = Field(default_factory=list, max_length=50)
+    narrative: str | None = None
+    labels: list[str] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_metadata_capacity(self, info: ValidationInfo) -> ProblemFrameManifest:
+        profile = _capacity_from_context(info)
+        _check_collection_capacity(
+            _metadata_counts(
+                narrative=self.narrative,
+                labels=self.labels,
+                notes=self.notes,
+                profile=profile,
+            )
+        )
+        return self
 
     @model_validator(mode="after")
     def _unique_parts(self) -> ProblemFrameManifest:
@@ -543,6 +564,21 @@ def _check_collection_capacity(counts: tuple[tuple[str, int, int], ...]) -> None
     for label, actual, limit in counts:
         if actual > limit:
             raise ValueError(f"{label} exceeds selected capacity: {actual} > {limit}")
+
+
+def _metadata_counts(
+    *, narrative: str | None, labels: list[str], notes: list[str], profile: ProblemFrameCapacity
+) -> tuple[tuple[str, int, int], ...]:
+    """Return candidate metadata sizes against the caller-selected profile."""
+    return (
+        (
+            "narrative_chars",
+            0 if narrative is None else len(narrative),
+            profile.max_narrative_chars,
+        ),
+        ("labels", len(labels), profile.max_labels),
+        ("notes", len(notes), profile.max_notes),
+    )
 
 
 def _normative_counts(
@@ -678,13 +714,9 @@ class ProblemFrame(KernelModel):
     )
 
     # Metadata
-    narrative: str | None = Field(
-        default=None,
-        max_length=5000,
-        description="Human-readable problem description",
-    )
-    labels: list[str] = Field(default_factory=list, max_length=20)
-    notes: list[str] = Field(default_factory=list, max_length=50)
+    narrative: str | None = Field(default=None, description="Human-readable problem description")
+    labels: list[str] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def validate_problem_frame(self, info: ValidationInfo) -> ProblemFrame:
@@ -706,6 +738,14 @@ class ProblemFrame(KernelModel):
                 raise ValueError("problem frame capacity profile is not authorized by caller")
         else:
             profile = _legacy_capacity(profile)
+        _check_collection_capacity(
+            _metadata_counts(
+                narrative=self.narrative,
+                labels=self.labels,
+                notes=self.notes,
+                profile=profile,
+            )
+        )
         _check_collection_capacity(
             (
                 ("objectives", len(self.objectives), profile.max_objectives),

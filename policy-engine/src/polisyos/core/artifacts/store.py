@@ -1963,6 +1963,50 @@ class FileSystemCAS:
                 raise ArtifactUnavailableError("artifact_unavailable")
             return result
 
+    def _apply_if_unprotected_artifact_with_declared_destination(
+        self,
+        ref: ArtifactRef,
+        *,
+        destination_artifact_id: ArtifactID,
+        protected_kinds: frozenset[str],
+        allowed_protected_ref: ArtifactRef | None,
+        max_manifest_bytes: int,
+        max_total_manifest_bytes: int,
+        max_scanned_entries: int,
+        stop_probe: Callable[[], None],
+        apply: Callable[[], _ArtifactReadResult],
+        allowed_same_kind_schema: SchemaInfo | None = None,
+    ) -> _ArtifactReadResult:
+        """Census one source and permit one predeclared second artifact write.
+
+        The source and destination must be known before the census starts. Their
+        root-shared transaction and deduplicated stripes are acquired in stable
+        order, so calls re-entering either declared artifact from ``apply`` do
+        not take nested locks. Any other distinct nested artifact remains
+        refused by ``_RootTransactionCoordinator.artifact_lease``.
+        """
+        if (
+            type(ref) is not ArtifactRef
+            or type(destination_artifact_id) is not ArtifactID
+            or type(ref.artifact_id) is not ArtifactID
+        ):
+            raise ArtifactUnavailableError("artifact_unavailable")
+        with self._coordinator._declared_artifact_lease_pair(
+            ref.artifact_id, destination_artifact_id, exclusive=True
+        ):
+            return FileSystemCAS.apply_if_unprotected_artifact(
+                self,
+                ref,
+                protected_kinds=protected_kinds,
+                allowed_protected_ref=allowed_protected_ref,
+                max_manifest_bytes=max_manifest_bytes,
+                max_total_manifest_bytes=max_total_manifest_bytes,
+                max_scanned_entries=max_scanned_entries,
+                stop_probe=stop_probe,
+                apply=apply,
+                allowed_same_kind_schema=allowed_same_kind_schema,
+            )
+
     @contextmanager
     def open_member(
         self,
@@ -8210,6 +8254,7 @@ _STOCK_PUBLIC_CENSUS_METHODS = tuple(
     (name, vars(FileSystemCAS)[name])
     for name in (
         "apply_if_unprotected_artifact",
+        "_apply_if_unprotected_artifact_with_declared_destination",
         "has_stock_component_types",
         "_resolve_owner",
         "_require_blob_owner",
@@ -8233,7 +8278,13 @@ _STOCK_PUBLIC_CENSUS_OWNERSHIP_METHODS = tuple(
 )
 _STOCK_PUBLIC_CENSUS_COORDINATOR_METHODS = tuple(
     (name, vars(_RootTransactionCoordinator)[name])
-    for name in ("artifact_lease", "_lock_file", "_stripe")
+    for name in (
+        "artifact_lease",
+        "artifact_leases",
+        "_declared_artifact_lease_pair",
+        "_lock_file",
+        "_stripe",
+    )
 )
 _STOCK_INVENTORY_SCRATCH = _inventory_scratch_workspace
 _STOCK_INVENTORY_RESERVATION = _reserved_inventory_index

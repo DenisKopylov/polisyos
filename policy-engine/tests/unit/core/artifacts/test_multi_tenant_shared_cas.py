@@ -465,6 +465,149 @@ def test_nested_distinct_artifact_lease_fails_without_deadlock(tmp_path: Path) -
                 pytest.fail("distinct nested artifact lease was admitted")
 
 
+def test_declared_destination_pair_allows_only_one_nested_cas_write(tmp_path: Path) -> None:
+    store = FileSystemCAS(tmp_path / "cas").with_ambient_ownership_enforcement()
+    source_payload = b"draft source packet"
+    source = store.put_bytes(
+        source_payload,
+        PutOptions(kind="test.draft_source", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    source_stripe = store._coordinator._stripe(source.artifact_id)
+    destination_payload = next(
+        f"draft output {number}".encode()
+        for number in range(10_000)
+        if store._coordinator._stripe(_artifact_id(f"draft output {number}".encode()))
+        == source_stripe
+    )
+    destination_id = _artifact_id(destination_payload)
+    assert destination_id != source.artifact_id
+
+    written: list[ArtifactID] = []
+
+    def persist_declared() -> object:
+        result = store.put_bytes(
+            destination_payload,
+            PutOptions(kind="test.draft_output", media_type="application/octet-stream"),
+            return_selected_profile=True,
+        )
+        written.append(result.artifact_id)
+        return result
+
+    result = store._apply_if_unprotected_artifact_with_declared_destination(
+        source,
+        destination_artifact_id=destination_id,
+        protected_kinds=frozenset({"test.protected"}),
+        allowed_protected_ref=None,
+        max_manifest_bytes=1024 * 1024,
+        max_total_manifest_bytes=4 * 1024 * 1024,
+        max_scanned_entries=100,
+        stop_probe=lambda: None,
+        apply=persist_declared,
+    )
+    assert result.artifact_id == destination_id
+    assert written == [destination_id]
+    assert store.get_bytes(result) == destination_payload
+
+    unrelated = b"unrelated nested artifact"
+    with pytest.raises(RuntimeError, match="artifact_transaction_nested_distinct_id_not_supported"):
+        store._apply_if_unprotected_artifact_with_declared_destination(
+            source,
+            destination_artifact_id=destination_id,
+            protected_kinds=frozenset({"test.protected"}),
+            allowed_protected_ref=None,
+            max_manifest_bytes=1024 * 1024,
+            max_total_manifest_bytes=4 * 1024 * 1024,
+            max_scanned_entries=100,
+            stop_probe=lambda: None,
+            apply=lambda: store.put_bytes(unrelated, _options()),
+        )
+
+
+def test_declared_destination_pair_refuses_protected_source_before_write(tmp_path: Path) -> None:
+    store = FileSystemCAS(tmp_path / "cas").with_ambient_ownership_enforcement()
+    source_payload = b"source with protected sibling"
+    source = store.put_bytes(
+        source_payload,
+        PutOptions(kind="test.draft_source", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    store.put_bytes(
+        source_payload,
+        PutOptions(kind="test.protected", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    destination_payload = b"must not be persisted"
+    destination_id = _artifact_id(destination_payload)
+    writes: list[bool] = []
+
+    with pytest.raises(ArtifactOwnershipError):
+        store._apply_if_unprotected_artifact_with_declared_destination(
+            source,
+            destination_artifact_id=destination_id,
+            protected_kinds=frozenset({"test.protected"}),
+            allowed_protected_ref=None,
+            max_manifest_bytes=1024 * 1024,
+            max_total_manifest_bytes=4 * 1024 * 1024,
+            max_scanned_entries=100,
+            stop_probe=lambda: None,
+            apply=lambda: writes.append(True) or store.put_bytes(destination_payload, _options()),
+        )
+    assert writes == []
+    assert not store.has(destination_id)
+
+
+def test_artifact_lease_pairs_lock_reversed_ids_in_stable_order(tmp_path: Path) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    first = _artifact_id(b"lock pair first")
+    second = next(
+        candidate
+        for number in range(10_000)
+        if store._coordinator._stripe(candidate := _artifact_id(f"lock pair {number}".encode()))
+        != store._coordinator._stripe(first)
+    )
+    first_entered = threading.Event()
+    release_first = threading.Event()
+    second_entered = threading.Event()
+    failures: list[BaseException] = []
+
+    def acquire(pair: tuple[ArtifactID, ArtifactID], *, hold: bool) -> None:
+        try:
+            with store._coordinator._declared_artifact_lease_pair(pair[0], pair[1], exclusive=True):
+                if hold:
+                    first_entered.set()
+                    if not release_first.wait(timeout=2):
+                        raise AssertionError("first pair lease was not released")
+                else:
+                    second_entered.set()
+        except BaseException as exc:
+            failures.append(exc)
+
+    threads = [
+        threading.Thread(target=acquire, args=((first, second),), kwargs={"hold": True}),
+        threading.Thread(target=acquire, args=((second, first),), kwargs={"hold": False}),
+    ]
+    threads[0].start()
+    assert first_entered.wait(timeout=2)
+    threads[1].start()
+    assert not second_entered.wait(timeout=0.05)
+    release_first.set()
+    for thread in threads:
+        thread.join(timeout=3)
+
+    assert all(not thread.is_alive() for thread in threads)
+    assert second_entered.is_set()
+    assert failures == []
+
+    with store._coordinator.artifact_lease(first, exclusive=True):
+        with pytest.raises(
+            RuntimeError,
+            match="artifact_transaction_nested_batch_not_supported",
+        ):
+            with store._coordinator._declared_artifact_lease_pair(first, second, exclusive=True):
+                pytest.fail("declared pair nested under an unrelated active set")
+
+
 def test_next_writer_recovers_unreferenced_private_stage_directory(tmp_path: Path) -> None:
     root = tmp_path / "cas"
     orphan = root / "artifacts" / "ownership" / "transactions" / "stage" / "orphan-operation"

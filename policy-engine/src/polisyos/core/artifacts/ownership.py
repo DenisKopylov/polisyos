@@ -525,6 +525,30 @@ class _RootTransactionCoordinator:
                 for artifact_id in ids:
                     active.pop(artifact_id.hex, None)
 
+    @contextmanager
+    def _declared_artifact_lease_pair(
+        self,
+        first: ArtifactID,
+        second: ArtifactID,
+        *,
+        exclusive: bool,
+    ) -> Iterator[dict[str, _ArtifactTransactionLease]]:
+        """Lease one predeclared two-ID operation with exact nested membership.
+
+        `artifact_leases` owns the single root-shared transaction and acquires
+        distinct stripes in stable order. This private entry point narrows its
+        re-entry rule to exactly the declared IDs, including the one-ID case
+        when both values name the same artifact.
+        """
+        if type(first) is not ArtifactID or type(second) is not ArtifactID:
+            raise TypeError("declared artifact lease pair requires exact ArtifactID values")
+        ids = {first.hex, second.hex}
+        active = getattr(self._active, "leases", None)
+        if active and set(active) != ids:
+            raise RuntimeError("artifact_transaction_nested_batch_not_supported")
+        with self.artifact_leases((first, second), exclusive=exclusive) as leases:
+            yield leases
+
     def validate_lease(
         self,
         lease: _ArtifactTransactionLease,

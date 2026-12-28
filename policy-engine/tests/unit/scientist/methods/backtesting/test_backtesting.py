@@ -377,7 +377,10 @@ def test_replica_foundry_port_reads_selected_binding_profile_without_mutating_re
         ArtifactWriteOptions(
             kind="foundry.input_bindings",
             media_type="application/json",
-            schema=CoreSchemaInfo(name="foundry.input_bindings", version="1.0"),
+            schema=CoreSchemaInfo(
+                name=FoundryInputBindings.ARTIFACT_SCHEMA_NAME,
+                version="1.0",
+            ),
             canon=CoreCanonInfo(max_depth=8),
         ),
     )
@@ -423,6 +426,133 @@ def test_replica_foundry_port_reads_selected_binding_profile_without_mutating_re
     assert request.exec_config.seed == 0
     assert (
         request.input_bindings_ref.manifest_profile_sha256 == selected_ref.manifest_profile_sha256
+    )
+
+
+def test_replica_foundry_port_reopens_strict_selected_method_inputs(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    from decimal import Decimal
+
+    from polisyos.core.artifacts.manifest import ArtifactRef
+    from polisyos.core.contracts.fabric import DataSnapshotRef
+    from polisyos.core.contracts.foundry import (
+        ExecPlanRef,
+        ExecuteRequest,
+        ExecuteResult,
+        FoundryExecConfig,
+        FoundryInputBindings,
+        FoundryInputBindingsRef,
+        FoundrySelectedMethodInput,
+        StateSnapshotRef,
+    )
+    from polisyos.core.contracts.semantic_input_binding import ResolvedInputBindingManifestRef
+
+    profile_sha256 = "sha256:" + "2" * 64
+
+    def _profiled_ref(kind: str, media_type: str = "application/json") -> ArtifactRef:
+        return ArtifactRef(
+            artifact_id="sha256:" + "1" * 64,
+            kind=kind,
+            media_type=media_type,
+            manifest_profile_sha256=profile_sha256,
+        )
+
+    snapshot_ref = DataSnapshotRef.model_validate(
+        _profiled_ref("fabric.data_snapshot").model_dump(mode="python")
+    )
+    selected_input = FoundrySelectedMethodInput(
+        model_input_obligation_ref=_profiled_ref("runtime.quality.model_input_obligation"),
+        binding_id="binding",
+        port_id="port",
+        slot_id="slot",
+        canonical_value=Decimal("1.25"),
+        dtype="float32",
+        shape=(2,),
+        npy_value_ref=_profiled_ref("foundry.selected_method_input_value", "application/x-npy"),
+        value_sha256="a" * 64,
+    )
+    bindings = FoundryInputBindings(
+        schema_version="1.4",
+        data_snapshot_ref=snapshot_ref,
+        registry_bundle_ref=_profiled_ref("core.registry_bundle"),
+        bound_state_snapshot_ref=StateSnapshotRef.model_validate(
+            _profiled_ref("foundry.state_snapshot").model_dump(mode="python")
+        ),
+        resolved_binding_manifest_ref=ResolvedInputBindingManifestRef.model_validate(
+            _profiled_ref("foundry.resolved_input_binding_manifest").model_dump(mode="python")
+        ),
+        selected_method_inputs=(selected_input,),
+    )
+    payload = json.dumps(
+        bindings.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    store = FileSystemCAS(tmp_path / "cas")
+    default_ref = store.put_bytes(
+        payload,
+        ArtifactWriteOptions(
+            kind="test.backtest.default_bindings",
+            media_type="application/json",
+            schema=CoreSchemaInfo(name="test.backtest.default_bindings", version="1.0"),
+            canon=CoreCanonInfo(max_depth=0),
+        ),
+    )
+    selected_ref = store.put_bytes(
+        payload,
+        ArtifactWriteOptions(
+            kind=FoundryInputBindings.ARTIFACT_KIND,
+            media_type=FoundryInputBindings.ARTIFACT_MEDIA_TYPE,
+            schema=CoreSchemaInfo(
+                name=FoundryInputBindings.ARTIFACT_SCHEMA_NAME,
+                version="1.4",
+            ),
+            canon=CoreCanonInfo(max_depth=8),
+        ),
+    )
+    assert default_ref.artifact_id == selected_ref.artifact_id
+    assert selected_ref.manifest_profile_sha256 is not None
+    typed_binding_ref = FoundryInputBindingsRef.model_validate(selected_ref.model_dump(mode="json"))
+    request = ExecuteRequest(
+        exec_plan_ref=ExecPlanRef(artifact_id="sha256:" + "d" * 64),
+        input_bindings_ref=typed_binding_ref,
+        exec_config=FoundryExecConfig(seed=0),
+    )
+    reads = []
+    original_get_bytes = store.get_bytes
+
+    def record_read(artifact_ref):
+        reads.append(artifact_ref)
+        return original_get_bytes(artifact_ref)
+
+    monkeypatch.setattr(store, "get_bytes", record_read)
+    physical_requests = []
+
+    class _Delegate:
+        def compile(self, *_args: Any, **_kwargs: Any) -> Any:
+            raise AssertionError("replica-bound execute must not compile")
+
+        def execute(self, _store: Any, physical_request: ExecuteRequest) -> ExecuteResult:
+            physical_requests.append(physical_request)
+            return ExecuteResult(ok=True)
+
+    port = orchestrator_module._BacktestReplicaFoundryPort(
+        delegate=_Delegate(),
+        expected_snapshot_ref=snapshot_ref,
+        seed=23,
+    )
+    result = port.execute(store, request)
+
+    assert result.ok is True
+    assert port.failure is None
+    assert len(reads) == 1
+    assert reads[0].manifest_profile_sha256 == selected_ref.manifest_profile_sha256
+    assert len(physical_requests) == 1
+    assert physical_requests[0].input_bindings_ref == request.input_bindings_ref
+    assert physical_requests[0].exec_config.seed == 23
+    assert request.exec_config.seed == 0
+    assert physical_requests[0].input_bindings_ref.manifest_profile_sha256 == (
+        selected_ref.manifest_profile_sha256
     )
 
 

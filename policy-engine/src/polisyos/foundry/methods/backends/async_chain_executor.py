@@ -1,8 +1,8 @@
 """
 Async Chain Executor — parallel execution of independent DAG levels.
 
-``AsyncChainExecutor`` parallelises method chains by executing all nodes
-within the same topological *level* concurrently via ``asyncio.gather``.
+``AsyncChainExecutor`` parallelises method chains by executing nodes
+within the same topological *level* using a bounded worker pool.
 Nodes at different levels are still executed sequentially (level k must
 complete before level k+1 starts) because nodes in higher levels may
 consume outputs produced by nodes in lower levels.
@@ -42,17 +42,29 @@ level, so no additional locking is needed.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import math
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from polisyos.core.canon import to_canonical_bytes
+from polisyos.core.resources import (
+    ResourceReservationError,
+    WorkResourceProfile,
+    async_reserve_work,
+)
 from polisyos.foundry.methods._internal.executable_identity import _signature_matches
 from polisyos.foundry.methods._internal.logging import get_foundry_logger
 from polisyos.foundry.methods.backends.adapters import adapt_state
 from polisyos.foundry.methods.backends.chain_executor import (
+    _DEFAULT_ASYNC_MAX_PARALLELISM,
     ChainExecutionResult,
     MethodDispatchTiming,
     _build_level_parallel_reproducibility_contract,
@@ -70,6 +82,55 @@ from polisyos.foundry.methods.exceptions import MethodContractError
 from polisyos.foundry.methods.selection.registry import MethodRegistry, get_registry
 
 _log = get_foundry_logger("foundry.backends.async_chain")
+
+
+class _PhysicalDispatches:
+    """Retain admitted capacity while a cancelled thread is still running."""
+
+    def __init__(self, capacity: int) -> None:
+        self._pending: set[asyncio.Future[Any]] = set()
+        self._slots = asyncio.Semaphore(capacity)
+
+    async def run[T](self, function: Callable[..., T], **kwargs: Any) -> T:
+        await self._slots.acquire()
+        loop = asyncio.get_running_loop()
+        call = partial(function, **kwargs)
+        try:
+            future = loop.run_in_executor(None, copy_context().run, call)
+        except BaseException:
+            self._slots.release()
+            raise
+        self._pending.add(future)
+
+        def finished(done: asyncio.Future[Any]) -> None:
+            self._pending.discard(done)
+            self._slots.release()
+            if not done.cancelled():
+                done.exception()  # Consume a result abandoned by a timed-out caller.
+
+        future.add_done_callback(finished)
+        # wait_for/timeout and task cancellation must not cancel this Future:
+        # asyncio cancellation cannot stop an already running physical thread.
+        return await asyncio.shield(future)
+
+    async def drain(self) -> None:
+        """Join physical dispatches even if cancellation is requested again."""
+        interrupted = False
+        while self._pending:
+            pending = asyncio.gather(*self._pending, return_exceptions=True)
+            try:
+                await asyncio.shield(pending)
+            except asyncio.CancelledError:
+                interrupted = True
+        if interrupted:
+            raise asyncio.CancelledError
+
+
+_RUN_PARALLELISM: ContextVar[int | None] = ContextVar("chain_run_parallelism", default=None)
+_RUN_PHYSICAL_DISPATCHES: ContextVar[_PhysicalDispatches | None] = ContextVar(
+    "chain_run_physical_dispatches", default=None
+)
+_RUN_EXECUTION_ID: ContextVar[str | None] = ContextVar("chain_run_execution_id", default=None)
 
 __all__ = [
     "AsyncChainExecutionError",
@@ -156,15 +217,68 @@ class AsyncChainExecutor:
         Optional ``MethodDispatcher`` to use.  Defaults to the global singleton.
     registry:
         Optional ``MethodRegistry`` to use.  Defaults to ``get_registry()``.
+    max_parallelism:
+        Maximum number of concurrently dispatched nodes. The same bound also
+        limits the number of asyncio worker tasks created for a level.
+    resource_profile:
+        Optional caller-selected estimate and memory ceiling for a shared lease.
+        The owner also probes host availability and accounts for other leases.
+    reservation_dir:
+        Shared local registry for cooperating work; omitted uses the configured
+        default registry. Separate registries do not coordinate capacity.
+    operation_timeout_s:
+        Cancellation timeout for each execution call, required with a resource profile.
+        A physical thread retains its slot until it actually returns.
+    resource_deadline_ns:
+        Stable Unix-epoch deadline in nanoseconds for the whole operation,
+        reused unchanged on queue recovery and across resumptions.
     """
 
     def __init__(
         self,
         dispatcher: MethodDispatcher | None = None,
         registry: MethodRegistry | None = None,
+        *,
+        max_parallelism: int = _DEFAULT_ASYNC_MAX_PARALLELISM,
+        resource_profile: WorkResourceProfile | None = None,
+        reservation_dir: Path | None = None,
+        operation_timeout_s: float | None = None,
+        resource_deadline_ns: int | None = None,
     ) -> None:
+        if isinstance(max_parallelism, bool) or not isinstance(max_parallelism, int):
+            raise ValueError("max_parallelism must be a positive integer")
+        if max_parallelism < 1:
+            raise ValueError("max_parallelism must be a positive integer")
+        if resource_profile is not None and not isinstance(resource_profile, WorkResourceProfile):
+            raise TypeError("resource_profile must be a WorkResourceProfile")
+        if reservation_dir is not None and resource_profile is None:
+            raise ValueError("reservation_dir requires a resource_profile")
+        if resource_profile is not None and operation_timeout_s is None:
+            raise ValueError("resource_execution_timeout_required")
+        if resource_profile is not None and (
+            type(resource_deadline_ns) is not int or resource_deadline_ns <= 0
+        ):
+            raise ValueError("resource_absolute_deadline_required")
+        if resource_profile is None and resource_deadline_ns is not None:
+            raise ValueError("resource_absolute_deadline_requires_profile")
+        if operation_timeout_s is not None:
+            if isinstance(operation_timeout_s, bool) or not isinstance(
+                operation_timeout_s, (int, float)
+            ):
+                raise ValueError("operation_timeout_s must be positive and finite")
+            try:
+                operation_timeout_s = float(operation_timeout_s)
+            except OverflowError as exc:
+                raise ValueError("operation_timeout_s must be positive and finite") from exc
+            if not math.isfinite(operation_timeout_s) or operation_timeout_s <= 0:
+                raise ValueError("operation_timeout_s must be positive and finite")
         self._dispatcher = dispatcher
         self._registry = registry
+        self._max_parallelism = max_parallelism
+        self._resource_profile = resource_profile
+        self._reservation_dir = reservation_dir
+        self._operation_timeout_s = operation_timeout_s
+        self._resource_deadline_ns = resource_deadline_ns
 
     # ------------------------------------------------------------------
     # Public API
@@ -173,6 +287,91 @@ class AsyncChainExecutor:
     async def execute(
         self,
         chain: Any,  # CompiledMethodChain — avoid circular import
+        initial_state: Any,
+        params_map: Mapping[UUID, Mapping[str, Any]] | None = None,
+        *,
+        fx_rate_provider: Any | None = None,
+        timeout_per_node: float | None = None,
+        seed: int = 0,
+        node_seeds: Mapping[UUID, int] | None = None,
+        initial_state_by_node: Mapping[UUID, Any] | None = None,
+        resource_execution_id: str | None = None,
+    ) -> ChainExecutionResult:
+        """Execute a chain under the selected shared work profile, if supplied.
+
+        The profile bounds admitted top-level method dispatches, including
+        threads still running after a timeout or cancellation. It does not
+        measure or constrain independently spawned descendants of a method.
+        A configured operation timeout requests cancellation; completion can
+        take longer if a synchronous method does not promptly return.
+        ``resource_execution_id`` must identify the same restored execution and
+        node identities after restart. Queue reattachment only restores the
+        slot order; it does not authorize replay of an unknown prior effect.
+        """
+        if self._resource_profile is None and resource_execution_id is not None:
+            raise ValueError("resource_execution_id_requires_profile")
+
+        async def run() -> ChainExecutionResult:
+            return await self._execute_admitted(
+                chain,
+                initial_state,
+                params_map,
+                fx_rate_provider=fx_rate_provider,
+                timeout_per_node=timeout_per_node,
+                seed=seed,
+                node_seeds=node_seeds,
+                initial_state_by_node=initial_state_by_node,
+            )
+
+        async def run_selected() -> ChainExecutionResult:
+            if self._resource_profile is None:
+                cap_token = _RUN_PARALLELISM.set(None)
+                tracker_token = _RUN_PHYSICAL_DISPATCHES.set(None)
+                id_token = _RUN_EXECUTION_ID.set(None)
+                try:
+                    return await run()
+                finally:
+                    _RUN_EXECUTION_ID.reset(id_token)
+                    _RUN_PHYSICAL_DISPATCHES.reset(tracker_token)
+                    _RUN_PARALLELISM.reset(cap_token)
+
+            if (
+                not isinstance(resource_execution_id, str)
+                or not resource_execution_id
+                or resource_execution_id != resource_execution_id.strip()
+            ):
+                raise ValueError("resource_execution_id_required")
+            capacity = (
+                self._resource_profile.memory_capacity_bytes
+                // self._resource_profile.memory_bytes_per_unit
+            )
+            if capacity < 1:
+                raise ResourceReservationError("memory_capacity_exhausted")
+            cap_token = _RUN_PARALLELISM.set(min(self._max_parallelism, capacity))
+            id_token = _RUN_EXECUTION_ID.set(resource_execution_id)
+            try:
+                return await run()
+            finally:
+                _RUN_EXECUTION_ID.reset(id_token)
+                _RUN_PARALLELISM.reset(cap_token)
+
+        selected_timeout = self._operation_timeout_s
+        if self._resource_deadline_ns is not None:
+            try:
+                remaining = (self._resource_deadline_ns - time.time_ns()) / 1_000_000_000
+            except OverflowError:
+                remaining = math.inf
+            if remaining <= 0:
+                raise TimeoutError("chain_resource_deadline_expired")
+            selected_timeout = min(selected_timeout, remaining) if selected_timeout else remaining
+        if selected_timeout is None:
+            return await run_selected()
+        async with asyncio.timeout(selected_timeout):
+            return await run_selected()
+
+    async def _execute_admitted(
+        self,
+        chain: Any,
         initial_state: Any,
         params_map: Mapping[UUID, Mapping[str, Any]] | None = None,
         *,
@@ -325,7 +524,7 @@ class AsyncChainExecutor:
         node_seeds: Mapping[UUID, int] | None = None,
         initial_state_by_node: Mapping[UUID, Any] | None = None,
     ) -> _LevelExecution:
-        """Execute all nodes in *level* concurrently."""
+        """Execute a level while preserving order and bounding active work."""
 
         async def _dispatch_with_timing(node_id: UUID) -> _NodeDispatchOutcome:
             started_at = datetime.now(UTC)
@@ -366,13 +565,35 @@ class AsyncChainExecutor:
                 timing=MethodDispatchTiming(started_at, completed_at, elapsed_ms),
             )
 
-        tasks = [_dispatch_with_timing(node_id) for node_id in level]
-        raw_results = await asyncio.gather(*tasks, return_exceptions=True)
+        pending = iter(enumerate(level))
+        raw_results: dict[int, _NodeDispatchOutcome | BaseException] = {}
+
+        async def _worker() -> None:
+            for index, node_id in pending:
+                try:
+                    raw_results[index] = await _dispatch_with_timing(node_id)
+                except asyncio.CancelledError as exc:
+                    # A cancelled enclosing run must cancel every worker. A
+                    # method that independently raises CancelledError instead
+                    # keeps the gather-style per-node cancellation semantics.
+                    task = asyncio.current_task()
+                    if task is not None and task.cancelling():
+                        raise
+                    raw_results[index] = exc
+                # Even immediately rejected nodes must not monopolize the
+                # event loop when another run is waiting.
+                await asyncio.sleep(0)
+
+        async with asyncio.TaskGroup() as group:
+            parallelism = _RUN_PARALLELISM.get() or self._max_parallelism
+            for _ in range(min(parallelism, len(level))):
+                group.create_task(_worker())
         node_errors: list[AsyncNodeError] = []
         level_results: list[tuple[UUID, MethodResult]] = []
         dispatch_timings: list[tuple[UUID, MethodDispatchTiming]] = []
 
-        for node_id, raw in zip(level, raw_results, strict=True):
+        for index, node_id in enumerate(level):
+            raw = raw_results[index]
             if isinstance(raw, BaseException):
                 if not isinstance(raw, Exception):
                     raise raw
@@ -422,6 +643,70 @@ class AsyncChainExecutor:
         return state
 
     async def _dispatch_node(
+        self,
+        node_id: UUID,
+        chain: Any,
+        state: Any,
+        fallback_state: Any,
+        params: dict[str, Any],
+        slot_outputs: Mapping[UUID, Mapping[str, Any]],
+        fx_rate_provider: Any | None,
+        timeout: float | None,
+        registry: MethodRegistry,
+        dispatcher: MethodDispatcher,
+        seed: int,
+    ) -> MethodResult:
+        """Wait for one durable FIFO slot and retain it through physical dispatch."""
+
+        async def dispatch() -> MethodResult:
+            return await self._dispatch_node_admitted(
+                node_id,
+                chain,
+                state,
+                fallback_state,
+                params,
+                slot_outputs,
+                fx_rate_provider,
+                timeout,
+                registry,
+                dispatcher,
+                seed,
+            )
+
+        if self._resource_profile is None:
+            return await dispatch()
+        execution_id = _RUN_EXECUTION_ID.get()
+        if execution_id is None or self._resource_deadline_ns is None:
+            raise ResourceReservationError("chain_resource_identity_not_established")
+        signature = chain.get_signature(node_id)
+        request_id = hashlib.sha256(
+            to_canonical_bytes(
+                {
+                    "kind": "foundry.chain.node",
+                    "execution_id": execution_id,
+                    "node_id": str(node_id),
+                    "signature_digest": signature.stable_digest(),
+                }
+            )
+        ).hexdigest()
+        async with async_reserve_work(
+            profile=self._resource_profile,
+            requested_units=1,
+            reservation_dir=self._reservation_dir,
+            request_id=request_id,
+            deadline_ns=self._resource_deadline_ns,
+        ):
+            tracker = _PhysicalDispatches(1)
+            tracker_token = _RUN_PHYSICAL_DISPATCHES.set(tracker)
+            try:
+                return await dispatch()
+            finally:
+                try:
+                    await tracker.drain()
+                finally:
+                    _RUN_PHYSICAL_DISPATCHES.reset(tracker_token)
+
+    async def _dispatch_node_admitted(
         self,
         node_id: UUID,
         chain: Any,
@@ -517,6 +802,16 @@ class AsyncChainExecutor:
         )
 
         async def _run() -> MethodResult:
+            tracker = _RUN_PHYSICAL_DISPATCHES.get()
+            if tracker is not None:
+                return await tracker.run(
+                    dispatcher.dispatch,
+                    method_class=method_class,
+                    signature=signature,
+                    state=materialized_state,
+                    params=node_params,
+                    seed=seed,
+                )
             return await asyncio.to_thread(
                 dispatcher.dispatch,
                 method_class=method_class,

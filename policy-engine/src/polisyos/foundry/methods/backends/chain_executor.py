@@ -54,12 +54,16 @@ from polisyos.foundry.methods.selection.registry import MethodRegistry
 from polisyos.foundry.methods.types.checker import ShapeAdapterKind
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
+    from polisyos.core.resources import WorkResourceProfile
     from polisyos.foundry.methods.components.composer import CompiledMethodChain, ValidationContext
 
 _log = get_foundry_logger("foundry.backends.chain")
 
 
 ExecutorMode = Literal["auto", "sequential", "async", "ray"]
+_DEFAULT_ASYNC_MAX_PARALLELISM = 4
 
 
 class FxRateProvider(Protocol):
@@ -700,11 +704,25 @@ def execute_heterogeneous_chain(
     fx_rate_provider: FxRateProvider | None = None,
     executor_mode: ExecutorMode = "sequential",
     async_node_timeout_sec: float | None = None,
+    async_max_parallelism: int = _DEFAULT_ASYNC_MAX_PARALLELISM,
+    async_resource_profile: WorkResourceProfile | None = None,
+    async_reservation_dir: Path | None = None,
+    async_operation_timeout_s: float | None = None,
+    async_resource_deadline_ns: int | None = None,
+    async_resource_execution_id: str | None = None,
 ) -> ChainExecutionResult:
     """Execute heterogeneous chain."""
     _validate_compiled_execution_plan(chain, registry=registry)
     if executor_mode == "auto":
         executor_mode = LevelAwareExecutor().choose_mode(chain)
+    if executor_mode != "async" and (
+        async_resource_profile is not None
+        or async_reservation_dir is not None
+        or async_operation_timeout_s is not None
+        or async_resource_deadline_ns is not None
+        or async_resource_execution_id is not None
+    ):
+        raise ValueError("resource_profile_requires_async_executor")
     if initial_state_by_node is not None and executor_mode != "async":
         raise ValueError("node_initial_states_require_async_executor")
 
@@ -730,6 +748,12 @@ def execute_heterogeneous_chain(
             dispatcher=dispatcher,
             fx_rate_provider=fx_rate_provider,
             async_node_timeout_sec=async_node_timeout_sec,
+            async_max_parallelism=async_max_parallelism,
+            async_resource_profile=async_resource_profile,
+            async_reservation_dir=async_reservation_dir,
+            async_operation_timeout_s=async_operation_timeout_s,
+            async_resource_deadline_ns=async_resource_deadline_ns,
+            async_resource_execution_id=async_resource_execution_id,
         )
     if node_seeds is not None:
         raise ValueError("node_seed_overrides_require_async_executor")
@@ -1035,13 +1059,27 @@ def _execute_async_chain(
     dispatcher: MethodDispatcher | None = None,
     fx_rate_provider: FxRateProvider | None = None,
     async_node_timeout_sec: float | None = None,
+    async_max_parallelism: int = _DEFAULT_ASYNC_MAX_PARALLELISM,
+    async_resource_profile: WorkResourceProfile | None = None,
+    async_reservation_dir: Path | None = None,
+    async_operation_timeout_s: float | None = None,
+    async_resource_deadline_ns: int | None = None,
+    async_resource_execution_id: str | None = None,
 ) -> ChainExecutionResult:
     from polisyos.foundry.methods.backends.async_chain_executor import AsyncChainExecutor
 
     params_per_node = params_per_node or {}
     reg = registry if registry is not None else MethodRegistry.get_instance()
     disp = dispatcher or MethodDispatcher.get_instance()
-    executor = AsyncChainExecutor(registry=reg, dispatcher=disp)
+    executor = AsyncChainExecutor(
+        registry=reg,
+        dispatcher=disp,
+        max_parallelism=async_max_parallelism,
+        resource_profile=async_resource_profile,
+        reservation_dir=async_reservation_dir,
+        operation_timeout_s=async_operation_timeout_s,
+        resource_deadline_ns=async_resource_deadline_ns,
+    )
     try:
         asyncio.get_running_loop()
     except RuntimeError:
@@ -1055,6 +1093,7 @@ def _execute_async_chain(
                 seed=seed,
                 node_seeds=node_seeds,
                 initial_state_by_node=initial_state_by_node,
+                resource_execution_id=async_resource_execution_id,
             )
         )
     raise RuntimeError(
@@ -1075,13 +1114,27 @@ async def execute_heterogeneous_chain_async(
     dispatcher: MethodDispatcher | None = None,
     fx_rate_provider: FxRateProvider | None = None,
     async_node_timeout_sec: float | None = None,
+    async_max_parallelism: int = _DEFAULT_ASYNC_MAX_PARALLELISM,
+    async_resource_profile: WorkResourceProfile | None = None,
+    async_reservation_dir: Path | None = None,
+    async_operation_timeout_s: float | None = None,
+    async_resource_deadline_ns: int | None = None,
+    async_resource_execution_id: str | None = None,
 ) -> ChainExecutionResult:
     """Execute heterogeneous chain async."""
     from polisyos.foundry.methods.backends.async_chain_executor import AsyncChainExecutor
 
     reg = registry if registry is not None else MethodRegistry.get_instance()
     disp = dispatcher or MethodDispatcher.get_instance()
-    executor = AsyncChainExecutor(registry=reg, dispatcher=disp)
+    executor = AsyncChainExecutor(
+        registry=reg,
+        dispatcher=disp,
+        max_parallelism=async_max_parallelism,
+        resource_profile=async_resource_profile,
+        reservation_dir=async_reservation_dir,
+        operation_timeout_s=async_operation_timeout_s,
+        resource_deadline_ns=async_resource_deadline_ns,
+    )
     return await executor.execute(
         chain,
         initial_state=state,
@@ -1091,6 +1144,7 @@ async def execute_heterogeneous_chain_async(
         seed=seed,
         node_seeds=node_seeds,
         initial_state_by_node=initial_state_by_node,
+        resource_execution_id=async_resource_execution_id,
     )
 
 

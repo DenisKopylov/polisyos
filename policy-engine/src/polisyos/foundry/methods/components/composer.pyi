@@ -1,12 +1,14 @@
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 from uuid import UUID
 
 from _typeshed import Incomplete
 
+from polisyos.core.resources import WorkResourceProfile
 from polisyos.foundry.methods._internal.executable_identity import _ExecutableIdentity
 from polisyos.foundry.methods.backends.chain_executor import ExecutorMode, FxRateProvider
 from polisyos.foundry.methods.base import MethodSignature
@@ -175,6 +177,12 @@ class CompiledMethodChain:
         executor_mode: ExecutorMode = "sequential",
         async_node_timeout_sec: float | None = None,
         fx_rate_provider: FxRateProvider | None = None,
+        async_max_parallelism: int | None = None,
+        async_resource_profile: WorkResourceProfile | None = None,
+        async_reservation_dir: Path | None = None,
+        async_operation_timeout_s: float | None = None,
+        async_resource_deadline_ns: int | None = None,
+        async_resource_execution_id: str | None = None,
     ) -> Any: ...
 
 def reconcile_validation_context(

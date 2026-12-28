@@ -239,11 +239,10 @@ class _BacktestReplicaFoundryPort:
         derived_tenant_context: ArtifactTenantContextInfo | None = None,
     ) -> ExecuteResult:
         """Execute a copied request bound to the masked view and this replica seed."""
-        from polisyos.core.artifacts import load_core_json_artifact
-
         try:
-            bindings_payload = load_core_json_artifact(store, request.input_bindings_ref)
-            bindings = FoundryInputBindings.model_validate(bindings_payload)
+            bindings = validate_core_model_json_artifact(
+                FoundryInputBindings, store, request.input_bindings_ref
+            )
             actual_snapshot_ref = DataSnapshotRef.model_validate(
                 bindings.data_snapshot_ref.model_dump(mode="python")
             )

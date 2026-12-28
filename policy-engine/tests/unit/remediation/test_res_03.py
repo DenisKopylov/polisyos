@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import threading
+import time
 from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, ClassVar
 
 import pytest
@@ -307,6 +311,448 @@ def test_all_success_control_returns_all_levels_without_partial_metadata() -> No
     assert result.final_state["dependent"] is True
     assert len(result.node_results) == 4
     assert observations["c_calls"] == 1
+
+
+@pytest.mark.parametrize("parallelism", [1, 3])
+@pytest.mark.parametrize("api", ["sync", "async"])
+def test_public_chain_api_applies_bounded_parallelism(
+    monkeypatch: pytest.MonkeyPatch, parallelism: int, api: str
+) -> None:
+    """Public callers retain a complete, ordered fan-in under either profile."""
+    from polisyos.foundry.methods.backends.chain_executor import (
+        execute_heterogeneous_chain,
+        execute_heterogeneous_chain_async,
+    )
+
+    sources = []
+    for index in range(6):
+        slot = f"value_{index}"
+        sources.append(
+            _make_method(
+                f"source_{index}",
+                output_slot_names=frozenset({slot}),
+                step=lambda _state, _params, key=slot, value=index: {key: value},
+            )
+        )
+    consumer = _make_method(
+        "pool_consumer",
+        requires=frozenset(method.signature.fqn for method in sources),
+        output_slot_names=frozenset({"total"}),
+        step=lambda state, _params: {"total": sum(state[f"value_{i}"] for i in range(6))},
+    )
+    registry = _register(*sources, consumer)
+    composer = MethodComposer(registry=registry)
+    for method in [*sources, consumer]:
+        composer.add(method.signature.fqn)
+    chain = composer.build(validate_semantics=False)
+
+    original_dispatch = AsyncChainExecutor._dispatch_node
+    active = 0
+    peak = 0
+
+    async def tracked_dispatch(self, **kwargs):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        try:
+            await asyncio.sleep(0.001)
+            return await original_dispatch(self, **kwargs)
+        finally:
+            active -= 1
+
+    monkeypatch.setattr(AsyncChainExecutor, "_dispatch_node", tracked_dispatch)
+    if api == "sync":
+        result = execute_heterogeneous_chain(
+            chain,
+            state={},
+            registry=registry,
+            executor_mode="async",
+            async_max_parallelism=parallelism,
+        )
+    else:
+        result = asyncio.run(
+            execute_heterogeneous_chain_async(
+                chain, state={}, registry=registry, async_max_parallelism=parallelism
+            )
+        )
+
+    assert result.final_state["total"] == 15
+    assert len(result.node_results) == 7
+    assert peak == parallelism
+
+
+@pytest.mark.asyncio
+async def test_public_chain_resource_profile_adapts_two_overlapping_runs(tmp_path) -> None:
+    """The real public dispatcher shares admission between concurrent chains."""
+    from polisyos.core.resources import WorkResourceProfile
+    from polisyos.foundry.methods.backends.chain_executor import execute_heterogeneous_chain_async
+
+    release = threading.Event()
+    two_started = threading.Event()
+    three_started = threading.Event()
+    lock = threading.Lock()
+    active = peak = 0
+
+    def step(_state, _params):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+            if active >= 2:
+                two_started.set()
+            if active >= 3:
+                three_started.set()
+        try:
+            assert release.wait(10)
+            return {}
+        finally:
+            with lock:
+                active -= 1
+
+    methods = [_make_method(f"resource_node_{i}", step=step) for i in range(2)]
+    registry = _register(*methods)
+    composer = MethodComposer(registry=registry)
+    for method in methods:
+        composer.add(method.signature.fqn)
+    chain = composer.build(validate_semantics=False)
+    profile = WorkResourceProfile(
+        owner="test.foundry.concurrent",
+        work_unit="method_dispatch",
+        memory_bytes_per_unit=1,
+        memory_capacity_bytes=3,
+        memory_estimate_source="test.measurement",
+        capacity_source="test.capacity",
+    )
+
+    deadline_ns = time.time_ns() + 60_000_000_000
+
+    async def run(execution_id):
+        return await execute_heterogeneous_chain_async(
+            chain,
+            state={},
+            registry=registry,
+            async_max_parallelism=2,
+            async_resource_profile=profile,
+            async_reservation_dir=tmp_path / "reservations",
+            async_operation_timeout_s=60,
+            async_resource_deadline_ns=deadline_ns,
+            async_resource_execution_id=execution_id,
+        )
+
+    first = asyncio.create_task(run("first"))
+    second = None
+    try:
+        assert await asyncio.to_thread(two_started.wait, 8)
+        second = asyncio.create_task(run("second"))
+        assert await asyncio.to_thread(three_started.wait, 8)
+        await asyncio.sleep(0.05)
+        with lock:
+            assert active == peak == 3
+    finally:
+        release.set()
+    results = await asyncio.gather(first, second)
+    assert all(len(result.node_results) == 2 for result in results)
+
+
+@pytest.mark.asyncio
+async def test_short_foundry_chain_gets_fifo_slot_between_long_chain_nodes(tmp_path) -> None:
+    """The public chain path releases the slot between dependent methods."""
+    from polisyos.core.canon import to_canonical_bytes
+    from polisyos.core.resources import WorkResourceProfile, inspect_work_request
+    from polisyos.foundry.methods.backends.chain_executor import execute_heterogeneous_chain_async
+
+    entered = threading.Event()
+    release = threading.Event()
+    order = []
+
+    def long_first(_state, _params):
+        order.append("long_first")
+        entered.set()
+        assert release.wait(10)
+        return {}
+
+    first = _make_method("fair_long_first", step=long_first)
+    second = _make_method(
+        "fair_long_second",
+        requires=frozenset({first.signature.fqn}),
+        step=lambda _state, _params: order.append("long_second") or {},
+    )
+    short = _make_method("fair_short", step=lambda _state, _params: order.append("short") or {})
+    registry = _register(first, second, short)
+    long_composer = MethodComposer(registry=registry)
+    long_composer.add(first.signature.fqn)
+    long_composer.add(second.signature.fqn)
+    long_chain = long_composer.build(validate_semantics=False)
+    short_composer = MethodComposer(registry=registry)
+    short_composer.add(short.signature.fqn)
+    short_chain = short_composer.build(validate_semantics=False)
+    profile = WorkResourceProfile(
+        owner="test.foundry.fairness",
+        work_unit="method_dispatch",
+        memory_bytes_per_unit=1,
+        memory_capacity_bytes=1,
+        memory_estimate_source="test.measurement",
+        capacity_source="test.capacity",
+    )
+    deadline_ns = time.time_ns() + 60_000_000_000
+    short_node_id = short_chain.execution_order[0]
+    short_id = hashlib.sha256(
+        to_canonical_bytes(
+            {
+                "kind": "foundry.chain.node",
+                "execution_id": "short-case",
+                "node_id": str(short_node_id),
+                "signature_digest": short_chain.get_signature(short_node_id).stable_digest(),
+            }
+        )
+    ).hexdigest()
+
+    async def run(chain, execution_id):
+        return await execute_heterogeneous_chain_async(
+            chain,
+            state={},
+            registry=registry,
+            async_max_parallelism=1,
+            async_resource_profile=profile,
+            async_reservation_dir=tmp_path / "reservations",
+            async_operation_timeout_s=60,
+            async_resource_deadline_ns=deadline_ns,
+            async_resource_execution_id=execution_id,
+        )
+
+    long_task = asyncio.create_task(run(long_chain, "long-case"))
+    short_task = None
+    try:
+        assert await asyncio.to_thread(entered.wait, 8)
+        short_task = asyncio.create_task(run(short_chain, "short-case"))
+        deadline = asyncio.get_running_loop().time() + 8
+        while asyncio.get_running_loop().time() < deadline:
+            status = await asyncio.to_thread(
+                inspect_work_request,
+                request_id=short_id,
+                reservation_dir=tmp_path / "reservations",
+            )
+            if status is not None and status.state == "waiting":
+                break
+            await asyncio.sleep(0.05)
+        else:
+            raise AssertionError("short chain was not recorded as waiting")
+        assert order == ["long_first"]
+    finally:
+        release.set()
+    results = await asyncio.gather(long_task, short_task)
+    assert [len(result.node_results) for result in results] == [2, 1]
+    assert order == ["long_first", "short", "long_second"]
+
+
+def test_compiled_chain_method_forwards_durable_resource_admission(tmp_path) -> None:
+    """The compiled-chain surface forwards its selected profile to real dispatch."""
+    from polisyos.core.canon import to_canonical_bytes
+    from polisyos.core.resources import WorkResourceProfile, inspect_work_request, reserve_work
+
+    method = _make_method(
+        "compiled_resource",
+        output_slot_names=frozenset({"value"}),
+        step=lambda _state, _params: {"value": 7},
+    )
+    registry = _register(method)
+    composer = MethodComposer(registry=registry)
+    composer.add(method.signature.fqn)
+    chain = composer.build(validate_semantics=False)
+    profile = WorkResourceProfile(
+        owner="test.foundry.compiled_surface",
+        work_unit="method_dispatch",
+        memory_bytes_per_unit=1,
+        memory_capacity_bytes=1,
+        memory_estimate_source="test.measurement",
+        capacity_source="test.capacity",
+    )
+    deadline_ns = time.time_ns() + 60_000_000_000
+    node_id = chain.execution_order[0]
+    request_id = hashlib.sha256(
+        to_canonical_bytes(
+            {
+                "kind": "foundry.chain.node",
+                "execution_id": "compiled-case",
+                "node_id": str(node_id),
+                "signature_digest": chain.get_signature(node_id).stable_digest(),
+            }
+        )
+    ).hexdigest()
+    reservation_dir = tmp_path / "reservations"
+    with (
+        reserve_work(profile=profile, requested_units=1, reservation_dir=reservation_dir) as held,
+        ThreadPoolExecutor(max_workers=1) as pool,
+    ):
+        future = pool.submit(
+            chain.execute_heterogeneous,
+            state={},
+            registry=registry,
+            executor_mode="async",
+            async_max_parallelism=1,
+            async_resource_profile=profile,
+            async_reservation_dir=reservation_dir,
+            async_operation_timeout_s=60,
+            async_resource_deadline_ns=deadline_ns,
+            async_resource_execution_id="compiled-case",
+        )
+        try:
+            end = time.monotonic() + 8
+            while time.monotonic() < end:
+                status = inspect_work_request(
+                    request_id=request_id, reservation_dir=reservation_dir
+                )
+                if status is not None and status.state == "waiting":
+                    break
+                time.sleep(0.05)
+            else:
+                raise AssertionError("compiled-chain request was not recorded as waiting")
+            assert not future.done()
+        finally:
+            held.release()
+        result = future.result(timeout=10)
+    assert result.final_state["value"] == 7
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("termination", ["cancel", "timeout", "whole_timeout"])
+async def test_public_chain_holds_capacity_until_physical_worker_returns(
+    tmp_path, termination
+) -> None:
+    """An abandoned dispatch cannot make its still-running thread free capacity."""
+    from polisyos.core.resources import WorkResourceProfile
+    from polisyos.foundry.methods.backends.chain_executor import execute_heterogeneous_chain_async
+
+    release = threading.Event()
+    entered = threading.Event()
+
+    def step(_state, _params):
+        entered.set()
+        assert release.wait(10)
+        return {}
+
+    method = _make_method("resource_cancellation", step=step)
+    registry = _register(method)
+    composer = MethodComposer(registry=registry)
+    composer.add(method.signature.fqn)
+    chain = composer.build(validate_semantics=False)
+    profile = WorkResourceProfile(
+        owner="test.foundry.cancellation",
+        work_unit="method_dispatch",
+        memory_bytes_per_unit=1,
+        memory_capacity_bytes=1,
+        memory_estimate_source="test.measurement",
+        capacity_source="test.capacity",
+    )
+
+    deadline_ns = time.time_ns() + 60_000_000_000
+
+    async def run(execution_id, *, timeout=None, operation_timeout=60):
+        return await execute_heterogeneous_chain_async(
+            chain,
+            state={},
+            registry=registry,
+            async_max_parallelism=1,
+            async_node_timeout_sec=timeout,
+            async_resource_profile=profile,
+            async_reservation_dir=tmp_path / "reservations",
+            async_operation_timeout_s=operation_timeout,
+            async_resource_deadline_ns=deadline_ns,
+            async_resource_execution_id=execution_id,
+        )
+
+    first = asyncio.create_task(
+        run(
+            "first",
+            timeout=0.05 if termination == "timeout" else None,
+            operation_timeout=2 if termination == "whole_timeout" else 60,
+        )
+    )
+    second = None
+    try:
+        assert await asyncio.to_thread(entered.wait, 8)
+        if termination == "cancel":
+            first.cancel()
+        await asyncio.sleep(2.1 if termination == "whole_timeout" else 0.12)
+        if termination == "cancel":
+            first.cancel()
+            await asyncio.sleep(0.05)
+        assert not first.done()
+        second = asyncio.create_task(run("second"))
+        await asyncio.sleep(0.1)
+        assert not second.done()
+    finally:
+        release.set()
+    if termination == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await first
+    elif termination == "timeout":
+        with pytest.raises(AsyncChainExecutionError):
+            await first
+    else:
+        with pytest.raises(TimeoutError):
+            await first
+    assert len((await second).node_results) == 1
+
+
+@pytest.mark.asyncio
+async def test_timed_out_chain_nodes_do_not_overlap_a_still_running_thread(tmp_path) -> None:
+    """Later nodes cannot use a slot whose timed-out worker is still executing."""
+    from polisyos.core.resources import WorkResourceProfile
+    from polisyos.foundry.methods.backends.chain_executor import execute_heterogeneous_chain_async
+
+    release = threading.Event()
+    entered = threading.Event()
+    lock = threading.Lock()
+    calls = 0
+
+    def step(_state, _params):
+        nonlocal calls
+        with lock:
+            calls += 1
+        entered.set()
+        assert release.wait(10)
+        return {}
+
+    methods = [_make_method(f"timed_resource_{i}", step=step) for i in range(3)]
+    registry = _register(*methods)
+    composer = MethodComposer(registry=registry)
+    for method in methods:
+        composer.add(method.signature.fqn)
+    chain = composer.build(validate_semantics=False)
+    profile = WorkResourceProfile(
+        owner="test.foundry.timeout",
+        work_unit="method_dispatch",
+        memory_bytes_per_unit=1,
+        memory_capacity_bytes=1,
+        memory_estimate_source="test.measurement",
+        capacity_source="test.capacity",
+    )
+    task = asyncio.create_task(
+        execute_heterogeneous_chain_async(
+            chain,
+            state={},
+            registry=registry,
+            async_max_parallelism=1,
+            async_node_timeout_sec=0.05,
+            async_resource_profile=profile,
+            async_reservation_dir=tmp_path / "reservations",
+            async_operation_timeout_s=60,
+            async_resource_deadline_ns=time.time_ns() + 60_000_000_000,
+            async_resource_execution_id="timed-chain",
+        )
+    )
+    try:
+        assert await asyncio.to_thread(entered.wait, 8)
+        await asyncio.sleep(0.25)
+        assert not task.done()
+        with lock:
+            assert calls == 1
+    finally:
+        release.set()
+    with pytest.raises(AsyncChainExecutionError):
+        await task
+    assert calls == 3
 
 
 def _read_retained_configured_n5_in_fresh_process(

@@ -750,25 +750,25 @@
         "census_id": { "const": "ds5-c17b-storage-construction" },
         "captured_at": { "type": "string", "format": "date-time" },
         "scanner_rule_version": { "const": "c17b-declaration-resolver-v3-direct-only" },
-        "production_source_count": { "const": 574 },
-        "production_file_count": { "const": 15 },
-        "site_count": { "const": 36 },
+        "production_source_count": { "const": 697 },
+        "production_file_count": { "const": 18 },
+        "site_count": { "const": 48 },
         "api_counts": {
           "type": "object",
           "additionalProperties": false,
           "required": ["indexed_db", "web_storage", "zustand"],
           "properties": {
-            "indexed_db": { "const": 5 },
-            "web_storage": { "const": 26 },
-            "zustand": { "const": 5 }
+            "indexed_db": { "const": 11 },
+            "web_storage": { "const": 33 },
+            "zustand": { "const": 4 }
           }
         },
-        "authority_factory_count": { "const": 9 },
+        "authority_factory_count": { "const": 10 },
         "authority_factory_receipts_sha256": { "$ref": "#/$defs/sha256" },
         "authority_factory_receipts": {
           "type": "array",
-          "minItems": 9,
-          "maxItems": 9,
+          "minItems": 10,
+          "maxItems": 10,
           "items": { "$ref": "#/$defs/authorityFactoryReceipt" }
         },
         "direct_construction_provenance": { "const": "recomputed" },
@@ -787,8 +787,8 @@
         "rows_sha256": { "$ref": "#/$defs/sha256" },
         "sites": {
           "type": "array",
-          "minItems": 36,
-          "maxItems": 36,
+          "minItems": 48,
+          "maxItems": 48,
           "items": { "$ref": "#/$defs/storageConstructionSite" }
         }
       }
@@ -867,6 +867,7 @@
         "benign_reason": {
           "enum": [
             "locale",
+            "operation_retry_identity",
             "rollout_exposure_control",
             "theme",
             "ui_preference"

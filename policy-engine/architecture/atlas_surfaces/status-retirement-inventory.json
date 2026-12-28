@@ -2,7 +2,7 @@
   "$schema": "./status-retirement-inventory.schema.json",
   "schema_version": "1.5",
   "inventory_id": "atlas-ds4-status-retirement",
-  "as_of": "2026-12-24T20:28:19+00:00",
+  "as_of": "2026-12-28T18:02:46+00:00",
   "authority": {
     "authoritative_for": [
       "DS1 status-definition retirement accounting and assigned successor ownership.",
@@ -24,13 +24,13 @@
     "ds19": {
       "path": "architecture/atlas_surfaces/frontend-disposition-register.json",
       "ledger_id": "atlas-frontend-disposition-register",
-      "sha256": "sha256:1f2886f8cb106c87b23c588bf72b5748dad38073f964de324dffdaac917dea62"
+      "sha256": "sha256:444b386d9dd020ee497560e130a070d9271fc0922b25a242a8e21ce21a03ec6e"
     },
     "generated_client": {
       "canonical_path": "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
-      "canonical_sha256": "sha256:88d5d8275d9febbc42d7358b9bdc99b7f944b8777921a9239ddd009646be52d6",
+      "canonical_sha256": "sha256:7aab665d5dbf3b017fbc6bc6b27bca3af30d06939024d035d53da8e15055d659",
       "types_path": "packages/runtime-api-client/types.ts",
-      "types_sha256": "sha256:f3096b17eb13f99a48a9cd4971739451395e6c01004976b3c2ef1735655fa7df"
+      "types_sha256": "sha256:69d495c777925c407096f54d80457aad3f3e8f070a397c6402b86f58911fc33e"
     }
   },
   "denominators": {
@@ -1318,8 +1318,13 @@
       "type_expression": "\"error\" | \"loading\" | \"ready\" | \"unverified\"",
       "consumers": [
         {
+          "path": "apps/runtime-dashboard/src/api/controlOperationIdentity.ts",
+          "line": 196,
+          "kind": "prop"
+        },
+        {
           "path": "apps/runtime-dashboard/src/api/hooks/runQueries.test.tsx",
-          "line": 321,
+          "line": 322,
           "kind": "test"
         },
         {
@@ -1329,7 +1334,7 @@
         },
         {
           "path": "apps/runtime-dashboard/src/api/hooks/useControlPreAdmissionRecovery.ts",
-          "line": 129,
+          "line": 155,
           "kind": "prop"
         },
         {
@@ -1349,7 +1354,27 @@
         },
         {
           "path": "apps/runtime-dashboard/src/api/hooks/useRunDetails.ts",
-          "line": 204,
+          "line": 232,
+          "kind": "prop"
+        },
+        {
+          "path": "apps/runtime-dashboard/src/api/hooks/useRunDetails.ts",
+          "line": 263,
+          "kind": "prop"
+        },
+        {
+          "path": "apps/runtime-dashboard/src/api/hooks/useRunDetails.ts",
+          "line": 418,
+          "kind": "prop"
+        },
+        {
+          "path": "apps/runtime-dashboard/src/api/hooks/useRunModelInputUseN5Result.ts",
+          "line": 68,
+          "kind": "prop"
+        },
+        {
+          "path": "apps/runtime-dashboard/src/api/hooks/useRunModelInputUseN5Result.ts",
+          "line": 113,
           "kind": "prop"
         },
         {
@@ -1508,6 +1533,36 @@
           "kind": "prop"
         },
         {
+          "path": "apps/runtime-dashboard/src/features/runs/compare/CompareCommandDialog.tsx",
+          "line": 32,
+          "kind": "prop"
+        },
+        {
+          "path": "apps/runtime-dashboard/src/features/runs/compare/CompareCommandDialog.tsx",
+          "line": 63,
+          "kind": "prop"
+        },
+        {
+          "path": "apps/runtime-dashboard/src/features/runs/compare/CompareCommandDialog.tsx",
+          "line": 69,
+          "kind": "prop"
+        },
+        {
+          "path": "apps/runtime-dashboard/src/features/runs/compare/CompareCommandDialog.tsx",
+          "line": 143,
+          "kind": "prop"
+        },
+        {
+          "path": "apps/runtime-dashboard/src/features/runs/compare/CompareCommandDialog.tsx",
+          "line": 149,
+          "kind": "prop"
+        },
+        {
+          "path": "apps/runtime-dashboard/src/features/runs/compare/CompareCommandDialog.tsx",
+          "line": 154,
+          "kind": "prop"
+        },
+        {
           "path": "apps/runtime-dashboard/src/features/runs/components/AmbientTelemetryHud.tsx",
           "line": 34,
           "kind": "prop"
@@ -1543,6 +1598,11 @@
           "kind": "prop"
         },
         {
+          "path": "apps/runtime-dashboard/src/features/runs/components/useModelInputInventoryPager.ts",
+          "line": 42,
+          "kind": "prop"
+        },
+        {
           "path": "apps/runtime-dashboard/src/features/runs/routes/CaseWorkspacePage.tsx",
           "line": 903,
           "kind": "prop"
@@ -1554,7 +1614,7 @@
         },
         {
           "path": "apps/runtime-dashboard/src/features/runs/routes/LaunchedNlRun.tsx",
-          "line": 68,
+          "line": 76,
           "kind": "prop"
         },
         {
@@ -5498,22 +5558,22 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/runs/routes/tabs/OverviewTab.tsx",
-        "start_line": 944,
-        "end_line": 944,
+        "start_line": 957,
+        "end_line": 960,
         "field_name": "artifactStatus"
       },
       "literal_members": [
         "not_established",
         "resolved"
       ],
-      "type_expression": "\"resolved\" | \"not_established\"",
+      "type_expression": "NonNullable<\n    | RunDetailsView[\"candidate_simulation\"]\n    | RunDetailsView[\"generic_cycle_simulation\"]\n  >[\"artifact_status\"]",
       "owner": {
         "kind": "local_declaration",
         "module_path": "apps/runtime-dashboard/src/features/runs/routes/tabs/OverviewTab.tsx",
         "symbol": "AcquisitionHistorySection"
       },
       "classification": "artifact_resolution_status",
-      "rationale": "This field reports artifact lookup resolution in a run view and does not imply the artifact is admissible.",
+      "rationale": "The run view projects artifact resolution from the validated candidate or generic-cycle contract. Resolution is a display-only property and does not imply artifact admissibility.",
       "verification_refs": [
         "architecture/atlas_surfaces/test_status_retirement_inventory.py"
       ],
@@ -5697,8 +5757,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/api/controlPreAdmissionRecovery.ts",
-        "start_line": 23,
-        "end_line": 23,
+        "start_line": 25,
+        "end_line": 25,
         "field_name": "status"
       },
       "literal_members": [
@@ -5723,8 +5783,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/api/controlPreAdmissionRecovery.ts",
-        "start_line": 48,
-        "end_line": 48,
+        "start_line": 50,
+        "end_line": 50,
         "field_name": "status"
       },
       "literal_members": [
@@ -5754,8 +5814,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/api/hooks/useRunDetails.ts",
-        "start_line": 123,
-        "end_line": 123,
+        "start_line": 337,
+        "end_line": 337,
         "field_name": "status"
       },
       "literal_members": [],
@@ -7833,8 +7893,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/api/validators.ts",
-        "start_line": 5131,
-        "end_line": 5147,
+        "start_line": 5359,
+        "end_line": 5375,
         "declaration_name": "n6TerminalStopProjections"
       },
       "literal_members": [
@@ -7851,6 +7911,9 @@
       "classification": "terminal_decision_projection",
       "rationale": "This mapping projects typed search terminal outcomes to stop, abstain, or continue signals.",
       "verification_refs": [
+        "apps/runtime-dashboard/src/api/validators.test.ts",
+        "apps/runtime-dashboard/src/api/validators.candidateSimulation.test.ts",
+        "apps/runtime-dashboard/src/features/runs/routes/tabs/OverviewTab.test.tsx",
         "architecture/atlas_surfaces/test_status_retirement_inventory.py"
       ],
       "does_not_change_ds1_denominator": true
@@ -7889,8 +7952,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/api/controlPreAdmissionRecovery.ts",
-        "start_line": 34,
-        "end_line": 39,
+        "start_line": 36,
+        "end_line": 41,
         "declaration_name": "NoAttemptReleaseState"
       },
       "literal_members": [
@@ -8128,8 +8191,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/api/hooks/useLaunchNlRun.ts",
-        "start_line": 41,
-        "end_line": 41,
+        "start_line": 49,
+        "end_line": 49,
         "field_name": "candidate_acquisition_intent"
       },
       "literal_members": [

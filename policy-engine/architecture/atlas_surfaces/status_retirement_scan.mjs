@@ -15,11 +15,16 @@ const CAPABILITY_DISCOVERY_OWNER_PATH =
   "apps/runtime-dashboard/src/api/hooks/useCapabilities.ts";
 const CAPABILITY_TYPES_PATH = "apps/runtime-dashboard/src/api/types.ts";
 const QUERY_KEYS_OWNER_PATH = "apps/runtime-dashboard/src/api/queryKeys.ts";
+const GOVERNED_QUERY_POLICY_PATH =
+  "apps/runtime-dashboard/src/api/governedQueryPolicy.ts";
 const DASHBOARD_SOURCE_PREFIX = "apps/runtime-dashboard/src/";
 const TANSTACK_QUERY_CALLEES = new Set(["useQuery", "queryOptions"]);
 const COMPOSER_DRAFT_DB_PATH =
   "apps/runtime-dashboard/src/app/offline/composerDraftDb.ts";
 const COMPOSER_DRAFT_STORE = "composer-drafts";
+const OFFLINE_DATABASE_PATH = "apps/runtime-dashboard/src/app/offline/db.ts";
+const CONTROL_PRE_ADMISSION_RECOVERY_PATH = OFFLINE_DATABASE_PATH;
+const CONTROL_PRE_ADMISSION_RECOVERY_STORE = "control-pre-admission-recovery";
 const OPTIMISTIC_PROMOTION_OWNER_PATH =
   "apps/runtime-dashboard/src/api/hooks/usePromotionDecision.ts";
 const OFFLINE_SERVICE_WORKER_PATH = "apps/runtime-dashboard/src/sw.ts";
@@ -553,6 +558,7 @@ function collectOfflineQueueFacts(sourceFiles, pathOf) {
     mutationStores: [],
     optimisticAuthorityProjections: [],
     productionFiles: sourceFiles.length,
+    recoveryStores: [],
     replayDeclarations: [],
   };
   const queueDeclaration = /(queue|replay|offline.*mutation)/i;
@@ -609,7 +615,17 @@ function collectOfflineQueueFacts(sourceFiles, pathOf) {
               : store && ts.isIdentifier(store)
                 ? (stringBindings.get(store.text) ?? "<dynamic-store>")
                 : "<dynamic-store>";
-          if (storeName !== COMPOSER_DRAFT_STORE) {
+          if (
+            relative === OFFLINE_DATABASE_PATH &&
+            storeName === COMPOSER_DRAFT_STORE
+          ) {
+            // Composer-only drafts have no authority-action replay path.
+          } else if (
+            relative === CONTROL_PRE_ADMISSION_RECOVERY_PATH &&
+            storeName === CONTROL_PRE_ADMISSION_RECOVERY_STORE
+          ) {
+            facts.recoveryStores.push({ path: relative, storeName });
+          } else {
             facts.mutationStores.push({ path: relative, storeName });
           }
         }
@@ -1087,6 +1103,19 @@ function nodeReferencesAuthzDecision(
 function directAuthzDecisionSource(checker, expression, decisionSymbols) {
   const current = unwrapExpression(expression);
   if (
+    (ts.isPropertyAccessExpression(current) &&
+      current.name.text === "decision") ||
+    (ts.isElementAccessExpression(current) &&
+      ts.isStringLiteral(current.argumentExpression) &&
+      current.argumentExpression.text === "decision")
+  ) {
+    return directAuthzDecisionSource(
+      checker,
+      current.expression,
+      decisionSymbols,
+    );
+  }
+  if (
     ts.isIdentifier(current) &&
     decisionSymbols.has(checker.getSymbolAtLocation(current))
   ) {
@@ -1272,6 +1301,18 @@ function collectAuthzDecisionFacts(program, checker) {
         )
       ) {
         kind = "nullish_true";
+      } else if (
+        ts.isBinaryExpression(node) &&
+        node.operatorToken.kind === ts.SyntaxKind.BarBarToken &&
+        node.right.kind === ts.SyntaxKind.TrueKeyword &&
+        expressionHasAuthzDecisionPredicate(
+          checker,
+          node.left,
+          decisionSymbols,
+          predicateSymbols,
+        )
+      ) {
+        kind = "disjunction_true";
       } else if (
         ts.isConditionalExpression(node) &&
         ((node.whenFalse.kind === ts.SyntaxKind.TrueKeyword &&
@@ -1533,16 +1574,20 @@ function semanticName(name) {
   );
 }
 
+function isTransparentExpressionWrapper(node) {
+  return (
+    ts.isParenthesizedExpression(node) ||
+    ts.isAsExpression(node) ||
+    ts.isTypeAssertionExpression(node) ||
+    ts.isNonNullExpression(node) ||
+    ts.isSatisfiesExpression(node) ||
+    ts.isPartiallyEmittedExpression(node)
+  );
+}
+
 function unwrapExpression(node) {
   let current = node;
-  while (
-    ts.isParenthesizedExpression(current) ||
-    ts.isAsExpression(current) ||
-    ts.isTypeAssertionExpression(current) ||
-    ts.isNonNullExpression(current) ||
-    ts.isSatisfiesExpression(current) ||
-    ts.isPartiallyEmittedExpression(current)
-  ) {
+  while (isTransparentExpressionWrapper(current)) {
     current = current.expression;
   }
   return current;
@@ -1943,11 +1988,281 @@ function directQueryKeyOwner(checker, initializer, owners) {
   );
 }
 
-function queryKeyOwnerForObject(checker, object, owners) {
+function queryKeyOwnerAnalysis(checker, expression, owners) {
+  const current = unwrapExpression(expression);
+  const direct = directQueryKeyOwner(checker, current, owners);
+  if (direct) {
+    return { owners: new Map([[direct.name, direct]]), complete: true };
+  }
+  if (ts.isConditionalExpression(current)) {
+    const whenTrue = queryKeyOwnerAnalysis(checker, current.whenTrue, owners);
+    const whenFalse = queryKeyOwnerAnalysis(checker, current.whenFalse, owners);
+    return {
+      owners: new Map([...whenTrue.owners, ...whenFalse.owners]),
+      complete: whenTrue.complete && whenFalse.complete,
+    };
+  }
+  if (ts.isArrayLiteralExpression(current)) {
+    const found = new Map();
+    let complete = true;
+    for (const element of current.elements) {
+      if (ts.isSpreadElement(element)) {
+        const spread = queryKeyOwnerAnalysis(checker, element.expression, owners);
+        for (const [name, owner] of spread.owners) found.set(name, owner);
+        complete = complete && spread.complete;
+        continue;
+      }
+      const nestedOwner = directQueryKeyOwner(checker, element, owners);
+      if (nestedOwner) {
+        found.set(nestedOwner.name, nestedOwner);
+        continue;
+      }
+      const nestedArray = unwrapExpression(element);
+      if (ts.isArrayLiteralExpression(nestedArray)) {
+        const nested = queryKeyOwnerAnalysis(checker, nestedArray, owners);
+        for (const [name, owner] of nested.owners) found.set(name, owner);
+        complete = complete && nested.complete;
+        continue;
+      }
+      if (
+        ts.isStringLiteralLike(nestedArray) ||
+        ts.isNumericLiteral(nestedArray) ||
+        nestedArray.kind === ts.SyntaxKind.TrueKeyword ||
+        nestedArray.kind === ts.SyntaxKind.FalseKeyword ||
+        nestedArray.kind === ts.SyntaxKind.NullKeyword ||
+        ts.isObjectLiteralExpression(nestedArray)
+      ) {
+        continue;
+      }
+      complete = false;
+    }
+    return { owners: found, complete };
+  }
+  return { owners: new Map(), complete: false };
+}
+
+function queryKeyOwnerAnalysisForObject(checker, object, owners) {
   const property = objectProperty(object, "queryKey");
-  return property && ts.isPropertyAssignment(property)
-    ? directQueryKeyOwner(checker, property.initializer, owners)
+  if (!property || !ts.isPropertyAssignment(property)) {
+    return { owners: new Map(), complete: false, hasQueryKey: false };
+  }
+  return {
+    ...queryKeyOwnerAnalysis(checker, property.initializer, owners),
+    hasQueryKey: true,
+  };
+}
+
+function queryKeyOwnerForObject(checker, object, owners) {
+  const analysis = queryKeyOwnerAnalysisForObject(checker, object, owners);
+  return analysis.owners.size === 1 ? [...analysis.owners.values()][0] : null;
+}
+
+function isDirectlyReturnedObjectLiteral(object) {
+  let current = object;
+  while (
+    current.parent &&
+    isTransparentExpressionWrapper(current.parent) &&
+    current.parent.expression === current
+  ) {
+    current = current.parent;
+  }
+  return (
+    ts.isReturnStatement(current.parent) && current.parent.expression === current
+  );
+}
+
+function canonicalGovernedQueryFunctionDeclaration(checker, call, name) {
+  if (!ts.isCallExpression(call)) return null;
+  const symbol = resolvedSymbol(checker, call.expression);
+  return (
+    symbol?.declarations?.find(
+      (declaration) =>
+        ts.isFunctionDeclaration(declaration) &&
+        declaration.name?.text === name &&
+        relativePath(declaration.getSourceFile().fileName) ===
+          GOVERNED_QUERY_POLICY_PATH,
+    ) ?? null
+  );
+}
+
+function declarationFact(declaration) {
+  return declaration && declaration.name
+    ? {
+        name: declaration.name.text,
+        path: relativePath(declaration.getSourceFile().fileName),
+        line: lineOf(declaration.getSourceFile(), declaration),
+      }
     : null;
+}
+
+function producerForwardingContext(producerCall) {
+  let carrier = producerCall;
+  let parent = carrier.parent;
+  while (
+    parent &&
+    isTransparentExpressionWrapper(parent) &&
+    parent.expression === carrier
+  ) {
+    carrier = parent;
+    parent = carrier.parent;
+  }
+  if (
+    parent &&
+    ts.isSpreadAssignment(parent) &&
+    unwrapExpression(parent.expression) === producerCall &&
+    ts.isObjectLiteralExpression(parent.parent)
+  ) {
+    carrier = parent.parent;
+    parent = carrier.parent;
+  }
+  return { carrier, parent };
+}
+
+function firstArgumentForwardsProducer(call, carrier) {
+  if (!ts.isCallExpression(call) || call.arguments.length === 0) return false;
+  const argument = unwrapExpression(call.arguments[0]);
+  if (argument === carrier) return true;
+  return (
+    ts.isObjectLiteralExpression(argument) &&
+    argument.properties.some(
+      (property) =>
+        ts.isSpreadAssignment(property) &&
+        unwrapExpression(property.expression) === carrier,
+    )
+  );
+}
+
+function queryPolicyFact(checker, expression) {
+  const current = unwrapExpression(expression);
+  if (ts.isObjectLiteralExpression(current)) {
+    const kind = objectProperty(current, "kind");
+    const value = kind && ts.isPropertyAssignment(kind)
+      ? unwrapExpression(kind.initializer)
+      : null;
+    return {
+      kind: value && ts.isStringLiteralLike(value) ? value.text : null,
+      declaration: null,
+      sourceSha256: sourceSha256(current.getSourceFile(), current),
+    };
+  }
+  if (!ts.isCallExpression(current)) {
+    return { kind: null, declaration: null, sourceSha256: null };
+  }
+  const symbol = resolvedSymbol(checker, current.expression);
+  const declaration = symbol?.declarations?.find(
+    (candidate) =>
+      ts.isFunctionDeclaration(candidate) &&
+      Boolean(candidate.body) &&
+      relativePath(candidate.getSourceFile().fileName).startsWith(
+        DASHBOARD_SOURCE_PREFIX,
+      ),
+  );
+  if (!declaration?.body) {
+    return { kind: null, declaration: null, sourceSha256: null };
+  }
+  const kinds = new Set();
+  const visit = (node) => {
+    if (
+      ts.isReturnStatement(node) &&
+      enclosingFunction(node) === declaration &&
+      node.expression
+    ) {
+      const returned = unwrapExpression(node.expression);
+      if (ts.isObjectLiteralExpression(returned)) {
+        const kind = objectProperty(returned, "kind");
+        const value = kind && ts.isPropertyAssignment(kind)
+          ? unwrapExpression(kind.initializer)
+          : null;
+        if (value && ts.isStringLiteralLike(value)) kinds.add(value.text);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(declaration.body);
+  return {
+    kind: kinds.size === 1 ? [...kinds][0] : null,
+    declaration: declarationFact(declaration),
+    sourceSha256: sourceSha256(declaration.getSourceFile(), declaration),
+  };
+}
+
+function queryProducerConsumerSite(checker, producerCall, producerDeclaration, pathOf) {
+  const { carrier, parent } = producerForwardingContext(producerCall);
+  const directCall =
+    parent &&
+    ts.isCallExpression(parent) &&
+    firstArgumentForwardsProducer(parent, carrier)
+      ? parent
+      : null;
+  if (
+    directCall &&
+    canonicalGovernedQueryFunctionDeclaration(
+      checker,
+      directCall,
+      "governedQueryOptions",
+    )
+  ) {
+    const outerContext = producerForwardingContext(directCall);
+    const outerCall =
+      outerContext.parent &&
+      ts.isCallExpression(outerContext.parent) &&
+      firstArgumentForwardsProducer(outerContext.parent, outerContext.carrier)
+        ? outerContext.parent
+        : null;
+    const hookDeclaration = outerCall
+      ? canonicalGovernedQueryFunctionDeclaration(
+          checker,
+          outerCall,
+          "useGovernedQuery",
+        )
+      : null;
+    if (outerCall && hookDeclaration) {
+      const policy = queryPolicyFact(checker, directCall.arguments[1]);
+      return {
+        producerDeclaration,
+        path: pathOf(producerCall.getSourceFile()),
+        producerCallLine: lineOf(producerCall.getSourceFile(), producerCall),
+        line: lineOf(outerCall.getSourceFile(), outerCall),
+        route: "governed_wrapper",
+        sourceSha256: sourceSha256(outerCall.getSourceFile(), outerCall),
+        governedHook: declarationFact(hookDeclaration),
+        governedOptions: declarationFact(
+          canonicalGovernedQueryFunctionDeclaration(
+            checker,
+            directCall,
+            "governedQueryOptions",
+          ),
+        ),
+        policyKind: policy.kind,
+        policyDeclaration: policy.declaration,
+        policySourceSha256: policy.sourceSha256,
+        tanstackCallee: null,
+      };
+    }
+  }
+  const tanstackCallee = directCall
+    ? tanstackQueryCallee(checker, directCall.expression)
+    : null;
+  return {
+    producerDeclaration,
+    path: pathOf(producerCall.getSourceFile()),
+    producerCallLine: lineOf(producerCall.getSourceFile(), producerCall),
+    line: lineOf(
+      (directCall ?? producerCall).getSourceFile(),
+      directCall ?? producerCall,
+    ),
+    route: tanstackCallee ? "direct_tanstack" : "unclassified",
+    sourceSha256: sourceSha256(
+      (directCall ?? producerCall).getSourceFile(),
+      directCall ?? producerCall,
+    ),
+    governedHook: null,
+    governedOptions: null,
+    policyKind: null,
+    policyDeclaration: null,
+    policySourceSha256: null,
+    tanstackCallee,
+  };
 }
 
 function objectContainsSpreadAssignment(object) {
@@ -1967,19 +2282,25 @@ function optionsDeclarationFact(checker, options) {
   };
 }
 
-function enclosingOptionsDeclarationFact(node) {
+function enclosingOptionsDeclarationNode(node) {
   let current = node.parent;
   while (current) {
     if (ts.isFunctionDeclaration(current) && current.name) {
-      return {
-        name: current.name.text,
-        path: relativePath(current.getSourceFile().fileName),
-        line: lineOf(current.getSourceFile(), current),
-      };
+      return current;
     }
     current = current.parent;
   }
   return null;
+}
+
+function enclosingOptionsDeclarationFact(node) {
+  const declaration = enclosingOptionsDeclarationNode(node);
+  if (!declaration || !declaration.name) return null;
+  return {
+    name: declaration.name.text,
+    path: relativePath(declaration.getSourceFile().fileName),
+    line: lineOf(declaration.getSourceFile(), declaration),
+  };
 }
 
 function isDirectTanstackQueryOptionsObject(checker, object) {
@@ -2013,6 +2334,7 @@ function collectQueryCachePolicyFacts(sourceFiles, checker, pathOf) {
     .sort((left, right) => left.name.localeCompare(right.name));
   const constructions = [];
   const producers = [];
+  const producerDeclarationsBySymbol = new Map();
   for (const sourceFile of dashboardSources) {
     const visit = (node) => {
       if (ts.isCallExpression(node)) {
@@ -2050,22 +2372,115 @@ function collectQueryCachePolicyFacts(sourceFiles, checker, pathOf) {
         ts.isObjectLiteralExpression(node.parent) &&
         !objectContainsSpreadAssignment(node.parent) &&
         (isDirectTanstackQueryOptionsObject(checker, node.parent) ||
-          (ts.isReturnStatement(node.parent.parent) &&
-            queryKeyOwnerForObject(checker, node.parent, owners) !== null))
+          (isDirectlyReturnedObjectLiteral(node.parent) &&
+            queryKeyOwnerAnalysisForObject(checker, node.parent, owners)
+              .hasQueryKey))
       ) {
-        const owner = queryKeyOwnerForObject(checker, node.parent, owners);
-        producers.push({
+        const ownerAnalysis = queryKeyOwnerAnalysisForObject(
+          checker,
+          node.parent,
+          owners,
+        );
+        const ownerNames = [...ownerAnalysis.owners.keys()].sort((a, b) =>
+          a.localeCompare(b),
+        );
+        const optionsDeclarationNode = enclosingOptionsDeclarationNode(node);
+        const optionsDeclaration = enclosingOptionsDeclarationFact(node);
+        const returnedOptions = isDirectlyReturnedObjectLiteral(node.parent);
+        const queryOptionsFactory =
+          isDirectTanstackQueryOptionsObject(checker, node.parent) &&
+          ts.isCallExpression(node.parent.parent) &&
+          tanstackQueryCallee(checker, node.parent.parent.expression) ===
+            "queryOptions";
+        const producer = {
           path: pathOf(sourceFile),
           line: lineOf(sourceFile, node),
           sourceSha256: sourceSha256(sourceFile, node),
-          queryKeyOwner: owner?.name ?? null,
+          queryKeyOwner: ownerNames.length === 1 ? ownerNames[0] : null,
+          queryKeyOwners: ownerNames,
+          queryKeyOwnerResolution:
+            ownerNames.length === 0
+              ? "unresolved"
+              : ownerAnalysis.complete
+                ? "resolved"
+                : "partial",
           dtoContract: queryContract(checker, node.initializer),
-          optionsDeclaration: enclosingOptionsDeclarationFact(node),
-        });
+          optionsDeclaration,
+          consumerSites: [],
+        };
+        producers.push(producer);
+        if (
+          optionsDeclarationNode?.name &&
+          (returnedOptions || queryOptionsFactory)
+        ) {
+          const symbol = resolvedSymbol(checker, optionsDeclarationNode.name);
+          if (symbol) {
+            const declaration = declarationFact(optionsDeclarationNode);
+            const existing = producerDeclarationsBySymbol.get(symbol) ?? [];
+            if (
+              !existing.some(
+                (candidate) =>
+                  candidate.path === declaration.path &&
+                  candidate.name === declaration.name &&
+                  candidate.line === declaration.line,
+              )
+            ) {
+              producerDeclarationsBySymbol.set(symbol, [
+                ...existing,
+                declaration,
+              ]);
+            }
+          }
+        }
       }
       ts.forEachChild(node, visit);
     };
     visit(sourceFile);
+  }
+  const producerConsumers = new Map();
+  for (const sourceFile of dashboardSources) {
+    const visit = (node) => {
+      if (ts.isCallExpression(node)) {
+        const symbol = resolvedSymbol(checker, node.expression);
+        const declarations = symbol
+          ? producerDeclarationsBySymbol.get(symbol) ?? []
+          : [];
+        for (const producerDeclaration of declarations) {
+          const site = queryProducerConsumerSite(
+            checker,
+            node,
+            producerDeclaration,
+            pathOf,
+          );
+          const key = JSON.stringify([
+            producerDeclaration.path,
+            producerDeclaration.name,
+            producerDeclaration.line,
+          ]);
+          producerConsumers.set(key, [
+            ...(producerConsumers.get(key) ?? []),
+            site,
+          ]);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sourceFile);
+  }
+  for (const producer of producers) {
+    const declaration = producer.optionsDeclaration;
+    if (!declaration) continue;
+    const key = JSON.stringify([
+      declaration.path,
+      declaration.name,
+      declaration.line,
+    ]);
+    producer.consumerSites = (producerConsumers.get(key) ?? []).sort(
+      (left, right) =>
+        `${left.path}:${String(left.line).padStart(8, "0")}:${String(left.producerCallLine).padStart(8, "0")}`.localeCompare(
+          `${right.path}:${String(right.line).padStart(8, "0")}:${String(right.producerCallLine).padStart(8, "0")}`,
+        ),
+    );
   }
   const sortRows = (left, right) =>
     `${left.path}:${String(left.line).padStart(8, "0")}`.localeCompare(
@@ -2073,7 +2488,7 @@ function collectQueryCachePolicyFacts(sourceFiles, checker, pathOf) {
     );
   return {
     residual:
-      "direct construction-site declaration identity only; option-value semantics for referenced options are unestablished and no call is excluded, debt, or exempted on that basis",
+      "direct TanStack construction and named options-factory callsites only; indirect option-value aliases and other runtime value-flow remain not_established, and no call is excluded or exempted on that basis",
     queryKeyOwners: queryKeyOwnersRows,
     constructions: constructions.sort(sortRows),
     producers: producers.sort(sortRows),

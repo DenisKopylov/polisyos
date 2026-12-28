@@ -121,14 +121,24 @@ def test_ds10_authority_badge_partition_tracks_candidate_grade_surfaces() -> Non
     scan = checker._authority_presentation_scan()
 
     assert checker._badge_classification_errors(scan) == []
-    assert checker.AUTHORITY_PRESENTATION_COUNTS["badge_total"] == 172
-    assert checker.AUTHORITY_PRESENTATION_COUNTS["badge_benign"] == 107
-    assert checker.BENIGN_BADGE_CLASS_COUNTS == {
+    assert checker.DS18_AUTHORITY_PRESENTATION_COUNTS["badge_total"] == 172
+    assert checker.DS18_AUTHORITY_PRESENTATION_COUNTS["badge_benign"] == 107
+    assert checker.DS18_BENIGN_BADGE_CLASS_COUNTS == {
         "interaction_or_editor_state": 14,
         "transport_or_runtime_health": 22,
         "workflow_or_lifecycle_display_without_terminality_inference": 28,
         "layout_or_counts": 19,
         "opaque_metadata_or_taxonomy": 24,
+    }
+    assert checker.AUTHORITY_PRESENTATION_COUNTS["badge_total"] == 190
+    assert checker.AUTHORITY_PRESENTATION_COUNTS["badge_debt"] == 74
+    assert checker.AUTHORITY_PRESENTATION_COUNTS["badge_benign"] == 110
+    assert checker.BENIGN_BADGE_CLASS_COUNTS == {
+        "interaction_or_editor_state": 11,
+        "transport_or_runtime_health": 23,
+        "workflow_or_lifecycle_display_without_terminality_inference": 34,
+        "layout_or_counts": 15,
+        "opaque_metadata_or_taxonomy": 27,
     }
     assert (
         checker.DS10_ADDED_AUTHORITY_BADGE_CLASSIFICATIONS[
@@ -136,6 +146,107 @@ def test_ds10_authority_badge_partition_tracks_candidate_grade_surfaces() -> Non
         ]
         == "benign:transport_or_runtime_health"
     )
+
+
+def test_ds19_authority_badges_preserve_history_and_classify_new_sites() -> None:
+    """Keep DS18 immutable while binding current semantic classes in DS19."""
+    current = checker.FROZEN_AUTHORITY_BADGE_CLASSIFICATIONS
+    previous = checker.DS18_AUTHORITY_BADGE_CLASSIFICATIONS
+
+    assert len(previous) == 172
+    assert len(current) == 190
+    assert len(checker.DS19_REMOVED_AUTHORITY_BADGE_IDENTITIES) == 56
+    assert len(checker.DS19_ADDED_AUTHORITY_BADGE_CLASSIFICATIONS) == 74
+    assert set(checker.DS19_REMOVED_AUTHORITY_BADGE_IDENTITIES) == set(previous) - set(current)
+    assert set(checker.DS19_ADDED_AUTHORITY_BADGE_CLASSIFICATIONS) == set(current) - set(previous)
+    assert {
+        identity: classification
+        for identity, classification in previous.items()
+        if identity in current
+    } == {identity: current[identity] for identity in previous if identity in current}
+    assert Counter(checker.DS19_ADDED_AUTHORITY_BADGE_CLASSIFICATIONS.values()) == {
+        "benign:interaction_or_editor_state": 2,
+        "benign:layout_or_counts": 6,
+        "benign:opaque_metadata_or_taxonomy": 12,
+        "benign:transport_or_runtime_health": 9,
+        "benign:workflow_or_lifecycle_display_without_terminality_inference": 14,
+        "debt:badge-acquisition-boundary-status": 3,
+        "debt:badge-artifact-pipeline-decision-grade": 3,
+        "debt:badge-bureaucratic-legal-review": 1,
+        "debt:badge-candidate-declared-authority-purpose": 1,
+        "debt:badge-candidate-refusal-markers": 9,
+        "debt:badge-compound-decision-grade": 1,
+        "debt:badge-decision-confidence": 1,
+        "debt:badge-negative-certificate-blocker": 1,
+        "debt:badge-preflight-readiness": 1,
+        "debt:badge-projection-source-freshness": 1,
+        "debt:badge-public-anti-authority-role": 2,
+        "debt:badge-public-integrity-result": 4,
+        "debt:badge-public-packet-authority-framing": 1,
+        "debt:badge-run-deck-authority-summary": 1,
+        "debt:badge-threshold-unavailable": 1,
+    }
+    assert (
+        checker.DS19_ADDED_AUTHORITY_BADGE_CLASSIFICATIONS[
+            "1301e8de2764949159fedc1cdb4a6a13190670be6e11b8708fde70a37b486e0b"
+        ]
+        == "debt:badge-public-packet-authority-framing"
+    )
+    assert (
+        checker.DS19_ADDED_AUTHORITY_BADGE_CLASSIFICATIONS[
+            "822efa5d5585eeef6e7c7232ec22b94acf6bfa78f3805b63a6456066527655c7"
+        ]
+        == "debt:badge-public-integrity-result"
+    )
+
+
+def test_ds19_authority_props_preserve_history_and_rebind_current_identities() -> None:
+    """Rebind exact source identities while retaining all unchanged classifications."""
+    previous = checker.DS18_AUTHORITY_PROP_IDENTITY_CLASSIFICATIONS
+    current = checker.FROZEN_AUTHORITY_PROP_IDENTITY_CLASSIFICATIONS
+
+    assert len(previous) == 69
+    assert len(current) == 72
+    assert len(checker.DS19_REMOVED_AUTHORITY_PROP_IDENTITIES) == 10
+    assert len(checker.DS19_ADDED_AUTHORITY_PROP_IDENTITIES) == 13
+    assert set(checker.DS19_REMOVED_AUTHORITY_PROP_IDENTITIES) == set(previous) - set(current)
+    assert set(checker.DS19_ADDED_AUTHORITY_PROP_IDENTITIES) == set(current) - set(previous)
+    assert {identity: records for identity, records in previous.items() if identity in current} == {
+        identity: current[identity] for identity in previous if identity in current
+    }
+    assert Counter(
+        (record["descriptor_id"], record["role"])
+        for records in checker.DS19_ADDED_AUTHORITY_PROP_IDENTITIES.values()
+        for record in records
+    ) == {
+        ("prop-decision-grade-presentation", "component_declaration"): 1,
+        ("prop-decision-grade-presentation", "prop_declaration"): 1,
+        ("prop-decision-grade-presentation", "consumer"): 7,
+        ("prop-decision-card-confidence", "component_declaration"): 1,
+        ("prop-decision-card-verdict", "component_declaration"): 1,
+        ("prop-explainability-verdict", "component_declaration"): 1,
+        ("prop-review-presence-status", "component_declaration"): 1,
+        ("prop-review-presence-status", "prop_declaration"): 1,
+    }
+
+
+def test_ds19_decision_grade_prop_census_keeps_all_live_consumers() -> None:
+    """The decision-grade prop debt covers its declaration and every live consumer."""
+    specification = checker.AUTHORITY_PROP_CLASSIFICATIONS["prop-decision-grade-presentation"]
+    assert specification["component"] == "DecisionGradeBadge"
+    assert specification["classification"] == "debt"
+    assert specification["prop"] == "presentation"
+    assert specification["component_declaration_path"] == (
+        "apps/runtime-dashboard/src/shared/ui/compounds/DecisionGradeBadge.tsx"
+    )
+    assert Counter(specification["consumer_paths"]) == {
+        "apps/runtime-dashboard/src/features/runs/components/GovernanceComparison.tsx": 4,
+        "apps/runtime-dashboard/src/features/runs/routes/RunDetailLayout.tsx": 1,
+        "apps/runtime-dashboard/src/shared/ui/compounds/DecisionCard.tsx": 1,
+        "apps/runtime-dashboard/src/shared/ui/compounds/ExplainabilityCard.tsx": 1,
+    }
+    assert checker.AUTHORITY_PRESENTATION_COUNTS["prop_use_total"] == 37
+    assert checker.AUTHORITY_PRESENTATION_COUNTS["prop_use_debt"] == 18
 
 
 def test_ds15_authority_badges_bind_rendered_semantics_not_badge_markers() -> None:
@@ -698,6 +809,32 @@ class PersistenceConstructionCensusTests(unittest.TestCase):
             "storage_construction_scoped_owner_drift:",
         )
 
+        wrong_recovery_owner = copy.deepcopy(data)
+        recovery_row = next(
+            row
+            for row in wrong_recovery_owner["storage_construction_census"]["sites"]
+            if row.get("store_owner")
+            == "apps/runtime-dashboard/src/api/controlPreAdmissionRecovery.ts"
+        )
+        recovery_row["scoped_envelope_owner"] = checker.C17B_SCOPED_ENVELOPE_OWNER
+        corruptions["recovery-envelope-owner"] = (
+            wrong_recovery_owner,
+            "storage_construction_scoped_owner_drift:",
+        )
+
+        wrong_operation_identity_reason = copy.deepcopy(data)
+        operation_identity_row = next(
+            row
+            for row in wrong_operation_identity_reason["storage_construction_census"]["sites"]
+            if row.get("store_owner")
+            == "apps/runtime-dashboard/src/api/controlOperationIdentity.ts"
+        )
+        operation_identity_row["benign_reason"] = "ui_preference"
+        corruptions["operation-identity-reason"] = (
+            wrong_operation_identity_reason,
+            "storage_construction_benign_owner_drift:",
+        )
+
         factory_source = copy.deepcopy(data)
         factory_source["storage_construction_census"]["authority_factory_receipts"][0][
             "source_fingerprint"
@@ -787,9 +924,53 @@ class PersistenceConstructionCensusTests(unittest.TestCase):
 
         assert len(sites) == 36
         assert dict(Counter(row["classification"] for row in sites)) == {
-            "interaction_benign": 22,
-            "scoped_authority": 14,
+            "interaction_benign": 27,
+            "scoped_authority": 21,
         }
+        operation_identity_owner = "apps/runtime-dashboard/src/api/controlOperationIdentity.ts"
+        operation_identity_rows = [
+            row for row in sites if row["store_owner"] == operation_identity_owner
+        ]
+        assert len(operation_identity_rows) == 4
+        assert Counter(row["operation"] for row in operation_identity_rows) == {
+            "getItem": 2,
+            "setItem": 1,
+            "removeItem": 1,
+        }
+        assert all(
+            row["classification"] == "interaction_benign"
+            and row["benign_reason"] == "operation_retry_identity"
+            for row in operation_identity_rows
+        )
+        recovery_owner = "apps/runtime-dashboard/src/api/controlPreAdmissionRecovery.ts"
+        recovery_rows = [row for row in sites if row["store_owner"] == recovery_owner]
+        assert len(recovery_rows) == 4
+        assert Counter((row["path"], row["operation"]) for row in recovery_rows) == {
+            (recovery_owner, "get"): 2,
+            (recovery_owner, "put"): 1,
+            ("apps/runtime-dashboard/src/app/offline/db.ts", "createObjectStore"): 1,
+        }
+        assert all(
+            row["classification"] == "scoped_authority"
+            and row["scoped_envelope_owner"] == recovery_owner
+            and row["registered_codec_id"] == checker.C17B_REGISTERED_CODEC_BY_OWNER[recovery_owner]
+            for row in recovery_rows
+        )
+        rollout_owner = "apps/runtime-dashboard/src/features/runs/domain/rolloutChoice.ts"
+        rollout_rows = [row for row in sites if row["store_owner"] == rollout_owner]
+        assert len(rollout_rows) == 1
+        assert rollout_rows[0]["operation"] == "acquire"
+        assert rollout_rows[0]["classification"] == "scoped_authority"
+        assert rollout_rows[0]["scoped_envelope_owner"] == checker.C17B_SCOPED_ENVELOPE_OWNER
+        assert (
+            rollout_rows[0]["registered_codec_id"]
+            == checker.C17B_REGISTERED_CODEC_BY_OWNER[rollout_owner]
+        )
+        draft_owner = (
+            "apps/runtime-dashboard/src/features/composer/state/composerDraftRepository.ts"
+        )
+        draft_rows = [row for row in sites if row["store_owner"] == draft_owner]
+        assert len(draft_rows) == 7
         flag_rows = [
             row
             for row in sites
@@ -818,7 +999,7 @@ class PersistenceConstructionCensusTests(unittest.TestCase):
         assert "### Persistence construction census" in projection
         assert "authority flow `not_established`" in projection
         assert "Declared bounded residual:" in projection
-        assert projection.count("| `storage-site-") == 36
+        assert projection.count("| `storage-site-") == 48
         assert (
             data["storage_construction_census"]
             == checker.build_seed_register()["storage_construction_census"]
@@ -4475,10 +4656,10 @@ import type DS11TrustEquals = require("./trust-glyphs");
         badge = checker.AUTHORITY_BADGE_CLASSIFICATIONS
         prop = checker.AUTHORITY_PROP_IDENTITY_CLASSIFICATIONS
         prop_records = [record for records in prop.values() for record in records]
-        assert len(badge) == 172
-        assert len(set(badge)) == 172
-        assert len(prop_records) == 70
-        assert len(prop) == 69
+        assert len(badge) == 190
+        assert len(set(badge)) == 190
+        assert len(prop_records) == 73
+        assert len(prop) == 72
         shared = [records for records in prop.values() if len(records) == 2]
         assert [
             sorted(records, key=lambda record: record["descriptor_id"]) for records in shared
@@ -5580,10 +5761,13 @@ it("second", () => {
         ):
             spec.loader.exec_module(module)
         self.assertEqual(  # noqa: PT009
-            172, len(module.FROZEN_AUTHORITY_BADGE_CLASSIFICATIONS)
+            172, len(module.DS18_AUTHORITY_BADGE_CLASSIFICATIONS)
         )
         self.assertEqual(  # noqa: PT009
-            69, len(module.FROZEN_AUTHORITY_PROP_IDENTITY_CLASSIFICATIONS)
+            190, len(module.FROZEN_AUTHORITY_BADGE_CLASSIFICATIONS)
+        )
+        self.assertEqual(  # noqa: PT009
+            72, len(module.FROZEN_AUTHORITY_PROP_IDENTITY_CLASSIFICATIONS)
         )
 
     def test_c21d_retired_address_owners_are_absent_and_counts_are_complete(self) -> None:
@@ -5597,12 +5781,12 @@ it("second", () => {
                 "layout_or_counts": 19,
                 "opaque_metadata_or_taxonomy": 24,
             },
-            checker.BENIGN_BADGE_CLASS_COUNTS,
+            checker.DS18_BENIGN_BADGE_CLASS_COUNTS,
         )
-        self.assertEqual(107, sum(checker.BENIGN_BADGE_CLASS_COUNTS.values()))  # noqa: PT009
+        self.assertEqual(107, sum(checker.DS18_BENIGN_BADGE_CLASS_COUNTS.values()))  # noqa: PT009
         self.assertEqual(18, len(checker.AUTHORITY_PROP_CLASSIFICATIONS))  # noqa: PT009
         self.assertEqual(  # noqa: PT009
-            34,
+            37,
             sum(
                 len(specification["consumer_paths"])
                 for specification in checker.AUTHORITY_PROP_CLASSIFICATIONS.values()
@@ -5618,19 +5802,19 @@ it("second", () => {
         self.assertEqual(26, len(checker.AUTHORITY_BADGE_DEBT_SPECS))  # noqa: PT009
         for specification in checker.AUTHORITY_BADGE_DEBT_SPECS.values():
             self.assertNotIn("locations", specification)  # noqa: PT009
-        badge_values = checker.FROZEN_AUTHORITY_BADGE_CLASSIFICATIONS.values()
+        badge_values = checker.DS18_AUTHORITY_BADGE_CLASSIFICATIONS.values()
         self.assertEqual(59, sum(value.startswith("debt:") for value in badge_values))  # noqa: PT009
         prop_records = [
             record
             for records in checker.FROZEN_AUTHORITY_PROP_IDENTITY_CLASSIFICATIONS.values()
             for record in records
         ]
-        self.assertEqual(70, len(prop_records))  # noqa: PT009
+        self.assertEqual(73, len(prop_records))  # noqa: PT009
 
         raw_address_residuals = {
             "benign_or_count_anchors": 0
             if not hasattr(checker, "BENIGN_BADGE_CLASS_SPECS")
-            else sum(checker.BENIGN_BADGE_CLASS_COUNTS.values()),
+            else sum(checker.DS18_BENIGN_BADGE_CLASS_COUNTS.values()),
             "debt_group_bindings": sum(
                 len(specification.get("locations", ()))
                 for specification in checker.AUTHORITY_BADGE_DEBT_SPECS.values()
@@ -5646,17 +5830,17 @@ it("second", () => {
             {
                 "benign_or_count_anchors": (107, 0),
                 "debt_group_bindings": (59, 0),
-                "prop_addresses": (66, 0),
+                "prop_addresses": (73, 0),
             },
             {
                 "benign_or_count_anchors": (
-                    sum(checker.BENIGN_BADGE_CLASS_COUNTS.values()),
+                    sum(checker.DS18_BENIGN_BADGE_CLASS_COUNTS.values()),
                     raw_address_residuals["benign_or_count_anchors"],
                 ),
                 "debt_group_bindings": (
                     sum(
                         value.startswith("debt:")
-                        for value in checker.FROZEN_AUTHORITY_BADGE_CLASSIFICATIONS.values()
+                        for value in checker.DS18_AUTHORITY_BADGE_CLASSIFICATIONS.values()
                     ),
                     raw_address_residuals["debt_group_bindings"],
                 ),

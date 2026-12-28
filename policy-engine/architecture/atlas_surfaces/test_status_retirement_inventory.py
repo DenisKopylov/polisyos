@@ -124,6 +124,9 @@ class StatusRetirementInventoryTests(unittest.TestCase):
             in (source_receipt["selection"]["exclusion_rules"])
         )
         assert checker._validate_live_observations(inventory, scan) == []
+        assert not any(
+            "artifactStatus" in error for error in checker._validate_live_scan(inventory, scan)
+        )
         assert {
             key: checker._summary(inventory, debt)[key]
             for key in (
@@ -136,8 +139,8 @@ class StatusRetirementInventoryTests(unittest.TestCase):
         } == {
             "current_authored": 10,
             "ds1_rows": 47,
-            "live_status_definitions": 113,
-            "live_semantic_candidates": 31,
+            "live_status_definitions": 115,
+            "live_semantic_candidates": 32,
             "semantic_retirement_debt": 0,
         }
 

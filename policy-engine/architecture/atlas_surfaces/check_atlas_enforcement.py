@@ -1046,6 +1046,7 @@ C09A_AUTHZ_DECISION_PATHS: tuple[str, ...] = (
     "apps/runtime-dashboard/src/app/layout/Sidebar.tsx",
     "apps/runtime-dashboard/src/app/routes/WorkspaceBoundary.tsx",
 )
+C09A_AUTHZ_DECISION_HOOKS: frozenset[str] = frozenset({"useAuthzDecision", "useMaybeAuthz"})
 
 C09A_AUTHZ_DIRECT_SYNTAX_RESIDUAL = (
     "canonical inline calls and one-step local decision aliases, predicate aliases, "
@@ -1080,10 +1081,6 @@ _ISSUER_ERASURE_REASON = (
 _RUNTIME_NEGATIVE_REASON = (
     "The runtime negative deliberately models a JavaScript value after type erasure; "
     "the exact assertion is confined to rejection or novelty behavior."
-)
-_STATIC_OWNERSHIP_REASON = (
-    "Literal preservation serves the static primitive-ownership census only; "
-    "the table neither targets an authority brand nor reaches a presentation sink."
 )
 
 
@@ -1348,92 +1345,136 @@ AUTHORITY_ESCAPE_EXEMPTIONS: tuple[AuthorityEscapeExemption, ...] = (
         _RUNTIME_NEGATIVE_REASON,
     ),
     _escape(
-        "test-owner-foundation-families",
-        "packages/atlas-ui/tests/oneOwner.test.ts",
-        9,
-        29,
+        "test-decision-card-case-table-literal",
+        "apps/runtime-dashboard/src/shared/ui/compounds/DecisionCard.test.tsx",
+        132,
+        11,
         "as_assertion",
         "const",
-        "sha256:7c1fdd6eac1ab7b66321406e476a8b6ab46ffff61b745171a85f466d26388f35",
-        "team-design",
-        _STATIC_OWNERSHIP_REASON,
+        "sha256:6b9349171cf07f5b0fb2becb8a9f1e9241302cd12398bea0af95459e4dec18fb",
+        "DS5",
+        "The exact Vitest case table preserves recognized and novel decision-grade "
+        "literals; it does not create or cast an authority brand.",
     ),
     _escape(
-        "test-owner-form-families",
-        "packages/atlas-ui/tests/oneOwner.test.ts",
-        36,
-        23,
+        "trust-glyphs-private-issued-brand",
+        "apps/runtime-dashboard/src/shared/ui/trust-view/trust-glyphs.ts",
+        52,
+        18,
+        "as_assertion",
+        "TrustPresentation",
+        "sha256:8ea6730f1f699a694c9dd135a5e1c426e5d337c694339e35ac651ea13fc82ab8",
+        "DS11",
+        "Only the module's private unique-symbol issuer constructs this type, freezes "
+        "the object, records its identity, and returns unknown-safe display data.",
+    ),
+    _escape(
+        "trust-glyphs-private-brand-literal",
+        "apps/runtime-dashboard/src/shared/ui/trust-view/trust-glyphs.ts",
+        53,
+        31,
         "as_assertion",
         "const",
-        "sha256:edaa52d1586a646c932f38fe036624967d30ec66c54df87a35a54e6e2fbf0786",
-        "team-design",
-        _STATIC_OWNERSHIP_REASON,
+        "sha256:fea440c11b6f75203f44eeeb5ffef31c741307d55eaf62fcd24fd949499fdc9d",
+        "DS11",
+        "This literal assertion initializes the module-private unique-symbol property; "
+        "issuance still requires frozen object identity membership.",
     ),
     _escape(
-        "test-owner-overlay-families",
-        "packages/atlas-ui/tests/oneOwner.test.ts",
-        49,
-        26,
+        "trust-inspector-temporal-scope-display-record",
+        "apps/runtime-dashboard/src/shared/ui/trust-view/TrustInspector.tsx",
+        278,
+        17,
         "as_assertion",
-        "const",
-        "sha256:3292124b28dcd885824eab489a8c0be3862b2abeeaeb5e37b451477d01acfb26",
-        "team-design",
-        _STATIC_OWNERSHIP_REASON,
+        "Record<string, unknown>",
+        "sha256:0943f6fe9453d42f3dcbbb533c208f4bab0d643abdb8944f5e929d7960d41985",
+        "DS11",
+        "The object guard precedes this display-only temporal-scope read, and each "
+        "selected property must independently be a string.",
     ),
     _escape(
-        "test-owner-evidence-families",
-        "packages/atlas-ui/tests/oneOwner.test.ts",
-        77,
-        27,
+        "trust-view-projection-only-metadata-unknown",
+        "apps/runtime-dashboard/src/shared/ui/trust-view/TrustViewAuthority.test.tsx",
+        39,
+        28,
         "as_assertion",
-        "const",
-        "sha256:49d79202f7f2324f05e9574b0fd402b600dbbcee63df10b95d1632424ad8abb0",
-        "team-design",
-        _STATIC_OWNERSHIP_REASON,
+        "unknown",
+        "sha256:6e8174847b6e4ade421efa6bff02e75be3a3b9bb63ae9c73ae24e0e3ed3e8069",
+        "DS11",
+        _RUNTIME_NEGATIVE_REASON,
     ),
     _escape(
-        "test-owner-compound-families",
-        "packages/atlas-ui/tests/oneOwner.test.ts",
-        83,
-        27,
+        "trust-view-projection-only-metadata-record",
+        "apps/runtime-dashboard/src/shared/ui/trust-view/TrustViewAuthority.test.tsx",
+        39,
+        28,
         "as_assertion",
-        "const",
-        "sha256:7902d8d29a84ae1a92c94c4f61af15385d3e13049e545a05a9f5c4dcab060272",
-        "team-design",
-        _STATIC_OWNERSHIP_REASON,
+        "VerificationMetadata",
+        "sha256:7e9a14ce1169cdb9bdbe69e22f709ff7a82264457da3a36f732f8ab2831bb034",
+        "DS11",
+        _RUNTIME_NEGATIVE_REASON,
     ),
     _escape(
-        "test-owner-pattern-families",
-        "packages/atlas-ui/tests/oneOwner.test.ts",
-        89,
-        26,
-        "as_assertion",
-        "const",
-        "sha256:4c2be7bde77780431acb01c667fde81f37f24d4c1fba491137a9292e4e8fdb88",
-        "team-design",
-        _STATIC_OWNERSHIP_REASON,
+        "trust-view-forged-presentation-type-negative",
+        "apps/runtime-dashboard/src/shared/ui/trust-view/TrustViewAuthority.test.tsx",
+        65,
+        5,
+        "ts_expect_error",
+        "@ts-expect-error",
+        "sha256:19217a88af4e94a98a5f386e484508461853a4a4be3c0e9609c3bdb6fd2547cf",
+        "DS11",
+        _RUNTIME_NEGATIVE_REASON,
     ),
     _escape(
-        "story-meta-framework-conformance",
-        "apps/runtime-dashboard/src/shared/ui/evidence/EvidencePrimitives.stories.tsx",
-        163,
-        14,
-        "satisfies",
-        "Meta",
-        "sha256:0122b0001de5923a754c73c515d92a65d568632c717db250b70f3f7ab867cba5",
-        "team-design",
-        "Storybook metadata conformance is unrelated to authority and the target "
-        "resolves to no private brand; framework types expose intentional unknown slots.",
+        "trust-glyphs-unissued-type-negative",
+        "apps/runtime-dashboard/src/shared/ui/trust-view/trust-glyphs.test.ts",
+        152,
+        5,
+        "ts_expect_error",
+        "@ts-expect-error",
+        "sha256:588c662d8264f561a6b450ddf5b76539b4505f605da0fca7e788ba817ac571cd",
+        "DS11",
+        _RUNTIME_NEGATIVE_REASON,
     ),
 )
-AUTHORITY_PATH_EXPECTED_COUNT = 17
+AUTHORITY_PATH_EXPECTED_PATHS = frozenset(
+    {
+        "apps/runtime-dashboard/src/shared/ui/compounds/DecisionCard.test.tsx",
+        "apps/runtime-dashboard/src/shared/ui/compounds/DecisionCard.tsx",
+        "apps/runtime-dashboard/src/shared/ui/evidence/EvidencePrimitives.stories.tsx",
+        "apps/runtime-dashboard/src/shared/ui/evidence/fixtureOnlyAuthority.compile.test.tsx",
+        "apps/runtime-dashboard/src/shared/ui/OperatorDiagnosticPanel.tsx",
+        "apps/runtime-dashboard/src/shared/ui/ProvenanceStrip.tsx",
+        "apps/runtime-dashboard/src/shared/ui/trust-view/DisputeBadge.a11y.test.tsx",
+        "apps/runtime-dashboard/src/shared/ui/trust-view/DisputeBadge.tsx",
+        "apps/runtime-dashboard/src/shared/ui/trust-view/index.ts",
+        "apps/runtime-dashboard/src/shared/ui/trust-view/trust-glyphs.test.ts",
+        "apps/runtime-dashboard/src/shared/ui/trust-view/trust-glyphs.ts",
+        "apps/runtime-dashboard/src/shared/ui/trust-view/TrustInspector.tsx",
+        "apps/runtime-dashboard/src/shared/ui/trust-view/TrustMetadata.tsx",
+        "apps/runtime-dashboard/src/shared/ui/trust-view/TrustViewAuthority.test.tsx",
+        "apps/runtime-dashboard/src/shared/ui/trust-view/TrustViewBadge.tsx",
+        "apps/runtime-dashboard/src/shared/ui/trust-view/VerificationStatus.a11y.test.tsx",
+        "apps/runtime-dashboard/src/shared/ui/trust-view/VerificationStatus.tsx",
+        "packages/atlas-ui/src/index.ts",
+        "packages/atlas-ui/src/primitives/AuthorityBadge.tsx",
+        "packages/atlas-ui/src/primitives/EnvelopeChip.tsx",
+        "packages/atlas-ui/src/primitives/EvidenceLink.tsx",
+        "packages/atlas-ui/src/primitives/evidenceTypes.ts",
+        "packages/atlas-ui/tests/AuthorityBadge.test.tsx",
+        "packages/atlas-ui/tests/EnvelopeChip.test.tsx",
+        "packages/atlas-ui/tests/EvidenceLink.test.tsx",
+        "packages/atlas-ui/tests/evidencePrimitives.a11y.test.tsx",
+    }
+)
 CAPABILITY_DISCOVERY_OWNER_PATH = "apps/runtime-dashboard/src/api/hooks/useCapabilities.ts"
 CAPABILITY_DISCOVERY_ISSUER_CALLS = 5
 QUERY_CACHE_POLICY_TARGET_PATH = "apps/runtime-dashboard/src/api/governedQueryPolicy.ts"
 QUERY_CACHE_POLICY_DENOMINATORS = {
-    "query_key_owners": 43,
-    "constructions": 66,
-    "producers": 42,
+    "query_key_owners": 57,
+    "constructions": 82,
+    "producers": 60,
+    "producer_consumer_sites": 79,
 }
 QUERY_CACHE_POLICY_GOVERNED_CONSTRUCTION = {
     "path": QUERY_CACHE_POLICY_TARGET_PATH,
@@ -1441,33 +1482,159 @@ QUERY_CACHE_POLICY_GOVERNED_CONSTRUCTION = {
     "options_declaration": None,
     "options_resolution": "referenced",
 }
-QUERY_CACHE_POLICY_GOVERNED_PRODUCER = {
-    "path": "apps/runtime-dashboard/src/features/runs/api/useDepthNCycleBoardProjection.ts",
-    "query_key_owner": "governedProjection",
-    "options_declaration": {
-        "name": "depthNCycleBoardProjectionQueryOptions",
-        "path": "apps/runtime-dashboard/src/features/runs/api/useDepthNCycleBoardProjection.ts",
-    },
-}
+
+
+def _governed_query_producer_target(
+    path: str,
+    declaration_name: str,
+    *,
+    owner: str | None,
+    owners: list[str],
+    owner_resolution: str,
+    policy_declaration_name: str | None,
+) -> dict[str, Any]:
+    """Bind one reviewed options producer to its verified cache-policy consumer."""
+    return {
+        "path": path,
+        "query_key_owner": owner,
+        "query_key_owners": owners,
+        "query_key_owner_resolution": owner_resolution,
+        "options_declaration": {"name": declaration_name, "path": path},
+        "consumer_sites": [
+            {
+                "route": "governed_wrapper",
+                "governed_hook": {
+                    "name": "useGovernedQuery",
+                    "path": QUERY_CACHE_POLICY_TARGET_PATH,
+                },
+                "governed_options": {
+                    "name": "governedQueryOptions",
+                    "path": QUERY_CACHE_POLICY_TARGET_PATH,
+                },
+                "policy_kind": "never_cache_authority",
+                "policy_declaration": (
+                    {
+                        "name": policy_declaration_name,
+                        "path": path,
+                    }
+                    if policy_declaration_name
+                    else None
+                ),
+            }
+        ],
+    }
+
+
+QUERY_CACHE_POLICY_GOVERNED_PRODUCER = _governed_query_producer_target(
+    "apps/runtime-dashboard/src/features/runs/api/useDepthNCycleBoardProjection.ts",
+    "depthNCycleBoardHeroProjectionQueryOptions",
+    owner="cycleBoardProjection",
+    owners=["cycleBoardProjection"],
+    owner_resolution="resolved",
+    policy_declaration_name="depthNCycleBoardHeroProjectionQueryPolicy",
+)
+QUERY_CACHE_POLICY_GOVERNED_PRODUCER_RUN_MODEL_INPUT = _governed_query_producer_target(
+    "apps/runtime-dashboard/src/api/hooks/useRunDetails.ts",
+    "runModelInputInventoryPageQueryOptions",
+    owner=None,
+    owners=["run", "runModelInputInventoryPage"],
+    owner_resolution="partial",
+    policy_declaration_name=None,
+)
+QUERY_CACHE_POLICY_GOVERNED_PRODUCER_ACQUISITION_GROWTH = _governed_query_producer_target(
+    "apps/runtime-dashboard/src/features/runs/api/useAcquisitionRoutes.ts",
+    "acquisitionGrowthQueryOptions",
+    owner="acquisitionGrowth",
+    owners=["acquisitionGrowth"],
+    owner_resolution="resolved",
+    policy_declaration_name="acquisitionAuthorityQueryPolicy",
+)
+QUERY_CACHE_POLICY_GOVERNED_PRODUCER_ACQUISITION_ROUTES = _governed_query_producer_target(
+    "apps/runtime-dashboard/src/features/runs/api/useAcquisitionRoutes.ts",
+    "acquisitionRoutesQueryOptions",
+    owner="runAcquisitionRoutes",
+    owners=["runAcquisitionRoutes"],
+    owner_resolution="resolved",
+    policy_declaration_name="acquisitionAuthorityQueryPolicy",
+)
+QUERY_CACHE_POLICY_GOVERNED_PRODUCER_ACQUISITION_ROUTE = _governed_query_producer_target(
+    "apps/runtime-dashboard/src/features/runs/api/useAcquisitionRoutes.ts",
+    "acquisitionRouteQueryOptions",
+    owner="runAcquisitionRoute",
+    owners=["runAcquisitionRoute"],
+    owner_resolution="resolved",
+    policy_declaration_name="acquisitionAuthorityQueryPolicy",
+)
+QUERY_CACHE_POLICY_GOVERNED_PRODUCER_CASE_INSPECTION = _governed_query_producer_target(
+    "apps/runtime-dashboard/src/features/runs/api/useCaseInspection.ts",
+    "caseInspectionQueryOptions",
+    owner=None,
+    owners=[],
+    owner_resolution="unresolved",
+    policy_declaration_name="caseInspectionQueryPolicy",
+)
+QUERY_CACHE_POLICY_GOVERNED_PRODUCER_CONFIDENCE_LEDGER = _governed_query_producer_target(
+    "apps/runtime-dashboard/src/features/runs/api/useConfidenceLedgerRiskSpend.ts",
+    "confidenceLedgerRiskSpendQueryOptions",
+    owner=None,
+    owners=[],
+    owner_resolution="unresolved",
+    policy_declaration_name="confidenceLedgerRiskSpendQueryPolicy",
+)
+QUERY_CACHE_POLICY_GOVERNED_PRODUCER_EPOCH_STALENESS = _governed_query_producer_target(
+    "apps/runtime-dashboard/src/features/runs/api/useEpochStaleness.ts",
+    "epochStalenessQueryOptions",
+    owner=None,
+    owners=[],
+    owner_resolution="unresolved",
+    policy_declaration_name=None,
+)
+QUERY_CACHE_POLICY_GOVERNED_PRODUCER_RUN_PAPER = _governed_query_producer_target(
+    "apps/runtime-dashboard/src/features/runs/api/useRunPaper.ts",
+    "runPaperQueryOptions",
+    owner="runPaper",
+    owners=["runPaper"],
+    owner_resolution="resolved",
+    policy_declaration_name="runPaperQueryPolicy",
+)
+QUERY_CACHE_POLICY_GOVERNED_PRODUCERS = (
+    QUERY_CACHE_POLICY_GOVERNED_PRODUCER,
+    QUERY_CACHE_POLICY_GOVERNED_PRODUCER_RUN_MODEL_INPUT,
+    QUERY_CACHE_POLICY_GOVERNED_PRODUCER_ACQUISITION_GROWTH,
+    QUERY_CACHE_POLICY_GOVERNED_PRODUCER_ACQUISITION_ROUTES,
+    QUERY_CACHE_POLICY_GOVERNED_PRODUCER_ACQUISITION_ROUTE,
+    QUERY_CACHE_POLICY_GOVERNED_PRODUCER_CASE_INSPECTION,
+    QUERY_CACHE_POLICY_GOVERNED_PRODUCER_CONFIDENCE_LEDGER,
+    QUERY_CACHE_POLICY_GOVERNED_PRODUCER_EPOCH_STALENESS,
+    QUERY_CACHE_POLICY_GOVERNED_PRODUCER_RUN_PAPER,
+)
 COMPOSER_DRAFT_DB_PATH = "apps/runtime-dashboard/src/app/offline/composerDraftDb.ts"
+OFFLINE_DATABASE_PATH = "apps/runtime-dashboard/src/app/offline/db.ts"
+CONTROL_PRE_ADMISSION_RECOVERY_PATH = OFFLINE_DATABASE_PATH
+CONTROL_PRE_ADMISSION_RECOVERY_STORE_NAME = "control-pre-admission-recovery"
 COMPOSER_DRAFT_ADAPTER_PATH = (
     "apps/runtime-dashboard/src/features/composer/state/composerDraftRepository.ts"
 )
-OFFLINE_QUEUE_PRODUCTION_SOURCE_COUNT = 588
+OFFLINE_QUEUE_PRODUCTION_SOURCE_COUNT = 743
 COMPOSER_DRAFT_DB_BINDINGS = [
+    "ComposerDraftStorageDecision",
     "deleteComposerDraftRecord",
     "loadComposerDraftRecord",
+    "loadComposerDraftRecordsForScope",
     "saveComposerDraftRecord",
+    "updateComposerDraftRecord",
 ]
 AUTHORITY_GOVERNANCE_OBJECTS = (
     "EVIDENCE_FAMILIES",
     "EXPECTED_RUNTIME_EXPORTS",
 )
 AUTHORITY_ISSUER_MODULES = {
+    "apps/runtime-dashboard/src/shared/ui/trust-view/trust-glyphs.ts",
     "packages/atlas-ui/src/primitives/AuthorityBadge.tsx",
     "packages/atlas-ui/src/primitives/evidenceTypes.ts",
 }
 AUTHORITY_ISSUER_BRANDS = {
+    "trustPresentationBrand": "apps/runtime-dashboard/src/shared/ui/trust-view/trust-glyphs.ts",
     "authorityPresentationBrand": "packages/atlas-ui/src/primitives/AuthorityBadge.tsx",
     "fixtureProvenanceBrand": "packages/atlas-ui/src/primitives/evidenceTypes.ts",
     "governedAuthorityPurposeBrand": "packages/atlas-ui/src/primitives/evidenceTypes.ts",
@@ -1600,6 +1767,31 @@ AUTHORITY_ISSUER_FACTORIES: dict[str, dict[str, Any]] = {
         "returns": [{"presentation": None, "source": None, "tone": None}],
         "placements": ["top_level"],
     },
+    "issueTrustPresentation": {
+        "path": "apps/runtime-dashboard/src/shared/ui/trust-view/trust-glyphs.ts",
+        "brand": "trustPresentationBrand",
+        "parameters": [
+            {
+                "name": "metadata",
+                "type": "unknown",
+                "generated": False,
+                "generatedPaths": [],
+                "broadString": False,
+                "optional": False,
+                "rest": False,
+            }
+        ],
+        "returns": [],
+        "calls": [
+            {
+                "presentation": None,
+                "source": None,
+                "tone": None,
+                "directReturn": False,
+                "placement": None,
+            }
+        ],
+    },
 }
 AUTHORITY_PRIVATE_CONSTRUCTORS = {
     "createPresentation": {
@@ -1650,6 +1842,24 @@ AUTHORITY_ISSUANCE_STORES = {
             "function": "governedAuthorityPurposePresentation",
             "method": "get",
             "argumentParameter": "purpose",
+        },
+    },
+    "issuedTrustPresentationData": {
+        "kind": "WeakMap",
+        "write": {"function": "issueTrustPresentation", "method": "set"},
+        "read": {
+            "function": "presentTrustPresentation",
+            "method": "get",
+            "argumentParameter": "value",
+        },
+    },
+    "issuedTrustPresentations": {
+        "kind": "WeakSet",
+        "write": {"function": "issueTrustPresentation", "method": "add"},
+        "read": {
+            "function": "isIssuedTrustPresentation",
+            "method": "has",
+            "argumentParameter": "value",
         },
     },
 }
@@ -2288,6 +2498,42 @@ def _capability_discovery_errors(
     return sorted(set(errors))
 
 
+def _query_cache_policy_producer_identity(row: Mapping[str, Any]) -> dict[str, Any]:
+    """Build the query producer identity used by source-bound target checks."""
+    identity = {
+        "path": row["path"],
+        "query_key_owner": row["queryKeyOwner"],
+        "query_key_owners": row["queryKeyOwners"],
+        "query_key_owner_resolution": row["queryKeyOwnerResolution"],
+        "options_declaration": row["optionsDeclaration"],
+        "consumer_sites": [
+            {
+                "path": site["path"],
+                "line": site["line"],
+                "producer_call_line": site["producerCallLine"],
+                "route": site["route"],
+                "source_sha256": site["sourceSha256"],
+                "governed_hook": site["governedHook"],
+                "governed_options": site["governedOptions"],
+                "policy_kind": site["policyKind"],
+                "policy_declaration": site["policyDeclaration"],
+                "policy_source_sha256": site["policySourceSha256"],
+                "tanstack_callee": site["tanstackCallee"],
+            }
+            for site in row["consumerSites"]
+        ],
+    }
+    return identity
+
+
+def _query_cache_policy_is_governed_producer(row: Mapping[str, Any]) -> bool:
+    identity = _query_cache_policy_producer_identity(row)
+    return any(
+        _query_cache_policy_identity_matches(identity, target)
+        for target in QUERY_CACHE_POLICY_GOVERNED_PRODUCERS
+    )
+
+
 def _query_cache_policy_register_from_scan(scan: Mapping[str, Any]) -> dict[str, Any]:
     """Derive the C12a source-bound register from direct local AST facts."""
     facts = scan["queryCachePolicyFacts"]
@@ -2320,43 +2566,25 @@ def _query_cache_policy_register_from_scan(scan: Mapping[str, Any]) -> dict[str,
             "line": row["line"],
             "source_sha256": row["sourceSha256"],
             "query_key_owner": row["queryKeyOwner"],
+            "query_key_owners": row["queryKeyOwners"],
+            "query_key_owner_resolution": row["queryKeyOwnerResolution"],
+            "consumer_sites": _query_cache_policy_producer_identity(row)["consumer_sites"],
             "dto_contract": row["dtoContract"],
             "required_owner_field": "as_of",
             "owner_slice": "DS5",
             "capability_state": (
                 "governed_migration_target"
-                if _query_cache_policy_identity_matches(
-                    {
-                        "path": row["path"],
-                        "query_key_owner": row["queryKeyOwner"],
-                        "options_declaration": row["optionsDeclaration"],
-                    },
-                    QUERY_CACHE_POLICY_GOVERNED_PRODUCER,
-                )
+                if _query_cache_policy_is_governed_producer(row)
                 else "source_bound_debt"
             ),
             "closure_signal": (
                 "C11a-C11b-R1 typed cache-posture consumer"
-                if _query_cache_policy_identity_matches(
-                    {
-                        "path": row["path"],
-                        "query_key_owner": row["queryKeyOwner"],
-                        "options_declaration": row["optionsDeclaration"],
-                    },
-                    QUERY_CACHE_POLICY_GOVERNED_PRODUCER,
-                )
+                if _query_cache_policy_is_governed_producer(row)
                 else "C12b-R1 independently proves an operational policy contract"
             ),
             "classification": (
                 "governed_wrapper"
-                if _query_cache_policy_identity_matches(
-                    {
-                        "path": row["path"],
-                        "query_key_owner": row["queryKeyOwner"],
-                        "options_declaration": row["optionsDeclaration"],
-                    },
-                    QUERY_CACHE_POLICY_GOVERNED_PRODUCER,
-                )
+                if _query_cache_policy_is_governed_producer(row)
                 else "legacy_direct_debt"
             ),
         }
@@ -2364,7 +2592,7 @@ def _query_cache_policy_register_from_scan(scan: Mapping[str, Any]) -> dict[str,
     ]
     return {
         "$schema": "./query-cache-policy-register.schema.json",
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "register_id": "atlas-ds5-query-cache-policy",
         "authority": {
             "authoritative_for": [
@@ -2394,6 +2622,15 @@ def _query_cache_policy_identity_matches(
     """Return whether one direct-site row is the immutable governed target."""
 
     def matches(value: object, expected: object) -> bool:
+        if isinstance(expected, list):
+            return (
+                isinstance(value, list)
+                and len(value) == len(expected)
+                and all(
+                    matches(actual_item, expected_item)
+                    for actual_item, expected_item in zip(value, expected, strict=True)
+                )
+            )
         if isinstance(expected, Mapping):
             return isinstance(value, Mapping) and all(
                 key in value and matches(value[key], nested_expected)
@@ -2408,19 +2645,33 @@ def _query_cache_policy_target_identity_errors(
     rows: Sequence[Mapping[str, Any]],
     *,
     identity_rows: Sequence[Mapping[str, Any]],
-    target: Mapping[str, Any],
+    target: Mapping[str, Any] | Sequence[Mapping[str, Any]],
     label: str,
     expected_debt: int,
 ) -> list[str]:
-    """Require exactly one source-bound governed row and all other rows as debt."""
-    at_target_path = [row for row in identity_rows if row.get("path") == target["path"]]
-    exact = [row for row in identity_rows if _query_cache_policy_identity_matches(row, target)]
+    """Require each fixed governed identity and all remaining rows as debt."""
+    targets = [target] if isinstance(target, Mapping) else list(target)
     governed = [row for row in rows if row.get("classification") == "governed_wrapper"]
     debt = [row for row in rows if row.get("classification") == "legacy_direct_debt"]
     errors: list[str] = []
-    if len(at_target_path) != 1 or len(exact) != 1:
+    if any(
+        sum(
+            _query_cache_policy_identity_matches(
+                row,
+                {
+                    "path": expected_target["path"],
+                    "options_declaration": expected_target["options_declaration"],
+                },
+            )
+            for row in identity_rows
+        )
+        != 1
+        or sum(_query_cache_policy_identity_matches(row, expected_target) for row in identity_rows)
+        != 1
+        for expected_target in targets
+    ):
         errors.append(f"query_cache_policy_{label}_target_identity_drift")
-    if len(governed) != 1 or len(debt) != expected_debt:
+    if len(governed) != len(targets) or len(debt) != expected_debt:
         errors.append(
             f"query_cache_policy_{label}_classification_cardinality:"
             f"governed={len(governed)}:debt={len(debt)}"
@@ -2450,15 +2701,18 @@ def _query_cache_policy_errors(
     )
     if enforce_denominator:
         for key, expected_count in QUERY_CACHE_POLICY_DENOMINATORS.items():
-            actual_count = len(
-                expected[
-                    {
-                        "query_key_owners": "query_key_owners",
-                        "constructions": "constructions",
-                        "producers": "producers",
-                    }[key]
-                ]
-            )
+            if key == "producer_consumer_sites":
+                actual_count = sum(len(row["consumer_sites"]) for row in expected["producers"])
+            else:
+                actual_count = len(
+                    expected[
+                        {
+                            "query_key_owners": "query_key_owners",
+                            "constructions": "constructions",
+                            "producers": "producers",
+                        }[key]
+                    ]
+                )
             if actual_count != expected_count:
                 errors.append(
                     "query_cache_policy_denominator_drift:"
@@ -2484,7 +2738,7 @@ def _query_cache_policy_errors(
             ],
             target=QUERY_CACHE_POLICY_GOVERNED_CONSTRUCTION,
             label="construction",
-            expected_debt=65,
+            expected_debt=81,
         )
     )
     errors.extend(
@@ -2492,15 +2746,13 @@ def _query_cache_policy_errors(
             expected["producers"],
             identity_rows=[
                 {
-                    "path": row["path"],
-                    "query_key_owner": row["queryKeyOwner"],
-                    "options_declaration": row["optionsDeclaration"],
+                    **_query_cache_policy_producer_identity(row),
                 }
                 for row in facts["producers"]
             ],
-            target=QUERY_CACHE_POLICY_GOVERNED_PRODUCER,
+            target=QUERY_CACHE_POLICY_GOVERNED_PRODUCERS,
             label="producer",
-            expected_debt=41,
+            expected_debt=51,
         )
     )
     return sorted(set(errors))
@@ -2629,7 +2881,7 @@ def _persistence_construction_errors(
 
 
 def _offline_queue_errors(scan: Mapping[str, Any], *, enforce_denominator: bool) -> list[str]:
-    """Reject any durable authority-action replay while retaining composer drafts."""
+    """Reject durable authority replay and bind scoped pre-admission recovery state."""
     facts = scan.get("offlineQueueFacts")
     if not isinstance(facts, Mapping):
         return ["offline_queue_facts_missing"]
@@ -2638,6 +2890,7 @@ def _offline_queue_errors(scan: Mapping[str, Any], *, enforce_denominator: bool)
         "composerDbImports",
         "mutationStores",
         "optimisticAuthorityProjections",
+        "recoveryStores",
         "replayDeclarations",
     )
     if any(not isinstance(facts.get(table), list) for table in required_tables):
@@ -2649,6 +2902,14 @@ def _offline_queue_errors(scan: Mapping[str, Any], *, enforce_denominator: bool)
         and facts.get("productionFiles") != OFFLINE_QUEUE_PRODUCTION_SOURCE_COUNT
     ):
         errors.append("offline_queue_production_source_denominator_drift")
+    expected_recovery_store = [
+        {
+            "path": CONTROL_PRE_ADMISSION_RECOVERY_PATH,
+            "storeName": CONTROL_PRE_ADMISSION_RECOVERY_STORE_NAME,
+        }
+    ]
+    if facts["recoveryStores"] != expected_recovery_store:
+        errors.append("offline_queue_recovery_store_drift")
     for table, prefix in (
         ("authorityActionKinds", "offline_queue_authority_action_kind"),
         ("mutationStores", "offline_queue_mutation_store"),
@@ -2750,16 +3011,18 @@ def _authority_issuer_errors(scan: Mapping[str, Any]) -> list[str]:
                 )
         if row.get("issuedReturns") != expected["returns"]:
             errors.append(f"authority_issuer_factory_return_drift:{name}")
-        expected_calls = [
-            {
-                **return_fact,
-                "directReturn": True,
-                "placement": placement,
-            }
-            for return_fact, placement in zip(
-                expected["returns"], expected["placements"], strict=True
-            )
-        ]
+        expected_calls = expected.get("calls")
+        if expected_calls is None:
+            expected_calls = [
+                {
+                    **return_fact,
+                    "directReturn": True,
+                    "placement": placement,
+                }
+                for return_fact, placement in zip(
+                    expected["returns"], expected["placements"], strict=True
+                )
+            ]
         if row.get("issuanceCalls") != expected_calls or row.get("returnStatements") != len(
             expected_calls
         ):
@@ -2983,7 +3246,10 @@ def _authz_default_allow_errors(scan: Mapping[str, Any]) -> list[str]:
         if isinstance(row, Mapping)
     }
     for path in C09A_AUTHZ_DECISION_PATHS:
-        if (path, "useAuthzDecision") not in live_hooks:
+        if not any(
+            candidate_path == path and hook in C09A_AUTHZ_DECISION_HOOKS
+            for candidate_path, hook in live_hooks
+        ):
             errors.append(f"authz_decision_api_missing:{path}")
 
     live = Counter(
@@ -3047,10 +3313,13 @@ def _authority_escape_errors(
     }
     if len(path_names) != len(paths):
         errors.append("authority_escape_path_census_duplicate_or_invalid")
-    if enforce_denominator and len(path_names) != AUTHORITY_PATH_EXPECTED_COUNT:
+    if enforce_denominator and path_names != AUTHORITY_PATH_EXPECTED_PATHS:
+        missing = sorted(AUTHORITY_PATH_EXPECTED_PATHS - path_names)
+        unexpected = sorted(path_names - AUTHORITY_PATH_EXPECTED_PATHS)
         errors.append(
-            "authority_escape_path_denominator_drift:"
-            f"expected={AUTHORITY_PATH_EXPECTED_COUNT}:actual={len(path_names)}"
+            "authority_escape_path_census_drift:"
+            f"expected={len(AUTHORITY_PATH_EXPECTED_PATHS)}:actual={len(path_names)}:"
+            f"missing={','.join(missing)}:unexpected={','.join(unexpected)}"
         )
 
     allowed_constructs = {

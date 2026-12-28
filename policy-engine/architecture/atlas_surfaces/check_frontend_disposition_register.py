@@ -4791,7 +4791,7 @@ AUTHORITY_PROP_CLASSIFICATIONS: dict[str, dict[str, Any]] = {
         "classification": "debt",
         "component": "DecisionGradeBadge",
         ("component_declaration_path"): (
-            "apps/runtime-dashboard/src/features/runs/components/GovernanceComparison.tsx"
+            "apps/runtime-dashboard/src/shared/ui/compounds/DecisionGradeBadge.tsx"
         ),
         "prop": "presentation",
         "consumer_paths": [
@@ -4799,6 +4799,9 @@ AUTHORITY_PROP_CLASSIFICATIONS: dict[str, dict[str, Any]] = {
             "apps/runtime-dashboard/src/features/runs/components/GovernanceComparison.tsx",
             "apps/runtime-dashboard/src/features/runs/components/GovernanceComparison.tsx",
             "apps/runtime-dashboard/src/features/runs/components/GovernanceComparison.tsx",
+            "apps/runtime-dashboard/src/features/runs/routes/RunDetailLayout.tsx",
+            "apps/runtime-dashboard/src/shared/ui/compounds/DecisionCard.tsx",
+            "apps/runtime-dashboard/src/shared/ui/compounds/ExplainabilityCard.tsx",
         ],
         "owner_slice": "DS5",
         "capability_states": ["bridge_missing", "surface_missing"],
@@ -5474,16 +5477,16 @@ AUTHORITY_PRESENTATION_COUNTS = {
     "prop_branded": 4,
     "prop_debt": 9,
     "prop_benign": 5,
-    "prop_use_total": 34,
+    "prop_use_total": 37,
     "prop_use_branded": 11,
-    "prop_use_debt": 15,
+    "prop_use_debt": 18,
     "prop_use_benign": 8,
 }
 AUTHORITY_BADGE_PARTITION_SHA256 = (
     "sha256:6b4bb4eb26fc363b7bff448811539c2a32b229e30d4280efc9951bceac2fdae0"
 )
 AUTHORITY_PROP_PARTITION_SHA256 = (
-    "sha256:d41e26792102015380983470c5a4d91e57cd86ecd7e95b0cc61fc7798d2bd55f"
+    "sha256:18018912f68020c528e7e1bcaacedf07857813ed2ab222aae16cc0199e34b934"
 )
 
 
@@ -5532,7 +5535,7 @@ def _badge_classification_errors(
     scan: Mapping[str, Any],
     classifications: Mapping[str, str] | None = None,
 ) -> list[str]:
-    """Validate the exact 172-site Badge partition as a finite set property."""
+    """Validate the exact 190-site Badge partition as a finite set property."""
     errors: list[str] = []
     sites = scan.get("badgeSites", [])
     if not isinstance(sites, list):
@@ -7305,6 +7308,130 @@ FROZEN_AUTHORITY_PROP_IDENTITY_CLASSIFICATIONS = {
     **DS11_C04_ADDED_AUTHORITY_PROP_IDENTITIES,
 }
 
+DS18_AUTHORITY_PROP_IDENTITY_CLASSIFICATIONS = copy.deepcopy(
+    FROZEN_AUTHORITY_PROP_IDENTITY_CLASSIFICATIONS
+)
+DS19_REMOVED_AUTHORITY_PROP_IDENTITIES = frozenset(
+    {
+        "2539f0dd770d4d81ed7eac41b8659198913e28f7433f2a126d07908aa3f41a55",
+        "60f1705ce16da1d211d4bd2c9291a0770773e0295f67b15aa375f9113022247e",
+        "712710c5c423a0ffc5e2f1567cf5332bb8fcae73a1e15f0495d3312d0a1eb5de",
+        "73cf45800d9bbc0e5781565dbbc6ee5de54c0c6b48682c33666e50e8686f8c7b",
+        "76a74cb838945515d42022bddecafeb70cc1adc5f2e9334adddb61eb208352ca",
+        "785fc2a4aeab96bd67704104f7dbc63d5693438f9d48a63afe9d1ba50477256d",
+        "b3656572cf8086db28db2e169bd4efd4c1172fe2857d0c59fd885bd9cb62f780",
+        "b7b31de2e1cae02214b759a148df24f4a5357909c096c7ee9dab89cd3cc31ec4",
+        "bba89136665934edc4fb94e1e2c0becd1a0560553b6ed11486d00a5ae512e931",
+        "fe5c1e593fa09b93ff37f01f2789d2197faa2f053ac2fc01b68493c20b29bd40",
+    }
+)
+DS19_ADDED_AUTHORITY_PROP_IDENTITIES = {
+    "255d6326d4135a6139d9cc6bf78a3da5551e778ebdc0ecc2b02815a62a1cd2ce": [
+        {
+            "classification": "debt",
+            "descriptor_id": "prop-decision-grade-presentation",
+            "role": "consumer",
+        }
+    ],
+    "338dc3326f66938316914f9cfb7b8a07bda25fc933ee6ab3f6412cb96fc03dcb": [
+        {
+            "classification": "debt",
+            "descriptor_id": "prop-decision-grade-presentation",
+            "role": "consumer",
+        }
+    ],
+    "4d8acc6d757c050809fa784515d3f357c0156697c044ccc2af193b14b6873756": [
+        {
+            "classification": "debt",
+            "descriptor_id": "prop-decision-grade-presentation",
+            "role": "component_declaration",
+        }
+    ],
+    "4ed80f2fc64368afb3abdf6864d3409039e1cca07dfbb2a9b9c2dd3c5e42d913": [
+        {
+            "classification": "debt",
+            "descriptor_id": "prop-decision-grade-presentation",
+            "role": "consumer",
+        }
+    ],
+    "597f658d5d22650ad13708c6c6db04c99b84435dea7090cc8e53915dd3d73215": [
+        {
+            "classification": "benign:interaction_state",
+            "descriptor_id": "prop-review-presence-status",
+            "role": "component_declaration",
+        }
+    ],
+    "8602287d61f9cfed79689ab49e7e87e297f958209bc5a44fd22ad409f3a52629": [
+        {
+            "classification": "debt",
+            "descriptor_id": "prop-decision-grade-presentation",
+            "role": "consumer",
+        }
+    ],
+    "9f3ca8813dd2543cb87aec396d320eed3ad161301363063c3c8c154ab4117e56": [
+        {
+            "classification": "benign:interaction_state",
+            "descriptor_id": "prop-review-presence-status",
+            "role": "prop_declaration",
+        }
+    ],
+    "a4e3459cfac3076d179361acdc07faa4757aa7c3762fa5d5efaeb2fab939ec3f": [
+        {
+            "classification": "debt",
+            "descriptor_id": "prop-decision-grade-presentation",
+            "role": "consumer",
+        }
+    ],
+    "abe3886dfb6349a36224e4e41658606764c7652addb2d8bbdbfc684868354a78": [
+        {
+            "classification": "debt",
+            "descriptor_id": "prop-decision-grade-presentation",
+            "role": "consumer",
+        }
+    ],
+    "c4d1ba281c03274a6863d69b3e36ac0aa06a5cce92bff54704019435591a3183": [
+        {
+            "classification": "debt",
+            "descriptor_id": "prop-explainability-verdict",
+            "role": "component_declaration",
+        }
+    ],
+    "d576b6b7772f1dd9ba68dc76997bcf15ff88f4ae6b6988d315a9fcabfc795d3d": [
+        {
+            "classification": "debt",
+            "descriptor_id": "prop-decision-card-confidence",
+            "role": "component_declaration",
+        },
+        {
+            "classification": "debt",
+            "descriptor_id": "prop-decision-card-verdict",
+            "role": "component_declaration",
+        },
+    ],
+    "e7a24619ef55d6f4963a02b9fddf41470d07cd6051038911cfc1e849ea10c802": [
+        {
+            "classification": "debt",
+            "descriptor_id": "prop-decision-grade-presentation",
+            "role": "consumer",
+        }
+    ],
+    "eeda02d1d0b4dcd83e00e4f621cc24f648611f13936276bce270fe7e46a15c89": [
+        {
+            "classification": "debt",
+            "descriptor_id": "prop-decision-grade-presentation",
+            "role": "prop_declaration",
+        }
+    ],
+}
+FROZEN_AUTHORITY_PROP_IDENTITY_CLASSIFICATIONS = {
+    **{
+        identity: records
+        for identity, records in FROZEN_AUTHORITY_PROP_IDENTITY_CLASSIFICATIONS.items()
+        if identity not in DS19_REMOVED_AUTHORITY_PROP_IDENTITIES
+    },
+    **DS19_ADDED_AUTHORITY_PROP_IDENTITIES,
+}
+
 DS18_REMOVED_AUTHORITY_BADGE_IDENTITIES = frozenset(
     {
         "12d25f70a1e4d12752533d44a2ff623892cf8a0324712949d2fd9a114372e264",
@@ -7368,6 +7495,328 @@ FROZEN_AUTHORITY_BADGE_CLASSIFICATIONS = {
     },
     **DS18_ADDED_AUTHORITY_BADGE_CLASSIFICATIONS,
 }
+
+DS18_AUTHORITY_BADGE_CLASSIFICATIONS = dict(FROZEN_AUTHORITY_BADGE_CLASSIFICATIONS)
+DS18_AUTHORITY_PRESENTATION_COUNTS = dict(AUTHORITY_PRESENTATION_COUNTS)
+DS18_BENIGN_BADGE_CLASS_COUNTS = dict(BENIGN_BADGE_CLASS_COUNTS)
+DS18_AUTHORITY_BADGE_PARTITION_SHA256 = AUTHORITY_BADGE_PARTITION_SHA256
+
+DS19_REMOVED_AUTHORITY_BADGE_IDENTITIES = frozenset(
+    {
+        "0132d8d97b3f44fbca967c039540f8bb1e61ad9934ad6e53dced7f37fcdf660c",
+        "0575c55f6ebe5ff8826e45eb83a65a82b92643d0df52b0c463cfc5cdeed85a3f",
+        "058392dec56cdc629eee230434da29b16ee3391223f4ecaabf6bcb320e6e3a24",
+        "0ef26827e7122cfff8edb79967bce02979742d84ad52825be64b530b0853935e",
+        "0fb289a129fe3608f1753e45888ab4a0b5a31db8c30370a611c33677358e414b",
+        "188038e809c5f6b4bcfdc8744185e9b9ea4f5841e2f2aa45c057a5e86f064946",
+        "19705539d0d15dbd5f66bf771c2ac39d62871075d237f115ebc145d372548e8d",
+        "1e01bb02aa403bfae75475c5ffe5346af68c654fc554bf1c544535e82bae724c",
+        "2353ac212cdc4f28d6919059be719db9a21c2f357a9ff81637d034bde30e96d0",
+        "25bd9b306ea3a8e8137baff2ab495e31e7d06c4071239e4d90570f458c4d27bf",
+        "271e00c65bd0dffe5bfde9bc266b3d176d4dc8a555a11d19bcd97701c57c26b1",
+        "34c659f2601b1ddfbeab58c9d8140b87f71dd33297e81ee79a5d20d69f97d8be",
+        "3e2dac1a9f9315caf321dc572ef4cd24810ae15b17ba138e6ced1afcd4a58fd6",
+        "3ea2d651ef81f94280a96f9b5ac1da08ab0f68a5037032137d0935e1fdf7efbd",
+        "435f0224f0d2a9d5eba9f709f777adacf65dd28d1c36d39f4f702e5509a64452",
+        "48afb8800a54f65740380edf689c89e85a81d0287daad6e154cace7cda5f087a",
+        "4d4cb2de5e3b09fe879fe2fabf09e233f9885dcfdaad158796ac4726109c5151",
+        "4fc8ab35628c8dfc1ffd8aabf69100113f5322c9d2392b19054ec087cf126ae7",
+        "5168e6785fb7acaa07ea2ca55fbaa64744dbd620fc09d5bdaf5deeffa8d84449",
+        "614a98dc9a95cdaed03c5dfba1b519e12b58af700bf5a812e0a1aa7f582871cb",
+        "662b0fc3606167f10f68500739758dd6e7b7ecb8f96db7859b9e1f8d0c0546d1",
+        "66a00026342faf1877fa8ddb5128cd33a7b369884dfe64ae18ee237560899b15",
+        "733a0be941f37521e2e274d3ae1002cdd671f1835b931f33f4f78d7e4d9a48b9",
+        "7752dd623b2b966fc992e43150813ae337e1667dcb2a75f1ae7e52d294655317",
+        "7c35b64cc9ffd9a4c4550e1376dbcbdb8d7169e6288e211c18f73e91e105ad72",
+        "7cab4e047bfad3eeba1fa62f6541f93ca94f7288e36da8ad9fce0b9f9fd075a8",
+        "7ec5da17defbdffea479ee9d86066b2fb0bf9f1a336c62873b9dcc6081d9947e",
+        "89146b2b5fbfd278d218aeadc24ad53693a77af147e1086cea5b51a2511659c6",
+        "9068a4cd4f2597a561b3ee5e9cb81493c299d6a9ac44a7c39f05f4c336cf42b0",
+        "925d08ec731fd751c28761936c469d90d9e24c656cea4595b74556f9dba77a46",
+        "9a246aa9a2660efd3fcbad5b4714e770b7dadcf3ebfae8571dd298ffe65b2cbe",
+        "9a34a55819c6a677ec19ee1b663051b106a4417c6d62459402ffacee2deed4a9",
+        "9b6957580db774bf2a63b6db6cef57de5af045485a79785cef1f3ca1083157b5",
+        "9e5c541d557ae597994e067895ef46cc5c8106605e12517533c1ef4277c4db42",
+        "9f1248b9bc7ee9c7a669e91b3ab6a03a428cc9e442163b832d7daa0fd1a700e7",
+        "a25ca1f34db11f34a31a59f04fb3ab601a6d9cbec3813c0f54864a8ed822006e",
+        "a39decd55a70a0982f1206d37466ed416d440f2fae951c3f6026add2f89ddfd8",
+        "a3c9dadc06d9ad78eaa25debd612b158116c643c117430b56b43acb663d02cdd",
+        "a42bc462f389e95b1711b2bd8c2d65c7efe1d62adecff77803629d81ae2c7c72",
+        "a707876130fc42b9006569b81f1f191de061ba6c2d9e00218e130c5688e3588e",
+        "ae00515ea52ca304394195043dbc08d04b2512bbefc7b505f9d1c6d113bcf7b6",
+        "af58c8ec7a345c5c17f6871d8bbb21d8e3c2ff270d6de8b185efa84247fb44e0",
+        "b0b268ca3ec1da6900dfaccbcbea7559c4307a46098dce0d53143120eb69de5f",
+        "c1c1c5396f7e6e331fd35de27613fac55a01597ec02e48a0c0fe7d37b229e047",
+        "c29904369f531395c03515056ccec0a0fb95d9c97aadf406e697bd3a89cd5516",
+        "cd7f10d2c4f7fe348faf702e069a558eb9de0112132f54462100b1dd75940b3d",
+        "cf40b1db383289a0e350568c515e85540ceef41a10c87b9c6b03a38c1ddd1657",
+        "dbc9b18cdd0f356fd4106541af1770fea4e32dd396929d37697d132cefb3146c",
+        "dda67814744dbbf033d2dfd0b5b728b5ec68b8405b6c2e273e52688cf7fb16bd",
+        "e3555ae77473368474ac2aecf962494ce2e015bb56abaf84ad068b5adc37068a",
+        "e397caa6296a1426824057fd84d1ec20834c509d6aab426791063225c64e31eb",
+        "e5ca0b526c7fe04b851598118f3b020ef565eba27b4dca35a0588bfad9f1fe82",
+        "eeab67da3dac0589720725a171123edeb49c68d05982622c9c36c9b06cc7c4a7",
+        "efb98925e5a7561c62fadfb42f9111c498f71151a7e2756d3c1177c0f7802e2b",
+        "f932043880d8e07b0d22732d16690d159f803a03ed23d24b9543ad412f443f8f",
+        "feae06fefd2cab14a9599492d36ddf16213e3999dacbfa716ebeec97085618fb",
+    }
+)
+DS19_ADDED_AUTHORITY_BADGE_CLASSIFICATIONS = {
+    # Transport, workflow, metadata, count, and draft badges are informational projections.
+    (
+        "7be0e232f7f3cdc8be8ac7a062e887aadc2eebbe22d6ee3ed69e2dd67f981f2d"
+    ): "benign:transport_or_runtime_health",
+    (
+        "53950a8936fa70a88b86361548f227d4acaa49fecec28a70337dc02e3f98cf64"
+    ): "benign:transport_or_runtime_health",
+    ("cdf9ea8f3341147f242f96e09f99f73d49cf4710768084a5808d0185115f5db3"): "benign:layout_or_counts",
+    (
+        "5abdf819a98914d443170f3b7351257df09061bd3e79a840e78d80e1fce96b21"
+    ): "benign:opaque_metadata_or_taxonomy",
+    (
+        "44424e9d8fd6c10d9df9e4c8669f618fd7afc89903636a6f0fa953a707fb395b"
+    ): "benign:workflow_or_lifecycle_display_without_terminality_inference",
+    (
+        "de577bd6e6481667a0c87fa6848cf2b462158d09ed4569919a2de8bd83be3dc3"
+    ): "benign:workflow_or_lifecycle_display_without_terminality_inference",
+    (
+        "a7878c45acb5eff62314cdb126162c18a6f5e96734a393a6a9f86e4c52e60f6f"
+    ): "benign:workflow_or_lifecycle_display_without_terminality_inference",
+    (
+        "d213e722e9a9aa624a19e055524115fa7d2cbb864d12609158bc8737b83acd3f"
+    ): "debt:badge-bureaucratic-legal-review",
+    (
+        "65699323d667906b14c410ee4506dfe661703e286ddd1ffc28a2fc33bc5084b3"
+    ): "debt:badge-artifact-pipeline-decision-grade",
+    (
+        "7c3722cf3b6c89fe920233e46aca0b81015db357ab1e8d113a03d609d423bfaa"
+    ): "debt:badge-candidate-refusal-markers",
+    (
+        "49c6a08c379270c4854f49e450548684557e9043b1826a575b1921287dc18c4a"
+    ): "debt:badge-negative-certificate-blocker",
+    (
+        "7559abb7f55e7dacb46281ee6df5e930d1a7696ef69a648db0007b935075598b"
+    ): "debt:badge-candidate-refusal-markers",
+    (
+        "a876d4d23517ee8f731421883f7349249b66145faea6a5bd49ff85d4dd9c25e6"
+    ): "debt:badge-candidate-refusal-markers",
+    (
+        "8cdfb5795a8ef709f04b1de2b1d1e85f10c0eb091d60ca2453faa4d9ad4ca6ac"
+    ): "benign:workflow_or_lifecycle_display_without_terminality_inference",
+    (
+        "c4bca94d40e2a6235666b5855ba7870d0815d7c6c978b1a7230ed3a486ae9936"
+    ): "benign:workflow_or_lifecycle_display_without_terminality_inference",
+    (
+        "d40592223ce09e7c7e4187c6b56ad09ef96c1ff570dee29ad06c28640756589f"
+    ): "debt:badge-candidate-refusal-markers",
+    (
+        "235f6d1ed6d4093b85ed7680c298e72b975634834fccbc9e8a59ffba7c10afb2"
+    ): "benign:workflow_or_lifecycle_display_without_terminality_inference",
+    (
+        "ecdecb281d9721ebb8708ee4d8dff9b3cb78de76607c96c58a65c9341936304f"
+    ): "benign:interaction_or_editor_state",
+    (
+        "608941f75fb4ba675e79505b3739e5feee09627bc7b23af62ede72ea21219478"
+    ): "benign:interaction_or_editor_state",
+    (
+        "a64e5412839f642c92e91447144b2ff4eb4a600edbe543e77c5a0005d924dda7"
+    ): "benign:transport_or_runtime_health",
+    (
+        "0c1f0aa666764fc60d2891ddb7dfe9029c2449abffd2c28845a95a144418a276"
+    ): "benign:transport_or_runtime_health",
+    (
+        "52777649183eecc9c3cb7adeba930d429364186b58e91fcbe44775e625b4b8a7"
+    ): "benign:transport_or_runtime_health",
+    (
+        "082d0cb99d78b4944a8224e3ba4fb6b8ef3e11d4480a2adbe143286e741acdc7"
+    ): "debt:badge-candidate-refusal-markers",
+    (
+        "3c96ee1af78600461e99c50871e920ab7f3dd0bade8b58aa6ae923dd764ae978"
+    ): "benign:transport_or_runtime_health",
+    (
+        "3ea096f9223629e163c47d90ccf952c1745521d31ae25223a387df2920896bb0"
+    ): "benign:opaque_metadata_or_taxonomy",
+    (
+        "368052d3a492e32f9aa0c11e2790ec4471443b8cefcaa91341306723be6bff8b"
+    ): "benign:workflow_or_lifecycle_display_without_terminality_inference",
+    ("7947419278dacc408519d9dd1f35461ba7f62259914b5eebad11629ff8656f21"): "benign:layout_or_counts",
+    (
+        "03e338a296d17e26d53e17ffb84f56ef3177ea983db4cd3c1e91f02d1315254f"
+    ): "benign:workflow_or_lifecycle_display_without_terminality_inference",
+    ("9de3af705d94cc340cb59c045a623783b27e18a7c08afc8b663afcf97d56deb7"): "benign:layout_or_counts",
+    ("f5d6fa267d0ebb0142c3222fcccca389aef96d089ab83a111cd8ad8af07c8d0d"): "benign:layout_or_counts",
+    ("5777ac8c454761c5db52d4e09b74e1c92b001a02493d9470d1c66962e1e70e1a"): "benign:layout_or_counts",
+    (
+        "552e0e4e16e32268ac417ddce72f52bec54daedd396d6b72628e03f4fed8602d"
+    ): "benign:transport_or_runtime_health",
+    (
+        "e3675b06ec593a7e1d436ea5d1f9c3cbdc77a7c41bed0013d245d1309232cd28"
+    ): "benign:opaque_metadata_or_taxonomy",
+    ("a00f3b423287a06a17e9b55b0be778c7ac66c7c3c26bef5c8963ee80b314b15e"): "benign:layout_or_counts",
+    (
+        "87d55c09e76732a3acb21a5c981c1119170fd2cd80a7e04f3f02c06ddbb7bd84"
+    ): "debt:badge-candidate-refusal-markers",
+    (
+        "93e71c6296fc3b62b2d043f8c950f3b223c19b2e983dd47cfa6c04f393ab00af"
+    ): "debt:badge-candidate-refusal-markers",
+    (
+        "968500d0eae93f66c270d5025a9a3b3205fcb6f08bbba8fa86d0e80e772ec112"
+    ): "debt:badge-candidate-refusal-markers",
+    (
+        "726eac25d8b190e5488e409acaa500c973b320abab7f91e212232d0683d34fae"
+    ): "benign:opaque_metadata_or_taxonomy",
+    (
+        "db320bf02748d55403dbbf120478fea73c3ab48eba29c49dfc76de5adf74edc5"
+    ): "benign:workflow_or_lifecycle_display_without_terminality_inference",
+    (
+        "637b6e36f8e7be6a82995753fa8ffdf63eb5e81265a1bbbf055d8f56865175b6"
+    ): "benign:opaque_metadata_or_taxonomy",
+    (
+        "c6bb57442ee4aca4df3a23b3693c06cb4f4ec7537b89a8d17efc4af48376801c"
+    ): "benign:opaque_metadata_or_taxonomy",
+    (
+        "661852ec97b8ff5c5cced8dfb1407803b7c5a28c772cb27ebb54e805941d92fe"
+    ): "debt:badge-acquisition-boundary-status",
+    (
+        "e874c79db66a8d00fcbe0012eeb889bc674b66eebc67eb3a5e27c0d3ea2d5a19"
+    ): "debt:badge-candidate-declared-authority-purpose",
+    (
+        "3f0aa28eb627a289fb3e7359cbe9de40ca4e89799ff93a3748ede4eb854a15f6"
+    ): "debt:badge-acquisition-boundary-status",
+    (
+        "2ca6b8a0c1d0d09552ec89b2ca8f68c6f43b766d9957a763d660510842472d2b"
+    ): "debt:badge-acquisition-boundary-status",
+    (
+        "e50dd39fb335c4f0c82639d45258e9bcb5dc11b7323a7524f9fc30bd4f990649"
+    ): "benign:transport_or_runtime_health",
+    (
+        "559aa66c2d09f6f96b2b9781449c38b364e853bc360d07c8d738b67e328bb51c"
+    ): "debt:badge-preflight-readiness",
+    (
+        "be9ffa37724a02ba214b913bf2bc05580148ea9c52bdc6e5cd8f291695615ba7"
+    ): "debt:badge-run-deck-authority-summary",
+    (
+        "22d45c104513743081cf5ca9cd4d054c86d308cc0c1d9660800ba16a8fad0123"
+    ): "debt:badge-artifact-pipeline-decision-grade",
+    (
+        "e65a37c5cc14441eac494be52057765839c1dc41c398c5efe96af958aafc1c12"
+    ): "debt:badge-public-integrity-result",
+    (
+        "1301e8de2764949159fedc1cdb4a6a13190670be6e11b8708fde70a37b486e0b"
+    ): "debt:badge-public-packet-authority-framing",
+    (
+        "f53b0be2b376110f5f66ca159803c1c9da6f095e9ca7a2afa33dda6bd45302f0"
+    ): "debt:badge-public-anti-authority-role",
+    (
+        "c93669b7d06a453b9e361c02d20ef6a255a69a25967c95fa34ae143cb6bc9120"
+    ): "benign:opaque_metadata_or_taxonomy",
+    (
+        "ba0ae8093b39258b667950e9dc6f96184f87ab49a79453749de43f94a50bfbaf"
+    ): "debt:badge-decision-confidence",
+    (
+        "44b7614acf77cbb175221a11145860296b4dfc9481c034e240617f1fb512726d"
+    ): "debt:badge-public-anti-authority-role",
+    (
+        "6f2c8bc9b74028c6a0227ae9817a699071b3426c224c3894dbfc1cf802241637"
+    ): "debt:badge-public-integrity-result",
+    (
+        "7565da5b12d9602fc3afca7a45c50ab0c1b52472fb10fc6dd097ff938d231bcd"
+    ): "debt:badge-public-integrity-result",
+    (
+        "218d0e5a4a2786fce37d8fae86b294d2256723ca24bf45d9bd25e0a826c29d37"
+    ): "benign:opaque_metadata_or_taxonomy",
+    (
+        "053342f5b9951d66021b55ac1b95fe20b986e429745f84cf1ff37a2d9217ee39"
+    ): "benign:opaque_metadata_or_taxonomy",
+    (
+        "672494dde7cca48cd9123fd1e46f3d9aa518caa15ec2a01b861b5bc81ba81260"
+    ): "debt:badge-threshold-unavailable",
+    (
+        "e8d0679e1ac028a0596ddcbaf7233ab7b1d5149fb7269743859830bb8c238511"
+    ): "benign:opaque_metadata_or_taxonomy",
+    (
+        "4dab7b6169ee9f7f8387906e4879967af4ee9b9a9d8f1195f6e707817b40e277"
+    ): "benign:opaque_metadata_or_taxonomy",
+    (
+        "822efa5d5585eeef6e7c7232ec22b94acf6bfa78f3805b63a6456066527655c7"
+    ): "debt:badge-public-integrity-result",
+    (
+        "ebfa07a35550a016d5c4528d8845a147e61b4d66997c29cca99129716dc388ef"
+    ): "benign:workflow_or_lifecycle_display_without_terminality_inference",
+    (
+        "5e973865f20825e537f0de6a3d2ac13ed024e77a22c9942e14c990dd14f2965a"
+    ): "debt:badge-projection-source-freshness",
+    (
+        "c3cc1bdbd587bdc4d2f3e53dde264a9dddbb68b0849c17926d3a53113a7c2b5d"
+    ): "benign:workflow_or_lifecycle_display_without_terminality_inference",
+    (
+        "9f01b5e19d4abc81a0bdaa0a78024af9d43a1317052750353a72d14411945c28"
+    ): "benign:opaque_metadata_or_taxonomy",
+    (
+        "eaa24902686206596f33edfdb4c40604e9c6d312b3d6bf89a75dc0283bf28a27"
+    ): "benign:workflow_or_lifecycle_display_without_terminality_inference",
+    (
+        "8e6bb9289405ecc675f37fd29c4ffd8811c6bfd22159ebbe5e41e85f78d69341"
+    ): "benign:transport_or_runtime_health",
+    (
+        "0aca0c998aab0948cc54ca4e9cacd31229853e7f2324b3fb3a21525abed4a1e3"
+    ): "benign:workflow_or_lifecycle_display_without_terminality_inference",
+    (
+        "ce4cb0ae3232c878f7d8e063dfaa9535a3da721b85b2f1db153f5dca9eaa64b9"
+    ): "benign:workflow_or_lifecycle_display_without_terminality_inference",
+    (
+        "cf67a1f2588dfcf970fd0fcb55a63f5be4ec756f4c4e02ea92fae4539e396fbb"
+    ): "debt:badge-candidate-refusal-markers",
+    (
+        "b2b01138bfdb0174b82f123bb3a08dc90cdf0c991b442293c118560910918f3b"
+    ): "debt:badge-artifact-pipeline-decision-grade",
+    (
+        "c2ca4ea5138316ce40f5ccc8fa3509782815814c2f0f7835cb917e9d578dde7b"
+    ): "debt:badge-compound-decision-grade",
+}
+if len(DS19_REMOVED_AUTHORITY_BADGE_IDENTITIES) != 56:
+    raise RuntimeError("DS19 authority Badge removal denominator drift")
+if len(DS19_ADDED_AUTHORITY_BADGE_CLASSIFICATIONS) != 74:
+    raise RuntimeError("DS19 authority Badge addition denominator drift")
+if DS19_REMOVED_AUTHORITY_BADGE_IDENTITIES - set(DS18_AUTHORITY_BADGE_CLASSIFICATIONS):
+    raise RuntimeError("DS19 authority Badge removal is not DS18-owned")
+if set(DS19_ADDED_AUTHORITY_BADGE_CLASSIFICATIONS) & set(DS18_AUTHORITY_BADGE_CLASSIFICATIONS):
+    raise RuntimeError("DS19 authority Badge additions overlap DS18 identities")
+FROZEN_AUTHORITY_BADGE_CLASSIFICATIONS = {
+    **{
+        identity: classification
+        for identity, classification in DS18_AUTHORITY_BADGE_CLASSIFICATIONS.items()
+        if identity not in DS19_REMOVED_AUTHORITY_BADGE_IDENTITIES
+    },
+    **DS19_ADDED_AUTHORITY_BADGE_CLASSIFICATIONS,
+}
+if len(FROZEN_AUTHORITY_BADGE_CLASSIFICATIONS) != 190:
+    raise RuntimeError("DS19 authority Badge final denominator drift")
+if any(
+    FROZEN_AUTHORITY_BADGE_CLASSIFICATIONS.get(identity) != classification
+    for identity, classification in DS18_AUTHORITY_BADGE_CLASSIFICATIONS.items()
+    if identity not in DS19_REMOVED_AUTHORITY_BADGE_IDENTITIES
+):
+    raise RuntimeError("DS19 authority Badge reclassified a retained identity")
+
+BENIGN_BADGE_CLASS_COUNTS = {
+    "interaction_or_editor_state": 11,
+    "transport_or_runtime_health": 23,
+    "workflow_or_lifecycle_display_without_terminality_inference": 34,
+    "layout_or_counts": 15,
+    "opaque_metadata_or_taxonomy": 27,
+}
+AUTHORITY_PRESENTATION_COUNTS = {
+    **AUTHORITY_PRESENTATION_COUNTS,
+    "badge_total": 190,
+    "badge_debt": 74,
+    "badge_benign": 110,
+}
+AUTHORITY_BADGE_PARTITION_SHA256 = (
+    "sha256:9db7b56b6d50594ca6409ce3f4148bad495da63066fa5e9be73a92ab01f4df0a"
+)
+if sum(BENIGN_BADGE_CLASS_COUNTS.values()) != AUTHORITY_PRESENTATION_COUNTS["badge_benign"]:
+    raise RuntimeError("DS19 authority Badge benign class count drift")
 
 AUTHORITY_BADGE_CLASSIFICATIONS = FROZEN_AUTHORITY_BADGE_CLASSIFICATIONS
 
@@ -9303,8 +9752,16 @@ C23_RATIONALE = (
 )
 
 C17B_SCOPED_ENVELOPE_OWNER = "apps/runtime-dashboard/src/app/offline/authorityLocalState.ts"
+C17B_SCOPED_ENVELOPE_OWNER_BY_STORE_OWNER = {
+    "apps/runtime-dashboard/src/api/controlPreAdmissionRecovery.ts": (
+        "apps/runtime-dashboard/src/api/controlPreAdmissionRecovery.ts"
+    ),
+}
 C17B_REGISTERED_CODEC_BY_OWNER = {
     C17B_SCOPED_ENVELOPE_OWNER: "authority-local-state-envelope-v1",
+    "apps/runtime-dashboard/src/api/controlPreAdmissionRecovery.ts": (
+        "control-pre-admission-recovery-record-v1"
+    ),
     "apps/runtime-dashboard/src/features/composer/state/composerDraftRepository.ts": (
         "composer-draft-v1"
     ),
@@ -9314,8 +9771,11 @@ C17B_REGISTERED_CODEC_BY_OWNER = {
         "operator-craft-family-codecs-v1"
     ),
     "apps/runtime-dashboard/src/features/runs/routes/tabs/CausalTab.tsx": ("causal-draft-v1"),
+    "apps/runtime-dashboard/src/features/runs/domain/rolloutChoice.ts": ("case-rollout-choice-v1"),
 }
 C17B_BENIGN_REASON_BY_OWNER = {
+    # This row covers client-side request identity only; server replay remains route-owned.
+    "apps/runtime-dashboard/src/api/controlOperationIdentity.ts": ("operation_retry_identity"),
     "apps/runtime-dashboard/src/app/providers/InterfaceModeProvider.tsx": "ui_preference",
     "apps/runtime-dashboard/src/app/providers/ThemeProvider.tsx": "theme",
     "apps/runtime-dashboard/src/app/providers/TrustViewProvider.tsx": "ui_preference",
@@ -9328,9 +9788,9 @@ C17B_BENIGN_REASON_BY_OWNER = {
     "apps/runtime-dashboard/src/shared/lib/featureFlags.ts": ("rollout_exposure_control"),
 }
 C17B_STORAGE_CLASS_COUNTS = {
-    "interaction_benign": 22,
+    "interaction_benign": 27,
     "rollout_cache_pending": 0,
-    "scoped_authority": 14,
+    "scoped_authority": 21,
 }
 C17B_AUTHORITY_FLOW_LIMITATION = {
     "direct_construction_provenance": "recomputed",
@@ -15681,7 +16141,10 @@ def _validate_storage_construction_census(data: Mapping[str, Any], errors: list[
             errors.append(f"storage_construction_retired_authority_binding:{site_id}")
 
         if classification == "scoped_authority":
-            if row.get("scoped_envelope_owner") != C17B_SCOPED_ENVELOPE_OWNER:
+            expected_envelope_owner = C17B_SCOPED_ENVELOPE_OWNER_BY_STORE_OWNER.get(
+                store_owner, C17B_SCOPED_ENVELOPE_OWNER
+            )
+            if row.get("scoped_envelope_owner") != expected_envelope_owner:
                 errors.append(f"storage_construction_scoped_owner_drift:{site_id}")
             expected_codec = C17B_REGISTERED_CODEC_BY_OWNER.get(store_owner)
             if expected_codec is None or row.get("registered_codec_id") != expected_codec:

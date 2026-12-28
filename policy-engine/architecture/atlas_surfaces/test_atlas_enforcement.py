@@ -317,18 +317,23 @@ class AtlasEnforcementTests(unittest.TestCase):
         assert checker.C09B_DEFERRED_AUTHZ_DEFAULTS == ()
 
         workspace_path = "apps/runtime-dashboard/src/app/routes/WorkspaceBoundary.tsx"
+        assert any(
+            row.get("path") == workspace_path and row.get("hook") == "useMaybeAuthz"
+            for row in facts["hookCalls"]
+        )
         workspace_source = (checker.status_checker.REPO_ROOT / workspace_path).read_text(
             encoding="utf-8"
         )
         safe = (
             "const workspaceAllowed =\n"
-            '    authzDecision.kind === "verified" &&\n'
-            "    authzDecision.isWorkspaceAllowed(workspaceKey);"
+            '    authz?.decision.kind === "verified" &&\n'
+            "    (authz.decision.isWorkspaceAllowed(workspaceKey) ||\n"
+            "      (routePermission !== undefined && authz.decision.can(routePermission)));"
         )
         unsafe = (
             "const workspaceAllowed =\n"
-            '    authzDecision.kind === "verified"\n'
-            "      ? authzDecision.isWorkspaceAllowed(workspaceKey)\n"
+            '    authz?.decision.kind === "verified"\n'
+            "      ? authz.decision.isWorkspaceAllowed(workspaceKey)\n"
             "      : true;"
         )
         assert safe in workspace_source
@@ -373,6 +378,9 @@ class AtlasEnforcementTests(unittest.TestCase):
                     "const propertySource = useMaybeAuthz();\n"
                     "const can = propertySource?.can;\n"
                     'export const propertyAlias = can?.("runs.launch") ?? true;\n'
+                    "const computedSource = useMaybeAuthz();\n"
+                    'export const computedDecision = computedSource?.["decision"]'
+                    '.can("runs.launch") ?? true;\n'
                     "const destructureSource = useMaybeAuthz();\n"
                     "const { isWorkspaceAllowed } = destructureSource ?? {};\n"
                     "export const destructured =\n"
@@ -384,6 +392,7 @@ class AtlasEnforcementTests(unittest.TestCase):
                     "export const unrelatedReceiver =\n"
                     "  ({ can: () => undefined, marker: useMaybeAuthz() }).can() ?? true;\n"
                     "const safe = useMaybeAuthz();\n"
+                    'export const disjunctionDefault = safe?.can("runs.launch") || true;\n'
                     'export const falseDefault = safe?.can("runs.launch") ?? false;\n'
                     'export const explicitTruthTable = safe?.can("runs.launch")\n'
                     "  ? true\n"
@@ -404,7 +413,11 @@ class AtlasEnforcementTests(unittest.TestCase):
         assert {
             kind: sum(site["kind"] == kind for site in bounded_sites)
             for kind in {site["kind"] for site in bounded_sites}
-        } == {"conditional_true": 1, "nullish_true": 4}
+        } == {
+            "conditional_true": 1,
+            "disjunction_true": 1,
+            "nullish_true": 5,
+        }
         assert (
             bounded_scan["authzDecisionFacts"]["residual"]
             == checker.C09A_AUTHZ_DIRECT_SYNTAX_RESIDUAL
@@ -415,7 +428,7 @@ class AtlasEnforcementTests(unittest.TestCase):
                 error.startswith(f"authz_default_allow_unclassified:{bounded_path}:")
                 for error in bounded_errors
             )
-            == 5
+            == 7
         ), bounded_errors
 
     def test_raw_local_state_envelope_cannot_be_issued_or_written(self) -> None:
@@ -432,6 +445,14 @@ class AtlasEnforcementTests(unittest.TestCase):
             "apps/runtime-dashboard/src/features/runs/api/useDepthNCycleBoardProjection.ts",
             checker.QUERY_CACHE_POLICY_GOVERNED_PRODUCER["path"],
         )
+        self.assertEqual(  # noqa: PT009 - bind the live producer to its own cache key.
+            "cycleBoardProjection",
+            checker.QUERY_CACHE_POLICY_GOVERNED_PRODUCER["query_key_owner"],
+        )
+        self.assertEqual(  # noqa: PT009 - the producer declaration is the migration target.
+            "depthNCycleBoardHeroProjectionQueryOptions",
+            checker.QUERY_CACHE_POLICY_GOVERNED_PRODUCER["options_declaration"]["name"],
+        )
         self.assertIsNone(  # noqa: PT009 - unittest keeps the absence explicit.
             checker.QUERY_CACHE_POLICY_GOVERNED_CONSTRUCTION["options_declaration"]
         )
@@ -441,7 +462,7 @@ class AtlasEnforcementTests(unittest.TestCase):
         )
 
     def test_offline_queue_type_rejects_authority_action_kind(self) -> None:
-        """Keep composer-only drafts from becoming a replayable authority channel."""
+        """Allow draft/recovery state while rejecting authority-action queues."""
         assert checker._offline_queue_errors(
             {
                 "offlineQueueFacts": {
@@ -454,7 +475,13 @@ class AtlasEnforcementTests(unittest.TestCase):
                     "composerDbImports": [],
                     "mutationStores": [],
                     "optimisticAuthorityProjections": [],
-                    "productionFiles": 587,
+                    "recoveryStores": [
+                        {
+                            "path": checker.CONTROL_PRE_ADMISSION_RECOVERY_PATH,
+                            "storeName": checker.CONTROL_PRE_ADMISSION_RECOVERY_STORE_NAME,
+                        }
+                    ],
+                    "productionFiles": checker.OFFLINE_QUEUE_PRODUCTION_SOURCE_COUNT - 1,
                     "replayDeclarations": [],
                 }
             },
@@ -469,17 +496,26 @@ class AtlasEnforcementTests(unittest.TestCase):
         assert checker._offline_queue_errors(scan, enforce_denominator=True) == []
 
         facts = scan["offlineQueueFacts"]
-        assert facts["productionFiles"] == 588
+        assert facts["productionFiles"] == checker.OFFLINE_QUEUE_PRODUCTION_SOURCE_COUNT
         assert facts["authorityActionKinds"] == []
         assert facts["mutationStores"] == []
+        assert facts["recoveryStores"] == [
+            {
+                "path": checker.CONTROL_PRE_ADMISSION_RECOVERY_PATH,
+                "storeName": checker.CONTROL_PRE_ADMISSION_RECOVERY_STORE_NAME,
+            }
+        ]
         assert facts["replayDeclarations"] == []
         assert facts["optimisticAuthorityProjections"] == []
         assert facts["composerDbImports"] == [
             {
                 "bindings": [
+                    "ComposerDraftStorageDecision",
                     "deleteComposerDraftRecord",
                     "loadComposerDraftRecord",
+                    "loadComposerDraftRecordsForScope",
                     "saveComposerDraftRecord",
+                    "updateComposerDraftRecord",
                 ],
                 ("path"): (
                     "apps/runtime-dashboard/src/features/composer/state/composerDraftRepository.ts"
@@ -487,6 +523,17 @@ class AtlasEnforcementTests(unittest.TestCase):
                 "targetPath": checker.COMPOSER_DRAFT_DB_PATH,
             }
         ]
+        drifted_recovery_store = copy.deepcopy(scan)
+        drifted_recovery_store["offlineQueueFacts"]["recoveryStores"] = [
+            {
+                "path": checker.CONTROL_PRE_ADMISSION_RECOVERY_PATH,
+                "storeName": "authority-mutations",
+            }
+        ]
+        assert "offline_queue_recovery_store_drift" in checker._offline_queue_errors(
+            drifted_recovery_store,
+            enforce_denominator=True,
+        )
 
         def merge_overrides(overrides: dict[str, str]) -> dict[str, Any]:
             override_scan = checker._enforcement_scan(
@@ -501,6 +548,7 @@ class AtlasEnforcementTests(unittest.TestCase):
                 "composerDbImports",
                 "mutationStores",
                 "optimisticAuthorityProjections",
+                "recoveryStores",
                 "replayDeclarations",
             ):
                 merged["offlineQueueFacts"][table] = [
@@ -519,6 +567,9 @@ class AtlasEnforcementTests(unittest.TestCase):
         authority_import_path = (
             "apps/runtime-dashboard/src/features/evidence/hooks/authorityQueueProbe.ts"
         )
+        wrong_composer_store_path = (
+            "apps/runtime-dashboard/src/features/evidence/hooks/composerDraftStoreProbe.ts"
+        )
         optimistic_projection_path = (
             "apps/runtime-dashboard/src/features/evidence/hooks/optimisticQueueProbe.ts"
         )
@@ -534,6 +585,12 @@ class AtlasEnforcementTests(unittest.TestCase):
                     "\nexport function reopenAuthorityMutationStore(database: { "
                     "createObjectStore: (name: string) => void }) {\n"
                     '  database.createObjectStore("authority-mutations");\n'
+                    "}\n"
+                ),
+                wrong_composer_store_path: (
+                    "export function reopenComposerStore(database: { "
+                    "createObjectStore: (name: string) => void }) {\n"
+                    '  database.createObjectStore("composer-drafts");\n'
                     "}\n"
                 ),
                 replay_path: (
@@ -560,7 +617,16 @@ class AtlasEnforcementTests(unittest.TestCase):
         assert [row["kind"] for row in corrupted_facts["authorityActionKinds"]] == [
             "approval.publish | publication.reissue | reissue.approval"
         ]
-        assert [db_path] == [row["path"] for row in corrupted_facts["mutationStores"]]
+        assert corrupted_facts["mutationStores"] == [
+            {"path": db_path, "storeName": "authority-mutations"},
+            {"path": wrong_composer_store_path, "storeName": "composer-drafts"},
+        ]
+        assert corrupted_facts["recoveryStores"] == [
+            {
+                "path": checker.CONTROL_PRE_ADMISSION_RECOVERY_PATH,
+                "storeName": checker.CONTROL_PRE_ADMISSION_RECOVERY_STORE_NAME,
+            }
+        ]
         assert [checker.COMPOSER_DRAFT_ADAPTER_PATH, authority_import_path] == [
             row["path"] for row in corrupted_facts["composerDbImports"]
         ]
@@ -604,13 +670,14 @@ class AtlasEnforcementTests(unittest.TestCase):
         live_facts = live_scan["offlineQueueFacts"]
         test_source_delta = test_source_scan["offlineQueueFacts"]["productionFiles"]
         production_source_delta = production_source_scan["offlineQueueFacts"]["productionFiles"]
-        self.assertEqual(588, live_facts["productionFiles"])  # noqa: PT009 - live receipt.
-        self.assertEqual(591, live_facts["definitionFiles"])  # noqa: PT009 - broad receipt.
-        self.assertEqual(  # noqa: PT009 - the three exclusions are source-derived.
-            list(locale_json_paths), live_facts["nonTypeScriptDefinitionFiles"]
+        assert live_facts["productionFiles"] == 743
+        assert live_facts["definitionFiles"] == 765
+        assert live_facts["definitionFiles"] - live_facts["productionFiles"] == len(
+            live_facts["nonTypeScriptDefinitionFiles"]
         )
-        self.assertEqual(588, test_source_delta)  # noqa: PT009 - test roots are excluded.
-        self.assertEqual(589, production_source_delta)  # noqa: PT009 - production is selected.
+        assert set(locale_json_paths).issubset(set(live_facts["nonTypeScriptDefinitionFiles"]))
+        assert test_source_delta == 743
+        assert production_source_delta == 744
         self.assertEqual(  # noqa: PT009 - the virtual test retains the live denominator.
             checker.OFFLINE_QUEUE_PRODUCTION_SOURCE_COUNT,
             test_source_delta,
@@ -621,6 +688,7 @@ class AtlasEnforcementTests(unittest.TestCase):
             "composerDbImports",
             "mutationStores",
             "optimisticAuthorityProjections",
+            "recoveryStores",
             "replayDeclarations",
         ):
             with self.subTest(table=table):
@@ -2097,10 +2165,10 @@ class AtlasEnforcementTests(unittest.TestCase):
             validate_override_diagnostics=False,
         )
         facts = live_scan["persistenceConstructionFacts"]
-        assert facts["productionSourceCount"] == 574
-        assert len(facts["sites"]) == 36
-        assert len({row["path"] for row in facts["sites"]}) == 15
-        assert facts["apiCounts"] == {"indexed_db": 5, "web_storage": 26, "zustand": 5}
+        assert facts["productionSourceCount"] == 697
+        assert len(facts["sites"]) == 48
+        assert len({row["path"] for row in facts["sites"]}) == 18
+        assert facts["apiCounts"] == {"indexed_db": 11, "web_storage": 33, "zustand": 4}
         assert "indirect storage value-flow remains not_established" in facts["residual"]
         census = register["storage_construction_census"]
         assert census["direct_construction_provenance"] == "recomputed"
@@ -2115,7 +2183,7 @@ class AtlasEnforcementTests(unittest.TestCase):
         factory_ids = {
             factory_call["factorySiteId"] for factory_call in facts["authorityFactoryCalls"]
         }
-        assert len(factory_ids) == 9
+        assert len(factory_ids) == 10
         assert {row["siteId"] for row in facts["sites"]} == {
             row["site_id"] for row in register["storage_construction_census"]["sites"]
         }
@@ -2407,9 +2475,42 @@ class AtlasEnforcementTests(unittest.TestCase):
         assert errors == []
         assert checker._query_cache_policy_errors(scan, enforce_denominator=True) == []
         facts = scan["queryCachePolicyFacts"]
-        assert len(facts["queryKeyOwners"]) == 43
-        assert len(facts["constructions"]) == 66
-        assert len(facts["producers"]) == 42
+        assert len(facts["queryKeyOwners"]) == 57
+        assert len(facts["constructions"]) == 82
+        assert len(facts["producers"]) == 60
+        producer_identities = {
+            (
+                row["path"],
+                (row["optionsDeclaration"] or {}).get("name"),
+            ): row
+            for row in facts["producers"]
+        }
+        for target in checker.QUERY_CACHE_POLICY_GOVERNED_PRODUCERS:
+            with self.subTest(target=target["options_declaration"]["name"]):
+                row = producer_identities[(target["path"], target["options_declaration"]["name"])]
+                assert row["consumerSites"]
+                assert len(row["consumerSites"]) == 1
+                assert row["consumerSites"][0]["route"] == "governed_wrapper"
+                assert row["consumerSites"][0]["policyKind"] == "never_cache_authority"
+                assert row["queryKeyOwnerResolution"] == target["query_key_owner_resolution"]
+                assert row["consumerSites"][0]["governedHook"]["name"] == "useGovernedQuery"
+                assert row["consumerSites"][0]["governedOptions"]["name"] == "governedQueryOptions"
+        producer_register = checker._query_cache_policy_register_from_scan(scan)
+        assert (
+            sum(
+                row["classification"] == "governed_wrapper"
+                for row in producer_register["producers"]
+            )
+            == 9
+        )
+        assert (
+            sum(
+                row["classification"] == "legacy_direct_debt"
+                for row in producer_register["producers"]
+            )
+            == 51
+        )
+        assert sum(len(row["consumer_sites"]) for row in producer_register["producers"]) == 79
 
         target_rows = [
             row
@@ -2497,6 +2598,9 @@ class AtlasEnforcementTests(unittest.TestCase):
                 {
                     **copy.deepcopy(non_target_producer),
                     "path": checker.QUERY_CACHE_POLICY_GOVERNED_PRODUCER["path"],
+                    "optionsDeclaration": copy.deepcopy(
+                        target_producer_rows[0]["optionsDeclaration"]
+                    ),
                 },
             ),
             "missing_target_producer_identity": lambda value: value["queryCachePolicyFacts"][
@@ -2566,6 +2670,63 @@ class AtlasEnforcementTests(unittest.TestCase):
         def merge_target_override(override_source: str) -> dict[str, Any]:
             return merge_override(checker.QUERY_CACHE_POLICY_TARGET_PATH, override_source)
 
+        run_details_path = checker.QUERY_CACHE_POLICY_GOVERNED_PRODUCER_RUN_MODEL_INPUT["path"]
+        run_details_source = (checker.status_checker.REPO_ROOT / run_details_path).read_text(
+            encoding="utf-8"
+        )
+        bypass_in_second_consumer = merge_override(
+            run_details_path,
+            run_details_source.replace(
+                "  const query = useGovernedQuery(\n"
+                "    governedQueryOptions(\n"
+                "      runModelInputInventoryPageQueryOptions(",
+                "  const bypass = useQuery(\n"
+                "    runModelInputInventoryPageQueryOptions(\n"
+                "      runId, temporalScope, readerScope, kind, cursor, pageSize,\n"
+                "    ),\n"
+                "  );\n"
+                "  void bypass;\n"
+                "  const query = useGovernedQuery(\n"
+                "    governedQueryOptions(\n"
+                "      runModelInputInventoryPageQueryOptions(",
+                1,
+            ),
+        )
+        bypass_producer = next(
+            row
+            for row in bypass_in_second_consumer["queryCachePolicyFacts"]["producers"]
+            if row["optionsDeclaration"]
+            and row["optionsDeclaration"]["name"] == "runModelInputInventoryPageQueryOptions"
+        )
+        assert len(bypass_producer["consumerSites"]) == 2
+        assert {site["route"] for site in bypass_producer["consumerSites"]} == {
+            "direct_tanstack",
+            "governed_wrapper",
+        }
+        assert checker._query_cache_policy_errors(
+            bypass_in_second_consumer,
+            enforce_denominator=True,
+            registry=checker._query_cache_policy_register_from_scan(bypass_in_second_consumer),
+        )
+
+        replaced_consumer = merge_override(
+            run_details_path,
+            run_details_source.replace(
+                "const query = useGovernedQuery(\n"
+                "    governedQueryOptions(\n"
+                "      runModelInputInventoryPageQueryOptions(",
+                "const query = useQuery(\n"
+                "    governedQueryOptions(\n"
+                "      runModelInputInventoryPageQueryOptions(",
+                1,
+            ),
+        )
+        assert checker._query_cache_policy_errors(
+            replaced_consumer,
+            enforce_denominator=True,
+            registry=checker._query_cache_policy_register_from_scan(replaced_consumer),
+        )
+
         newline_scan = merge_target_override(
             target_source.replace(
                 "export function useGovernedQuery<",
@@ -2583,7 +2744,7 @@ class AtlasEnforcementTests(unittest.TestCase):
         assert {
             label: sum(row["classification"] == label for row in newline_register["constructions"])
             for label in ("governed_wrapper", "legacy_direct_debt")
-        } == {"governed_wrapper": 1, "legacy_direct_debt": 65}
+        } == {"governed_wrapper": 1, "legacy_direct_debt": 81}
 
         added_call_scan = merge_target_override(
             target_source.replace(
@@ -2594,7 +2755,7 @@ class AtlasEnforcementTests(unittest.TestCase):
                 1,
             )
         )
-        assert len(added_call_scan["queryCachePolicyFacts"]["constructions"]) == 67
+        assert len(added_call_scan["queryCachePolicyFacts"]["constructions"]) == 83
         assert any(
             row["path"] == checker.QUERY_CACHE_POLICY_TARGET_PATH
             and row["optionsResolution"] == "referenced"
@@ -2632,7 +2793,7 @@ class AtlasEnforcementTests(unittest.TestCase):
         moved_producer_scan = merge_override(
             producer_path,
             producer_source.replace(
-                "depthNCycleBoardProjectionQueryOptions",
+                "depthNCycleBoardHeroProjectionQueryOptions",
                 "movedDepthNCycleBoardProjectionQueryOptions",
             ),
         )
@@ -2699,6 +2860,53 @@ class AtlasEnforcementTests(unittest.TestCase):
                 ]
                 assert any(row["optionsResolution"] == expected_resolution for row in health_rows)
                 assert checker._query_cache_policy_errors(transition_scan, enforce_denominator=True)
+
+        transparent_wrappers = health_source + ts_source(
+            """
+            function transparentHealthQueryOptions() {
+              return (
+                ({
+                  queryKey: queryKeys.health(),
+                  queryFn: fetchHealth,
+                } as const) satisfies {
+                  queryKey: ReturnType<typeof queryKeys.health>;
+                  queryFn: typeof fetchHealth;
+                }
+              )!;
+            }
+
+            function nonReturnedHealthQueryOptions() {
+              const options = ({
+                queryKey: queryKeys.health(),
+                queryFn: fetchHealth,
+              } as const);
+              return { unrelated: options };
+            }
+
+            function nestedHealthQueryOptions() {
+              return {
+                unrelated: ({
+                  queryKey: queryKeys.health(),
+                  queryFn: fetchHealth,
+                } as const),
+              };
+            }
+            """
+        )
+        transparent_scan = merge_override(health_path, transparent_wrappers)
+        transparent_rows = [
+            row
+            for row in transparent_scan["queryCachePolicyFacts"]["producers"]
+            if row["path"] == health_path
+        ]
+        transparent_declarations = {
+            row["optionsDeclaration"]["name"]
+            for row in transparent_rows
+            if row["optionsDeclaration"] is not None
+        }
+        assert "transparentHealthQueryOptions" in transparent_declarations
+        assert "nonReturnedHealthQueryOptions" not in transparent_declarations
+        assert "nestedHealthQueryOptions" not in transparent_declarations
 
         local_query_lookalike = ts_source(
             """
@@ -2857,7 +3065,7 @@ class AtlasEnforcementTests(unittest.TestCase):
         assert errors == []
         facts = scan["queryCachePolicyFacts"]
         resolutions = [row["optionsResolution"] for row in facts["constructions"]]
-        assert len(resolutions) == 66
+        assert len(resolutions) == 82
         assert {"inline", "referenced"} == set(resolutions)
 
         register = checker.status_checker._load_json(checker.QUERY_CACHE_POLICY_REGISTER_PATH)
@@ -2895,7 +3103,7 @@ class AtlasEnforcementTests(unittest.TestCase):
             enforce_denominator: bool = False,
             registry: dict[str, Any] | None = None,
         ) -> list[str]:
-            if registry is not None and len(registry.get("producers", [])) == 41:
+            if registry is not None and len(registry.get("producers", [])) == 59:
                 removed_producer_registries.append(registry)
             return original(
                 scan,
@@ -3051,11 +3259,68 @@ class AtlasEnforcementTests(unittest.TestCase):
         assert errors == []
         assert isinstance(facts, dict)
         assert checker._authority_issuer_errors(scan) == []
-        assert len(facts["modules"]) == 2
-        assert len(facts["brands"]) == 3
-        assert len(facts["factories"]) == 5
-        assert len(facts["stores"]) == 3
+        assert len(facts["modules"]) == 3
+        assert len(facts["brands"]) == 4
+        assert len(facts["factories"]) == 6
+        assert len(facts["stores"]) == 5
         assert len(facts["privateConstructors"]) == 3
+        assert {
+            row["path"] for row in scan["authorityPathFiles"]
+        } == checker.AUTHORITY_PATH_EXPECTED_PATHS
+
+        changed_path_set = copy.deepcopy(scan)
+        changed_path_set["authorityPathFiles"][0]["path"] = (
+            "apps/runtime-dashboard/src/shared/ui/unregisteredAuthorityUse.tsx"
+        )
+        assert any(
+            error.startswith("authority_escape_path_census_drift:")
+            for error in checker._authority_escape_errors(changed_path_set)
+        )
+
+        trust_factory = next(
+            row for row in facts["factories"] if row["name"] == "issueTrustPresentation"
+        )
+        assert trust_factory["returnBrands"] == ["trustPresentationBrand"]
+        assert trust_factory["parameters"] == [
+            {
+                "name": "metadata",
+                "type": "unknown",
+                "generated": False,
+                "generatedPaths": [],
+                "broadString": False,
+                "optional": False,
+                "rest": False,
+            }
+        ]
+        assert trust_factory["issuanceCalls"] == [
+            {
+                "directReturn": False,
+                "placement": None,
+                "presentation": None,
+                "source": None,
+                "tone": None,
+            }
+        ]
+
+        unbound_factory = copy.deepcopy(scan)
+        next(
+            row
+            for row in unbound_factory["authorityIssuerFacts"]["factories"]
+            if row["name"] == "issueTrustPresentation"
+        )["issuanceCalls"][0]["directReturn"] = True
+        assert "authority_issuer_factory_call_shape_drift:issueTrustPresentation" in (
+            checker._authority_issuer_errors(unbound_factory)
+        )
+
+        unbound_reader = copy.deepcopy(scan)
+        next(
+            row
+            for row in unbound_reader["authorityIssuerFacts"]["stores"]
+            if row["name"] == "issuedTrustPresentations"
+        )["reads"] = []
+        assert "authority_issuer_store_read_drift:issuedTrustPresentations" in (
+            checker._authority_issuer_errors(unbound_reader)
+        )
         assert {"createOpaqueAuthorityPresentation", "createOperatorProjectionPresentation"} == set(
             facts["unrecognizedNeutralFactories"]
         )

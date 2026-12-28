@@ -4,27 +4,198 @@
   "title": "Atlas DS5 source-bound query cache policy register",
   "type": "object",
   "additionalProperties": false,
-  "required": ["$schema", "schema_version", "register_id", "authority", "residual", "denominators", "query_key_owners", "constructions", "producers"],
+  "required": [
+    "$schema",
+    "schema_version",
+    "register_id",
+    "authority",
+    "residual",
+    "denominators",
+    "query_key_owners",
+    "constructions",
+    "producers"
+  ],
   "properties": {
     "$schema": {"const": "./query-cache-policy-register.schema.json"},
-    "schema_version": {"const": "1.0"},
+    "schema_version": {"const": "1.1"},
     "register_id": {"const": "atlas-ds5-query-cache-policy"},
     "authority": {"$ref": "#/$defs/authority"},
     "residual": {"type": "string", "minLength": 1},
     "denominators": {"$ref": "#/$defs/denominators"},
-    "query_key_owners": {"type": "array", "minItems": 43, "maxItems": 43, "items": {"$ref": "#/$defs/queryKeyOwner"}},
-    "constructions": {"type": "array", "minItems": 66, "maxItems": 66, "items": {"$ref": "#/$defs/construction"}},
-    "producers": {"type": "array", "minItems": 42, "maxItems": 42, "items": {"$ref": "#/$defs/producer"}}
+    "query_key_owners": {
+      "type": "array",
+      "minItems": 57,
+      "maxItems": 57,
+      "items": {"$ref": "#/$defs/queryKeyOwner"}
+    },
+    "constructions": {
+      "type": "array",
+      "minItems": 82,
+      "maxItems": 82,
+      "items": {"$ref": "#/$defs/construction"}
+    },
+    "producers": {
+      "type": "array",
+      "minItems": 60,
+      "maxItems": 60,
+      "items": {"$ref": "#/$defs/producer"}
+    }
   },
   "$defs": {
     "nonEmpty": {"type": "string", "minLength": 1},
     "path": {"type": "string", "pattern": "^(?!/)(?!.*\\.\\./).+$"},
     "sha256": {"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"},
-    "authority": {"type": "object", "additionalProperties": false, "required": ["authoritative_for", "may_not_use_for"], "properties": {"authoritative_for": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/nonEmpty"}}, "may_not_use_for": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/nonEmpty"}}}},
-    "denominators": {"type": "object", "additionalProperties": false, "required": ["query_key_owners", "constructions", "producers"], "properties": {"query_key_owners": {"const": 43}, "constructions": {"const": 66}, "producers": {"const": 42}}},
-    "queryKeyOwner": {"type": "object", "additionalProperties": false, "required": ["name", "path", "line"], "properties": {"name": {"$ref": "#/$defs/nonEmpty"}, "path": {"const": "apps/runtime-dashboard/src/api/queryKeys.ts"}, "line": {"type": "integer", "minimum": 1}}},
-    "construction": {"type": "object", "additionalProperties": false, "required": ["path", "line", "resolved_callee", "source_sha256", "classification", "options_resolution"], "properties": {"path": {"$ref": "#/$defs/path"}, "line": {"type": "integer", "minimum": 1}, "resolved_callee": {"enum": ["useQuery", "queryOptions"]}, "source_sha256": {"$ref": "#/$defs/sha256"}, "classification": {"enum": ["governed_wrapper", "legacy_direct_debt"]}, "options_resolution": {"enum": ["inline", "referenced"]}}},
-    "declaration": {"type": "object", "additionalProperties": false, "required": ["name", "path", "line"], "properties": {"name": {"$ref": "#/$defs/nonEmpty"}, "path": {"$ref": "#/$defs/path"}, "line": {"type": "integer", "minimum": 1}}},
-    "producer": {"type": "object", "additionalProperties": false, "required": ["path", "line", "source_sha256", "query_key_owner", "dto_contract", "required_owner_field", "owner_slice", "capability_state", "closure_signal", "classification"], "properties": {"path": {"$ref": "#/$defs/path"}, "line": {"type": "integer", "minimum": 1}, "source_sha256": {"$ref": "#/$defs/sha256"}, "query_key_owner": {"type": ["string", "null"]}, "dto_contract": {"$ref": "#/$defs/nonEmpty"}, "required_owner_field": {"const": "as_of"}, "owner_slice": {"const": "DS5"}, "capability_state": {"enum": ["source_bound_debt", "governed_migration_target"]}, "closure_signal": {"$ref": "#/$defs/nonEmpty"}, "classification": {"enum": ["governed_wrapper", "legacy_direct_debt"]}}}
+    "authority": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["authoritative_for", "may_not_use_for"],
+      "properties": {
+        "authoritative_for": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/nonEmpty"}
+        },
+        "may_not_use_for": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/nonEmpty"}
+        }
+      }
+    },
+    "denominators": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "query_key_owners",
+        "constructions",
+        "producers",
+        "producer_consumer_sites"
+      ],
+      "properties": {
+        "query_key_owners": {"const": 57},
+        "constructions": {"const": 82},
+        "producers": {"const": 60},
+        "producer_consumer_sites": {"const": 79}
+      }
+    },
+    "queryKeyOwner": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "path", "line"],
+      "properties": {
+        "name": {"$ref": "#/$defs/nonEmpty"},
+        "path": {"const": "apps/runtime-dashboard/src/api/queryKeys.ts"},
+        "line": {"type": "integer", "minimum": 1}
+      }
+    },
+    "construction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "line",
+        "resolved_callee",
+        "source_sha256",
+        "classification",
+        "options_resolution"
+      ],
+      "properties": {
+        "path": {"$ref": "#/$defs/path"},
+        "line": {"type": "integer", "minimum": 1},
+        "resolved_callee": {"enum": ["useQuery", "queryOptions"]},
+        "source_sha256": {"$ref": "#/$defs/sha256"},
+        "classification": {"enum": ["governed_wrapper", "legacy_direct_debt"]},
+        "options_resolution": {"enum": ["inline", "referenced"]}
+      }
+    },
+    "declaration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "path", "line"],
+      "properties": {
+        "name": {"$ref": "#/$defs/nonEmpty"},
+        "path": {"$ref": "#/$defs/path"},
+        "line": {"type": "integer", "minimum": 1}
+      }
+    },
+    "declarationOrNull": {
+      "oneOf": [{"$ref": "#/$defs/declaration"}, {"type": "null"}]
+    },
+    "consumerSite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "line",
+        "producer_call_line",
+        "route",
+        "source_sha256",
+        "governed_hook",
+        "governed_options",
+        "policy_kind",
+        "policy_declaration",
+        "policy_source_sha256",
+        "tanstack_callee"
+      ],
+      "properties": {
+        "path": {"$ref": "#/$defs/path"},
+        "line": {"type": "integer", "minimum": 1},
+        "producer_call_line": {"type": "integer", "minimum": 1},
+        "route": {"enum": ["governed_wrapper", "direct_tanstack", "unclassified"]},
+        "source_sha256": {"$ref": "#/$defs/sha256"},
+        "governed_hook": {"$ref": "#/$defs/declarationOrNull"},
+        "governed_options": {"$ref": "#/$defs/declarationOrNull"},
+        "policy_kind": {
+          "type": ["string", "null"],
+          "enum": ["owner_as_of", "never_cache_authority", "operational", null]
+        },
+        "policy_declaration": {"$ref": "#/$defs/declarationOrNull"},
+        "policy_source_sha256": {
+          "oneOf": [{"$ref": "#/$defs/sha256"}, {"type": "null"}]
+        },
+        "tanstack_callee": {
+          "type": ["string", "null"],
+          "enum": ["useQuery", "queryOptions", null]
+        }
+      }
+    },
+    "producer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "line",
+        "source_sha256",
+        "query_key_owner",
+        "query_key_owners",
+        "query_key_owner_resolution",
+        "consumer_sites",
+        "dto_contract",
+        "required_owner_field",
+        "owner_slice",
+        "capability_state",
+        "closure_signal",
+        "classification"
+      ],
+      "properties": {
+        "path": {"$ref": "#/$defs/path"},
+        "line": {"type": "integer", "minimum": 1},
+        "source_sha256": {"$ref": "#/$defs/sha256"},
+        "query_key_owner": {"type": ["string", "null"]},
+        "query_key_owners": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/nonEmpty"}
+        },
+        "query_key_owner_resolution": {"enum": ["resolved", "partial", "unresolved"]},
+        "consumer_sites": {"type": "array", "items": {"$ref": "#/$defs/consumerSite"}},
+        "dto_contract": {"$ref": "#/$defs/nonEmpty"},
+        "required_owner_field": {"const": "as_of"},
+        "owner_slice": {"const": "DS5"},
+        "capability_state": {"enum": ["source_bound_debt", "governed_migration_target"]},
+        "closure_signal": {"$ref": "#/$defs/nonEmpty"},
+        "classification": {"enum": ["governed_wrapper", "legacy_direct_debt"]}
+      }
+    }
   }
 }

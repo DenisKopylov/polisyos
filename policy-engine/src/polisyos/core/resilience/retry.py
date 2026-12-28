@@ -8,6 +8,7 @@ foundry and fabric modules.
 from __future__ import annotations
 
 import asyncio
+import math
 import random
 from dataclasses import dataclass, field
 from functools import wraps
@@ -42,6 +43,51 @@ def _default_metrics() -> MetricsRegistry:
 
 def _default_tracer() -> PolicyOSTracer:
     return get_tracer()
+
+
+def _scaled_exponential(base: float, factor: float, exponent: int) -> float:
+    """Compute an overflowing power after applying its potentially tiny base."""
+    if base != base or factor != factor:
+        return math.nan
+    if base == math.inf or factor == math.inf:
+        return math.inf
+    if factor == 1:
+        try:
+            return float(base)
+        except OverflowError:
+            return math.inf
+
+    try:
+        result_mantissa, result_exponent = math.frexp(base)
+    except OverflowError:
+        return math.inf
+    try:
+        factor_mantissa, factor_exponent = math.frexp(factor)
+    except OverflowError:
+        if not isinstance(factor, int):
+            raise
+        factor_exponent = factor.bit_length()
+        # A positive double is at least 2**-1074; this factor still overflows it.
+        if factor_exponent > 2100:
+            return math.inf
+        factor_mantissa = factor / (1 << factor_exponent)
+
+    while exponent:
+        if exponent & 1:
+            result_mantissa, adjustment = math.frexp(result_mantissa * factor_mantissa)
+            result_exponent += factor_exponent + adjustment
+        exponent >>= 1
+        if exponent:
+            factor_mantissa, adjustment = math.frexp(factor_mantissa * factor_mantissa)
+            factor_exponent = 2 * factor_exponent + adjustment
+            # Both mantissas are >= 0.5; this sum makes their product exceed 2**1024.
+            if factor_exponent + result_exponent > 1026:
+                return math.inf
+
+    try:
+        return math.ldexp(result_mantissa, result_exponent)
+    except OverflowError:
+        return math.inf
 
 
 class RetryExhaustedError(Exception):
@@ -186,9 +232,25 @@ class RetryPolicy:
     def calculate_delay(self, attempt: int) -> float:
         if attempt < 1 or self.base_delay <= 0:
             return 0.0
-        exponential = self.base_delay * (self.backoff_factor ** (attempt - 1))
+        exponent = attempt - 1
+        factor = self.backoff_factor
+        if isinstance(factor, int) and factor > 1 and exponent > 2100 // (factor.bit_length() - 1):
+            # Avoid constructing an integer power already beyond double's range,
+            # even after multiplication by the smallest positive double.
+            exponential = _scaled_exponential(self.base_delay, factor, exponent)
+        else:
+            try:
+                exponential = self.base_delay * (factor**exponent)
+            except OverflowError:
+                # The power can overflow while its product with the base is finite.
+                exponential = _scaled_exponential(self.base_delay, factor, exponent)
         jitter = _JITTER_RANDOM.uniform(0, self.jitter_max)
-        return min(exponential + jitter, self.max_delay)
+        try:
+            return min(exponential + jitter, self.max_delay)
+        except OverflowError:
+            # Integer-valued policies can overflow only when jitter is added.
+            exponential = _scaled_exponential(self.base_delay, factor, exponent)
+            return min(exponential + jitter, self.max_delay)
 
     async def execute(
         self,

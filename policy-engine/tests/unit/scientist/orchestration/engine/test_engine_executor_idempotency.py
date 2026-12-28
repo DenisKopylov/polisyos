@@ -27,6 +27,7 @@ from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.run.context import RunContext
 from polisyos.runtime.http.services.adapters.core_run import load_terminal_core_run_source
 from polisyos.scientist.orchestration.engine.checkpoint import (
+    CheckpointError,
     resolve_latest_checkpoint,
     resume_from_checkpoint,
 )
@@ -865,6 +866,23 @@ def test_incomplete_process_run_resumes_same_cache_and_one_terminal_lifecycle(
     first_settlement = FileBudgetLedger(ledger).snapshot()
     original_ledger = ledger.read_bytes()
     assert first_settlement.state.spent["run"] == Decimal("2")
+
+    # Omitting the resume flag cannot erase the admitted run's original
+    # budget/attempt contract or cause its residual producer to execute.
+    original_trace = child_trace.read_bytes()
+    with pytest.raises(CheckpointError, match="checkpoint_budget_reconciled_resume_required"):
+        resume_from_checkpoint(
+            store,
+            run_id,
+            workflow=checkpointed_cache_workflow(),
+            registry=checkpointed_cache_registry(database, ledger),
+            registry_bundle_ref=bundle_ref,
+            run_dir=run_dir,
+        )
+    assert child_trace.read_bytes() == original_trace
+    assert ledger.read_bytes() == original_ledger
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM effects").fetchone() == (1,)
 
     result = resume_from_checkpoint(
         store,

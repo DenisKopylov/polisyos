@@ -7,17 +7,28 @@ with ``from_env()`` classmethod and a ``build_workflow_runner()`` factory.
 from __future__ import annotations
 
 import os
-from typing import Literal
+from pathlib import Path
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from polisyos.core.resources import WorkResourceProfile
 from polisyos.scientist.orchestration.engine.runner.protocol import WorkflowRunnerBackend
 
 MergeConflictPolicyName = Literal["error", "last_write_wins", "first_write_wins"]
 
 
 class WorkflowRunnerConfig(BaseModel):
-    """Declarative workflow-runner backend configuration."""
+    """Declarative workflow-runner backend configuration.
+
+    A selected resource profile declares an estimated per-node cost and a
+    caller-selected memory ceiling. The shared owner independently probes
+    currently available host memory and accounts for cooperating leases; the
+    declared ceiling is not a measurement or a hard physical memory limit.
+    The relative operation timeout applies to this runner invocation; the
+    absolute Unix deadline limits the whole operation across resumptions and
+    must be reused unchanged when reattaching to a durable resource request.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -33,11 +44,31 @@ class WorkflowRunnerConfig(BaseModel):
     ray_namespace: str | None = None
 
     # --- Shared ---
-    max_parallelism: int = Field(default=4, ge=1, le=64)
+    max_parallelism: int = Field(default=4, ge=1)
     merge_conflict_policy: MergeConflictPolicyName = "error"
+    resource_profile: WorkResourceProfile | None = None
+    reservation_dir: Path | None = None
+    operation_timeout_s: float | None = Field(default=None, gt=0, allow_inf_nan=False, strict=True)
+    resource_deadline_ns: int | None = Field(default=None, gt=0, strict=True)
 
     # --- Fallback ---
     fallback_to_local: bool = True
+
+    @model_validator(mode="after")
+    def _validate_resource_profile(self) -> Self:
+        if self.reservation_dir is not None and self.resource_profile is None:
+            raise ValueError("reservation_dir requires a resource_profile")
+        if self.resource_profile is not None and self.backend != "local":
+            raise ValueError("resource_profile_requires_local_backend")
+        if self.operation_timeout_s is not None and self.backend != "local":
+            raise ValueError("operation_timeout_requires_local_backend")
+        if self.resource_profile is not None and self.operation_timeout_s is None:
+            raise ValueError("resource_execution_timeout_required")
+        if self.resource_profile is not None and self.resource_deadline_ns is None:
+            raise ValueError("resource_absolute_deadline_required")
+        if self.resource_profile is None and self.resource_deadline_ns is not None:
+            raise ValueError("resource_absolute_deadline_requires_profile")
+        return self
 
     @classmethod
     def from_env(cls) -> WorkflowRunnerConfig:
@@ -93,6 +124,10 @@ def build_workflow_runner(config: WorkflowRunnerConfig) -> WorkflowRunnerBackend
         return LocalWorkflowRunner(
             max_parallelism=config.max_parallelism,
             merge_conflict_policy=MergeConflictPolicy(config.merge_conflict_policy),
+            resource_profile=config.resource_profile,
+            reservation_dir=config.reservation_dir,
+            operation_timeout_s=config.operation_timeout_s,
+            resource_deadline_ns=config.resource_deadline_ns,
         )
 
     if config.backend == "temporal":

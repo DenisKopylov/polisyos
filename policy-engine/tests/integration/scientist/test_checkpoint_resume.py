@@ -9,6 +9,7 @@ import json
 import logging
 import multiprocessing
 import os
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -25,7 +26,7 @@ from polisyos.core.artifacts import ProducerInfo, PutOptions
 from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.core.artifacts.ownership import ArtifactOwnershipError
 from polisyos.core.artifacts.store import FileSystemCAS
-from polisyos.core.canon import from_canonical_bytes
+from polisyos.core.canon import CanonSpec, from_canonical_bytes, to_canonical_bytes
 from polisyos.core.components import (
     Capability,
     ComponentId,
@@ -311,7 +312,9 @@ def _once_registry(log_path: str) -> NodeRegistry:
     return registry
 
 
-def _double_resume_worker(root: str, stage: int, queue: Any) -> None:
+def _double_resume_worker(
+    root: str, stage: int, queue: Any, resource_deadline_ns: int | None = None
+) -> None:
     """Stop after an actual accepted checkpoint or finish the real resume."""
     os.environ["POLISYOS_RUNNER_BACKEND"] = "local"
     store = FileSystemCAS(Path(root))
@@ -319,6 +322,23 @@ def _double_resume_worker(root: str, stage: int, queue: Any) -> None:
     workflow = _workflow()
     registry = _once_registry(str(Path(root) / "invocations.txt"))
     FlakyFinalNode.fail_once = False
+    resource_kwargs: dict[str, Any] = {}
+    if resource_deadline_ns is not None:
+        from polisyos.core.resources import WorkResourceProfile
+
+        resource_kwargs = {
+            "resource_profile": WorkResourceProfile(
+                owner="test.checkpoint.resume",
+                work_unit="node",
+                memory_bytes_per_unit=1,
+                memory_capacity_bytes=1,
+                memory_estimate_source="test.measurement",
+                capacity_source="test.capacity",
+            ),
+            "reservation_dir": Path(root).parent / "resource-registry",
+            "resource_execution_timeout_s": 120,
+            "resource_deadline_ns": resource_deadline_ns,
+        }
     if stage == 0:
         ctx, bundle = _context(store, run_id)
 
@@ -334,7 +354,11 @@ def _double_resume_worker(root: str, stage: int, queue: Any) -> None:
             WorkflowExecutor(
                 ctx,
                 registry,
-                checkpoint_hook=FirstStop(store=store, run_dir=Path(root) / "runs" / run_id),
+                checkpoint_hook=FirstStop(
+                    store=store,
+                    run_dir=Path(root) / "runs" / run_id,
+                    run_lock_generation=lock.generation,
+                ),
             ).execute(
                 workflow,
                 ExperimentState(
@@ -353,9 +377,13 @@ def _double_resume_worker(root: str, stage: int, queue: Any) -> None:
             return result
 
         CASCheckpointHook.on_node_complete_async = stop_after_second  # type: ignore[method-assign]
-        resume_from_checkpoint(store, run_id, workflow=workflow, registry=registry)
+        resume_from_checkpoint(
+            store, run_id, workflow=workflow, registry=registry, **resource_kwargs
+        )
     elif stage == 2:
-        result = resume_from_checkpoint(store, run_id, workflow=workflow, registry=registry)
+        result = resume_from_checkpoint(
+            store, run_id, workflow=workflow, registry=registry, **resource_kwargs
+        )
         queue.put(
             {
                 "status": result.report.status,
@@ -498,6 +526,104 @@ def test_two_fresh_resumes_execute_each_node_once(tmp_path: Path) -> None:
             control.terminate()
             control.join(timeout=5)
         control_queue.close()
+
+
+def test_checkpoint_resume_reattaches_waiting_node_without_replaying_completed_work(
+    tmp_path: Path,
+) -> None:
+    """The real checkpoint resume keeps a waiting node's ticket across process death."""
+    from polisyos.core.resources import WorkResourceProfile, inspect_work_request, reserve_work
+
+    root = tmp_path / "cas"
+    reservation_dir = tmp_path / "resource-registry"
+    deadline_ns = time.time_ns() + 300_000_000_000
+    profile = WorkResourceProfile(
+        owner="test.checkpoint.resume",
+        work_unit="node",
+        memory_bytes_per_unit=1,
+        memory_capacity_bytes=1,
+        memory_estimate_source="test.measurement",
+        capacity_source="test.capacity",
+    )
+    workflow = _workflow()
+    invocation = next(node for node in workflow.nodes if node.alias == "step2")
+    request_id = hashlib.sha256(
+        to_canonical_bytes(
+            {
+                "kind": "scientist.workflow.node",
+                "run_id": "R_res01_two_stops",
+                "workflow_id": workflow.workflow_id,
+                "alias": invocation.alias,
+                "node_id": str(invocation.node_id),
+                "params": invocation.params,
+            },
+            CanonSpec(forbid_floats=False),
+        )
+    ).hexdigest()
+    process_context = multiprocessing.get_context("spawn")
+    result_queue = process_context.Queue()
+    children: list[Any] = []
+    held = None
+
+    def start(stage: int):
+        child = process_context.Process(
+            target=_double_resume_worker,
+            args=(str(root), stage, result_queue, deadline_ns),
+        )
+        child.start()
+        children.append(child)
+        return child
+
+    def wait_for_status(child, predicate):
+        end = time.monotonic() + 60
+        while time.monotonic() < end:
+            if not child.is_alive():
+                raise AssertionError(f"resume process exited early: {child.exitcode}")
+            status = inspect_work_request(request_id=request_id, reservation_dir=reservation_dir)
+            if status is not None and predicate(status):
+                return status
+            time.sleep(0.05)
+        raise AssertionError("checkpoint resume did not reach the expected resource state")
+
+    try:
+        first = start(0)
+        first.join(timeout=60)
+        assert first.exitcode == 71
+        held = reserve_work(profile=profile, requested_units=1, reservation_dir=reservation_dir)
+        waiter = start(1)
+        before = wait_for_status(
+            waiter, lambda status: status.state == "waiting" and status.attached
+        )
+        waiter.kill()
+        waiter.join(timeout=10)
+        assert waiter.exitcode is not None
+        orphan = inspect_work_request(request_id=request_id, reservation_dir=reservation_dir)
+        assert orphan is not None and orphan.sequence == before.sequence and not orphan.attached
+
+        resumed = start(1)
+        reattached = wait_for_status(
+            resumed, lambda status: status.state == "waiting" and status.attached
+        )
+        assert reattached.sequence == before.sequence
+        held.release()
+        resumed.join(timeout=60)
+        assert resumed.exitcode == 72
+        final = start(2)
+        final.join(timeout=60)
+        assert final.exitcode == 0
+        observed = result_queue.get(timeout=5)
+        assert observed["status"] == "ok"
+        assert observed["state"] == {"seed": 7, "step1": 1, "step2": 2, "final": True}
+        events = (root / "invocations.txt").read_text(encoding="utf-8").splitlines()
+        assert events == [str(node.node_id) for node in workflow.nodes]
+    finally:
+        if held is not None:
+            held.release()
+        for child in children:
+            if child.is_alive():
+                child.terminate()
+                child.join(timeout=5)
+        result_queue.close()
 
 
 def _parallel_workflow() -> WorkflowSpec:
@@ -701,7 +827,11 @@ def _event_stream_resume_process(
             WorkflowExecutor(
                 ctx,
                 registry,
-                checkpoint_hook=StopAfterSeed(store=store, run_dir=root / "runs" / run_id),
+                checkpoint_hook=StopAfterSeed(
+                    store=store,
+                    run_dir=root / "runs" / run_id,
+                    run_lock_generation=lock.generation,
+                ),
             ).execute(
                 workflow,
                 ExperimentState(

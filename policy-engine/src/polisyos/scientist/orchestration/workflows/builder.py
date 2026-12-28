@@ -8,6 +8,8 @@ nodes, enforce run locks/checkpoint policy, and delegate to the selected
 
 from __future__ import annotations
 
+import math
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -78,6 +80,7 @@ if TYPE_CHECKING:
 
     from polisyos.core.artifacts.protocol import ArtifactStore
     from polisyos.core.contracts import ProtectedPromotionRunPort
+    from polisyos.core.resources import WorkResourceProfile
     from polisyos.core.security import AuditLog
     from polisyos.pdc import EvalSafetyVerifierPort, EvaluationExecutionContext
     from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
@@ -124,6 +127,102 @@ _WORKFLOW_BUILDER_PROVENANCE_ERRORS = (
 )
 _WORKFLOW_BUILDER_ARTIFACT_REF_ERRORS = (TypeError, ValueError, ValidationError)
 _SERIOUS_EXECUTION_PROFILES = frozenset({"research", "governed", "production"})
+
+
+def _resource_execution_deadline(
+    resource_profile: WorkResourceProfile | None,
+    timeout_s: float | None,
+    resource_deadline_ns: int | None,
+) -> float | None:
+    """Select this invocation's timeout bounded by the stable absolute deadline."""
+    if resource_profile is None:
+        if timeout_s is not None:
+            raise ValueError("resource_execution_timeout_requires_profile")
+        if resource_deadline_ns is not None:
+            raise ValueError("resource_absolute_deadline_requires_profile")
+        return None
+    if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)):
+        raise ValueError("resource_execution_timeout_required")
+    try:
+        selected_timeout = float(timeout_s)
+    except OverflowError as exc:
+        raise ValueError("resource_execution_timeout_required") from exc
+    if type(resource_deadline_ns) is not int or resource_deadline_ns <= 0:
+        raise ValueError("resource_absolute_deadline_required")
+    try:
+        wall_remaining = (resource_deadline_ns - time.time_ns()) / 1_000_000_000
+    except OverflowError:
+        wall_remaining = math.inf
+    if wall_remaining <= 0:
+        raise TimeoutError("workflow_resource_deadline_expired")
+    deadline = time.monotonic() + min(selected_timeout, wall_remaining)
+    if not math.isfinite(selected_timeout) or selected_timeout <= 0 or not math.isfinite(deadline):
+        raise ValueError("resource_execution_timeout_required")
+    return deadline
+
+
+def _resource_remaining(deadline: float | None) -> float | None:
+    if deadline is None:
+        return None
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("workflow_resource_deadline_exceeded_before_dispatch")
+    return remaining
+
+
+def _require_resource_sync_context(resource_profile: WorkResourceProfile | None) -> None:
+    """Refuse a sync bridge that cannot join its worker before releasing ownership."""
+    if resource_profile is None:
+        return
+    import asyncio
+
+    from polisyos.core.resources import ResourceReservationError
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    raise ResourceReservationError("workflow_resource_profile_sync_inside_running_loop")
+
+
+def _execute_resource_profiled_workflow(
+    workflow: WorkflowSpec,
+    state: ExperimentState,
+    ctx: ExecutionContext,
+    registry: NodeRegistry,
+    checkpoint_hook: CASCheckpointHook,
+    *,
+    resource_profile: WorkResourceProfile,
+    reservation_dir: Path | None,
+    resource_deadline: float | None,
+    resource_deadline_ns: int | None,
+) -> WorkflowExecutionResult:
+    """Use the shared local resource owner for a supported builtin workflow."""
+    from polisyos.common import async_tools
+    from polisyos.scientist.orchestration.engine.runner.local_runner import LocalWorkflowRunner
+
+    _require_resource_sync_context(resource_profile)
+    config = WorkflowRunnerConfig.from_env()
+    if config.backend != "local":
+        raise ValueError("workflow_resource_profile_requires_local_backend")
+    runner = LocalWorkflowRunner(
+        max_parallelism=config.max_parallelism,
+        resource_profile=resource_profile,
+        reservation_dir=reservation_dir,
+        operation_timeout_s=_resource_remaining(resource_deadline),
+        resource_deadline_ns=resource_deadline_ns,
+    )
+    return async_tools.run_coro_sync(
+        runner.execute_workflow(
+            workflow,
+            state,
+            ctx,
+            registry,
+            checkpoint_hook=checkpoint_hook,
+            max_parallelism=config.max_parallelism,
+        ),
+        timeout_seconds=_resource_remaining(resource_deadline),
+    )
 
 
 def _build_default_store() -> ArtifactStore:
@@ -654,6 +753,10 @@ def run_selected_workflow(
     budget_middleware: BudgetMiddleware | None = None,
     strict_budget_attempts: bool = False,
     capture_workflow_execution_admission: bool = False,
+    resource_profile: WorkResourceProfile | None = None,
+    reservation_dir: Path | None = None,
+    resource_execution_timeout_s: float | None = None,
+    resource_deadline_ns: int | None = None,
 ) -> WorkflowExecutionResult:
     """Dispatch to the builtin workflow runner chosen by `resolve_workflow_id()`.
 
@@ -675,10 +778,21 @@ def run_selected_workflow(
         budget_middleware: Trusted existing ledger for the supported local default workflow.
         strict_budget_attempts: Deliberately selected serial invocation-settlement profile.
         capture_workflow_execution_admission: Explicit original candidate definition capture.
+        resource_profile: Optional cost profile for the local default, policy-design,
+            or discovery workflow. Unsupported worker lifetimes are refused explicitly.
+        reservation_dir: Optional shared lease registry for that profile.
+        resource_execution_timeout_s: Cancellation timeout for this invocation in seconds.
+            Running synchronous workers keep their lease until physically finished.
+        resource_deadline_ns: Stable absolute Unix-epoch deadline for the entire operation,
+            reused unchanged on queue recovery and across resumptions.
 
     Returns:
         `WorkflowExecutionResult` from the concrete DAG runner.
     """
+    resource_deadline = _resource_execution_deadline(
+        resource_profile, resource_execution_timeout_s, resource_deadline_ns
+    )
+    _require_resource_sync_context(resource_profile)
     workflow_id = resolve_workflow_id(initial_state)
     if strict_budget_attempts and budget_middleware is None:
         raise ValueError("strict_budget_attempts_require_durable_budget")
@@ -686,8 +800,26 @@ def run_selected_workflow(
         raise ValueError("workflow_budget_profile_requires_scientist_default")
     if capture_workflow_execution_admission and workflow_id != "scientist_default":
         raise ValueError("workflow_continuation_profile_requires_scientist_default")
+    if reservation_dir is not None and resource_profile is None:
+        raise ValueError("reservation_dir requires a resource_profile")
+    if resource_profile is not None and workflow_id not in {
+        "scientist_default",
+        "scientist_policy_design",
+        "scientist_discovery",
+    }:
+        raise ValueError("workflow_resource_profile_unsupported_workflow")
     if stress_intent_owner is not None and workflow_id != "scientist_policy_design":
         raise ValueError("stress_intent_requires_scientist_policy_design")
+    resource_kwargs: dict[str, Any] = (
+        {
+            "resource_profile": resource_profile,
+            "reservation_dir": reservation_dir,
+            "resource_execution_timeout_s": _resource_remaining(resource_deadline),
+            "resource_deadline_ns": resource_deadline_ns,
+        }
+        if resource_profile is not None
+        else {}
+    )
     if workflow_id == "scientist_policy_design":
         return run_policy_design_workflow(
             initial_state,
@@ -711,6 +843,7 @@ def run_selected_workflow(
             completed_method_hte_selection_owner=completed_method_hte_selection_owner,
             protected_promotion=protected_promotion,
             stress_intent_owner=stress_intent_owner,
+            **resource_kwargs,
         )
     if workflow_id == "scientist_discovery":
         return run_discovery_workflow(
@@ -731,6 +864,7 @@ def run_selected_workflow(
             eval_safety_execution_context=eval_safety_execution_context,
             eval_safety_verifier=eval_safety_verifier,
             epoch_certificate_issuance_owner=epoch_certificate_issuance_owner,
+            **resource_kwargs,
         )
     if workflow_id == "scientist_policy_verified":
         return run_policy_verified_workflow(
@@ -779,6 +913,7 @@ def run_selected_workflow(
         budget_kwargs["strict_budget_attempts"] = True
     if capture_workflow_execution_admission:
         budget_kwargs["capture_workflow_execution_admission"] = True
+    budget_kwargs.update(resource_kwargs)
     return run_default_workflow(
         initial_state,
         store=store,
@@ -849,6 +984,10 @@ def run_policy_design_workflow(
     completed_method_hte_selection_owner: CompletedMethodHTESelectionOwnerPort | None = None,
     protected_promotion: ProtectedPromotionRunPort | None = None,
     stress_intent_owner: StressIntentOwnerPort | None = None,
+    resource_profile: WorkResourceProfile | None = None,
+    reservation_dir: Path | None = None,
+    resource_execution_timeout_s: float | None = None,
+    resource_deadline_ns: int | None = None,
 ) -> WorkflowExecutionResult:
     """Execute the policy-design DAG with search and translation stages.
 
@@ -858,7 +997,19 @@ def run_policy_design_workflow(
             workflow context; source selection is never sourced from a workflow payload.
         stress_intent_owner: Runtime-selected finite stress scope, ending at the exact
             Blueprint refutation reader.
+        resource_profile: Optional local shared resource profile for joinable nodes.
+        reservation_dir: Shared resource registry, when a profile is selected.
+        resource_execution_timeout_s: Cancellation timeout for this invocation.
+        resource_deadline_ns: Stable absolute Unix-epoch deadline across resumptions.
     """
+    resource_deadline = _resource_execution_deadline(
+        resource_profile, resource_execution_timeout_s, resource_deadline_ns
+    )
+    _require_resource_sync_context(resource_profile)
+    if reservation_dir is not None and resource_profile is None:
+        raise ValueError("reservation_dir requires a resource_profile")
+    if resource_profile is not None and WorkflowRunnerConfig.from_env().backend != "local":
+        raise ValueError("workflow_resource_profile_requires_local_backend")
     store = _resolve_store(store, store_factory=store_factory)
     policy = normalize_checkpoint_policy(checkpoint_policy)
 
@@ -928,15 +1079,30 @@ def run_policy_design_workflow(
         checkpoint_hook = CASCheckpointHook(
             store=store,
             run_dir=run_dir,
+            run_lock_generation=lock.generation,
             sequence_start=0,
             checkpoint_policy=policy,
             tenant_id=ctx.run.tenant_id,
             cell_id=ctx.run.cell_id,
             initial_selected_input_refs=state.inputs,
+            **({"unbounded_io": True} if resource_profile is not None else {}),
         )
-        executor = WorkflowExecutor(ctx, registry, checkpoint_hook=checkpoint_hook)
         workflow = _policy_design_execution_workflow(stress_intent_owner)
-        result = executor.execute(workflow, state)
+        if resource_profile is None:
+            executor = WorkflowExecutor(ctx, registry, checkpoint_hook=checkpoint_hook)
+            result = executor.execute(workflow, state)
+        else:
+            result = _execute_resource_profiled_workflow(
+                workflow,
+                state,
+                ctx,
+                registry,
+                checkpoint_hook,
+                resource_profile=resource_profile,
+                reservation_dir=reservation_dir,
+                resource_deadline=resource_deadline,
+                resource_deadline_ns=resource_deadline_ns,
+            )
         return _attach_foundry_method_report_if_required(result, store=store)
     finally:
         lock.release()
@@ -961,8 +1127,25 @@ def run_discovery_workflow(
     eval_safety_execution_context: EvaluationExecutionContext | None = None,
     eval_safety_verifier: EvalSafetyVerifierPort | None = None,
     epoch_certificate_issuance_owner: EpochCertificateIssuanceOwner | None = None,
+    resource_profile: WorkResourceProfile | None = None,
+    reservation_dir: Path | None = None,
+    resource_execution_timeout_s: float | None = None,
+    resource_deadline_ns: int | None = None,
 ) -> WorkflowExecutionResult:
-    """Execute the discovery-only DAG and persist prior-knowledge artifacts."""
+    """Execute the discovery DAG, optionally under a shared resource profile.
+
+    The selected profile requires an invocation timeout and an absolute Unix
+    deadline that stays unchanged on resume. Unsupported worker lifetimes are
+    refused instead of releasing a lease while physical work may continue.
+    """
+    resource_deadline = _resource_execution_deadline(
+        resource_profile, resource_execution_timeout_s, resource_deadline_ns
+    )
+    _require_resource_sync_context(resource_profile)
+    if reservation_dir is not None and resource_profile is None:
+        raise ValueError("reservation_dir requires a resource_profile")
+    if resource_profile is not None and WorkflowRunnerConfig.from_env().backend != "local":
+        raise ValueError("workflow_resource_profile_requires_local_backend")
     store = _resolve_store(store, store_factory=store_factory)
     policy = normalize_checkpoint_policy(checkpoint_policy)
 
@@ -1007,15 +1190,30 @@ def run_discovery_workflow(
         checkpoint_hook = CASCheckpointHook(
             store=store,
             run_dir=run_dir,
+            run_lock_generation=lock.generation,
             sequence_start=0,
             checkpoint_policy=policy,
             tenant_id=ctx.run.tenant_id,
             cell_id=ctx.run.cell_id,
             initial_selected_input_refs=state.inputs,
+            **({"unbounded_io": True} if resource_profile is not None else {}),
         )
-        executor = WorkflowExecutor(ctx, registry, checkpoint_hook=checkpoint_hook)
         workflow = discovery_workflow_spec()
-        result = executor.execute(workflow, state)
+        if resource_profile is None:
+            executor = WorkflowExecutor(ctx, registry, checkpoint_hook=checkpoint_hook)
+            result = executor.execute(workflow, state)
+        else:
+            result = _execute_resource_profiled_workflow(
+                workflow,
+                state,
+                ctx,
+                registry,
+                checkpoint_hook,
+                resource_profile=resource_profile,
+                reservation_dir=reservation_dir,
+                resource_deadline=resource_deadline,
+                resource_deadline_ns=resource_deadline_ns,
+            )
         return _attach_foundry_method_report_if_required(result, store=store)
     finally:
         lock.release()
@@ -1057,14 +1255,26 @@ def run_default_workflow(
     budget_middleware: BudgetMiddleware | None = None,
     strict_budget_attempts: bool = False,
     capture_workflow_execution_admission: bool = False,
+    resource_profile: WorkResourceProfile | None = None,
+    reservation_dir: Path | None = None,
+    resource_execution_timeout_s: float | None = None,
+    resource_deadline_ns: int | None = None,
 ) -> WorkflowExecutionResult:
     """Execute the baseline simulation/governance DAG."""
+    resource_deadline = _resource_execution_deadline(
+        resource_profile, resource_execution_timeout_s, resource_deadline_ns
+    )
+    _require_resource_sync_context(resource_profile)
     if strict_budget_attempts and budget_middleware is None:
         raise ValueError("strict_budget_attempts_require_durable_budget")
     if budget_middleware is not None and WorkflowRunnerConfig.from_env().backend != "local":
         raise ValueError("workflow_budget_profile_requires_local_backend")
     if capture_workflow_execution_admission and WorkflowRunnerConfig.from_env().backend != "local":
         raise ValueError("workflow_continuation_profile_requires_local_backend")
+    if reservation_dir is not None and resource_profile is None:
+        raise ValueError("reservation_dir requires a resource_profile")
+    if resource_profile is not None and WorkflowRunnerConfig.from_env().backend != "local":
+        raise ValueError("workflow_resource_profile_requires_local_backend")
     store = _resolve_store(store, store_factory=store_factory)
     policy = normalize_checkpoint_policy(checkpoint_policy)
 
@@ -1117,17 +1327,23 @@ def run_default_workflow(
         checkpoint_hook = CASCheckpointHook(
             store=store,
             run_dir=run_dir,
+            run_lock_generation=lock.generation,
             sequence_start=0,
             checkpoint_policy=policy,
             tenant_id=ctx.run.tenant_id,
             cell_id=ctx.run.cell_id,
             initial_selected_input_refs=state.inputs,
+            **({"unbounded_io": True} if resource_profile is not None else {}),
         )
         _maybe_create_provenance_dag(state.run_id)
 
         runner_config = WorkflowRunnerConfig.from_env()
         workflow = _default_execution_workflow(state)
-        if budget_middleware is not None or capture_workflow_execution_admission:
+        if (
+            budget_middleware is not None
+            or capture_workflow_execution_admission
+            or resource_profile is not None
+        ):
             from polisyos.common import async_tools
             from polisyos.scientist.orchestration.engine.runner.local_runner import (
                 LocalWorkflowRunner,
@@ -1135,12 +1351,29 @@ def run_default_workflow(
 
             if runner_config.backend != "local":
                 raise ValueError("workflow_budget_profile_requires_local_backend")
+            selected_parallelism = (
+                1
+                if budget_middleware is not None or capture_workflow_execution_admission
+                else runner_config.max_parallelism
+            )
+            remaining = _resource_remaining(resource_deadline)
             runner = LocalWorkflowRunner(
-                max_parallelism=1,
+                max_parallelism=selected_parallelism,
                 budget_middleware=budget_middleware,
                 strict_budget_attempts=strict_budget_attempts,
                 capture_workflow_execution_admission=capture_workflow_execution_admission,
+                **(
+                    {
+                        "resource_profile": resource_profile,
+                        "reservation_dir": reservation_dir,
+                        "operation_timeout_s": remaining,
+                        "resource_deadline_ns": resource_deadline_ns,
+                    }
+                    if resource_profile is not None
+                    else {}
+                ),
             )
+            remaining = _resource_remaining(resource_deadline)
             result = async_tools.run_coro_sync(
                 runner.execute_workflow(
                     workflow,
@@ -1148,8 +1381,9 @@ def run_default_workflow(
                     ctx,
                     registry,
                     checkpoint_hook=checkpoint_hook,
-                    max_parallelism=1,
-                )
+                    max_parallelism=selected_parallelism,
+                ),
+                **({"timeout_seconds": remaining} if remaining is not None else {}),
             )
             return _attach_foundry_method_report_if_required(result, store=store)
         if runner_config.backend != "local":
@@ -1208,7 +1442,6 @@ def run_policy_verified_workflow(
     state.execution_profile = state.execution_profile or "policy_verified_async"
     state.params.setdefault("policy_answer_mode", "verified_async")
     state.params.setdefault("allow_hypotheses", True)
-    state.params.setdefault("policy_request_jurisdiction", "UA")
     state.params.setdefault("max_candidate_queries", 40)
     state.params.setdefault("max_source_docs", 120)
     state.params.setdefault("max_source_anchors", 400)
@@ -1278,6 +1511,7 @@ def run_policy_verified_workflow(
         checkpoint_hook = CASCheckpointHook(
             store=store,
             run_dir=run_dir,
+            run_lock_generation=lock.generation,
             sequence_start=0,
             checkpoint_policy=policy,
             tenant_id=ctx.run.tenant_id,
@@ -1365,6 +1599,7 @@ def run_causal_full_workflow(
         checkpoint_hook = CASCheckpointHook(
             store=store,
             run_dir=run_dir,
+            run_lock_generation=lock.generation,
             sequence_start=0,
             checkpoint_policy=policy,
             tenant_id=ctx.run.tenant_id,

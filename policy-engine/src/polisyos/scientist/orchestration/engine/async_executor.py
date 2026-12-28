@@ -11,9 +11,11 @@ Feature-flagged via ``POLISYOS_ASYNC_EXECUTOR=1`` and opt-in through
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import math
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -28,7 +30,11 @@ from pydantic import BaseModel, ValidationError
 from polisyos.common.async_tools import run_blocking_async
 from polisyos.common.logger import get_logger
 from polisyos.core.artifacts import FileSystemCAS
-from polisyos.core.artifacts.async_store import ensure_async_artifact_store
+from polisyos.core.artifacts.async_store import (
+    AsyncArtifactStoreAdapter,
+    AsyncFileSystemArtifactStore,
+    ensure_async_artifact_store,
+)
 from polisyos.core.artifacts.manifest import (
     ArtifactRef,
     ArtifactTenantContextInfo,
@@ -37,6 +43,11 @@ from polisyos.core.artifacts.manifest import (
 )
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.canon import CanonSpec, content_hash, to_canonical_bytes
+from polisyos.core.resources import (
+    ResourceReservationError,
+    WorkResourceProfile,
+    async_reserve_work,
+)
 from polisyos.scientist.orchestration.engine.budget import BudgetExhaustedError
 from polisyos.scientist.orchestration.engine.budget_ledger import (
     BudgetLedgerSettlementOutcomeUnknownError,
@@ -196,11 +207,12 @@ def _executor_degraded(
 class _PreparedReaderOwner:
     """Close a prepared reader only after every physical user has returned."""
 
-    def __init__(self) -> None:
+    def __init__(self, resource_pins: _PhysicalWorkPins | None = None) -> None:
         self._lock = threading.Lock()
         self._reader: Any = None
         self._closed = False
         self._pins = 0
+        self._resource_pins = resource_pins
 
     def attach(self, reader: Any) -> Any:
         with self._lock:
@@ -212,10 +224,16 @@ class _PreparedReaderOwner:
         return None
 
     def pin(self) -> Callable[[], None]:
-        with self._lock:
-            if self._closed or self._reader is None:
-                raise RuntimeError("prepared_reader_owner_not_active")
-            self._pins += 1
+        release_resource = self._resource_pins.pin() if self._resource_pins is not None else None
+        try:
+            with self._lock:
+                if self._closed or self._reader is None:
+                    raise RuntimeError("prepared_reader_owner_not_active")
+                self._pins += 1
+        except BaseException:
+            if release_resource is not None:
+                release_resource()
+            raise
         released = False
 
         def release() -> None:
@@ -228,8 +246,12 @@ class _PreparedReaderOwner:
                 self._pins -= 1
                 if self._closed and not self._pins:
                     reader, self._reader = self._reader, None
-            if reader is not None:
-                reader.close()
+            try:
+                if reader is not None:
+                    reader.close()
+            finally:
+                if release_resource is not None:
+                    release_resource()
 
         return release
 
@@ -249,6 +271,51 @@ class _PreparedReaderOwner:
                 reader, self._reader = self._reader, None
         if reader is not None:
             reader.close()
+
+
+class _PhysicalWorkPins:
+    """Join physical synchronous node invocations before releasing a lease."""
+
+    def __init__(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        self._idle = asyncio.Event()
+        self._idle.set()
+        self._lock = threading.Lock()
+        self._count = 0
+
+    def pin(self) -> Callable[[], None]:
+        with self._lock:
+            self._count += 1
+            self._idle.clear()
+        released = False
+
+        def release() -> None:
+            nonlocal released
+            with self._lock:
+                if released:
+                    return
+                released = True
+                self._count -= 1
+            self._loop.call_soon_threadsafe(self._signal_if_idle)
+
+        return release
+
+    def _signal_if_idle(self) -> None:
+        with self._lock:
+            if self._count == 0:
+                self._idle.set()
+
+    async def drain(self) -> None:
+        """Wait for all physical callables, including after repeated cancellation."""
+        waiter = asyncio.create_task(self._idle.wait())
+        interrupted = False
+        while not waiter.done():
+            try:
+                await asyncio.shield(waiter)
+            except asyncio.CancelledError:
+                interrupted = True
+        if interrupted:
+            raise asyncio.CancelledError
 
 
 class AsyncWorkflowExecutor:
@@ -273,6 +340,10 @@ class AsyncWorkflowExecutor:
         capture_workflow_execution_admission: bool = False,
         merge_conflict_policy: MergeConflictPolicy = MergeConflictPolicy.ERROR,
         compensation_hook: RollbackCompensationHook | None = None,
+        resource_profile: WorkResourceProfile | None = None,
+        reservation_dir: Path | None = None,
+        operation_timeout_s: float | None = None,
+        resource_deadline_ns: int | None = None,
     ) -> None:
         self._ctx = ctx
         # Workflow ownership supplies the absolute wait budget. An absent
@@ -284,6 +355,35 @@ class AsyncWorkflowExecutor:
         self._checkpoint_hook = checkpoint_hook
         self._checkpoint_cache_seed_refs = list(checkpoint_cache_seed_refs or [])
         self._max_parallelism = max(1, max_parallelism)
+        if resource_profile is not None and not isinstance(resource_profile, WorkResourceProfile):
+            raise TypeError("resource_profile must be a WorkResourceProfile")
+        if reservation_dir is not None and resource_profile is None:
+            raise ValueError("reservation_dir requires a resource_profile")
+        if resource_profile is not None and operation_timeout_s is None:
+            raise ValueError("resource_execution_timeout_required")
+        if resource_profile is not None and (
+            type(resource_deadline_ns) is not int or resource_deadline_ns <= 0
+        ):
+            raise ValueError("resource_absolute_deadline_required")
+        if resource_profile is None and resource_deadline_ns is not None:
+            raise ValueError("resource_absolute_deadline_requires_profile")
+        if operation_timeout_s is not None:
+            if isinstance(operation_timeout_s, bool) or not isinstance(
+                operation_timeout_s, (int, float)
+            ):
+                raise ValueError("operation_timeout_s must be positive and finite")
+            try:
+                operation_timeout_s = float(operation_timeout_s)
+            except OverflowError as exc:
+                raise ValueError("operation_timeout_s must be positive and finite") from exc
+            if not math.isfinite(operation_timeout_s) or operation_timeout_s <= 0:
+                raise ValueError("operation_timeout_s must be positive and finite")
+        self._resource_profile = resource_profile
+        self._reservation_dir = reservation_dir
+        self._operation_timeout_s = operation_timeout_s
+        self._resource_deadline_ns = resource_deadline_ns
+        self._execution_guard = threading.Lock()
+        self._execution_active = False
         self._provenance_dag = provenance_dag
         self._semaphore_timeout_s = semaphore_timeout_s
         self._workflow_timeout_s = workflow_timeout_s
@@ -331,13 +431,132 @@ class AsyncWorkflowExecutor:
         workflow: WorkflowSpec,
         state: ExperimentState,
     ) -> WorkflowExecutionResult:
-        """Execute one workflow while excluding another owner of the same run."""
+        """Execute one workflow while excluding another owner of the same run.
+
+        An explicitly supplied resource profile admits top-level synchronous
+        node work through a durable FIFO queue shared by cooperating runs. Each
+        node retains its lease through the physical return of its thread.
+        Async, timed and managed child nodes are refused until their physical
+        lifetime can be joined. Overall cancellation may wait for cleanup.
+        The absolute resource deadline covers all resumptions; the relative
+        operation timeout bounds this executor invocation independently.
+        Queue reattachment restores ordering, not permission to repeat an
+        operation whose previous outcome remains unknown.
+        """
+        selected_timeout = self._operation_timeout_s
+        if self._resource_deadline_ns is not None:
+            try:
+                remaining = (self._resource_deadline_ns - time.time_ns()) / 1_000_000_000
+            except OverflowError:
+                remaining = math.inf
+            if remaining <= 0:
+                raise TimeoutError("workflow_resource_deadline_expired")
+            selected_timeout = min(selected_timeout, remaining) if selected_timeout else remaining
+        if selected_timeout is None:
+            return await self._execute_resource_guarded(workflow, state)
+        async with asyncio.timeout(selected_timeout):
+            return await self._execute_resource_guarded(workflow, state)
+
+    async def _execute_resource_guarded(
+        self,
+        workflow: WorkflowSpec,
+        state: ExperimentState,
+    ) -> WorkflowExecutionResult:
         from polisyos.core import run as core_run
 
-        if isinstance(self._ctx.run, core_run.RunContext):
-            with self._ctx.run._workflow_execution_guard():
-                return await self._execute_workflow_guarded(workflow, state)
-        return await self._execute_workflow_guarded(workflow, state)
+        with self._execution_guard:
+            if self._execution_active:
+                raise RuntimeError("workflow_executor_already_active")
+            self._execution_active = True
+
+        async def run() -> WorkflowExecutionResult:
+            if isinstance(self._ctx.run, core_run.RunContext):
+                with self._ctx.run._workflow_execution_guard():
+                    return await self._execute_workflow_guarded(workflow, state)
+            return await self._execute_workflow_guarded(workflow, state)
+
+        try:
+            if self._resource_profile is None:
+                return await run()
+            self._validate_resource_lifetime(workflow)
+            capacity = (
+                self._resource_profile.memory_capacity_bytes
+                // self._resource_profile.memory_bytes_per_unit
+            )
+            if capacity < 1:
+                raise ResourceReservationError("memory_capacity_exhausted")
+            previous_parallelism = self._max_parallelism
+            self._max_parallelism = min(previous_parallelism, capacity)
+            try:
+                return await run()
+            finally:
+                self._max_parallelism = previous_parallelism
+        finally:
+            with self._execution_guard:
+                self._execution_active = False
+
+    def _validate_resource_lifetime(self, workflow: WorkflowSpec) -> None:
+        """Reject profiles whose physical worker lifetime is not joinable."""
+        from polisyos.scientist.orchestration.engine.checkpoint import CASCheckpointHook
+        from polisyos.scientist.orchestration.engine.sub_workflow import SubWorkflowNode
+
+        resource_profile = self._resource_profile
+        if resource_profile is None:
+            raise ResourceReservationError("workflow_resource_profile_not_established")
+        if self._workflow_timeout_s is not None or self._workflow_deadline_at is not None:
+            raise ResourceReservationError("workflow_resource_deadline_lifetime_not_established")
+        supported_stores = (AsyncArtifactStoreAdapter, AsyncFileSystemArtifactStore)
+        if (
+            type(self._async_store) not in supported_stores
+            or not getattr(self._async_store, "unbounded", False)
+            or getattr(self._async_store, "timeout_seconds", None) is not None
+        ):
+            raise ResourceReservationError("workflow_resource_store_lifetime_not_established")
+        if self._checkpoint_hook is not None:
+            if type(self._checkpoint_hook) is not CASCheckpointHook:
+                raise ResourceReservationError("checkpoint_resource_lifetime_not_established")
+            self._checkpoint_hook.bind_resource_execution(
+                resource_profile,
+                self._reservation_dir,
+                self._resource_deadline_ns,
+            )
+            checkpoint_store = self._checkpoint_hook._async_store
+            if (
+                type(checkpoint_store) not in supported_stores
+                or not getattr(checkpoint_store, "unbounded", False)
+                or getattr(checkpoint_store, "timeout_seconds", None) is not None
+            ):
+                raise ResourceReservationError("checkpoint_resource_store_lifetime_not_established")
+        for invocation in workflow.nodes:
+            node = self._registry.get(invocation.node_id)
+            if invocation.timeout_s is not None:
+                raise ResourceReservationError("node_resource_deadline_lifetime_not_established")
+            if isinstance(node, SubWorkflowNode):
+                raise ResourceReservationError("child_resource_lifetime_not_established")
+            if any("execute_async" in cls.__dict__ for cls in type(node).__mro__):
+                raise ResourceReservationError("async_node_resource_lifetime_not_established")
+
+    async def _await_profiled_completion[T](self, operation: Awaitable[T]) -> T:
+        """Join a known unbounded adapter before releasing a profiled run owner."""
+        if self._resource_profile is None:
+            return await operation
+        task = asyncio.ensure_future(operation)
+        try:
+            return await asyncio.shield(task)
+        except BaseException as primary:
+            while not task.done():
+                try:
+                    await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    continue
+                except BaseException:
+                    break
+            if not task.cancelled():
+                try:
+                    task.result()
+                except BaseException as cleanup:
+                    primary.add_note(f"Profiled operation finished with {cleanup!r} during cleanup")
+            raise
 
     async def _execute_workflow_guarded(
         self,
@@ -453,26 +672,30 @@ class AsyncWorkflowExecutor:
             # Reuse the original queued/entered owner budget for this blocking
             # verified input materialization. Timed/async replay does not add a
             # prepared-reader ABI or a retained cache-proof claim.
-            state = await _run_checkpoint_blocking(
-                _bind_retained_workflow_input,
-                self._ctx,
-                state,
-                publication_budget=checkpoint_budget,
-                operation="skg_snapshot_input",
+            state = await self._await_profiled_completion(
+                _run_checkpoint_blocking(
+                    _bind_retained_workflow_input,
+                    self._ctx,
+                    state,
+                    publication_budget=checkpoint_budget,
+                    operation="skg_snapshot_input",
+                )
             )
 
         _validate_required_binds(workflow.required_binds, state)
         if _requires_workflow_memory_authority(state):
-            prepared_state, authority_to_record = await _run_checkpoint_blocking(
-                partial(
-                    _ensure_memory_authority_for_serious_output,
-                    workflow_id=workflow.workflow_id,
+            prepared_state, authority_to_record = await self._await_profiled_completion(
+                _run_checkpoint_blocking(
+                    partial(
+                        _ensure_memory_authority_for_serious_output,
+                        workflow_id=workflow.workflow_id,
+                        publication_budget=checkpoint_budget,
+                    ),
+                    self._ctx,
+                    state,
                     publication_budget=checkpoint_budget,
-                ),
-                self._ctx,
-                state,
-                publication_budget=checkpoint_budget,
-                operation="workflow_memory_authority",
+                    operation="workflow_memory_authority",
+                )
             )
             if authority_to_record is not None:
                 checkpoint_budget.require_active("workflow_memory_authority_event")
@@ -495,10 +718,12 @@ class AsyncWorkflowExecutor:
         self._workflow_spec_payload = workflow.model_dump_json()
         self._ctx.run.add_input(workflow_ref)
         if self._workflow_execution_admission_ref is not None:
-            existing_attempts = await _run_checkpoint_blocking(
-                self._ctx.run.read_runtime_invocation_attempts,
-                publication_budget=checkpoint_budget,
-                operation="workflow_execution_admission_binding",
+            existing_attempts = await self._await_profiled_completion(
+                _run_checkpoint_blocking(
+                    self._ctx.run.read_runtime_invocation_attempts,
+                    publication_budget=checkpoint_budget,
+                    operation="workflow_execution_admission_binding",
+                )
             )
             if (
                 not existing_attempts
@@ -525,15 +750,17 @@ class AsyncWorkflowExecutor:
                 )
 
                 try:
-                    self._workflow_execution_admission_ref = await _run_checkpoint_blocking(
-                        persist_workflow_execution_admission,
-                        self._ctx.store,
-                        workflow,
-                        self._registry,
-                        workflow_ref=workflow_ref,
-                        run_id=state.run_id,
-                        publication_budget=checkpoint_budget,
-                        operation="workflow_execution_admission",
+                    self._workflow_execution_admission_ref = await self._await_profiled_completion(
+                        _run_checkpoint_blocking(
+                            persist_workflow_execution_admission,
+                            self._ctx.store,
+                            workflow,
+                            self._registry,
+                            workflow_ref=workflow_ref,
+                            run_id=state.run_id,
+                            publication_budget=checkpoint_budget,
+                            operation="workflow_execution_admission",
+                        )
                     )
                 except TimeoutError:
                     raise
@@ -1090,7 +1317,9 @@ class AsyncWorkflowExecutor:
             existing_outputs=registered_outputs,
         ):
             try:
-                verification = await self._async_store.verify(output_ref)
+                verification = await self._await_profiled_completion(
+                    self._async_store.verify(output_ref)
+                )
             except _EXECUTOR_DEGRADED_ERRORS as exc:
                 self._ctx.logger.warning(
                     "Skipping unverified selected node output for run_id=%s: %s",
@@ -1119,14 +1348,16 @@ class AsyncWorkflowExecutor:
         report_ref = await self._persist_report(report)
         research_dag_ref = None
         if _workflow_selects_research_dag(workflow, state):
-            research_dag_ref = await _run_checkpoint_blocking(
-                partial(_persist_workflow_research_dag, publication_budget=checkpoint_budget),
-                self._ctx,
-                workflow,
-                state,
-                records,
-                publication_budget=checkpoint_budget,
-                operation="workflow_research_dag",
+            research_dag_ref = await self._await_profiled_completion(
+                _run_checkpoint_blocking(
+                    partial(_persist_workflow_research_dag, publication_budget=checkpoint_budget),
+                    self._ctx,
+                    workflow,
+                    state,
+                    records,
+                    publication_budget=checkpoint_budget,
+                    operation="workflow_research_dag",
+                )
             )
             if research_dag_ref is not None:
                 checkpoint_budget.require_active("workflow_research_dag_output")
@@ -1263,7 +1494,7 @@ class AsyncWorkflowExecutor:
                 tuple(tuple(part for part in path.split(".") if part) for path in writes),
             )
 
-        ancestors = self._readiness_ancestors(invocations)
+        ancestors, indexes = self._readiness_ancestors(invocations)
         aliases = list(invocations)
         for index, left_alias in enumerate(aliases):
             left_reads, left_writes = state_access[left_alias]
@@ -1271,7 +1502,9 @@ class AsyncWorkflowExecutor:
                 # An explicit transitive dependency gives the scheduler an
                 # ordering edge.  All unordered state access must be proven
                 # disjoint before early release is allowed.
-                if right_alias in ancestors[left_alias] or left_alias in ancestors[right_alias]:
+                if ancestors[left_alias] & (1 << indexes[right_alias]) or ancestors[right_alias] & (
+                    1 << indexes[left_alias]
+                ):
                     continue
                 right_reads, right_writes = state_access[right_alias]
                 if any(
@@ -1295,18 +1528,20 @@ class AsyncWorkflowExecutor:
     @staticmethod
     def _readiness_ancestors(
         invocations: dict[str, NodeInvocation],
-    ) -> dict[str, set[str]]:
-        """Return the transitive explicit dependency set for each alias."""
-        ancestors: dict[str, set[str]] = {alias: set() for alias in invocations}
-        for alias in invocations:
-            stack = list(invocations[alias].depends_on)
-            while stack:
-                dependency = stack.pop()
-                if dependency in ancestors[alias]:
-                    continue
-                ancestors[alias].add(dependency)
-                stack.extend(invocations[dependency].depends_on)
-        return ancestors
+    ) -> tuple[dict[str, int], dict[str, int]]:
+        """Return transitive dependencies as compact bits and their indexes."""
+        indexes = {alias: index for index, alias in enumerate(invocations)}
+        ancestors: dict[str, int] = {}
+        # The topological traversal shares each ancestor calculation instead
+        # of walking the same prefix once per descendant. Bitsets avoid a
+        # separate Python set entry for every edge in the transitive closure.
+        for tier in topo_sort_tiers(invocations):
+            for alias in tier:
+                mask = 0
+                for dependency in invocations[alias].depends_on:
+                    mask |= ancestors[dependency] | (1 << indexes[dependency])
+                ancestors[alias] = mask
+        return ancestors, indexes
 
     @staticmethod
     def _readiness_launch_pair(
@@ -1657,13 +1892,40 @@ class AsyncWorkflowExecutor:
         completed_nodes: list[str],
         tier_index: int = 0,
     ) -> tuple[list[NodeRunRecord], ExperimentState, set[str], dict[str, ArtifactRef]]:
-        """Execute a parallel tier using asyncio.TaskGroup."""
+        """Execute a parallel tier with a bounded number of worker tasks."""
         semaphore = asyncio.Semaphore(self._max_parallelism)
         results: dict[str, tuple[NodeOutcome, int, bool, ArtifactRef | None]] = {}
         cancel_event = asyncio.Event()
+        queued_at = time.perf_counter()
 
         async def _run_with_sem(alias: str) -> None:
-            # Check cancellation before acquiring semaphore
+            # All nodes entered the tier together. Include the time before a
+            # worker takes this alias in its execution-slot timeout.
+            sem_wait_start = queued_at
+            remaining_wait = (
+                None
+                if self._semaphore_timeout_s is None
+                else self._semaphore_timeout_s - (time.perf_counter() - queued_at)
+            )
+            if remaining_wait is not None and remaining_wait <= 0:
+                results[alias] = (
+                    NodeOutcome(
+                        status="fail",
+                        state=state,
+                        error=NodeError.for_timeout(
+                            code="node.semaphore_timeout",
+                            message=f"Node {alias} timed out waiting for execution slot",
+                            timeout_s=self._semaphore_timeout_s,
+                        ),
+                    ),
+                    0,
+                    False,
+                    None,
+                )
+                return
+
+            # A producer that has not been admitted must not start after a
+            # fail-fast peer has failed.
             if cancel_event.is_set():
                 results[alias] = (
                     NodeOutcome(
@@ -1685,12 +1947,11 @@ class AsyncWorkflowExecutor:
                 return
 
             # Semaphore with optional timeout
-            sem_wait_start = time.perf_counter()
-            if self._semaphore_timeout_s is not None:
+            if remaining_wait is not None:
                 try:
                     await asyncio.wait_for(
                         semaphore.acquire(),
-                        timeout=self._semaphore_timeout_s,
+                        timeout=remaining_wait,
                     )
                 except TimeoutError:
                     results[alias] = (
@@ -1755,12 +2016,20 @@ class AsyncWorkflowExecutor:
                             },
                         )
 
+                fair_fail_fast = (
+                    self._resource_profile is not None and workflow.error_policy == "fail_fast"
+                )
                 outcome, duration_ms, cache_hit, cache_entry_ref = await self._execute_node(
                     alias,
                     invocations[alias],
                     state,
                     workflow,
                     tier_index=tier_index,
+                    **(
+                        {"cancel_if": cancel_event.is_set, "notify_failure": cancel_event.set}
+                        if fair_fail_fast
+                        else {}
+                    ),
                 )
                 results[alias] = (outcome, duration_ms, cache_hit, cache_entry_ref)
                 # Signal cancellation on fail_fast
@@ -1769,9 +2038,19 @@ class AsyncWorkflowExecutor:
             finally:
                 semaphore.release()
 
+        pending_aliases = iter(aliases)
+
+        async def _worker() -> None:
+            for alias in pending_aliases:
+                await _run_with_sem(alias)
+                # Skips, cache hits and validation failures may complete
+                # without suspension. Let unrelated runs and cancellation
+                # make progress even when this tier is very large.
+                await asyncio.sleep(0)
+
         async with asyncio.TaskGroup() as tg:
-            for alias in aliases:
-                tg.create_task(_run_with_sem(alias))
+            for _ in range(min(self._max_parallelism, len(aliases))):
+                tg.create_task(_worker())
 
         # Merge results
         ok_outcomes: dict[str, NodeOutcome] = {}
@@ -1899,10 +2178,12 @@ class AsyncWorkflowExecutor:
             NodeResultCache._check_deadline(deadline_monotonic)
             return cache, restored, restored_cp
 
-        return await run_blocking_async(
-            recover,
-            timeout_seconds=self._remaining_deadline_seconds(deadline_monotonic),
-            unbounded=deadline_monotonic is None,
+        return await self._await_profiled_completion(
+            run_blocking_async(
+                recover,
+                timeout_seconds=self._remaining_deadline_seconds(deadline_monotonic),
+                unbounded=deadline_monotonic is None,
+            )
         )
 
     def _run_tenant_context(self) -> ArtifactTenantContextInfo | None:
@@ -2003,6 +2284,7 @@ class AsyncWorkflowExecutor:
         outcome: NodeOutcome,
         timeout_seconds: float | None,
         deadline_monotonic: float | None,
+        physical_pin: Callable[[], Callable[[], None]] | None = None,
     ) -> ArtifactRef:
         """Publish a cache entry off-loop and quarantine it if cancelled."""
         cache = self._cache
@@ -2027,13 +2309,34 @@ class AsyncWorkflowExecutor:
                 if cancelled.is_set():
                     cache.discard(cache_key)
 
-        put_task = asyncio.create_task(
-            run_blocking_async(
-                put_and_reconcile,
-                timeout_seconds=timeout_seconds,
-                unbounded=deadline_monotonic is None,
+        if physical_pin is None:
+            put_task = asyncio.create_task(
+                run_blocking_async(
+                    put_and_reconcile,
+                    timeout_seconds=timeout_seconds,
+                    unbounded=deadline_monotonic is None,
+                )
             )
-        )
+        else:
+            if timeout_seconds is not None or deadline_monotonic is not None:
+                raise ResourceReservationError("node_cache_write_lifetime_not_established")
+            release_task = physical_pin()
+            try:
+                put_task = asyncio.create_task(
+                    _run_pinned_callable(put_and_reconcile, physical_pin)
+                )
+            except BaseException:
+                release_task()
+                raise
+
+            def release_when_done(done: asyncio.Task[ArtifactRef]) -> None:
+                try:
+                    if not done.cancelled():
+                        done.exception()
+                finally:
+                    release_task()
+
+            put_task.add_done_callback(release_when_done)
         try:
             return await asyncio.shield(put_task)
         except asyncio.CancelledError:
@@ -2062,21 +2365,80 @@ class AsyncWorkflowExecutor:
         state: ExperimentState,
         workflow: WorkflowSpec,
         tier_index: int = 0,
+        *,
+        cancel_if: Callable[[], bool] | None = None,
+        notify_failure: Callable[[], None] | None = None,
     ) -> tuple[NodeOutcome, int, bool, ArtifactRef | None]:
-        owner = _PreparedReaderOwner()
-        try:
-            result = await self._execute_node_with_reader(
-                alias, inv, state, workflow, tier_index, owner
-            )
-        except BaseException as exc:
+        async def run_node(
+            pins: _PhysicalWorkPins | None,
+        ) -> tuple[NodeOutcome, int, bool, ArtifactRef | None]:
+            owner = _PreparedReaderOwner(pins)
             try:
+                result = await self._execute_node_with_reader(
+                    alias, inv, state, workflow, tier_index, owner
+                )
+            except BaseException as exc:
+                try:
+                    owner.close()
+                except BaseException as cleanup_exc:
+                    exc.add_note(f"prepared reader cleanup failed: {cleanup_exc!r}")
+                raise
+            else:
                 owner.close()
-            except BaseException as cleanup_exc:
-                exc.add_note(f"prepared reader cleanup failed: {cleanup_exc!r}")
-            raise
-        else:
-            owner.close()
-            return result
+                return result
+
+        if self._resource_profile is None:
+            return await run_node(None)
+        if self._resource_deadline_ns is None:
+            raise ResourceReservationError("workflow_resource_identity_not_established")
+        request_id = hashlib.sha256(
+            to_canonical_bytes(
+                {
+                    "kind": "scientist.workflow.node",
+                    "run_id": state.run_id,
+                    "workflow_id": workflow.workflow_id,
+                    "alias": alias,
+                    "node_id": str(inv.node_id),
+                    "params": inv.params,
+                },
+                CanonSpec(forbid_floats=False),
+            )
+        ).hexdigest()
+        async with async_reserve_work(
+            profile=self._resource_profile,
+            requested_units=1,
+            reservation_dir=self._reservation_dir,
+            request_id=request_id,
+            deadline_ns=self._resource_deadline_ns,
+        ):
+            if cancel_if is not None and cancel_if():
+                return (
+                    NodeOutcome(
+                        status="skip",
+                        state=state,
+                        events=[
+                            NodeEvent(
+                                level="info",
+                                message="Cancelled by fail_fast",
+                                code="node.cancelled",
+                                attrs={},
+                            )
+                        ],
+                    ),
+                    0,
+                    False,
+                    None,
+                )
+            pins = _PhysicalWorkPins()
+            try:
+                result = await run_node(pins)
+                if result[0].status == "fail" and notify_failure is not None:
+                    # Publish fail-fast before releasing the shared slot, so
+                    # its next waiter cannot start a producer in between.
+                    notify_failure()
+                return result
+            finally:
+                await pins.drain()
 
     async def _execute_node_with_reader(
         self,
@@ -2088,6 +2450,24 @@ class AsyncWorkflowExecutor:
         reader_owner: _PreparedReaderOwner,
     ) -> tuple[NodeOutcome, int, bool, ArtifactRef | None]:
         """Execute a single node with cache, retry, timeout, metrics."""
+
+        async def run_owned_blocking[T](
+            fn: Callable[..., T],
+            /,
+            *args: Any,
+            timeout_seconds: float | None = None,
+            unbounded: bool = False,
+            **kwargs: Any,
+        ) -> T:
+            pins = reader_owner._resource_pins
+            if pins is None:
+                return await run_blocking_async(
+                    fn, *args, timeout_seconds=timeout_seconds, unbounded=unbounded, **kwargs
+                )
+            if not unbounded or timeout_seconds is not None:
+                raise ResourceReservationError("node_blocking_lifetime_not_established")
+            return await _run_pinned_callable(partial(fn, *args, **kwargs), pins.pin)
+
         self._guard_workflow_admission(operation=f"node.{alias}", execution_state="not_admitted")
         try:
             node = bind_node_params(self._registry.get(inv.node_id), inv.params)
@@ -2206,8 +2586,11 @@ class AsyncWorkflowExecutor:
                         )
                     return reader_owner.attach(reader)
 
+                async def prepare_owned_read_joined() -> Any:
+                    return await run_owned_blocking(prepare_owned_read, unbounded=True)
+
                 try:
-                    prepared_read = await run_blocking_async(prepare_owned_read, unbounded=True)
+                    prepared_read = await prepare_owned_read_joined()
                     if prepared_read is None or not isinstance(self._ctx.store, FileSystemCAS):
                         cache_bypass_reason = _CACHE_BYPASS_PREPARED_READ
                         reader_owner.close()
@@ -2217,6 +2600,8 @@ class AsyncWorkflowExecutor:
                         cache_bind_params["prepared_skg_read"] = prepared_read.cache_binding(
                             selector_version=_prepared_read_selector_version(node_id)
                         )
+                except ResourceReservationError:
+                    raise
                 except _EXECUTOR_DEGRADED_ERRORS as exc:
                     if replay_source_ref is not None:
                         raise RetainedSKGSnapshotError("retained_skg_preparation_failed") from exc
@@ -2261,7 +2646,9 @@ class AsyncWorkflowExecutor:
                 raise RetainedSKGSnapshotError("retained_skg_selected_source_changed")
             reader_owner.drop()
             try:
-                prepared_read = await run_blocking_async(prepare_owned_read, unbounded=True)
+                prepared_read = await prepare_owned_read_joined()
+            except ResourceReservationError:
+                raise
             except Exception as exc:
                 raise RetainedSKGSnapshotError("retained_skg_live_source_rebind_failed") from exc
             if prepared_read is None or not await _run_pinned_callable(
@@ -2297,13 +2684,15 @@ class AsyncWorkflowExecutor:
                 )
 
             try:
-                cached_outcome = await run_blocking_async(
+                cached_outcome = await run_owned_blocking(
                     self._cache.get,
                     cache_key,
                     deadline_monotonic=cache_deadline,
                     timeout_seconds=self._remaining_deadline_seconds(cache_deadline),
                     unbounded=cache_deadline is None,
                 )
+            except ResourceReservationError:
+                raise
             except _EXECUTOR_DEGRADED_ERRORS as exc:
                 _executor_degraded(
                     operation="load_cache_entry",
@@ -2333,12 +2722,14 @@ class AsyncWorkflowExecutor:
                     if prepared_read is not None:
                         cache_hit_valid = await _run_pinned_callable(validator, reader_owner.pin)
                     else:
-                        cache_hit_valid = await run_blocking_async(
+                        cache_hit_valid = await run_owned_blocking(
                             validator,
                             timeout_seconds=self._remaining_deadline_seconds(cache_deadline),
                             unbounded=cache_deadline is None,
                         )
                     NodeResultCache._check_deadline(cache_deadline)
+                except ResourceReservationError:
+                    raise
                 except _EXECUTOR_DEGRADED_ERRORS:
                     cache_hit_valid = False
                 if not cache_hit_valid:
@@ -2383,6 +2774,8 @@ class AsyncWorkflowExecutor:
                         ),
                         reader_owner.pin,
                     )
+                except ResourceReservationError:
+                    raise
                 except _EXECUTOR_DEGRADED_ERRORS as exc:
                     self._ctx.logger.warning(
                         "Prepared SKG cache receipt could not be stored for node %s: %s",
@@ -2449,7 +2842,7 @@ class AsyncWorkflowExecutor:
             else:
                 if self._strict_budget_attempts:
                     try:
-                        _, _, _, budget_snapshot = await run_blocking_async(
+                        _, _, _, budget_snapshot = await run_owned_blocking(
                             self._budget_middleware._continuation_state,
                             timeout_seconds=self._remaining_deadline_seconds(cache_deadline),
                             unbounded=cache_deadline is None,
@@ -2570,7 +2963,7 @@ class AsyncWorkflowExecutor:
                     )
 
                     original_ref, original_workflow = self._workflow_execution_admission_origin
-                    await run_blocking_async(
+                    await run_owned_blocking(
                         verify_workflow_execution_admission,
                         self._ctx.store,
                         self._workflow_execution_admission_ref,
@@ -2592,7 +2985,7 @@ class AsyncWorkflowExecutor:
                             budget_resource,
                             budget_anchor,
                             starting_snapshot,
-                        ) = await run_blocking_async(
+                        ) = await run_owned_blocking(
                             self._budget_middleware._continuation_state,
                             timeout_seconds=self._remaining_deadline_seconds(
                                 self._workflow_deadline
@@ -2640,7 +3033,7 @@ class AsyncWorkflowExecutor:
                         _issue_invocation_settlement_view,
                     )
 
-                    view = await run_blocking_async(
+                    view = await run_owned_blocking(
                         _issue_invocation_settlement_view,
                         self._budget_middleware,
                         self._ctx,
@@ -2685,7 +3078,7 @@ class AsyncWorkflowExecutor:
                             _verify_invocation_settlement_receipt,
                         )
 
-                        post_owner, post_resource, post_anchor, snapshot = await run_blocking_async(
+                        post_owner, post_resource, post_anchor, snapshot = await run_owned_blocking(
                             self._budget_middleware._continuation_state,
                             timeout_seconds=self._remaining_deadline_seconds(
                                 self._workflow_deadline
@@ -2711,7 +3104,7 @@ class AsyncWorkflowExecutor:
                         if len(receipt_refs) != 1:
                             raise ValueError("budget_attempt_receipt_not_returned")
                         receipt_ref = receipt_refs[0]
-                        receipt = await run_blocking_async(
+                        receipt = await run_owned_blocking(
                             _verify_invocation_settlement_receipt,
                             self._ctx.store,
                             receipt_ref,
@@ -2799,7 +3192,7 @@ class AsyncWorkflowExecutor:
                 )
 
             async def admit_budget_attempt() -> None:
-                await run_blocking_async(
+                await run_owned_blocking(
                     self._check_budget,
                     alias,
                     budget_key="run",
@@ -2820,6 +3213,15 @@ class AsyncWorkflowExecutor:
                 )
 
             try:
+                physical_pin = (
+                    reader_owner.pin
+                    if prepared_read is not None
+                    else (
+                        reader_owner._resource_pins.pin
+                        if reader_owner._resource_pins is not None
+                        else None
+                    )
+                )
                 raw_outcome = await execute_with_retry_async(
                     dispatch_node,
                     node_context,
@@ -2833,11 +3235,7 @@ class AsyncWorkflowExecutor:
                     attempt_started=record_attempt_started,
                     attempt_completed=record_attempt_completed,
                     attempt_context=bind_attempt_context,
-                    **(
-                        {"physical_resource_pin": reader_owner.pin}
-                        if prepared_read is not None
-                        else {}
-                    ),
+                    **({"physical_resource_pin": physical_pin} if physical_pin is not None else {}),
                     **(
                         {"attempt_admission": admit_budget_attempt}
                         if self._strict_budget_attempts
@@ -2938,6 +3336,8 @@ class AsyncWorkflowExecutor:
                             ),
                             reader_owner.pin,
                         )
+                    except ResourceReservationError:
+                        raise
                     except _EXECUTOR_DEGRADED_ERRORS as exc:
                         if replay_source_ref is not None:
                             raise RetainedSKGSnapshotError(
@@ -2979,6 +3379,11 @@ class AsyncWorkflowExecutor:
                         outcome=outcome,
                         timeout_seconds=self._remaining_deadline_seconds(cache_deadline),
                         deadline_monotonic=cache_deadline,
+                        **(
+                            {"physical_pin": reader_owner._resource_pins.pin}
+                            if reader_owner._resource_pins is not None
+                            else {}
+                        ),
                     )
                     self._guard_workflow_admission(
                         operation=f"node.{alias}.cache", execution_state="unknown"
@@ -2989,6 +3394,8 @@ class AsyncWorkflowExecutor:
                         outputs=[cache_entry_ref],
                         metrics={"cache_hit": 0},
                     )
+                except ResourceReservationError:
+                    raise
                 except _EXECUTOR_DEGRADED_ERRORS as exc:
                     self._cache.discard(cache_key)
                     envelope = _executor_degraded(
@@ -3170,37 +3577,43 @@ class AsyncWorkflowExecutor:
                     self._checkpoint_hook, "on_tier_complete_with_budget_async", None
                 )
                 if publication_budget is not None and callable(budgeted_checkpoint):
-                    result = await budgeted_checkpoint(
-                        publication_budget=publication_budget,
-                        state=state,
-                        alias=alias,
-                        node_id=node_id,
-                        completed_nodes=list(completed_nodes),
-                        workflow_id=workflow.workflow_id,
-                        workflow_fingerprint=workflow_fingerprint,
-                        cache_entry_refs=list(cache_entry_refs),
+                    result = await self._await_profiled_completion(
+                        budgeted_checkpoint(
+                            publication_budget=publication_budget,
+                            state=state,
+                            alias=alias,
+                            node_id=node_id,
+                            completed_nodes=list(completed_nodes),
+                            workflow_id=workflow.workflow_id,
+                            workflow_fingerprint=workflow_fingerprint,
+                            cache_entry_refs=list(cache_entry_refs),
+                        )
                     )
                 elif callable(async_checkpoint):
-                    result = await async_checkpoint(
-                        state=state,
-                        alias=alias,
-                        node_id=node_id,
-                        completed_nodes=list(completed_nodes),
-                        workflow_id=workflow.workflow_id,
-                        workflow_fingerprint=workflow_fingerprint,
-                        cache_entry_refs=list(cache_entry_refs),
+                    result = await self._await_profiled_completion(
+                        async_checkpoint(
+                            state=state,
+                            alias=alias,
+                            node_id=node_id,
+                            completed_nodes=list(completed_nodes),
+                            workflow_id=workflow.workflow_id,
+                            workflow_fingerprint=workflow_fingerprint,
+                            cache_entry_refs=list(cache_entry_refs),
+                        )
                     )
                 elif callable(sync_checkpoint):
-                    result = await run_blocking_async(
-                        sync_checkpoint,
-                        unbounded=True,
-                        state=state,
-                        alias=alias,
-                        node_id=node_id,
-                        completed_nodes=list(completed_nodes),
-                        workflow_id=workflow.workflow_id,
-                        workflow_fingerprint=workflow_fingerprint,
-                        cache_entry_refs=list(cache_entry_refs),
+                    result = await self._await_profiled_completion(
+                        run_blocking_async(
+                            sync_checkpoint,
+                            unbounded=True,
+                            state=state,
+                            alias=alias,
+                            node_id=node_id,
+                            completed_nodes=list(completed_nodes),
+                            workflow_id=workflow.workflow_id,
+                            workflow_fingerprint=workflow_fingerprint,
+                            cache_entry_refs=list(cache_entry_refs),
+                        )
                     )
                 else:
                     raise CheckpointError("parallel_tier_requires_atomic_checkpoint_hook")
@@ -3277,37 +3690,43 @@ class AsyncWorkflowExecutor:
                 self._checkpoint_hook, "on_node_complete_with_budget_async", None
             )
             if publication_budget is not None and callable(budgeted_checkpoint):
-                result = await budgeted_checkpoint(
-                    publication_budget=publication_budget,
-                    state=state,
-                    alias=alias,
-                    node_id=node_id,
-                    completed_nodes=completed_nodes,
-                    workflow_id=workflow.workflow_id,
-                    workflow_fingerprint=workflow_fingerprint,
-                    cache_entry_ref=cache_entry_ref,
+                result = await self._await_profiled_completion(
+                    budgeted_checkpoint(
+                        publication_budget=publication_budget,
+                        state=state,
+                        alias=alias,
+                        node_id=node_id,
+                        completed_nodes=completed_nodes,
+                        workflow_id=workflow.workflow_id,
+                        workflow_fingerprint=workflow_fingerprint,
+                        cache_entry_ref=cache_entry_ref,
+                    )
                 )
             elif callable(async_checkpoint):
-                result = await async_checkpoint(
-                    state=state,
-                    alias=alias,
-                    node_id=node_id,
-                    completed_nodes=completed_nodes,
-                    workflow_id=workflow.workflow_id,
-                    workflow_fingerprint=workflow_fingerprint,
-                    cache_entry_ref=cache_entry_ref,
+                result = await self._await_profiled_completion(
+                    async_checkpoint(
+                        state=state,
+                        alias=alias,
+                        node_id=node_id,
+                        completed_nodes=completed_nodes,
+                        workflow_id=workflow.workflow_id,
+                        workflow_fingerprint=workflow_fingerprint,
+                        cache_entry_ref=cache_entry_ref,
+                    )
                 )
             elif callable(sync_checkpoint):
-                result = await run_blocking_async(
-                    sync_checkpoint,
-                    unbounded=True,
-                    state=state,
-                    alias=alias,
-                    node_id=node_id,
-                    completed_nodes=completed_nodes,
-                    workflow_id=workflow.workflow_id,
-                    workflow_fingerprint=workflow_fingerprint,
-                    cache_entry_ref=cache_entry_ref,
+                result = await self._await_profiled_completion(
+                    run_blocking_async(
+                        sync_checkpoint,
+                        unbounded=True,
+                        state=state,
+                        alias=alias,
+                        node_id=node_id,
+                        completed_nodes=completed_nodes,
+                        workflow_id=workflow.workflow_id,
+                        workflow_fingerprint=workflow_fingerprint,
+                        cache_entry_ref=cache_entry_ref,
+                    )
                 )
             else:
                 raise CheckpointError("checkpoint_hook_missing_node_complete")
@@ -3436,7 +3855,7 @@ class AsyncWorkflowExecutor:
                 return_selected_profile=return_selected_profile,
             )
             if self._workflow_deadline is None:
-                ref = await pending
+                ref = await self._await_profiled_completion(pending)
             else:
                 ref = await asyncio.wait_for(pending, timeout=remaining)
         except TimeoutError:
@@ -3522,8 +3941,10 @@ class AsyncWorkflowExecutor:
         operation: str,
     ) -> ArtifactTenantContextInfo | None:
         """Resolve this run's verified artifact owner without blocking the event loop."""
-        return await _run_checkpoint_blocking(
-            self._ctx.run.artifact_tenant_context,
-            publication_budget=self._checkpoint_publication_budget,
-            operation=operation,
+        return await self._await_profiled_completion(
+            _run_checkpoint_blocking(
+                self._ctx.run.artifact_tenant_context,
+                publication_budget=self._checkpoint_publication_budget,
+                operation=operation,
+            )
         )

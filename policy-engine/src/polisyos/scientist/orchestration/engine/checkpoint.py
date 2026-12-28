@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import socket
@@ -18,6 +19,7 @@ from decimal import Decimal
 from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Literal, Protocol, Self, TypeGuard, cast
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -60,6 +62,7 @@ from polisyos.scientist.orchestration.engine.state import ExperimentState
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts.protocol import ArtifactStore, AsyncArtifactStore
+    from polisyos.core.resources import WorkResourceProfile
     from polisyos.scientist.orchestration.engine.budget_ledger import BudgetLedger
     from polisyos.scientist.orchestration.engine.context import ExecutionContext
     from polisyos.scientist.orchestration.engine.workflow_spec import WorkflowSpec
@@ -68,7 +71,7 @@ logger = get_logger(__name__)
 
 
 CHECKPOINT_KIND = "scientist.checkpoint"
-CHECKPOINT_SCHEMA_VERSION = "1.5"
+CHECKPOINT_SCHEMA_VERSION = "1.7"
 _CHECKPOINT_BASE_MANIFEST_VERSION = "1.6"
 _CHECKPOINT_BASE_ROLE = "checkpoint_base"
 _MAX_CHECKPOINT_CHAIN_DEPTH = 100
@@ -90,6 +93,10 @@ COMPLETED_NODE_STATUS_CONTRACT: Literal["native_node_outcome_v1"] = "native_node
 CHECKPOINT_HEAD_FILENAME = "checkpoint_head.json"
 CHECKPOINT_HISTORY_FILENAME = "checkpoint_history.json"
 RUN_LOCK_FILENAME = "run.lock"
+_CHECKPOINT_PUBLISH_LOCK_FILENAME = ".checkpoint-publish.lock"
+_CHECKPOINT_OWNER_GENERATION_FILENAME = ".checkpoint-owner.json"
+_CHECKPOINT_ARCHIVE_DIRNAME = "checkpoint-history-archive"
+_CHECKPOINT_HISTORY_LINK_DIRNAME = "checkpoint-history-links"
 _CHECKPOINT_OP_KEY = "__checkpoint_op__"
 _CHECKPOINT_OP_CHILDREN = "children"
 _CHECKPOINT_OP_VALUE = "value"
@@ -268,6 +275,10 @@ class CheckpointResumeRequest:
     require_reconciled_attempts: bool = False
     expected_control_job_id: str | None = None
     continuation_ledger: BudgetLedger | None = None
+    resource_profile: WorkResourceProfile | None = None
+    reservation_dir: Path | None = None
+    resource_execution_timeout_s: float | None = None
+    resource_deadline_ns: int | None = None
 
 
 class CheckpointError(PolicyOSError):
@@ -313,6 +324,53 @@ class CheckpointScopeMismatchError(CheckpointError):
     """Checkpoint scope does not match the active protected execution scope."""
 
     default_category = ErrorCategory.VALIDATION
+
+
+class CheckpointResourceExecutionBinding(BaseModel):
+    """Durable identity of the resource scope authorized for a workflow run."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    profile_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    registry_identity: str = Field(min_length=1)
+    absolute_deadline_ns: int = Field(gt=0, strict=True)
+
+
+def _checkpoint_resource_execution_binding(
+    resource_profile: WorkResourceProfile,
+    reservation_dir: Path | None,
+    resource_deadline_ns: int | None,
+) -> CheckpointResourceExecutionBinding:
+    """Bind a resource profile to the selected durable registry and deadline."""
+    from polisyos.core.resources import WorkResourceProfile
+
+    if not isinstance(resource_profile, WorkResourceProfile):
+        raise CheckpointError("checkpoint_resource_profile_not_established")
+    if type(resource_deadline_ns) is not int or resource_deadline_ns <= 0:
+        raise CheckpointError("checkpoint_resource_deadline_not_established")
+    profile_payload = resource_profile.model_dump(mode="json", by_alias=True, exclude_none=False)
+    profile_sha256 = hashlib.sha256(
+        to_canonical_bytes(profile_payload, _CHECKPOINT_CANON)
+    ).hexdigest()
+    selected_registry: Path
+    if reservation_dir is not None:
+        selected_registry = Path(reservation_dir)
+    else:
+        default_registry = os.environ.get("POLISYOS_RESOURCE_RESERVATION_DIR")
+        selected_registry = (
+            Path(default_registry)
+            if default_registry
+            else Path(tempfile.gettempdir()) / f"polisyos-resource-reservations-{os.getuid()}"
+        )
+    try:
+        registry_identity = str(selected_registry.expanduser().resolve(strict=False))
+    except (OSError, RuntimeError) as exc:
+        raise CheckpointError("checkpoint_resource_registry_identity_not_established") from exc
+    return CheckpointResourceExecutionBinding(
+        profile_sha256=profile_sha256,
+        registry_identity=registry_identity,
+        absolute_deadline_ns=resource_deadline_ns,
+    )
 
 
 class CheckpointStatusNotEstablishedError(CheckpointError):
@@ -377,6 +435,7 @@ class CheckpointMetadata(BaseModel):
     completed_node_status_contract: Literal["native_node_outcome_v1"] | None = None
     execution_budget_contract: Literal["admitted_workflow_budget_v1"] | None = None
     execution_deadline_at: datetime | None = None
+    resource_execution_binding: CheckpointResourceExecutionBinding | None = None
     workflow_id: str
     workflow_fingerprint: str = Field(min_length=64, max_length=64)
     # The current fingerprint may describe a pruned residual workflow after a
@@ -418,6 +477,8 @@ class CheckpointMetadata(BaseModel):
         version = tuple(int(part) for part in self.schema_version.split("."))
         if version < (1, 4) and self.execution_budget_contract is not None:
             raise ValueError("legacy checkpoint cannot establish execution budget")
+        if version < (1, 7) and self.resource_execution_binding is not None:
+            raise ValueError("checkpoint resource binding requires schema 1.7 or newer")
         if version >= (1, 5) and (
             self.selected_input_refs is None or self.state_input_refs is None
         ):
@@ -471,6 +532,21 @@ class CheckpointHead(BaseModel):
     writer_pid: int = Field(ge=1)
     writer_hostname: str
     updated_at: datetime
+    history_tip_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    history_count: int | None = Field(default=None, ge=1)
+    history_start_sequence: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def _validate_history_binding(self) -> Self:
+        fields = (self.history_tip_sha256, self.history_count, self.history_start_sequence)
+        if any(value is not None for value in fields) and any(value is None for value in fields):
+            raise ValueError("checkpoint history binding is incomplete")
+        if (
+            self.history_start_sequence is not None
+            and self.history_start_sequence > self.sequence_number
+        ):
+            raise ValueError("checkpoint history begins after the head")
+        return self
 
 
 class CheckpointHistoryEntry(BaseModel):
@@ -496,6 +572,28 @@ class CheckpointHistory(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     entries: list[CheckpointHistoryEntry] = Field(default_factory=list)
+
+
+class _CheckpointHistoryLink(BaseModel):
+    """One immutable history link selected by the published checkpoint head."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["polisyos.checkpoint.history-link.v1"]
+    run_id: str
+    sequence_number: int = Field(ge=0)
+    history_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    previous_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    count: int = Field(ge=1)
+    start_sequence: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _validate_shape(self) -> Self:
+        if (self.count == 1) != (self.previous_digest is None):
+            raise ValueError("checkpoint history link predecessor is inconsistent")
+        if self.start_sequence > self.sequence_number:
+            raise ValueError("checkpoint history link starts after its sequence")
+        return self
 
 
 @dataclass(frozen=True)
@@ -617,6 +715,96 @@ class BudgetedAsyncCheckpointHook(Protocol):
     ) -> CheckpointWriteResult | None: ...
 
 
+@contextmanager
+def _checkpoint_publication_lock(
+    run_dir: Path, *, budget: CheckpointPublicationBudget | None = None
+) -> Iterator[None]:
+    """Serialize generation changes with head and history publication."""
+    try:
+        import fcntl
+    except ImportError as exc:  # pragma: no cover
+        raise RunLockError("fcntl is unavailable on this platform") from exc
+
+    run_dir.mkdir(parents=True, exist_ok=True)
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(run_dir / _CHECKPOINT_PUBLISH_LOCK_FILENAME), flags, 0o600)
+    try:
+        while True:
+            if budget is not None:
+                budget.require_active("checkpoint_publication_lock")
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(0.01)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def _checkpoint_owner_admission(
+    run_dir: Path,
+    *,
+    run_id: str | None,
+    generation: str | None,
+    budget: CheckpointPublicationBudget | None,
+) -> Iterator[None]:
+    """Require the selected generation and its still-held OS run lock."""
+    if generation is not None and not run_id:
+        raise RunLockError("checkpoint owner run_id is missing")
+    with _checkpoint_publication_lock(run_dir, budget=budget):
+        owner_path = run_dir / _CHECKPOINT_OWNER_GENERATION_FILENAME
+        if generation is None:
+            lock_path = run_dir / RUN_LOCK_FILENAME
+            if (
+                owner_path.exists()
+                or owner_path.is_symlink()
+                or lock_path.exists()
+                or lock_path.is_symlink()
+            ):
+                raise RunLockError("checkpoint owner generation is required")
+            if budget is not None:
+                budget.require_active("checkpoint_owner_admission")
+            yield
+            return
+        if generation is not None:
+            if owner_path.is_symlink():
+                raise RunLockError("checkpoint owner generation is a symlink")
+            try:
+                owner = json.loads(owner_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise RunLockError("checkpoint owner generation is unavailable") from exc
+            if owner != {"generation": generation, "run_id": run_id}:
+                raise RunLockError("checkpoint owner generation is stale")
+
+        import fcntl
+
+        flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(str(run_dir / RUN_LOCK_FILENAME), flags)
+        except FileNotFoundError:
+            raise RunLockError("checkpoint owner run lock is unavailable") from None
+        except OSError as exc:
+            raise RunLockError("checkpoint owner run lock is unavailable") from exc
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                raise RunLockError("checkpoint owner run lock is not held")
+        finally:
+            os.close(fd)
+        if budget is not None:
+            budget.require_active("checkpoint_owner_admission")
+        yield
+
+
 @dataclass
 class RunLockHandle:
     """Run lock handle public type."""
@@ -625,6 +813,7 @@ class RunLockHandle:
     path: Path
     fd: int
     metadata: dict[str, Any]
+    generation: str
 
     def release(self) -> None:
         try:
@@ -632,10 +821,11 @@ class RunLockHandle:
         except ImportError as exc:  # pragma: no cover
             raise RunLockError("fcntl is unavailable on this platform") from exc
 
-        try:
-            fcntl.flock(self.fd, fcntl.LOCK_UN)
-        finally:
-            os.close(self.fd)
+        with _checkpoint_publication_lock(self.path.parent):
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_UN)
+            finally:
+                os.close(self.fd)
 
 
 class CheckpointGCPolicy(BaseModel):
@@ -643,8 +833,8 @@ class CheckpointGCPolicy(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    max_checkpoints: int = Field(default=10, ge=1, le=100)
-    max_age_hours: float = Field(default=72.0, ge=1.0, le=720.0)
+    max_checkpoints: int = Field(default=10, ge=1)
+    max_age_hours: float = Field(default=72.0, ge=1.0, allow_inf_nan=False)
     max_incremental_chain: int = Field(default=6, ge=1, le=_MAX_CHECKPOINT_CHAIN_DEPTH)
 
 
@@ -658,10 +848,20 @@ class CheckpointStore(Protocol):
 class FileSystemCheckpointStore:
     """Default :class:`CheckpointStore` backed by local filesystem."""
 
-    def __init__(self, run_dir: Path) -> None:
+    def __init__(self, run_dir: Path, *, owner_generation: str | None = None) -> None:
         self._run_dir = run_dir
+        self._owner_generation = owner_generation
 
     def write_head(self, run_id: str, head: CheckpointHead) -> None:
+        if run_id != head.run_id:
+            raise CheckpointMetadataConflictError("checkpoint store run_id does not match head")
+        if head.history_tip_sha256 is not None:
+            # This store can replay an existing bound head. Importing an
+            # unrelated history requires an independently selected transfer,
+            # not silently replacing the binding with a fresh one.
+            current = load_checkpoint_head(self._run_dir)
+            if current != head:
+                raise CheckpointMetadataConflictError("checkpoint history binding is not selected")
         update_checkpoint_head(
             self._run_dir,
             run_id=head.run_id,
@@ -673,6 +873,7 @@ class FileSystemCheckpointStore:
             chain_depth=head.chain_depth,
             writer_pid=head.writer_pid,
             writer_hostname=head.writer_hostname,
+            owner_generation=self._owner_generation,
         )
 
     def read_head(self, run_id: str) -> CheckpointHead | None:
@@ -821,15 +1022,40 @@ def gc_checkpoints(
     policy: CheckpointGCPolicy,
     current_head_ref: ArtifactRef | None = None,
     budget: CheckpointPublicationBudget | None = None,
+    run_id: str | None = None,
+    owner_generation: str | None = None,
 ) -> int:
-    """Trim local checkpoint history exceeding *policy* and return deletion count."""
+    """Archive and trim the active history, returning the number trimmed.
+
+    A run that has used a run lock requires the current owner generation.
+    """
+    with _checkpoint_owner_admission(
+        run_dir, run_id=run_id, generation=owner_generation, budget=budget
+    ):
+        return _gc_checkpoints_admitted(
+            run_dir, policy=policy, current_head_ref=current_head_ref, budget=budget
+        )
+
+
+def _gc_checkpoints_admitted(
+    run_dir: Path,
+    *,
+    policy: CheckpointGCPolicy,
+    current_head_ref: ArtifactRef | None,
+    budget: CheckpointPublicationBudget | None,
+) -> int:
     if budget is not None:
         budget.require_active("checkpoint_gc")
     history = load_checkpoint_history(run_dir)
     if history is None or not history.entries:
         return 0
 
-    cutoff = datetime.now(UTC) - timedelta(hours=float(policy.max_age_hours))
+    try:
+        cutoff = datetime.now(UTC) - timedelta(hours=float(policy.max_age_hours))
+    except OverflowError:
+        # A finite retention horizon older than representable datetimes keeps
+        # every representable entry; it is not an error or a shorter horizon.
+        cutoff = datetime.min.replace(tzinfo=UTC)
     keep_ref_id = str(current_head_ref.artifact_id) if current_head_ref is not None else None
 
     entry_by_ref = {str(entry.checkpoint_ref.artifact_id): entry for entry in history.entries}
@@ -871,7 +1097,11 @@ def gc_checkpoints(
     removed = len(history.entries) - len(retained)
     if removed <= 0:
         return 0
-    write_checkpoint_history(
+    # Archive the complete pre-compaction view. Repeated references can carry
+    # distinct history metadata, and selecting only by artifact ID would
+    # otherwise discard an older entry sharing a retained reference.
+    _archive_checkpoint_history(run_dir, history.entries, budget=budget)
+    _write_checkpoint_history_admitted(
         run_dir,
         CheckpointHistory(entries=retained),
         budget=budget,
@@ -880,7 +1110,12 @@ def gc_checkpoints(
 
 
 class CASCheckpointHook:
-    """Persists checkpoints after successful node completion."""
+    """Persist checkpoints after successful node completion.
+
+    ``unbounded_io`` is for an owner that supplies an independent operation
+    deadline and joins entered I/O before releasing its run lock. The default
+    preserves the existing adapter timeout for other callers.
+    """
 
     def __init__(
         self,
@@ -905,10 +1140,21 @@ class CASCheckpointHook:
         initial_origin_workflow_fingerprint: str | None = None,
         initial_execution_budget_contract: Literal["admitted_workflow_budget_v1"] | None = None,
         initial_execution_deadline_at: datetime | None = None,
+        initial_resource_execution_binding: CheckpointResourceExecutionBinding | None = None,
+        run_lock_generation: str | None = None,
+        unbounded_io: bool = False,
     ) -> None:
+        if type(unbounded_io) is not bool:
+            raise TypeError("unbounded_io must be a boolean")
+        if run_lock_generation is not None and (
+            not isinstance(run_lock_generation, str)
+            or len(run_lock_generation) != 32
+            or any(char not in "0123456789abcdef" for char in run_lock_generation)
+        ):
+            raise CheckpointCorruptedError("checkpoint owner generation is invalid")
         self._store = store
         self._store_config = store_config or infer_artifact_store_config(store)
-        self._async_store = ensure_async_artifact_store(store)
+        self._async_store = ensure_async_artifact_store(store, unbounded=unbounded_io)
         self._run_dir = run_dir
         self._sequence = sequence_start
         self._policy = normalize_checkpoint_policy(checkpoint_policy)
@@ -938,6 +1184,25 @@ class CASCheckpointHook:
         self._origin_workflow_fingerprint = initial_origin_workflow_fingerprint
         self._execution_budget_contract = initial_execution_budget_contract
         self._execution_deadline_at = initial_execution_deadline_at
+        self._resource_execution_binding = initial_resource_execution_binding
+        self._run_lock_generation = run_lock_generation
+
+    def bind_resource_execution(
+        self,
+        resource_profile: WorkResourceProfile,
+        reservation_dir: Path | None,
+        resource_deadline_ns: int | None,
+    ) -> None:
+        """Bind this checkpoint writer to the selected durable resource scope."""
+        selected = _checkpoint_resource_execution_binding(
+            resource_profile, reservation_dir, resource_deadline_ns
+        )
+        if (
+            self._resource_execution_binding is not None
+            and self._resource_execution_binding != selected
+        ):
+            raise CheckpointError("checkpoint_resource_binding_mismatch")
+        self._resource_execution_binding = selected
 
     def _admit_execution_budget(self, budget: CheckpointPublicationBudget | None) -> None:
         """Capture only the originating workflow budget, never a store timeout."""
@@ -1004,6 +1269,7 @@ class CASCheckpointHook:
             max_incremental_chain=self._gc_policy.max_incremental_chain,
             execution_budget_contract=self._execution_budget_contract,
             execution_deadline_at=self._execution_deadline_at,
+            resource_execution_binding=self._resource_execution_binding,
         )
         update_checkpoint_head(
             self._run_dir,
@@ -1017,6 +1283,7 @@ class CASCheckpointHook:
             writer_pid=os.getpid(),
             writer_hostname=socket.gethostname(),
             budget=publication_budget,
+            owner_generation=self._run_lock_generation,
         )
         if publication_budget is not None:
             publication_budget.require_active("checkpoint_head", execution_state="unknown")
@@ -1081,6 +1348,7 @@ class CASCheckpointHook:
             publication_budget=publication_budget,
             execution_budget_contract=self._execution_budget_contract,
             execution_deadline_at=self._execution_deadline_at,
+            resource_execution_binding=self._resource_execution_binding,
         )
         await _run_checkpoint_blocking(
             update_checkpoint_head,
@@ -1097,6 +1365,7 @@ class CASCheckpointHook:
             writer_pid=os.getpid(),
             writer_hostname=socket.gethostname(),
             budget=publication_budget,
+            owner_generation=self._run_lock_generation,
         )
         self._previous_checkpoint_ref = created.checkpoint_ref
         self._previous_state = deepcopy(current_state)
@@ -1133,6 +1402,8 @@ class CASCheckpointHook:
                 policy=self._gc_policy,
                 current_head_ref=result.checkpoint_ref,
                 budget=publication_budget,
+                run_id=run_id,
+                owner_generation=self._run_lock_generation,
             )
         except (*_CHECKPOINT_OPERATION_ERRORS, CheckpointError) as exc:
             emit_degraded_path(
@@ -1167,6 +1438,8 @@ class CASCheckpointHook:
                 policy=self._gc_policy,
                 current_head_ref=result.checkpoint_ref,
                 budget=publication_budget,
+                run_id=run_id,
+                owner_generation=self._run_lock_generation,
             )
         except (*_CHECKPOINT_OPERATION_ERRORS, CheckpointError, TimeoutError) as exc:
             emit_degraded_path(
@@ -1436,6 +1709,7 @@ class CASCheckpointHook:
         return {
             **metadata,
             "run_dir": str(self._run_dir),
+            "owner_generation": self._run_lock_generation,
             "tenant_id": self._tenant_id,
             "cell_id": self._cell_id,
             "sequence_start": self._sequence,
@@ -1444,6 +1718,11 @@ class CASCheckpointHook:
             "execution_budget_contract": self._execution_budget_contract,
             "execution_deadline_at": (
                 self._execution_deadline_at.isoformat() if self._execution_deadline_at else None
+            ),
+            "resource_execution_binding": (
+                self._resource_execution_binding.model_dump(mode="json")
+                if self._resource_execution_binding is not None
+                else None
             ),
             "cache_entry_refs": [ref.model_dump(mode="json") for ref in self._cache_entry_refs],
             "selected_input_refs": (
@@ -1493,6 +1772,14 @@ def restore_checkpoint_hook_from_runtime_metadata(
     """
     if not isinstance(metadata, dict):
         return None
+
+    owner_generation = metadata.get("owner_generation")
+    if owner_generation is not None and (
+        not isinstance(owner_generation, str)
+        or len(owner_generation) != 32
+        or any(char not in "0123456789abcdef" for char in owner_generation)
+    ):
+        raise CheckpointCorruptedError("checkpoint owner generation is invalid")
 
     tenant_id = metadata.get("tenant_id")
     cell_id = metadata.get("cell_id")
@@ -1588,6 +1875,15 @@ def restore_checkpoint_hook_from_runtime_metadata(
         or deadline_at.utcoffset() != timedelta(0)
     ):
         raise CheckpointCorruptedError("checkpoint runtime execution deadline is invalid")
+    resource_binding_raw = metadata.get("resource_execution_binding")
+    try:
+        resource_binding = (
+            CheckpointResourceExecutionBinding.model_validate(resource_binding_raw)
+            if resource_binding_raw is not None
+            else None
+        )
+    except (ValidationError, TypeError, ValueError) as exc:
+        raise CheckpointCorruptedError("checkpoint runtime resource binding is invalid") from exc
 
     store = (
         scoped_store_factory(store_config)
@@ -1616,6 +1912,8 @@ def restore_checkpoint_hook_from_runtime_metadata(
         initial_origin_workflow_fingerprint=origin_workflow_fingerprint,
         initial_execution_budget_contract=budget_contract,
         initial_execution_deadline_at=deadline_at,
+        initial_resource_execution_binding=resource_binding,
+        run_lock_generation=owner_generation,
     )
 
 
@@ -2188,6 +2486,7 @@ def _checkpoint_payload(
     completed_node_status_contract: Literal["native_node_outcome_v1"] | None,
     execution_budget_contract: Literal["admitted_workflow_budget_v1"] | None,
     execution_deadline_at: datetime | None,
+    resource_execution_binding: CheckpointResourceExecutionBinding | None,
     workflow_id: str,
     workflow_fingerprint: str,
     origin_workflow_fingerprint: str | None,
@@ -2214,6 +2513,7 @@ def _checkpoint_payload(
             completed_node_status_contract=completed_node_status_contract,
             execution_budget_contract=execution_budget_contract,
             execution_deadline_at=execution_deadline_at,
+            resource_execution_binding=resource_execution_binding,
             workflow_id=workflow_id,
             workflow_fingerprint=workflow_fingerprint,
             origin_workflow_fingerprint=origin_workflow_fingerprint or workflow_fingerprint,
@@ -2257,6 +2557,7 @@ def _build_checkpoint_increment(
     scope: tuple[str | None, str | None],
     previous_chain_depth: int,
     selected_input_refs: dict[str, ArtifactRef],
+    resource_execution_binding: CheckpointResourceExecutionBinding | None,
 ) -> tuple[dict[str, Any] | None, tuple[str, ...]]:
     _validate_checkpoint_base(
         base.value.metadata,
@@ -2267,6 +2568,7 @@ def _build_checkpoint_increment(
         scope=scope,
         expected_base_depth=previous_chain_depth,
         expected_selected_input_refs=selected_input_refs,
+        expected_resource_execution_binding=resource_execution_binding,
     )
     if to_canonical_bytes(base_state, _CHECKPOINT_CANON) != to_canonical_bytes(
         previous_state, _CHECKPOINT_CANON
@@ -2331,6 +2633,7 @@ def create_checkpoint(
     origin_workflow_fingerprint: str | None = None,
     execution_budget_contract: Literal["admitted_workflow_budget_v1"] | None = None,
     execution_deadline_at: datetime | None = None,
+    resource_execution_binding: CheckpointResourceExecutionBinding | None = None,
 ) -> CreatedCheckpoint:
     """Create a checkpoint using the store's available selected-manifest reader."""
     tenant_id, cell_id = _reconcile_checkpoint_scope(
@@ -2377,6 +2680,7 @@ def create_checkpoint(
             scope=scope,
             expected_base_depth=previous_chain_depth,
             expected_selected_input_refs=selected_input_refs,
+            expected_resource_execution_binding=resource_execution_binding,
         )
         if previous_state is not None and to_canonical_bytes(
             base_state, _CHECKPOINT_CANON
@@ -2412,6 +2716,7 @@ def create_checkpoint(
             scope=scope,
             previous_chain_depth=previous_chain_depth,
             selected_input_refs=selected_input_refs,
+            resource_execution_binding=resource_execution_binding,
         )
         if state_delta is not None:
             snapshot_mode = "incremental"
@@ -2433,6 +2738,7 @@ def create_checkpoint(
         completed_node_status_contract=completed_node_status_contract,
         execution_budget_contract=execution_budget_contract,
         execution_deadline_at=execution_deadline_at,
+        resource_execution_binding=resource_execution_binding,
         workflow_id=workflow_id,
         workflow_fingerprint=workflow_fingerprint,
         origin_workflow_fingerprint=origin_workflow_fingerprint,
@@ -2488,6 +2794,7 @@ async def create_checkpoint_async(
     publication_budget: CheckpointPublicationBudget | None = None,
     execution_budget_contract: Literal["admitted_workflow_budget_v1"] | None = None,
     execution_deadline_at: datetime | None = None,
+    resource_execution_binding: CheckpointResourceExecutionBinding | None = None,
 ) -> CreatedCheckpoint:
     """Create a checkpoint without blocking the active event loop.
 
@@ -2555,6 +2862,7 @@ async def create_checkpoint_async(
             scope=scope,
             expected_base_depth=previous_chain_depth,
             expected_selected_input_refs=selected_input_refs,
+            expected_resource_execution_binding=resource_execution_binding,
         )
         if previous_state is not None and to_canonical_bytes(
             base_state, _CHECKPOINT_CANON
@@ -2588,6 +2896,7 @@ async def create_checkpoint_async(
             scope=scope,
             previous_chain_depth=previous_chain_depth,
             selected_input_refs=selected_input_refs,
+            resource_execution_binding=resource_execution_binding,
         )
         if state_delta is not None:
             snapshot_mode = "incremental"
@@ -2609,6 +2918,7 @@ async def create_checkpoint_async(
         completed_node_status_contract=completed_node_status_contract,
         execution_budget_contract=execution_budget_contract,
         execution_deadline_at=execution_deadline_at,
+        resource_execution_binding=resource_execution_binding,
         workflow_id=workflow_id,
         workflow_fingerprint=workflow_fingerprint,
         origin_workflow_fingerprint=origin_workflow_fingerprint,
@@ -2701,8 +3011,69 @@ def update_checkpoint_head(
     writer_pid: int,
     writer_hostname: str,
     budget: CheckpointPublicationBudget | None = None,
+    owner_generation: str | None = None,
 ) -> None:
-    """Atomically rewrite the local checkpoint head pointer for the latest completed node."""
+    """Publish the latest checkpoint under the current run-lock generation.
+
+    Standalone runs that have never used a run lock retain their legacy path.
+    """
+    with _checkpoint_owner_admission(
+        run_dir, run_id=run_id, generation=owner_generation, budget=budget
+    ):
+        previous: CheckpointHead | None = None
+        if owner_generation is not None:
+            previous = load_checkpoint_head(run_dir)
+            if previous is not None:
+                if previous.run_id != run_id or sequence_number < previous.sequence_number:
+                    raise CheckpointMetadataConflictError("checkpoint head would regress")
+                if sequence_number == previous.sequence_number and (
+                    previous.checkpoint_ref != checkpoint_ref
+                    or previous.node_alias != node_alias
+                    or previous.snapshot_mode != snapshot_mode
+                    or previous.base_checkpoint_ref != base_checkpoint_ref
+                    or previous.chain_depth != chain_depth
+                ):
+                    raise CheckpointMetadataConflictError("checkpoint head sequence conflicts")
+                if sequence_number == previous.sequence_number and previous.history_tip_sha256:
+                    _verify_checkpoint_history_tip(run_dir, previous)
+                    _archive_checkpoint_history(
+                        run_dir, [_history_entry_from_head(previous)], budget=budget
+                    )
+                    _append_checkpoint_history_admitted(run_dir, previous)
+                    return
+        _update_checkpoint_head_admitted(
+            run_dir,
+            run_id=run_id,
+            checkpoint_ref=checkpoint_ref,
+            sequence_number=sequence_number,
+            node_alias=node_alias,
+            snapshot_mode=snapshot_mode,
+            base_checkpoint_ref=base_checkpoint_ref,
+            chain_depth=chain_depth,
+            writer_pid=writer_pid,
+            writer_hostname=writer_hostname,
+            budget=budget,
+            bind_history=owner_generation is not None,
+            previous=previous,
+        )
+
+
+def _update_checkpoint_head_admitted(
+    run_dir: Path,
+    *,
+    run_id: str,
+    checkpoint_ref: ArtifactRef,
+    sequence_number: int,
+    node_alias: str,
+    snapshot_mode: CheckpointSnapshotMode,
+    base_checkpoint_ref: ArtifactRef | None,
+    chain_depth: int,
+    writer_pid: int,
+    writer_hostname: str,
+    budget: CheckpointPublicationBudget | None,
+    bind_history: bool,
+    previous: CheckpointHead | None,
+) -> None:
     if budget is not None:
         budget.require_active("checkpoint_head")
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -2718,6 +3089,15 @@ def update_checkpoint_head(
         writer_hostname=writer_hostname,
         updated_at=datetime.now(UTC),
     )
+    if bind_history:
+        link = _append_checkpoint_history_link(run_dir, head, previous, budget=budget)
+        head = head.model_copy(
+            update={
+                "history_tip_sha256": link[0],
+                "history_count": link[1],
+                "history_start_sequence": link[2],
+            }
+        )
 
     head_path = run_dir / CHECKPOINT_HEAD_FILENAME
     payload = head.model_dump_json(by_alias=True, exclude_none=True, indent=2).encode("utf-8")
@@ -2735,7 +3115,9 @@ def update_checkpoint_head(
         # if the caller expires. The async owner then reports unknown, not ACK.
         os.replace(tmp_path, str(head_path))
         _fsync_dir(run_dir)
-        append_checkpoint_history(run_dir, head)
+        if not bind_history:
+            _archive_checkpoint_history(run_dir, [_history_entry_from_head(head)], budget=None)
+        _append_checkpoint_history_admitted(run_dir, head)
     finally:
         Path(tmp_path).unlink(missing_ok=True)
 
@@ -2759,7 +3141,7 @@ def _load_local_checkpoint_json(path: Path, *, label: str) -> dict[str, Any]:
 
 
 def load_checkpoint_history(run_dir: Path) -> CheckpointHistory | None:
-    """Load local checkpoint history if present."""
+    """Load the current, possibly compacted, local checkpoint history."""
     history_path = _history_path(run_dir)
     if not history_path.exists():
         return None
@@ -2772,13 +3154,272 @@ def load_checkpoint_history(run_dir: Path) -> CheckpointHistory | None:
         ) from exc
 
 
+def _archive_checkpoint_history(
+    run_dir: Path,
+    entries: list[CheckpointHistoryEntry],
+    *,
+    budget: CheckpointPublicationBudget | None,
+) -> None:
+    """Durably retain removed pointers before compacting the active history."""
+    if not entries:
+        return
+    if budget is not None:
+        budget.require_active("checkpoint_history_archive")
+    archive = run_dir / _CHECKPOINT_ARCHIVE_DIRNAME
+    if archive.is_symlink():
+        raise CheckpointCorruptedError("checkpoint history archive is a symlink")
+    archive.mkdir(parents=True, exist_ok=True)
+    for entry in entries:
+        payload = _checkpoint_history_entry_bytes(entry)
+        digest = hashlib.sha256(payload).hexdigest()
+        target = archive / f"{digest}.json"
+        if target.exists() or target.is_symlink():
+            if target.is_symlink() or target.read_bytes() != payload:
+                raise CheckpointCorruptedError("checkpoint history archive collision")
+            continue
+        fd, tmp_name = tempfile.mkstemp(prefix=".archive_", suffix=".tmp", dir=str(archive))
+        try:
+            try:
+                _write_all(fd, payload)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            if budget is not None:
+                budget.require_active("checkpoint_history_archive")
+            try:
+                os.link(tmp_name, target, follow_symlinks=False)
+            except FileExistsError:
+                if target.is_symlink() or target.read_bytes() != payload:
+                    raise CheckpointCorruptedError("checkpoint history archive collision") from None
+        finally:
+            Path(tmp_name).unlink(missing_ok=True)
+    _fsync_dir(archive)
+    _fsync_dir(run_dir)
+
+
+def _checkpoint_history_entry_bytes(entry: CheckpointHistoryEntry) -> bytes:
+    return (
+        CheckpointHistory(entries=[entry])
+        .model_dump_json(by_alias=True, exclude_none=True)
+        .encode("utf-8")
+    )
+
+
+def _read_checkpoint_history_link(run_dir: Path, digest: str) -> _CheckpointHistoryLink:
+    directory = run_dir / _CHECKPOINT_HISTORY_LINK_DIRNAME
+    path = directory / f"{digest}.json"
+    if directory.is_symlink() or path.is_symlink():
+        raise CheckpointCorruptedError("checkpoint history link is a symlink")
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise CheckpointCorruptedError("checkpoint history link is missing") from exc
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise CheckpointCorruptedError("checkpoint history link digest mismatch")
+    try:
+        return _CheckpointHistoryLink.model_validate_json(data)
+    except ValidationError as exc:
+        raise CheckpointCorruptedError("checkpoint history link is invalid") from exc
+
+
+def _read_checkpoint_history_entry(run_dir: Path, digest: str) -> CheckpointHistoryEntry:
+    directory = run_dir / _CHECKPOINT_ARCHIVE_DIRNAME
+    path = directory / f"{digest}.json"
+    if directory.is_symlink() or path.is_symlink():
+        raise CheckpointCorruptedError("checkpoint history entry is a symlink")
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise CheckpointCorruptedError("checkpoint history entry is missing") from exc
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise CheckpointCorruptedError("checkpoint history entry digest mismatch")
+    try:
+        segment = CheckpointHistory.model_validate_json(data)
+    except ValidationError as exc:
+        raise CheckpointCorruptedError("checkpoint history entry is invalid") from exc
+    if len(segment.entries) != 1:
+        raise CheckpointCorruptedError("checkpoint history entry is not singular")
+    return segment.entries[0]
+
+
+def _verify_checkpoint_history_tip(run_dir: Path, head: CheckpointHead) -> _CheckpointHistoryLink:
+    if head.history_tip_sha256 is None:
+        raise CheckpointStatusNotEstablishedError("checkpoint history binding is not established")
+    link = _read_checkpoint_history_link(run_dir, head.history_tip_sha256)
+    entry = _read_checkpoint_history_entry(run_dir, link.history_digest)
+    if (
+        link.run_id != head.run_id
+        or link.sequence_number != head.sequence_number
+        or link.count != head.history_count
+        or link.start_sequence != head.history_start_sequence
+        or _history_entry_from_head(head) != entry
+    ):
+        raise CheckpointCorruptedError("checkpoint history tip does not match the head")
+    return link
+
+
+def _append_checkpoint_history_link(
+    run_dir: Path,
+    head: CheckpointHead,
+    previous: CheckpointHead | None,
+    *,
+    budget: CheckpointPublicationBudget | None,
+) -> tuple[str, int, int]:
+    prior = None
+    if previous is not None and previous.history_tip_sha256 is not None:
+        prior = _verify_checkpoint_history_tip(run_dir, previous)
+        if head.sequence_number <= prior.sequence_number:
+            raise CheckpointMetadataConflictError("checkpoint history sequence would regress")
+    entry = _history_entry_from_head(head)
+    _archive_checkpoint_history(run_dir, [entry], budget=budget)
+    link = _CheckpointHistoryLink(
+        schema_version="polisyos.checkpoint.history-link.v1",
+        run_id=head.run_id,
+        sequence_number=head.sequence_number,
+        history_digest=hashlib.sha256(_checkpoint_history_entry_bytes(entry)).hexdigest(),
+        previous_digest=previous.history_tip_sha256 if prior is not None else None,
+        count=1 if prior is None else prior.count + 1,
+        start_sequence=head.sequence_number if prior is None else prior.start_sequence,
+    )
+    data = link.model_dump_json(exclude_none=True).encode("utf-8")
+    digest = hashlib.sha256(data).hexdigest()
+    directory = run_dir / _CHECKPOINT_HISTORY_LINK_DIRNAME
+    if directory.is_symlink():
+        raise CheckpointCorruptedError("checkpoint history link directory is a symlink")
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / f"{digest}.json"
+    if target.exists() or target.is_symlink():
+        if target.is_symlink() or target.read_bytes() != data:
+            raise CheckpointCorruptedError("checkpoint history link collision")
+    else:
+        fd, tmp_name = tempfile.mkstemp(prefix=".link_", suffix=".tmp", dir=str(directory))
+        try:
+            try:
+                _write_all(fd, data)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            if budget is not None:
+                budget.require_active("checkpoint_history_link")
+            try:
+                os.link(tmp_name, target, follow_symlinks=False)
+            except FileExistsError:
+                if target.is_symlink() or target.read_bytes() != data:
+                    raise CheckpointCorruptedError("checkpoint history link collision") from None
+        finally:
+            Path(tmp_name).unlink(missing_ok=True)
+    _fsync_dir(directory)
+    _fsync_dir(run_dir)
+    return digest, link.count, link.start_sequence
+
+
+def iter_verified_checkpoint_history(
+    run_dir: Path, *, head: CheckpointHead | None = None, verify_store: ArtifactStore | None = None
+) -> Iterator[CheckpointHistoryEntry]:
+    """Read the history linked by a head, failing on missing or altered entries.
+
+    Entries are yielded newest first. Completion is established only after the
+    iterator is exhausted. Older unlinked history remains outside this claim.
+    With ``verify_store``, each referenced checkpoint is also checked in that
+    store; without it only the integrity of history pointers is established.
+    """
+    selected = head if head is not None else load_checkpoint_head(run_dir)
+    if selected is None or selected.history_tip_sha256 is None:
+        raise CheckpointStatusNotEstablishedError("checkpoint history binding is not established")
+    first = _verify_checkpoint_history_tip(run_dir, selected)
+    digest: str | None = selected.history_tip_sha256
+    expected_count = selected.history_count
+    later_sequence: int | None = None
+    while digest is not None:
+        link = (
+            first
+            if digest == selected.history_tip_sha256
+            else _read_checkpoint_history_link(run_dir, digest)
+        )
+        if (
+            link.run_id != selected.run_id
+            or link.count != expected_count
+            or link.start_sequence != selected.history_start_sequence
+            or (later_sequence is not None and link.sequence_number >= later_sequence)
+        ):
+            raise CheckpointCorruptedError("checkpoint history chain is inconsistent")
+        entry = _read_checkpoint_history_entry(run_dir, link.history_digest)
+        if entry.run_id != link.run_id or entry.sequence_number != link.sequence_number:
+            raise CheckpointCorruptedError("checkpoint history entry does not match its link")
+        if link.count == 1 and link.sequence_number != link.start_sequence:
+            raise CheckpointCorruptedError("checkpoint history start does not match its link")
+        if verify_store is not None:
+            try:
+                verification = verify_store.verify(entry.checkpoint_ref)
+            except (OSError, PolicyOSError, TypeError, ValueError) as exc:
+                raise CheckpointCorruptedError("archived checkpoint artifact unavailable") from exc
+            if not verification.ok:
+                raise CheckpointCorruptedError("archived checkpoint artifact unavailable")
+        yield entry
+        later_sequence = link.sequence_number
+        digest = link.previous_digest
+        assert expected_count is not None
+        expected_count -= 1
+    if expected_count != 0:
+        raise CheckpointCorruptedError("checkpoint history chain ended early")
+
+
+def iter_archived_checkpoint_history(run_dir: Path) -> Iterator[CheckpointHistoryEntry]:
+    """Yield retained history records after validating their content addresses.
+
+    Records are read one at a time and their enumeration order is unspecified.
+    It can contain entries written before a head was committed and overlap the
+    active history. Consumers must reconcile by run, sequence and full
+    checkpoint identity rather than count both copies. These retained pointers
+    do not establish a complete historical denominator. Use the verified
+    head-linked iterator for committed history, and bind each checkpoint
+    reference to its store.
+    """
+    archive = run_dir / _CHECKPOINT_ARCHIVE_DIRNAME
+    if archive.is_symlink():
+        raise CheckpointCorruptedError("checkpoint history archive is not a directory")
+    if not archive.exists():
+        return
+    if not archive.is_dir():
+        raise CheckpointCorruptedError("checkpoint history archive is not a directory")
+    with os.scandir(archive) as files:
+        for entry in files:
+            if entry.name.startswith(".archive_") and entry.name.endswith(".tmp"):
+                continue
+            if not entry.is_file(follow_symlinks=False) or not entry.name.endswith(".json"):
+                raise CheckpointCorruptedError("checkpoint history archive contains invalid entry")
+            try:
+                data = Path(entry.path).read_bytes()
+                if entry.name != f"{hashlib.sha256(data).hexdigest()}.json":
+                    raise CheckpointCorruptedError("checkpoint history archive digest mismatch")
+                segment = CheckpointHistory.model_validate_json(data)
+            except (OSError, ValidationError, ValueError) as exc:
+                raise CheckpointCorruptedError("checkpoint history archive is invalid") from exc
+            yield from segment.entries
+
+
 def write_checkpoint_history(
     run_dir: Path,
     history: CheckpointHistory,
     *,
     budget: CheckpointPublicationBudget | None = None,
+    run_id: str | None = None,
+    owner_generation: str | None = None,
 ) -> None:
-    """Atomically persist local checkpoint history."""
+    """Archive and atomically persist a local history under the current owner."""
+    with _checkpoint_owner_admission(
+        run_dir, run_id=run_id, generation=owner_generation, budget=budget
+    ):
+        _archive_checkpoint_history(run_dir, history.entries, budget=budget)
+        _write_checkpoint_history_admitted(run_dir, history, budget=budget)
+
+
+def _write_checkpoint_history_admitted(
+    run_dir: Path,
+    history: CheckpointHistory,
+    *,
+    budget: CheckpointPublicationBudget | None = None,
+) -> None:
     if budget is not None:
         budget.require_active("checkpoint_gc")
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -2804,8 +3445,17 @@ def write_checkpoint_history(
         Path(tmp_path).unlink(missing_ok=True)
 
 
-def append_checkpoint_history(run_dir: Path, head: CheckpointHead) -> None:
+def append_checkpoint_history(
+    run_dir: Path, head: CheckpointHead, *, owner_generation: str | None = None
+) -> None:
     """Append or refresh one checkpoint history entry for *head*."""
+    with _checkpoint_owner_admission(
+        run_dir, run_id=head.run_id, generation=owner_generation, budget=None
+    ):
+        _append_checkpoint_history_admitted(run_dir, head)
+
+
+def _append_checkpoint_history_admitted(run_dir: Path, head: CheckpointHead) -> None:
     history = load_checkpoint_history(run_dir) or CheckpointHistory()
     ref_id = str(head.checkpoint_ref.artifact_id)
     filtered = [
@@ -2825,7 +3475,7 @@ def append_checkpoint_history(run_dir: Path, head: CheckpointHead) -> None:
             updated_at=head.updated_at,
         )
     )
-    write_checkpoint_history(run_dir, CheckpointHistory(entries=filtered))
+    _write_checkpoint_history_admitted(run_dir, CheckpointHistory(entries=filtered))
 
 
 def _history_entry_from_head(head: CheckpointHead) -> CheckpointHistoryEntry:
@@ -2922,18 +3572,23 @@ def _reconcile_checkpoint_history(
     run_dir: Path,
     *,
     head: CheckpointHead,
+    owner_generation: str | None = None,
 ) -> CheckpointHistory:
     expected_entry = _history_entry_from_head(head)
     history = load_checkpoint_history(run_dir)
     if history is None:
         repaired = CheckpointHistory(entries=[expected_entry])
-        write_checkpoint_history(run_dir, repaired)
+        write_checkpoint_history(
+            run_dir, repaired, run_id=head.run_id, owner_generation=owner_generation
+        )
         return repaired
 
     latest = _latest_history_entry(history, run_id=head.run_id)
     if latest is None:
         repaired = CheckpointHistory(entries=[expected_entry])
-        write_checkpoint_history(run_dir, repaired)
+        write_checkpoint_history(
+            run_dir, repaired, run_id=head.run_id, owner_generation=owner_generation
+        )
         return repaired
 
     if latest.sequence_number > head.sequence_number:
@@ -2955,7 +3610,9 @@ def _reconcile_checkpoint_history(
     ]
     repaired_entries.append(expected_entry)
     repaired = CheckpointHistory(entries=repaired_entries)
-    write_checkpoint_history(run_dir, repaired)
+    write_checkpoint_history(
+        run_dir, repaired, run_id=head.run_id, owner_generation=owner_generation
+    )
     return repaired
 
 
@@ -3021,7 +3678,11 @@ def _validate_checkpoint_base_manifest(
         raise CheckpointCorruptedError("checkpoint base manifest edge mismatch")
 
     if selected_input_refs is not None and state_input_refs is not None:
-        expected_manifest_version = "1.6" if base is not None else CHECKPOINT_SCHEMA_VERSION
+        expected_manifest_version = (
+            _CHECKPOINT_BASE_MANIFEST_VERSION
+            if base is not None
+            else checkpoint.metadata.schema_version
+        )
         if manifest_version != expected_manifest_version:
             raise CheckpointCorruptedError("checkpoint selected input manifest schema mismatch")
         expected_inputs.extend(_selected_input_manifest_edges(selected_input_refs))
@@ -3049,6 +3710,7 @@ def _validate_checkpoint_base(
     scope: tuple[str | None, str | None],
     expected_base_depth: int,
     expected_selected_input_refs: dict[str, ArtifactRef] | None = None,
+    expected_resource_execution_binding: CheckpointResourceExecutionBinding | None = None,
 ) -> None:
     _validate_checkpoint_scope(base, expected_scope=scope, chain_member=True)
     if (
@@ -3056,6 +3718,8 @@ def _validate_checkpoint_base(
         and base.selected_input_refs != expected_selected_input_refs
     ):
         raise CheckpointCorruptedError("checkpoint selected input refs differ across chain")
+    if base.resource_execution_binding != expected_resource_execution_binding:
+        raise CheckpointCorruptedError("checkpoint resource binding differs across chain")
     if (
         base.run_id != run_id
         or base.workflow_id != workflow_id
@@ -3089,6 +3753,7 @@ def _next_checkpoint_base(
             scope=(child.tenant_id, child.cell_id),
             expected_base_depth=child.chain_depth - 1,
             expected_selected_input_refs=child.selected_input_refs,
+            expected_resource_execution_binding=child.resource_execution_binding,
         )
     if metadata.chain_depth > _MAX_CHECKPOINT_CHAIN_DEPTH:
         raise CheckpointCorruptedError("checkpoint chain depth exceeds supported bound")
@@ -3247,6 +3912,7 @@ def resolve_latest_checkpoint(
     *,
     run_dir: Path | None = None,
     expected_scope: tuple[str | None, str | None] | None = None,
+    owner_generation: str | None = None,
 ) -> tuple[CheckpointHead, CheckpointArtifact] | None:
     """Resolve latest checkpoint."""
     run_dir = _resolve_run_dir(store=store, run_id=run_id, run_dir=run_dir)
@@ -3287,7 +3953,10 @@ def resolve_latest_checkpoint(
         _expected_scope=(checkpoint.metadata.tenant_id, checkpoint.metadata.cell_id),
     )
     _validate_selected_input_refs(checkpoint, materialized_state, store)
-    _reconcile_checkpoint_history(run_dir, head=head)
+    if head.history_tip_sha256 is not None:
+        for _ in iter_verified_checkpoint_history(run_dir, head=head):
+            pass
+    _reconcile_checkpoint_history(run_dir, head=head, owner_generation=owner_generation)
     return head, checkpoint.model_copy(update={"state": materialized_state})
 
 
@@ -3366,46 +4035,75 @@ def acquire_run_lock(
     lock_path = run_dir / RUN_LOCK_FILENAME
 
     for attempt in range(max(1, max_attempts)):
-        fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o644)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            current = read_run_lock_metadata(lock_path)
-            if force and current is not None:
-                same_host = current.get("hostname") == socket.gethostname()
-                stale = (
-                    same_host
-                    and isinstance(current.get("pid"), int)
-                    and not _pid_exists(int(current["pid"]))
-                )
-                if stale:
-                    logger.warning(
-                        "Run lock metadata for %s appears stale but the OS lock is held",
-                        run_id,
+        # Generation transitions use the same lock as checkpoint publication.
+        # A stale remote worker cannot observe a new OS lock with an old token.
+        with _checkpoint_publication_lock(run_dir):
+            flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+            try:
+                fd = os.open(str(lock_path), flags, 0o644)
+            except OSError as exc:
+                raise RunLockError("checkpoint run lock could not be opened") from exc
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                blocked_error = exc
+                current = read_run_lock_metadata(lock_path)
+                if force and current is not None:
+                    same_host = current.get("hostname") == socket.gethostname()
+                    stale = (
+                        same_host
+                        and isinstance(current.get("pid"), int)
+                        and not _pid_exists(int(current["pid"]))
                     )
-            os.close(fd)
-            if attempt < max_attempts - 1:
-                delay = retry_delay_s * (2**attempt)
-                logger.info(
-                    "Lock for run %s held; retrying in %.1fs (attempt %d/%d)",
-                    run_id,
-                    delay,
-                    attempt + 1,
-                    max_attempts,
-                )
-                time.sleep(delay)
-                continue
-            holder = ""
-            if current:
-                holder = (
-                    f" holder_pid={current.get('pid')}"
-                    f" holder_host={current.get('hostname')}"
-                    f" holder_mode={current.get('mode')}"
-                )
-            raise RunLockError(f"run {run_id} is already active.{holder}") from exc
-        else:
-            # Lock acquired
-            break
+                    if stale:
+                        logger.warning(
+                            "Run lock metadata for %s appears stale but the OS lock is held",
+                            run_id,
+                        )
+                os.close(fd)
+            else:
+                generation = uuid4().hex
+                owner_path = run_dir / _CHECKPOINT_OWNER_GENERATION_FILENAME
+                owner_payload = json.dumps(
+                    {"generation": generation, "run_id": run_id}, sort_keys=True
+                ).encode("utf-8")
+                try:
+                    owner_fd, owner_tmp = tempfile.mkstemp(
+                        prefix=".checkpoint_owner_", suffix=".tmp", dir=str(run_dir)
+                    )
+                    try:
+                        try:
+                            _write_all(owner_fd, owner_payload)
+                            os.fsync(owner_fd)
+                        finally:
+                            os.close(owner_fd)
+                        os.replace(owner_tmp, owner_path)
+                        _fsync_dir(run_dir)
+                    finally:
+                        Path(owner_tmp).unlink(missing_ok=True)
+                except BaseException:
+                    os.close(fd)
+                    raise
+                break
+        if attempt < max_attempts - 1:
+            delay = retry_delay_s * (2**attempt)
+            logger.info(
+                "Lock for run %s held; retrying in %.1fs (attempt %d/%d)",
+                run_id,
+                delay,
+                attempt + 1,
+                max_attempts,
+            )
+            time.sleep(delay)
+            continue
+        holder = ""
+        if current:
+            holder = (
+                f" holder_pid={current.get('pid')}"
+                f" holder_host={current.get('hostname')}"
+                f" holder_mode={current.get('mode')}"
+            )
+        raise RunLockError(f"run {run_id} is already active.{holder}") from blocked_error
     else:
         raise RunLockError(  # pragma: no cover
             f"Failed to acquire lock after {max_attempts} attempts",
@@ -3437,7 +4135,9 @@ def acquire_run_lock(
             pass
         raise
 
-    return RunLockHandle(run_id=run_id, path=lock_path, fd=fd, metadata=metadata)
+    return RunLockHandle(
+        run_id=run_id, path=lock_path, fd=fd, metadata=metadata, generation=generation
+    )
 
 
 def read_run_lock_metadata(lock_path: Path) -> dict[str, Any] | None:
@@ -3474,9 +4174,18 @@ def resume_from_checkpoint(
     resume_strategy: CheckpointResumeStrategy = "require_cache_seed",
     force_lock: bool = False,
     run_dir: Path | None = None,
+    resource_profile: WorkResourceProfile | None = None,
+    reservation_dir: Path | None = None,
+    resource_execution_timeout_s: float | None = None,
+    resource_deadline_ns: int | None = None,
 ) -> Any:
+    """Resume a run after lock, schema, workflow, and required ledger checks.
+
+    A selected resource profile requires the same registry and absolute Unix
+    deadline as the original request. The relative execution timeout applies
+    to this invocation; it does not extend the absolute deadline on resume.
+    """
     # Local imports avoid circular dependency at module import time.
-    """Resume a run from its latest checkpoint after lock, schema, and workflow checks."""
     from polisyos.scientist.nodes.builtins.state_keys import INPUT_REGISTRY_BUNDLE_REF
     from polisyos.scientist.orchestration.engine.executor import (
         WorkflowExecutionResult,
@@ -3488,6 +4197,9 @@ def resume_from_checkpoint(
         build_workflow_runner,
     )
     from polisyos.scientist.orchestration.workflows.builder import (
+        _require_resource_sync_context,
+        _resource_execution_deadline,
+        _resource_remaining,
         build_execution_context,
         build_registry_with_builtin_nodes,
     )
@@ -3507,6 +4219,17 @@ def resume_from_checkpoint(
         resume_strategy = request.resume_strategy
         force_lock = request.force_lock
         run_dir = request.run_dir
+        resource_profile = request.resource_profile
+        reservation_dir = request.reservation_dir
+        resource_execution_timeout_s = request.resource_execution_timeout_s
+        resource_deadline_ns = request.resource_deadline_ns
+
+    resource_deadline = _resource_execution_deadline(
+        resource_profile, resource_execution_timeout_s, resource_deadline_ns
+    )
+    _require_resource_sync_context(resource_profile)
+    if reservation_dir is not None and resource_profile is None:
+        raise ValueError("reservation_dir requires a resource_profile")
 
     policy = normalize_checkpoint_policy(checkpoint_policy)
     checkpoint_resume_strategy = normalize_checkpoint_resume_strategy(resume_strategy)
@@ -3520,6 +4243,7 @@ def resume_from_checkpoint(
             run_id,
             run_dir=run_dir,
             expected_scope=active_scope,
+            owner_generation=lock.generation,
         )
         if resolved is None:
             raise CheckpointNotFoundError(f"no checkpoint found for run_id={run_id}")
@@ -3529,6 +4253,32 @@ def resume_from_checkpoint(
             checkpoint.metadata.schema_version,
             CHECKPOINT_SCHEMA_VERSION,
         )
+        stored_resource_binding = checkpoint.metadata.resource_execution_binding
+        requested_resource_binding = (
+            _checkpoint_resource_execution_binding(
+                resource_profile, reservation_dir, resource_deadline_ns
+            )
+            if resource_profile is not None
+            else None
+        )
+        if stored_resource_binding is not None and requested_resource_binding is None:
+            raise CheckpointError("checkpoint_resource_profile_required")
+        if stored_resource_binding is None and requested_resource_binding is not None:
+            raise CheckpointError("checkpoint_resource_binding_not_established")
+        if (
+            stored_resource_binding is not None
+            and requested_resource_binding is not None
+            and stored_resource_binding != requested_resource_binding
+        ):
+            raise CheckpointError("checkpoint_resource_binding_mismatch")
+        if (
+            checkpoint.metadata.execution_budget_contract is not None
+            and not require_reconciled_attempts
+        ):
+            # The durable contract is load-bearing even when a producer did
+            # not publish a complete middleware attempt basis. A consumer may
+            # not infer that no protected spending occurred from that gap.
+            raise CheckpointError("checkpoint_budget_reconciled_resume_required")
         if (
             checkpoint.metadata.completed_nodes
             and checkpoint.metadata.completed_node_status_contract != COMPLETED_NODE_STATUS_CONTRACT
@@ -3883,9 +4633,16 @@ def resume_from_checkpoint(
             initial_origin_workflow_fingerprint=origin_workflow_fingerprint,
             initial_execution_budget_contract=checkpoint.metadata.execution_budget_contract,
             initial_execution_deadline_at=checkpoint.metadata.execution_deadline_at,
+            initial_resource_execution_binding=checkpoint.metadata.resource_execution_binding,
+            run_lock_generation=lock.generation,
+            **({"unbounded_io": True} if resource_profile is not None else {}),
         )
 
         runner_config = WorkflowRunnerConfig.from_env()
+        if resource_profile is not None and runner_config.backend != "local":
+            raise CheckpointError("checkpoint_resource_resume_requires_local_runner")
+        if resource_profile is not None and deadline_at is not None:
+            raise CheckpointError("checkpoint_resource_deadline_lifetime_not_established")
         if (
             require_reconciled_attempts or deadline_at is not None
         ) and runner_config.backend != "local":
@@ -3895,6 +4652,7 @@ def resume_from_checkpoint(
                 deadline_at is not None
                 or continuation_middleware is not None
                 or require_reconciled_attempts
+                or resource_profile is not None
             ):
                 from polisyos.scientist.orchestration.engine.runner.local_runner import (
                     LocalWorkflowRunner,
@@ -3911,6 +4669,16 @@ def resume_from_checkpoint(
                     workflow_execution_admission_ref=execution_admission_ref,
                     workflow_execution_admission_origin=execution_admission_origin,
                     strict_budget_attempts=continuation_middleware is not None,
+                    **(
+                        {
+                            "resource_profile": resource_profile,
+                            "reservation_dir": reservation_dir,
+                            "operation_timeout_s": _resource_remaining(resource_deadline),
+                            "resource_deadline_ns": resource_deadline_ns,
+                        }
+                        if resource_profile is not None
+                        else {}
+                    ),
                 )
             else:
                 runner = build_workflow_runner(runner_config)
@@ -3937,6 +4705,7 @@ def resume_from_checkpoint(
                 )
             else:
                 raise
+        remaining = _resource_remaining(resource_deadline)
         execution_coro = runner.execute_workflow(
             execution_workflow,
             restored_state,
@@ -3953,7 +4722,10 @@ def resume_from_checkpoint(
         except RuntimeError:
             running_loop = None
         if running_loop is not None and running_loop.is_running():
-            return run_coro_sync(execution_coro)
+            return run_coro_sync(
+                execution_coro,
+                **({"timeout_seconds": remaining} if remaining is not None else {}),
+            )
         return asyncio.run(execution_coro)
     finally:
         try:
@@ -3984,6 +4756,7 @@ __all__ = [
     "CheckpointNotFoundError",
     "CheckpointPolicy",
     "CheckpointResumeStrategy",
+    "CheckpointResourceExecutionBinding",
     "CheckpointSchemaError",
     "CheckpointScopeMismatchError",
     "CheckpointStatusNotEstablishedError",
@@ -3999,6 +4772,8 @@ __all__ = [
     "compute_workflow_fingerprint",
     "create_checkpoint",
     "gc_checkpoints",
+    "iter_archived_checkpoint_history",
+    "iter_verified_checkpoint_history",
     "load_checkpoint",
     "load_checkpoint_head",
     "load_checkpoint_history",

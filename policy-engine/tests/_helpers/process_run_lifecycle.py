@@ -168,7 +168,7 @@ def produce_cached_checkpoint_then_exit(
 
     lock = acquire_run_lock(run_dir, run_id=run_id, mode="execute")
     try:
-        hook = StopAfterMutation(store=store, run_dir=run_dir)
+        hook = StopAfterMutation(store=store, run_dir=run_dir, run_lock_generation=lock.generation)
         executor = AsyncWorkflowExecutor(
             ctx,
             checkpointed_cache_registry(Path(database), Path(ledger)),

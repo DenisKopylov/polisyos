@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import time
 
 import pytest
 from pydantic import ValidationError
@@ -18,6 +19,41 @@ from polisyos.scientist.orchestration.engine.runner.config import (
 
 
 class TestWorkflowRunnerConfigDefaults:
+    def test_parallelism_has_no_fixed_upper_ceiling(self) -> None:
+        assert WorkflowRunnerConfig(max_parallelism=1001).max_parallelism == 1001
+
+    def test_unknown_reservation_owner_is_rejected(self, tmp_path) -> None:
+        with pytest.raises(ValidationError, match="requires a resource_profile"):
+            WorkflowRunnerConfig(reservation_dir=tmp_path)
+
+    def test_resource_profile_is_not_silently_forwarded_to_remote_backend(self) -> None:
+        from polisyos.core.resources import WorkResourceProfile
+
+        profile = WorkResourceProfile(
+            owner="test.runner",
+            work_unit="node",
+            memory_bytes_per_unit=1,
+            memory_capacity_bytes=2,
+            memory_estimate_source="test.measurement",
+            capacity_source="test.capacity",
+        )
+        with pytest.raises(ValidationError, match="resource_profile_requires_local_backend"):
+            WorkflowRunnerConfig(backend="ray", resource_profile=profile)
+        with pytest.raises(ValidationError, match="operation_timeout_requires_local_backend"):
+            WorkflowRunnerConfig(backend="ray", operation_timeout_s=120)
+        with pytest.raises(ValidationError, match="resource_execution_timeout_required"):
+            WorkflowRunnerConfig(resource_profile=profile)
+        with pytest.raises(ValidationError, match="resource_absolute_deadline_required"):
+            WorkflowRunnerConfig(resource_profile=profile, operation_timeout_s=120)
+        cfg = WorkflowRunnerConfig(
+            resource_profile=profile,
+            operation_timeout_s=120,
+            resource_deadline_ns=time.time_ns() + 120_000_000_000,
+        )
+        assert cfg.operation_timeout_s == 120
+        with pytest.raises(ValidationError):
+            WorkflowRunnerConfig(resource_profile=profile, operation_timeout_s=True)
+
     def test_default_backend_is_local(self) -> None:
         cfg = WorkflowRunnerConfig()
         assert cfg.backend == "local"

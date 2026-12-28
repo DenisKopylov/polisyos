@@ -1195,6 +1195,208 @@ def test_checkpoint_writer_and_resume_preserve_selected_profile(
     assert resumed.report.nodes == []
 
 
+def test_profiled_checkpoint_resume_requires_exact_resource_binding(tmp_path: Path) -> None:
+    import logging
+    import time
+
+    from polisyos.core.components import Capability, ComponentId, ComponentKind, ComponentMetadata
+    from polisyos.core.registry import build_default_registry_bundle
+    from polisyos.core.resources import WorkResourceProfile
+    from polisyos.core.run.context import RunContext
+    from polisyos.scientist.orchestration.engine.async_executor import AsyncWorkflowExecutor
+    from polisyos.scientist.orchestration.engine.context import ExecutionContext
+    from polisyos.scientist.orchestration.engine.protocol import NodeOutcome, NodeSpec
+    from polisyos.scientist.orchestration.engine.registry import NodeRegistry
+
+    class Noop:
+        spec = NodeSpec(
+            metadata=ComponentMetadata(
+                component_id=ComponentId.parse("scientist.resource_checkpoint_noop@1.0.0"),
+                kind=ComponentKind.SCIENTIST_NODE,
+                abi_targets={"world_abi": "1.x"},
+                capabilities=Capability.SCIENTIST_NODE,
+                display_name="Resource checkpoint no-op",
+                description="Completes a node so the resource binding reaches a real checkpoint.",
+                tags=["test"],
+            ),
+            state_reads=[],
+            state_writes=[],
+        )
+
+        def execute(self, _ctx: Any, state: ExperimentState) -> NodeOutcome:
+            return NodeOutcome(status="ok", state=state)
+
+    store = FileSystemCAS(tmp_path / "cas")
+    registry_bundle = build_default_registry_bundle(store, return_selected_profile=True).bundle_ref
+    run_id = "R_profiled_checkpoint_binding"
+    run = RunContext.start(store=store, registry_bundle=registry_bundle, run_id=run_id)
+    context = ExecutionContext(store=store, run=run, logger=logging.getLogger(__name__))
+    run_dir = tmp_path / "cas" / "runs" / run_id
+    lock = acquire_run_lock(run_dir, run_id=run_id, mode="execute")
+    registry_dir = tmp_path / "resource_registry"
+    profile = WorkResourceProfile(
+        owner="test.scientist.checkpoint",
+        work_unit="node",
+        memory_bytes_per_unit=1,
+        memory_capacity_bytes=1,
+        memory_estimate_source="test.measurement",
+        capacity_source="test.capacity",
+    )
+    deadline_ns = time.time_ns() + 120_000_000_000
+    workflow = WorkflowSpec(
+        workflow_id="checkpoint_resource_binding",
+        nodes=[NodeInvocation(alias="start", node_id=Noop.spec.metadata.component_id)],
+    )
+    node_registry = NodeRegistry()
+    node_registry.register(Noop())
+    try:
+        executor = AsyncWorkflowExecutor(
+            context,
+            node_registry,
+            checkpoint_hook=CASCheckpointHook(
+                store=store,
+                run_dir=run_dir,
+                run_lock_generation=lock.generation,
+                unbounded_io=True,
+            ),
+            max_parallelism=1,
+            resource_profile=profile,
+            reservation_dir=registry_dir,
+            operation_timeout_s=60,
+            resource_deadline_ns=deadline_ns,
+        )
+        result = run_coro_sync(
+            executor.execute(
+                workflow,
+                ExperimentState(
+                    run_id=run_id,
+                    inputs={"registry_bundle_ref": registry_bundle},
+                ),
+            ),
+            timeout_seconds=60,
+        )
+        assert result.report.status == "ok"
+    finally:
+        lock.release()
+
+    resolved = resolve_latest_checkpoint(store, run_id, run_dir=run_dir)
+    assert resolved is not None
+    _head, checkpoint = resolved
+    binding = checkpoint.metadata.resource_execution_binding
+    assert binding is not None
+    assert binding.registry_identity == str(registry_dir.resolve())
+    assert binding.absolute_deadline_ns == deadline_ns
+
+    with pytest.raises(CheckpointError, match="checkpoint_resource_profile_required"):
+        resume_from_checkpoint(store, run_id, workflow=workflow)
+    with pytest.raises(CheckpointError, match="checkpoint_resource_binding_mismatch"):
+        resume_from_checkpoint(
+            store,
+            run_id,
+            workflow=workflow,
+            resource_profile=profile,
+            reservation_dir=registry_dir,
+            resource_execution_timeout_s=30,
+            resource_deadline_ns=deadline_ns + 1,
+        )
+    with pytest.raises(ValueError, match="resource_absolute_deadline_required"):
+        resume_from_checkpoint(
+            store,
+            run_id,
+            workflow=workflow,
+            resource_profile=profile,
+            reservation_dir=registry_dir,
+            resource_execution_timeout_s=30,
+        )
+    with pytest.raises(CheckpointError, match="checkpoint_resource_binding_mismatch"):
+        resume_from_checkpoint(
+            store,
+            run_id,
+            workflow=workflow,
+            resource_profile=profile,
+            reservation_dir=tmp_path / "other_registry",
+            resource_execution_timeout_s=30,
+            resource_deadline_ns=deadline_ns,
+        )
+    with pytest.raises(CheckpointError, match="checkpoint_resource_binding_mismatch"):
+        resume_from_checkpoint(
+            store,
+            run_id,
+            workflow=workflow,
+            resource_profile=profile.model_copy(update={"memory_capacity_bytes": 2}),
+            reservation_dir=registry_dir,
+            resource_execution_timeout_s=30,
+            resource_deadline_ns=deadline_ns,
+        )
+
+    resumed = resume_from_checkpoint(
+        store,
+        run_id,
+        workflow=workflow,
+        resource_profile=profile,
+        reservation_dir=registry_dir,
+        resource_execution_timeout_s=30,
+        resource_deadline_ns=deadline_ns,
+        require_reconciled_attempts=True,
+    )
+    assert resumed.report.status == "ok"
+    assert resumed.report.nodes == []
+
+
+def test_legacy_checkpoint_remains_nonprofile_only(tmp_path: Path) -> None:
+    import time
+
+    from polisyos.core.resources import WorkResourceProfile
+
+    store = FileSystemCAS(tmp_path)
+    run_id = "R_legacy_checkpoint_resource_profile"
+    workflow = _workflow("scientist.node_cached_counter@1.0.0")
+    state = ExperimentState(run_id=run_id)
+    created = create_checkpoint(
+        store,
+        run_id=run_id,
+        state=state.model_dump(mode="python", by_alias=True, exclude_none=False),
+        sequence_number=0,
+        completed_node_alias="start",
+        completed_node_id="scientist.node_cached_counter@1.0.0",
+        completed_nodes=["start"],
+        completed_node_status_contract=COMPLETED_NODE_STATUS_CONTRACT,
+        workflow_id=workflow.workflow_id,
+        workflow_fingerprint=compute_workflow_fingerprint(workflow),
+        fsm_phase="EXECUTE",
+        cache_entry_refs=[],
+    )
+    update_checkpoint_head(
+        tmp_path / "runs" / run_id,
+        run_id=run_id,
+        checkpoint_ref=created.checkpoint_ref,
+        sequence_number=0,
+        node_alias="start",
+        writer_pid=123,
+        writer_hostname="localhost",
+    )
+    profile = WorkResourceProfile(
+        owner="test.scientist.checkpoint",
+        work_unit="node",
+        memory_bytes_per_unit=1,
+        memory_capacity_bytes=1,
+        memory_estimate_source="test.measurement",
+        capacity_source="test.capacity",
+    )
+    with pytest.raises(CheckpointError, match="checkpoint_resource_binding_not_established"):
+        resume_from_checkpoint(
+            store,
+            run_id,
+            workflow=workflow,
+            resource_profile=profile,
+            reservation_dir=tmp_path / "resource_registry",
+            resource_execution_timeout_s=30,
+            resource_deadline_ns=time.time_ns() + 120_000_000_000,
+        )
+    resumed = resume_from_checkpoint(store, run_id, workflow=workflow)
+    assert resumed.report.status == "ok"
+
+
 def test_checkpoint_binds_selected_input_profiles_and_rejects_substitution(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

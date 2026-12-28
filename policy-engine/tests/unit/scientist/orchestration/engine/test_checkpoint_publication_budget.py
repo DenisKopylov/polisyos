@@ -192,9 +192,7 @@ def test_atomic_checkpoint_write_failure_preserves_previous_generation(
                 "writer_pid": 124,
             }
         )
-        next_entry = checkpoint.CheckpointHistoryEntry.model_validate(
-            next_head.model_dump(mode="python")
-        )
+        next_entry = checkpoint._history_entry_from_head(next_head)
         replacement_history = checkpoint.CheckpointHistory(
             entries=[*prior_history.entries, next_entry]
         )

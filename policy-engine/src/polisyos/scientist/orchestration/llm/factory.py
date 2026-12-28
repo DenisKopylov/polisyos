@@ -538,7 +538,11 @@ class GatewayLLMConfig:
                 },
                 separators=(",", ":"),
             ),
-            "response_format": context_candidate_format(citation_ids, concise=concise),
+            "response_format": context_candidate_format(
+                citation_ids,
+                concise=concise,
+                output_profile=spec.output_profile if spec is not None else None,
+            ),
             "max_tokens": ceiling,
             "temperature": 0.0,
         }
@@ -732,14 +736,11 @@ def _synthetic_request(config: GatewayLLMConfig, budget: GatewayRouteBudget) -> 
                     from polisyos.core.llm.context_schema import ContextProbeProfile
 
                     fields = operation["context_probe"]
-                    if not isinstance(fields, dict) or set(fields) != {
-                        "schema_version",
-                        "max_completion_tokens",
-                        "padding_bytes",
-                        "concise",
-                    }:
+                    if not isinstance(fields, dict):
                         raise ValueError("gateway_context_probe_profile_invalid")
                     spec = ContextProbeProfile.model_validate(fields)
+                    if spec.model_dump(mode="json") != fields:
+                        raise ValueError("gateway_context_probe_profile_invalid")
                     if spec.max_completion_tokens > budget.tariff.max_completion_tokens:
                         raise ValueError("gateway_context_probe_token_limit_exceeded")
                     request = config.synthetic_context_probe(

@@ -34,7 +34,7 @@ from polisyos.core.artifacts.signing import Ed25519Signer, Ed25519Verifier
 from polisyos.core.canon import to_canonical_bytes
 from polisyos.core.contracts.scholar import SourceSpec
 from polisyos.core.llm import LLMSettlementOwnershipError, producer_operation_binding_digest
-from polisyos.core.llm.context_schema import ContextProbeProfile
+from polisyos.core.llm.context_schema import ContextOutputProfile, ContextProbeProfile
 from polisyos.core.security import AccessScope
 from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.fabric.docs.library import (
@@ -2904,7 +2904,7 @@ def test_context_schema_probe_receipt_reopens_only_with_matching_large_profile(
     assert changed_profile_reading.authoritative_for == ()
 
 
-@pytest.mark.parametrize("ceiling", [1_217, 8_192, 65_537])
+@pytest.mark.parametrize("ceiling", [1_217, 8_192, 65_537, 3_072])
 def test_parametric_probe_binds_wire_budget_and_reader(
     authenticated_runtime: SimpleNamespace,
     context_origin: tuple[str, _CapturedPrompts],
@@ -2929,8 +2929,14 @@ def test_parametric_probe_binds_wire_budget_and_reader(
         store,
         model_recipients=(_model_recipient(url, _BOUND_MODEL),),
     )
+    selected = ContextOutputProfile(explanation_chars=913) if ceiling == 3_072 else None
+    if selected:
+        received.bound_explanation = "λ" * selected.explanation_chars
     selection = _selection(documents[_READERS[0]]).model_copy(
-        update={"response_profile": "concise", "question": "Сравни данные. قارن البيانات."}
+        update={
+            "response_profile": selected or "concise",
+            "question": "Сравни данные. قارن البيانات.",
+        }
     )
     config = GatewayLLMConfig(
         base_url=url,
@@ -2939,7 +2945,12 @@ def test_parametric_probe_binds_wire_budget_and_reader(
         max_retries=0,
         default_provider="training-gateway",
     )
-    profile = ContextProbeProfile(max_completion_tokens=ceiling, padding_bytes=12_001, concise=True)
+    profile = ContextProbeProfile(
+        max_completion_tokens=ceiling,
+        padding_bytes=12_001,
+        concise=selected is None,
+        output_profile=selected,
+    )
     case_dir = tmp_path / "parametric"
     case_dir.mkdir()
     selected_probes: list[Any] = []
@@ -3046,6 +3057,23 @@ def test_parametric_probe_binds_wire_budget_and_reader(
         assert reading.independent_calculation.difference == "7"
         (actual,) = received
         assert actual["max_tokens"] == ceiling
+        if selected:
+            assert reading.explanation == received.bound_explanation
+            assert (
+                probe["response_format"]["json_schema"]["schema"]["properties"]["explanation"][
+                    "maxLength"
+                ]
+                == 913
+            )
+            changed = read_context_candidate(
+                cas=FileSystemCAS(library),
+                rights=rights,
+                scope=scope,
+                selection=selection.model_copy(update={"response_profile": "concise"}),
+                record_ref=record,
+                expected_operation_binding=budget.operation_binding,
+            )
+            assert changed.status == "blocked" and changed.explanation is None
         assert actual["response_format"] == probe["response_format"]
         assert actual["payload_sha256"] == budget.operation_binding.input_sha256.removeprefix(
             "sha256:"

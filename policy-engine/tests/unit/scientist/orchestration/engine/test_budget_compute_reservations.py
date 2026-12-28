@@ -299,6 +299,93 @@ async def test_general_attempt_callback_reopens_and_restricts_retries(tmp_path: 
     assert snap.state.reserved == {} and snap.state.spent == {}
 
 
+@pytest.mark.asyncio
+async def test_bound_data_and_health_share_scope_without_configuration_downgrade(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "budget.json"
+    owner = _owner(path)
+    policy = BudgetLedgerPhysicalAttemptPolicy(
+        scope_id="source-search",
+        max_attempts=3,
+        deadline_utc=datetime.now(UTC) + timedelta(hours=1),
+        scope_binding_sha256="b" * 64,
+    )
+    data = owner.physical_attempt_authorizer(policy)
+    health = owner.physical_health_attempt_authorizer(policy)
+    with pytest.raises(ValueError, match="physical_attempt_scope_binding_mismatch"):
+        await data("bad-data", REQUEST, False, "a" * 64, "c" * 64)
+    with pytest.raises(ValueError, match="physical_attempt_scope_binding_mismatch"):
+        await data("missing-data", REQUEST, False, "a" * 64)
+    with pytest.raises(ValueError, match="physical_attempt_scope_binding_required"):
+        await health("bad-health", REQUEST, True, "d" * 64, "b" * 64)
+    assert owner.snapshot().physical_attempts is None
+    await health("health-1", REQUEST, True, "d" * 64, None)
+    await data("data-1", "e" * 64, False, "a" * 64, "b" * 64)
+    reopened = FileBudgetLedger(path)
+    snapshot = reopened.snapshot()
+    assert snapshot.schema_version == "1.12"
+    assert snapshot.physical_attempts is not None
+    assert snapshot.physical_attempts["health-1"].purpose == "health"
+    assert snapshot.physical_attempts["data-1"].purpose == "data"
+    assert snapshot.physical_attempts["data-1"].operation_binding_digest == "b" * 64
+    different_scope = policy.model_copy(update={"scope_id": "separate-run"})
+    other = reopened.physical_attempt_authorizer(different_scope)
+    with pytest.raises(ValueError, match="physical_attempt_identity_conflict"):
+        await other("data-1", "e" * 64, False, "a" * 64, "b" * 64)
+    await other("data-2", "e" * 64, False, "a" * 64, "b" * 64)
+    changed_config = policy.model_copy(update={"scope_binding_sha256": "c" * 64})
+    changed = reopened.physical_attempt_authorizer(changed_config)
+    with pytest.raises(ValueError, match="physical_attempt_scope_conflict"):
+        await changed("data-3", "f" * 64, False, "f" * 64, "c" * 64)
+
+
+@pytest.mark.asyncio
+async def test_unbound_legacy_callback_cannot_accept_a_claimed_data_binding(
+    tmp_path: Path,
+) -> None:
+    owner = _owner(tmp_path / "budget.json")
+    policy = BudgetLedgerPhysicalAttemptPolicy(
+        scope_id="legacy-source",
+        max_attempts=2,
+        deadline_utc=datetime.now(UTC) + timedelta(hours=1),
+    )
+    callback = owner.physical_attempt_authorizer(policy)
+    with pytest.raises(ValueError, match="physical_attempt_scope_binding_not_selected"):
+        await callback("source-1", REQUEST, False, "a" * 64, "b" * 64)
+    await callback("source-1", REQUEST, False, "a" * 64)
+    assert owner.snapshot().schema_version == "1.11"
+
+
+def test_bound_snapshot_refuses_erased_or_downgraded_configuration(tmp_path: Path) -> None:
+    path = tmp_path / "budget.json"
+    owner = _owner(path)
+    policy = BudgetLedgerPhysicalAttemptPolicy(
+        scope_id="bound-source",
+        max_attempts=2,
+        deadline_utc=datetime.now(UTC) + timedelta(hours=1),
+        scope_binding_sha256="b" * 64,
+    )
+    owner.reserve_physical_attempt_once(
+        "source-1",
+        REQUEST,
+        policy=policy,
+        logical_request_id="a" * 64,
+        purpose="data",
+        operation_binding_digest="b" * 64,
+    )
+    original = json.loads(path.read_text())
+    assert original["schema_version"] == "1.12"
+    downgraded = dict(original, schema_version="1.11")
+    path.write_text(json.dumps(downgraded))
+    with pytest.raises(ValueError, match="physical_attempt_scope_binding_requires_version_1_12"):
+        FileBudgetLedger(path).snapshot()
+    del original["physical_attempts"]["source-1"]["policy"]["scope_binding_sha256"]
+    path.write_text(json.dumps(original))
+    with pytest.raises(ValueError, match="physical_attempt_scope_binding_requires_version_1_12"):
+        FileBudgetLedger(path).snapshot()
+
+
 def test_general_and_monetary_requests_share_one_physical_ceiling(tmp_path: Path) -> None:
     owner = _owner(tmp_path / "budget.json")
     policy = BudgetLedgerPhysicalAttemptPolicy(

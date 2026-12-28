@@ -39,6 +39,7 @@ _SNAPSHOT_VERSION = "1.8"
 _BACKTEST_INVOCATION_SNAPSHOT_VERSION = "1.9"
 _PHYSICAL_ATTEMPT_SNAPSHOT_VERSION = "1.10"
 _GENERAL_ATTEMPT_SNAPSHOT_VERSION = "1.11"
+_BOUND_ATTEMPT_SNAPSHOT_VERSION = "1.12"
 _ENGINE_EVENT_PREFIX = "scientist.engine-invocation:"
 _PROVIDER_OBSERVATION_OPERATION_KINDS = frozenset(
     {
@@ -545,6 +546,11 @@ class BudgetLedgerPhysicalAttemptPolicy(BaseModel):
     scope_id: str = Field(min_length=1, max_length=160)
     max_attempts: int = Field(ge=1)
     deadline_utc: datetime
+    scope_binding_sha256: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-f]{64}$",
+        exclude_if=lambda value: value is None,
+    )
 
     @model_validator(mode="after")
     def _validate_scope(self) -> BudgetLedgerPhysicalAttemptPolicy:
@@ -575,7 +581,40 @@ class BudgetLedgerPhysicalAttempt(BaseModel):
     logical_request_id: str = Field(pattern=r"^[0-9a-f]{64}$")
     policy: BudgetLedgerPhysicalAttemptPolicy
     retryable: bool
+    purpose: Literal["data", "health"] | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
+    operation_binding_digest: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-f]{64}$",
+        exclude_if=lambda value: value is None,
+    )
     revision: int = Field(ge=1)
+
+    @model_validator(mode="after")
+    def _validate_binding(self) -> BudgetLedgerPhysicalAttempt:
+        selected = self.policy.scope_binding_sha256
+        if selected is None:
+            if self.purpose is not None or self.operation_binding_digest is not None:
+                raise ValueError("physical_attempt_scope_binding_not_selected")
+        elif self.purpose == "data":
+            if self.operation_binding_digest != selected:
+                raise ValueError("physical_attempt_scope_binding_mismatch")
+        elif self.purpose != "health" or self.operation_binding_digest is not None:
+            raise ValueError("physical_attempt_scope_binding_required")
+        return self
+
+
+class _PhysicalAttemptAuthorizer(Protocol):
+    async def __call__(
+        self,
+        attempt_id: str,
+        request_digest: str,
+        retryable: bool,
+        logical_request_id: str,
+        operation_binding_digest: str | None = None,
+    ) -> None: ...
 
 
 class BudgetLedgerComputeProviderDispatch(BaseModel):
@@ -1164,6 +1203,7 @@ def _decode_snapshot(raw: str) -> BudgetLedgerSnapshot:
         _BACKTEST_INVOCATION_SNAPSHOT_VERSION,
         _PHYSICAL_ATTEMPT_SNAPSHOT_VERSION,
         _GENERAL_ATTEMPT_SNAPSHOT_VERSION,
+        _BOUND_ATTEMPT_SNAPSHOT_VERSION,
     }:
         raise ValueError("budget ledger schema_version is missing or unsupported")
     if (
@@ -1177,6 +1217,7 @@ def _decode_snapshot(raw: str) -> BudgetLedgerSnapshot:
         _BACKTEST_INVOCATION_SNAPSHOT_VERSION,
         _PHYSICAL_ATTEMPT_SNAPSHOT_VERSION,
         _GENERAL_ATTEMPT_SNAPSHOT_VERSION,
+        _BOUND_ATTEMPT_SNAPSHOT_VERSION,
     } and (
         value.get("invocation_profiles")
         or value.get("invocation_unconfigured_runs")
@@ -1188,6 +1229,7 @@ def _decode_snapshot(raw: str) -> BudgetLedgerSnapshot:
         _BACKTEST_INVOCATION_SNAPSHOT_VERSION,
         _PHYSICAL_ATTEMPT_SNAPSHOT_VERSION,
         _GENERAL_ATTEMPT_SNAPSHOT_VERSION,
+        _BOUND_ATTEMPT_SNAPSHOT_VERSION,
     } and value.get("reentry_budget_windows"):
         raise ValueError("budget_ledger_reentry_windows_require_version_1_8")
     has_backtest_v2 = any(
@@ -1204,6 +1246,7 @@ def _decode_snapshot(raw: str) -> BudgetLedgerSnapshot:
         _BACKTEST_INVOCATION_SNAPSHOT_VERSION,
         _PHYSICAL_ATTEMPT_SNAPSHOT_VERSION,
         _GENERAL_ATTEMPT_SNAPSHOT_VERSION,
+        _BOUND_ATTEMPT_SNAPSHOT_VERSION,
     }:
         raise ValueError("backtest_invocation_fields_require_version_1_9")
     has_physical_attempt_policy = any(
@@ -1219,13 +1262,32 @@ def _decode_snapshot(raw: str) -> BudgetLedgerSnapshot:
     if has_physical_attempt_policy and version not in {
         _PHYSICAL_ATTEMPT_SNAPSHOT_VERSION,
         _GENERAL_ATTEMPT_SNAPSHOT_VERSION,
+        _BOUND_ATTEMPT_SNAPSHOT_VERSION,
     }:
         raise ValueError("physical_attempt_policy_requires_version_1_10")
-    if version == _GENERAL_ATTEMPT_SNAPSHOT_VERSION:
+    if version in {_GENERAL_ATTEMPT_SNAPSHOT_VERSION, _BOUND_ATTEMPT_SNAPSHOT_VERSION}:
         if not isinstance(value.get("physical_attempts"), dict):
             raise ValueError("physical_attempts_missing_from_version_1_11")
     elif value.get("physical_attempts") is not None:
         raise ValueError("physical_attempts_require_version_1_11")
+    compute_entries = value.get("compute_reservations", {})
+    attempt_entries = value.get("physical_attempts", {})
+    policy_payloads = [
+        item.get("provider_dispatch", {}).get("physical_attempt_policy")
+        for item in (compute_entries.values() if isinstance(compute_entries, dict) else ())
+        if isinstance(item, dict) and isinstance(item.get("provider_dispatch"), dict)
+    ]
+    policy_payloads.extend(
+        item.get("policy")
+        for item in (attempt_entries.values() if isinstance(attempt_entries, dict) else ())
+        if isinstance(item, dict)
+    )
+    has_bound_attempt_policy = any(
+        isinstance(item, dict) and item.get("scope_binding_sha256") is not None
+        for item in policy_payloads
+    )
+    if has_bound_attempt_policy != (version == _BOUND_ATTEMPT_SNAPSHOT_VERSION):
+        raise ValueError("physical_attempt_scope_binding_requires_version_1_12")
     _require_wire_fields(
         value,
         _PERSISTED_SNAPSHOT_SCHEMA,
@@ -1505,6 +1567,8 @@ class BudgetLedger(Protocol):
         policy: BudgetLedgerPhysicalAttemptPolicy,
         logical_request_id: str,
         retryable: bool = False,
+        purpose: Literal["data", "health"] | None = None,
+        operation_binding_digest: str | None = None,
     ) -> tuple[BudgetLedgerPhysicalAttempt, bool]: ...
     def configure_invocation_profile(
         self, profile: BudgetLedgerInvocationProfile
@@ -1952,6 +2016,8 @@ class FileBudgetLedger:
         policy: BudgetLedgerPhysicalAttemptPolicy,
         logical_request_id: str,
         retryable: bool = False,
+        purpose: Literal["data", "health"] | None = None,
+        operation_binding_digest: str | None = None,
     ) -> tuple[BudgetLedgerPhysicalAttempt, bool]:
         """Reserve one non-monetary send under a durable shared attempt ceiling.
 
@@ -1965,6 +2031,8 @@ class FileBudgetLedger:
             policy: Immutable owner-selected ceiling and deadline.
             logical_request_id: Stable SHA-256 identity for this logical request.
             retryable: Whether the selected request may be sent again.
+            purpose: Select data or health when the scope has a bound configuration.
+            operation_binding_digest: Actual configuration digest for a data request.
 
         Returns:
             The persisted record and whether this call created it.
@@ -1982,6 +2050,8 @@ class FileBudgetLedger:
             logical_request_id=logical_request_id,
             policy=policy,
             retryable=retryable,
+            purpose=purpose,
+            operation_binding_digest=operation_binding_digest,
             revision=1,
         )
         with (
@@ -1998,6 +2068,8 @@ class FileBudgetLedger:
                     or existing.logical_request_id != logical_request_id
                     or existing.policy != policy
                     or existing.retryable != retryable
+                    or existing.purpose != purpose
+                    or existing.operation_binding_digest != operation_binding_digest
                 ):
                     raise ValueError("physical_attempt_identity_conflict")
                 self._confirm_snapshot_durability(attempt_id, snapshot)
@@ -2048,7 +2120,7 @@ class FileBudgetLedger:
 
     def physical_attempt_authorizer(
         self, policy: BudgetLedgerPhysicalAttemptPolicy
-    ) -> Callable[[str, str, bool, str], Awaitable[None]]:
+    ) -> _PhysicalAttemptAuthorizer:
         """Bind a policy to an async pre-send callback for a separate connector.
 
         The caller still owns request identification and repeat authority. A
@@ -2058,14 +2130,39 @@ class FileBudgetLedger:
             policy: Immutable shared policy selected by the operation owner.
 
         Returns:
-            An asynchronous callback accepting attempt ID, digest, retryability
-            and the stable identity of the logical request.
+            An asynchronous callback accepting attempt ID, digest, retryability,
+            logical request identity and the actual selected configuration digest.
         """
+        return self._physical_attempt_authorizer(policy, purpose="data")
+
+    def physical_health_attempt_authorizer(
+        self, policy: BudgetLedgerPhysicalAttemptPolicy
+    ) -> _PhysicalAttemptAuthorizer:
+        """Create a separate health-only admission against the same attempt scope.
+
+        Args:
+            policy: Immutable shared policy selected by the operation owner.
+
+        Returns:
+            An asynchronous callback requiring no data-configuration digest.
+        """
+        return self._physical_attempt_authorizer(policy, purpose="health")
+
+    def _physical_attempt_authorizer(
+        self,
+        policy: BudgetLedgerPhysicalAttemptPolicy,
+        *,
+        purpose: Literal["data", "health"],
+    ) -> _PhysicalAttemptAuthorizer:
         if type(policy) is not BudgetLedgerPhysicalAttemptPolicy:
             raise TypeError("physical_attempt_policy_untyped")
 
         async def authorize(
-            attempt_id: str, request_digest: str, retryable: bool, logical_request_id: str
+            attempt_id: str,
+            request_digest: str,
+            retryable: bool,
+            logical_request_id: str,
+            operation_binding_digest: str | None = None,
         ) -> None:
             _, created = await asyncio.to_thread(
                 self.reserve_physical_attempt_once,
@@ -2074,6 +2171,8 @@ class FileBudgetLedger:
                 policy=policy,
                 retryable=retryable,
                 logical_request_id=logical_request_id,
+                purpose=purpose if policy.scope_binding_sha256 is not None else None,
+                operation_binding_digest=operation_binding_digest,
             )
             if not created:
                 raise ValueError("physical_attempt_already_admitted")
@@ -4368,6 +4467,15 @@ class FileBudgetLedger:
         )
 
     def _normalize_snapshot(self, snapshot: BudgetLedgerSnapshot) -> BudgetLedgerSnapshot:
+        has_bound_attempt_policy = any(
+            item.provider_dispatch is not None
+            and item.provider_dispatch.physical_attempt_policy is not None
+            and item.provider_dispatch.physical_attempt_policy.scope_binding_sha256 is not None
+            for item in snapshot.compute_reservations.values()
+        ) or any(
+            item.policy.scope_binding_sha256 is not None
+            for item in (snapshot.physical_attempts or {}).values()
+        )
         has_physical_attempt_policy = any(
             item.provider_dispatch is not None
             and item.provider_dispatch.physical_attempt_policy is not None
@@ -4381,7 +4489,10 @@ class FileBudgetLedger:
             for item in snapshot.invocation_reservations.values()
         )
         version = (
-            _GENERAL_ATTEMPT_SNAPSHOT_VERSION
+            _BOUND_ATTEMPT_SNAPSHOT_VERSION
+            if has_bound_attempt_policy
+            or snapshot.schema_version == _BOUND_ATTEMPT_SNAPSHOT_VERSION
+            else _GENERAL_ATTEMPT_SNAPSHOT_VERSION
             if snapshot.physical_attempts is not None
             or snapshot.schema_version == _GENERAL_ATTEMPT_SNAPSHOT_VERSION
             else _PHYSICAL_ATTEMPT_SNAPSHOT_VERSION
@@ -4398,6 +4509,11 @@ class FileBudgetLedger:
                 "coordination_mode": snapshot.coordination_mode or _COORDINATION_MODE,
                 "ledger_id": snapshot.ledger_id or self._ledger_id,
                 "schema_version": version,
+                "physical_attempts": (
+                    snapshot.physical_attempts or {}
+                    if version == _BOUND_ATTEMPT_SNAPSHOT_VERSION
+                    else snapshot.physical_attempts
+                ),
             }
         )
 

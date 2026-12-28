@@ -2883,13 +2883,34 @@ def test_interrupted_async_attempt_retains_input_but_not_successful_binding(
     asyncio.run(exercise())
 
 
-def test_promoted_policy_bundle_requires_protected_owner_receipt(cas_store: FileSystemCAS) -> None:
-    from polisyos.scientist.policy_design.output import PolicyArtifactBuilder
+@pytest.mark.parametrize("persisted", [False, True])
+def test_promoted_policy_bundle_requires_protected_owner_receipt(
+    cas_store: FileSystemCAS, persisted: bool
+) -> None:
+    from polisyos.scientist.methods.autotune.models import PromotionDecision
+    from polisyos.scientist.methods.search.judge_stack import JudgeVerdict, PolicyPromotionResult
+    from polisyos.scientist.policy_design.output import (
+        PolicyArtifactBuilder,
+        PolicyArtifactBuildInput,
+    )
+    from polisyos.scientist.policy_design.schema import persist_policy_candidate_schema
 
-    source = SimpleNamespace(
-        promotion_result=SimpleNamespace(promotion_decision=SimpleNamespace(promoted=True)),
-        readiness_contract=None,
-        phase3_gate=None,
+    candidate = _candidate()
+    source = PolicyArtifactBuildInput(
+        candidate=candidate,
+        candidate_hash=candidate.candidate_hash(),
+        candidate_ref=(
+            persist_policy_candidate_schema(cas_store, candidate, return_selected_profile=True)
+            if persisted
+            else None
+        ),
+        promotion_result=PolicyPromotionResult(
+            judge_verdict=JudgeVerdict.model_validate(_passing_judge_verdict()),
+            readiness_contract=_readiness_contract(),
+            promotion_decision=PromotionDecision(
+                loop_id="policy_mode", promoted=True, reason="caller supplied"
+            ),
+        ),
     )
     with pytest.raises(
         ValueError,

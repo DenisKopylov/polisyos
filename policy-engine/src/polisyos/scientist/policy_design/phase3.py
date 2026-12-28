@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import nullcontext
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -28,6 +29,7 @@ from polisyos.foundry.methods.catalog.policy.welfare import (
     register_social_weight_manifest,
     resolve_social_weight_manifest,
 )
+from polisyos.ir import ProblemFrameCapacity, problem_frame_capacity_scope
 from polisyos.ir.analytics.decision_layer import (
     FiscalFeedbackLink,
     OptimizationAmbiguityCertificate,
@@ -163,12 +165,49 @@ def resolve_phase3_gate(
     *,
     candidate: PolicyCandidateSchema | None = None,
     create_deterministic_ambiguity: bool = True,
+    problem_frame_capacity: ProblemFrameCapacity | None = None,
 ) -> Phase3CertificateStatus:
-    """Resolve the complete Phase 3 certificate package from runtime state."""
+    """Resolve certificates using the caller's selected frame capacity.
 
+    An omitted capacity inherits a live authorized operation scope. The
+    candidate and stored input cannot supply their own authority to expand it.
+    """
+    with (
+        problem_frame_capacity_scope(problem_frame_capacity)
+        if problem_frame_capacity is not None
+        else nullcontext()
+    ):
+        return _resolve_phase3_gate(
+            ctx,
+            state,
+            candidate=candidate,
+            create_deterministic_ambiguity=create_deterministic_ambiguity,
+        )
+
+
+def _resolve_phase3_gate(
+    ctx: ExecutionContext,
+    state: ExperimentState,
+    *,
+    candidate: PolicyCandidateSchema | None,
+    create_deterministic_ambiguity: bool,
+) -> Phase3CertificateStatus:
     candidate_refusal_code: str | None = None
     try:
-        resolved_candidate = candidate if candidate is not None else _resolve_candidate(ctx, state)
+        resolved_candidate = (
+            read_optional_selected_artifact(
+                candidate,
+                lambda selected: PolicyCandidateSchema.model_validate(
+                    selected.model_dump(mode="python")
+                    if hasattr(selected, "model_dump")
+                    else selected
+                ),
+                refusal_code="phase3_selected_candidate_payload_invalid",
+                expected_errors=(TypeError, ValueError),
+            )
+            if candidate is not None
+            else _resolve_candidate(ctx, state)
+        )
     except CanonicalProfileRefusalError as exc:
         resolved_candidate = None
         candidate_refusal_code = exc.code

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import nullcontext
 from decimal import Decimal
 from typing import Any, ClassVar, Literal
 
@@ -20,7 +21,12 @@ from polisyos.core.artifacts import (
 from polisyos.core.artifacts.manifest import ArtifactRef, InputRef, SchemaInfo
 from polisyos.core.artifacts.store import PutOptions
 from polisyos.core.canon import CanonSpec, fingerprint
-from polisyos.ir.governance.problem_frame import KPISpec, ProblemFrame
+from polisyos.ir.governance.problem_frame import (
+    KPISpec,
+    ProblemFrame,
+    ProblemFrameCapacity,
+    problem_frame_capacity_scope,
+)
 from polisyos.ir.governance.schedule import ScheduleSpec, schedule_range
 from polisyos.ir.kernel import MoneyValue, ParamValue
 from polisyos.ir.kernel.base import ID_PATTERN, KernelModel
@@ -506,38 +512,49 @@ def persist_policy_candidate_schema(
     *,
     inputs: list[InputRef] | None = None,
     return_selected_profile: bool = False,
+    problem_frame_capacity: ProblemFrameCapacity | None = None,
 ) -> ArtifactRef:
-    """Persist the canonical policy candidate schema used by search, runtime, and replay flows."""
+    """Persist a candidate after validating the explicitly selected frame capacity."""
     if type(return_selected_profile) is not bool:
         raise TypeError("return_selected_profile must be a bool")
     if return_selected_profile:
         _require_return_selected_profile_writer(store, "put_json")
-    _validate_budget_semantics_version(
-        candidate.schema_version, candidate.budget_allocation, candidate.period_capacity_schedule
-    )
-    return store.put_json(
-        candidate,
-        PutOptions(
-            kind=PolicyCandidateSchema.ARTIFACT_KIND,
-            media_type=PolicyCandidateSchema.ARTIFACT_MEDIA_TYPE,
-            schema=SchemaInfo(
-                name=PolicyCandidateSchema.ARTIFACT_SCHEMA_NAME,
-                version=candidate.schema_version,
+    with (
+        problem_frame_capacity_scope(problem_frame_capacity)
+        if problem_frame_capacity is not None
+        else nullcontext()
+    ):
+        checked = PolicyCandidateSchema.model_validate(candidate.model_dump(mode="python"))
+        return store.put_json(
+            checked,
+            PutOptions(
+                kind=PolicyCandidateSchema.ARTIFACT_KIND,
+                media_type=PolicyCandidateSchema.ARTIFACT_MEDIA_TYPE,
+                schema=SchemaInfo(
+                    name=PolicyCandidateSchema.ARTIFACT_SCHEMA_NAME,
+                    version=checked.schema_version,
+                ),
+                inputs=list(inputs or []),
             ),
-            inputs=list(inputs or []),
-        ),
-        canon_spec=CanonSpec(forbid_floats=False),
-        return_selected_profile=return_selected_profile,
-    )
+            canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=return_selected_profile,
+        )
 
 
 def load_policy_candidate_schema(
     store: ArtifactStore,
     ref: ArtifactRef,
+    *,
+    problem_frame_capacity: ProblemFrameCapacity | None = None,
 ) -> PolicyCandidateSchema:
-    """Load a candidate through its declared typed CAS owner."""
+    """Load a candidate through its owner and the selected frame capacity."""
 
-    return validate_core_model_json_artifact(PolicyCandidateSchema, store, ref)
+    with (
+        problem_frame_capacity_scope(problem_frame_capacity)
+        if problem_frame_capacity is not None
+        else nullcontext()
+    ):
+        return validate_core_model_json_artifact(PolicyCandidateSchema, store, ref)
 
 
 def persist_policy_candidate_trinity_bundle(
@@ -545,6 +562,7 @@ def persist_policy_candidate_trinity_bundle(
     candidate_ref: ArtifactRef,
     *,
     tenant_context: BaseModel | Mapping[str, Any] | None = None,
+    problem_frame_capacity: ProblemFrameCapacity | None = None,
 ) -> ArtifactRef:
     """Persist the candidate's exact executable bundle with a lineage edge.
 
@@ -561,6 +579,8 @@ def persist_policy_candidate_trinity_bundle(
         candidate_ref: Exact selected candidate artifact reference.
         tenant_context: Explicit scope for the Trinity write, if required by
             the caller's CAS ownership contract.
+        problem_frame_capacity: Trusted caller-selected frame capacity. Values
+            inside the candidate do not grant permission to use an expanded profile.
 
     Returns:
         Selected Trinity bundle reference whose manifest names the candidate as
@@ -574,7 +594,9 @@ def persist_policy_candidate_trinity_bundle(
         raise ValueError("policy_candidate_artifact_ref_media_type_mismatch")
     if candidate_ref.manifest_profile_sha256 is None:
         raise ValueError("policy_candidate_selected_profile_required")
-    candidate = load_policy_candidate_schema(store, candidate_ref)
+    candidate = load_policy_candidate_schema(
+        store, candidate_ref, problem_frame_capacity=problem_frame_capacity
+    )
     capacity = assess_period_capacity(candidate)
     if capacity.refusal_code is not None:
         raise ValueError(f"{capacity.refusal_code}:{capacity.reason or 'scheduled_load'}")
@@ -583,6 +605,7 @@ def persist_policy_candidate_trinity_bundle(
         candidate.trinity_bundle,
         inputs=[input_ref_from_artifact_ref(candidate_ref, role="policy_candidate")],
         tenant_context=tenant_context,
+        problem_frame_capacity=problem_frame_capacity,
     )
     return ArtifactRef.model_validate(selected.model_dump(mode="json"))
 

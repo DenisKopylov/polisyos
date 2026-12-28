@@ -632,35 +632,45 @@ def test_compiled_constraint_preflight_derives_whole_owner_population_without_po
     parents = {
         ref["role"]: ref["artifact_id"]
         for ref in packet["parent_refs"]
-        if ref["role"] in {"obligation_graph", "claim_ledger", "method_preflight"}
+        if ref["role"]
+        in {"obligation_graph", "claim_ledger", "method_preflight", "constraint_snapshot_basis"}
     }
     if "obligation_graph" not in parents:
         assert "constraint_grammar_not_admitted" in packet["missing_basis"]
         return
     graph = from_canonical_bytes(store.get_bytes(parents["obligation_graph"]))["source_payload"]
-    assert set(packet["population"]["obligation"]) == {
-        row["bundle_id"] for row in graph["bundle_ledger"]
-    }
-    # Actual owner may refuse a non-compilable canonical request. It must not
-    # manufacture claims just to keep a method denominator nonempty.
-    if "claim_ledger" in parents:
-        ledger = from_canonical_bytes(store.get_bytes(parents["claim_ledger"]))["source_payload"]
-        assert set(packet["population"]["claim"]) == {row["claim_id"] for row in ledger["claims"]}
-        preflight = from_canonical_bytes(store.get_bytes(parents["method_preflight"]))[
-            "source_payload"
-        ]
-        assert set(packet["population"]["method_requirement"]) == set(
-            preflight["method_requirement_statuses"]
-        )
-        if preflight["method_requirement_statuses"]:
-            assert all(
-                status == "missing" for status in preflight["method_requirement_statuses"].values()
-            )
-        else:
-            assert (
-                "constraint_method_requirement_population_not_established"
-                in packet["missing_basis"]
-            )
+    bundle_ids = {row["bundle_id"] for row in graph["bundle_ledger"]}
+    assert graph["schema_version"] == "policyos.obligation_graph.v2"
+    assert graph["source_basis_status"] == "not_established"
+    assert graph["blocking_frontier"] == []
+    assert {row["bundle_id"] for row in graph["candidate_frontier"]} == bundle_ids
+    assert all(
+        row["reason"] == "facet_source_not_established" for row in graph["deferred_or_rejected"]
+    )
+    assert set(packet["population"]["candidate_obligation"]) == bundle_ids
+    assert "obligation" not in packet["population"]
+    assert "claim" not in packet["population"]
+    assert "claim_ledger" not in parents
+    assert "constraint_obligation_source_not_established" in packet["missing_basis"]
+    assert "constraint_claim_requirement_population_not_established" in packet["missing_basis"]
+
+    graph_ref = parents["obligation_graph"]
+    snapshot_basis = from_canonical_bytes(store.get_bytes(parents["constraint_snapshot_basis"]))[
+        "source_payload"
+    ]
+    candidate_rows = [
+        row
+        for row in snapshot_basis["constraint_records"]
+        if row["cell_ref"] == "phase2.obligation_candidate"
+    ]
+    assert len(candidate_rows) == len(bundle_ids)
+    assert all(row["status"] == "warn" for row in candidate_rows)
+    assert all(row["source_ref"] == graph_ref for row in candidate_rows)
+    assert not {row["constraint_id"] for row in candidate_rows}.intersection(
+        snapshot_basis["hard_constraint_ids"]
+    )
+    assert result.decision.blocks_promotion is True
+    assert "constraint_obligation_source_not_established" in result.decision.blocking_constraint_ids
 
 
 def test_selected_component_graph_needs_live_method_result_for_mode_admission() -> None:
@@ -1094,8 +1104,16 @@ def test_v1_frontier_with_unbound_explicit_method_facet_refuses_default_point() 
         constraint_owner._selected_frontier_facet_refs(frontier, [mode_facet])
 
 
-def test_oversized_compiled_population_is_a_typed_refusal_with_fresh_cas_basis(
-    tmp_path,
+@pytest.mark.parametrize(
+    ("capacity_constraints", "capacity_profile_version", "admitted"),
+    [
+        ({"constraint_store_owner": 40}, "v1", False),
+        ({"constraint_store_owner": 16}, "v2", False),
+        ({"constraint_store_owner": 128, "runtime_capacity": 150}, "v2", True),
+    ],
+)
+def test_compiled_population_obeys_admitted_capacity_profile_with_fresh_cas_basis(
+    tmp_path, capacity_constraints, capacity_profile_version, admitted
 ):
     from polisyos.core.canon import from_canonical_bytes
     from polisyos.ir.governance.policy_composition import PolicyLayerLevel
@@ -1106,7 +1124,12 @@ def test_oversized_compiled_population_is_a_typed_refusal_with_fresh_cas_basis(
     )
 
     store = FileSystemCAS(tmp_path / "constraints")
-    owner = ConstraintStoreIngestor(store=store)
+    owner = ConstraintStoreIngestor(
+        store=store,
+        capacity_constraints=capacity_constraints,
+        requested_capacity=200,
+        capacity_profile_version=capacity_profile_version,
+    )
     source = store.put_json(
         {"source_id": "unverified-constraint-source"},
         PutOptions(kind="fixture.constraint_source", media_type="application/json"),
@@ -1132,16 +1155,12 @@ def test_oversized_compiled_population_is_a_typed_refusal_with_fresh_cas_basis(
     )
     packet_raw = owner.require(result, workspace_id=result.workspace_id)
     packet = from_canonical_bytes(packet_raw)
-    canonical_limit = ConstraintStoreSnapshot.model_json_schema()["properties"][
-        "constraint_records"
-    ]["maxItems"]
+    properties = ConstraintStoreSnapshot.model_json_schema()["properties"]
 
-    assert canonical_limit == 40
+    assert "maxItems" not in properties["constraint_records"]
     assert result.decision.blocks_promotion is True
     assert result.decision.downgrades_authority is True
-    assert "constraint_population_budget_exceeded" in packet["missing_basis"]
     assert "constraint_source_authority_verification_missing" in packet["missing_basis"]
-    assert packet["snapshot"] is None
     assert packet["population"] is not None
     assert packet["decision"]["blocks_promotion"] is True
     assert packet["decision"]["downgrades_authority"] is True
@@ -1149,27 +1168,97 @@ def test_oversized_compiled_population_is_a_typed_refusal_with_fresh_cas_basis(
     parent_refs = {ref["role"]: ref["artifact_id"] for ref in packet["parent_refs"]}
     assert parent_refs["constraint_source"] == str(source.artifact_id)
     assert "obligation_graph" in parent_refs
-    assert "claim_ledger" in parent_refs
-    assert "method_preflight" in parent_refs
+    assert "claim_ledger" not in parent_refs
+    assert "method_preflight" not in parent_refs
     assert "constraint_snapshot_basis" in parent_refs
-    failure = packet["failure"]
-    assert failure["type"] == "constraint_population_budget_exceeded"
-    assert failure["actual_count"] == 108
-    assert failure["max_items"] == canonical_limit
-    assert failure["snapshot_basis_ref"] == parent_refs["constraint_snapshot_basis"]
-
+    assert "constraint_claim_requirement_population_not_established" in packet["missing_basis"]
     fresh_store = FileSystemCAS(tmp_path / "constraints")
-    snapshot_raw = fresh_store.get_bytes(failure["snapshot_basis_ref"])
+    snapshot_ref = parent_refs["constraint_snapshot_basis"]
+    snapshot_raw = fresh_store.get_bytes(snapshot_ref)
     snapshot_payload = from_canonical_bytes(snapshot_raw)["source_payload"]
-    assert len(snapshot_payload["constraint_records"]) == 108
-    assert failure["snapshot_basis_sha256"] == hashlib.sha256(snapshot_raw).hexdigest()
+    actual_count = len(snapshot_payload["constraint_records"])
+    assert 40 < actual_count <= 128
     assert from_canonical_bytes(fresh_store.get_bytes(result.artifact_ref.artifact_id)) == packet
+
+    if admitted:
+        assert packet["snapshot"] is not None
+        assert packet["snapshot"]["capacity_profile"]["effective"] == 128
+        assert packet["snapshot"]["capacity_profile"]["requested"] == 200
+        assert packet["snapshot"]["capacity_profile"]["limiting_sources"] == [
+            "constraint_store_owner",
+        ]
+        assert "constraint_population_budget_exceeded" not in packet["missing_basis"]
+        assert "failure" not in packet
+    else:
+        failure = packet["failure"]
+        assert packet["snapshot"] is None
+        assert "constraint_population_budget_exceeded" in packet["missing_basis"]
+        assert failure["type"] == "constraint_population_budget_exceeded"
+        assert failure["actual_count"] == actual_count
+        assert failure["max_items"] == min(capacity_constraints.values())
+        assert failure["snapshot_basis_ref"] == snapshot_ref
+        assert failure["snapshot_basis_sha256"] == hashlib.sha256(snapshot_raw).hexdigest()
 
     decision = evaluate_constraint_store_for_phase2(
         result, owner=owner, workspace_id=result.workspace_id
     )
     assert decision.blocks_promotion is True
-    assert "constraint_population_budget_exceeded" in decision.blocking_constraint_ids
+    if admitted:
+        assert "constraint_population_budget_exceeded" not in decision.blocking_constraint_ids
+        owner._capacity_constraints = {
+            "constraint_store_owner": 256,
+            "runtime_capacity": 150,
+        }
+        with pytest.raises(ValueError, match="constraint_store_recomputation_mismatch"):
+            owner.require(result, workspace_id=result.workspace_id)
+        owner._capacity_constraints = {"constraint_store_owner": 128}
+        with pytest.raises(ValueError, match="constraint_store_recomputation_mismatch"):
+            owner.require(result, workspace_id=result.workspace_id)
+    else:
+        assert "constraint_population_budget_exceeded" in decision.blocking_constraint_ids
+
+
+def test_workspace_loop_passes_capacity_policy_to_live_constraint_owner(tmp_path):
+    from polisyos.core.canon import from_canonical_bytes
+    from polisyos.core.contracts import (
+        CONSTRAINT_STORE_CAPACITY_PROFILE_VERSION,
+        resolve_constraint_store_capacity,
+    )
+    from polisyos.runtime.quality.workspace.loop import WorkspaceLoop
+
+    baseline_store = FileSystemCAS(tmp_path / "baseline")
+    baseline_loop = WorkspaceLoop(artifact_store=baseline_store)
+    baseline = baseline_loop.run_intent(_constraint_canonical_problem())
+    assert baseline.constraint_admission is not None
+    baseline_packet = from_canonical_bytes(
+        baseline_loop.readback_constraint_admission(baseline.constraint_admission)
+    )["packet"]
+
+    store = FileSystemCAS(tmp_path / "constraints")
+    capacity_profile = resolve_constraint_store_capacity(
+        constraints={"workspace_owner": 128, "runtime_capacity": 150},
+        requested=96,
+    )
+    loop = WorkspaceLoop(
+        artifact_store=store,
+        constraint_capacity_profile=capacity_profile,
+    )
+    result = loop.run_intent(_constraint_canonical_problem())
+    assert result.constraint_admission is not None
+    readback = from_canonical_bytes(loop.readback_constraint_admission(result.constraint_admission))
+    selected = readback["request"]["capacity_profile"]
+    assert readback["packet"]["decision"] == baseline_packet["decision"]
+    assert readback["packet"]["missing_basis"] == baseline_packet["missing_basis"]
+    assert selected["profile_version"] == CONSTRAINT_STORE_CAPACITY_PROFILE_VERSION
+    assert selected["operation"] == "constraint_store_snapshot"
+    assert selected["unit"] == "constraint_records"
+    assert selected["requested"] == selected["effective"] == 96
+    assert selected["limiting_sources"] == ["request"]
+
+    admitted_owner = loop._phase2_constraint_readbacks[id(result.constraint_admission)][1]
+    admitted_owner._capacity_constraints = {"workspace_owner": 256, "runtime_capacity": 300}
+    with pytest.raises(ValueError, match="constraint_store_recomputation_mismatch"):
+        loop.readback_constraint_admission(result.constraint_admission)
 
 
 @pytest.mark.parametrize(

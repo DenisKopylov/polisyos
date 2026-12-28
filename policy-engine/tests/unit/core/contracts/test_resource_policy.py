@@ -167,7 +167,7 @@ def test_constraint_store_capacity_is_one_versioned_owner_resolved_policy():
     assert unestablished.reason == "unknown"
 
     tampered = narrowed.model_copy(update={"effective": 128})
-    with pytest.raises(ValueError, match="mismatch"):
+    with pytest.raises(ValueError, match="capacity decision does not match inputs"):
         verify_constraint_store_capacity(
             tampered,
             constraints={"workspace_owner": 128, "runtime_capacity": 150},

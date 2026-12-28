@@ -22,7 +22,16 @@ from polisyos.core.artifacts.backends.config import (
 )
 from polisyos.core.artifacts.manifest import InputRef, ProducerInfo, SchemaInfo
 from polisyos.core.canon import CanonSpec, from_canonical_bytes, to_canonical_bytes
-from polisyos.core.contracts import DataSnapshot, DataSnapshotRef
+from polisyos.core.contracts import (
+    CONSTRAINT_STORE_CAPACITY_DEFAULT,
+    CONSTRAINT_STORE_CAPACITY_DEFAULT_OWNER,
+    CONSTRAINT_STORE_CAPACITY_PROFILE_VERSION,
+    DataSnapshot,
+    DataSnapshotRef,
+    ResolvedLimit,
+    resolve_constraint_store_capacity,
+    verify_constraint_store_capacity,
+)
 from polisyos.data_requirement import (
     PolicyGrammarConceptSpineRefs,  # Pydantic resolves this field at runtime.
     UniversalAuthorityProfile,  # Pydantic resolves this field at runtime.
@@ -48,7 +57,7 @@ FOUNDRY_CONSUMPTION_RULE_VERSION = "policyos.gy.phase2.foundry.v3"
 ARTIFACT_CAUSAL_METHOD_RESULT_REF = "causal_method_result_ref"
 ARTIFACT_CAUSAL_METHOD_EVIDENCE_REF = "causal_method_evidence_ref"
 _ALLOWED_CONSTRAINT_SOURCES = frozenset(
-    {"obligation", "participation_requirement", "method_requirement"}
+    {"obligation", "obligation_candidate", "participation_requirement", "method_requirement"}
 )
 
 
@@ -1123,8 +1132,47 @@ class Phase2ConstraintAdmission(BaseModel):
 class ConstraintStoreIngestor:
     """Recompute requirement ceilings and persist their full scoped input population."""
 
-    def __init__(self, *, store: ArtifactStore | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        store: ArtifactStore | None = None,
+        capacity_constraints: Mapping[str, int | None] | None = None,
+        capacity_profile_version: str = CONSTRAINT_STORE_CAPACITY_PROFILE_VERSION,
+        requested_capacity: int | None = None,
+        capacity_profile: ResolvedLimit | None = None,
+    ) -> None:
         self._store = store
+        if capacity_profile is not None:
+            if (
+                capacity_constraints is not None
+                or requested_capacity is not None
+                or (capacity_profile_version != CONSTRAINT_STORE_CAPACITY_PROFILE_VERSION)
+            ):
+                raise ValueError("constraint_capacity_profile_input_conflict")
+            if type(capacity_profile) is not ResolvedLimit:
+                raise TypeError("constraint_capacity_profile_must_be_resolved_limit")
+            self._capacity_profile = verify_constraint_store_capacity(
+                capacity_profile,
+                constraints=dict(capacity_profile.constraints),
+                requested=capacity_profile.requested,
+                profile_version=capacity_profile.profile_version,
+            )
+            self._capacity_constraints = dict(self._capacity_profile.constraints)
+            self._capacity_profile_version = self._capacity_profile.profile_version
+            self._requested_capacity = self._capacity_profile.requested
+        else:
+            self._capacity_constraints = dict(
+                capacity_constraints
+                if capacity_constraints is not None
+                else {CONSTRAINT_STORE_CAPACITY_DEFAULT_OWNER: CONSTRAINT_STORE_CAPACITY_DEFAULT}
+            )
+            self._capacity_profile_version = capacity_profile_version
+            self._requested_capacity = requested_capacity
+            self._capacity_profile = resolve_constraint_store_capacity(
+                constraints=self._capacity_constraints,
+                requested=requested_capacity,
+                profile_version=self._capacity_profile_version,
+            )
         self._admissions: dict[int, tuple[Phase2ConstraintAdmission, bytes, bytes]] = {}
         self._method_contexts: dict[
             bytes, tuple[FoundryMethodOutputConsumer, FoundryConsumptionResult, bytes]
@@ -1161,6 +1209,7 @@ class ConstraintStoreIngestor:
                 "workspace_id": workspace_id,
                 "design_problem": problem.model_dump(mode="json"),
                 "basis": typed_basis.model_dump(mode="json") if typed_basis is not None else None,
+                "capacity_profile": self._capacity_profile.model_dump(mode="json"),
                 "generated_at": datetime.now(UTC).isoformat(),
             }
         )
@@ -1257,6 +1306,18 @@ class ConstraintStoreIngestor:
 
     def _current_packet(self, original: bytes) -> dict[str, Any]:
         try:
+            request = from_canonical_bytes(original)
+            supplied_profile = ResolvedLimit.model_validate_json(
+                _constraint_bytes(request["capacity_profile"])
+            )
+            verified_profile = verify_constraint_store_capacity(
+                supplied_profile,
+                constraints=self._capacity_constraints,
+                requested=self._requested_capacity,
+                profile_version=self._capacity_profile_version,
+            )
+            if verified_profile != self._capacity_profile:
+                raise ValueError("constraint_capacity_profile_owner_mismatch")
             return self._recompute(original)
         except (ValueError, OSError) as exc:
             # A supplied unreadable/invalid basis is unavailable, never a zero
@@ -1561,40 +1622,60 @@ class ConstraintStoreIngestor:
                 graph_ref = str(graph_core.artifact_id)
                 parents.append({"artifact_id": graph_ref, "role": "obligation_graph"})
                 bundle_by_id = {item.bundle_id: item for item in graph.bundle_ledger}
-                frontier_by_bundle = {item.bundle_id: item for item in graph.blocking_frontier}
                 if not graph.selection_partition_complete:
                     raise ValueError("constraint_obligation_population_mismatch")
-                unselected = {item.bundle_id: item for item in graph.unselected_mandatory}
-                if unselected:
+                source_unestablished = _obligation_graph_source_unestablished(graph)
+                frontier_by_bundle = (
+                    {}
+                    if source_unestablished
+                    else {item.bundle_id: item for item in graph.blocking_frontier}
+                )
+                unselected = (
+                    {}
+                    if source_unestablished
+                    else {item.bundle_id: item for item in graph.unselected_mandatory}
+                )
+                if source_unestablished:
+                    # W6.C v2 selection and every historical v1 selection are advisory
+                    # until a content-bound facet source has been independently established.
+                    missing.append("constraint_obligation_source_not_established")
+                elif unselected:
                     # Keep the reason visible even when the full snapshot exceeds its DTO limit.
                     missing.append("constraint_mandatory_obligations_deferred")
                 if not bundle_by_id:
                     missing.append("constraint_obligation_applicability_not_established")
-                population["obligation"] = sorted(bundle_by_id)
-                for bundle_id, bundle in sorted(bundle_by_id.items()):
-                    blocked = bundle_id in frontier_by_bundle or bundle_id in unselected
-                    if bundle_id in unselected:
-                        pending = unselected[bundle_id]
-                        reason = (
-                            f"Mandatory duty remains open ({pending.reason}). "
-                            f"Reopen on {pending.reopen_trigger}. "
+                if source_unestablished:
+                    if bundle_by_id:
+                        population["candidate_obligation"] = sorted(bundle_by_id)
+                        entries.extend(
+                            _unverified_obligation_candidate_entries(graph, source_ref=graph_ref)
                         )
-                    elif bundle_id in frontier_by_bundle:
-                        reason = "Owner-derived frontier requirement needs domain evidence. "
-                    else:
-                        reason = "Deferred candidate remains visible. "
-                    entries.append(
-                        _constraint_entry(
-                            source_kind="obligation",
-                            identity=bundle_id,
-                            status="block" if blocked else "warn",
-                            source_ref=graph_ref,
-                            reason=reason + bundle.canonical_obligation_text,
+                else:
+                    population["obligation"] = sorted(bundle_by_id)
+                    for bundle_id, bundle in sorted(bundle_by_id.items()):
+                        blocked = bundle_id in frontier_by_bundle or bundle_id in unselected
+                        if bundle_id in unselected:
+                            pending = unselected[bundle_id]
+                            reason = (
+                                f"Mandatory duty remains open ({pending.reason}). "
+                                f"Reopen on {pending.reopen_trigger}. "
+                            )
+                        elif bundle_id in frontier_by_bundle:
+                            reason = "Owner-derived frontier requirement needs domain evidence. "
+                        else:
+                            reason = "Deferred candidate remains visible. "
+                        entries.append(
+                            _constraint_entry(
+                                source_kind="obligation",
+                                identity=bundle_id,
+                                status="block" if blocked else "warn",
+                                source_ref=graph_ref,
+                                reason=reason + bundle.canonical_obligation_text,
+                            )
                         )
-                    )
                 # The claim owner requires actual obligations. Never create one just
                 # to turn an empty compiler input into a green requirement denominator.
-                if not graph.blocking_frontier:
+                if source_unestablished or not graph.blocking_frontier:
                     missing.append("constraint_claim_requirement_population_not_established")
                 else:
                     claim_input = _claim_decomposition_input_from_selected_graph(
@@ -1724,9 +1805,12 @@ class ConstraintStoreIngestor:
         # and typed missing-basis decision still exist and are consumed by A.
         snapshot = None
         failure: dict[str, Any] | None = None
-        if grammar_ref is not None and "obligation" in population:
+        if grammar_ref is not None and (
+            "obligation" in population or "candidate_obligation" in population
+        ):
             snapshot_basis = {
                 "snapshot_id": f"constraints-{_slug(workspace_id)}",
+                "capacity_profile": self._capacity_profile.model_dump(mode="json"),
                 "grammar_expansion_ref": grammar_ref,
                 "constraint_ids": ids,
                 "hard_constraint_ids": [
@@ -1743,20 +1827,16 @@ class ConstraintStoreIngestor:
             parents.append(
                 {"artifact_id": str(snapshot_core.artifact_id), "role": "constraint_snapshot_basis"}
             )
-            snapshot_limit = (
-                ConstraintStoreSnapshot.model_json_schema()
-                .get("properties", {})
-                .get("constraint_records", {})
-                .get("maxItems")
-            )
-            if type(snapshot_limit) is not int or snapshot_limit < 0:
-                raise ValueError("constraint_snapshot_capacity_contract_missing")
+            snapshot_limit = self._capacity_profile.effective
+            if snapshot_limit is None:
+                missing.append("constraint_capacity_not_established")
+                snapshot_limit = 0
             if len(entries) > snapshot_limit:
                 missing.append("constraint_population_budget_exceeded")
                 snapshot_bytes = self._store.get_bytes(snapshot_core.artifact_id)
                 failure = {
                     "type": "constraint_population_budget_exceeded",
-                    "reason": "constraint_records_exceed_schema_max_items",
+                    "reason": "constraint_records_exceed_owner_resolved_limit",
                     "actual_count": len(entries),
                     "max_items": snapshot_limit,
                     "snapshot_basis_ref": str(snapshot_core.artifact_id),
@@ -1764,7 +1844,8 @@ class ConstraintStoreIngestor:
                 }
             else:
                 snapshot = ConstraintStoreSnapshot(
-                    snapshot_ref=str(snapshot_core.artifact_id), **snapshot_basis
+                    snapshot_ref=str(snapshot_core.artifact_id),
+                    **{**snapshot_basis, "capacity_profile": self._capacity_profile},
                 )
         decision = _constraint_decision(
             entries if failure is None else [],
@@ -1819,6 +1900,56 @@ def _constraint_entry(
         evidence_refs=[source_ref],
         reason=reason,
         rule_version_ref=FOUNDRY_CONSUMPTION_RULE_VERSION,
+    )
+
+
+def _obligation_graph_source_unestablished(graph: object | Mapping[str, Any]) -> bool:
+    """Return whether a graph has no independently verified facet source basis.
+
+    Historical v1 graphs carry no source-basis status. The current v2 producer
+    explicitly marks its source basis ``not_established``. Neither version
+    carries an independently verified source-basis artifact, so a status string
+    alone cannot admit the graph. Both remain visible as candidates and cannot
+    produce closeout blockers.
+    """
+    del graph
+    return True
+
+
+def _unverified_obligation_candidate_entries(
+    graph: object | Mapping[str, Any],
+    *,
+    source_ref: str,
+) -> tuple[ConstraintStoreEntry, ...]:
+    """Project unverified graph bundles as warning-only candidates.
+
+    The typed graph reader preserves v1 bytes and fields while this consumer
+    ignores their historical frontier authority. Candidate identities use a
+    separate source kind so downstream readers cannot mistake them for admitted
+    obligations.
+    """
+    from polisyos.obligation_graph import ObligationGraph
+
+    if isinstance(graph, ObligationGraph):
+        typed_graph = graph
+    elif isinstance(graph, Mapping):
+        typed_graph = ObligationGraph.model_validate(graph)
+    else:
+        raise ValueError("constraint_obligation_graph_invalid")
+    if not _obligation_graph_source_unestablished(typed_graph):
+        return ()
+    return tuple(
+        _constraint_entry(
+            source_kind="obligation_candidate",
+            identity=bundle.bundle_id,
+            status="warn",
+            source_ref=source_ref,
+            reason=(
+                "Candidate obligation remains visible; its source basis is not established. "
+                + bundle.canonical_obligation_text
+            ),
+        )
+        for bundle in typed_graph.bundle_ledger
     )
 
 

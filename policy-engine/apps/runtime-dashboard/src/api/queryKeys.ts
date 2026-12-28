@@ -14,6 +14,23 @@ import {
 import type { ProjectionId } from "@polisyos/runtime-api-client";
 import type { components } from "./types";
 
+type ModelInputInventoryReaderScope = Readonly<{
+  tenantId: string;
+  cellId: string;
+  userId: string;
+  sessionGeneration: number;
+  roles: readonly string[];
+  permissions: readonly string[];
+}>;
+
+function modelInputReaderScopeKey(scope: ModelInputInventoryReaderScope) {
+  return {
+    ...scope,
+    roles: [...scope.roles].sort(),
+    permissions: [...scope.permissions].sort(),
+  };
+}
+
 export const queryKeys = {
   authMe: () => ["auth", "me"] as const,
   health: () => ["runtime", "health"] as const,
@@ -94,13 +111,39 @@ export const queryKeys = {
       "timeline",
       { temporal: temporalScopeKey(temporalScope) },
     ] as const,
-  runModelInputUseN5Result: (runId: string, actionJobId: string) =>
+  runModelInputUseN5Result: (
+    runId: string,
+    actionJobId: string,
+    authorizationScope?: ModelInputInventoryReaderScope,
+    temporalScope?: TemporalScope | null,
+  ) =>
     [
-      "runtime",
-      "run",
-      runId,
+      ...queryKeys.run(runId, temporalScope),
       "model-input-use-n5-result",
       actionJobId,
+      {
+        authorization: authorizationScope
+          ? modelInputReaderScopeKey(authorizationScope)
+          : null,
+      },
+    ] as const,
+  runModelInputInventoryPage: (
+    runId: string,
+    temporalScope: TemporalScope | null | undefined,
+    readerScope: ModelInputInventoryReaderScope,
+    inventoryKind: "actions" | "observations",
+    cursor: string | null,
+    pageSize: number,
+  ) =>
+    [
+      ...queryKeys.run(runId, temporalScope),
+      "model-input-inventory-page",
+      {
+        readerScope: modelInputReaderScopeKey(readerScope),
+        inventoryKind,
+        cursor,
+        pageSize,
+      },
     ] as const,
   runNodes: (runId: string) => ["runtime", "run", runId, "nodes"] as const,
   runLineage: (runId: string, temporalScope?: TemporalScope | null) =>
@@ -144,13 +187,22 @@ export const queryKeys = {
       { a: runAId, b: runBId },
       { temporal: temporalScopeKey(temporalScope) },
     ] as const,
-  runCompareCandidates: (runId: string, temporalScope?: TemporalScope | null) =>
+  runCompareCandidates: (
+    runId: string,
+    temporalScope?: TemporalScope | null,
+    cursor?: string | null,
+    authorizationScopeKey?: string | null,
+  ) =>
     [
       "runtime",
       "run",
       runId,
       "compare-candidates",
-      { temporal: temporalScopeKey(temporalScope) },
+      {
+        temporal: temporalScopeKey(temporalScope),
+        cursor: cursor ?? null,
+        authorization: authorizationScopeKey ?? null,
+      },
     ] as const,
   runScenarios: (
     runId: string,

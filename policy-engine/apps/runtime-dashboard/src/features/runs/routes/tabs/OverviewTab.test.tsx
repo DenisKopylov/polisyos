@@ -248,8 +248,27 @@ function installModelInputUseResponses(
     async (...args: unknown[]) => {
       const [path, options] = args as [
         string,
-        { params?: { path?: { job_id?: string } } },
+        { params?: { path?: { run_id?: string; job_id?: string } } },
       ];
+      if (path === "/api/v1/runs/{run_id}") {
+        return {
+          data: {
+            meta: {
+              generated_at: "2026-12-15T12:00:00Z",
+              request_id: "req-overview-model-input-page",
+              source_kinds: ["core_run"],
+            },
+            temporal_scope: null,
+            run: {
+              ...overviewState.run,
+              tenant_id: TEST_AUTH_ME_RESPONSE.tenant_id,
+              cell_id: TEST_AUTH_ME_RESPONSE.cell_id,
+            },
+          },
+          error: undefined,
+          response: new Response(null, { status: 200 }),
+        };
+      }
       const actionJobId =
         path === "/api/v1/runs/{run_id}/model-input-use/{job_id}/n5-result"
           ? options.params?.path?.job_id
@@ -1249,12 +1268,41 @@ describe("OverviewTab", () => {
       mutate: vi.fn(),
     };
     overviewState.modelInputUseResultGetMock.mockReset();
+    overviewState.modelInputUseResultGetMock.mockImplementation(
+      async (...args: unknown[]) => {
+        const [path] = args as [string];
+        if (path === "/api/v1/runs/{run_id}") {
+          return {
+            data: {
+              meta: {
+                generated_at: "2026-12-15T12:00:00Z",
+                request_id: "req-overview-model-input-page",
+                source_kinds: ["core_run"],
+              },
+              temporal_scope: null,
+              run: {
+                ...overviewState.run,
+                tenant_id: TEST_AUTH_ME_RESPONSE.tenant_id,
+                cell_id: TEST_AUTH_ME_RESPONSE.cell_id,
+              },
+            },
+            error: undefined,
+            response: new Response(null, { status: 200 }),
+          };
+        }
+        return {
+          data: undefined,
+          error: {},
+          response: new Response(null, { status: 404 }),
+        };
+      },
+    );
     overviewState.run = parsedRun();
   });
 
-  it("mounts the separate model-input action history surface from typed discovery", () => {
+  it("mounts the separate model-input action history surface from typed discovery", async () => {
     overviewState.run = parsedRun(undefined, {
-      run_id: "control-run-owner-id",
+      run_id: "run-1",
       source_job_id: "source-job-owner-id",
       scope: "discovery_only",
       actions: [],
@@ -1263,14 +1311,16 @@ describe("OverviewTab", () => {
       limitation_codes: ["action_binding_not_established"],
     });
 
-    renderWithProviders(<OverviewTab />);
+    renderModelInputUseOverview("run-1");
 
-    expect(screen.getByTestId("model-input-use-history")).toHaveTextContent(
-      "No action result is available from this limited discovery.",
-    );
-    expect(screen.getByTestId("model-input-use-source-job")).toHaveTextContent(
-      "control-run-owner-id",
-    );
+    expect(
+      await screen.findByText(
+        "No action result is available from this limited discovery.",
+      ),
+    ).toBeInTheDocument();
+    const sourceJob = await screen.findByTestId("model-input-use-source-job");
+    expect(sourceJob).toHaveTextContent("run-1");
+    expect(sourceJob).toHaveTextContent("source-job-owner-id");
   });
 
   it("shows captured selected C and superseded retained B results in mounted Overview", async () => {
@@ -1337,24 +1387,17 @@ describe("OverviewTab", () => {
       "Simulation evidence from a candidate run only (N5). It does not establish admission or publication authority.",
     );
 
-    fireEvent.click(
-      within(currentRow).getByText("Action and result references"),
-    );
-    const currentRefs = within(currentRow).getByTestId(
-      "model-input-use-references",
-    );
-    expect(currentRefs).toHaveTextContent(
-      current.current_use_decision_ref!.artifact_id,
-    );
-    expect(currentRefs).toHaveTextContent(
-      current.current_basis_ref!.artifact_id,
-    );
-    expect(currentRefs).toHaveTextContent(
-      current.selected_basis_ref!.artifact_id,
-    );
-    expect(currentRefs).toHaveTextContent(
-      current.original_result_ref!.artifact_id,
-    );
+    expect(
+      within(currentRow).getByTestId("model-input-use-references-withheld"),
+    ).toBeVisible();
+    for (const ref of [
+      current.current_use_decision_ref,
+      current.current_basis_ref,
+      current.selected_basis_ref,
+      current.original_result_ref,
+    ]) {
+      expect(currentRow).not.toHaveTextContent(ref!.artifact_id);
+    }
     fireEvent.click(
       within(currentRow).getByText("Saved candidate simulation result (N5)"),
     );
@@ -1390,20 +1433,17 @@ describe("OverviewTab", () => {
     expect(
       within(retainedRow).getByTestId("model-input-use-limitations"),
     ).toHaveTextContent("external_empirical_origin_not_established");
-    fireEvent.click(
-      within(retainedRow).getByText("Action and result references"),
-    );
-    const retainedRefs = within(retainedRow).getByTestId(
-      "model-input-use-references",
-    );
     expect(retained.original_action_job_id).not.toBe(retained.action_job_id);
-    expect(retainedRefs).toHaveTextContent(retained.original_action_job_id!);
-    expect(retainedRefs).toHaveTextContent(
-      retained.current_use_decision_ref!.artifact_id,
-    );
-    expect(retainedRefs).toHaveTextContent(
-      retained.original_result_ref!.artifact_id,
-    );
+    expect(
+      within(retainedRow).getByTestId("model-input-use-references-withheld"),
+    ).toBeVisible();
+    expect(retainedRow).not.toHaveTextContent(retained.original_action_job_id!);
+    for (const ref of [
+      retained.current_use_decision_ref,
+      retained.original_result_ref,
+    ]) {
+      expect(retainedRow).not.toHaveTextContent(ref!.artifact_id);
+    }
     fireEvent.click(
       within(retainedRow).getByText("Saved candidate simulation result (N5)"),
     );

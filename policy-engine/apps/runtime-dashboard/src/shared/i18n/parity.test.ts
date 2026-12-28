@@ -705,8 +705,54 @@ const CONDITIONAL_MODEL_COPY_RU = new Map<string, string>([
   ],
 ]);
 
+// These additions were introduced together with bounded run detail and
+// generation-bound evidence surfaces. Keep the original base and V32 cohorts
+// pinned; the two path lists below record where the later leaves belong.
+const RUN_AND_DOCUMENT_SCOPE_LOCALE_ADDITIONS = [
+  "pages.artifacts.bureaucratic.jurisdiction",
+  "pages.artifacts.bureaucratic.jurisdictionPlaceholder",
+  "pages.artifacts.bureaucratic.jurisdictionRequired",
+  "pages.artifacts.bureaucratic.jurisdictionSupport",
+  "pages.artifacts.bureaucratic.jurisdictions.ua",
+  "pages.runs.artifactPreviewTruncated",
+  "pages.runs.cursorExpiredBody",
+  "pages.runs.cursorInvalidBody",
+  "pages.runs.pageContinuationAvailable",
+  "pages.runs.pageContinuationMissing",
+  "pages.runs.pageScope",
+  "pages.runs.restartFromFirstPage",
+  "phase35.explanations.next",
+  "phase35.explanations.previous",
+  "phase35.explanations.range",
+] as const;
+
+const V32_GENERATION_BOUND_COMPLETION_LOCALE_ADDITIONS = [
+  "clerk.contextCandidate.completionObservation",
+  "clerk.contextCandidate.completionRelation.above",
+  "clerk.contextCandidate.completionRelation.at",
+  "clerk.contextCandidate.completionRelation.below",
+  "clerk.contextCandidate.completionRelation.unknown",
+  "clerk.contextCandidate.emptyResponse",
+  "clerk.contextCandidate.finishReason",
+  "clerk.contextCandidate.finishReasons.length",
+  "clerk.contextCandidate.finishReasons.missing",
+  "clerk.contextCandidate.finishReasons.other",
+  "clerk.contextCandidate.finishReasons.stop",
+  "clerk.contextCandidate.no",
+  "clerk.contextCandidate.reportedUsageVsLimit",
+  "clerk.contextCandidate.requestedCompletionLimit",
+  "clerk.contextCandidate.yes",
+] as const;
+const RUN_AND_DOCUMENT_SCOPE_LOCALE_ADDITIONS_SET = new Set<string>(
+  RUN_AND_DOCUMENT_SCOPE_LOCALE_ADDITIONS,
+);
+const V32_GENERATION_BOUND_COMPLETION_LOCALE_ADDITIONS_SET = new Set<string>(
+  V32_GENERATION_BOUND_COMPLETION_LOCALE_ADDITIONS,
+);
+
 const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   ...CONDITIONAL_MODEL_COPY_RU.keys(),
+  ...RUN_AND_DOCUMENT_SCOPE_LOCALE_ADDITIONS_SET,
   // Read-only human-decision position inventory and explicit non-consent states.
   "pages.runs.report.humanDecision.positions.currentAdvice",
   "pages.runs.report.humanDecision.positions.currentObjections",
@@ -1082,6 +1128,37 @@ const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   "policyRevision.basisUnavailable",
   "policyRevision.basisVersion",
   "pages.runs.report.paper.capacity.limitCodes.snapshot_derivation_not_established",
+  "pages.runs.modelInputUse.referencesWithheld",
+  "pages.runs.modelInputUse.loadingPage",
+  "pages.runs.modelInputUse.pageUnavailable",
+  "pages.runs.modelInputUse.restartPage",
+  "pages.runs.modelInputUse.nextPage",
+  "pages.runs.modelInputUse.pageScanned",
+  "pages.runs.modelInputUse.pageLimit",
+  "pages.runs.modelInputUse.pageDisplayed",
+  "pages.runs.modelInputUse.pageTotal",
+  "pages.runs.modelInputUse.observationsTitle",
+  "pages.runs.modelInputUse.observationsScope",
+  "pages.runs.modelInputUse.observationsSourceJob",
+  "pages.runs.modelInputUse.observationsLimited",
+  "pages.runs.modelInputUse.noObservations",
+  "pages.runs.modelInputUse.noObservationsLimited",
+  "pages.runs.modelInputUse.observationSource",
+  "pages.runs.modelInputUse.observationOriginLabel",
+  "pages.runs.modelInputUse.executionJobLabel",
+  "pages.runs.modelInputUse.actualRunLabel",
+  "pages.runs.modelInputUse.replayStatusLabel",
+  "pages.runs.modelInputUse.currentnessLabel",
+  "pages.runs.modelInputUse.observationCandidateOnly",
+  "pages.runs.modelInputUse.observationAuthority",
+  "pages.runs.modelInputUse.observationLimitations",
+  "pages.runs.modelInputUse.observationClosureResiduals",
+  "pages.runs.policyDiff.comparatorPageScope",
+  "pages.runs.policyDiff.loadingComparators",
+  "pages.runs.policyDiff.comparatorPageUnavailable",
+  "pages.runs.policyDiff.restartComparators",
+  "pages.runs.policyDiff.nextComparatorPage",
+  "pages.runs.policyDiff.noComparators",
 ]);
 // PolicyOS local-plan surfaces are additive to the last fully checked catalog.
 const V32_ACTIVE_LOCALE_ROOTS = [
@@ -1717,6 +1794,7 @@ const RECONCILED_ACTIVE_LOCALE_KEYS = new Set([
   ...FRAMING_AND_MEASUREMENT_KEYS,
   ...INTERVENING_BASE_ACTIVE_LOCALE_KEYS,
   ...V32_ACTIVE_LOCALE_ADDITIONS,
+  ...V32_GENERATION_BOUND_COMPLETION_LOCALE_ADDITIONS_SET,
   ...R07_ACTIVE_LOCALE_ADDITIONS,
   ...PRESENTATION_ADDITIONS,
 ]);
@@ -1741,6 +1819,7 @@ const ACTIVE_LOCALE_LEAF_COUNT =
   V32_ACTIVE_LOCALE_LEAF_COUNT +
   INTERVENING_BASE_ACTIVE_LOCALE_KEYS.size +
   V32_ACTIVE_LOCALE_ADDITIONS.size +
+  V32_GENERATION_BOUND_COMPLETION_LOCALE_ADDITIONS_SET.size +
   R07_ACTIVE_LOCALE_ADDITIONS.size +
   PROGRAM_PLANNING_KEYS.size +
   PRESENTATION_ADDITIONS.size;
@@ -1950,6 +2029,21 @@ const MONOGRAPH_NON_COUNT_VARIABLE_MESSAGE_PATHS = new Set([
 const SOURCE_CLAIMS_NON_COUNT_VARIABLE_MESSAGE_PATHS = new Set([
   "sourceClaims.revision",
 ]);
+const PAGED_AND_RANGE_VARIABLE_MESSAGE_PATHS = [
+  "pages.runs.pageScope",
+  "pages.runs.policyDiff.comparatorPageScope",
+  "phase35.explanations.range",
+] as const;
+const PAGED_AND_RANGE_VARIABLE_MESSAGE_PATHS_SET = new Set<string>(
+  PAGED_AND_RANGE_VARIABLE_MESSAGE_PATHS,
+);
+const PAGED_AND_RANGE_VARIABLE_USE_IDENTITIES = [
+  "pages.runs.pageScope#{limit}",
+  "pages.runs.policyDiff.comparatorPageScope#{total}",
+  "phase35.explanations.range#{end}",
+  "phase35.explanations.range#{start}",
+  "phase35.explanations.range#{total}",
+] as const;
 const NON_COUNT_MESSAGE_COUNT =
   BASE_NON_COUNT_MESSAGE_COUNT +
   LOCAL_PLAN_VARIABLE_MESSAGE_PATHS.size +
@@ -1957,6 +2051,7 @@ const NON_COUNT_MESSAGE_COUNT =
   E02_CLOSEOUT_VARIABLE_MESSAGE_PATHS.size +
   MONOGRAPH_NON_COUNT_VARIABLE_MESSAGE_PATHS.size +
   SOURCE_CLAIMS_NON_COUNT_VARIABLE_MESSAGE_PATHS.size +
+  PAGED_AND_RANGE_VARIABLE_MESSAGE_PATHS_SET.size +
   new Set([
     "pages.artifacts.bureaucratic.draftSaved",
     "pages.artifacts.bureaucratic.draftVersion",
@@ -2049,6 +2144,7 @@ const ADDITIVE_VARIABLE_USE_IDENTITIES = new Set([
   "features.dashboard.widgets.movedEarlier#{position}",
   "features.dashboard.widgets.movedLater#{title}",
   "features.dashboard.widgets.movedLater#{position}",
+  ...PAGED_AND_RANGE_VARIABLE_USE_IDENTITIES,
 ]);
 const ACTIVE_VARIABLE_USE_COUNT =
   BASE_VARIABLE_USE_COUNT + ADDITIVE_VARIABLE_USE_IDENTITIES.size;
@@ -2124,6 +2220,11 @@ pages.runs.narrative.ciRange#{level}
 pages.runs.narrative.ciRange#{lower}
 pages.runs.narrative.ciRange#{upper}
 pages.runs.pageCountWithTotal#{total}
+pages.runs.pageScope#{limit}
+pages.runs.policyDiff.comparatorPageScope#{total}
+phase35.explanations.range#{end}
+phase35.explanations.range#{start}
+phase35.explanations.range#{total}
 pages.runs.promotionMeta#{confidence}
 pages.runs.qualityFloor#{score}
 pages.runs.score#{score}
@@ -2997,11 +3098,11 @@ const RU_E02_EXTENSION_ROOTS = [
   "pages.runs.candidateSimulation.modelInputContinuationSimulation",
   "pages.runs.candidateSimulation.modelInputContinuationTitle",
 ] as const;
-const RU_E02_EXTENSION_KEY_COUNT = 452;
+const RU_E02_EXTENSION_KEY_COUNT = 477;
 const RU_E02_EXTENSION_KEY_SET_SHA256 =
-  "2c5306e03a47585d28ae42c1b0ecca601183a9950bb680595fbd0485ec9df3a1";
+  "4e86d7fdfcdda4e5695820e2d85a77c299fe4f50f6250cd7e13ac5a204279f26";
 const RU_E02_EXTENSION_VALUE_SHA256 =
-  "4f835f70db4b9f7a16d2d97ac055e985c3edfa9405847da5263caf8b1ca4d325";
+  "7838d0ca606cf8d1a449d77f1a381d0051452bdc34b29faabd4e1d14d6b6353a";
 
 function isBaselineRuE02ExtensionPath(path: string): boolean {
   return (
@@ -4683,6 +4784,7 @@ describe("locale catalogs", () => {
       ...POLICY_REVISION_BASIS_NUMERIC_USE_DECLARATIONS.keys(),
       ...MONOGRAPH_NUMERIC_VARIABLE_USE_IDENTITIES,
       ...SOURCE_CLAIMS_NUMERIC_VARIABLE_USE_IDENTITIES,
+      ...PAGED_AND_RANGE_VARIABLE_USE_IDENTITIES,
       "pages.cycleBoard.acquisition.backlog.scoreCoverage#{scored}",
       "pages.cycleBoard.acquisition.backlog.scoreCoverage#{total}",
       "pages.cycleBoard.acquisition.backlog.scoreCoverage#{unavailable}",
@@ -4781,6 +4883,7 @@ describe("locale catalogs", () => {
       FRAMING_AND_MEASUREMENT_KEYS.size +
         INTERVENING_BASE_ACTIVE_LOCALE_KEYS.size +
         V32_ACTIVE_LOCALE_ADDITIONS.size +
+        V32_GENERATION_BOUND_COMPLETION_LOCALE_ADDITIONS_SET.size +
         R07_ACTIVE_LOCALE_ADDITIONS.size +
         PROGRAM_PLANNING_KEYS.size +
         PRESENTATION_ADDITIONS.size,
@@ -4795,6 +4898,52 @@ describe("locale catalogs", () => {
         .createHash("sha256")
         .update([...paths].sort(comparePaths).join("\n"))
         .digest("hex");
+    expect(PAGED_AND_RANGE_VARIABLE_MESSAGE_PATHS).toHaveLength(3);
+    expect(new Set(PAGED_AND_RANGE_VARIABLE_MESSAGE_PATHS).size).toBe(
+      PAGED_AND_RANGE_VARIABLE_MESSAGE_PATHS.length,
+    );
+    expect(PAGED_AND_RANGE_VARIABLE_USE_IDENTITIES).toHaveLength(5);
+    expect(new Set(PAGED_AND_RANGE_VARIABLE_USE_IDENTITIES).size).toBe(
+      PAGED_AND_RANGE_VARIABLE_USE_IDENTITIES.length,
+    );
+    expect(hashPathSet(PAGED_AND_RANGE_VARIABLE_USE_IDENTITIES)).toBe(
+      "469280a3419ea3d9b8a502ecda2ee42f5e2aaed4d3d9f51962df22a557c94666",
+    );
+    expect(hashPathSet(PAGED_AND_RANGE_VARIABLE_MESSAGE_PATHS)).toBe(
+      "1c8883597a7049f25d4fc47817a53a5bb44ec20fb2498918e41f2d9a49fe77b1",
+    );
+    expect(
+      activeMessagePathSets.map((paths) =>
+        [...paths]
+          .filter((path) =>
+            PAGED_AND_RANGE_VARIABLE_MESSAGE_PATHS_SET.has(path),
+          )
+          .sort(comparePaths),
+      ),
+    ).toEqual([
+      [...PAGED_AND_RANGE_VARIABLE_MESSAGE_PATHS].sort(comparePaths),
+      [...PAGED_AND_RANGE_VARIABLE_MESSAGE_PATHS].sort(comparePaths),
+    ]);
+    expect(RUN_AND_DOCUMENT_SCOPE_LOCALE_ADDITIONS).toHaveLength(15);
+    expect(new Set(RUN_AND_DOCUMENT_SCOPE_LOCALE_ADDITIONS).size).toBe(
+      RUN_AND_DOCUMENT_SCOPE_LOCALE_ADDITIONS.length,
+    );
+    expect(hashPathSet(RUN_AND_DOCUMENT_SCOPE_LOCALE_ADDITIONS)).toBe(
+      "8e554bb6f0e5b5a79648e58e978ace54d358be36a9eb7fcdd986853d90d48732",
+    );
+    expect(V32_GENERATION_BOUND_COMPLETION_LOCALE_ADDITIONS).toHaveLength(15);
+    expect(new Set(V32_GENERATION_BOUND_COMPLETION_LOCALE_ADDITIONS).size).toBe(
+      V32_GENERATION_BOUND_COMPLETION_LOCALE_ADDITIONS.length,
+    );
+    expect(hashPathSet(V32_GENERATION_BOUND_COMPLETION_LOCALE_ADDITIONS)).toBe(
+      "fb2f46e8401f1f477ab6f4f9365a2194339947a9684c4deac05f8d4103b6a56d",
+    );
+    expect(
+      new Set([
+        ...RUN_AND_DOCUMENT_SCOPE_LOCALE_ADDITIONS,
+        ...V32_GENERATION_BOUND_COMPLETION_LOCALE_ADDITIONS,
+      ]).size,
+    ).toBe(30);
     const migrationHistoryLeaves = [...MIGRATION_HISTORY_LOCALE_ADDITIONS]
       .sort(comparePaths)
       .map((path) => [path, getMessage(en, path), getMessage(uk, path)]);
@@ -4830,6 +4979,18 @@ describe("locale catalogs", () => {
     expect(hashPathSet(V32_ACTIVE_LOCALE_ADDITIONS)).toBe(
       "e4f1d8a190de0d09ea4e3a9360b760400015005264627e00d3fc7040c874180f",
     );
+    expect(
+      activeLocaleKeys.filter((path) =>
+        V32_GENERATION_BOUND_COMPLETION_LOCALE_ADDITIONS_SET.has(path),
+      ),
+    ).toEqual(
+      [...V32_GENERATION_BOUND_COMPLETION_LOCALE_ADDITIONS].sort(comparePaths),
+    );
+    expect(
+      V32_GENERATION_BOUND_COMPLETION_LOCALE_ADDITIONS.every(
+        isV32ActiveLocalePath,
+      ),
+    ).toBe(true);
     expect(
       activeLocaleKeys.filter((path) => R07_ACTIVE_LOCALE_ADDITIONS.has(path)),
     ).toEqual([...R07_ACTIVE_LOCALE_ADDITIONS].sort(comparePaths));
@@ -4897,6 +5058,7 @@ describe("locale catalogs", () => {
     ).toEqual(MODEL_INPUT_USE_NUMERIC_INVARIANT_IDENTITIES);
     expect(NUMERIC_INVARIANT_USE_DECLARATIONS.size).toBe(
       198 +
+        5 + // Bounded dashboard paging uses and the existing range projection.
         1 + // Graph edge tally.
         MONOGRAPH_NUMERIC_VARIABLE_USE_IDENTITIES.length +
         SOURCE_CLAIMS_NUMERIC_VARIABLE_USE_IDENTITIES.length +
@@ -4904,6 +5066,7 @@ describe("locale catalogs", () => {
     );
     expect(QUANTITATIVE_USE_DECLARATIONS.size).toBe(
       246 +
+        5 + // Bounded dashboard paging uses and the existing range projection.
         1 + // Graph edge tally.
         MONOGRAPH_NUMERIC_VARIABLE_USE_IDENTITIES.length +
         SOURCE_CLAIMS_NUMERIC_VARIABLE_USE_IDENTITIES.length +
@@ -4968,6 +5131,7 @@ describe("locale catalogs", () => {
       pluralized: 12,
       invariant:
         236 +
+        PAGED_AND_RANGE_VARIABLE_USE_IDENTITIES.length +
         1 + // Graph edge tally.
         MONOGRAPH_NUMERIC_VARIABLE_USE_IDENTITIES.length +
         SOURCE_CLAIMS_NUMERIC_VARIABLE_USE_IDENTITIES.length +

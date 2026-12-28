@@ -3959,12 +3959,47 @@ const runModelInputUseActionSelectorSchema = z
   })
   .strict();
 
+const runModelInputInventoryPageSchema = cursorPageSchema
+  .extend({
+    limit: z.number().int().min(1).max(128),
+    cursor: z.string().min(1).nullable().optional(),
+    next_cursor: z.string().min(1).nullable().optional(),
+    count: z.number().int().nonnegative(),
+    total: z.number().int().nonnegative(),
+  })
+  .strict();
+
+function validateRunModelInputInventoryWindow(
+  page: z.output<typeof runModelInputInventoryPageSchema> | undefined,
+  displayedCount: number,
+  inventoryTruncated: boolean,
+  context: z.RefinementCtx,
+) {
+  if (page === undefined) return;
+  if (
+    !inventoryTruncated ||
+    page.count === 0 ||
+    page.count > page.limit ||
+    page.count >= page.total ||
+    displayedCount > page.count ||
+    (page.cursor == null && page.next_cursor == null) ||
+    (page.next_cursor != null && page.count !== page.limit)
+  ) {
+    context.addIssue({
+      code: "custom",
+      path: ["page"],
+      message: "run_model_input_inventory_page_mismatch",
+    });
+  }
+}
+
 export const runModelInputUseActionsSchema = z
   .object({
     run_id: z.string().min(1),
     source_job_id: z.string().min(1),
     scope: z.literal("discovery_only"),
     actions: z.array(runModelInputUseActionSelectorSchema).max(128),
+    page: runModelInputInventoryPageSchema.optional(),
     inventory_status: z.enum(["complete", "limited"]),
     inventory_truncated: z.boolean(),
     limitation_codes: z.array(
@@ -4007,10 +4042,203 @@ export const runModelInputUseActionsSchema = z
         message: "run_model_input_use_action_inventory_status_mismatch",
       });
     }
+    validateRunModelInputInventoryWindow(
+      inventory.page,
+      inventory.actions.length,
+      inventory.inventory_truncated,
+      context,
+    );
   });
 
 export type RunModelInputUseActionsProjection = z.output<
   typeof runModelInputUseActionsSchema
+>;
+
+function runModelInputObservationArtifactRefSchema(kind: string) {
+  return artifactRefSchema
+    .extend({
+      artifact_id: z.string().min(1),
+      kind: z.literal(kind),
+      media_type: z.literal("application/json"),
+      manifest_profile_sha256: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+    })
+    .strict();
+}
+
+const runModelInputObservationReconciliationRefSchema =
+  runModelInputObservationArtifactRefSchema(
+    "runtime_quality.generic_model_input_initial_reconciliation",
+  );
+const runModelInputObservationTextListSchema = z
+  .array(z.string().min(1))
+  .min(1)
+  .max(32);
+
+export const runModelInputInitialObservationSchema = z
+  .object({
+    subject_kind: z.literal("initial_observation"),
+    observation_origin: z
+      .enum(["ordinary_completion", "historical_reconciliation"])
+      .default("ordinary_completion"),
+    reconciliation_ref: runModelInputObservationReconciliationRefSchema
+      .nullable()
+      .optional(),
+    execution_job_id: z.string().min(1).max(128),
+    actual_run_id: z.string().min(1).max(128),
+    source_run_id: z.string().min(1).max(128),
+    frontier_ref: z.string().min(1).max(512),
+    frontier_revision: z.literal(1),
+    basis_ref: runModelInputObservationArtifactRefSchema(
+      "runtime_quality.acquisition_evaluation_basis",
+    ),
+    decision_ref: runModelInputObservationArtifactRefSchema(
+      "runtime_quality.acquisition_evaluation_decision",
+    ),
+    candidate_content_hash: z.string().regex(/^sha256:[a-f0-9]{64}$/),
+    observation_content_hash: z.string().regex(/^sha256:[a-f0-9]{64}$/),
+    input_ref: runModelInputObservationArtifactRefSchema(
+      "runtime.quality.generic_cycle_simulation_n5_input",
+    ),
+    execution_ref: runModelInputObservationArtifactRefSchema(
+      "runtime.quality.generic_cycle_simulation_n5_execution",
+    ),
+    result_ref: runModelInputObservationArtifactRefSchema(
+      "polisyos.runtime.joint_simulation_result",
+    ),
+    current_method_input_bindings_ref:
+      runModelInputObservationArtifactRefSchema("foundry.input_bindings"),
+    model_input_obligation_set_ref: runModelInputObservationArtifactRefSchema(
+      "runtime.quality.model_input_obligation_set",
+    ),
+    context_job_ref: runModelInputObservationArtifactRefSchema(
+      "runtime.quality.cycle_substrate_context_job",
+    ),
+    n4_source_ref: runModelInputObservationArtifactRefSchema(
+      "runtime.generation_source_handoff",
+    ),
+    profile_ref: runModelInputObservationArtifactRefSchema(
+      "runtime.quality.generic_cycle_simulation_profile",
+    ),
+    authority_purpose: z.literal("candidate_evaluation_retention_only"),
+    recorded_predicate_provenance: z.literal("recomputed"),
+    historical_replay_status: z.literal("reconciled"),
+    currentness_status: z.literal("not_established"),
+    observed_admission: z.literal(false),
+    publication_authority: z.literal(false),
+    limitations: runModelInputObservationTextListSchema,
+    closure_residuals: runModelInputObservationTextListSchema,
+  })
+  .strict()
+  .superRefine((observation, context) => {
+    const hasReconciliationRef = observation.reconciliation_ref != null;
+    if (
+      (observation.observation_origin === "historical_reconciliation") !==
+      hasReconciliationRef
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["reconciliation_ref"],
+        message: "run_model_input_observation_reconciliation_mismatch",
+      });
+    }
+    for (const [field, values] of [
+      ["limitations", observation.limitations],
+      ["closure_residuals", observation.closure_residuals],
+    ] as const) {
+      if (
+        values.some((value) => value.trim().length === 0) ||
+        new Set(values).size !== values.length
+      ) {
+        context.addIssue({
+          code: "custom",
+          path: [field],
+          message: `run_model_input_observation_${field}_invalid`,
+        });
+      }
+    }
+  });
+
+export type RunModelInputInitialObservation = z.output<
+  typeof runModelInputInitialObservationSchema
+>;
+
+export const runModelInputInitialObservationsSchema = z
+  .object({
+    scope: z.literal("exact_source_job"),
+    source_job_id: z.string().min(1).max(128),
+    core_run_id: z.string().min(1).max(128),
+    actual_run_id: z.string().min(1).max(128).nullable().optional(),
+    observations: z.array(runModelInputInitialObservationSchema).max(128),
+    page: runModelInputInventoryPageSchema.optional(),
+    inventory_status: z.enum(["complete", "limited"]),
+    inventory_truncated: z.boolean(),
+    limitation_codes: z.array(
+      z.enum([
+        "initial_observation_frontier_inventory_truncated",
+        "initial_observation_history_unavailable",
+      ]),
+    ),
+  })
+  .strict()
+  .superRefine((projection, context) => {
+    const frontierRefs = projection.observations.map(
+      (observation) => observation.frontier_ref,
+    );
+    if (
+      new Set(frontierRefs).size !== frontierRefs.length ||
+      frontierRefs.some(
+        (frontierRef, index) =>
+          index > 0 && frontierRefs[index - 1]! >= frontierRef,
+      )
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["observations"],
+        message: "run_model_input_observations_not_deterministically_ordered",
+      });
+    }
+    if (
+      projection.observations.some(
+        (observation) =>
+          observation.execution_job_id !== projection.source_job_id ||
+          observation.actual_run_id !== projection.actual_run_id,
+      ) ||
+      (projection.observations.length > 0 && projection.actual_run_id == null)
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["observations"],
+        message: "run_model_input_observation_owner_binding_mismatch",
+      });
+    }
+    const uniqueLimitations = new Set(projection.limitation_codes);
+    const frontierInventoryTruncated = uniqueLimitations.has(
+      "initial_observation_frontier_inventory_truncated",
+    );
+    if (
+      uniqueLimitations.size !== projection.limitation_codes.length ||
+      projection.inventory_truncated !== frontierInventoryTruncated ||
+      (projection.inventory_status === "limited") !==
+        projection.limitation_codes.length > 0 ||
+      (projection.inventory_status === "complete" &&
+        projection.observations.length === 0)
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["inventory_status"],
+        message: "run_model_input_observation_inventory_status_mismatch",
+      });
+    }
+    validateRunModelInputInventoryWindow(
+      projection.page,
+      projection.observations.length,
+      projection.inventory_truncated,
+      context,
+    );
+  });
+
+export type RunModelInputInitialObservationsProjection = z.output<
+  typeof runModelInputInitialObservationsSchema
 >;
 
 const runModelInputUseBlockedSourceProjectionSchema = z
@@ -5955,6 +6183,11 @@ const runDetailsSchemaInner = z
     // Exact model-input action job IDs are discovery selectors only; each
     // result is fetched and independently authorized by the run/job endpoint.
     model_input_use_actions: runModelInputUseActionsSchema.optional(),
+    // Historical initial observations remain candidate-only selectors; their
+    // provenance and bounded inventory scope are validated before projection.
+    model_input_initial_observations: runModelInputInitialObservationsSchema
+      .nullable()
+      .optional(),
     retained_fabric_input_scope: runRetainedFabricInputScopeSchema
       .nullable()
       .optional(),
@@ -8467,11 +8700,48 @@ export const compareRunsSchema = z.object({
   deltas: z.array(deltaQuantitySchema).optional(),
 });
 
-export const compareCandidatesSchema = z.object({
-  meta: apiMetaSchema,
-  run_id: z.string(),
-  candidates: z.array(compareCandidateSchema).optional(),
+const compareCandidatePageSchema = cursorPageSchema.extend({
+  limit: z.number().int().min(1).max(100),
+  cursor: z.string().min(1).nullable().optional(),
+  next_cursor: z.string().min(1).nullable().optional(),
+  count: z.number().int().nonnegative(),
+  total: z.number().int().nonnegative(),
 });
+
+export const compareCandidatesSchema = z
+  .object({
+    meta: apiMetaSchema,
+    run_id: z.string(),
+    candidates: z.array(compareCandidateSchema),
+    page: compareCandidatePageSchema,
+    ranking_scope: z.literal("page"),
+  })
+  .superRefine((payload, context) => {
+    if (payload.page.count !== payload.candidates.length) {
+      context.addIssue({
+        code: "custom",
+        path: ["page", "count"],
+        message: "Compare-candidate page count must match its returned rows.",
+      });
+    }
+    if (payload.page.count > payload.page.total) {
+      context.addIssue({
+        code: "custom",
+        path: ["page", "total"],
+        message: "Compare-candidate page count cannot exceed its total.",
+      });
+    }
+    if (
+      payload.page.next_cursor != null &&
+      payload.page.next_cursor === payload.page.cursor
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["page", "next_cursor"],
+        message: "Compare-candidate continuation must advance the page.",
+      });
+    }
+  });
 
 export const temporalCapabilitiesSchema = z.object({
   meta: apiMetaSchema,

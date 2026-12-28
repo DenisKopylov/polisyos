@@ -1,6 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect } from "react";
 
+import {
+  governedQueryOptions,
+  useGovernedQuery,
+} from "@/api/governedQueryPolicy";
+
 import { useMaybeAuthz } from "@/app/authz/AuthzProvider";
 import { readAuthSessionGeneration } from "@/app/auth/authSession";
 import {
@@ -11,6 +16,8 @@ import {
 } from "@/shared/lib/constants";
 import {
   hasTemporalScope,
+  compareTemporalScopes,
+  fromApiTemporalScope,
   toApiTemporalParams,
   type TemporalScope,
 } from "@/shared/lib/domain/temporal";
@@ -19,7 +26,12 @@ import { coreRunIdFromDetails } from "../runIdentity";
 import { runtimeApiClient } from "../client";
 import { createRuntimeApiError, isRuntimeApiNotFound } from "../http";
 import { queryKeys } from "../queryKeys";
-import { runDetailsSchema, type AuthMePayload } from "../validators";
+import {
+  runDetailsSchema,
+  type AuthMePayload,
+  type RunModelInputInitialObservationsProjection,
+  type RunModelInputUseActionsProjection,
+} from "../validators";
 import { readAuthMeSessionGeneration } from "./useAuthMe";
 
 async function fetchRunDetails(
@@ -63,6 +75,208 @@ type RetainedScopeReader = {
   userId: string;
   generation: number;
 };
+
+type ModelInputInventoryReaderScope = Readonly<{
+  tenantId: string;
+  cellId: string;
+  userId: string;
+  sessionGeneration: number;
+  roles: readonly string[];
+  permissions: readonly string[];
+}>;
+
+export const MODEL_INPUT_INVENTORY_PAGE_SIZE = 128;
+
+export type ModelInputInventoryKind = "actions" | "observations";
+
+type ModelInputInventoryPage =
+  | {
+      kind: "actions";
+      inventory: RunModelInputUseActionsProjection | undefined;
+    }
+  | {
+      kind: "observations";
+      inventory: RunModelInputInitialObservationsProjection | undefined;
+    };
+
+async function fetchRunModelInputInventoryPage(
+  runId: string,
+  temporalScope: TemporalScope | null,
+  readerScope: ModelInputInventoryReaderScope,
+  kind: ModelInputInventoryKind,
+  cursor: string | null,
+  pageSize: number,
+  signal: AbortSignal,
+): Promise<ModelInputInventoryPage> {
+  const expectedGeneration = readerScope.sessionGeneration;
+  if (readAuthSessionGeneration() !== expectedGeneration) {
+    throw new Error("Model-input inventory reader session changed");
+  }
+
+  const cursorParam =
+    kind === "actions"
+      ? { model_input_actions_cursor: cursor }
+      : { model_input_observations_cursor: cursor };
+  const { data, error, response } = await runtimeApiClient.GET(
+    "/api/v1/runs/{run_id}",
+    {
+      cache: "no-store",
+      params: {
+        path: { run_id: runId },
+        query: {
+          ...toApiTemporalParams(temporalScope),
+          ...cursorParam,
+          model_input_page_size: pageSize,
+        },
+      },
+      signal,
+    },
+  );
+
+  if (error || !response.ok || !data) {
+    throw createRuntimeApiError(
+      response,
+      error,
+      `Failed to load the ${kind} inventory page for ${runId}`,
+    );
+  }
+
+  const parsed = runDetailsSchema.parse(data);
+  if (
+    parsed.run.run_id !== runId ||
+    parsed.run.tenant_id !== readerScope.tenantId ||
+    parsed.run.cell_id !== readerScope.cellId ||
+    !compareTemporalScopes(
+      fromApiTemporalScope(parsed.temporal_scope),
+      temporalScope,
+    ) ||
+    readAuthSessionGeneration() !== expectedGeneration
+  ) {
+    throw new Error(
+      "Model-input inventory page does not match its request scope",
+    );
+  }
+
+  if (kind === "actions") {
+    const inventory = parsed.run.model_input_use_actions;
+    if (inventory && inventory.run_id !== runId) {
+      throw new Error("Model-input action inventory does not match its run");
+    }
+    return { kind, inventory };
+  }
+
+  const inventory = parsed.run.model_input_initial_observations ?? undefined;
+  if (inventory && inventory.core_run_id !== runId) {
+    throw new Error("Model-input observations do not match their core run");
+  }
+  return { kind, inventory };
+}
+
+function runModelInputInventoryPageQueryOptions(
+  runId: string | undefined,
+  temporalScope: TemporalScope | null,
+  readerScope: ModelInputInventoryReaderScope | undefined,
+  kind: ModelInputInventoryKind,
+  cursor: string | null,
+  pageSize: number,
+) {
+  return {
+    queryKey: readerScope
+      ? queryKeys.runModelInputInventoryPage(
+          runId ?? "unknown-run",
+          temporalScope,
+          readerScope,
+          kind,
+          cursor,
+          pageSize,
+        )
+      : [
+          ...queryKeys.run(runId ?? "unknown-run", temporalScope),
+          "model-input-inventory-page",
+          "unverified-reader",
+          kind,
+          cursor,
+          pageSize,
+        ],
+    queryFn: ({ signal }: { signal: AbortSignal }) => {
+      if (!readerScope || !runId) {
+        throw new Error("Model-input inventory reader is not verified");
+      }
+      return fetchRunModelInputInventoryPage(
+        runId,
+        temporalScope,
+        readerScope,
+        kind,
+        cursor,
+        pageSize,
+        signal,
+      );
+    },
+    enabled: Boolean(runId && readerScope),
+    retry: false,
+    refetchOnMount: "always",
+  } as const;
+}
+
+export function useRunModelInputInventoryPage(
+  runId: string | undefined,
+  kind: ModelInputInventoryKind,
+  cursor: string | null,
+  pageSize = MODEL_INPUT_INVENTORY_PAGE_SIZE,
+) {
+  const authz = useMaybeAuthz();
+  const temporalCursor = useMaybeTemporalCursor();
+  const temporalScope = temporalCursor?.committedScope ?? null;
+  const generation = readAuthSessionGeneration();
+  const readerScope =
+    authz?.status === "ready" &&
+    authz.sessionGeneration === generation &&
+    authz.can("runs.review") &&
+    authz.user?.tenant_id &&
+    authz.user.cell_id
+      ? {
+          tenantId: authz.user.tenant_id,
+          cellId: authz.user.cell_id,
+          userId: authz.user.user_id,
+          sessionGeneration: generation,
+          roles: [...authz.roles].sort(),
+          permissions: [...authz.permissions].sort(),
+        }
+      : undefined;
+
+  const query = useGovernedQuery(
+    governedQueryOptions(
+      runModelInputInventoryPageQueryOptions(
+        runId,
+        temporalScope,
+        readerScope,
+        kind,
+        cursor,
+        pageSize,
+      ),
+      { kind: "never_cache_authority" },
+    ),
+  );
+
+  const readerStillMatches =
+    readerScope !== undefined &&
+    authz?.status === "ready" &&
+    authz.sessionGeneration === generation &&
+    readAuthSessionGeneration() === generation &&
+    authz.can("runs.review") &&
+    authz.user?.user_id === readerScope.userId &&
+    authz.user.tenant_id === readerScope.tenantId &&
+    authz.user.cell_id === readerScope.cellId;
+  const visibleData =
+    readerStillMatches &&
+    query.status === "success" &&
+    query.fetchStatus === "idle" &&
+    query.data?.kind === kind
+      ? query.data
+      : undefined;
+
+  return { ...query, data: visibleData, authorized: readerStillMatches };
+}
 
 const reviewReaders = new WeakMap<RunDetailsObservation, AuthMePayload>();
 

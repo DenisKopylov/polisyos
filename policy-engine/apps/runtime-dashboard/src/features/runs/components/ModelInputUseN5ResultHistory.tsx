@@ -1,9 +1,11 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { Card } from "@polisyos/atlas-ui";
 
 import { useRunModelInputUseN5Result } from "@/api/hooks/useRunModelInputUseN5Result";
 import type {
+  RunModelInputInitialObservation,
+  RunModelInputInitialObservationsProjection,
   RunModelInputUseActionsProjection,
   RunModelInputUseN5SuccessorProjection,
 } from "@/api/validators";
@@ -12,36 +14,7 @@ import {
   epochNonreceipt,
   TimeSemanticsLabel,
 } from "@/shared/ui/temporal/TimeSemanticsLabel";
-
-function modelInputUseRefs(projection: RunModelInputUseN5SuccessorProjection) {
-  if (
-    projection.schema_version ===
-    "policyos.runtime.run_model_input_use_n5_successor_projection.v1"
-  ) {
-    return {
-      blocked_source: projection.blocked_source,
-      n5_execution_ref: projection.n5_execution_ref,
-      semantic_successor_ref: projection.semantic_successor_ref,
-      simulation_result_ref: projection.simulation_result_ref,
-    };
-  }
-
-  return {
-    blocked_source: projection.blocked_source,
-    current_action_phase_ref: projection.current_action_phase_ref,
-    current_authority_decision_ref: projection.current_authority_decision_ref,
-    current_basis_ref: projection.current_basis_ref,
-    current_semantic_successor_ref: projection.current_semantic_successor_ref,
-    current_use_decision_ref: projection.current_use_decision_ref,
-    original_action_job_id: projection.original_action_job_id,
-    original_execution_ref: projection.original_execution_ref,
-    original_input_ref: projection.original_input_ref,
-    original_result_ref: projection.original_result_ref,
-    original_semantic_successor_ref: projection.original_semantic_successor_ref,
-    frontier_ref: projection.frontier_ref,
-    selected_basis_ref: projection.selected_basis_ref,
-  };
-}
+import { useModelInputInventoryPager } from "./useModelInputInventoryPager";
 
 function ResultCard({
   projection,
@@ -62,7 +35,6 @@ function ResultCard({
     ...(isV2 ? projection.current_basis_limitations : []),
     ...(isV2 ? projection.selected_basis_limitations : []),
   ].filter((code): code is string => Boolean(code));
-  const refs = modelInputUseRefs(projection);
 
   return (
     <article
@@ -141,17 +113,9 @@ function ResultCard({
           ))}
         </ul>
       ) : null}
-      <details className="text-sm">
-        <summary className="cursor-pointer font-medium">
-          {t("pages.runs.modelInputUse.references")}
-        </summary>
-        <pre
-          className="bg-muted mt-2 max-h-64 overflow-auto rounded p-3 text-xs"
-          data-testid="model-input-use-references"
-        >
-          {JSON.stringify(refs, null, 2)}
-        </pre>
-      </details>
+      <p data-testid="model-input-use-references-withheld">
+        {t("pages.runs.modelInputUse.referencesWithheld")}
+      </p>
       {projection.result_status === "resolved" && projection.result_body ? (
         <details
           className="text-sm"
@@ -178,15 +142,62 @@ function ResultCard({
   );
 }
 
-export function ModelInputUseN5ResultHistory({
-  inventory,
+function ModelInputInventoryPageScan({
+  page,
+  displayed,
+  testId,
 }: {
-  inventory: RunModelInputUseActionsProjection | undefined;
+  page: { count: number; limit: number; total: number };
+  displayed: number;
+  testId: string;
 }) {
   const { t } = useI18n();
-  const [selectedActionJobId, setSelectedActionJobId] = useState<string | null>(
-    null,
+  return (
+    <dl className="grid gap-2 text-sm sm:grid-cols-4" data-testid={testId}>
+      <div>
+        <dt className="text-muted">
+          {t("pages.runs.modelInputUse.pageScanned")}
+        </dt>
+        <dd data-testid={`${testId}-scanned`}>{page.count}</dd>
+      </div>
+      <div>
+        <dt className="text-muted">
+          {t("pages.runs.modelInputUse.pageLimit")}
+        </dt>
+        <dd data-testid={`${testId}-limit`}>{page.limit}</dd>
+      </div>
+      <div>
+        <dt className="text-muted">
+          {t("pages.runs.modelInputUse.pageDisplayed")}
+        </dt>
+        <dd data-testid={`${testId}-displayed`}>{displayed}</dd>
+      </div>
+      <div>
+        <dt className="text-muted">
+          {t("pages.runs.modelInputUse.pageTotal")}
+        </dt>
+        <dd data-testid={`${testId}-total`}>{page.total}</dd>
+      </div>
+    </dl>
   );
+}
+
+export function ModelInputUseN5ResultHistory({ runId }: { runId: string }) {
+  const { t } = useI18n();
+  const [selectionState, setSelectionState] = useState<{
+    actionJobId: string;
+    cursor: string | null;
+    scopeKey: string;
+  } | null>(null);
+  const pager = useModelInputInventoryPager(runId, "actions");
+  const inventory = pager.inventory as
+    | RunModelInputUseActionsProjection
+    | undefined;
+  const selectedActionJobId =
+    selectionState?.scopeKey === pager.scopeKey &&
+    selectionState.cursor === pager.cursor
+      ? selectionState.actionJobId
+      : null;
   const selectedAction = inventory?.actions.find(
     (action) => action.action_job_id === selectedActionJobId,
   );
@@ -195,15 +206,43 @@ export function ModelInputUseN5ResultHistory({
     selectedActionJobId,
   );
 
-  useEffect(() => {
-    if (selectedActionJobId !== null && !selectedAction) {
-      setSelectedActionJobId(null);
-    }
-  }, [selectedAction, selectedActionJobId]);
-
-  if (!inventory) {
+  if (!pager.authorized) {
     return null;
   }
+
+  if (pager.isLoading) {
+    return (
+      <Card className="space-y-4" data-testid="model-input-use-history">
+        <h4>{t("pages.runs.modelInputUse.title")}</h4>
+        <p role="status" data-testid="model-input-use-page-loading">
+          {t("pages.runs.modelInputUse.loadingPage")}
+        </p>
+      </Card>
+    );
+  }
+
+  if (pager.isError) {
+    return (
+      <Card className="space-y-4" data-testid="model-input-use-history">
+        <h4>{t("pages.runs.modelInputUse.title")}</h4>
+        <p role="alert" data-testid="model-input-use-page-unavailable">
+          {t("pages.runs.modelInputUse.pageUnavailable")}
+        </p>
+        <button
+          type="button"
+          onClick={() => {
+            setSelectionState(null);
+            pager.restart();
+          }}
+          data-testid="model-input-use-restart-page"
+        >
+          {t("pages.runs.modelInputUse.restartPage")}
+        </button>
+      </Card>
+    );
+  }
+
+  if (!inventory) return null;
 
   const isLimited =
     inventory.inventory_status === "limited" || inventory.inventory_truncated;
@@ -224,6 +263,13 @@ export function ModelInputUseN5ResultHistory({
           sourceJobId: inventory.source_job_id,
         })}
       </p>
+      {inventory.page ? (
+        <ModelInputInventoryPageScan
+          page={inventory.page}
+          displayed={inventory.actions.length}
+          testId="model-input-use-page-scope"
+        />
+      ) : null}
       {isLimited ? (
         <div role="status" data-testid="model-input-use-inventory-limited">
           <p>{t("pages.runs.modelInputUse.inventoryLimited")}</p>
@@ -256,8 +302,14 @@ export function ModelInputUseN5ResultHistory({
                     data-testid="model-input-use-action-selector"
                     data-action-job-id={action.action_job_id}
                     onClick={() =>
-                      setSelectedActionJobId(
-                        isExpanded ? null : action.action_job_id,
+                      setSelectionState(
+                        isExpanded
+                          ? null
+                          : {
+                              actionJobId: action.action_job_id,
+                              cursor: pager.cursor,
+                              scopeKey: pager.scopeKey,
+                            },
                       )
                     }
                   >
@@ -281,7 +333,7 @@ export function ModelInputUseN5ResultHistory({
               className="space-y-3"
               data-testid="model-input-use-selected-action"
             >
-              {resultQuery.isPending ? (
+              {resultQuery.isFetching ? (
                 <p role="status" data-testid="model-input-use-result-loading">
                   {t("common.loading")} {selectedAction.action_job_id}
                 </p>
@@ -306,6 +358,256 @@ export function ModelInputUseN5ResultHistory({
           )}
         </>
       )}
+      {inventory.page || pager.cursor !== null ? (
+        <div
+          className="flex flex-wrap gap-2"
+          data-testid="model-input-use-page-controls"
+        >
+          {pager.nextCursor !== null ? (
+            <button
+              type="button"
+              disabled={pager.isFetching}
+              onClick={() => {
+                setSelectionState(null);
+                pager.nextPage();
+              }}
+              data-testid="model-input-use-next-page"
+            >
+              {t("pages.runs.modelInputUse.nextPage")}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            disabled={pager.isFetching}
+            onClick={() => {
+              setSelectionState(null);
+              pager.restart();
+            }}
+            data-testid="model-input-use-restart-page"
+          >
+            {t("pages.runs.modelInputUse.restartPage")}
+          </button>
+        </div>
+      ) : null}
+    </Card>
+  );
+}
+
+function ObservationRow({
+  observation,
+}: {
+  observation: RunModelInputInitialObservation;
+}) {
+  const { t } = useI18n();
+  return (
+    <article
+      className="space-y-2 border-t pt-3"
+      data-testid="model-input-initial-observation-row"
+    >
+      <h5 className="font-semibold">
+        {t("pages.runs.modelInputUse.observationSource")}{" "}
+        {observation.source_run_id}
+      </h5>
+      <dl className="grid gap-1 text-sm sm:grid-cols-2">
+        <div>
+          <dt className="text-muted">
+            {t("pages.runs.modelInputUse.observationOriginLabel")}
+          </dt>
+          <dd>{observation.observation_origin}</dd>
+        </div>
+        <div>
+          <dt className="text-muted">
+            {t("pages.runs.modelInputUse.executionJobLabel")}
+          </dt>
+          <dd>{observation.execution_job_id}</dd>
+        </div>
+        <div>
+          <dt className="text-muted">
+            {t("pages.runs.modelInputUse.actualRunLabel")}
+          </dt>
+          <dd>{observation.actual_run_id}</dd>
+        </div>
+        <div>
+          <dt className="text-muted">
+            {t("pages.runs.modelInputUse.replayStatusLabel")}
+          </dt>
+          <dd>{observation.historical_replay_status}</dd>
+        </div>
+        <div>
+          <dt className="text-muted">
+            {t("pages.runs.modelInputUse.currentnessLabel")}
+          </dt>
+          <dd>{observation.currentness_status}</dd>
+        </div>
+      </dl>
+      <p data-testid="model-input-initial-observation-candidate-only">
+        {t("pages.runs.modelInputUse.observationCandidateOnly")}
+      </p>
+      <p data-testid="model-input-initial-observation-authority">
+        {t("pages.runs.modelInputUse.observationAuthority")}
+      </p>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div>
+          <h6 className="font-medium">
+            {t("pages.runs.modelInputUse.observationLimitations")}
+          </h6>
+          <ul
+            className="list-disc space-y-1 pl-5 text-sm"
+            data-testid="model-input-initial-observation-limitations"
+          >
+            {observation.limitations.map((limitation) => (
+              <li key={limitation}>{limitation}</li>
+            ))}
+          </ul>
+        </div>
+        <div>
+          <h6 className="font-medium">
+            {t("pages.runs.modelInputUse.observationClosureResiduals")}
+          </h6>
+          <ul
+            className="list-disc space-y-1 pl-5 text-sm"
+            data-testid="model-input-initial-observation-closure-residuals"
+          >
+            {observation.closure_residuals.map((residual) => (
+              <li key={residual}>{residual}</li>
+            ))}
+          </ul>
+        </div>
+      </div>
+    </article>
+  );
+}
+
+export function ModelInputInitialObservationHistory({
+  runId,
+}: {
+  runId: string;
+}) {
+  const { t } = useI18n();
+  const pager = useModelInputInventoryPager(runId, "observations");
+  const inventory = pager.inventory as
+    | RunModelInputInitialObservationsProjection
+    | undefined;
+
+  if (!pager.authorized) return null;
+
+  if (pager.isLoading) {
+    return (
+      <Card
+        className="space-y-4"
+        data-testid="model-input-initial-observations"
+      >
+        <h4>{t("pages.runs.modelInputUse.observationsTitle")}</h4>
+        <p role="status" data-testid="model-input-observations-page-loading">
+          {t("pages.runs.modelInputUse.loadingPage")}
+        </p>
+      </Card>
+    );
+  }
+
+  if (pager.isError) {
+    return (
+      <Card
+        className="space-y-4"
+        data-testid="model-input-initial-observations"
+      >
+        <h4>{t("pages.runs.modelInputUse.observationsTitle")}</h4>
+        <p role="alert" data-testid="model-input-observations-page-unavailable">
+          {t("pages.runs.modelInputUse.pageUnavailable")}
+        </p>
+        <button
+          type="button"
+          onClick={pager.restart}
+          data-testid="model-input-observations-restart-page"
+        >
+          {t("pages.runs.modelInputUse.restartPage")}
+        </button>
+      </Card>
+    );
+  }
+
+  if (!inventory) return null;
+  const isLimited =
+    inventory.inventory_status === "limited" || inventory.inventory_truncated;
+
+  return (
+    <Card className="space-y-4" data-testid="model-input-initial-observations">
+      <div className="panel-header">
+        <h4>{t("pages.runs.modelInputUse.observationsTitle")}</h4>
+      </div>
+      <p
+        className="text-muted text-sm"
+        data-testid="model-input-observations-scope"
+      >
+        {t("pages.runs.modelInputUse.observationsScope")}
+      </p>
+      <p className="text-sm" data-testid="model-input-observations-source-job">
+        {t("pages.runs.modelInputUse.observationsSourceJob")}{" "}
+        {inventory.source_job_id}
+      </p>
+      {inventory.page ? (
+        <ModelInputInventoryPageScan
+          page={inventory.page}
+          displayed={inventory.observations.length}
+          testId="model-input-observations-page-scope"
+        />
+      ) : null}
+      {isLimited ? (
+        <div
+          role="status"
+          data-testid="model-input-observations-inventory-limited"
+        >
+          <p>{t("pages.runs.modelInputUse.observationsLimited")}</p>
+          {inventory.limitation_codes.length > 0 ? (
+            <ul className="list-disc pl-5">
+              {inventory.limitation_codes.map((code) => (
+                <li key={code}>{code}</li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
+      {inventory.observations.length === 0 ? (
+        <p data-testid="model-input-observations-empty">
+          {isLimited
+            ? t("pages.runs.modelInputUse.noObservationsLimited")
+            : t("pages.runs.modelInputUse.noObservations")}
+        </p>
+      ) : (
+        <div className="space-y-3" data-testid="model-input-observation-list">
+          {inventory.observations.map((observation) => (
+            <ObservationRow
+              key={observation.frontier_ref}
+              observation={observation}
+            />
+          ))}
+        </div>
+      )}
+      {inventory.page || pager.cursor !== null ? (
+        <div
+          className="flex flex-wrap gap-2"
+          data-testid="model-input-observations-page-controls"
+        >
+          {pager.nextCursor !== null ? (
+            <button
+              type="button"
+              disabled={pager.isFetching}
+              onClick={pager.nextPage}
+              data-testid="model-input-observations-next-page"
+            >
+              {t("pages.runs.modelInputUse.nextPage")}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            disabled={pager.isFetching}
+            onClick={pager.restart}
+            data-testid="model-input-observations-restart-page"
+          >
+            {t("pages.runs.modelInputUse.restartPage")}
+          </button>
+        </div>
+      ) : null}
     </Card>
   );
 }

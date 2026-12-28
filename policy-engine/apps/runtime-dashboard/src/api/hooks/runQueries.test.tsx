@@ -5,6 +5,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { runAgentsQueryOptions, useRunAgents } from "@/api/hooks/useRunAgents";
 import {
   runDetailsQueryOptions,
+  useRunModelInputInventoryPage,
   useRunDetails,
 } from "@/api/hooks/useRunDetails";
 import { runErrorsQueryOptions, useRunErrors } from "@/api/hooks/useRunErrors";
@@ -351,6 +352,7 @@ describe("run query hooks", () => {
 
     expect(result.current.data?.runs[0]?.run_id).toBe(runId);
     expect(getSpy).toHaveBeenCalledWith("/api/v1/runs", {
+      cache: "no-store",
       params: {
         query: {
           cursor: null,
@@ -383,6 +385,7 @@ describe("run query hooks", () => {
     });
 
     expect(getSpy).toHaveBeenCalledWith("/api/v1/runs", {
+      cache: "no-store",
       params: {
         query: {
           cursor: null,
@@ -493,6 +496,185 @@ describe("run query hooks", () => {
         },
       }),
     ).toBe(false);
+  });
+
+  it("keys model-input pages and results by reader roles, permissions, and temporal edition", () => {
+    const reader = {
+      tenantId: "tenant-1",
+      cellId: "cell-1",
+      userId: "reviewer-1",
+      sessionGeneration: 12,
+      roles: ["reviewer"],
+      permissions: ["runs.review"],
+    };
+    const temporal = {
+      validAt: "2026-12-01T00:00:00.000Z",
+      txAt: "2026-12-01T00:00:00.000Z",
+      branch: "baseline",
+      snapshotId: null,
+      scenarioId: null,
+    };
+    const inventoryKey = queryKeys.runModelInputInventoryPage(
+      runId,
+      temporal,
+      reader,
+      "actions",
+      "cursor-1",
+      128,
+    );
+    const resultKey = queryKeys.runModelInputUseN5Result(
+      runId,
+      "action-1",
+      reader,
+      temporal,
+    );
+
+    expect(
+      queryKeys.runModelInputInventoryPage(
+        runId,
+        temporal,
+        { ...reader, userId: "reviewer-2" },
+        "actions",
+        "cursor-1",
+        128,
+      ),
+    ).not.toEqual(inventoryKey);
+    expect(
+      queryKeys.runModelInputInventoryPage(
+        runId,
+        temporal,
+        { ...reader, roles: ["viewer"] },
+        "actions",
+        "cursor-1",
+        128,
+      ),
+    ).not.toEqual(inventoryKey);
+    expect(
+      queryKeys.runModelInputInventoryPage(
+        runId,
+        temporal,
+        { ...reader, permissions: ["runs.view"] },
+        "actions",
+        "cursor-1",
+        128,
+      ),
+    ).not.toEqual(inventoryKey);
+    expect(
+      queryKeys.runModelInputInventoryPage(
+        runId,
+        { ...temporal, snapshotId: "snapshot-2" },
+        reader,
+        "actions",
+        "cursor-1",
+        128,
+      ),
+    ).not.toEqual(inventoryKey);
+    expect(
+      queryKeys.runModelInputInventoryPage(
+        runId,
+        temporal,
+        reader,
+        "observations",
+        "cursor-1",
+        128,
+      ),
+    ).not.toEqual(inventoryKey);
+    expect(
+      queryKeys.runModelInputInventoryPage(
+        runId,
+        temporal,
+        reader,
+        "actions",
+        "cursor-2",
+        128,
+      ),
+    ).not.toEqual(inventoryKey);
+    expect(
+      queryKeys.runModelInputUseN5Result(
+        runId,
+        "action-1",
+        { ...reader, userId: "reviewer-2" },
+        temporal,
+      ),
+    ).not.toEqual(resultKey);
+    expect(
+      queryKeys.runModelInputUseN5Result(runId, "action-1", reader, {
+        ...temporal,
+        snapshotId: "snapshot-2",
+      }),
+    ).not.toEqual(resultKey);
+  });
+
+  it("withholds a loaded model-input page after review access is removed", async () => {
+    let identity: components["schemas"]["AuthMeResponse"] =
+      TEST_AUTH_ME_RESPONSE;
+    let detailReads = 0;
+    const inventory = {
+      run_id: runId,
+      source_job_id: "source-job-1",
+      scope: "discovery_only" as const,
+      actions: [{ action_job_id: "action-1", job_state: "completed" as const }],
+      inventory_status: "limited" as const,
+      inventory_truncated: true,
+      limitation_codes: ["action_inventory_truncated" as const],
+      page: {
+        cursor: null,
+        next_cursor: "next-1",
+        limit: 128,
+        count: 128,
+        total: 129,
+      },
+    };
+    server.use(
+      http.get("*/api/v1/auth/me", () => HttpResponse.json(identity)),
+      http.get(`*/api/v1/runs/${runId}`, () => {
+        detailReads += 1;
+        return HttpResponse.json({
+          meta,
+          temporal_scope: null,
+          run: {
+            run_id: runId,
+            source_kind: "core_run",
+            status: "completed",
+            tenant_id: identity.tenant_id,
+            cell_id: identity.cell_id,
+            model_input_use_actions: inventory,
+          },
+        });
+      }),
+    );
+    const { queryClient, baseWrapper } = createAppRenderHarness();
+    const { result } = renderHook(
+      () => useRunModelInputInventoryPage(runId, "actions", null),
+      { wrapper: baseWrapper },
+    );
+    await waitFor(() => {
+      expect(result.current.data?.kind).toBe("actions");
+      expect(result.current.authorized).toBe(true);
+    });
+    const inventoryPages = () =>
+      queryClient.getQueryCache().findAll({
+        predicate: (query) =>
+          query.queryKey.includes("model-input-inventory-page") &&
+          query.state.data !== undefined,
+      });
+    expect(inventoryPages()).toHaveLength(1);
+    expect(inventoryPages()[0]?.gcTime).toBe(0);
+    expect(detailReads).toBe(1);
+
+    identity = { ...identity, permissions: ["runs.view"], roles: ["viewer"] };
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        exact: true,
+        queryKey: queryKeys.authMe(),
+      });
+    });
+    await waitFor(() => {
+      expect(result.current.authorized).toBe(false);
+      expect(result.current.data).toBeUndefined();
+      expect(inventoryPages()).toHaveLength(0);
+    });
+    expect(detailReads).toBe(1);
   });
 
   it("refreshes a stable selector until a current direct Core response is validated", () => {

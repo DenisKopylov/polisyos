@@ -36,6 +36,7 @@ export async function fetchRuns(filters: RunsFilters) {
         to_ts: filters.to_ts ?? null,
       },
     },
+    cache: "no-store",
   });
 
   if (error || !response.ok || !data) {

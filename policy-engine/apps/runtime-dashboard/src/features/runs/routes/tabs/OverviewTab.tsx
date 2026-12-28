@@ -76,7 +76,10 @@ import {
   issueOpaqueAuthorityStatusPresentation,
 } from "@/shared/ui/AuthorityStatusPresentation";
 import { RunExplainabilityPanel } from "@/features/runs/components/RunExplainabilityPanel";
-import { ModelInputUseN5ResultHistory } from "@/features/runs/components/ModelInputUseN5ResultHistory";
+import {
+  ModelInputInitialObservationHistory,
+  ModelInputUseN5ResultHistory,
+} from "@/features/runs/components/ModelInputUseN5ResultHistory";
 import { RunOverviewProfileLineage } from "./RunOverviewProfileLineage";
 
 function DecisionPanelContent({
@@ -3734,9 +3737,12 @@ export default function OverviewTab() {
       <PredictiveCalibrationPanel runId={coreRunId} run={summary.run} />
       <CandidateSimulationPanel run={summary.run} />
       <GenericCycleSimulationPanel presentation={genericCycleSimulation} />
-      <ModelInputUseN5ResultHistory
-        inventory={summary.run.model_input_use_actions}
-      />
+      {summary.run.model_input_use_actions ? (
+        <ModelInputUseN5ResultHistory runId={coreRunId} />
+      ) : null}
+      {summary.run.model_input_initial_observations ? (
+        <ModelInputInitialObservationHistory runId={coreRunId} />
+      ) : null}
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
         <Card className="space-y-4">
           <div className="panel-header">

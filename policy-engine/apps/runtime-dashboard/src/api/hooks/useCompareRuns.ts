@@ -21,6 +21,13 @@ type CompareRunsQueryOptions = {
   enabled?: boolean;
 };
 
+type CompareCandidatesQueryOptions = CompareRunsQueryOptions & {
+  cursor?: string | null;
+  authorizationScopeKey?: string | null;
+};
+
+const COMPARE_CANDIDATES_PAGE_SIZE = 100;
+
 async function fetchCompareRuns(
   runAId: string,
   runBId: string,
@@ -36,6 +43,7 @@ async function fetchCompareRuns(
           ...toApiTemporalParams(temporalScope),
         },
       },
+      cache: "no-store",
     },
   );
 
@@ -52,14 +60,20 @@ async function fetchCompareRuns(
 async function fetchCompareCandidates(
   runId: string,
   temporalScope?: TemporalScope | null,
+  cursor?: string | null,
 ): Promise<CompareCandidatesPayload> {
   const { data, error, response } = await runtimeApiClient.GET(
     "/api/v1/runs/{run_id}/compare-candidates",
     {
       params: {
         path: { run_id: runId },
-        query: toApiTemporalParams(temporalScope),
+        query: {
+          ...toApiTemporalParams(temporalScope),
+          limit: COMPARE_CANDIDATES_PAGE_SIZE,
+          ...(cursor ? { cursor } : {}),
+        },
       },
+      cache: "no-store",
     },
   );
 
@@ -105,15 +119,23 @@ export function useCompareRuns(
 
 export function useCompareCandidates(
   runId: string | undefined,
-  options?: CompareRunsQueryOptions,
+  options?: CompareCandidatesQueryOptions,
 ) {
   const cursor = useMaybeTemporalCursor();
   const temporalScope =
     options?.temporalScope ?? cursor?.committedScope ?? null;
+  const pageCursor = options?.cursor ?? null;
   return useQuery({
-    queryKey: queryKeys.runCompareCandidates(runId ?? "unknown", temporalScope),
-    queryFn: () => fetchCompareCandidates(runId ?? "unknown", temporalScope),
+    queryKey: queryKeys.runCompareCandidates(
+      runId ?? "unknown",
+      temporalScope,
+      pageCursor,
+      options?.authorizationScopeKey,
+    ),
+    queryFn: () =>
+      fetchCompareCandidates(runId ?? "unknown", temporalScope, pageCursor),
     enabled: Boolean(runId) && (options?.enabled ?? true),
-    staleTime: 30_000,
+    staleTime: 0,
+    refetchOnMount: "always",
   });
 }

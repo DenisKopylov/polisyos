@@ -1,9 +1,12 @@
-import { useState, type SyntheticEvent } from "react";
+import { useEffect, useState, type SyntheticEvent } from "react";
 import { GitCompareArrows } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 
+import { useMaybeAuthz } from "@/app/authz/AuthzProvider";
 import { useCompareCandidates } from "@/api/hooks/useCompareRuns";
+import { toApiTemporalParams } from "@/shared/lib/domain/temporal";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import { useMaybeTemporalCursor } from "@/shared/ui/temporal/TemporalRuntimeBridge";
 import { Button } from "@polisyos/atlas-ui";
 
 import { buildPolicyDiffHref } from "../domain/searchParams";
@@ -21,9 +24,65 @@ export function CompareCommandDialog({
   const [open, setOpen] = useState(false);
   const [runA, setRunA] = useState(currentRunId ?? "");
   const [runB, setRunB] = useState(targetRunId ?? "");
+  const authz = useMaybeAuthz();
+  const temporalCursor = useMaybeTemporalCursor();
+  const temporalScope = temporalCursor?.committedScope ?? null;
+  const temporalScopeKey = JSON.stringify(toApiTemporalParams(temporalScope));
+  const authorizationScopeKey =
+    authz?.status === "ready" && authz.user
+      ? JSON.stringify([
+          authz.user.tenant_id,
+          authz.user.cell_id ?? null,
+          authz.user.user_id,
+          authz.user.principal_type,
+          authz.user.auth_session_revision ?? null,
+          authz.sessionGeneration,
+          [...authz.roles].sort(),
+          [...authz.permissions].sort(),
+        ])
+      : null;
+  const candidateScopeKey = JSON.stringify([
+    currentRunId ?? null,
+    temporalScopeKey,
+    authorizationScopeKey,
+  ]);
+  const [candidatePageSelection, setCandidatePageSelection] = useState<{
+    scopeKey: string;
+    cursor?: string;
+  }>(() => ({ scopeKey: candidateScopeKey }));
+  const candidateCursor =
+    candidatePageSelection.scopeKey === candidateScopeKey
+      ? candidatePageSelection.cursor
+      : undefined;
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const candidatesQuery = useCompareCandidates(currentRunId, { enabled: open });
+  const candidatesQuery = useCompareCandidates(currentRunId, {
+    enabled:
+      open &&
+      Boolean(currentRunId) &&
+      (authz === null || authz.status === "ready"),
+    temporalScope,
+    cursor: candidateCursor,
+    authorizationScopeKey,
+  });
+  const candidatesPage =
+    authz !== null && authz.status !== "ready"
+      ? undefined
+      : candidatesQuery.isFetching || candidatesQuery.isError
+        ? undefined
+        : candidatesQuery.data;
+
+  useEffect(() => {
+    setCandidatePageSelection((current) =>
+      current.scopeKey === candidateScopeKey
+        ? current
+        : { scopeKey: candidateScopeKey },
+    );
+  }, [candidateScopeKey]);
+
+  function selectCandidateCursor(cursor?: string) {
+    setCandidatePageSelection({ scopeKey: candidateScopeKey, cursor });
+  }
 
   function submit(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -43,6 +102,7 @@ export function CompareCommandDialog({
         onClick={() => {
           setRunA(currentRunId ?? runA);
           setRunB(targetRunId ?? runB);
+          selectCandidateCursor();
           setOpen((value) => !value);
         }}
         aria-expanded={open}
@@ -78,14 +138,53 @@ export function CompareCommandDialog({
                 onChange={(event) => setRunB(event.target.value)}
               />
             </div>
-            {candidatesQuery.data?.candidates?.length ? (
+            {candidatesQuery.isFetching ||
+            (authz !== null &&
+              (authz.status === "loading" || authz.status === "unverified")) ? (
+              <p role="status" className="text-muted text-sm">
+                {t("pages.runs.policyDiff.loadingComparators")}
+              </p>
+            ) : null}
+            {candidatesQuery.isError ||
+            (authz !== null && authz.status === "error") ? (
+              <div className="space-y-2" role="status">
+                <p className="text-muted text-sm">
+                  {t("pages.runs.policyDiff.comparatorPageUnavailable")}
+                </p>
+                {authz === null || authz.status === "ready" ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={() => {
+                      if (candidateCursor == null) {
+                        void candidatesQuery.refetch();
+                      } else {
+                        selectCandidateCursor();
+                      }
+                    }}
+                  >
+                    {t("pages.runs.policyDiff.restartComparators")}
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
+            {candidatesPage ? (
               <div className="space-y-2">
                 <p className="text-muted text-xs font-semibold uppercase">
                   {t("pages.runs.policyDiff.suggestedComparators")}
                 </p>
-                {candidatesQuery.data.candidates
-                  .slice(0, 3)
-                  .map((candidate) => (
+                <p className="text-muted text-xs" aria-live="polite">
+                  {t("pages.runs.policyDiff.comparatorPageScope", {
+                    count: candidatesPage.page.count,
+                    total: candidatesPage.page.total,
+                  })}
+                </p>
+                <div
+                  className="max-h-64 space-y-2 overflow-y-auto"
+                  role="region"
+                  aria-label={t("pages.runs.policyDiff.suggestedComparators")}
+                >
+                  {candidatesPage.candidates.map((candidate) => (
                     <button
                       key={candidate.run_id}
                       type="button"
@@ -101,6 +200,36 @@ export function CompareCommandDialog({
                       </span>
                     </button>
                   ))}
+                  {candidatesPage.candidates.length === 0 ? (
+                    <p className="text-muted text-sm">
+                      {t("pages.runs.policyDiff.noComparators")}
+                    </p>
+                  ) : null}
+                </div>
+                <div className="flex justify-between gap-2">
+                  {candidateCursor != null ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      onClick={() => selectCandidateCursor()}
+                    >
+                      {t("pages.runs.policyDiff.restartComparators")}
+                    </Button>
+                  ) : null}
+                  {candidatesPage.page.next_cursor ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      onClick={() =>
+                        selectCandidateCursor(
+                          candidatesPage.page.next_cursor ?? undefined,
+                        )
+                      }
+                    >
+                      {t("pages.runs.policyDiff.nextComparatorPage")}
+                    </Button>
+                  ) : null}
+                </div>
               </div>
             ) : null}
             <div className="flex justify-end gap-2 pt-2">

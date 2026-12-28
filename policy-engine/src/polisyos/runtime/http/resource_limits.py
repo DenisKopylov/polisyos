@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 
-from polisyos.core.contracts.resource_policy import (
+from polisyos.core.contracts import (
     ARTIFACT_PREVIEW_MAX_BYTES,
     MAX_NL_ITERATIONS,
     MAX_PARALLEL_MODELS,
@@ -140,3 +140,25 @@ def mutation_minimum_free_bytes() -> int:
     if value < 0:
         raise ValueError(f"{setting} must be non-negative")
     return value
+
+
+def raw_semantic_limit() -> int:
+    """Bound raw bytes requiring whole-object semantic surface admission.
+
+    The deployment can adjust this separately from preview and transport
+    staging. A larger value does not authorize bypassing semantic checks.
+    """
+    return _configured("POLISYOS_RUNTIME_RAW_ADMISSION_BYTES", 16 * 1024 * 1024)
+
+
+def protected_staging_limit() -> int:
+    """Bound encoded bytes withheld for one protected response before release."""
+    return _configured("POLISYOS_RUNTIME_PROTECTED_STAGING_BYTES", 16 * 1024 * 1024)
+
+
+def raw_json_structure_limits() -> tuple[int, int]:
+    """Bound JSON depth and lexical elements before raw semantic admission."""
+    return (
+        _configured("POLISYOS_RUNTIME_RAW_JSON_MAX_DEPTH", 128),
+        _configured("POLISYOS_RUNTIME_RAW_JSON_MAX_ELEMENTS", 100_000),
+    )

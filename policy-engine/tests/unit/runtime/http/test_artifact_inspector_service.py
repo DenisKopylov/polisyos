@@ -4,7 +4,9 @@ from copy import deepcopy
 
 import pytest
 
+from polisyos.common.canonical_profile import CanonicalProfileRefusalError
 from polisyos.core.artifacts import (
+    ArtifactIntegrityError,
     CanonInfo,
     FileSystemCAS,
     PutOptions,
@@ -709,6 +711,166 @@ def test_bounded_json_inspection_refuses_before_reading_over_cap_bytes(
     assert refusal.observed_payload_size == len(payload)
     assert refusal.payload_integrity_verified is False
     assert observed_store.bounded_opens == 1
+    assert observed_store.get_bytes_calls == 0
+
+
+def test_non_json_preview_uses_bounded_full_read_and_preserves_gate_payload(
+    tmp_path, monkeypatch
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    payload = bytes(range(256)) * 1024
+    ref = store.put_bytes(
+        payload,
+        PutOptions(kind="test.bounded_binary_preview", media_type="application/octet-stream"),
+        return_selected_profile=True,
+    )
+
+    class ReadSpy:
+        def __init__(self, target):
+            self.target = target
+            self.bounded_opens = 0
+            self.get_bytes_calls = 0
+            self.attempt = None
+
+        def __getattr__(self, name):
+            return getattr(self.target, name)
+
+        def open_member_bounded(self, *args, **kwargs):
+            self.bounded_opens += 1
+            self.attempt = self.target.open_member_bounded(*args, **kwargs)
+            return self.attempt
+
+        def get_bytes(self, selector):
+            self.get_bytes_calls += 1
+            return self.target.get_bytes(selector)
+
+    observed_store = ReadSpy(store)
+    service = ArtifactInspectorService(
+        store=observed_store,
+        lineage_service=LineageService(store=store),
+        default_max_preview_bytes=1024,
+    )
+    admitted_payloads = []
+    monkeypatch.setattr(
+        service,
+        "_assert_surface_admission_allowed",
+        lambda payload, **kwargs: admitted_payloads.append(payload),
+    )
+
+    preview = service.get_content_preview(
+        ref.artifact_id, max_bytes=1024, manifest=store.get_manifest(ref)
+    )
+
+    assert preview.mode == "binary"
+    assert preview.preview == payload[:1024].hex()
+    assert preview.size_bytes == len(payload)
+    assert preview.truncated is True
+    assert admitted_payloads == [payload]
+    assert observed_store.bounded_opens == 1
+    assert observed_store.get_bytes_calls == 0
+    assert observed_store.attempt.usage.observed_payload_bytes == len(payload)
+    assert observed_store.attempt.usage.payload_integrity_verified is True
+
+
+def test_non_json_preview_refuses_corrupt_final_chunk_without_get_bytes(tmp_path) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    payload = bytes(range(256)) * 513
+    ref = store.put_bytes(
+        payload,
+        PutOptions(kind="test.bounded_binary_preview", media_type="application/octet-stream"),
+        return_selected_profile=True,
+    )
+
+    class TailCorruptingReadSpy:
+        def __init__(self, target):
+            self.target = target
+            self.bounded_opens = 0
+            self.get_bytes_calls = 0
+            self.attempt = None
+
+        def __getattr__(self, name):
+            return getattr(self.target, name)
+
+        def open_member_bounded(self, selected_ref, *args, **kwargs):
+            self.bounded_opens += 1
+            member_path = self.target._member_path(
+                selected_ref.artifact_id,
+                "blob",
+                selected_ref.manifest_profile_sha256,
+            )
+            corrupt = bytearray(member_path.read_bytes())
+            corrupt[-1] ^= 1
+            member_path.write_bytes(corrupt)
+            self.attempt = self.target.open_member_bounded(selected_ref, *args, **kwargs)
+            return self.attempt
+
+        def get_bytes(self, selector):
+            self.get_bytes_calls += 1
+            return self.target.get_bytes(selector)
+
+    observed_store = TailCorruptingReadSpy(store)
+    service = ArtifactInspectorService(
+        store=observed_store,
+        lineage_service=LineageService(store=store),
+        default_max_preview_bytes=1024,
+    )
+
+    with pytest.raises(ArtifactIntegrityError):
+        service.get_content_preview(
+            ref.artifact_id, max_bytes=1024, manifest=store.get_manifest(ref)
+        )
+
+    assert observed_store.bounded_opens == 1
+    assert observed_store.get_bytes_calls == 0
+    assert observed_store.attempt.usage.observed_payload_bytes == len(payload)
+    assert observed_store.attempt.usage.payload_integrity_verified is False
+
+
+def test_non_json_preview_refuses_over_admission_limit_before_payload_open(
+    tmp_path, monkeypatch
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    payload = b"x" * 2048
+    ref = store.put_bytes(
+        payload,
+        PutOptions(kind="test.bounded_binary_preview", media_type="application/octet-stream"),
+        return_selected_profile=True,
+    )
+
+    class ReadSpy:
+        def __init__(self, target):
+            self.target = target
+            self.bounded_opens = 0
+            self.get_bytes_calls = 0
+
+        def __getattr__(self, name):
+            return getattr(self.target, name)
+
+        def open_member_bounded(self, *args, **kwargs):
+            self.bounded_opens += 1
+            return self.target.open_member_bounded(*args, **kwargs)
+
+        def get_bytes(self, selector):
+            self.get_bytes_calls += 1
+            return self.target.get_bytes(selector)
+
+    observed_store = ReadSpy(store)
+    service = ArtifactInspectorService(
+        store=observed_store,
+        lineage_service=LineageService(store=store),
+        default_max_preview_bytes=1024,
+    )
+    monkeypatch.setattr(
+        "polisyos.runtime.http.services.artifact_inspector.raw_semantic_limit",
+        lambda: 1024,
+    )
+
+    with pytest.raises(CanonicalProfileRefusalError, match="raw_admission_limit_exceeded"):
+        service.get_content_preview(
+            ref.artifact_id, max_bytes=1024, manifest=store.get_manifest(ref)
+        )
+
+    assert observed_store.bounded_opens == 0
     assert observed_store.get_bytes_calls == 0
 
 

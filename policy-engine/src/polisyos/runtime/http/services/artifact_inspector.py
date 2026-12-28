@@ -7,6 +7,7 @@ redaction, and delegates lineage expansion to `LineageService`.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from collections.abc import Callable, Mapping
@@ -23,6 +24,7 @@ from polisyos.common.canonical_profile import (
 from polisyos.common.logger import get_logger
 from polisyos.core import scan_secret_and_pii
 from polisyos.core.artifacts import (
+    ArtifactIntegrityError,
     ArtifactRef,
     CoreJsonManifestBoundedRead,
     CoreJsonReadLimits,
@@ -60,6 +62,7 @@ from polisyos.core.contracts.runtime import (
     PreviewMode,
 )
 from polisyos.runtime.http.resource_limits import preview_limit as resolve_preview_limit
+from polisyos.runtime.http.resource_limits import raw_semantic_limit
 from polisyos.runtime.http.services.citation_language import citation_source_language
 from polisyos.runtime.http.services.migration_inspection import (
     MigrationInspectionRefusedError,
@@ -178,6 +181,60 @@ def _read_inspector_semantic_json(
     if profiled.reader_policy_id != CORE_TAG_POLICY_ID:
         raise CanonicalProfileRefusalError("canon_profile_reader_policy_mismatch")
     return profiled
+
+
+def _read_inspector_non_json_preview(
+    store: ArtifactStore,
+    selected_ref: ArtifactRef,
+    manifest: ArtifactManifest,
+    *,
+    manifest_read: CoreJsonManifestBoundedRead | None = None,
+) -> tuple[bytes, int]:
+    """Verify and return the size-bounded non-JSON bytes required by the surface gate."""
+    header = manifest_read or read_core_manifest_profile_bounded(
+        store,
+        selected_ref,
+        max_manifest_bytes=INSPECTOR_MANIFEST_MAX_BYTES,
+        allow_profile_absent=True,
+    )
+    if header.effective_ref != selected_ref or header.manifest != manifest:
+        raise CanonicalProfileRefusalError("canon_profile_selected_manifest_changed")
+
+    bounded_open = getattr(store, "open_member_bounded", None)
+    if not callable(bounded_open):
+        raise CanonicalProfileRefusalError("artifact_preview_bounded_stream_unavailable")
+
+    expected_size = manifest.byte_size
+    admission_limit = raw_semantic_limit()
+    if expected_size > admission_limit:
+        raise CanonicalProfileRefusalError("artifact_preview_raw_admission_limit_exceeded")
+    attempt = bounded_open(
+        selected_ref,
+        "blob",
+        max_manifest_bytes=INSPECTOR_MANIFEST_MAX_BYTES,
+        expected_manifest_sha256=hashlib.sha256(header.raw_manifest_bytes).hexdigest(),
+        max_member_bytes=admission_limit,
+    )
+    admitted = bytearray()
+    with attempt as source:
+        if source.member_size_bytes != expected_size:
+            raise ArtifactIntegrityError("cas_preview_member_size_mismatch")
+        while chunk := source.read(64 * 1024):
+            if type(chunk) is not bytes:
+                raise ArtifactIntegrityError("cas_preview_member_chunk_invalid")
+            if len(chunk) > admission_limit - len(admitted):
+                raise ArtifactIntegrityError("cas_preview_member_admission_limit_exceeded")
+            admitted.extend(chunk)
+
+    usage = attempt.usage
+    if (
+        type(usage.payload_integrity_verified) is not bool
+        or not usage.payload_integrity_verified
+        or usage.observed_payload_size != expected_size
+        or usage.observed_payload_bytes != expected_size
+    ):
+        raise ArtifactIntegrityError("cas_preview_member_integrity_not_established")
+    return bytes(admitted), expected_size
 
 
 def _is_predictive_coverage_source_byte_cap_refusal(
@@ -1296,13 +1353,13 @@ class ArtifactInspectorService:
 
         JSON content and schema-key inspection use the exact selected Core
         bounded-member reader with byte, depth, element, and manifest limits.
-        Over-limit JSON is an explicit typed refusal; raw and non-JSON content
-        keeps its existing byte representation.
+        Non-JSON content uses a complete bounded selected-member read for the
+        authority and secret/PII gate while retaining only the requested preview.
 
         Args:
             artifact_id: Canonical CAS artifact identifier.
-            max_bytes: Optional per-request preview byte limit. Values are
-                clamped to [1024, 2_000_000].
+            max_bytes: Optional per-request preview byte limit, clamped to the
+                deployment preview profile.
             allow_candidate_predictive_diagnostic_surface: Explicitly admit the
                 reader-materialized predictive diagnostic sidecar. Defaults off.
             distributional_histogram_projection: Route-verified, source-bound
@@ -1328,8 +1385,9 @@ class ArtifactInspectorService:
         Raises:
             FileNotFoundError: If the artifact bytes or manifest sidecar do not
                 exist from CAS.
-            CanonicalProfileRefusalError: If the selected Core profile is invalid
-                or the JSON payload exceeds the bounded inspection policy.
+            CanonicalProfileRefusalError: If the selected Core profile is invalid,
+                the JSON payload exceeds the bounded inspection policy, or a
+                non-JSON payload exceeds the full-content admission limit.
         """
         if manifest is None:
             if manifest_read is None:
@@ -1337,6 +1395,7 @@ class ArtifactInspectorService:
                     self._store,
                     artifact_id,
                     max_manifest_bytes=INSPECTOR_MANIFEST_MAX_BYTES,
+                    allow_profile_absent=True,
                 )
             manifest = manifest_read.manifest
         selected_ref = _artifact_ref_for_manifest(manifest)
@@ -1374,9 +1433,16 @@ class ArtifactInspectorService:
             data = profiled.raw_payload_bytes
             profiled_payload = profiled.value
             canon_read_status = profiled.status
+            admission_payload = data
+            byte_size = len(data)
         else:
-            data = self._store.get_bytes(selected_ref)
-        byte_size = len(data)
+            data, byte_size = _read_inspector_non_json_preview(
+                self._store,
+                selected_ref,
+                manifest,
+                manifest_read=manifest_read,
+            )
+            admission_payload = data
         truncated = byte_size > preview_limit
         preview_bytes = data[:preview_limit]
 
@@ -1549,7 +1615,7 @@ class ArtifactInspectorService:
             pass
         else:
             self._assert_surface_admission_allowed(
-                preview if mode == "json" else data,
+                preview if mode == "json" else admission_payload,
                 artifact_id=artifact_id,
                 manifest=manifest,
                 surface="artifact",

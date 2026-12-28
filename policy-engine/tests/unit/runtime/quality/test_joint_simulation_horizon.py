@@ -3425,6 +3425,72 @@ def test_program_graph_plan_loops_real_shared_state_executor(tmp_path: Path) -> 
     verify_simulation_receipt(result.receipt, result.content_bound_payload())
 
 
+def test_program_graph_horizon_keeps_group_detail_beside_population_aggregate(
+    tmp_path: Path,
+) -> None:
+    """One real program run exposes detailed group evidence and its lossy total."""
+    import jax.numpy as jnp
+
+    from polisyos.runtime.quality.joint_simulation_horizon import _state_path_value
+
+    plan = _program_graph_plan(tmp_path, rates_by_atom=(0.0, 0.0))
+    base_state = GlobalState.empty(n_agents=8, n_firms=1)
+    base_state = base_state.replace(
+        agents=base_state.agents.replace(
+            income=jnp.asarray([1.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0])
+        )
+    )
+    outcomes_by_group = {
+        **{f"group_a_unit_{index + 1}": f"agents.income.{index}" for index in range(4)},
+        **{f"group_b_unit_{index + 1}": f"agents.income.{index + 4}" for index in range(4)},
+        "population_mean": "agents.income",
+    }
+    plan = plan.model_copy(
+        update={
+            "program_base_state": base_state,
+            "variable_map": outcomes_by_group,
+            "outcome_aggregations": {"population_mean": plan.outcome_aggregations["mean_income"]},
+        }
+    )
+    base_request = _request()
+    selected_outcomes = tuple(outcomes_by_group)
+    request = base_request.model_copy(
+        update={
+            "engine_plan": (plan,),
+            "selected_outcomes": selected_outcomes,
+            "baseline_state": dict.fromkeys(selected_outcomes, 0.0),
+        }
+    )
+
+    result = JointSimulationHorizonController().run(request)
+
+    assert result.engine_decisions[0].decision == "selected"
+    assert result.trajectories, (
+        result.engine_decisions[0].method_fqn,
+        result.diagnostics.get("physical_work_interruption"),
+        result.diagnostics.get("projection_error_code"),
+        [
+            (row.get("error_type"), row.get("error_code"), row.get("error_context"))
+            for row in result.diagnostics.get("physical_work_observations", [])
+        ],
+    )
+    joint = result.trajectory_for("joint", ("income_subsidy", "balance_grant"))
+    outcomes = joint.points[-1].outcomes
+    group_a = [outcomes[f"group_a_unit_{index}"] for index in range(1, 5)]
+    group_b = [outcomes[f"group_b_unit_{index}"] for index in range(1, 5)]
+    assert group_a == pytest.approx([1.0, 1.0, 1.0, 0.0])
+    assert group_b == pytest.approx([1.0, 0.0, 0.0, 0.0])
+    assert outcomes["population_mean"] == pytest.approx(0.5)
+    aggregation = joint.points[-1].engine_state["outcome_aggregation_basis"]["population_mean"]
+    assert aggregation["element_count"] == 8
+    assert aggregation["effective_weight_sum"] == pytest.approx(8.0)
+    assert sum(group_a) + sum(group_b) == pytest.approx(4.0)
+    assert sum(group_a) >= 3.0
+    assert sum(group_b) < 3.0
+    with pytest.raises(IndexError):
+        _state_path_value(base_state, "agents.income.8")
+
+
 def test_unpaired_program_graph_horizon_preserves_noncommuting_action_order(
     tmp_path: Path,
 ) -> None:

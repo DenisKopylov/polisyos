@@ -8268,8 +8268,14 @@ def _state_path_value(state: object, path: str) -> object:
     for part in path.split("."):
         if isinstance(value, Mapping):
             value = value[part]
-        elif isinstance(value, list | tuple | np.ndarray):
-            value = value[int(part)]
+        elif isinstance(value, list | tuple | np.ndarray) or (
+            isinstance(getattr(value, "shape", None), tuple) and hasattr(value, "__getitem__")
+        ):
+            index = int(part)
+            shape = getattr(value, "shape", None)
+            if isinstance(shape, tuple) and (not shape or index < -shape[0] or index >= shape[0]):
+                raise IndexError(index)
+            value = value[index]
         else:
             value = getattr(value, part)
     return value

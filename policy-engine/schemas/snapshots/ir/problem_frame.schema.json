@@ -407,7 +407,6 @@
           "items": {
             "type": "string"
           },
-          "maxItems": 50,
           "title": "Hard Constraint Refs",
           "type": "array"
         },
@@ -423,7 +422,6 @@
           "items": {
             "$ref": "#/$defs/StakeholderRightSpec"
           },
-          "maxItems": 500,
           "title": "Rights Catalog",
           "type": "array"
         },
@@ -431,7 +429,6 @@
           "items": {
             "$ref": "#/$defs/StakeholderOutcomeBinding"
           },
-          "maxItems": 500,
           "title": "Stakeholder Bindings",
           "type": "array"
         },
@@ -439,7 +436,6 @@
           "items": {
             "$ref": "#/$defs/StakeholderUtilityTerm"
           },
-          "maxItems": 500,
           "title": "Utility Terms",
           "type": "array"
         }
@@ -535,6 +531,58 @@
       "title": "OptimizationDirection",
       "type": "string"
     },
+    "PolicyDomainIdentity": {
+      "additionalProperties": false,
+      "description": "Preserve a declared domain independently of the routing category.\n\nThe identity is a candidate description, never proof that a domain,\nmethod, data source, or intervention is admissible. Namespace and revision\nare both absent for an unresolved name and both present for a scoped name.\nLabels may be translated without changing identity.",
+      "properties": {
+        "labels": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Labels",
+          "type": "object"
+        },
+        "name": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "namespace": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Namespace"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Revision"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "PolicyDomainIdentity",
+      "type": "object"
+    },
     "ProblemDomain": {
       "description": "Classify the domain vocabulary used to route metrics and templates.\n\nThe domain label is consumed by authoring tools and reporting layers to\nchoose problem-specific defaults; ``CUSTOM`` is the escape hatch when no\nbuilt-in domain taxonomy applies.",
       "enum": [
@@ -552,6 +600,90 @@
       ],
       "title": "ProblemDomain",
       "type": "string"
+    },
+    "ProblemFrameCapacity": {
+      "additionalProperties": false,
+      "description": "Versioned operational limits selected by a trusted caller.\n\nLimits govern one materialized frame and are not authority to weaken any\nsubstantive goal, obligation, norm, or stakeholder right.",
+      "properties": {
+        "max_hard_constraints": {
+          "default": 50,
+          "minimum": 0,
+          "title": "Max Hard Constraints",
+          "type": "integer"
+        },
+        "max_kpis": {
+          "default": 30,
+          "minimum": 0,
+          "title": "Max Kpis",
+          "type": "integer"
+        },
+        "max_normative_constraint_refs": {
+          "default": 50,
+          "minimum": 0,
+          "title": "Max Normative Constraint Refs",
+          "type": "integer"
+        },
+        "max_objectives": {
+          "default": 20,
+          "minimum": 0,
+          "title": "Max Objectives",
+          "type": "integer"
+        },
+        "max_rights": {
+          "default": 500,
+          "minimum": 0,
+          "title": "Max Rights",
+          "type": "integer"
+        },
+        "max_soft_constraints": {
+          "default": 50,
+          "minimum": 0,
+          "title": "Max Soft Constraints",
+          "type": "integer"
+        },
+        "max_stakeholder_bindings": {
+          "default": 500,
+          "minimum": 0,
+          "title": "Max Stakeholder Bindings",
+          "type": "integer"
+        },
+        "max_stakeholders": {
+          "default": 100,
+          "minimum": 0,
+          "title": "Max Stakeholders",
+          "type": "integer"
+        },
+        "max_success_criteria": {
+          "default": 20,
+          "minimum": 0,
+          "title": "Max Success Criteria",
+          "type": "integer"
+        },
+        "max_utility_terms": {
+          "default": 500,
+          "minimum": 0,
+          "title": "Max Utility Terms",
+          "type": "integer"
+        },
+        "profile_id": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Profile Id",
+          "type": "string"
+        },
+        "version": {
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "profile_id",
+        "version"
+      ],
+      "title": "ProblemFrameCapacity",
+      "type": "object"
     },
     "RateValue": {
       "additionalProperties": false,
@@ -1027,16 +1159,64 @@
   "additionalProperties": false,
   "description": "Define the Trinity ``what`` contract for objectives, metrics, and guardrails.\n\n``ProblemFrame`` answers \"what problem are we solving and under which\nboundaries?\" and is expected to remain stable while ``PolicySpec`` explores\ninterventions and ``ModelSpec`` explores simulation assumptions. Use this\nartifact as the canonical anchor for optimizer objectives, governance\nconstraints, stakeholder interpretation, and human-facing summaries.\n\nAttributes:\n    problem_id: Stable identifier for the policy problem within a project.\n    domain: Domain taxonomy used for reporting and authoring defaults.\n    objectives: Formal optimization objectives tied to registry metrics.\n    kpis: Business-facing KPI definitions that quantify progress.\n    success_criteria: Threshold tests that define when a KPI is considered met.\n    hard_constraints: Non-negotiable feasibility boundaries.\n    soft_constraints: Penalty-based preferences that search may trade off.\n    stakeholders: Affected actor groups used by equity and arbitration logic.\n    normative_frame: Optional welfare/rights model for normative arbitration.\n    narrative: Human-readable problem statement preserved alongside the schema.",
   "properties": {
+    "assembly_coverage": {
+      "anyOf": [
+        {
+          "const": "manifest_declared",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Assembly Coverage"
+    },
+    "assembly_manifest_ref": {
+      "anyOf": [
+        {
+          "pattern": "^sha256:[a-f0-9]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Candidate part manifest; source completeness is not established by this ref.",
+      "title": "Assembly Manifest Ref"
+    },
+    "capacity_profile": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProblemFrameCapacity"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "domain": {
       "$ref": "#/$defs/ProblemDomain",
       "description": "Policy domain classification"
+    },
+    "domain_identity": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PolicyDomainIdentity"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "hard_constraints": {
       "description": "Inviolable constraints",
       "items": {
         "$ref": "#/$defs/ConstraintSpec"
       },
-      "maxItems": 50,
       "title": "Hard Constraints",
       "type": "array"
     },
@@ -1045,7 +1225,6 @@
       "items": {
         "$ref": "#/$defs/KPISpec"
       },
-      "maxItems": 30,
       "title": "Kpis",
       "type": "array"
     },
@@ -1096,7 +1275,6 @@
       "items": {
         "$ref": "#/$defs/ObjectiveSpec"
       },
-      "maxItems": 20,
       "title": "Objectives",
       "type": "array"
     },
@@ -1117,7 +1295,6 @@
       "items": {
         "$ref": "#/$defs/ConstraintSpec"
       },
-      "maxItems": 50,
       "title": "Soft Constraints",
       "type": "array"
     },
@@ -1126,7 +1303,6 @@
       "items": {
         "$ref": "#/$defs/StakeholderSpec"
       },
-      "maxItems": 100,
       "title": "Stakeholders",
       "type": "array"
     },
@@ -1135,7 +1311,6 @@
       "items": {
         "$ref": "#/$defs/SuccessCriterion"
       },
-      "maxItems": 20,
       "title": "Success Criteria",
       "type": "array"
     }

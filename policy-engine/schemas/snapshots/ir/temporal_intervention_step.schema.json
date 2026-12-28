@@ -1,7 +1,134 @@
 {
+  "$defs": {
+    "SyntheticDTRAction": {
+      "additionalProperties": false,
+      "description": "Choose the binary assignment used by a synthetic temporal DTR scaffold.",
+      "properties": {
+        "action_id": {
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "title": "Action Id",
+          "type": "string"
+        },
+        "treatment_assignment": {
+          "enum": [
+            0,
+            1
+          ],
+          "title": "Treatment Assignment",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "action_id",
+        "treatment_assignment"
+      ],
+      "title": "SyntheticDTRAction",
+      "type": "object"
+    },
+    "SyntheticTemporalAdaptationRule": {
+      "additionalProperties": false,
+      "description": "Apply one predeclared signal rule at an explicit knowledge cutoff.\n\nThis rule is available only for sequence-generated synthetic DTR scaffolds.\nIt cannot alter supplied observed treatment assignments.",
+      "properties": {
+        "assignment_scope": {
+          "default": "sequence",
+          "enum": [
+            "sequence",
+            "intervention"
+          ],
+          "title": "Assignment Scope",
+          "type": "string"
+        },
+        "comparison": {
+          "enum": [
+            "gt",
+            "gte",
+            "lt",
+            "lte"
+          ],
+          "title": "Comparison",
+          "type": "string"
+        },
+        "decision_at": {
+          "format": "date-time",
+          "title": "Decision At",
+          "type": "string"
+        },
+        "decision_deadline": {
+          "format": "date-time",
+          "title": "Decision Deadline",
+          "type": "string"
+        },
+        "max_signal_age_seconds": {
+          "exclusiveMinimum": 0,
+          "title": "Max Signal Age Seconds",
+          "type": "integer"
+        },
+        "observed_metric": {
+          "minLength": 1,
+          "title": "Observed Metric",
+          "type": "string"
+        },
+        "on_missing": {
+          "$ref": "#/$defs/SyntheticDTRAction"
+        },
+        "on_no_trigger": {
+          "$ref": "#/$defs/SyntheticDTRAction"
+        },
+        "on_trigger": {
+          "$ref": "#/$defs/SyntheticDTRAction"
+        },
+        "rule_id": {
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "title": "Rule Id",
+          "type": "string"
+        },
+        "rule_version": {
+          "minLength": 1,
+          "title": "Rule Version",
+          "type": "string"
+        },
+        "threshold": {
+          "title": "Threshold",
+          "type": "number"
+        },
+        "unit": {
+          "minLength": 1,
+          "title": "Unit",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rule_id",
+        "rule_version",
+        "observed_metric",
+        "unit",
+        "comparison",
+        "threshold",
+        "decision_at",
+        "decision_deadline",
+        "max_signal_age_seconds",
+        "on_trigger",
+        "on_no_trigger",
+        "on_missing"
+      ],
+      "title": "SyntheticTemporalAdaptationRule",
+      "type": "object"
+    }
+  },
   "additionalProperties": false,
   "description": "Declare one activation point in a sequential intervention program.\n\nSteps are sorted by ``effective_date`` inside\n``TemporalInterventionSequence`` and may override mechanism parameters for a\ndynamic treatment regime run.",
   "properties": {
+    "adaptation_rule": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SyntheticTemporalAdaptationRule"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "effective_date": {
       "description": "ISO-like YYYY-MM or YYYY-MM-DD activation marker for the step.",
       "pattern": "^\\d{4}-\\d{2}(-\\d{2})?$",

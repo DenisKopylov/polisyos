@@ -748,6 +748,43 @@
       "title": "InterventionSpec",
       "type": "object"
     },
+    "JointInteraction": {
+      "additionalProperties": false,
+      "description": "Candidate incremental effect involving three or more policies.\n\n``additive_delta`` is additional to the listed individual and pairwise\neffects. An evidence reference names a proposed source, not a verified\ncausal relationship or an assertion of complete interaction coverage.",
+      "properties": {
+        "additive_delta": {
+          "title": "Additive Delta",
+          "type": "number"
+        },
+        "evidence_ref": {
+          "anyOf": [
+            {
+              "pattern": "^sha256:[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Evidence Ref"
+        },
+        "policy_ids": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 3,
+          "title": "Policy Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "policy_ids",
+        "additive_delta"
+      ],
+      "title": "JointInteraction",
+      "type": "object"
+    },
     "MechanismBinding": {
       "additionalProperties": false,
       "description": "Bind one or more interventions to an executable mechanism registry entry.\n\nThis is the handshake between authored interventions and runtime mechanism\nimplementations: search, compilation, and execution layers can override\nmechanism configuration without mutating the intervention payload itself.",
@@ -1757,6 +1794,327 @@
       ],
       "title": "PolicyVersioningMode",
       "type": "string"
+    },
+    "PortfolioResourceCapacity": {
+      "additionalProperties": false,
+      "description": "One explicitly stated capacity, in a period or over a whole stock.",
+      "properties": {
+        "amount": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+              "type": "string"
+            }
+          ],
+          "ge": 0,
+          "title": "Amount"
+        },
+        "period_index": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Period Index"
+        }
+      },
+      "required": [
+        "amount"
+      ],
+      "title": "PortfolioResourceCapacity",
+      "type": "object"
+    },
+    "PortfolioResourceDemand": {
+      "additionalProperties": false,
+      "description": "One policy's resource requirement per period in a proposed schedule.",
+      "properties": {
+        "amount_per_period": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+              "type": "string"
+            }
+          ],
+          "ge": 0,
+          "title": "Amount Per Period"
+        },
+        "demand_id": {
+          "minLength": 1,
+          "title": "Demand Id",
+          "type": "string"
+        },
+        "dimension": {
+          "$ref": "#/$defs/PortfolioResourceDimension"
+        },
+        "owner_ref": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Owner Ref"
+        },
+        "period_count": {
+          "minimum": 1,
+          "title": "Period Count",
+          "type": "integer"
+        },
+        "period_origin_ref": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Period Origin Ref"
+        },
+        "period_start": {
+          "minimum": 0,
+          "title": "Period Start",
+          "type": "integer"
+        },
+        "period_unit": {
+          "minLength": 1,
+          "title": "Period Unit",
+          "type": "string"
+        },
+        "policy_id": {
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "title": "Policy Id",
+          "type": "string"
+        },
+        "population_ref": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Population Ref"
+        },
+        "resource_ref": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resource Ref"
+        },
+        "source_ref": {
+          "anyOf": [
+            {
+              "pattern": "^sha256:[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Ref"
+        }
+      },
+      "required": [
+        "demand_id",
+        "policy_id",
+        "dimension",
+        "period_unit",
+        "period_start",
+        "period_count",
+        "amount_per_period"
+      ],
+      "title": "PortfolioResourceDemand",
+      "type": "object"
+    },
+    "PortfolioResourceDimension": {
+      "additionalProperties": false,
+      "description": "Dimension and, for money, its currency and nominal year.",
+      "properties": {
+        "currency": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Z]{3}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Currency"
+        },
+        "kind": {
+          "enum": [
+            "quantity",
+            "money"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "nominal_year": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Nominal Year"
+        },
+        "unit": {
+          "minLength": 1,
+          "title": "Unit",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "unit"
+      ],
+      "title": "PortfolioResourceDimension",
+      "type": "object"
+    },
+    "PortfolioResourcePlan": {
+      "additionalProperties": false,
+      "description": "Candidate resource schedule with its declared policy coverage.\n\nA covered policy without demands declares a zero-demand scenario. The\ndeclaration does not independently establish completeness or authority.",
+      "properties": {
+        "covered_policy_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Covered Policy Ids",
+          "type": "array"
+        },
+        "demands": {
+          "items": {
+            "$ref": "#/$defs/PortfolioResourceDemand"
+          },
+          "title": "Demands",
+          "type": "array"
+        },
+        "pools": {
+          "items": {
+            "$ref": "#/$defs/PortfolioResourcePool"
+          },
+          "title": "Pools",
+          "type": "array"
+        }
+      },
+      "required": [
+        "covered_policy_ids",
+        "pools",
+        "demands"
+      ],
+      "title": "PortfolioResourcePlan",
+      "type": "object"
+    },
+    "PortfolioResourcePool": {
+      "additionalProperties": false,
+      "description": "Scenario capacity for one explicitly identified institutional resource.\n\nStock capacity applies across the entire schedule. Renewable capacity is\nseparately stated for every covered period. Source references identify\ncandidate evidence and do not establish institutional authority.",
+      "properties": {
+        "capacities": {
+          "items": {
+            "$ref": "#/$defs/PortfolioResourceCapacity"
+          },
+          "minItems": 1,
+          "title": "Capacities",
+          "type": "array"
+        },
+        "dimension": {
+          "$ref": "#/$defs/PortfolioResourceDimension"
+        },
+        "owner_ref": {
+          "minLength": 1,
+          "title": "Owner Ref",
+          "type": "string"
+        },
+        "period_origin_ref": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Period Origin Ref"
+        },
+        "period_unit": {
+          "minLength": 1,
+          "title": "Period Unit",
+          "type": "string"
+        },
+        "resource_kind": {
+          "enum": [
+            "renewable",
+            "stock"
+          ],
+          "title": "Resource Kind",
+          "type": "string"
+        },
+        "resource_ref": {
+          "minLength": 1,
+          "title": "Resource Ref",
+          "type": "string"
+        },
+        "source_ref": {
+          "anyOf": [
+            {
+              "pattern": "^sha256:[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Ref"
+        }
+      },
+      "required": [
+        "resource_ref",
+        "owner_ref",
+        "resource_kind",
+        "dimension",
+        "period_unit",
+        "capacities"
+      ],
+      "title": "PortfolioResourcePool",
+      "type": "object"
     },
     "RepeatedGameHorizon": {
       "description": "Repeated-game horizon semantics.",
@@ -3435,7 +3793,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "Bundle a feasible policy set plus pairwise interaction rules for portfolio search.\n\nUse ``policies`` for inline candidate specs, ``policy_refs`` when candidates\nare stored externally, and ``interaction_matrix`` plus cardinality/exclusion\nconstraints to evaluate portfolio feasibility and total benefit.",
+  "description": "Bundle candidate policies, resource schedules, and interaction assumptions.\n\nUse ``policies`` for inline candidate specs, ``policy_refs`` when candidates\nare stored externally, and ``interaction_matrix`` plus cardinality/exclusion\nconstraints to evaluate portfolio feasibility and total benefit.",
   "properties": {
     "description": {
       "anyOf": [
@@ -3469,6 +3827,13 @@
     },
     "interaction_matrix": {
       "$ref": "#/$defs/InteractionMatrix"
+    },
+    "joint_interactions": {
+      "items": {
+        "$ref": "#/$defs/JointInteraction"
+      },
+      "title": "Joint Interactions",
+      "type": "array"
     },
     "labels": {
       "items": {
@@ -3549,6 +3914,17 @@
       },
       "title": "Required Policies",
       "type": "array"
+    },
+    "resource_plan": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PortfolioResourcePlan"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "schema_version": {
       "default": "1.0",

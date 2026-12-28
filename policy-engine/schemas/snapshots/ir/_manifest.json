@@ -6,8 +6,8 @@
     "release_fragment_change_class": "persisted-artifact-format",
     "version_owner": "team-ir"
   },
-  "content_hash": "eccf4f54cc65a20eca4815b5da84f7804637d8702fc6864217be0b0a7bb065f3",
-  "generated_at": "2026-12-24T08:09:15+00:00",
+  "content_hash": "7faf0559317bdba11e94150fb942295f3bf70c91199e252a6664e53bddc46fd6",
+  "generated_at": "2026-12-28T10:48:55+00:00",
   "generator_version": "1.1.0",
   "models": {
     "abm_alignment_report": {
@@ -978,8 +978,8 @@
       "priority": "p0",
       "schema_file": "policy_portfolio.schema.json",
       "schema_version": "1.0",
-      "sha256_full": "7b16ce4a45021cfd492f74ef864c5cd1361587a4c1039cc28cd422130b9f042c",
-      "sha256_semantic": "d129eb1abbb9863489b370c454a8cbbe4fe9b714e3c481a8bcd79e0e9414bf0a",
+      "sha256_full": "af4352132a555445ded112883e040d04bed190447cebdf3f1b6d049c08757998",
+      "sha256_semantic": "e9acf343c45ff9dd6844bfbfa0d970be057f3f60ec248fe87832b9bee211e9e9",
       "version_field": "schema_version"
     },
     "policy_recommendation": {
@@ -1038,8 +1038,8 @@
       "priority": "p0",
       "schema_file": "problem_frame.schema.json",
       "schema_version": "1.0",
-      "sha256_full": "1de8d4e299a54aee5dbe8165b0600471429d37035c75566d88e353fbf0ce1045",
-      "sha256_semantic": "79f699f608b08f6c51a213e8a3864b1a7902bf17e2699cceae7f3eba0e03634d",
+      "sha256_full": "4c52d0283a1289ec01487ce9cc39bb394e3e1aada7907a1bfb16a2433e9d6c40",
+      "sha256_semantic": "5c9e4b5dddf0d7a0c1e5d6231552b9a6e0b4566f4bf3bcb3160ba0bedda5e46e",
       "version_field": "schema_version"
     },
     "prov_activity": {
@@ -1230,8 +1230,8 @@
       "priority": "p1",
       "schema_file": "temporal_intervention_sequence.schema.json",
       "schema_version": "1.0",
-      "sha256_full": "c0dee13ea32435a1b8ec25eb470c07b9a6528b957ff84cf1db7537eafcb01c28",
-      "sha256_semantic": "bd4613ac4747af54f4d5d3913b78cbb2105d186ae6e4febe674dcdc5bee15443",
+      "sha256_full": "12de888ed06206f144eaf5d7880a298913d259ee663854aa91db73267bdc635f",
+      "sha256_semantic": "1fcc1ad9ae16fba630237d351992dd5530b0108a40651cb88617b33598f0e7d4",
       "version_field": "schema_version"
     },
     "temporal_intervention_step": {
@@ -1242,8 +1242,8 @@
       "priority": "p2",
       "schema_file": "temporal_intervention_step.schema.json",
       "schema_version": null,
-      "sha256_full": "4a2ccb0ab21d3c88ccc2e0efe045d1713ee37544f31633beefcb0f841784661a",
-      "sha256_semantic": "d122ccab8b81454f447784290c35c341afc44fc4cab24cdb3bb309df47c61785",
+      "sha256_full": "8d27a161ac4c8cf00160dfeb7be75017cb660fdb70f5f079a69dfb3f3056c61c",
+      "sha256_semantic": "b7eb9b1d56241f182e394362a4eab0178d416821fc2827e11f3cf9613ee1d8ea",
       "version_field": "schema_version"
     },
     "transportability_result": {
@@ -1266,8 +1266,8 @@
       "priority": "p0",
       "schema_file": "trinity_bundle.schema.json",
       "schema_version": "1.0",
-      "sha256_full": "904fa71e8cc562fa07c1d49b33cc284b4e4037219bb04203127adf1ff9a72248",
-      "sha256_semantic": "4b612076101249cb6e5d316e64c6be3324f2343f47277583db2e91268ecf082b",
+      "sha256_full": "0402798c5e2b4a1598c52cc847edd4565bb3ba6d5e1406a8ad21bb6504851b5b",
+      "sha256_semantic": "39c3732bc7b59e4791a4a4a1ca4ed5a3fe3c57860dccab3c5aac09bddfacf083",
       "version_field": "schema_version"
     },
     "trust_assessment": {

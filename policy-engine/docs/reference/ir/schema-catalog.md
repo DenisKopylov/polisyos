@@ -12,17 +12,17 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 
 ## Summary
 
-- Total IR types: `1712`.
-- Public/root-or-package facade types: `711`.
+- Total IR types: `1738`.
+- Public/root-or-package facade types: `726`.
 - ABI snapshot-backed types: `104`.
 - Export enumeration covers these public packages:
 
 | Package | Export count |
 | ------- | ------------ |
-| `polisyos.ir` | 553 |
-| `polisyos.ir.analytics` | 351 |
-| `polisyos.ir.kernel` | 81 |
-| `polisyos.ir.loading` | 14 |
+| `polisyos.ir` | 559 |
+| `polisyos.ir.analytics` | 352 |
+| `polisyos.ir.kernel` | 84 |
+| `polisyos.ir.loading` | 27 |
 | `polisyos.ir.model_layer` | 6 |
 | `polisyos.ir.registry` | 130 |
 | `polisyos.ir.world` | 54 |
@@ -33,19 +33,19 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | ------- | ---------- | ------------ | ---------------- |
 | `analytics` | 1048 | 363 | 46 |
 | `artifacts` | 30 | 3 | 0 |
-| `governance` | 107 | 27 | 8 |
-| `kernel` | 60 | 54 | 0 |
+| `governance` | 116 | 31 | 8 |
+| `kernel` | 63 | 57 | 0 |
 | `linker` | 7 | 2 | 0 |
 | `migrations` | 13 | 0 | 0 |
 | `observation` | 145 | 63 | 30 |
-| `trinity` | 2 | 1 | 1 |
+| `trinity` | 3 | 1 | 1 |
 | `world` | 32 | 32 | 12 |
 | `connectors` | 24 | 6 | 0 |
 | `data` | 7 | 0 | 0 |
-| `loading` | 26 | 19 | 6 |
+| `loading` | 34 | 27 | 6 |
 | `model_layer` | 31 | 17 | 1 |
 | `passes` | 16 | 0 | 0 |
-| `registry` | 158 | 131 | 0 |
+| `registry` | 163 | 131 | 0 |
 | `schemas` | 6 | 6 | 0 |
 
 ## Analytics
@@ -19182,7 +19182,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
 - References: —
-- Summary: One subtype verdict with calibrated severity and evidence.
+- Summary: One subtype verdict with severity and its supporting evidence.
 
 | Field | Type | Required | Default | IR refs |
 | ----- | ---- | -------- | ------- | ------- |
@@ -19205,7 +19205,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
 - References: `polisyos.ir.analytics.shift_diagnostics.CalibrationInfo`, `polisyos.ir.analytics.shift_diagnostics.DetectorResult`, `polisyos.ir.analytics.shift_diagnostics.FeatureShiftDiagnostic`, `polisyos.ir.analytics.shift_diagnostics.ReadinessImpact`, `polisyos.ir.analytics.shift_diagnostics.ShiftComponent`
-- Summary: Calibrated, modality-aware distribution-shift diagnostic report.
+- Summary: Modality-aware distribution-shift diagnostic report with calibration scope.
 
 | Field | Type | Required | Default | IR refs |
 | ----- | ---- | -------- | ------- | ------- |
@@ -19220,7 +19220,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `effective_n_reference` | `float \| NoneType` | `no` | `—` | — |
 | `feature_diagnostics` | `tuple[polisyos.ir.analytics.shift_diagnostics.FeatureShiftDiagnostic]` | `no` | `()` | `polisyos.ir.analytics.shift_diagnostics.FeatureShiftDiagnostic` |
 | `generated_at` | `str` | `yes` | `—` | — |
-| `global_verdict` | `Literal[no_shift_detected, marginal_shift, support_shift, label_prior_shift, concept_shift, mixed_shift, schema_shift, insufficient_power]` | `yes` | `—` | — |
+| `global_verdict` | `Literal[no_shift_detected, marginal_shift, multivariate_shift, support_shift, label_prior_shift, concept_shift, mixed_shift, schema_shift, insufficient_power]` | `yes` | `—` | — |
 | `harmful_shift_risk` | `polisyos.ir.analytics.shift_diagnostics.ShiftComponent` | `yes` | `—` | `polisyos.ir.analytics.shift_diagnostics.ShiftComponent` |
 | `human_summary` | `str` | `yes` | `—` | — |
 | `label_availability` | `Literal[none, proxy, delayed, current]` | `yes` | `—` | — |
@@ -19232,6 +19232,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `modality` | `Literal[tabular_administrative, longitudinal_panel, sparse_survey]` | `yes` | `—` | — |
 | `model_id` | `str` | `yes` | `—` | — |
 | `model_version` | `str` | `yes` | `—` | — |
+| `multivariate_shift` | `polisyos.ir.analytics.shift_diagnostics.ShiftComponent \| NoneType` | `no` | `—` | `polisyos.ir.analytics.shift_diagnostics.ShiftComponent` |
 | `n_current` | `int` | `yes` | `—` | — |
 | `n_reference` | `int` | `yes` | `—` | — |
 | `power_status` | `Literal[sufficient, insufficient, unknown]` | `no` | `'unknown'` | — |
@@ -19241,7 +19242,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `recommended_next_checks` | `tuple[str]` | `yes` | `—` | — |
 | `report_id` | `str` | `yes` | `—` | — |
 | `schema_shift` | `polisyos.ir.analytics.shift_diagnostics.ShiftComponent` | `yes` | `—` | `polisyos.ir.analytics.shift_diagnostics.ShiftComponent` |
-| `schema_version` | `Literal[foundry.shift_diagnostic.v1]` | `no` | `'foundry.shift_diagnostic.v1'` | — |
+| `schema_version` | `Literal[foundry.shift_diagnostic.v1, foundry.shift_diagnostic.v2]` | `no` | `'foundry.shift_diagnostic.v1'` | — |
 | `subgroup_diagnostics` | `tuple[dict[str, Any]]` | `no` | `()` | — |
 | `support_shift` | `polisyos.ir.analytics.shift_diagnostics.ShiftComponent` | `yes` | `—` | `polisyos.ir.analytics.shift_diagnostics.ShiftComponent` |
 | `task_type` | `Literal[classification, regression, ranking, forecasting]` | `yes` | `—` | — |
@@ -24178,6 +24179,64 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `sensitivity_priority` | `int` | `no` | `5` | — |
 | `tunable` | `bool` | `no` | `True` | — |
 
+### `polisyos.ir.governance.policy_spec.PolicyProgram` { #polisyos-ir-governance-policy-spec-policyprogram }
+
+- Kind: `pydantic_model`
+- Public status: `root_facade`
+- Current version: `1.0`
+- Exported from: `polisyos.ir:PolicyProgram`
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: `polisyos.ir.governance.policy_spec.PolicyProgramLink`, `polisyos.ir.governance.policy_spec.PolicyProgramPart`
+- Summary: A complete declared set of bounded fragments and relations.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `expected_part_ids` | `tuple[str]` | `yes` | `—` | — |
+| `links` | `tuple[polisyos.ir.governance.policy_spec.PolicyProgramLink]` | `no` | `()` | `polisyos.ir.governance.policy_spec.PolicyProgramLink` |
+| `parts` | `tuple[polisyos.ir.governance.policy_spec.PolicyProgramPart]` | `yes` | `—` | `polisyos.ir.governance.policy_spec.PolicyProgramPart` |
+| `problem_frame_ref` | `str \| NoneType` | `no` | `—` | — |
+| `program_id` | `str` | `yes` | `—` | — |
+| `schema_version` | `Literal[1.0]` | `no` | `'1.0'` | — |
+| `source_ref` | `str` | `yes` | `—` | — |
+| `version_tag` | `str` | `yes` | `—` | — |
+
+### `polisyos.ir.governance.policy_spec.PolicyProgramLink` { #polisyos-ir-governance-policy-spec-policyprogramlink }
+
+- Kind: `pydantic_model`
+- Public status: `internal`
+- Current version: `—`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: —
+- Summary: A declared relation between two actions, with its source and condition.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `condition_ref` | `str \| NoneType` | `no` | `—` | — |
+| `link_id` | `str` | `yes` | `—` | — |
+| `relation` | `Literal[execution, causal, shared_resource, constraint]` | `yes` | `—` | — |
+| `source_intervention_id` | `str` | `yes` | `—` | — |
+| `source_ref` | `str` | `yes` | `—` | — |
+| `target_intervention_id` | `str` | `yes` | `—` | — |
+
+### `polisyos.ir.governance.policy_spec.PolicyProgramPart` { #polisyos-ir-governance-policy-spec-policyprogrampart }
+
+- Kind: `pydantic_model`
+- Public status: `root_facade`
+- Current version: `—`
+- Exported from: `polisyos.ir:PolicyProgramPart`
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: `polisyos.ir.governance.policy_spec.PolicySpec`
+- Summary: One bounded policy fragment inside a versioned policy program.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `part_id` | `str` | `yes` | `—` | — |
+| `policy` | `polisyos.ir.governance.policy_spec.PolicySpec` | `yes` | `—` | `polisyos.ir.governance.policy_spec.PolicySpec` |
+
 ### `polisyos.ir.governance.policy_spec.PolicySearchLevel` { #polisyos-ir-governance-policy-spec-policysearchlevel }
 
 - Kind: `enum`
@@ -24482,6 +24541,24 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `target` | `Decimal \| NoneType` | `no` | `—` | — |
 | `weight` | `Decimal` | `no` | `Decimal('1')` | — |
 
+### `polisyos.ir.governance.problem_frame.PolicyDomainIdentity` { #polisyos-ir-governance-problem-frame-policydomainidentity }
+
+- Kind: `pydantic_model`
+- Public status: `root_facade`
+- Current version: `—`
+- Exported from: `polisyos.ir:PolicyDomainIdentity`
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: —
+- Summary: Preserve a declared domain independently of the routing category.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `labels` | `dict[str, str]` | `no` | `—` | — |
+| `name` | `str` | `yes` | `—` | — |
+| `namespace` | `str \| NoneType` | `no` | `—` | — |
+| `revision` | `str \| NoneType` | `no` | `—` | — |
+
 ### `polisyos.ir.governance.problem_frame.ProblemDomain` { #polisyos-ir-governance-problem-frame-problemdomain }
 
 - Kind: `enum`
@@ -24515,12 +24592,16 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 - Exported from: `polisyos.ir:ProblemFrame`
 - ABI snapshot: `problem_frame` / `schemas/snapshots/ir/problem_frame.schema.json`
 - Compatibility mode: `—`
-- References: `polisyos.ir.governance.problem_frame.ConstraintSpec`, `polisyos.ir.governance.problem_frame.KPISpec`, `polisyos.ir.governance.problem_frame.NormativeFrame`, `polisyos.ir.governance.problem_frame.ObjectiveSpec`, `polisyos.ir.governance.problem_frame.ProblemDomain`, `polisyos.ir.governance.problem_frame.StakeholderSpec`, `polisyos.ir.governance.problem_frame.SuccessCriterion`
+- References: `polisyos.ir.governance.problem_frame.ConstraintSpec`, `polisyos.ir.governance.problem_frame.KPISpec`, `polisyos.ir.governance.problem_frame.NormativeFrame`, `polisyos.ir.governance.problem_frame.ObjectiveSpec`, `polisyos.ir.governance.problem_frame.PolicyDomainIdentity`, `polisyos.ir.governance.problem_frame.ProblemDomain`, `polisyos.ir.governance.problem_frame.ProblemFrameCapacity`, `polisyos.ir.governance.problem_frame.StakeholderSpec`, `polisyos.ir.governance.problem_frame.SuccessCriterion`
 - Summary: Define the Trinity ``what`` contract for objectives, metrics, and guardrails.
 
 | Field | Type | Required | Default | IR refs |
 | ----- | ---- | -------- | ------- | ------- |
+| `assembly_coverage` | `Literal[manifest_declared] \| NoneType` | `no` | `—` | — |
+| `assembly_manifest_ref` | `str \| NoneType` | `no` | `—` | — |
+| `capacity_profile` | `polisyos.ir.governance.problem_frame.ProblemFrameCapacity \| NoneType` | `no` | `—` | `polisyos.ir.governance.problem_frame.ProblemFrameCapacity` |
 | `domain` | `polisyos.ir.governance.problem_frame.ProblemDomain` | `yes` | `—` | `polisyos.ir.governance.problem_frame.ProblemDomain` |
+| `domain_identity` | `polisyos.ir.governance.problem_frame.PolicyDomainIdentity \| NoneType` | `no` | `—` | `polisyos.ir.governance.problem_frame.PolicyDomainIdentity` |
 | `hard_constraints` | `list[polisyos.ir.governance.problem_frame.ConstraintSpec]` | `no` | `—` | `polisyos.ir.governance.problem_frame.ConstraintSpec` |
 | `kpis` | `list[polisyos.ir.governance.problem_frame.KPISpec]` | `no` | `—` | `polisyos.ir.governance.problem_frame.KPISpec` |
 | `labels` | `list[str]` | `no` | `—` | — |
@@ -24533,6 +24614,117 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `soft_constraints` | `list[polisyos.ir.governance.problem_frame.ConstraintSpec]` | `no` | `—` | `polisyos.ir.governance.problem_frame.ConstraintSpec` |
 | `stakeholders` | `list[polisyos.ir.governance.problem_frame.StakeholderSpec]` | `no` | `—` | `polisyos.ir.governance.problem_frame.StakeholderSpec` |
 | `success_criteria` | `list[polisyos.ir.governance.problem_frame.SuccessCriterion]` | `no` | `—` | `polisyos.ir.governance.problem_frame.SuccessCriterion` |
+
+### `polisyos.ir.governance.problem_frame.ProblemFrameCapacity` { #polisyos-ir-governance-problem-frame-problemframecapacity }
+
+- Kind: `pydantic_model`
+- Public status: `root_facade`
+- Current version: `—`
+- Exported from: `polisyos.ir:ProblemFrameCapacity`
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: —
+- Summary: Versioned operational limits selected by a trusted caller.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `max_hard_constraints` | `int` | `no` | `50` | — |
+| `max_kpis` | `int` | `no` | `30` | — |
+| `max_normative_constraint_refs` | `int` | `no` | `50` | — |
+| `max_objectives` | `int` | `no` | `20` | — |
+| `max_rights` | `int` | `no` | `500` | — |
+| `max_soft_constraints` | `int` | `no` | `50` | — |
+| `max_stakeholder_bindings` | `int` | `no` | `500` | — |
+| `max_stakeholders` | `int` | `no` | `100` | — |
+| `max_success_criteria` | `int` | `no` | `20` | — |
+| `max_utility_terms` | `int` | `no` | `500` | — |
+| `profile_id` | `str` | `yes` | `—` | — |
+| `version` | `str` | `yes` | `—` | — |
+
+### `polisyos.ir.governance.problem_frame.ProblemFrameCounts` { #polisyos-ir-governance-problem-frame-problemframecounts }
+
+- Kind: `pydantic_model`
+- Public status: `internal`
+- Current version: `—`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: —
+- Summary: Number of records declared for each collection in a frame manifest.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `hard_constraints` | `int` | `yes` | `—` | — |
+| `kpis` | `int` | `yes` | `—` | — |
+| `objectives` | `int` | `yes` | `—` | — |
+| `soft_constraints` | `int` | `yes` | `—` | — |
+| `stakeholders` | `int` | `yes` | `—` | — |
+| `success_criteria` | `int` | `yes` | `—` | — |
+
+### `polisyos.ir.governance.problem_frame.ProblemFrameManifest` { #polisyos-ir-governance-problem-frame-problemframemanifest }
+
+- Kind: `pydantic_model`
+- Public status: `internal`
+- Current version: `1.0`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: `polisyos.ir.governance.problem_frame.NormativeFrame`, `polisyos.ir.governance.problem_frame.PolicyDomainIdentity`, `polisyos.ir.governance.problem_frame.ProblemDomain`, `polisyos.ir.governance.problem_frame.ProblemFrameCapacity`, `polisyos.ir.governance.problem_frame.ProblemFrameCounts`, `polisyos.ir.governance.problem_frame.ProblemFramePartReference`
+- Summary: Declare one frame's part sequence and expected collection sizes.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `capacity_profile` | `polisyos.ir.governance.problem_frame.ProblemFrameCapacity` | `yes` | `—` | `polisyos.ir.governance.problem_frame.ProblemFrameCapacity` |
+| `domain` | `polisyos.ir.governance.problem_frame.ProblemDomain` | `yes` | `—` | `polisyos.ir.governance.problem_frame.ProblemDomain` |
+| `domain_identity` | `polisyos.ir.governance.problem_frame.PolicyDomainIdentity \| NoneType` | `no` | `—` | `polisyos.ir.governance.problem_frame.PolicyDomainIdentity` |
+| `expected_counts` | `polisyos.ir.governance.problem_frame.ProblemFrameCounts` | `yes` | `—` | `polisyos.ir.governance.problem_frame.ProblemFrameCounts` |
+| `labels` | `list[str]` | `no` | `—` | — |
+| `narrative` | `str \| NoneType` | `no` | `—` | — |
+| `normative_frame` | `polisyos.ir.governance.problem_frame.NormativeFrame \| NoneType` | `no` | `—` | `polisyos.ir.governance.problem_frame.NormativeFrame` |
+| `notes` | `list[str]` | `no` | `—` | — |
+| `parts` | `list[polisyos.ir.governance.problem_frame.ProblemFramePartReference]` | `yes` | `—` | `polisyos.ir.governance.problem_frame.ProblemFramePartReference` |
+| `problem_id` | `str` | `yes` | `—` | — |
+| `schema_version` | `Literal[1.0]` | `no` | `'1.0'` | — |
+
+### `polisyos.ir.governance.problem_frame.ProblemFramePart` { #polisyos-ir-governance-problem-frame-problemframepart }
+
+- Kind: `pydantic_model`
+- Public status: `internal`
+- Current version: `1.0`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: `polisyos.ir.governance.problem_frame.ConstraintSpec`, `polisyos.ir.governance.problem_frame.KPISpec`, `polisyos.ir.governance.problem_frame.ObjectiveSpec`, `polisyos.ir.governance.problem_frame.StakeholderSpec`, `polisyos.ir.governance.problem_frame.SuccessCriterion`
+- Summary: One content-bound part of a candidate problem frame.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `hard_constraints` | `list[polisyos.ir.governance.problem_frame.ConstraintSpec]` | `no` | `—` | `polisyos.ir.governance.problem_frame.ConstraintSpec` |
+| `kpis` | `list[polisyos.ir.governance.problem_frame.KPISpec]` | `no` | `—` | `polisyos.ir.governance.problem_frame.KPISpec` |
+| `objectives` | `list[polisyos.ir.governance.problem_frame.ObjectiveSpec]` | `no` | `—` | `polisyos.ir.governance.problem_frame.ObjectiveSpec` |
+| `part_id` | `str` | `yes` | `—` | — |
+| `problem_id` | `str` | `yes` | `—` | — |
+| `schema_version` | `Literal[1.0]` | `no` | `'1.0'` | — |
+| `soft_constraints` | `list[polisyos.ir.governance.problem_frame.ConstraintSpec]` | `no` | `—` | `polisyos.ir.governance.problem_frame.ConstraintSpec` |
+| `stakeholders` | `list[polisyos.ir.governance.problem_frame.StakeholderSpec]` | `no` | `—` | `polisyos.ir.governance.problem_frame.StakeholderSpec` |
+| `success_criteria` | `list[polisyos.ir.governance.problem_frame.SuccessCriterion]` | `no` | `—` | `polisyos.ir.governance.problem_frame.SuccessCriterion` |
+
+### `polisyos.ir.governance.problem_frame.ProblemFramePartReference` { #polisyos-ir-governance-problem-frame-problemframepartreference }
+
+- Kind: `pydantic_model`
+- Public status: `internal`
+- Current version: `—`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: —
+- Summary: Pin the bytes and identity of a part without granting read access.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `bytes` | `int` | `yes` | `—` | — |
+| `content_ref` | `str` | `yes` | `—` | — |
+| `part_id` | `str` | `yes` | `—` | — |
 
 ### `polisyos.ir.governance.problem_frame.StakeholderOutcomeBinding` { #polisyos-ir-governance-problem-frame-stakeholderoutcomebinding }
 
@@ -25863,10 +26055,14 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `adapter_id` | `str` | `yes` | `—` | — |
 | `adapter_version` | `str` | `yes` | `—` | — |
 | `code_digest` | `str` | `yes` | `—` | — |
+| `conversion_evidence_refs` | `tuple[str]` | `no` | `—` | — |
+| `conversion_evidence_sha256s` | `tuple[str]` | `no` | `—` | — |
+| `conversion_ids` | `tuple[str]` | `no` | `—` | — |
+| `conversion_registry_digest` | `str \| NoneType` | `no` | `—` | — |
 | `factor_denominator` | `int \| NoneType` | `no` | `—` | — |
 | `factor_numerator` | `int \| NoneType` | `no` | `—` | — |
 | `limitation` | `str \| NoneType` | `no` | `—` | — |
-| `operation` | `Literal[identity, ratio_to_percent, percent_to_ratio, unsupported]` | `yes` | `—` | — |
+| `operation` | `Literal[identity, ratio_to_percent, percent_to_ratio, registered_factor, unsupported]` | `yes` | `—` | — |
 
 ### `polisyos.ir.kernel.method_metrics.RegisteredMethodMetricUnitResult` { #polisyos-ir-kernel-method-metrics-registeredmethodmetricunitresult }
 
@@ -26313,7 +26509,10 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 
 | Field | Type | Required | Default | IR refs |
 | ----- | ---- | -------- | ------- | ------- |
+| `base_scale_denominator` | `int` | `no` | `1` | — |
+| `base_scale_numerator` | `int` | `no` | `1` | — |
 | `description` | `str \| NoneType` | `no` | `—` | — |
+| `dimension_id` | `str \| NoneType` | `no` | `—` | — |
 | `kind` | `Literal[generic]` | `no` | `'generic'` | — |
 | `label` | `str` | `yes` | `—` | — |
 
@@ -26350,6 +26549,68 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | ----- | ---- | -------- | ------- | ------- |
 | `base` | `Literal[ratio, percent]` | `no` | `'ratio'` | — |
 | `kind` | `Literal[rate]` | `no` | `'rate'` | — |
+
+### `polisyos.ir.kernel.units.UnitConversion` { #polisyos-ir-kernel-units-unitconversion }
+
+- Kind: `pydantic_model`
+- Public status: `package_facade`
+- Current version: `—`
+- Exported from: `polisyos.ir.kernel:UnitConversion`
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: —
+- Summary: An exact, evidence-bound conversion between two registered units.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `conversion_id` | `str` | `yes` | `—` | — |
+| `evidence_ref` | `str` | `yes` | `—` | — |
+| `evidence_sha256` | `str` | `yes` | `—` | — |
+| `factor_denominator` | `int` | `yes` | `—` | — |
+| `factor_numerator` | `int` | `yes` | `—` | — |
+| `geography_id` | `str \| NoneType` | `no` | `—` | — |
+| `source_unit_id` | `str` | `yes` | `—` | — |
+| `target_unit_id` | `str` | `yes` | `—` | — |
+| `valid_from` | `date \| NoneType` | `no` | `—` | — |
+| `valid_through` | `date \| NoneType` | `no` | `—` | — |
+
+### `polisyos.ir.kernel.units.UnitConversionContext` { #polisyos-ir-kernel-units-unitconversioncontext }
+
+- Kind: `pydantic_model`
+- Public status: `package_facade`
+- Current version: `—`
+- Exported from: `polisyos.ir.kernel:UnitConversionContext`
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: —
+- Summary: Time and geography needed to apply a context-limited conversion.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `as_of` | `date \| NoneType` | `no` | `—` | — |
+| `geography_id` | `str \| NoneType` | `no` | `—` | — |
+
+### `polisyos.ir.kernel.units.UnitConversionResolution` { #polisyos-ir-kernel-units-unitconversionresolution }
+
+- Kind: `pydantic_model`
+- Public status: `package_facade`
+- Current version: `—`
+- Exported from: `polisyos.ir.kernel:UnitConversionResolution`
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: —
+- Summary: Deterministic conversion path reconstructed from one registry version.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `conversion_ids` | `tuple[str]` | `no` | `()` | — |
+| `evidence_refs` | `tuple[str]` | `no` | `()` | — |
+| `evidence_sha256s` | `tuple[str]` | `no` | `()` | — |
+| `factor_denominator` | `int \| NoneType` | `no` | `—` | — |
+| `factor_numerator` | `int \| NoneType` | `no` | `—` | — |
+| `limitation` | `str \| NoneType` | `no` | `—` | — |
+| `registry_digest` | `str \| NoneType` | `no` | `—` | — |
+| `status` | `Literal[available, unavailable]` | `yes` | `—` | — |
 
 ### `polisyos.ir.kernel.units.UnitKind` { #polisyos-ir-kernel-units-unitkind }
 
@@ -26409,11 +26670,12 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 - Exported from: `polisyos.ir.kernel:UnitsRegistry`
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
-- References: `polisyos.ir.kernel.units.CountUnit`, `polisyos.ir.kernel.units.DimensionlessUnit`, `polisyos.ir.kernel.units.DurationUnit`, `polisyos.ir.kernel.units.GenericUnit`, `polisyos.ir.kernel.units.MoneyUnit`, `polisyos.ir.kernel.units.RateUnit`
+- References: `polisyos.ir.kernel.units.CountUnit`, `polisyos.ir.kernel.units.DimensionlessUnit`, `polisyos.ir.kernel.units.DurationUnit`, `polisyos.ir.kernel.units.GenericUnit`, `polisyos.ir.kernel.units.MoneyUnit`, `polisyos.ir.kernel.units.RateUnit`, `polisyos.ir.kernel.units.UnitConversion`
 - Summary: Registry of unit definitions that becomes stable once a registry bundle is composed.
 
 | Field | Type | Required | Default | IR refs |
 | ----- | ---- | -------- | ------- | ------- |
+| `conversions` | `dict[str, polisyos.ir.kernel.units.UnitConversion]` | `no` | `—` | `polisyos.ir.kernel.units.UnitConversion` |
 | `notes` | `list[str]` | `no` | `—` | — |
 | `schema_version` | `str` | `no` | `'1.0'` | — |
 | `units` | `dict[str, polisyos.ir.kernel.units.MoneyUnit \| polisyos.ir.kernel.units.RateUnit \| polisyos.ir.kernel.units.CountUnit \| polisyos.ir.kernel.units.DurationUnit \| polisyos.ir.kernel.units.DimensionlessUnit \| polisyos.ir.kernel.units.GenericUnit]` | `no` | `—` | `polisyos.ir.kernel.units.CountUnit`, `polisyos.ir.kernel.units.DimensionlessUnit`, `polisyos.ir.kernel.units.DurationUnit`, `polisyos.ir.kernel.units.GenericUnit`, `polisyos.ir.kernel.units.MoneyUnit`, `polisyos.ir.kernel.units.RateUnit` |
@@ -29718,6 +29980,17 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `problem_frame` | `polisyos.ir.governance.problem_frame.ProblemFrame` | `yes` | `—` | `polisyos.ir.governance.problem_frame.ProblemFrame` |
 | `schema_version` | `str` | `no` | `'1.0'` | — |
 
+### `polisyos.ir.trinity.loaders.FramePartStream` { #polisyos-ir-trinity-loaders-framepartstream }
+
+- Kind: `protocol`
+- Public status: `internal`
+- Current version: `—`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: —
+- Summary: Read bytes from one caller-authorized part stream.
+
 ### `polisyos.ir.trinity.loaders.TrinityLoadError` { #polisyos-ir-trinity-loaders-trinityloaderror }
 
 - Kind: `class`
@@ -31464,9 +31737,9 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 ### `polisyos.ir.loading.portfolio.InteractionMode` { #polisyos-ir-loading-portfolio-interactionmode }
 
 - Kind: `enum`
-- Public status: `internal`
+- Public status: `package_facade`
 - Current version: `—`
-- Exported from: —
+- Exported from: `polisyos.ir.loading:InteractionMode`
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
 - References: —
@@ -31496,6 +31769,23 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `substitution` |
 | `conflict` |
 
+### `polisyos.ir.loading.portfolio.JointInteraction` { #polisyos-ir-loading-portfolio-jointinteraction }
+
+- Kind: `pydantic_model`
+- Public status: `internal`
+- Current version: `—`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: —
+- Summary: Candidate incremental effect involving three or more policies.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `additive_delta` | `float` | `yes` | `—` | — |
+| `evidence_ref` | `str \| NoneType` | `no` | `—` | — |
+| `policy_ids` | `list[str]` | `yes` | `—` | — |
+
 ### `polisyos.ir.loading.portfolio.PolicyInteraction` { #polisyos-ir-loading-portfolio-policyinteraction }
 
 - Kind: `pydantic_model`
@@ -31522,17 +31812,18 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 - Kind: `pydantic_model`
 - Public status: `root_facade`
 - Current version: `1.0`
-- Exported from: `polisyos.ir:PolicyPortfolio`
+- Exported from: `polisyos.ir.loading:PolicyPortfolio`, `polisyos.ir:PolicyPortfolio`
 - ABI snapshot: `policy_portfolio` / `schemas/snapshots/ir/policy_portfolio.schema.json`
 - Compatibility mode: `—`
-- References: `polisyos.ir.governance.policy_spec.PolicySpec`, `polisyos.ir.loading.portfolio.InteractionMatrix`, `polisyos.ir.model_layer.types.TranslatableString`
-- Summary: Bundle a feasible policy set plus pairwise interaction rules for portfolio search.
+- References: `polisyos.ir.governance.policy_spec.PolicySpec`, `polisyos.ir.loading.portfolio.InteractionMatrix`, `polisyos.ir.loading.portfolio.JointInteraction`, `polisyos.ir.loading.portfolio.PortfolioResourcePlan`, `polisyos.ir.model_layer.types.TranslatableString`
+- Summary: Bundle candidate policies, resource schedules, and interaction assumptions.
 
 | Field | Type | Required | Default | IR refs |
 | ----- | ---- | -------- | ------- | ------- |
 | `description` | `str \| NoneType` | `no` | `—` | — |
 | `excluded_pairs` | `list[tuple[str, str]]` | `no` | `—` | — |
 | `interaction_matrix` | `polisyos.ir.loading.portfolio.InteractionMatrix` | `no` | `—` | `polisyos.ir.loading.portfolio.InteractionMatrix` |
+| `joint_interactions` | `list[polisyos.ir.loading.portfolio.JointInteraction]` | `no` | `—` | `polisyos.ir.loading.portfolio.JointInteraction` |
 | `labels` | `list[str]` | `no` | `—` | — |
 | `max_active_policies` | `int \| NoneType` | `no` | `—` | — |
 | `name` | `polisyos.ir.model_layer.types.TranslatableString \| NoneType` | `no` | `—` | `polisyos.ir.model_layer.types.TranslatableString` |
@@ -31542,19 +31833,159 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `portfolio_id` | `str` | `yes` | `—` | — |
 | `problem_frame_ref` | `str \| NoneType` | `no` | `—` | — |
 | `required_policies` | `list[str]` | `no` | `—` | — |
+| `resource_plan` | `polisyos.ir.loading.portfolio.PortfolioResourcePlan \| NoneType` | `no` | `—` | `polisyos.ir.loading.portfolio.PortfolioResourcePlan` |
 | `schema_version` | `str` | `no` | `'1.0'` | — |
 | `total_budget_constraint` | `float \| NoneType` | `no` | `—` | — |
 
 ### `polisyos.ir.loading.portfolio.PortfolioBenefitValidationError` { #polisyos-ir-loading-portfolio-portfoliobenefitvalidationerror }
 
 - Kind: `class`
+- Public status: `package_facade`
+- Current version: `—`
+- Exported from: `polisyos.ir.loading:PortfolioBenefitValidationError`
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: —
+- Summary: A benefit value or computed portfolio benefit cannot support scoring.
+
+### `polisyos.ir.loading.portfolio.PortfolioCombinationAssessment` { #polisyos-ir-loading-portfolio-portfoliocombinationassessment }
+
+- Kind: `dataclass`
+- Public status: `package_facade`
+- Current version: `—`
+- Exported from: `polisyos.ir.loading:PortfolioCombinationAssessment`
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: —
+- Summary: Structural and declared-resource assessment of a proposed combination.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `status` | `Literal['valid', 'invalid', 'not_established']` | `yes` | `—` | — |
+| `reason` | `str \| None` | `no` | `None` | — |
+| `resources` | `PortfolioResourceAssessment \| None` | `no` | `None` | — |
+
+### `polisyos.ir.loading.portfolio.PortfolioResourceAssessment` { #polisyos-ir-loading-portfolio-portfolioresourceassessment }
+
+- Kind: `dataclass`
 - Public status: `internal`
 - Current version: `—`
 - Exported from: —
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
 - References: —
-- Summary: A benefit value or computed portfolio benefit cannot support scoring.
+- Summary: Recomputed candidate-schedule load, without a claim of external authority.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `status` | `Literal['fit', 'exceeded', 'not_established']` | `yes` | `—` | — |
+| `reason` | `str \| None` | `no` | `None` | — |
+| `resource_ref` | `str \| None` | `no` | `None` | — |
+| `period_index` | `int \| None` | `no` | `None` | — |
+| `load` | `Decimal \| None` | `no` | `None` | — |
+| `capacity` | `Decimal \| None` | `no` | `None` | — |
+| `shortage` | `Decimal \| None` | `no` | `None` | — |
+| `arithmetic_digits_required` | `int \| None` | `no` | `None` | — |
+| `arithmetic_digit_budget` | `int \| None` | `no` | `None` | — |
+
+### `polisyos.ir.loading.portfolio.PortfolioResourceCapacity` { #polisyos-ir-loading-portfolio-portfolioresourcecapacity }
+
+- Kind: `pydantic_model`
+- Public status: `package_facade`
+- Current version: `—`
+- Exported from: `polisyos.ir.loading:PortfolioResourceCapacity`
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: —
+- Summary: One explicitly stated capacity, in a period or over a whole stock.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `amount` | `Decimal` | `yes` | `—` | — |
+| `period_index` | `int \| NoneType` | `no` | `—` | — |
+
+### `polisyos.ir.loading.portfolio.PortfolioResourceDemand` { #polisyos-ir-loading-portfolio-portfolioresourcedemand }
+
+- Kind: `pydantic_model`
+- Public status: `package_facade`
+- Current version: `—`
+- Exported from: `polisyos.ir.loading:PortfolioResourceDemand`
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: `polisyos.ir.loading.portfolio.PortfolioResourceDimension`
+- Summary: One policy's resource requirement per period in a proposed schedule.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `amount_per_period` | `Decimal` | `yes` | `—` | — |
+| `demand_id` | `str` | `yes` | `—` | — |
+| `dimension` | `polisyos.ir.loading.portfolio.PortfolioResourceDimension` | `yes` | `—` | `polisyos.ir.loading.portfolio.PortfolioResourceDimension` |
+| `owner_ref` | `str \| NoneType` | `no` | `—` | — |
+| `period_count` | `int` | `yes` | `—` | — |
+| `period_origin_ref` | `str \| NoneType` | `no` | `—` | — |
+| `period_start` | `int` | `yes` | `—` | — |
+| `period_unit` | `str` | `yes` | `—` | — |
+| `policy_id` | `str` | `yes` | `—` | — |
+| `population_ref` | `str \| NoneType` | `no` | `—` | — |
+| `resource_ref` | `str \| NoneType` | `no` | `—` | — |
+| `source_ref` | `str \| NoneType` | `no` | `—` | — |
+
+### `polisyos.ir.loading.portfolio.PortfolioResourceDimension` { #polisyos-ir-loading-portfolio-portfolioresourcedimension }
+
+- Kind: `pydantic_model`
+- Public status: `package_facade`
+- Current version: `—`
+- Exported from: `polisyos.ir.loading:PortfolioResourceDimension`
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: —
+- Summary: Dimension and, for money, its currency and nominal year.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `currency` | `str \| NoneType` | `no` | `—` | — |
+| `kind` | `Literal[quantity, money]` | `yes` | `—` | — |
+| `nominal_year` | `int \| NoneType` | `no` | `—` | — |
+| `unit` | `str` | `yes` | `—` | — |
+
+### `polisyos.ir.loading.portfolio.PortfolioResourcePlan` { #polisyos-ir-loading-portfolio-portfolioresourceplan }
+
+- Kind: `pydantic_model`
+- Public status: `package_facade`
+- Current version: `—`
+- Exported from: `polisyos.ir.loading:PortfolioResourcePlan`
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: `polisyos.ir.loading.portfolio.PortfolioResourceDemand`, `polisyos.ir.loading.portfolio.PortfolioResourcePool`
+- Summary: Candidate resource schedule with its declared policy coverage.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `covered_policy_ids` | `list[str]` | `yes` | `—` | — |
+| `demands` | `list[polisyos.ir.loading.portfolio.PortfolioResourceDemand]` | `yes` | `—` | `polisyos.ir.loading.portfolio.PortfolioResourceDemand` |
+| `pools` | `list[polisyos.ir.loading.portfolio.PortfolioResourcePool]` | `yes` | `—` | `polisyos.ir.loading.portfolio.PortfolioResourcePool` |
+
+### `polisyos.ir.loading.portfolio.PortfolioResourcePool` { #polisyos-ir-loading-portfolio-portfolioresourcepool }
+
+- Kind: `pydantic_model`
+- Public status: `package_facade`
+- Current version: `—`
+- Exported from: `polisyos.ir.loading:PortfolioResourcePool`
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: `polisyos.ir.loading.portfolio.PortfolioResourceCapacity`, `polisyos.ir.loading.portfolio.PortfolioResourceDimension`
+- Summary: Scenario capacity for one explicitly identified institutional resource.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `capacities` | `list[polisyos.ir.loading.portfolio.PortfolioResourceCapacity]` | `yes` | `—` | `polisyos.ir.loading.portfolio.PortfolioResourceCapacity` |
+| `dimension` | `polisyos.ir.loading.portfolio.PortfolioResourceDimension` | `yes` | `—` | `polisyos.ir.loading.portfolio.PortfolioResourceDimension` |
+| `owner_ref` | `str` | `yes` | `—` | — |
+| `period_origin_ref` | `str \| NoneType` | `no` | `—` | — |
+| `period_unit` | `str` | `yes` | `—` | — |
+| `resource_kind` | `Literal[renewable, stock]` | `yes` | `—` | — |
+| `resource_ref` | `str` | `yes` | `—` | — |
+| `source_ref` | `str \| NoneType` | `no` | `—` | — |
 
 ## Model_Layer
 
@@ -34875,6 +35306,22 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `meta` | `polisyos.ir.registry.registry_fragments.RegistryFragmentMeta` | `yes` | `—` | `polisyos.ir.registry.registry_fragments.RegistryFragmentMeta` |
 | `payload` | `polisyos.ir.kernel.constraints.ConstraintRegistry` | `yes` | `—` | `polisyos.ir.kernel.constraints.ConstraintRegistry` |
 
+### `polisyos.ir.registry.registry_fragments.ExactRational` { #polisyos-ir-registry-registry-fragments-exactrational }
+
+- Kind: `pydantic_model`
+- Public status: `internal`
+- Current version: `—`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: —
+- Summary: Reduced rational used for auditable geography weights and measures.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `denominator` | `int` | `yes` | `—` | — |
+| `numerator` | `int` | `yes` | `—` | — |
+
 ### `polisyos.ir.registry.registry_fragments.GeoAreaSpec` { #polisyos-ir-registry-registry-fragments-geoareaspec }
 
 - Kind: `pydantic_model`
@@ -34888,10 +35335,58 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 
 | Field | Type | Required | Default | IR refs |
 | ----- | ---- | -------- | ------- | ------- |
+| `edition_id` | `str \| NoneType` | `no` | `—` | — |
 | `geo_id` | `str` | `yes` | `—` | — |
 | `kind` | `str \| NoneType` | `no` | `—` | — |
 | `name` | `str \| NoneType` | `no` | `—` | — |
 | `notes` | `list[str]` | `no` | `—` | — |
+
+### `polisyos.ir.registry.registry_fragments.GeoEditionCrosswalkCell` { #polisyos-ir-registry-registry-fragments-geoeditioncrosswalkcell }
+
+- Kind: `pydantic_model`
+- Public status: `internal`
+- Current version: `—`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: `polisyos.ir.registry.registry_fragments.ExactRational`
+- Summary: One explicitly evidenced target cell in a versioned territory split.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `amount_weight` | `polisyos.ir.registry.registry_fragments.ExactRational` | `yes` | `—` | `polisyos.ir.registry.registry_fragments.ExactRational` |
+| `amount_weight_uncertainty` | `polisyos.ir.registry.registry_fragments.ExactRational` | `yes` | `—` | `polisyos.ir.registry.registry_fragments.ExactRational` |
+| `denominator_weight` | `polisyos.ir.registry.registry_fragments.ExactRational` | `yes` | `—` | `polisyos.ir.registry.registry_fragments.ExactRational` |
+| `denominator_weight_uncertainty` | `polisyos.ir.registry.registry_fragments.ExactRational` | `yes` | `—` | `polisyos.ir.registry.registry_fragments.ExactRational` |
+| `target_geo_id` | `str` | `yes` | `—` | — |
+
+### `polisyos.ir.registry.registry_fragments.GeoEditionTransition` { #polisyos-ir-registry-registry-fragments-geoeditiontransition }
+
+- Kind: `pydantic_model`
+- Public status: `internal`
+- Current version: `—`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: `polisyos.ir.registry.registry_fragments.GeoEditionCrosswalkCell`
+- Summary: A verified crosswalk for one source territory and two named editions.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `basis_evidence_ref` | `str` | `yes` | `—` | — |
+| `basis_evidence_sha256` | `str` | `yes` | `—` | — |
+| `cells` | `tuple[polisyos.ir.registry.registry_fragments.GeoEditionCrosswalkCell]` | `yes` | `—` | `polisyos.ir.registry.registry_fragments.GeoEditionCrosswalkCell` |
+| `effective_from` | `date` | `yes` | `—` | — |
+| `effective_through` | `date` | `yes` | `—` | — |
+| `source_edition_id` | `str` | `yes` | `—` | — |
+| `source_geo_id` | `str` | `yes` | `—` | — |
+| `target_edition_id` | `str` | `yes` | `—` | — |
+| `transition_id` | `str` | `yes` | `—` | — |
+| `verification_classification` | `Literal[recomputed, independently_reconciled, consumer_asserted, institutionally_supplied, not_established]` | `yes` | `—` | — |
+| `verification_ref` | `str \| NoneType` | `no` | `—` | — |
+| `verification_sha256` | `str \| NoneType` | `no` | `—` | — |
+| `verifier_code_sha256` | `str \| NoneType` | `no` | `—` | — |
+| `verifier_id` | `str \| NoneType` | `no` | `—` | — |
 
 ### `polisyos.ir.registry.registry_fragments.GeoFragment` { #polisyos-ir-registry-registry-fragments-geofragment }
 
@@ -34910,6 +35405,25 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `meta` | `polisyos.ir.registry.registry_fragments.RegistryFragmentMeta` | `yes` | `—` | `polisyos.ir.registry.registry_fragments.RegistryFragmentMeta` |
 | `payload` | `polisyos.ir.registry.registry_fragments.GeoRegistry` | `yes` | `—` | `polisyos.ir.registry.registry_fragments.GeoRegistry` |
 
+### `polisyos.ir.registry.registry_fragments.GeoPartitionAllocation` { #polisyos-ir-registry-registry-fragments-geopartitionallocation }
+
+- Kind: `pydantic_model`
+- Public status: `internal`
+- Current version: `—`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: `polisyos.ir.registry.registry_fragments.ExactRational`
+- Summary: Exact target allocation with its crosswalk uncertainty interval.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `amount` | `polisyos.ir.registry.registry_fragments.ExactRational` | `yes` | `—` | `polisyos.ir.registry.registry_fragments.ExactRational` |
+| `amount_lower` | `polisyos.ir.registry.registry_fragments.ExactRational` | `yes` | `—` | `polisyos.ir.registry.registry_fragments.ExactRational` |
+| `amount_upper` | `polisyos.ir.registry.registry_fragments.ExactRational` | `yes` | `—` | `polisyos.ir.registry.registry_fragments.ExactRational` |
+| `denominator` | `polisyos.ir.registry.registry_fragments.ExactRational` | `yes` | `—` | `polisyos.ir.registry.registry_fragments.ExactRational` |
+| `target_geo_id` | `str` | `yes` | `—` | — |
+
 ### `polisyos.ir.registry.registry_fragments.GeoRegistry` { #polisyos-ir-registry-registry-fragments-georegistry }
 
 - Kind: `pydantic_model`
@@ -34918,7 +35432,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 - Exported from: —
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
-- References: `polisyos.ir.registry.registry_fragments.GeoAreaSpec`
+- References: `polisyos.ir.registry.registry_fragments.GeoAreaSpec`, `polisyos.ir.registry.registry_fragments.GeoEditionTransition`
 - Summary: Geo registry implementation.
 
 | Field | Type | Required | Default | IR refs |
@@ -34926,6 +35440,42 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `areas` | `dict[str, polisyos.ir.registry.registry_fragments.GeoAreaSpec]` | `no` | `—` | `polisyos.ir.registry.registry_fragments.GeoAreaSpec` |
 | `notes` | `list[str]` | `no` | `—` | — |
 | `schema_version` | `str` | `no` | `'1.0'` | — |
+| `transitions` | `dict[str, polisyos.ir.registry.registry_fragments.GeoEditionTransition]` | `no` | `—` | `polisyos.ir.registry.registry_fragments.GeoEditionTransition` |
+
+### `polisyos.ir.registry.registry_fragments.GeoTransitionReconciliation` { #polisyos-ir-registry-registry-fragments-geotransitionreconciliation }
+
+- Kind: `pydantic_model`
+- Public status: `internal`
+- Current version: `—`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: `polisyos.ir.registry.registry_fragments.ExactRational`, `polisyos.ir.registry.registry_fragments.GeoPartitionAllocation`
+- Summary: Numerical reconciliation that remains candidate evidence.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `allocations` | `tuple[polisyos.ir.registry.registry_fragments.GeoPartitionAllocation]` | `no` | `()` | `polisyos.ir.registry.registry_fragments.GeoPartitionAllocation` |
+| `as_of` | `date \| NoneType` | `no` | `—` | — |
+| `authority_status` | `Literal[candidate]` | `no` | `'candidate'` | — |
+| `evidence_ref` | `str \| NoneType` | `no` | `—` | — |
+| `evidence_sha256` | `str \| NoneType` | `no` | `—` | — |
+| `limitation` | `str \| NoneType` | `no` | `—` | — |
+| `source_amount` | `polisyos.ir.registry.registry_fragments.ExactRational \| NoneType` | `no` | `—` | `polisyos.ir.registry.registry_fragments.ExactRational` |
+| `source_denominator` | `polisyos.ir.registry.registry_fragments.ExactRational \| NoneType` | `no` | `—` | `polisyos.ir.registry.registry_fragments.ExactRational` |
+| `source_edition_id` | `str \| NoneType` | `no` | `—` | — |
+| `source_geo_id` | `str \| NoneType` | `no` | `—` | — |
+| `source_share` | `polisyos.ir.registry.registry_fragments.ExactRational \| NoneType` | `no` | `—` | `polisyos.ir.registry.registry_fragments.ExactRational` |
+| `status` | `Literal[recomputed, limited, unavailable]` | `yes` | `—` | — |
+| `target_edition_id` | `str \| NoneType` | `no` | `—` | — |
+| `transition_digest` | `str \| NoneType` | `no` | `—` | — |
+| `transition_id` | `str` | `yes` | `—` | — |
+| `verification_classification` | `Literal[recomputed, independently_reconciled] \| NoneType` | `no` | `—` | — |
+| `verification_ref` | `str \| NoneType` | `no` | `—` | — |
+| `verification_sha256` | `str \| NoneType` | `no` | `—` | — |
+| `weighted_share` | `polisyos.ir.registry.registry_fragments.ExactRational \| NoneType` | `no` | `—` | `polisyos.ir.registry.registry_fragments.ExactRational` |
+| `weighted_share_lower` | `polisyos.ir.registry.registry_fragments.ExactRational \| NoneType` | `no` | `—` | `polisyos.ir.registry.registry_fragments.ExactRational` |
+| `weighted_share_upper` | `polisyos.ir.registry.registry_fragments.ExactRational \| NoneType` | `no` | `—` | `polisyos.ir.registry.registry_fragments.ExactRational` |
 
 ### `polisyos.ir.registry.registry_fragments.MechanismsFragment` { #polisyos-ir-registry-registry-fragments-mechanismsfragment }
 

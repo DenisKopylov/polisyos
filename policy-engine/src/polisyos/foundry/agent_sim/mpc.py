@@ -580,7 +580,7 @@ def _single_draw_scalar_output(
     import numpy as np
 
     from polisyos.core.artifacts import validate_core_model_json_artifact
-    from polisyos.core.contracts.foundry import MethodOutputPayload, MethodOutputPayloadV11
+    from polisyos.core.contracts import MethodOutputPayload, MethodOutputPayloadV11
 
     manifest = store.get_manifest(output_ref)
     if manifest.artifact_schema.version == "1.1":

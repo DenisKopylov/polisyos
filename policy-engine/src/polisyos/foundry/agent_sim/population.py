@@ -588,12 +588,12 @@ def sync_graph_with_population(
         in_degrees = jnp.bincount(
             edges.receivers,
             weights=active_weights,
-            length=edges.n_nodes,
+            length=new_active.shape[0],
         )
         out_degrees = jnp.bincount(
             edges.senders,
             weights=active_weights,
-            length=edges.n_nodes,
+            length=new_active.shape[0],
         )
         return graph.replace(
             edges=edges,
@@ -608,7 +608,10 @@ def sync_graph_with_population(
     def _add_edges(g: GraphState) -> GraphState:
         edges_local = g.edges
         free_mask = ~edges_local.active
-        max_edges = edges_local.max_edges
+        # Shape dimensions must stay static when this update is traced under
+        # ``lax.cond``. The dataclass capacity field becomes a tracer there.
+        max_edges = edges_local.senders.shape[0]
+        n_nodes = new_active.shape[0]
         max_new_edges = jnp.minimum(
             jnp.array(config.max_new_edges, dtype=jnp.int32),
             jnp.sum(free_mask.astype(jnp.int32)),
@@ -622,7 +625,7 @@ def sync_graph_with_population(
         birth_weights = birth_weights / jnp.maximum(jnp.sum(birth_weights), 1.0)
         sender_random = jax.random.choice(
             key_senders,
-            edges_local.n_nodes,
+            n_nodes,
             shape=(max_edges,),
             replace=True,
             p=birth_weights,
@@ -632,7 +635,7 @@ def sync_graph_with_population(
         active_weights = active_weights / jnp.maximum(jnp.sum(active_weights), 1.0)
         receiver_random = jax.random.choice(
             key_receivers,
-            edges_local.n_nodes,
+            n_nodes,
             shape=(max_edges,),
             replace=True,
             p=active_weights,
@@ -647,10 +650,10 @@ def sync_graph_with_population(
         sender_candidates = sender_random
 
         if use_parent_edges:
-            parent_slots_safe = jnp.clip(parent_slots, 0, edges_local.n_nodes - 1)
+            parent_slots_safe = jnp.clip(parent_slots, 0, n_nodes - 1)
             birth_samples = jax.random.choice(
                 key_births,
-                edges_local.n_nodes,
+                n_nodes,
                 shape=(max_edges,),
                 replace=True,
                 p=birth_weights,
@@ -669,7 +672,7 @@ def sync_graph_with_population(
         receiver_candidates = jnp.where(use_parent_mask, parent_candidates, receiver_random)
         receiver_candidates = jnp.where(
             receiver_candidates == sender_candidates,
-            (receiver_candidates + 1) % edges_local.n_nodes,
+            (receiver_candidates + 1) % n_nodes,
             receiver_candidates,
         )
 
@@ -718,12 +721,12 @@ def sync_graph_with_population(
         in_degrees = jnp.bincount(
             edges_updated.receivers,
             weights=active_weights,
-            length=edges_updated.n_nodes,
+            length=n_nodes,
         )
         out_degrees = jnp.bincount(
             edges_updated.senders,
             weights=active_weights,
-            length=edges_updated.n_nodes,
+            length=n_nodes,
         )
         return g.replace(
             edges=edges_updated,

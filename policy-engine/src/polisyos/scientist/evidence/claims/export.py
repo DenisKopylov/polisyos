@@ -275,6 +275,7 @@ def _format_resolved_claim_ledger(
     audience: ClaimExportAudience | str,
     pending_projection: ClaimBridgePendingProjection,
     unresolved_sources: frozenset[str] = frozenset(),
+    withheld_source_claims: frozenset[str] = frozenset(),
 ) -> ClaimLedgerExport:
     """Format owner-resolved bytes while composing any durable pending freeze."""
 
@@ -299,6 +300,7 @@ def _format_resolved_claim_ledger(
     omitted: list[str] = []
     for claim in _claims_for_release(ledger):
         unavailable = claim.claim_id in unresolved_sources
+        source_rights_withheld = claim.claim_id in withheld_source_claims
         if unavailable:
             # This projection can only narrow the original release. Lifecycle
             # and pending freezes below retain their own, stronger explanations.
@@ -333,6 +335,9 @@ def _format_resolved_claim_ledger(
                 if pending_projection.unresolved_mapping
                 else "claim_bridge_pending"
             )
+        if source_rights_withheld:
+            visible = False
+            reason = "claim_source_rights_unavailable"
         if not visible:
             omitted.append(claim.claim_id)
         exported_claims.append(_export_claim(claim, visible=visible, omission_reason=reason))
@@ -366,6 +371,15 @@ def _format_resolved_claim_ledger(
     )
     pending = bool(active_pending_refs or pending_batch_refs)
     denominator_established = pending_projection.completed_batch_denominator_established
+    lifecycle_event_exported = (
+        isinstance(ledger, AppendOnlyClaimLedger)
+        and resolved_audience is not ClaimExportAudience.PUBLIC
+    )
+    lifecycle_events = (
+        [event.model_dump(mode="json") for event in ledger.events]
+        if lifecycle_event_exported and isinstance(ledger, AppendOnlyClaimLedger)
+        else []
+    )
     metadata = {
         "blocked_claims_visible": resolved_audience
         in {ClaimExportAudience.REVIEWER, ClaimExportAudience.EXPERT, ClaimExportAudience.MACHINE},
@@ -388,15 +402,21 @@ def _format_resolved_claim_ledger(
         "lifecycle_limitation_by_claim": {
             claim_id: lifecycle_limited[claim_id].value for claim_id in sorted(lifecycle_limited)
         },
-        "lifecycle_events": (
-            [event.model_dump(mode="json") for event in ledger.events]
-            if isinstance(ledger, AppendOnlyClaimLedger)
-            and resolved_audience is not ClaimExportAudience.PUBLIC
-            else []
-        ),
+        "lifecycle_events": lifecycle_events,
+        "lifecycle_event_export": {
+            "status": (
+                "complete" if lifecycle_event_exported else "not_exported_by_audience_policy"
+            ),
+            "event_count": len(lifecycle_events) if lifecycle_event_exported else None,
+            "complete": lifecycle_event_exported,
+        },
     }
     if isinstance(ledger, AppendOnlyClaimLedger):
-        metadata["retention_window"] = _retention_window_for_export(ledger)
+        metadata["retention_window"] = (
+            _retention_window_for_export(ledger)
+            if lifecycle_event_exported
+            else {"status": "not_exported_by_audience_policy"}
+        )
     comparison_records = (
         [record.model_dump(mode="json") for record in _comparison_records(ledger)]
         if resolved_audience

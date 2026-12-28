@@ -23,6 +23,17 @@ _MODULE_SYMBOLS: dict[str, tuple[str, ...]] = {
     ),
     ".backtest": ("BacktestReportRef",),
     ".feedback": ("DecisionMonitoringContract", "MonitoringVerdict"),
+    ".cursor": ("StreamCheckpoint",),
+    ".resource_policy": (
+        "ARTIFACT_PREVIEW_MAX_BYTES",
+        "EFFECTIVE_INDEPENDENCE_PAIR_DETAILS",
+        "MAX_NL_ITERATIONS",
+        "MAX_PARALLEL_MODELS",
+        "ResolvedLimit",
+        "next_window",
+        "resolve_limit",
+        "verify_limit",
+    ),
     ".bounded_liveness": (
         "BOUNDED_LIVENESS_CONFIG_SCHEMA_VERSION",
         "BoundedLivenessConfig",
@@ -1379,6 +1390,7 @@ if TYPE_CHECKING:
         NoCallReason,
         ProducerCallState,
     )
+    from .cursor import StreamCheckpoint as StreamCheckpoint
     from .decision_validity import (
         DecisionBasisSection,
         DecisionDependencyEvent,
@@ -1753,6 +1765,30 @@ if TYPE_CHECKING:
         ProvenanceEntity,
         RelationType,
     )
+    from .resource_policy import (
+        ARTIFACT_PREVIEW_MAX_BYTES as ARTIFACT_PREVIEW_MAX_BYTES,
+    )
+    from .resource_policy import (
+        EFFECTIVE_INDEPENDENCE_PAIR_DETAILS as EFFECTIVE_INDEPENDENCE_PAIR_DETAILS,
+    )
+    from .resource_policy import (
+        MAX_NL_ITERATIONS as MAX_NL_ITERATIONS,
+    )
+    from .resource_policy import (
+        MAX_PARALLEL_MODELS as MAX_PARALLEL_MODELS,
+    )
+    from .resource_policy import (
+        ResolvedLimit as ResolvedLimit,
+    )
+    from .resource_policy import (
+        next_window as next_window,
+    )
+    from .resource_policy import (
+        resolve_limit as resolve_limit,
+    )
+    from .resource_policy import (
+        verify_limit as verify_limit,
+    )
     from .runtime import (
         N6_TERMINAL_STOP_PROJECTIONS,
         AgentPipelineAttempt,
@@ -2088,6 +2124,15 @@ _LAZY_IMPORTS.update(
 )
 
 __all__ = [
+    "ARTIFACT_PREVIEW_MAX_BYTES",
+    "EFFECTIVE_INDEPENDENCE_PAIR_DETAILS",
+    "MAX_NL_ITERATIONS",
+    "MAX_PARALLEL_MODELS",
+    "ResolvedLimit",
+    "next_window",
+    "resolve_limit",
+    "verify_limit",
+    "StreamCheckpoint",
     "MIGRATION_RECEIPT_KIND",
     "MIGRATION_RECEIPT_SCHEMA",
     "MigrationEnvironment",

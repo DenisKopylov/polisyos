@@ -159,21 +159,26 @@ def _append_only_audit_summary(ledger: AppendOnlyClaimLedger) -> dict[str, Any]:
 
 
 def _retention_window_for_export(ledger: AppendOnlyClaimLedger) -> dict[str, Any]:
-    """Return the bounded-retention export window without mutating the ledger."""
+    """Describe the bounded retention window without copying its full omission set."""
 
     max_events = ledger.retention_policy.get("max_events")
-    if not isinstance(max_events, int) or max_events < 1:
-        return {
-            "retention_applied": False,
-            "included_event_ids": [event.event_id for event in ledger.events],
-            "omitted_event_ids": [],
-        }
-    included = ledger.events[-max_events:]
-    omitted = ledger.events[: max(0, len(ledger.events) - max_events)]
+    if type(max_events) is not int or max_events < 1:
+        max_events = None
+    included = ledger.events[-max_events:] if max_events is not None else ledger.events
+    omitted = ledger.events[: max(0, len(ledger.events) - max_events)] if max_events else []
+    omitted_sample = omitted[:2]
+    if len(omitted) > 4:
+        omitted_sample.extend(omitted[-2:])
+    elif len(omitted) > 2:
+        omitted_sample.extend(omitted[2:])
     return {
         "retention_applied": len(omitted) > 0,
+        "max_events": max_events,
+        "included_event_count": len(included),
         "included_event_ids": [event.event_id for event in included],
-        "omitted_event_ids": [event.event_id for event in omitted],
+        "omitted_event_count": len(omitted),
+        "omitted_event_ids_sample": [event.event_id for event in omitted_sample],
+        "omitted_event_ids_sample_complete": len(omitted_sample) == len(omitted),
     }
 
 

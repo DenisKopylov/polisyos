@@ -216,5 +216,9 @@ def test_retention_window_is_bounded_without_mutating_ledger() -> None:
     window = _retention_window_for_export(append_only)
 
     assert window["retention_applied"] is True
+    assert window["max_events"] == 1
+    assert window["included_event_count"] == 1
     assert window["included_event_ids"] == ["event_reviewed"]
-    assert window["omitted_event_ids"] == [append_only.events[0].event_id]
+    assert window["omitted_event_count"] == 1
+    assert window["omitted_event_ids_sample"] == [append_only.events[0].event_id]
+    assert window["omitted_event_ids_sample_complete"] is True

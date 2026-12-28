@@ -261,6 +261,9 @@ _RENDER_COPY: dict[str, dict[str, str]] = {
         ),
         "external_signature": "Офіційне підписання та затвердження відбуваються поза PolicyOS.",
         "source_refs": "Використані джерела/артефакти",
+        "source_refs_coverage": (
+            "Показано {shown} із {total} посилань на джерела; повний перелік збережено в документі."
+        ),
         "preamble_postanova": (
             "Кабінет Міністрів України пропонує розглянути матеріали запуску {run_id}."
         ),
@@ -338,6 +341,10 @@ _RENDER_COPY: dict[str, dict[str, str]] = {
         ),
         "external_signature": "Official signing and approval take place outside PolicyOS.",
         "source_refs": "Sources/artifacts used",
+        "source_refs_coverage": (
+            "{shown} of {total} source references shown; the complete list "
+            "is preserved in the document."
+        ),
         "preamble_postanova": (
             "The Cabinet of Ministers of Ukraine is invited to review the materials "
             "for run {run_id}."
@@ -1122,7 +1129,7 @@ def _build_main_blocks(
             title=copy["legal_basis"],
             items=_legal_basis_items(payload, language=language),
             epistemic_origin="imported",
-            provenance=_source_refs(payload),
+            provenance=_source_refs(payload, language=language),
             raw_source_refs=_raw_refs(payload),
         ),
         BureaucraticBlock(
@@ -1223,7 +1230,8 @@ def _build_annexes(
                 number=copy["annex_3"],
                 items=_raw_refs(payload) or [packet_id],
                 epistemic_origin="imported",
-                provenance=_source_refs(payload) or _artifact_provenance(packet_id, manifest),
+                provenance=_source_refs(payload, language=language)
+                or _artifact_provenance(packet_id, manifest),
                 raw_source_refs=_raw_refs(payload) or [packet_id],
             )
         )
@@ -1621,9 +1629,21 @@ def _artifact_provenance(
     ]
 
 
-def _source_refs(payload: dict[str, Any]) -> list[LineageCompactSummaryItem]:
+def _source_refs(
+    payload: dict[str, Any], *, language: str = "en"
+) -> list[LineageCompactSummaryItem]:
     refs = _raw_refs(payload)
-    return [LineageCompactSummaryItem(kind="source", label=ref) for ref in refs[:8]]
+    visible = [LineageCompactSummaryItem(kind="source", label=ref) for ref in refs[:8]]
+    if len(refs) > 8:
+        copy = _RENDER_COPY[_presentation_language(language)]
+        visible.append(
+            LineageCompactSummaryItem(
+                kind="result",
+                id="source-reference-coverage",
+                label=copy["source_refs_coverage"].format(shown=len(visible), total=len(refs)),
+            )
+        )
+    return visible
 
 
 def _raw_refs(payload: dict[str, Any]) -> list[str]:
@@ -1651,6 +1671,8 @@ def _legal_basis_items(payload: dict[str, Any], *, language: str) -> list[str]:
     ]
     if refs:
         items.append(f"{copy['source_refs']}: {', '.join(refs[:5])}.")
+        if len(refs) > 5:
+            items.append(copy["source_refs_coverage"].format(shown=5, total=len(refs)))
     return items
 
 

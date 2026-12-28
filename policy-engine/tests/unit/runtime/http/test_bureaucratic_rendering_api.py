@@ -29,6 +29,35 @@ from polisyos.runtime.http.services import bureaucratic_rendering
 from polisyos.runtime.http.services.bureaucratic_docx import render_editable_policy_draft_docx
 
 
+def test_bureaucratic_source_summaries_report_omitted_references(tmp_path) -> None:
+    store = FileSystemCAS(tmp_path)
+    packet = store.put_json(
+        {
+            "run_id": "many-source-refs",
+            "inputs": {f"input_{index}": f"artifact-{index}" for index in range(9)},
+        },
+        PutOptions(kind="test.decision_packet", media_type="application/json"),
+        return_selected_profile=True,
+    )
+
+    document = bureaucratic_rendering.BureaucraticRenderingService(store=store).render_document(
+        packet.artifact_id,
+        BureaucraticRenderRequest(
+            genre="expert_vysnovok",
+            language="en",
+            manifest_profile_sha256=packet.manifest_profile_sha256,
+        ),
+    )
+
+    legal_basis = next(block for block in document.blocks if block.id == "legal_basis")
+    assert legal_basis.raw_source_refs == [f"artifact-{index}" for index in range(9)]
+    assert any("5 of 9 source references shown" in item for item in legal_basis.items)
+    assert any(
+        item.id == "source-reference-coverage" and "8 of 9 source references shown" in item.label
+        for item in legal_basis.provenance
+    )
+
+
 def test_bureaucratic_render_returns_draft_ast_with_watermark_and_quantities(
     runtime_api_env,
 ) -> None:

@@ -17,16 +17,14 @@ from pydantic import TypeAdapter
 
 from polisyos.core import artifacts as core_artifacts
 from polisyos.core.contracts import (
+    ARTIFACT_PREVIEW_MAX_BYTES,
+    MAX_NL_ITERATIONS,
+    MAX_PARALLEL_MODELS,
     CapabilityDiscoveryResponse,
     DecisionValidityStatus,
     EpochValidityBatchReceipt,
     EpochValidityBatchResponse,
     EpochValidityBatchTarget,
-)
-from polisyos.core.contracts.resource_policy import (
-    ARTIFACT_PREVIEW_MAX_BYTES,
-    MAX_NL_ITERATIONS,
-    MAX_PARALLEL_MODELS,
 )
 from polisyos.core.contracts.runtime import (
     EngineeringCapabilityAbsenceView,

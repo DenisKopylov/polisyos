@@ -120,7 +120,7 @@ class BirthMechanism(Mechanism):
 
         n_births_raw = jnp.sum(gives_birth.astype(jnp.int32))
         max_births = min(self.max_births_per_step, agents.active.shape[0])
-        n_births = jnp.minimum(n_births_raw, max_births)
+        n_births_requested = jnp.minimum(n_births_raw, max_births)
 
         priority = jnp.where(
             gives_birth,
@@ -128,7 +128,7 @@ class BirthMechanism(Mechanism):
             -1.0,
         )
         _, parent_indices_all = jax.lax.top_k(priority, max_births)
-        valid_mask = jnp.arange(max_births) < n_births
+        valid_mask = jnp.arange(max_births) < n_births_requested
         parent_indices = jnp.where(valid_mask, parent_indices_all, -1)
 
         pad = self.max_births_per_step - max_births
@@ -140,16 +140,19 @@ class BirthMechanism(Mechanism):
             parent_indices=parent_indices,
             rng_key=jax.random.fold_in(key2, 1),
             config=self.config,
-            n_requested=n_births,
+            n_requested=n_births_requested,
             birth_step=state.time_step,
             steps_per_year=self.steps_per_year,
         )
 
+        n_births = new_state.population_manager.total_births - state.population_manager.total_births
         active_count = jnp.maximum(jnp.sum(agents.active), 1.0)
         metrics = {
             "n_births": n_births,
             "birth_rate": n_births / active_count,
             "n_potential_births": n_births_raw,
+            "n_births_requested": n_births_requested,
+            "n_births_deferred": n_births_requested - n_births,
         }
         return new_state, metrics
 
@@ -258,11 +261,11 @@ class MigrationMechanism(Mechanism):
         random_vals = jax.random.uniform(key1, shape=emigration_prob.shape)
         emigrates = random_vals < emigration_prob
 
+        n_emigrants = jnp.sum(emigrates.astype(jnp.int32))
         state_after_emigration = batch_remove_agents(state, emigrates)
-        n_emigrants = jnp.sum(emigrates)
 
-        n_immigrants = (n_active * self.immigration_rate).astype(jnp.int32)
-        n_immigrants = jnp.minimum(n_immigrants, self.max_immigrants_per_step)
+        n_immigrants_potential = (n_active * self.immigration_rate).astype(jnp.int32)
+        n_immigrants = jnp.minimum(n_immigrants_potential, self.max_immigrants_per_step)
 
         parent_indices = jnp.full((self.max_immigrants_per_step,), -1, dtype=jnp.int32)
         immigrant_ages = jax.random.randint(
@@ -272,6 +275,7 @@ class MigrationMechanism(Mechanism):
             maxval=50 * self.steps_per_year,
         )
 
+        n_immigrants_requested = n_immigrants
         state_after_immigration = batch_create_agents(
             state_after_emigration,
             n_new=self.max_immigrants_per_step,
@@ -283,10 +287,17 @@ class MigrationMechanism(Mechanism):
             birth_step=state.time_step,
             steps_per_year=self.steps_per_year,
         )
+        n_immigrants = (
+            state_after_immigration.population_manager.total_births
+            - state_after_emigration.population_manager.total_births
+        )
 
         metrics = {
             "n_emigrants": n_emigrants,
             "n_immigrants": n_immigrants,
+            "n_immigrants_potential": n_immigrants_potential,
+            "n_immigrants_requested": n_immigrants_requested,
+            "n_immigrants_deferred": n_immigrants_requested - n_immigrants,
             "net_migration": n_immigrants - n_emigrants,
             "emigration_rate_actual": n_emigrants / (n_active + 1e-8),
         }

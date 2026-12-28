@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+
+import pytest
 
 from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.scientist.evidence.claims.export import (
@@ -101,6 +103,15 @@ def test_reviewer_and_machine_exports_keep_blocked_and_superseded_claims_visible
     assert "claim_blocked" in public.omitted_claim_ids
     assert reviewer.blocked_claim_ids == ["claim_blocked"]
     assert reviewer.superseded_claim_ids == ["claim_blocked"]
+    assert public.metadata["lifecycle_events"] == []
+    assert public.metadata["lifecycle_event_export"] == {
+        "status": "not_exported_by_audience_policy",
+        "event_count": None,
+        "complete": False,
+    }
+    assert public.metadata["retention_window"] == {
+        "status": "not_exported_by_audience_policy",
+    }
 
 
 def test_unresolved_counterevidence_is_visible_without_weakening_a_block() -> None:
@@ -128,6 +139,7 @@ def test_unresolved_counterevidence_is_visible_without_weakening_a_block() -> No
     )
 
     (reviewer_claim,) = reviewer.claims
+    assert reviewer_claim.visible is True
     assert reviewer_claim.publishability == ClaimPublishability.BLOCKED.value
     assert reviewer_claim.support_status == ClaimSupportStatus.NOT_EVALUABLE.value
     assert reviewer_claim.counterevidence_refs == [counterevidence_ref]
@@ -135,6 +147,32 @@ def test_unresolved_counterevidence_is_visible_without_weakening_a_block() -> No
     (public_claim,) = public.claims
     assert not public_claim.visible
     assert public_claim.counterevidence_refs == []
+
+
+@pytest.mark.parametrize("audience", list(ClaimExportAudience))
+def test_source_rights_withholding_redacts_claim_for_every_audience(
+    audience: ClaimExportAudience,
+) -> None:
+    ledger = AppendOnlyClaimLedger(
+        run_id="run_export",
+        current_claims=[
+            _claim("claim_public", publishability=ClaimPublishability.PUBLISHABLE),
+        ],
+    )
+
+    report = _format_resolved_claim_ledger(
+        ledger,
+        audience=audience,
+        pending_projection=ClaimBridgePendingProjection(
+            completed_batch_denominator_established=True,
+        ),
+        withheld_source_claims=frozenset({"claim_public"}),
+    )
+
+    (claim,) = report.claims
+    assert claim.visible is False
+    assert claim.omission_reason == "claim_source_rights_unavailable"
+    assert claim.text == ""
 
 
 def test_machine_export_includes_bounded_retention_window() -> None:
@@ -176,9 +214,82 @@ def test_machine_export_includes_bounded_retention_window() -> None:
 
     assert machine.metadata["retention_window"] == {
         "retention_applied": True,
+        "max_events": 1,
+        "included_event_count": 1,
         "included_event_ids": ["event_reviewed"],
-        "omitted_event_ids": ["event_created"],
+        "omitted_event_count": 1,
+        "omitted_event_ids_sample": ["event_created"],
+        "omitted_event_ids_sample_complete": True,
     }
+    assert machine.metadata["lifecycle_event_export"] == {
+        "status": "complete",
+        "event_count": 2,
+        "complete": True,
+    }
+    assert [event["event_id"] for event in machine.metadata["lifecycle_events"]] == [
+        "event_created",
+        "event_reviewed",
+    ]
+
+
+@pytest.mark.parametrize("withdrawal_index", [0, 500])
+def test_machine_export_keeps_complete_history_and_bounds_retention_metadata(
+    withdrawal_index: int,
+) -> None:
+    ledger = AppendOnlyClaimLedger(
+        run_id="run_export",
+        current_claims=[
+            _claim("claim_public", publishability=ClaimPublishability.PUBLISHABLE),
+        ],
+        events=[
+            ClaimLifecycleEvent(
+                event_id=("event-late-exception" if index == 500 else f"event-{index:04d}"),
+                claim_id="claim_public",
+                run_id="run_export",
+                action=(
+                    ClaimLifecycleAction.WITHDRAWN
+                    if index == withdrawal_index
+                    else ClaimLifecycleAction.REVIEWED
+                ),
+                occurred_at=datetime(2026, 4, 28, tzinfo=UTC) + timedelta(seconds=index),
+                actor_id="reviewer",
+                reason="Late exception must remain available in complete history.",
+            )
+            for index in range(501)
+        ],
+        retention_policy={"max_events": 500},
+    )
+
+    machine = _format_resolved_claim_ledger(
+        ledger,
+        audience=ClaimExportAudience.MACHINE,
+        pending_projection=ClaimBridgePendingProjection(
+            completed_batch_denominator_established=True,
+        ),
+    )
+
+    window = machine.metadata["retention_window"]
+    assert window["retention_applied"] is True
+    assert window["max_events"] == 500
+    assert window["included_event_count"] == 500
+    assert window["omitted_event_count"] == 1
+    assert window["omitted_event_ids_sample"] == ["event-0000"]
+    assert window["omitted_event_ids_sample_complete"] is True
+    assert window["included_event_ids"][0] == "event-0001"
+    assert window["included_event_ids"][-1] == "event-late-exception"
+    assert machine.metadata["lifecycle_event_export"] == {
+        "status": "complete",
+        "event_count": 501,
+        "complete": True,
+    }
+    exported_events = machine.metadata["lifecycle_events"]
+    assert len(exported_events) == 501
+    assert exported_events[withdrawal_index]["action"] == ClaimLifecycleAction.WITHDRAWN.value
+    assert exported_events[-1]["event_id"] == "event-late-exception"
+    assert [event["event_id"] for event in exported_events] == [
+        *(f"event-{index:04d}" for index in range(500)),
+        "event-late-exception",
+    ]
 
 
 def test_packet_summary_requires_publishable_claims_without_missing_sources() -> None:

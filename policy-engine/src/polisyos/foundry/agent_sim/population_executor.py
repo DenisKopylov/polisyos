@@ -44,6 +44,7 @@ def lifecycle_step(
     fidelity: FidelityLevel,
 ) -> tuple[GlobalState, dict[str, jnp.ndarray], jnp.ndarray]:
     """Run aging, death, birth, migration, and transfer mechanics for one lifecycle tick."""
+    n_active_before = jnp.sum(state.agents.active.astype(jnp.int32))
     keys = jax.random.split(rng_key, 5)
     all_metrics: dict[str, jnp.ndarray] = {}
 
@@ -76,10 +77,20 @@ def lifecycle_step(
         state, metrics = gift_mech.apply(state, keys[3], fidelity)
         all_metrics.update({f"gifts/{k}": v for k, v in metrics.items()})
 
-    all_metrics["population/n_active"] = state.population_manager.n_active
+    n_active = jnp.sum(state.agents.active.astype(jnp.int32))
+    all_metrics["population/n_active"] = n_active
+    all_metrics["population/manager_active_residual"] = state.population_manager.n_active - n_active
     births = all_metrics.get("birth/n_births", jnp.array(0.0))
     deaths = all_metrics.get("death/n_deaths", jnp.array(0.0))
     all_metrics["population/birth_death_ratio"] = births / (deaths + 1e-8)
+    expected_active = (
+        n_active_before
+        - deaths
+        + births
+        + all_metrics.get("migration/n_immigrants", jnp.array(0.0))
+        - all_metrics.get("migration/n_emigrants", jnp.array(0.0))
+    )
+    all_metrics["population/accounting_residual"] = n_active - expected_active
 
     births_mask = state.agents.active & ~active_after_deaths
     return state, all_metrics, births_mask

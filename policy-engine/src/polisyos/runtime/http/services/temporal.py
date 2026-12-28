@@ -693,7 +693,10 @@ class TemporalService:
                 )
             )
         if self._timeline_service is not None:
-            for event in self._timeline_service.build_for_run(run).timeline.events[:200]:
+            # TimelineService owns the complete trace snapshot. Keep every event
+            # point here so a late correction or exclusion cannot disappear from
+            # the temporal capability response merely because the run is long.
+            for event in self._timeline_service.build_for_run(run).timeline.events:
                 timestamp = _normalize_datetime(event.timestamp, field_name="timeline.timestamp")
                 if timestamp is None:
                     continue

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
@@ -54,7 +55,7 @@ def test_temporal_capabilities_expose_supported_surfaces_and_ranges(runtime_api_
     assert observed.status_code == 200, observed.text
     assert timeline.status_code == 200, timeline.text
     details = observed.json()["run"]
-    trace = timeline.json()["timeline"]["events"][:200]
+    trace = timeline.json()["timeline"]["events"]
     observed_timestamps = {
         f"{run_id}:trace:{event['index']}": event["timestamp"]
         for event in trace
@@ -122,6 +123,34 @@ def test_temporal_capabilities_preserve_explicitly_supplied_event_time_roles(
     assert capabilities.default_scope.valid_at == observation
     assert capabilities.default_scope.valid_at != sourced.valid_at
     assert all(surface.nearest_event_points == [sourced] for surface in capabilities.surfaces)
+
+
+def test_temporal_capabilities_include_events_after_the_previous_preview_boundary() -> None:
+    base = datetime(2026, 6, 16, 12, 5, 11, tzinfo=UTC)
+    events = [
+        RunTimelineEvent(
+            index=index,
+            timestamp=base + timedelta(seconds=index),
+            phase="fixture",
+            event="late_evidence" if index == 204 else "node_completed",
+        )
+        for index in range(205)
+    ]
+    timeline_service = SimpleNamespace(
+        build_for_run=lambda _run: SimpleNamespace(timeline=SimpleNamespace(events=events))
+    )
+    run = SimpleNamespace(
+        run_id="long-run",
+        details=SimpleNamespace(started_at=base, finished_at=base + timedelta(seconds=205)),
+    )
+
+    capabilities = TemporalService(timeline_service=timeline_service).build_capabilities(run=run)
+
+    points = {point.id: point for point in capabilities.event_points}
+    assert len(points) == 207  # 205 trace events plus run start and finish
+    assert "long-run:trace:199" in points
+    assert "long-run:trace:200" in points
+    assert points["long-run:trace:204"].kind == "late_evidence"
 
 
 def test_run_temporal_scope_is_echoed_in_supported_surfaces(runtime_api_env) -> None:

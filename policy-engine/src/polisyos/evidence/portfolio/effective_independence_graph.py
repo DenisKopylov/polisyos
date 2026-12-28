@@ -12,6 +12,12 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from polisyos.core.contracts import (
+    EFFECTIVE_INDEPENDENCE_PAIR_DETAILS,
+    ResolvedLimit,
+    resolve_limit,
+)
+
 if TYPE_CHECKING:
     from datetime import datetime
 
@@ -97,6 +103,7 @@ def build_effective_independence_graph(
     pdc_graph_ref: str | None = None,
     evidence_ref: str | None = None,
     runtime_event_ref: str | None = None,
+    requested_pairwise_detail_limit: int | None = None,
 ) -> dict[str, Any]:
     """Build a W8.F effective-independence graph from W4.B evidence lines.
 
@@ -112,6 +119,7 @@ def build_effective_independence_graph(
         pdc_graph_ref: Optional RuntimePolicyDesignCase graph reference.
         evidence_ref: Optional persisted evidence artifact reference.
         runtime_event_ref: Optional runtime event reference.
+        requested_pairwise_detail_limit: Optional narrower cap for explicit pair output.
 
     Returns:
         Validated effective-independence graph payload.
@@ -144,13 +152,20 @@ def build_effective_independence_graph(
             )
             if modes:
                 identity["identity_dimensions"]["shared_failure_modes"] = modes
-    hard_edges = _hard_collapse_edges(identities)
+    pairwise_detail_policy = _resolve_pairwise_detail_policy(
+        requested=requested_pairwise_detail_limit
+    )
+    hard_edges = _hard_collapse_edges(
+        identities,
+        max_pair_details=pairwise_detail_policy["effective"],
+    )
     hard_clusters = _hard_collapse_clusters(identities, hard_edges)
     graded = _graded_calculus(
         identities,
         hard_edges=hard_edges,
         feature_flags=feature_flags,
         governed_config=graded_independence_config,
+        pairwise_detail_policy=pairwise_detail_policy,
     )
     review = _shared_failure_review(identities)
     mass_report = _mass_report(
@@ -159,6 +174,8 @@ def build_effective_independence_graph(
         hard_clusters=hard_clusters,
         pairwise_dependencies=graded["pairwise_dependencies"],
         graded_enabled=bool(graded["enabled"]),
+        max_pair_details=pairwise_detail_policy["effective"],
+        include_pair_coverage=True,
     )
     scarcity_path = _scarcity_path(
         rare_domain_context,
@@ -297,7 +314,19 @@ def validate_effective_independence_graph_record(record: Mapping[str, Any]) -> d
             "Hard effective line count must equal hard collapse cluster count.",
             "hard_collapse_clusters",
         )
-    hard_edges = _hard_collapse_edges(identities)
+    pairwise_detail_policy: dict[str, Any] | None
+    encoded_pairwise_detail_policy = normalized["graded_calculus"].get("pairwise_detail_policy")
+    if encoded_pairwise_detail_policy is None:
+        # Read existing v1 artifacts under their original full-pair semantics.
+        pairwise_detail_policy = None
+    else:
+        pairwise_detail_policy = _validated_pairwise_detail_policy(encoded_pairwise_detail_policy)
+    hard_edges = _hard_collapse_edges(
+        identities,
+        max_pair_details=(
+            pairwise_detail_policy["effective"] if pairwise_detail_policy is not None else None
+        ),
+    )
     expected_clusters = _hard_collapse_clusters(identities, hard_edges)
     if clusters != expected_clusters:
         raise EffectiveIndependenceGraphError(
@@ -317,6 +346,7 @@ def validate_effective_independence_graph_record(record: Mapping[str, Any]) -> d
             GRADED_INDEPENDENCE_FEATURE_FLAG: bool(normalized["graded_calculus"].get("enabled"))
         },
         governed_config=normalized["graded_calculus"].get("governed_config"),
+        pairwise_detail_policy=pairwise_detail_policy,
     )
     for key, expected_value in expected_graded.items():
         if normalized["graded_calculus"].get(key) != expected_value:
@@ -340,6 +370,10 @@ def validate_effective_independence_graph_record(record: Mapping[str, Any]) -> d
         hard_clusters=clusters,
         pairwise_dependencies=expected_graded["pairwise_dependencies"],
         graded_enabled=bool(expected_graded["enabled"]),
+        max_pair_details=(
+            pairwise_detail_policy["effective"] if pairwise_detail_policy is not None else None
+        ),
+        include_pair_coverage=pairwise_detail_policy is not None,
     )
     scarcity_status = str(normalized["scarcity_path"]["status"])
     if (
@@ -393,7 +427,10 @@ def annotate_pdc_graph_with_effective_independence(
             "graded_effective_counterevidence_mass"
         ],
         "independence_status": graph["mass_report"]["independence_status"],
-        "unestablished_pair_count": len(graph["mass_report"]["unestablished_pair_ids"]),
+        "unestablished_pair_count": graph["mass_report"].get(
+            "unestablished_pair_count",
+            len(graph["mass_report"]["unestablished_pair_ids"]),
+        ),
         "authority_posture": graph["graded_calculus"]["authority_posture"],
         "scarcity_status": graph["scarcity_path"]["status"],
         "raw_count_authority": graph["mass_report"]["raw_count_authority"],
@@ -458,7 +495,7 @@ def _shared_failure_review(identities: Sequence[Mapping[str, Any]]) -> dict[str,
                 groups.setdefault((claim_id, row["polarity"], mode), set()).add(row["line_id"])
     if not groups:
         return None
-    return {
+    report = {
         "schema_version": "policyos.evidence.shared_failure_review.v1",
         "overlaps": [
             {"claim_id": claim, "polarity": polarity, "failure_mode": mode, "line_ids": sorted(ids)}
@@ -466,6 +503,7 @@ def _shared_failure_review(identities: Sequence[Mapping[str, Any]]) -> dict[str,
             if len(ids) > 1
         ],
     }
+    return report
 
 
 def _line_identity(line: Mapping[str, Any], *, ordinal: int) -> dict[str, Any]:
@@ -636,7 +674,7 @@ def _line_identity(line: Mapping[str, Any], *, ordinal: int) -> dict[str, Any]:
     }
     for dimension in EVIDENCE_LINE_IDENTITY_DIMENSIONS:
         dimensions.setdefault(dimension, ())
-    return {
+    report = {
         "line_id": line_id,
         "ordinal": ordinal,
         "claim_ids": list(_as_tuple(dimensions["claim_ids"])),
@@ -647,6 +685,7 @@ def _line_identity(line: Mapping[str, Any], *, ordinal: int) -> dict[str, Any]:
         "evidence_ref": _text(line.get("evidence_ref")),
         "runtime_event_ref": _text(line.get("runtime_event_ref")),
     }
+    return report
 
 
 def _validate_evidence_line_identities(value: object, *, raw_count: int) -> list[dict[str, Any]]:
@@ -864,7 +903,71 @@ def _validate_portfolio_binding(
         )
 
 
-def _hard_collapse_edges(identities: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+def _resolve_pairwise_detail_policy(*, requested: int | None) -> dict[str, Any]:
+    """Resolve the local evidence consumer's exact pair-detail budget."""
+
+    try:
+        return resolve_limit(
+            operation="effective_independence_projection",
+            unit="pairs",
+            constraints={
+                "evidence_portfolio_default": EFFECTIVE_INDEPENDENCE_PAIR_DETAILS,
+            },
+            requested=requested,
+        ).model_dump(mode="json")
+    except ValueError as exc:
+        raise EffectiveIndependenceGraphError(
+            "policy_design_effective_independence_pair_budget_invalid",
+            "Pairwise evidence detail budget is invalid.",
+            "requested_pairwise_detail_limit",
+        ) from exc
+
+
+def _validated_pairwise_detail_policy(value: object) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        raise EffectiveIndependenceGraphError(
+            "policy_design_effective_independence_pair_budget_missing",
+            "Pairwise detail budget must be a resolved typed limit.",
+            "graded_calculus.pairwise_detail_policy",
+        )
+    try:
+        payload = dict(value)
+        payload["constraints"] = tuple((str(row[0]), row[1]) for row in payload["constraints"])
+        payload["limiting_sources"] = tuple(payload["limiting_sources"])
+        resolved = ResolvedLimit.model_validate(payload)
+    except (TypeError, ValueError, KeyError, IndexError) as exc:
+        raise EffectiveIndependenceGraphError(
+            "policy_design_effective_independence_pair_budget_invalid",
+            "Pairwise detail budget cannot be replayed.",
+            "graded_calculus.pairwise_detail_policy",
+        ) from exc
+    if resolved.operation != "effective_independence_projection" or resolved.unit != "pairs":
+        raise EffectiveIndependenceGraphError(
+            "policy_design_effective_independence_pair_budget_invalid",
+            "Pairwise detail budget must use the evidence-pair operation and unit.",
+            "graded_calculus.pairwise_detail_policy",
+        )
+    expected = _resolve_pairwise_detail_policy(requested=resolved.requested)
+    if expected != dict(value):
+        raise EffectiveIndependenceGraphError(
+            "policy_design_effective_independence_pair_budget_invalid",
+            "Pairwise detail budget must match the current evidence-pair resource profile.",
+            "graded_calculus.pairwise_detail_policy",
+        )
+    return expected
+
+
+def _hard_collapse_edges(
+    identities: Sequence[Mapping[str, Any]],
+    *,
+    max_pair_details: int | None = EFFECTIVE_INDEPENDENCE_PAIR_DETAILS,
+) -> list[dict[str, Any]]:
+    if (
+        max_pair_details is not None
+        and len(identities) * (len(identities) - 1) // 2 > max_pair_details
+    ):
+        return _indexed_hard_collapse_edges(identities)
+
     edges: list[dict[str, Any]] = []
     for left_index, left in enumerate(identities):
         for right in identities[left_index + 1 :]:
@@ -880,6 +983,104 @@ def _hard_collapse_edges(identities: Sequence[Mapping[str, Any]]) -> list[dict[s
                 }
             )
     return edges
+
+
+def _hard_collapse_group_keys(
+    identity: Mapping[str, Any],
+) -> tuple[tuple[str, ...], ...]:
+    """Build exact shared-provenance index keys for one evidence line."""
+
+    dimensions = _identity_dimensions(identity)
+    strand = _text(dimensions.get("strand")) or ""
+    polarity = _text(identity.get("polarity")) or ""
+    keys: set[tuple[str, ...]] = set()
+
+    for claim_id in _as_tuple(dimensions.get("claim_ids")):
+        context = ("context", claim_id, strand, polarity)
+        for dimension in (
+            "underlying_study",
+            "primary_source",
+            "legal_authority",
+            "controlling_legal_instrument",
+        ):
+            for value in _as_tuple(dimensions.get(dimension)):
+                keys.add((*context, dimension, value))
+
+        snapshots = _as_tuple(dimensions.get("snapshot"))
+        preprocessing = _as_tuple(dimensions.get("preprocessing"))
+        strategies = _as_tuple(dimensions.get("identification_strategy"))
+        for snapshot in snapshots:
+            for prep in preprocessing:
+                for strategy in strategies:
+                    keys.add(
+                        (
+                            *context,
+                            "snapshot_preprocessing_identification",
+                            snapshot,
+                            prep,
+                            strategy,
+                        )
+                    )
+
+        dgps = tuple(
+            value
+            for value in _as_tuple(dimensions.get("simulation_dgp"))
+            if value.lower() not in _EMPTY_SIMULATION_MARKERS
+        )
+        for dgp in dgps:
+            for assumption in _as_tuple(dimensions.get("assumptions")):
+                keys.add((*context, "simulation_dgp_assumption", dgp, assumption))
+
+        llm_path = tuple(
+            value for value in _as_tuple(dimensions.get("llm_generation_path")) if value
+        )
+        if len(llm_path) >= 3 and not {"none", "not_applicable"}.intersection(
+            value.lower() for value in llm_path
+        ):
+            keys.add((*context, "llm_generation_path", *llm_path))
+
+    return tuple(sorted(keys))
+
+
+def _indexed_hard_collapse_edges(
+    identities: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Find hard collapses through shared provenance keys without a dense matrix.
+
+    Each exact provenance key creates a connected star. Every pair in that
+    posting shares the key. Candidate edges still pass the original semantic
+    predicates, preserving claim, strand, polarity, legal, and simulation
+    conditions.
+    """
+
+    posting: dict[tuple[str, ...], list[Mapping[str, Any]]] = {}
+    for identity in identities:
+        for key in _hard_collapse_group_keys(identity):
+            posting.setdefault(key, []).append(identity)
+
+    edges_by_pair: dict[tuple[str, str], dict[str, Any]] = {}
+    ordinal = {str(row["line_id"]): int(row["ordinal"]) for row in identities}
+    for rows in posting.values():
+        if len(rows) < 2:
+            continue
+        ordered = sorted(rows, key=lambda row: ordinal[str(row["line_id"])])
+        anchor = ordered[0]
+        for right in ordered[1:]:
+            reasons = _hard_collapse_reasons(anchor, right)
+            if not reasons:
+                continue
+            line_ids = (str(anchor["line_id"]), str(right["line_id"]))
+            edge = edges_by_pair.setdefault(
+                line_ids,
+                {"line_ids": list(line_ids), "collapse_reasons": []},
+            )
+            for reason in reasons:
+                if reason not in edge["collapse_reasons"]:
+                    edge["collapse_reasons"].append(reason)
+    return sorted(
+        edges_by_pair.values(),
+        key=lambda edge: tuple(ordinal[line_id] for line_id in edge["line_ids"]),
+    )
 
 
 def _hard_collapse_reasons(
@@ -980,12 +1181,14 @@ def _hard_collapse_clusters(
         line_id = str(identity["line_id"])
         groups.setdefault(find(line_id), []).append(line_id)
 
-    reasons_by_pair = {
-        tuple(_text_values(edge.get("line_ids"))): list(
-            _mapping_sequence(edge.get("collapse_reasons"))
-        )
-        for edge in hard_edges
-    }
+    reasons_by_line: dict[str, list[dict[str, Any]]] = {}
+    for edge in hard_edges:
+        line_ids = _text_values(edge.get("line_ids"))
+        for line_id in line_ids:
+            line_reasons = reasons_by_line.setdefault(line_id, [])
+            for reason in _mapping_sequence(edge.get("collapse_reasons")):
+                if reason not in line_reasons:
+                    line_reasons.append(reason)
     clusters: list[dict[str, Any]] = []
     for group in groups.values():
         ordered = sorted(group, key=lambda line_id: int(identity_by_id[line_id]["ordinal"]))
@@ -997,11 +1200,10 @@ def _hard_collapse_clusters(
             ),
         )
         collapse_reasons: list[dict[str, Any]] = []
-        for left_index, left in enumerate(ordered):
-            for right in ordered[left_index + 1 :]:
-                for reason in reasons_by_pair.get((left, right), ()):
-                    if reason not in collapse_reasons:
-                        collapse_reasons.append(dict(reason))
+        for line_id in ordered:
+            for reason in reasons_by_line.get(line_id, ()):
+                if reason not in collapse_reasons:
+                    collapse_reasons.append(dict(reason))
         cluster_index = len(clusters) + 1
         cluster = {
             "cluster_id": f"effective-hard-cluster-{cluster_index}",
@@ -1030,6 +1232,7 @@ def _graded_calculus(
     hard_edges: Sequence[Mapping[str, Any]],
     feature_flags: Mapping[str, bool] | None,
     governed_config: Mapping[str, Any] | None,
+    pairwise_detail_policy: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     flags = dict(feature_flags or {})
     enabled = bool(flags.get(GRADED_INDEPENDENCE_FEATURE_FLAG, False))
@@ -1037,18 +1240,26 @@ def _graded_calculus(
     weights = _weights_from_config(config) if enabled else {}
     hard_pairs = {tuple(_text_values(edge.get("line_ids"))) for edge in hard_edges}
     pairwise: list[dict[str, Any]] = []
+    pairwise_details_complete = True
+    required_pair_count = 0
     if enabled:
-        for left_index, left in enumerate(identities):
-            for right in identities[left_index + 1 :]:
-                pairwise.append(
-                    _pairwise_dependency(
-                        left,
-                        right,
-                        weights=weights,
-                        hard_pairs=hard_pairs,
+        required_pair_count = len(identities) * (len(identities) - 1) // 2
+        maximum = (
+            pairwise_detail_policy.get("effective") if pairwise_detail_policy is not None else None
+        )
+        pairwise_details_complete = maximum is None or required_pair_count <= maximum
+        if pairwise_details_complete:
+            for left_index, left in enumerate(identities):
+                for right in identities[left_index + 1 :]:
+                    pairwise.append(
+                        _pairwise_dependency(
+                            left,
+                            right,
+                            weights=weights,
+                            hard_pairs=hard_pairs,
+                        )
                     )
-                )
-    return {
+    result = {
         "enabled": enabled,
         "feature_flag": GRADED_INDEPENDENCE_FEATURE_FLAG,
         "feature_flag_enabled": enabled,
@@ -1059,6 +1270,16 @@ def _graded_calculus(
         "pairwise_dependencies": pairwise,
         "may_not_use_for": ["support_inflation", "claim_authority_without_closeout"],
     }
+    if pairwise_detail_policy is not None:
+        result["pairwise_detail_policy"] = dict(pairwise_detail_policy)
+        result["pairwise_details"] = {
+            "status": "complete" if pairwise_details_complete else "not_enumerated",
+            "representation": "explicit_pairs" if pairwise_details_complete else "identity_bound",
+            "required_pair_count": required_pair_count,
+            "materialized_pair_count": len(pairwise),
+            "authority_posture": "advisory_only",
+        }
+    return result
 
 
 def _pairwise_dependency(
@@ -1154,6 +1375,8 @@ def _mass_report(
     hard_clusters: Sequence[Mapping[str, Any]],
     pairwise_dependencies: Sequence[Mapping[str, Any]],
     graded_enabled: bool,
+    max_pair_details: int | None = None,
+    include_pair_coverage: bool = False,
 ) -> dict[str, Any]:
     cluster_by_line: dict[str, Mapping[str, Any]] = {}
     for cluster in hard_clusters:
@@ -1170,9 +1393,23 @@ def _mass_report(
         for pair in pairwise_dependencies
         if pair.get("independence_status") == "not_established"
     }
-    if not graded_enabled:
+    context_groups = _unestablished_context_groups(identities, hard_clusters=hard_clusters)
+    requested_pair_count = len(identities) * (len(identities) - 1) // 2
+    pair_domain_is_large = bool(
+        include_pair_coverage
+        and max_pair_details is not None
+        and requested_pair_count > max_pair_details
+    )
+    compact_pair_coverage = bool(pair_domain_is_large and context_groups)
+    if compact_pair_coverage:
+        unestablished_pair_ids.clear()
+    elif not graded_enabled and not pair_domain_is_large:
         hard_pairs = {
-            tuple(_text_values(edge.get("line_ids"))) for edge in _hard_collapse_edges(identities)
+            tuple(_text_values(edge.get("line_ids")))
+            for edge in _hard_collapse_edges(
+                identities,
+                max_pair_details=max_pair_details,
+            )
         }
         for left_index, left in enumerate(identities):
             for right in identities[left_index + 1 :]:
@@ -1186,6 +1423,7 @@ def _mass_report(
                     unestablished_pair_ids.add(pair)
     for pair in unestablished_pair_ids:
         pair_independence[pair] = 0.0
+    use_graded_mass = graded_enabled and not compact_pair_coverage
     ordered = sorted(
         identities,
         key=lambda identity: (-float(identity["quality"]), int(identity["ordinal"])),
@@ -1208,7 +1446,7 @@ def _mass_report(
             novelty = 0.0
         else:
             novelty = 1.0
-            if graded_enabled and selected_by_polarity.get(polarity):
+            if use_graded_mass and selected_by_polarity.get(polarity):
                 novelty = min(
                     _pair_independence_score(line_id, selected, pair_independence)
                     for selected in selected_by_polarity[polarity]
@@ -1238,7 +1476,7 @@ def _mass_report(
         deficits.append("no_support_evidence")
     if shared_failure_overlap:
         deficits.append("shared_failure_mode_requires_review")
-    return {
+    report = {
         "raw_evidence_line_count": len(identities),
         "raw_support_line_count": len(support_line_ids),
         "raw_counterevidence_line_count": len(counter_line_ids),
@@ -1251,7 +1489,9 @@ def _mass_report(
         "graded_effective_support_mass": _round_float(mass_by_polarity["support"]),
         "graded_effective_counterevidence_mass": _round_float(mass_by_polarity["counterevidence"]),
         "graded_effective_context_mass": _round_float(mass_by_polarity["context"]),
-        "independence_status": "not_established" if unestablished_pair_ids else "recomputed",
+        "independence_status": (
+            "not_established" if unestablished_pair_ids or compact_pair_coverage else "recomputed"
+        ),
         "unestablished_pair_ids": [list(pair) for pair in sorted(unestablished_pair_ids)],
         "line_contributions": contributions,
         "support_line_ids": support_line_ids,
@@ -1261,6 +1501,64 @@ def _mass_report(
         "raw_count_authority": "diagnostic_only",
         "aggregation_formula": "sum_a quality(a) * novelty(a | S)",
     }
+    if include_pair_coverage:
+        report["unestablished_pair_count"] = (
+            None if compact_pair_coverage else len(unestablished_pair_ids)
+        )
+        report["unestablished_pair_count_exact"] = not compact_pair_coverage
+        report["unestablished_pair_groups"] = context_groups if compact_pair_coverage else []
+        if compact_pair_coverage:
+            report["limiting_deficits"].append("pairwise_detail_budget_not_enumerated")
+    return report
+
+
+def _unestablished_context_groups(
+    identities: Sequence[Mapping[str, Any]],
+    *,
+    hard_clusters: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Describe context-scoped candidates without expanding their pair matrix."""
+
+    groups: dict[tuple[str, str, str], list[str]] = {}
+    for identity in identities:
+        dimensions = _identity_dimensions(identity)
+        strand = _text(dimensions.get("strand"))
+        polarity = _text(identity.get("polarity"))
+        line_id = str(identity["line_id"])
+        if strand is None or polarity is None:
+            continue
+        for claim_id in _as_tuple(dimensions.get("claim_ids")):
+            groups.setdefault((claim_id, strand, polarity), []).append(line_id)
+    cluster_by_line = {
+        line_id: str(cluster["cluster_id"])
+        for cluster in hard_clusters
+        for line_id in _text_values(cluster.get("line_ids"))
+    }
+    identity_by_id = {str(row["line_id"]): row for row in identities}
+    unresolved: list[dict[str, Any]] = []
+    for (claim_id, strand, polarity), line_ids in sorted(groups.items()):
+        if len(line_ids) < 2:
+            continue
+        cluster_ids = {cluster_by_line.get(line_id, line_id) for line_id in line_ids}
+        common_keys: set[tuple[str, ...]] | None = None
+        for line_id in line_ids:
+            line_keys = set(_hard_collapse_group_keys(identity_by_id[line_id]))
+            common_keys = line_keys if common_keys is None else common_keys.intersection(line_keys)
+        if len(cluster_ids) == 1 and common_keys:
+            continue
+        unresolved.append(
+            {
+                "claim_id": claim_id,
+                "strand": strand,
+                "polarity": polarity,
+                "line_ids": sorted(line_ids),
+                "hard_cluster_ids": sorted(cluster_ids),
+                "pair_rule": "same_claim_strand_and_polarity_excluding_hard_collapse",
+                "identity_source": "evidence_line_identities",
+                "hard_collapse_source": "hard_collapse_clusters",
+            }
+        )
+    return unresolved
 
 
 def _scarcity_path(
@@ -1380,7 +1678,14 @@ def _validate_graded_calculus(value: object, *, raw_count: int) -> dict[str, Any
         "policy_design_effective_independence_pairwise_model_missing",
     )
     pairs = list(_mapping_sequence(row.get("pairwise_dependencies")))
-    if row["enabled"] and raw_count > 1 and not pairs:
+    details = row.get("pairwise_details")
+    pairwise_details_not_enumerated = (
+        isinstance(details, Mapping)
+        and details.get("status") == "not_enumerated"
+        and details.get("representation") == "identity_bound"
+        and details.get("materialized_pair_count") == 0
+    )
+    if row["enabled"] and raw_count > 1 and not pairs and not pairwise_details_not_enumerated:
         raise EffectiveIndependenceGraphError(
             "policy_design_effective_independence_pairwise_dependencies_missing",
             "Enabled graded calculus must report pairwise dependencies.",

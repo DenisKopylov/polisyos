@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+import polisyos.evidence.portfolio.effective_independence_graph as graph_module
 from polisyos.evidence.portfolio.effective_independence_graph import (
     EFFECTIVE_INDEPENDENCE_GRAPH_SCHEMA_VERSION,
     EffectiveIndependenceGraphError,
@@ -521,3 +522,135 @@ def test_w4b_independence_map_exposes_feature_flagged_graded_graph() -> None:
     )
     assert graded["pairwise_model"] == "D(a,b)=min(0.95,sum(weight_c*overlap_c));I(a,b)=1-D(a,b)"
     assert graded["graded_effective_support_mass"] == pytest.approx(1.07)
+
+
+def test_large_shared_provenance_group_uses_a_linear_star_and_keeps_the_collapse() -> None:
+    lines = [
+        _line(
+            f"shared-publication-{index:03}",
+            primary_source="source:shared",
+            study_id=f"study:{index:03}",
+        )
+        for index in range(100)
+    ]
+    calls = 0
+    original = graph_module._hard_collapse_reasons
+
+    def counted(left: object, right: object) -> list[dict[str, Any]]:
+        nonlocal calls
+        calls += 1
+        return original(left, right)  # type: ignore[arg-type]
+
+    graph_module._hard_collapse_reasons = counted
+    try:
+        graph = build_effective_independence_graph(
+            lines,
+            portfolio_designs=[_portfolio_design()],
+            graph_id="effective-independence-large-source-group",
+            feature_flags={GRADED_INDEPENDENCE_FEATURE_FLAG: True},
+            graded_independence_config=_graded_config(),
+        )
+    finally:
+        graph_module._hard_collapse_reasons = original
+
+    assert graph["hard_effective_line_count"] == 1
+    assert graph["hard_collapse_clusters"][0]["raw_line_count"] == 100
+    assert graph["hard_collapse_clusters"][0]["representative_line_id"] == "shared-publication-000"
+    assert calls < 20 * len(lines)
+    assert graph["mass_report"]["graded_effective_support_mass"] == 1.0
+    assert graph["graded_calculus"]["pairwise_details"] == {
+        "status": "not_enumerated",
+        "representation": "identity_bound",
+        "required_pair_count": 4_950,
+        "materialized_pair_count": 0,
+        "authority_posture": "advisory_only",
+    }
+    assert graph["graded_calculus"]["pairwise_dependencies"] == []
+    assert graph["mass_report"]["independence_status"] == "recomputed"
+    assert graph["mass_report"]["unestablished_pair_count"] == 0
+    assert graph["mass_report"]["unestablished_pair_count_exact"] is True
+    consumer = annotate_pdc_graph_with_effective_independence(
+        {"claims": [{"claim_id": "rec_1"}]},
+        graph,
+    )
+    assert (
+        consumer["claims"][0]["effective_independence_summary"]["graded_effective_support_mass"]
+        == 1.0
+    )
+    assert consumer["claims"][0]["effective_independence_summary"]["unestablished_pair_count"] == 0
+    assert validate_effective_independence_graph_record(graph) == graph
+
+
+def test_pair_detail_limit_keeps_unknown_dependence_explicit_for_reader() -> None:
+    lines = [
+        _line(
+            f"unknown-line-{index}",
+            primary_source=f"journal-{index}",
+            study_id=f"study-{index}",
+            dataset=f"dataset-{index}",
+            snapshot=f"snapshot-{index}",
+            preprocessing=f"prep-{index}",
+            identification=f"strategy-{index}",
+        )
+        for index in range(3)
+    ]
+    graph = build_effective_independence_graph(
+        lines,
+        portfolio_designs=[_portfolio_design()],
+        graph_id="effective-independence-limited-pairs",
+        feature_flags={GRADED_INDEPENDENCE_FEATURE_FLAG: True},
+        graded_independence_config=_graded_config(),
+        requested_pairwise_detail_limit=1,
+    )
+
+    details = graph["graded_calculus"]["pairwise_details"]
+    assert details["status"] == "not_enumerated"
+    assert details["required_pair_count"] == 3
+    assert details["materialized_pair_count"] == 0
+    assert graph["graded_calculus"]["pairwise_detail_policy"]["effective"] == 1
+    assert graph["mass_report"]["independence_status"] == "not_established"
+    assert graph["mass_report"]["unestablished_pair_count"] is None
+    assert graph["mass_report"]["unestablished_pair_count_exact"] is False
+    assert graph["mass_report"]["unestablished_pair_ids"] == []
+    assert graph["mass_report"]["unestablished_pair_groups"] == [
+        {
+            "claim_id": "rec_1",
+            "strand": "literature",
+            "polarity": "support",
+            "line_ids": ["unknown-line-0", "unknown-line-1", "unknown-line-2"],
+            "hard_cluster_ids": [
+                "effective-hard-cluster-1",
+                "effective-hard-cluster-2",
+                "effective-hard-cluster-3",
+            ],
+            "pair_rule": "same_claim_strand_and_polarity_excluding_hard_collapse",
+            "identity_source": "evidence_line_identities",
+            "hard_collapse_source": "hard_collapse_clusters",
+        }
+    ]
+    annotated = annotate_pdc_graph_with_effective_independence(
+        {"claims": [{"claim_id": "rec_1"}]},
+        graph,
+    )
+    summary = annotated["claims"][0]["effective_independence_summary"]
+    assert summary["independence_status"] == "not_established"
+    assert summary["unestablished_pair_count"] is None
+    assert validate_effective_independence_graph_record(graph) == graph
+
+    forged_policy = deepcopy(graph)
+    forged_policy["graded_calculus"]["pairwise_detail_policy"]["constraints"] = [
+        ["evidence_portfolio_default", 100]
+    ]
+    with pytest.raises(
+        EffectiveIndependenceGraphError,
+        match="policy_design_effective_independence_pair_budget_invalid",
+    ):
+        validate_effective_independence_graph_record(forged_policy)
+
+    forged = deepcopy(graph)
+    forged["mass_report"]["unestablished_pair_groups"][0]["line_ids"].pop()
+    with pytest.raises(
+        EffectiveIndependenceGraphError,
+        match="policy_design_effective_independence_derived_mass_mismatch",
+    ):
+        validate_effective_independence_graph_record(forged)

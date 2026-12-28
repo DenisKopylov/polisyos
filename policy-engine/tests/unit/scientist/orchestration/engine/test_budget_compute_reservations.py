@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import multiprocessing
+import os
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from queue import Empty
@@ -20,12 +22,40 @@ from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetSt
 from polisyos.scientist.orchestration.engine.budget_ledger import (
     BudgetLedgerComputeProviderDispatch,
     BudgetLedgerComputeReservation,
+    BudgetLedgerPhysicalAttemptPolicy,
     BudgetLedgerSettlementOutcomeUnknownError,
     FileBudgetLedger,
 )
 
 REQUEST = "1" * 64
 SETTLEMENT = "2" * 64
+
+
+def _physical_attempt_process(
+    path: str, ready: object, park: object, results: object, operation: str, deadline: datetime
+) -> None:
+    """Race independent process owners against the same physical admission."""
+    policy = BudgetLedgerPhysicalAttemptPolicy(
+        scope_id="one-logical-operation", max_attempts=1, deadline_utc=deadline
+    )
+    dispatch = _provider_dispatch("test.operation", operation_id=operation).model_copy(
+        update={"physical_attempt_policy": policy}
+    )
+    ready.wait()  # type: ignore[attr-defined]
+    try:
+        _, created = FileBudgetLedger(Path(path)).reserve_compute_once(
+            operation, REQUEST, "run", Decimal("0.1"), provider_dispatch=dispatch
+        )
+        if created:
+            with (Path(path).parent / "physical-posts.txt").open("a") as sent:
+                sent.write(operation + "\n")
+                sent.flush()
+                os.fsync(sent.fileno())
+        results.put((operation, "admitted" if created else "replayed"))  # type: ignore[attr-defined]
+        if created:
+            park.wait()  # type: ignore[attr-defined]
+    except ValueError as exc:
+        results.put((operation, str(exc)))  # type: ignore[attr-defined]
 
 
 def _selected_ref(kind: str, seed: str) -> SelectedArtifactRef:
@@ -104,6 +134,219 @@ def _live_probe_reserve(
         Decimal("0.1"),
         provider_dispatch=dispatch,
     )
+
+
+def test_physical_attempt_policy_survives_race_unknown_and_reconciliation(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "budget.json"
+    owner = _owner(path)
+    ctx = multiprocessing.get_context("fork")
+    ready = ctx.Event()
+    park = ctx.Event()
+    results = ctx.Queue()
+    deadline = datetime.now(UTC) + timedelta(minutes=5)
+    workers = [
+        ctx.Process(
+            target=_physical_attempt_process,
+            args=(str(path), ready, park, results, f"page-{index}", deadline),
+        )
+        for index in (1, 2)
+    ]
+    for worker in workers:
+        worker.start()
+    ready.set()
+    try:
+        observed = [results.get(timeout=15) for _ in workers]
+        winner = next(event for event, result in observed if result == "admitted")
+        for index, worker in enumerate(workers, start=1):
+            if f"page-{index}" == winner:
+                worker.terminate()
+            worker.join(timeout=15)
+            assert worker.exitcode is not None
+            assert (worker.exitcode != 0) == (f"page-{index}" == winner)
+    finally:
+        for worker in workers:
+            if worker.is_alive():
+                worker.terminate()
+                worker.join(timeout=5)
+        results.close()
+    assert sorted(result for _, result in observed) == [
+        "admitted",
+        "physical_attempt_limit_exhausted",
+    ]
+    winning_event = next(event for event, result in observed if result == "admitted")
+    assert (tmp_path / "physical-posts.txt").read_text().splitlines() == [winning_event]
+    reopened = FileBudgetLedger(path)
+    dispatch = reopened.resolve_compute(winning_event).provider_dispatch
+    assert dispatch is not None
+    current, created = reopened.reserve_compute_once(
+        winning_event, REQUEST, "run", Decimal("0.1"), provider_dispatch=dispatch
+    )
+    assert not created
+    assert current.status == "reserved"
+    reopened.mark_compute_unknown(winning_event, REQUEST)
+    assert FileBudgetLedger(path).snapshot().state.reserved["run"] == Decimal("0.1")
+    receipt = _selected_ref("scientist.gateway.provider_receipt", "8")
+    reopened.settle_compute(
+        winning_event, REQUEST, SETTLEMENT, Decimal("0.04"), selected_receipt_ref=receipt
+    )
+    reopened.settle_compute(
+        winning_event, REQUEST, SETTLEMENT, Decimal("0.04"), selected_receipt_ref=receipt
+    )
+    assert owner.snapshot().state.spent["run"] == Decimal("0.04")
+    next_dispatch = _provider_dispatch("test.operation", operation_id="page-3").model_copy(
+        update={"physical_attempt_policy": dispatch.physical_attempt_policy}
+    )
+    with pytest.raises(ValueError, match="physical_attempt_limit_exhausted"):
+        owner.reserve_compute_once(
+            "page-3", REQUEST, "run", Decimal("0.1"), provider_dispatch=next_dispatch
+        )
+
+
+def test_physical_scope_counts_pages_and_rejects_cap_or_mode_changes(tmp_path: Path) -> None:
+    path = tmp_path / "budget.json"
+    owner = _owner(path)
+    policy = BudgetLedgerPhysicalAttemptPolicy(
+        scope_id="one-search", max_attempts=3, deadline_utc=datetime.now(UTC) + timedelta(hours=1)
+    )
+    for index in range(3):
+        dispatch = _provider_dispatch("test.operation", operation_id=f"page-{index}").model_copy(
+            update={"physical_attempt_policy": policy}
+        )
+        owner.reserve_compute_once(
+            f"page-{index}", REQUEST, "run", Decimal("0.1"), provider_dispatch=dispatch
+        )
+    owner.mark_compute_unknown("page-0", REQUEST)
+    fresh = FileBudgetLedger(path)
+    fourth = _provider_dispatch("test.operation", operation_id="page-3").model_copy(
+        update={"physical_attempt_policy": policy}
+    )
+    with pytest.raises(ValueError, match="physical_attempt_limit_exhausted"):
+        fresh.reserve_compute_once(
+            "page-3", REQUEST, "run", Decimal("0.1"), provider_dispatch=fourth
+        )
+    enlarged = fourth.model_copy(
+        update={"physical_attempt_policy": policy.model_copy(update={"max_attempts": 4})}
+    )
+    with pytest.raises(ValueError, match="physical_attempt_scope_conflict"):
+        fresh.reserve_compute_once(
+            "page-3", REQUEST, "run", Decimal("0.1"), provider_dispatch=enlarged
+        )
+    downgraded = _provider_dispatch("test.operation", operation_id="page-0")
+    with pytest.raises(ValueError, match="physical_attempt_scope_mode_conflict"):
+        fresh.reserve_compute_once(
+            "another-page-0", REQUEST, "run", Decimal("0.1"), provider_dispatch=downgraded
+        )
+    assert len(fresh.snapshot().compute_reservations) == 3
+    assert fresh.snapshot().state.reserved["run"] == Decimal("0.3")
+
+
+def test_physical_scope_refuses_expired_deadline_without_reservation(tmp_path: Path) -> None:
+    owner = _owner(tmp_path / "budget.json")
+    policy = BudgetLedgerPhysicalAttemptPolicy(
+        scope_id="expired", max_attempts=3, deadline_utc=datetime.now(UTC) - timedelta(seconds=1)
+    )
+    dispatch = _provider_dispatch("test.operation").model_copy(
+        update={"physical_attempt_policy": policy}
+    )
+    with pytest.raises(ValueError, match="physical_attempt_deadline_expired"):
+        owner.reserve_compute_once(
+            "late", REQUEST, "run", Decimal("0.1"), provider_dispatch=dispatch
+        )
+    assert owner.snapshot().compute_reservations == {}
+
+
+def test_physical_scope_deadline_has_stable_utc_identity() -> None:
+    deadline = datetime.now(UTC) + timedelta(hours=1)
+    first = BudgetLedgerPhysicalAttemptPolicy(
+        scope_id="scope", max_attempts=2, deadline_utc=deadline
+    )
+    second = BudgetLedgerPhysicalAttemptPolicy(
+        scope_id="scope",
+        max_attempts=2,
+        deadline_utc=deadline.astimezone(timezone(timedelta(hours=5, minutes=30))),
+    )
+    assert first == second
+    assert first.model_dump_json() == second.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_general_attempt_callback_reopens_and_restricts_retries(tmp_path: Path) -> None:
+    path = tmp_path / "budget.json"
+    owner = _owner(path)
+    policy = BudgetLedgerPhysicalAttemptPolicy(
+        scope_id="source-search",
+        max_attempts=3,
+        deadline_utc=datetime.now(UTC) + timedelta(hours=1),
+    )
+    first = owner.physical_attempt_authorizer(policy)
+    fresh = FileBudgetLedger(path).physical_attempt_authorizer(policy)
+    await first("source-1", REQUEST, False, "a" * 64)
+    with pytest.raises(ValueError, match="physical_attempt_already_admitted"):
+        await fresh("source-1", REQUEST, False, "a" * 64)
+    with pytest.raises(ValueError, match="physical_attempt_request_outcome_not_reconciled"):
+        await fresh("source-2", "c" * 64, False, "a" * 64)
+    with pytest.raises(ValueError, match="physical_attempt_retry_authority_conflict"):
+        await fresh("source-2", "c" * 64, True, "a" * 64)
+    await fresh("source-2", "c" * 64, True, "b" * 64)
+    await fresh("source-3", "d" * 64, True, "b" * 64)
+    with pytest.raises(ValueError, match="physical_attempt_limit_exhausted"):
+        await fresh("source-4", "e" * 64, True, "b" * 64)
+    snap = FileBudgetLedger(path).snapshot()
+    assert snap.schema_version == "1.11"
+    assert len(snap.physical_attempts or {}) == 3
+    assert snap.state.reserved == {} and snap.state.spent == {}
+
+
+def test_general_and_monetary_requests_share_one_physical_ceiling(tmp_path: Path) -> None:
+    owner = _owner(tmp_path / "budget.json")
+    policy = BudgetLedgerPhysicalAttemptPolicy(
+        scope_id="joint-work", max_attempts=2, deadline_utc=datetime.now(UTC) + timedelta(hours=1)
+    )
+    owner.reserve_physical_attempt_once(
+        "source-1", REQUEST, policy=policy, logical_request_id="a" * 64
+    )
+    dispatch = _provider_dispatch("test.operation").model_copy(
+        update={"physical_attempt_policy": policy}
+    )
+    owner.reserve_compute_once(
+        "model-1", REQUEST, "run", Decimal("0.1"), provider_dispatch=dispatch
+    )
+    with pytest.raises(ValueError, match="physical_attempt_limit_exhausted"):
+        owner.reserve_physical_attempt_once(
+            "source-2", "c" * 64, policy=policy, logical_request_id="b" * 64
+        )
+    assert owner.snapshot().schema_version == "1.11"
+    assert owner.snapshot().state.reserved["run"] == Decimal("0.1")
+
+
+def test_physical_scope_snapshot_requires_new_version_and_consistent_counter(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "budget.json"
+    owner = _owner(path)
+    policy = BudgetLedgerPhysicalAttemptPolicy(
+        scope_id="versioned", max_attempts=2, deadline_utc=datetime.now(UTC) + timedelta(hours=1)
+    )
+    for index in range(2):
+        dispatch = _provider_dispatch("test.operation", operation_id=f"page-{index}").model_copy(
+            update={"physical_attempt_policy": policy}
+        )
+        owner.reserve_compute_once(
+            f"page-{index}", REQUEST, "run", Decimal("0.1"), provider_dispatch=dispatch
+        )
+    original = json.loads(path.read_text())
+    assert original["schema_version"] == "1.10"
+    old_version = dict(original, schema_version="1.8")
+    path.write_text(json.dumps(old_version))
+    with pytest.raises(ValueError, match="physical_attempt_policy_requires_version_1_10"):
+        FileBudgetLedger(path).snapshot()
+    for record in original["compute_reservations"].values():
+        record["provider_dispatch"]["physical_attempt_policy"]["max_attempts"] = 1
+    path.write_text(json.dumps(original))
+    with pytest.raises(ValueError, match="physical_attempt_scope_exceeded"):
+        FileBudgetLedger(path).snapshot()
 
 
 def test_two_racing_reservations_share_the_actual_ledger_lock(tmp_path: Path) -> None:

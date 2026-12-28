@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from contextlib import nullcontext
 from hashlib import sha256
 from unittest.mock import AsyncMock, patch
@@ -828,6 +829,66 @@ class TestFallbackRouter:
         assert unknown.value.status == "unknown"
         assert budget.attempts_used == 1
         assert post_count == 1
+
+    @pytest.mark.asyncio
+    async def test_deadline_expiring_inside_account_admission_refuses_before_post(
+        self, two_endpoints
+    ):
+        def slow_admission(_dispatch):
+            # Simulates an exclusive budget lock acquired before the deadline
+            # but released only after it has expired.
+            time.sleep(0.04)
+            return nullcontext()
+
+        router = FallbackRouter(two_endpoints, dispatch_admission=slow_admission)
+        budget = LLMOperationRetryBudget(max_physical_attempts=3, timeout_s=0.01)
+        sent: list[str] = []
+
+        async def _post_after_admission(**kwargs):
+            kwargs["_before_dispatch"]()
+            sent.append("sent")
+            return _wire_response_for(kwargs)
+
+        with patch(
+            "polisyos.scientist.orchestration.llm.fallback_router.GatewayLLMClient._post_json",
+            side_effect=_post_after_admission,
+        ):
+            with budget.scope(), pytest.raises(FallbackDispatchUnrun, match="operation_deadline"):
+                await router.generate(user="test")
+
+        assert sent == []
+        assert budget.attempts_used == 0
+
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            {"timeout_s": float("inf")},
+            {"timeout_s": float("nan")},
+            {"retry_base_s": float("nan")},
+            {"retry_max_s": float("inf")},
+        ],
+    )
+    def test_retry_budget_refuses_unmeasurable_time(self, overrides):
+        settings = {"max_physical_attempts": 3, "timeout_s": 1.0, **overrides}
+        with pytest.raises(ValueError, match="llm_retry_budget_time_bounds_invalid"):
+            LLMOperationRetryBudget(**settings)
+
+    @pytest.mark.asyncio
+    async def test_retry_backoff_remains_bounded_after_many_attempts(self):
+        budget = LLMOperationRetryBudget(
+            max_physical_attempts=2001,
+            timeout_s=10,
+            retry_base_s=0.001,
+            retry_max_s=1,
+            jitter_fraction=0,
+        )
+        budget._used = 2000
+        with patch(
+            "polisyos.scientist.orchestration.llm.fallback_router.asyncio.sleep",
+            new_callable=AsyncMock,
+        ) as sleep:
+            await budget.wait_before_retry(None)
+        sleep.assert_awaited_once_with(1)
 
     @pytest.mark.asyncio
     async def test_async_budget_scope_enforces_deadline_across_logical_operation(self):

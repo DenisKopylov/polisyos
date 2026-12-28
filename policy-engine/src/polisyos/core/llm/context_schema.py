@@ -2,11 +2,27 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 _Difference = Annotated[str, Field(pattern=r"^-?[0-9]{1,13}(\.[0-9]{1,6})?$")]
+
+
+class ContextProbeProfile(BaseModel):
+    """Versioned dimensions of one synthetic context and output-limit probe.
+
+    This is a request for a measurement, not a statement about provider
+    capability. The bound operation, route tariff and observed provider usage
+    are checked independently before the result can be used.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["policyos.context_probe.v1"] = "policyos.context_probe.v1"
+    max_completion_tokens: int = Field(gt=0)
+    padding_bytes: int = Field(ge=0)
+    concise: bool
 
 
 class _ModelOutput(BaseModel):

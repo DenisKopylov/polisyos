@@ -1,8 +1,13 @@
 """Tests for shared durable Gateway budget scopes."""
 
 import json
+import threading
+from contextlib import nullcontext
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -14,6 +19,7 @@ from polisyos.core.llm import LLMProducerOperationBinding, LLMSettlementOwnershi
 from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
 from polisyos.scientist.orchestration.engine.budget_ledger import (
     BudgetLedgerComputeProviderDispatch,
+    BudgetLedgerPhysicalAttemptPolicy,
     FileBudgetLedger,
 )
 from polisyos.scientist.orchestration.llm.dispatch_budget import (
@@ -24,9 +30,13 @@ from polisyos.scientist.orchestration.llm.dispatch_budget import (
     validate_shared_gateway_route_budgets,
 )
 from polisyos.scientist.orchestration.llm.fallback_router import (
+    EndpointConfig,
+    FallbackDispatchUnrun,
+    FallbackRouter,
     GatewayDispatch,
     GatewayRouteUnavailable,
 )
+from polisyos.scientist.orchestration.llm.gateway_client import GatewayLLMClient
 
 _ACCOUNT = "run:shared"
 _CAP = Decimal("1.00")
@@ -278,6 +288,143 @@ def test_scoped_attempt_reopens_with_binding_and_cannot_be_downgraded(
         match="gateway_route_budget_attempt_scope_mismatch",
     ):
         unbound.mark_unknown(dispatch)
+
+
+def test_shared_physical_policy_stops_next_route_after_reopening(tmp_path: Path) -> None:
+    path = tmp_path / "budget.json"
+    cas = FileSystemCAS(tmp_path / "cas")
+    ledger = _bootstrap(path)
+    binding = _binding()
+    policy = BudgetLedgerPhysicalAttemptPolicy(
+        scope_id="whole-search", max_attempts=1, deadline_utc=datetime.now(UTC) + timedelta(hours=1)
+    )
+    primary_tariff = _tariff("https://primary.invalid/v1")
+    primary = GatewayRouteBudget(
+        ledger,
+        cas,
+        primary_tariff,
+        _ACCOUNT,
+        1,
+        operation_binding=binding,
+        physical_attempt_policy=policy,
+    )
+    alternate = replace(
+        primary,
+        ledger=FileBudgetLedger(path),
+        tariff=_tariff("https://alternate.invalid/v1"),
+    )
+    validate_shared_gateway_route_budgets(
+        {primary.tariff.provider_route: primary, alternate.tariff.provider_route: alternate}
+    )
+    with pytest.raises(GatewayRouteUnavailable, match="scope_mismatch"):
+        validate_shared_gateway_route_budgets(
+            {
+                primary.tariff.provider_route: primary,
+                alternate.tariff.provider_route: replace(
+                    alternate,
+                    physical_attempt_policy=policy.model_copy(update={"max_attempts": 2}),
+                ),
+            }
+        )
+    first = _dispatch(primary_tariff, binding, attempt_id="a" * 32, payload_sha256="b" * 64)
+    primary.admit(first)
+    saved = primary.read_admitted(first.attempt_id, first.payload_sha256)
+    assert saved.provider_dispatch is not None
+    assert saved.provider_dispatch.physical_attempt_policy == policy
+    assert ledger.snapshot().schema_version == "1.10"
+    primary.mark_unknown(first)
+    second = _dispatch(alternate.tariff, binding, attempt_id="c" * 32, payload_sha256="b" * 64)
+    with pytest.raises(FallbackDispatchUnrun, match="physical_attempt_limit"):
+        alternate.admit(second)
+    snapshot = FileBudgetLedger(path).snapshot()
+    assert len(snapshot.compute_reservations) == 1
+    assert snapshot.state.reserved[_ACCOUNT] == primary_tariff.max_charge_usd
+
+
+@pytest.mark.asyncio
+async def test_physical_scope_reaches_real_post_boundary_across_pages_and_routes(
+    tmp_path: Path,
+) -> None:
+    observed: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            observed.append(json.loads(body)["messages"][-1]["content"])
+            result = json.dumps(
+                {"model": "fixture-model", "choices": [{"message": {"content": "ok"}}]}
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(result)))
+            self.end_headers()
+            self.wfile.write(result)
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    path = tmp_path / "budget.json"
+    ledger = _bootstrap(path)
+    cas = FileSystemCAS(tmp_path / "cas")
+    policy = BudgetLedgerPhysicalAttemptPolicy(
+        scope_id="one-search", max_attempts=3, deadline_utc=datetime.now(UTC) + timedelta(hours=1)
+    )
+    logical_budget = None
+    try:
+        for index in range(4):
+            route = f"http://127.0.0.1:{server.server_port}/{'primary' if index % 2 == 0 else 'alternate'}"
+            endpoint = EndpointConfig(url=route, model="fixture-model", timeout_s=10)
+            client = GatewayLLMClient(
+                base_url=route, api_key="", model="fixture-model", timeout_s=10
+            )
+            request = client.prepare_cache_request(user=f"page-{index}", max_tokens=20)
+            assert request.wire_payload is not None
+            binding = _binding(operation_id=f"page-{index}").model_copy(
+                update={"input_sha256": f"sha256:{sha256(request.wire_payload).hexdigest()}"}
+            )
+            budget = GatewayRouteBudget(
+                FileBudgetLedger(path),
+                cas,
+                _tariff(route),
+                _ACCOUNT,
+                1,
+                operation_binding=binding,
+                physical_attempt_policy=policy,
+            )
+            if logical_budget is None:
+                logical_budget = budget.operation_retry_budget()
+
+            def admit(dispatch: GatewayDispatch, route_budget: GatewayRouteBudget = budget):
+                route_budget.admit(dispatch)
+                return nullcontext()
+
+            router = FallbackRouter(
+                [endpoint],
+                operation_binding=binding,
+                dispatch_admission=admit,
+                dispatch_unknown=budget.mark_unknown,
+            )
+            if index < 3:
+                async with logical_budget.async_scope():
+                    reply = await router.generate(user=f"page-{index}", max_tokens=20)
+                assert reply.content == "ok"
+            else:
+                # A new local scope represents process restart. The durable
+                # operation has already consumed all three sends.
+                async with budget.operation_retry_budget().async_scope():
+                    with pytest.raises(FallbackDispatchUnrun, match="physical_attempt_limit"):
+                        await router.generate(user=f"page-{index}", max_tokens=20)
+        assert logical_budget is not None and logical_budget.attempts_used == 3
+        snapshot = ledger.snapshot()
+        assert observed == ["page-0", "page-1", "page-2"]
+        assert len(snapshot.compute_reservations) == 3
+        assert snapshot.state.reserved[_ACCOUNT] == Decimal("0.75")
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
 
 
 def test_legacy_compute_dispatch_serialization_omits_new_optional_fields() -> None:

@@ -34,6 +34,7 @@ from polisyos.core.artifacts.signing import Ed25519Signer, Ed25519Verifier
 from polisyos.core.canon import to_canonical_bytes
 from polisyos.core.contracts.scholar import SourceSpec
 from polisyos.core.llm import LLMSettlementOwnershipError, producer_operation_binding_digest
+from polisyos.core.llm.context_schema import ContextProbeProfile
 from polisyos.core.security import AccessScope
 from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.fabric.docs.library import (
@@ -73,6 +74,7 @@ from polisyos.runtime.http.services.control.model_context import (
     _completion_request,
     _completion_token_limit,
     _ContextCandidateRecord,
+    _put_binding_artifact,
     _reported_usage_binding_sha256,
     hold_candidate_delivery,
     prepare_context_operation_binding,
@@ -2900,3 +2902,151 @@ def test_context_schema_probe_receipt_reopens_only_with_matching_large_profile(
     assert changed_profile_reading.status == "blocked"
     assert changed_profile_reading.explanation is None
     assert changed_profile_reading.authoritative_for == ()
+
+
+@pytest.mark.parametrize("ceiling", [1_217, 8_192, 65_537])
+def test_parametric_probe_binds_wire_budget_and_reader(
+    authenticated_runtime: SimpleNamespace,
+    context_origin: tuple[str, _CapturedPrompts],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ceiling: int,
+) -> None:
+    """A short response never proves an unobserved total context or creates authority."""
+    from contextlib import nullcontext
+
+    from polisyos.scientist.orchestration.llm.factory import verify_selected_chat
+
+    local = authenticated_runtime
+    origin, received = context_origin
+    url = origin + "/v1"
+    library = tmp_path / "selected-library"
+    store = FileSystemCAS(library)
+    rights, _, _, documents = _authorized_documents(
+        local,
+        tmp_path,
+        origin,
+        store,
+        model_recipients=(_model_recipient(url, _BOUND_MODEL),),
+    )
+    selection = _selection(documents[_READERS[0]]).model_copy(
+        update={"response_profile": "concise", "question": "Сравни данные. قارن البيانات."}
+    )
+    config = GatewayLLMConfig(
+        base_url=url,
+        api_key="",
+        timeout_s=20,
+        max_retries=0,
+        default_provider="training-gateway",
+    )
+    profile = ContextProbeProfile(max_completion_tokens=ceiling, padding_bytes=12_001, concise=True)
+    case_dir = tmp_path / "parametric"
+    case_dir.mkdir()
+    selected_probes: list[Any] = []
+    case = _bound_case(
+        local,
+        case_dir,
+        monkeypatch,
+        rights,
+        store,
+        config,
+        _BOUND_MODEL,
+        _READERS[0],
+        selection,
+        ceiling=ceiling,
+        verification_profile="parametric",
+        verification_spec=profile,
+        verification_binding_sink=selected_probes,
+    )
+    (probe_binding,) = selected_probes
+    (wire,) = received.probes
+    probe = json.loads(wire)
+    assert probe["max_tokens"] == ceiling
+    assert len(json.loads(probe["messages"][-1]["content"])["padding"].encode()) == 12_001
+    assert len(wire) <= case.route_budgets[url].tariff.max_request_bytes
+    assert "sha256:" + sha256(wire).hexdigest() == probe_binding.input_sha256
+    assert probe["response_format"] == json.loads(
+        store.for_tenant(local.tenant, local.cell).get_bytes(probe_binding.result_schema_ref)
+    )
+    budget = case.route_budgets[url]
+    assert budget.operation_binding is not None
+    scope = AccessScope.from_dict(
+        {
+            "tenant_id": local.tenant,
+            "cell_id": local.cell,
+            "user_sub": _READERS[0],
+            "roles": ["analyst"],
+        }
+    )
+    with tenant_scope(None, tenant_id=local.tenant, cell_id=local.cell):
+        altered_ref = _put_binding_artifact(
+            store=store,
+            tenant=local.tenant,
+            cell=local.cell,
+            kind="scientist.gateway.schema_probe",
+            payload={
+                "context_probe": profile.model_copy(update={"padding_bytes": 12_002}).model_dump(
+                    mode="json"
+                )
+            },
+        )
+        altered = probe_binding.model_copy(update={"operation_ref": altered_ref})
+        with pytest.raises(LLMSettlementOwnershipError):
+            asyncio.run(
+                verify_selected_chat(
+                    config=config,
+                    budget=replace(budget, operation_binding=altered),
+                    dispatch_admission=lambda _: nullcontext(),
+                )
+            )
+        assert len(received.probes) == 1 and not received.request_bodies
+        with pytest.raises(LLMSettlementOwnershipError, match="gateway_probe_schema_invalid"):
+            asyncio.run(
+                verify_selected_chat(
+                    config=config,
+                    budget=replace(
+                        budget,
+                        operation_binding=probe_binding,
+                        tariff=budget.tariff.model_copy(
+                            update={"max_completion_tokens": ceiling - 1}
+                        ),
+                    ),
+                    dispatch_admission=lambda _: nullcontext(),
+                )
+            )
+        assert len(received.probes) == 1 and not received.request_bodies
+        record = asyncio.run(
+            produce_context_candidate(
+                cas=store,
+                rights=rights,
+                scope=scope,
+                selection=selection,
+                config=config,
+                model_name=_BOUND_MODEL,
+                operation_binding=budget.operation_binding,
+                route_budgets=case.route_budgets,
+            )
+        )
+    reading = read_context_candidate(
+        cas=FileSystemCAS(library),
+        rights=rights,
+        scope=scope,
+        selection=selection,
+        record_ref=record,
+        expected_operation_binding=budget.operation_binding,
+    )
+    if ceiling == 65_537:
+        assert reading.status == "blocked"
+        assert reading.reason == "model_context_dispatch_refused"
+        assert not received.request_bodies
+    else:
+        assert reading.status == "candidate_unverified"
+        assert reading.authoritative_for == ()
+        assert reading.explanation and reading.independent_calculation
+        assert reading.independent_calculation.difference == "7"
+        (actual,) = received
+        assert actual["max_tokens"] == ceiling
+        assert actual["response_format"] == probe["response_format"]
+        assert actual["payload_sha256"] == budget.operation_binding.input_sha256.removeprefix(
+            "sha256:"
+        )

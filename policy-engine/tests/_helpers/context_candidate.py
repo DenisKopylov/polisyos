@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from polisyos.core.artifacts import FileSystemCAS
 from polisyos.core.llm import LLMProducerOperationBinding
+from polisyos.core.llm.context_schema import ContextProbeProfile
 from polisyos.core.security import AccessScope
 from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.fabric.ingestion.source_rights import (
@@ -48,14 +49,20 @@ def measure_context_profile(
     config: GatewayLLMConfig,
     budget: GatewayRouteBudget,
     *,
-    profile: Literal["standard", "extended", "large", "concise"] = "standard",
+    profile: Literal["standard", "extended", "large", "concise", "parametric"] = "standard",
+    spec: ContextProbeProfile | None = None,
 ) -> LLMProducerOperationBinding:
     """Meter the exact synthetic schema on the selected local recipient first."""
     base = budget.operation_binding
     assert base is not None
     schema = json.loads(budget.cas.get_bytes(base.result_schema_ref))
     labels = schema["json_schema"]["schema"]["properties"]["citation_ids"]["items"]["enum"]
-    request = config.synthetic_context_probe(tuple(labels), profile=profile)
+    request = config.synthetic_context_probe(
+        tuple(labels),
+        profile=profile,
+        spec=spec,
+        max_request_bytes=budget.tariff.max_request_bytes if spec is not None else None,
+    )
     assert request["response_format"] == schema
     assert config.base_url.startswith("http://127.0.0.1:")
 
@@ -67,7 +74,13 @@ def measure_context_profile(
     binding = base.model_copy(
         update={
             "operation_id": base.operation_id + "-probe",
-            "operation_ref": fact("scientist.gateway.schema_probe", {"schema": "context-v1"}),
+            "operation_ref": fact(
+                "scientist.gateway.schema_probe",
+                {
+                    "schema": "context-v1",
+                    **({"context_probe": spec.model_dump(mode="json")} if spec else {}),
+                },
+            ),
             "consumer_ref": fact("fixture.probe_verifier", {"difference": "11"}),
             "permission_ref": fact(
                 "fixture.probe_grant", {"synthetic_only": True, "url": config.base_url}
@@ -105,7 +118,10 @@ def bound_context_case(
     selection: ContextSelection,
     *,
     ceiling: int = 384,
-    verification_profile: Literal["standard", "extended", "large", "concise"] = "standard",
+    verification_profile: Literal[
+        "standard", "extended", "large", "concise", "parametric"
+    ] = "standard",
+    verification_spec: ContextProbeProfile | None = None,
     verification_binding_sink: list[LLMProducerOperationBinding] | None = None,
     signer: Ed25519PrivateKey | None = None,
 ) -> ContextCandidateCase:
@@ -188,7 +204,11 @@ def bound_context_case(
                 ),
             )
         probe_binding = measure_context_profile(
-            local, config, verification_budget, profile=verification_profile
+            local,
+            config,
+            verification_budget,
+            profile=verification_profile,
+            spec=verification_spec,
         )
         if verification_binding_sink is not None:
             verification_binding_sink.append(probe_binding)

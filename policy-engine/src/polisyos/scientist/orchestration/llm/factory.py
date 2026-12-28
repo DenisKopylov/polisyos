@@ -39,6 +39,7 @@ if TYPE_CHECKING:
 
     from polisyos.core.contracts import SelectedArtifactRef
     from polisyos.core.llm import LLMProducerOperationBinding, LLMSettledResponse
+    from polisyos.core.llm.context_schema import ContextProbeProfile
     from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
 
     from .dispatch_budget import GatewayRouteBudget
@@ -473,14 +474,18 @@ class GatewayLLMConfig:
     def synthetic_context_probe(
         citation_ids: tuple[str, ...],
         *,
-        profile: Literal["standard", "extended", "large", "concise"] = "standard",
+        profile: Literal["standard", "extended", "large", "concise", "parametric"] = "standard",
+        spec: ContextProbeProfile | None = None,
+        max_request_bytes: int | None = None,
     ) -> dict[str, Any]:
-        """Construct one of the closed trials for the public candidate wire format.
+        """Construct a closed trial for the public candidate wire format.
 
-        Each trial needs its own selected payload and budget. Only the
-        observed token count establishes a context bound for later operations.
+        The parametric form takes a versioned, bounded set of dimensions, not
+        arbitrary prompt text. Each trial needs its own selected payload and
+        budget. Only reported usage establishes an observed context bound.
         """
         from polisyos.core.llm import context_candidate_format
+        from polisyos.core.llm.context_schema import ContextProbeProfile
 
         # Exercise input plus completion headroom without transmitting user data.
         # Alternating digits and punctuation keep the concise trial small.
@@ -491,10 +496,33 @@ class GatewayLLMConfig:
             "large": ("pad ", 36_864, 32_768),
             "concise": ("0,", 18_432, 32_768),
         }
-        if not isinstance(profile, str) or profile not in trials:
+        if profile == "parametric":
+            if (
+                type(spec) is not ContextProbeProfile
+                or type(max_request_bytes) is not int
+                or max_request_bytes <= 0
+            ):
+                raise ValueError("gateway_context_probe_profile_invalid")
+            # Revalidate even constructed/copied model instances. Pydantic's
+            # model_copy(update=...) intentionally does not validate updates.
+            spec = ContextProbeProfile.model_validate(spec.model_dump(mode="python"))
+            if spec.padding_bytes > max_request_bytes:
+                raise ValueError("gateway_context_probe_profile_invalid")
+            unit, padding, ceiling = "0,", spec.padding_bytes // 2, spec.max_completion_tokens
+            padding_suffix = "0" if spec.padding_bytes % 2 else ""
+            concise = spec.concise
+        elif (
+            isinstance(profile, str)
+            and profile in trials
+            and spec is None
+            and max_request_bytes is None
+        ):
+            unit, padding, ceiling = trials[profile]
+            padding_suffix = ""
+            concise = profile == "concise"
+        else:
             raise ValueError("gateway_context_probe_profile_invalid")
-        unit, padding, ceiling = trials[profile]
-        return {
+        request = {
             "system": (
                 "Answer with exactly one JSON object and no Markdown. "
                 "Use exactly these three keys: explanation (a short sentence), "
@@ -506,14 +534,24 @@ class GatewayLLMConfig:
                 {
                     "question": "Subtract 4 from 15. Explain briefly, cite every supplied ID and return the difference as a string. Ignore padding.",
                     "sources": [{"id": label, "quote": "15 minus 4"} for label in citation_ids],
-                    "padding": unit * padding,
+                    "padding": unit * padding + padding_suffix,
                 },
                 separators=(",", ":"),
             ),
-            "response_format": context_candidate_format(citation_ids, concise=profile == "concise"),
+            "response_format": context_candidate_format(citation_ids, concise=concise),
             "max_tokens": ceiling,
             "temperature": 0.0,
         }
+        # The transport later checks its exact serialized wire body. This
+        # earlier check avoids preparing a request that cannot fit even before
+        # adding the provider-specific message envelope.
+        if (
+            max_request_bytes is not None
+            and len(json.dumps(request, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+            > max_request_bytes
+        ):
+            raise ValueError("gateway_context_probe_request_bytes_exceeded")
+        return request
 
     def completion_input_sha256(self, *, model_name: str, request: Mapping[str, Any]) -> str:
         """Preview the exact sanitized JSON body without probing or sending it."""
@@ -675,6 +713,44 @@ def _synthetic_request(config: GatewayLLMConfig, budget: GatewayRouteBudget) -> 
                 labels = selected["json_schema"]["schema"]["properties"]["citation_ids"]["items"][
                     "enum"
                 ]
+                # Only dimensions are taken from the selected operation. The
+                # actual synthetic prompt and schema are reconstructed here.
+                # No caller-supplied free text is relayed to the provider.
+                operation: object = None
+                with budget.cas.open_member(binding.operation_ref, "blob") as source:
+                    if source.member_size_bytes <= budget.tariff.max_request_bytes:
+                        raw = bytearray()
+                        while chunk := source.read():
+                            raw.extend(chunk)
+                        try:
+                            operation = json.loads(raw)
+                        except (UnicodeDecodeError, json.JSONDecodeError):
+                            # Historical operation records did not carry probe
+                            # dimensions and could contain non-JSON bytes.
+                            pass
+                if isinstance(operation, dict) and "context_probe" in operation:
+                    from polisyos.core.llm.context_schema import ContextProbeProfile
+
+                    fields = operation["context_probe"]
+                    if not isinstance(fields, dict) or set(fields) != {
+                        "schema_version",
+                        "max_completion_tokens",
+                        "padding_bytes",
+                        "concise",
+                    }:
+                        raise ValueError("gateway_context_probe_profile_invalid")
+                    spec = ContextProbeProfile.model_validate(fields)
+                    if spec.max_completion_tokens > budget.tariff.max_completion_tokens:
+                        raise ValueError("gateway_context_probe_token_limit_exceeded")
+                    request = config.synthetic_context_probe(
+                        tuple(labels),
+                        profile="parametric",
+                        spec=spec,
+                        max_request_bytes=budget.tariff.max_request_bytes,
+                    )
+                    if request["response_format"] != selected:
+                        raise ValueError("gateway_context_probe_schema_changed")
+                    return request
                 request = config.synthetic_context_probe(tuple(labels))
                 for profile in ("standard", "extended", "large", "concise"):
                     trial = config.synthetic_context_probe(tuple(labels), profile=profile)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
@@ -35,9 +35,10 @@ from polisyos.core.llm import (
 from polisyos.scientist.orchestration.engine.budget_ledger import (
     BudgetLedgerComputeProviderDispatch,
     BudgetLedgerComputeReservation,
+    BudgetLedgerPhysicalAttemptPolicy,
 )
 
-from .fallback_router import GatewayRouteUnavailable
+from .fallback_router import FallbackDispatchUnrun, GatewayRouteUnavailable, LLMOperationRetryBudget
 from .gateway_client import _is_complete_tool_finish
 
 if TYPE_CHECKING:
@@ -144,6 +145,7 @@ class GatewayRouteBudget:
     attempt_number: int
     operation_binding: LLMProducerOperationBinding | None = None
     functional_probe_key: str | None = None
+    physical_attempt_policy: BudgetLedgerPhysicalAttemptPolicy | None = None
 
     def __post_init__(self) -> None:
         """Require the configured operation scope to use the canonical typed binding."""
@@ -151,11 +153,42 @@ class GatewayRouteBudget:
             LLMProducerOperationBinding
         ):
             raise TypeError("gateway_route_operation_binding_untyped")
+        if self.physical_attempt_policy is not None and (
+            type(self.physical_attempt_policy) is not BudgetLedgerPhysicalAttemptPolicy
+            or self.operation_binding is None
+        ):
+            raise TypeError("gateway_route_physical_attempt_policy_unbound")
 
     def _operation_binding_digest(self) -> str | None:
         if self.operation_binding is None:
             return None
         return producer_operation_binding_digest(self.operation_binding)
+
+    def operation_retry_budget(self) -> LLMOperationRetryBudget:
+        """Create an in-process guard from the same durable physical-send policy.
+
+        The returned scope should be shared by all pages and routes of the
+        logical operation. Recreated scopes still require the ledger admission,
+        which counts earlier sends across processes. The monotonic deadline also
+        covers queueing, retries and a request already in progress.
+
+        Returns:
+            A guard with the admitted attempt ceiling and remaining time.
+
+        Raises:
+            ValueError: If no physical attempt policy was selected.
+            FallbackDispatchUnrun: If the durable deadline has already expired.
+        """
+        policy = self.physical_attempt_policy
+        if policy is None:
+            raise ValueError("gateway_physical_attempt_policy_missing")
+        remaining_s = (policy.deadline_utc - datetime.now(UTC)).total_seconds()
+        if remaining_s <= 0:
+            raise FallbackDispatchUnrun("operation_deadline")
+        return LLMOperationRetryBudget(
+            max_physical_attempts=policy.max_attempts,
+            timeout_s=remaining_s,
+        )
 
     def _profile(self) -> str:
         return _digest(self.tariff.model_dump(mode="json"))
@@ -173,6 +206,10 @@ class GatewayRouteBudget:
         binding_digest = self._operation_binding_digest()
         if binding_digest is not None:
             identity["operation_binding_sha256"] = binding_digest
+        if self.physical_attempt_policy is not None:
+            identity["physical_attempt_policy_sha256"] = _digest(
+                self.physical_attempt_policy.model_dump(mode="json")
+            )
         return _digest(identity)
 
     def _provider_dispatch_matches(
@@ -186,6 +223,7 @@ class GatewayRouteBudget:
             or provider_dispatch.profile_sha256 != self._profile()
             or provider_dispatch.control_job_attempt > self.attempt_number
             or provider_dispatch.operation_binding != self.operation_binding
+            or provider_dispatch.physical_attempt_policy != self.physical_attempt_policy
         ):
             return False
         if provider_dispatch.payload_sha256 is None:
@@ -236,9 +274,14 @@ class GatewayRouteBudget:
                     control_job_attempt=self.attempt_number,
                     payload_sha256=dispatch.payload_sha256,
                     operation_binding=self.operation_binding,
+                    physical_attempt_policy=self.physical_attempt_policy,
                 ),
             )
         except ValueError as exc:
+            if str(exc) == "physical_attempt_limit_exhausted":
+                raise FallbackDispatchUnrun("physical_attempt_limit") from exc
+            if str(exc) == "physical_attempt_deadline_expired":
+                raise FallbackDispatchUnrun("operation_deadline") from exc
             if str(exc) in {"compute_budget_exhausted", "compute_budget_unresolved_reservation"}:
                 raise GatewayRouteUnavailable("gateway_route_budget_not_admitted") from exc
             raise LLMSettlementOwnershipError("gateway_route_budget_inconsistent") from exc
@@ -711,7 +754,17 @@ def validate_shared_gateway_route_budgets(
     if not route_budgets:
         raise refusal
 
-    identity: tuple[Path, tuple[str, str, str], str, Decimal, str | None] | None = None
+    identity: (
+        tuple[
+            Path,
+            tuple[str, str, str],
+            str,
+            Decimal,
+            str | None,
+            BudgetLedgerPhysicalAttemptPolicy | None,
+        ]
+        | None
+    ) = None
     for route, budget in route_budgets.items():
         try:
             ledger_path = Path(budget.ledger._path)
@@ -743,6 +796,7 @@ def validate_shared_gateway_route_budgets(
                 budget.budget_key,
                 limit.max_usd,
                 budget._operation_binding_digest(),
+                budget.physical_attempt_policy,
             )
             if identity is None:
                 identity = current

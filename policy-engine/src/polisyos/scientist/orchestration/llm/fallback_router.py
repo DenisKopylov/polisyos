@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
 import random
 import threading
 import time
@@ -135,7 +136,12 @@ class LLMOperationRetryBudget:
     ) -> None:
         if type(max_physical_attempts) is not int or max_physical_attempts < 1:
             raise ValueError("llm_retry_budget_attempt_limit_invalid")
-        if timeout_s <= 0 or retry_base_s < 0 or retry_max_s < retry_base_s:
+        if (
+            not all(math.isfinite(value) for value in (timeout_s, retry_base_s, retry_max_s))
+            or timeout_s <= 0
+            or retry_base_s < 0
+            or retry_max_s < retry_base_s
+        ):
             raise ValueError("llm_retry_budget_time_bounds_invalid")
         if not 0 <= jitter_fraction <= 1:
             raise ValueError("llm_retry_budget_jitter_invalid")
@@ -216,7 +222,17 @@ class LLMOperationRetryBudget:
         """Wait under the shared deadline, respecting server delay and jitter."""
         self.assert_attempt_available()
         used = self.attempts_used
-        exponential = min(self.retry_max_s, self.retry_base_s * (2 ** max(used - 1, 0)))
+        doublings = max(used - 1, 0)
+        if self.retry_base_s == 0:
+            exponential = 0.0
+        else:
+            _, base_exponent = math.frexp(self.retry_base_s)
+            _, max_exponent = math.frexp(self.retry_max_s)
+            exponential = (
+                self.retry_max_s
+                if doublings > max_exponent - base_exponent
+                else min(self.retry_max_s, math.ldexp(self.retry_base_s, doublings))
+            )
         delay_floor = max(0.0, retry_after_s or 0.0, exponential)
         jitter_max = min(delay_floor, self.retry_max_s) * self.jitter_fraction
         delay = delay_floor + random.uniform(0.0, jitter_max)
@@ -803,6 +819,11 @@ class FallbackRouter:
             )
             try:
                 fence = admit(dispatch) if admit is not None else None
+                # Admission may wait on a durable account lock.  Its earlier
+                # time check does not authorize a POST after the shared
+                # operation deadline has elapsed during that wait.
+                if operation_budget is not None and operation_budget.remaining_s <= 0:
+                    raise FallbackDispatchUnrun("operation_deadline")
             except BaseException:
                 if reservation is not None:
                     reservation.rollback()

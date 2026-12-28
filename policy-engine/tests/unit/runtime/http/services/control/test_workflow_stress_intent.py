@@ -260,6 +260,10 @@ def _exercise_runtime_stress_intent(
         }
     body = _selected_launch_body(env["cas_root"], tenant_id, cell.cell_id)
     headers = headers_by_tenant[tenant_id]
+
+    def launch_headers(base: dict[str, str], key: str) -> dict[str, str]:
+        return {**base, "Idempotency-Key": f"workflow-stress-{key}"}
+
     path = "/api/v1/control/runs"
     with client:
         service = client.app.state.runtime_container.control_service
@@ -286,24 +290,45 @@ def _exercise_runtime_stress_intent(
                 ),
             )
         assert direct.value.code == "workflow_stress_authorization_not_established"
-        assert client.post(path, json=body).status_code == 401
-        foreign = client.post(path, headers=headers_by_tenant[foreign_id], json=body)
+        unauthenticated = client.post(
+            path, headers=launch_headers({}, "unauthenticated"), json=body
+        )
+        assert unauthenticated.status_code == 401
+        foreign = client.post(
+            path,
+            headers=launch_headers(headers_by_tenant[foreign_id], "foreign"),
+            json=body,
+        )
         assert foreign.status_code == 422, foreign.text
+        missing_intent = client.post(path, headers=headers, json=body)
+        assert missing_intent.status_code == 422, missing_intent.text
+        assert missing_intent.json()["code"] == "operation_intent_key_required"
         changed = {
             **body,
             "stress_objective_intent": {**body["stress_objective_intent"], "threshold": 101.0},
         }
-        rejected = client.post(path, headers=headers, json=changed)
+        rejected = client.post(
+            path, headers=launch_headers(headers, "changed-intent"), json=changed
+        )
         assert rejected.status_code == 422, rejected.text
-        for alternate in _same_bytes_other_views(body, env["cas_root"], tenant_id, cell.cell_id):
-            rejected = client.post(path, headers=headers, json=alternate)
+        for index, alternate in enumerate(
+            _same_bytes_other_views(body, env["cas_root"], tenant_id, cell.cell_id)
+        ):
+            rejected = client.post(
+                path, headers=launch_headers(headers, f"alternate-{index}"), json=alternate
+            )
             assert rejected.status_code == 422, rejected.text
             assert rejected.json()["code"] == "workflow_stress_selection_not_established"
         assert service._control_store.lease_next_job(worker_id="probe-no-admissions") is None
 
-        launch = client.post(path, headers=headers, json=body)
+        accepted_headers = launch_headers(headers, "accepted")
+        launch = client.post(path, headers=accepted_headers, json=body)
         assert launch.status_code == 200, launch.text
         job_id, run_id = launch.json()["job_id"], launch.json()["run_id"]
+        replay = client.post(path, headers=accepted_headers, json=body)
+        assert replay.status_code == 200, replay.text
+        assert replay.headers["X-Idempotent-Replay"] == "true"
+        assert replay.json() == launch.json()
         created = service._control_store.get_job_created_outbox_event(job_id)
         assert created is not None
         selected_payload = created.payload[_STRESS_INTENT_SELECTED_PAYLOAD_REF_KEY]

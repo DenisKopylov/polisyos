@@ -17,7 +17,9 @@ class _ModelOutput(BaseModel):
     difference: _Difference | None = None
 
 
-def context_candidate_format(citation_ids: tuple[str, ...]) -> dict[str, object]:
+def context_candidate_format(
+    citation_ids: tuple[str, ...], *, concise: bool = False
+) -> dict[str, object]:
     """Build the strict response format from bounded, public positional labels."""
     if (
         not 1 <= len(citation_ids) <= 12
@@ -25,7 +27,12 @@ def context_candidate_format(citation_ids: tuple[str, ...]) -> dict[str, object]
         or not set(citation_ids) <= {f"span-{n}" for n in range(1, 13)}
     ):
         raise ValueError("context_candidate_citation_labels_invalid")
+    if type(concise) is not bool:
+        raise ValueError("context_candidate_format_profile_invalid")
+    # Preserve the exact schema for retained operations and grants.
     schema = _ModelOutput.model_json_schema()
+    if concise:
+        schema["properties"]["explanation"]["maxLength"] = 500
     ids = list(citation_ids)
     schema["properties"]["citation_ids"].update(
         items={"type": "string", "enum": ids}, minItems=len(ids), maxItems=len(ids)

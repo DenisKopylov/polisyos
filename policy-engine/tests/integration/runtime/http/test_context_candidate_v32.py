@@ -336,6 +336,7 @@ def context_origin() -> Iterator[tuple[str, _CapturedPrompts]]:
                     {
                         "model": payload["model"],
                         "prompt": prompt,
+                        "response_format": payload["response_format"],
                         "attempt_id": self.headers["X-Idempotency-Key"],
                         "payload_sha256": sha256(wire).hexdigest(),
                         "max_tokens": payload["max_tokens"],
@@ -350,7 +351,11 @@ def context_origin() -> Iterator[tuple[str, _CapturedPrompts]]:
                 )
                 if received.empty_completion_tokens is not None:
                     content = ""
-                completion_tokens = received.empty_completion_tokens or 24
+                completion_tokens = (
+                    received.empty_completion_tokens
+                    if received.empty_completion_tokens is not None
+                    else getattr(received, "reported_completion_tokens", None) or 24
+                )
                 self.reply(
                     json.dumps(
                         {
@@ -363,6 +368,8 @@ def context_origin() -> Iterator[tuple[str, _CapturedPrompts]]:
                                         **(
                                             {"total_tokens": 80 + completion_tokens}
                                             if received.empty_completion_tokens is not None
+                                            or getattr(received, "reported_completion_tokens", None)
+                                            is not None
                                             else {}
                                         ),
                                     }
@@ -2677,6 +2684,7 @@ def test_context_schema_probe_receipt_reopens_only_with_matching_large_profile(
     assert len(received.request_paths) == provider_attempts_before_large
 
     received.include_usage = True
+    received.reported_completion_tokens = 80
     large_dir = tmp_path / "large-profile"
     large_dir.mkdir()
     large_probe_bindings = []
@@ -2770,10 +2778,8 @@ def test_context_schema_probe_receipt_reopens_only_with_matching_large_profile(
     assert large_saved_record.reported_usage is not None
     assert large_saved_record.reported_usage.status == "known"
     assert large_saved_record.reported_usage.prompt_tokens == 80
-    assert large_saved_record.reported_usage.total_tokens == (
-        large_saved_record.reported_usage.prompt_tokens
-        + large_saved_record.reported_usage.completion_tokens
-    )
+    assert large_saved_record.reported_usage.completion_tokens == 80
+    assert large_saved_record.reported_usage.total_tokens == 160
     assert (
         large_saved_record.producer_event.physical_attempt_id == (large_live_request["attempt_id"])
     )
@@ -2783,3 +2789,114 @@ def test_context_schema_probe_receipt_reopens_only_with_matching_large_profile(
     assert large_saved_record.producer_event.operation_binding_digest == (
         producer_operation_binding_digest(large_budget.operation_binding)
     )
+
+    assert "response_profile" not in selection.model_dump()
+    assert selection.model_dump_json() == selection.model_dump_json(exclude={"response_profile"})
+    concise_selection = selection.model_copy(update={"response_profile": "concise"})
+    concise_dir = tmp_path / "concise-profile"
+    concise_dir.mkdir()
+    concise_probe_bindings = []
+    concise_case = _bound_case(
+        local,
+        concise_dir,
+        monkeypatch,
+        rights,
+        store,
+        config,
+        _BOUND_MODEL,
+        _READERS[0],
+        concise_selection,
+        ceiling=32768,
+        verification_profile="concise",
+        verification_binding_sink=concise_probe_bindings,
+    )
+    assert len(concise_probe_bindings) == 1
+    concise_probe_binding = concise_probe_bindings[0]
+    concise_probe_wire = json.loads(received.probes[-1])
+    concise_probe_prompt = json.loads(concise_probe_wire["messages"][-1]["content"])
+    assert len(concise_probe_prompt["padding"]) == 36_864
+    assert concise_probe_wire["max_tokens"] == 32768
+    assert 36_864 < len(received.probes[-1]) <= 49_152
+    concise_schema = json.loads(
+        store.for_tenant(local.tenant, local.cell).get_bytes(
+            concise_probe_binding.result_schema_ref
+        )
+    )
+    assert concise_schema["json_schema"]["schema"]["properties"]["explanation"]["maxLength"] == 500
+    assert concise_probe_wire["response_format"] == concise_schema
+
+    concise_budget = concise_case.route_budgets[model_url]
+    assert concise_budget.operation_binding is not None
+    assert (
+        concise_budget.operation_binding.result_schema_ref
+        == concise_probe_binding.result_schema_ref
+    )
+    request_count_before_profile_mismatch = len(received.request_paths)
+    with tenant_scope(None, tenant_id=local.tenant, cell_id=local.cell):
+        profile_mismatch_ref = asyncio.run(
+            produce_context_candidate(
+                cas=store,
+                rights=rights,
+                scope=scope,
+                selection=selection,
+                config=config,
+                model_name=_BOUND_MODEL,
+                operation_binding=concise_budget.operation_binding,
+                route_budgets=concise_case.route_budgets,
+            )
+        )
+    profile_mismatch = read_context_candidate(
+        cas=FileSystemCAS(library),
+        rights=reader,
+        scope=scope,
+        selection=selection,
+        record_ref=profile_mismatch_ref,
+        expected_operation_binding=concise_budget.operation_binding,
+    )
+    assert profile_mismatch.status == "blocked"
+    assert profile_mismatch.explanation is None and profile_mismatch.authoritative_for == ()
+    assert len(received.request_paths) == request_count_before_profile_mismatch
+
+    with tenant_scope(None, tenant_id=local.tenant, cell_id=local.cell):
+        concise_record_ref = asyncio.run(
+            produce_context_candidate(
+                cas=store,
+                rights=rights,
+                scope=scope,
+                selection=concise_selection,
+                config=config,
+                model_name=_BOUND_MODEL,
+                operation_binding=concise_budget.operation_binding,
+                route_budgets=concise_case.route_budgets,
+            )
+        )
+    assert len(received) == 3
+    concise_live_request = received[-1]
+    assert concise_live_request["max_tokens"] == 32768
+    assert concise_live_request["response_format"] == concise_schema
+    assert concise_live_request["payload_sha256"] == (
+        concise_budget.operation_binding.input_sha256.removeprefix("sha256:")
+    )
+    concise_reading = read_context_candidate(
+        cas=FileSystemCAS(library),
+        rights=reader,
+        scope=scope,
+        selection=concise_selection,
+        record_ref=concise_record_ref,
+        expected_operation_binding=concise_budget.operation_binding,
+    )
+    assert concise_reading.status == "candidate_unverified"
+    assert concise_reading.authoritative_for == ()
+    assert concise_reading.explanation is not None
+    assert len(concise_reading.explanation) <= 500
+    changed_profile_reading = read_context_candidate(
+        cas=FileSystemCAS(library),
+        rights=reader,
+        scope=scope,
+        selection=selection,
+        record_ref=concise_record_ref,
+        expected_operation_binding=concise_budget.operation_binding,
+    )
+    assert changed_profile_reading.status == "blocked"
+    assert changed_profile_reading.explanation is None
+    assert changed_profile_reading.authoritative_for == ()

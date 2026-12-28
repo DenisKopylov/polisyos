@@ -139,6 +139,11 @@ class ContextSelection(_ContextContract):
     max_context_chars: int = Field(ge=200, le=5_000)
     sources: tuple[ContextSourceSelection, ...] = Field(min_length=1, max_length=12)
     calculation: ContextCalculation | None = None
+    # Omission preserves historical selection hashes. New operations bind the
+    # shorter format in both the selection and the exact schema artifact.
+    response_profile: Literal["concise"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _validate_audience(self) -> ContextSelection:
@@ -426,8 +431,11 @@ def _read_output(
     return output, None
 
 
-def _response_format(pack: _ContextPack) -> dict[str, object]:
-    return context_candidate_format(tuple(citation.citation_id for citation in pack.citations))
+def _response_format(pack: _ContextPack, selection: ContextSelection) -> dict[str, object]:
+    return context_candidate_format(
+        tuple(citation.citation_id for citation in pack.citations),
+        concise=selection.response_profile == "concise",
+    )
 
 
 def _completion_token_limit(
@@ -461,7 +469,7 @@ def _completion_request(
     return {
         "system": _CONTEXT_CANDIDATE_SYSTEM_PROMPT,
         "user": _model_prompt(selection, pack),
-        "response_format": _response_format(pack),
+        "response_format": _response_format(pack, selection),
         "temperature": 0,
         "max_tokens": max_completion_tokens,
     }
@@ -777,7 +785,7 @@ def _check_bound_operation_artifacts(
         tenant=tenant,
         cell=cell,
     )
-    if schema != _response_format(pack):
+    if schema != _response_format(pack, selection):
         raise ValueError("model_context_operation_result_schema_changed")
     consumer = _read_binding_artifact(
         store=store,
@@ -902,7 +910,7 @@ def prepare_context_operation_binding(
         tenant=tenant,
         cell=cell,
         kind=_OPERATION_BINDING_SCHEMA_KIND,
-        payload=_response_format(pack),
+        payload=_response_format(pack, selection),
     )
     consumer_ref = _put_binding_artifact(
         store=store,

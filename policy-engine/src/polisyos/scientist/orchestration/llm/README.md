@@ -107,9 +107,12 @@ cannot grant this capability. The observed context size is a lower bound.
 The prompt estimate budgets one token per UTF-8 byte of messages, requested
 tools and format, plus framing and the requested completion. It can refuse
 a request that would fit. Serialized body bytes have their own limit.
-The context schema trials select 384, 2,560 or 32,768 completion tokens for
-`standard`, `extended` or `large`. The largest trial sends 36,864 repeats of
-synthetic padding to measure actual context headroom. A short valid answer
+The original context trials select 384, 2,560 or 32,768 completion tokens for
+`standard`, `extended` or `large`. A server-selected `response_profile="concise"`
+binds the 500-character reader limit on the wire. It requires a separate
+`concise` trial with a 32,768-token ceiling and 36,864 bytes of synthetic
+padding. Reported usage determines actual headroom. Omitting the profile
+preserves the older selection and probe digests. A short valid answer
 does not demonstrate production of 32,768 useful output tokens. The observed
 context, requested ceiling, exact format and budget must all cover the next
 request. A larger tariff alone cannot promote a smaller trial. The candidate

@@ -133,7 +133,7 @@ def _serve_metered_model(root: Path) -> None:
                     "computed_result": result,
                 },
             )
-            # Exercise a measured reasoning completion beyond the old 64-token cap.
+            # Simulate a provider-reported completion beyond the old 64-token cap.
             completion_units = 80 if request.get("max_tokens") == 2048 else len(str(result))
             receipt = {
                 "attempt_id": attempt,

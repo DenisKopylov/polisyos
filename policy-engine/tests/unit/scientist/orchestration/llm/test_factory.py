@@ -784,7 +784,7 @@ def test_context_probe_requires_typed_complete_answer_and_exact_labels(
 
 
 def test_extended_context_probe_preserves_the_closed_schema_and_changes_the_binding() -> None:
-    """The two fixed trials have distinct wire identities and identical answer checks."""
+    """The fixed trials have distinct wire identities and identical arithmetic checks."""
     import json
 
     from polisyos.scientist.orchestration.llm.factory import _probe_answer_failure
@@ -813,7 +813,23 @@ def test_extended_context_probe_preserves_the_closed_schema_and_changes_the_bind
         for request in (standard, extended, large)
     }
     assert len(digests) == 3
-    for request in (standard, extended, large):
+    concise = config.synthetic_context_probe(labels, profile="concise")
+    assert concise["max_tokens"] == 32768
+    assert json.loads(concise["user"])["padding"] == "0," * 18_432
+    assert config.completion_input_sha256(model_name="example", request=concise) not in digests
+    fmt = json.loads(json.dumps(concise["response_format"]))
+    explanation = fmt["json_schema"]["schema"]["properties"]["explanation"]
+    assert explanation["maxLength"] == 500
+    explanation["maxLength"] = 2000
+    assert (
+        fmt == large["response_format"] == config.synthetic_context_probe(labels)["response_format"]
+    )
+    answer = {"difference": "11", "citation_ids": labels, "explanation": "a" * 500}
+    assert _probe_answer_failure(concise, json.dumps(answer)) is None
+    oversized = json.dumps({**answer, "explanation": "a" * 501})
+    assert _probe_answer_failure(concise, oversized) == "json_schema"
+    assert _probe_answer_failure(large, oversized) is None
+    for request in (standard, extended, large, concise):
         assert _probe_answer_failure(request, "") == "json_syntax"
         assert _probe_answer_failure(request, '{"explanation": "truncated') == "json_syntax"
     with pytest.raises(ValueError, match="profile_invalid"):

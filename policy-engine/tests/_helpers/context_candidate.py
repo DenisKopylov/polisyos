@@ -48,7 +48,7 @@ def measure_context_profile(
     config: GatewayLLMConfig,
     budget: GatewayRouteBudget,
     *,
-    profile: Literal["standard", "extended", "large"] = "standard",
+    profile: Literal["standard", "extended", "large", "concise"] = "standard",
 ) -> LLMProducerOperationBinding:
     """Meter the exact synthetic schema on the selected local recipient first."""
     base = budget.operation_binding
@@ -105,7 +105,7 @@ def bound_context_case(
     selection: ContextSelection,
     *,
     ceiling: int = 384,
-    verification_profile: Literal["standard", "extended", "large"] = "standard",
+    verification_profile: Literal["standard", "extended", "large", "concise"] = "standard",
     verification_binding_sink: list[LLMProducerOperationBinding] | None = None,
     signer: Ed25519PrivateKey | None = None,
 ) -> ContextCandidateCase:
@@ -180,7 +180,7 @@ def bound_context_case(
                     update={"max_request_bytes": 32768, "max_completion_tokens": 2560}
                 ),
             )
-        elif verification_profile == "large":
+        elif verification_profile in ("large", "concise"):
             verification_budget = replace(
                 budget,
                 tariff=budget.tariff.model_copy(

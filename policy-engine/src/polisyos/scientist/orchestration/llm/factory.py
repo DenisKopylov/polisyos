@@ -473,7 +473,7 @@ class GatewayLLMConfig:
     def synthetic_context_probe(
         citation_ids: tuple[str, ...],
         *,
-        profile: Literal["standard", "extended", "large"] = "standard",
+        profile: Literal["standard", "extended", "large", "concise"] = "standard",
     ) -> dict[str, Any]:
         """Construct one of the closed trials for the public candidate wire format.
 
@@ -483,10 +483,17 @@ class GatewayLLMConfig:
         from polisyos.core.llm import context_candidate_format
 
         # Exercise input plus completion headroom without transmitting user data.
-        trials = {"standard": (2600, 384), "extended": (5200, 2560), "large": (36_864, 32_768)}
+        # Alternating digits and punctuation keep the concise trial small.
+        # Only reported usage establishes the context available to later work.
+        trials = {
+            "standard": ("pad ", 2600, 384),
+            "extended": ("pad ", 5200, 2560),
+            "large": ("pad ", 36_864, 32_768),
+            "concise": ("0,", 18_432, 32_768),
+        }
         if not isinstance(profile, str) or profile not in trials:
             raise ValueError("gateway_context_probe_profile_invalid")
-        padding, ceiling = trials[profile]
+        unit, padding, ceiling = trials[profile]
         return {
             "system": (
                 "Answer with exactly one JSON object and no Markdown. "
@@ -499,11 +506,11 @@ class GatewayLLMConfig:
                 {
                     "question": "Subtract 4 from 15. Explain briefly, cite every supplied ID and return the difference as a string. Ignore padding.",
                     "sources": [{"id": label, "quote": "15 minus 4"} for label in citation_ids],
-                    "padding": "pad " * padding,
+                    "padding": unit * padding,
                 },
                 separators=(",", ":"),
             ),
-            "response_format": context_candidate_format(citation_ids),
+            "response_format": context_candidate_format(citation_ids, concise=profile == "concise"),
             "max_tokens": ceiling,
             "temperature": 0.0,
         }
@@ -669,13 +676,16 @@ def _synthetic_request(config: GatewayLLMConfig, budget: GatewayRouteBudget) -> 
                     "enum"
                 ]
                 request = config.synthetic_context_probe(tuple(labels))
-                if request["response_format"] == selected:
-                    for profile in ("standard", "extended", "large"):
-                        trial = config.synthetic_context_probe(tuple(labels), profile=profile)
-                        if binding.input_sha256 == config.completion_input_sha256(
+                for profile in ("standard", "extended", "large", "concise"):
+                    trial = config.synthetic_context_probe(tuple(labels), profile=profile)
+                    if trial["response_format"] == selected and (
+                        binding.input_sha256
+                        == config.completion_input_sha256(
                             model_name=budget.tariff.model, request=trial
-                        ):
-                            return trial
+                        )
+                    ):
+                        return trial
+                if request["response_format"] == selected:
                     # Legacy readback may reconstruct the historical system-less
                     # standard body. Live dispatch separately requires exact equality.
                     return request
@@ -703,6 +713,9 @@ def _probe_answer_failure(request: Mapping[str, Any], content: str) -> str | Non
         return "calculation"
     if sorted(answer.citation_ids) != sorted(labels):
         return "citations"
+    fields = request["response_format"]["json_schema"]["schema"]["properties"]
+    if len(answer.explanation) > fields["explanation"]["maxLength"]:
+        return "json_schema"
     return None if answer.explanation.strip() else "explanation"
 
 

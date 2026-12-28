@@ -130,6 +130,7 @@ def test_synthetic_holdout_persists_exact_sources_and_recomputes_on_readback(
             "forecast.outcome_interval": "outcome",
         },
         group_by=("treatment",),
+        prediction_coordinates={"unit_id": heldout.columns["unit_id"]},
     )
 
     assert run.metric_set == "synthetic_holdout_diagnostic.v2"
@@ -143,6 +144,12 @@ def test_synthetic_holdout_persists_exact_sources_and_recomputes_on_readback(
         "distributional.quantile.p90": heldout.row_count,
         "forecast.outcome_interval": heldout.row_count,
     }
+    coordinate_binding = run.evaluation_policy["prediction_coordinate_binding"]
+    assert coordinate_binding["status"] == "consumer_asserted_row_identity"
+    assert coordinate_binding["coordinate_columns"] == ["unit_id"]
+    assert coordinate_binding["row_count"] == heldout.row_count
+    assert coordinate_binding["coordinate_match"] == "recomputed"
+    assert coordinate_binding["prediction_association"] == "consumer_asserted"
     assert run.diagnostics["outcome"]["denominator"] == heldout.row_count
     assert (
         sum(group["row_count"] for group in run.diagnostics["outcome"]["group_metrics"])
@@ -152,10 +159,20 @@ def test_synthetic_holdout_persists_exact_sources_and_recomputes_on_readback(
     evaluation_ref = SyntheticWorld.persist_evaluation(store, run)
     manifest = store.get_manifest(evaluation_ref)
     assert {edge.role for edge in manifest.inputs} == {"training_sample", "heldout_sample"}
+    positional_v2 = run.model_copy(
+        update={
+            "evaluation_policy": {
+                key: value
+                for key, value in run.evaluation_policy.items()
+                if key != "prediction_coordinate_binding"
+            }
+        }
+    )
+    positional_v2_ref = SyntheticWorld.persist_evaluation(store, positional_v2)
     legacy_diagnostics = {
-        **run.diagnostics,
+        **positional_v2.diagnostics,
         "outcome": {
-            **run.diagnostics["outcome"],
+            **positional_v2.diagnostics["outcome"],
             "group_metrics": [
                 {
                     **group,
@@ -163,15 +180,17 @@ def test_synthetic_holdout_persists_exact_sources_and_recomputes_on_readback(
                         name: value for name, value in group["metrics"].items() if name != "mae"
                     },
                 }
-                for group in run.diagnostics["outcome"]["group_metrics"]
+                for group in positional_v2.diagnostics["outcome"]["group_metrics"]
             ],
         },
     }
-    legacy_run = run.model_copy(
+    legacy_run = positional_v2.model_copy(
         update={
             "metric_set": "synthetic_holdout_diagnostic",
             "metrics": {
-                name: value for name, value in run.metrics.items() if not name.endswith(".mae")
+                name: value
+                for name, value in positional_v2.metrics.items()
+                if not name.endswith(".mae")
             },
             "diagnostics": legacy_diagnostics,
         }
@@ -179,7 +198,32 @@ def test_synthetic_holdout_persists_exact_sources_and_recomputes_on_readback(
     legacy_ref = SyntheticWorld.persist_evaluation(store, legacy_run)
     fresh = FileSystemCAS.open_existing_read_only(store.root)
     assert SyntheticWorld.read_evaluation(fresh, evaluation_ref) == run
+    assert SyntheticWorld.read_evaluation(fresh, positional_v2_ref) == positional_v2
     assert SyntheticWorld.read_evaluation(fresh, legacy_ref) == legacy_run
+    requested_groups = tuple(sorted({int(value) for value in heldout.columns["treatment"]}))
+    screen = SyntheticWorld.screen_holdout_group(
+        fresh,
+        evaluation_ref,
+        group_column="treatment",
+        group_values=requested_groups,
+        interval_target="forecast.outcome_interval",
+        max_overall_mae=10_000.0,
+        max_group_mae=10_000.0,
+        min_group_coverage=0.0,
+    )
+    assert screen.group_row_count == heldout.row_count
+    assert screen.distinct_group_count == len(requested_groups)
+    with pytest.raises(ValueError, match="synthetic_holdout_screen_incomplete_group"):
+        SyntheticWorld.screen_holdout_group(
+            fresh,
+            evaluation_ref,
+            group_column="treatment",
+            group_values=(max(requested_groups) + 1,),
+            interval_target="forecast.outcome_interval",
+            max_overall_mae=10_000.0,
+            max_group_mae=10_000.0,
+            min_group_coverage=0.0,
+        )
     unselected_ref = evaluation_ref.model_copy(update={"manifest_profile_sha256": None})
     with pytest.raises(ValueError, match="synthetic_holdout_evaluation_ref_unselected"):
         SyntheticWorld.read_evaluation(fresh, unselected_ref)
@@ -194,6 +238,110 @@ def test_synthetic_holdout_persists_exact_sources_and_recomputes_on_readback(
     )
     with pytest.raises(ValueError, match="synthetic_holdout_evaluation_replay_mismatch"):
         SyntheticWorld.persist_evaluation(store, forged_policy)
+    missing_coordinate_hash = run.model_copy(
+        update={
+            "evaluation_policy": {
+                **run.evaluation_policy,
+                "prediction_coordinate_binding": {
+                    key: value
+                    for key, value in coordinate_binding.items()
+                    if key != "sample_coordinate_hash"
+                },
+            }
+        }
+    )
+    with pytest.raises(
+        ValueError, match="synthetic_holdout_prediction_coordinates_binding_mismatch"
+    ):
+        SyntheticWorld.persist_evaluation(store, missing_coordinate_hash)
+    forged_coordinates = run.model_copy(
+        update={
+            "evaluation_policy": {
+                **run.evaluation_policy,
+                "prediction_coordinate_binding": {
+                    **coordinate_binding,
+                    "sample_coordinate_hash": "sha256:" + "0" * 64,
+                },
+            }
+        }
+    )
+    with pytest.raises(
+        ValueError, match="synthetic_holdout_prediction_coordinates_binding_mismatch"
+    ):
+        SyntheticWorld.persist_evaluation(store, forged_coordinates)
+
+
+@pytest.mark.parametrize(
+    ("coordinate_case", "reason"),
+    [
+        ("missing_row", "synthetic_holdout_prediction_coordinates_denominator_mismatch"),
+        ("same_count_missing_row", "synthetic_holdout_prediction_coordinates_mismatch"),
+        ("swapped_rows", "synthetic_holdout_prediction_coordinates_mismatch"),
+        ("different_split", "synthetic_holdout_prediction_coordinates_mismatch"),
+        ("group_only", "synthetic_holdout_prediction_coordinates_not_row_identity"),
+    ],
+)
+def test_synthetic_holdout_rejects_unmatched_prediction_row_coordinates(
+    tmp_path: Path, coordinate_case: str, reason: str
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    world = _world("synthetic.coordinate-binding", seed=813)
+    training_ref = world.persist_sample(store, split="train")
+    heldout_ref = world.persist_sample(store, split="test")
+    training = world.sample(split="train")
+    heldout = world.sample(split="test")
+    heldout_ids = list(heldout.columns["unit_id"])
+    assert heldout.row_count > 1
+    assert training.row_count >= heldout.row_count
+    assert set(training.columns["unit_id"]).isdisjoint(set(heldout_ids))
+
+    if coordinate_case == "missing_row":
+        coordinates = {"unit_id": heldout_ids[:-1]}
+    elif coordinate_case == "same_count_missing_row":
+        coordinates = {"unit_id": [training.columns["unit_id"][0], *heldout_ids[1:]]}
+    elif coordinate_case == "swapped_rows":
+        swapped = heldout_ids.copy()
+        swapped[0], swapped[1] = swapped[1], swapped[0]
+        coordinates = {"unit_id": swapped}
+    elif coordinate_case == "different_split":
+        coordinates = {"unit_id": training.columns["unit_id"][: heldout.row_count]}
+    else:
+        coordinates = {"treatment": heldout.columns["treatment"]}
+
+    with pytest.raises(ValueError, match=reason):
+        world.evaluate_holdout(
+            store,
+            training_sample_ref=training_ref,
+            heldout_sample_ref=heldout_ref,
+            predictions={"outcome": [0.0] * heldout.row_count},
+            actual_columns={"outcome": "outcome"},
+            group_by=("treatment",),
+            prediction_coordinates=coordinates,
+        )
+
+
+def test_synthetic_holdout_keeps_positional_diagnostic_explicit_and_readable(
+    tmp_path: Path,
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    world = _world("synthetic.positional-holdout", seed=814)
+    training_ref = world.persist_sample(store, split="train")
+    heldout_ref = world.persist_sample(store, split="test")
+    heldout = world.sample(split="test")
+    run = world.evaluate_holdout(
+        store,
+        training_sample_ref=training_ref,
+        heldout_sample_ref=heldout_ref,
+        predictions={"outcome": [0.0] * heldout.row_count},
+        actual_columns={"outcome": "outcome"},
+    )
+
+    assert run.evaluation_policy["prediction_coordinate_binding"] == {
+        "status": "positional_consumer_asserted"
+    }
+    ref = SyntheticWorld.persist_evaluation(store, run)
+    fresh = FileSystemCAS.open_existing_read_only(store.root)
+    assert SyntheticWorld.read_evaluation(fresh, ref) == run
 
 
 def test_fitted_holdout_replays_training_model_and_binds_disjoint_test_readback(

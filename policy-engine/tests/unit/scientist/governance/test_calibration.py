@@ -179,12 +179,11 @@ def test_calibration_lesson_supersedes_only_on_new_selected_observations(
 
     def produce(report_id: str, observed_at: datetime, held_out: list[float]) -> ArtifactRef:
         request = _request(
-            _source(store, training=[float(index) for index in range(10, 20)], holdout=held_out),
+            _source(store, holdout=held_out),
             rule,
             report_id=report_id,
             model_spec_ref=str(model.artifact_id),
             policy_spec_ref=str(policy.artifact_id),
-            train_end=10,
             horizon=3,
         )
         original_times = request.temporal_roles.model_dump(mode="python")
@@ -249,9 +248,9 @@ def test_calibration_lesson_supersedes_only_on_new_selected_observations(
             persist_empirical_calibration_evidence(store, evidence).model_dump(mode="python")
         )
 
-    prior = produce("prior-observed", original_obs, [20.0, 21.0, 22.0])
-    relabeled = produce("restamped-old", recent_obs, [20.0, 21.0, 22.0])
-    new = produce("new-observed", recent_obs, [20.0, 23.0, 28.0])
+    prior = produce("prior-observed", original_obs, [31.0, 32.0, 33.0])
+    relabeled = produce("restamped-old", recent_obs, [31.0, 32.0, 33.0])
+    new = produce("new-observed", recent_obs, [31.0, 34.0, 39.0])
     token = set_current_access_scope(
         AccessScope.for_service(
             tenant_id="assessment", cell_id=None, spiffe_id="spiffe://test/search"

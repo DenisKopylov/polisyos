@@ -8,7 +8,6 @@ series for a supported N4 observed-level target.
 
 from __future__ import annotations
 
-import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -50,7 +49,6 @@ from polisyos.core.contracts.forecast_profile_member import (
     VALUE_DATA_PROFILE_KIND,
     VALUE_OWNER_PROJECTION_KIND,
     ForecastProfileMemberV1,
-    forecast_profile_observed_series_sha256,
 )
 from polisyos.data_forge.read_api.catalog import (
     AcquisitionAuthorityEntry,
@@ -285,48 +283,17 @@ def join_profile_member_to_observed_series(
             None if source_passport is None else source_passport.model_dump(mode="json")
         ),
     )
-    if not target_metric or target_metric != target_metric.strip():
-        raise ValueError("forecast_profile_member_target_metric_invalid")
-    if not unit_id or unit_id != unit_id.strip():
-        raise ValueError("forecast_profile_member_unit_id_invalid")
-    if profile.outcome != target_metric:
-        raise ValueError("forecast_profile_member_outcome_target_mismatch")
-    digest = forecast_profile_observed_series_sha256(observed_values)
-    values = tuple(float(value) for value in observed_values)
-    selected_rows = sorted(
-        (row for row in profile.rows if row.unit_id == unit_id),
-        key=lambda row: row.period_id,
-    )
-    if not selected_rows:
-        raise ValueError("forecast_profile_member_unit_not_found")
-    periods = tuple(row.period_id for row in selected_rows)
-    if len(set(periods)) != len(periods):
-        raise ValueError("forecast_profile_member_duplicate_unit_period")
-    row_values = tuple(row.outcome_value for row in selected_rows)
-    if row_values != values:
-        raise ValueError("forecast_profile_member_observed_series_mismatch")
-    row_payloads = tuple(row.model_dump(mode="json") for row in selected_rows)
-    receipt = ForecastProfileMemberV1(
-        schema_version=FORECAST_PROFILE_MEMBER_CONTRACT_VERSION,
-        status="joined_candidate",
+    return ForecastProfileMemberV1.from_profile_rows(
+        profile=profile.model_dump(mode="json"),
         profile_ref=profile_ref,
-        profile_content_hash=profile.content_hash,
         source_projection_ref=source_projection_ref,
         source_projection_content_sha256=projection.projection_content_sha256,
         observed_source_ref=observed_source_ref,
         observed_data_ref=observed_data_ref,
         target_metric=target_metric,
         unit_id=unit_id,
-        outcome=profile.outcome,
-        measurement_unit=profile.measurement_unit,
-        period_ids=periods,
-        row_content_hashes=tuple(row.row_content_hash for row in selected_rows),
-        selected_rows_content_hash=_canonical_digest(row_payloads),
-        observed_series_sha256=digest,
-        row_count=len(selected_rows),
-        treatment_assignment_status=profile.treatment_assignment_status,
+        observed_values=observed_values,
     )
-    return receipt, row_values
 
 
 FORECAST_OUTCOME_LEVEL_RELATION_KIND = "runtime.forecast_outcome_level_relation"
@@ -767,11 +734,6 @@ def _match_outcome_level_observed_scope(
         scope.model_copy(update={"period_start": start, "period_end": end}),
         passport.dataset_version,
     )
-
-
-def _canonical_digest(value: object) -> str:
-    payload = json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return "sha256:" + hashlib.sha256(payload).hexdigest()
 
 
 __all__ = [

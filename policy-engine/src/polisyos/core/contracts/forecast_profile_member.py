@@ -6,7 +6,8 @@ import hashlib
 import json
 import math
 import re
-from typing import Literal
+from collections.abc import Mapping
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
@@ -79,6 +80,91 @@ class ForecastProfileMemberV1(BaseModel):
     source_relation_status: Literal["not_established"] = "not_established"
     source_time_status: Literal["not_established"] = "not_established"
     authority_scope: Literal["predictive_only"] = "predictive_only"
+
+    @classmethod
+    def from_profile_rows(
+        cls,
+        *,
+        profile: Mapping[str, Any],
+        profile_ref: ArtifactRefModel,
+        source_projection_ref: ArtifactRefModel,
+        source_projection_content_sha256: str,
+        observed_source_ref: ArtifactRefModel,
+        observed_data_ref: ArtifactRefModel,
+        target_metric: str,
+        unit_id: str,
+        observed_values: object,
+    ) -> tuple[ForecastProfileMemberV1, tuple[float, ...]]:
+        """Rebuild a selection from the same profile bytes at issue and consumption.
+
+        Runtime separately validates the acquisition and its source-row mapping.
+        This comparison does not grant source authority or establish currentness.
+        """
+
+        if not target_metric or target_metric != target_metric.strip():
+            raise ValueError("forecast_profile_member_target_metric_invalid")
+        if not unit_id or unit_id != unit_id.strip():
+            raise ValueError("forecast_profile_member_unit_id_invalid")
+        if profile.get("outcome") != target_metric:
+            raise ValueError("forecast_profile_member_outcome_target_mismatch")
+        rows = profile.get("rows")
+        if (
+            profile.get("schema_version")
+            not in (
+                "policyos.runtime.value_data_profile.v2",
+                "policyos.runtime.value_data_profile.v3",
+            )
+            or not isinstance(rows, (tuple, list))
+            or profile.get("owner_row_count") != len(rows)
+            or any(
+                not isinstance(row, dict)
+                or not isinstance(row.get("unit_id"), str)
+                or type(row.get("period_id")) is not int
+                or type(row.get("outcome_value")) not in (int, float)
+                or row.get("measurement_unit") != profile.get("measurement_unit")
+                for row in rows
+            )
+        ):
+            raise ValueError("forecast_profile_member_profile_rows_invalid")
+        selected = sorted(
+            (row for row in rows if row["unit_id"] == unit_id),
+            key=lambda row: row["period_id"],
+        )
+        if not selected:
+            raise ValueError("forecast_profile_member_unit_not_found")
+        periods = tuple(row["period_id"] for row in selected)
+        if len(set(periods)) != len(periods):
+            raise ValueError("forecast_profile_member_duplicate_unit_period")
+        digest = forecast_profile_observed_series_sha256(observed_values)
+        row_values = tuple(float(row["outcome_value"]) for row in selected)
+        if forecast_profile_observed_series_sha256(row_values) != digest:
+            raise ValueError("forecast_profile_member_observed_series_mismatch")
+        row_payloads = [
+            {**row, "outcome_value": value} for row, value in zip(selected, row_values, strict=True)
+        ]
+        encoded = json.dumps(row_payloads, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        receipt = cls(
+            schema_version=FORECAST_PROFILE_MEMBER_CONTRACT_VERSION,
+            status="joined_candidate",
+            profile_ref=profile_ref,
+            profile_content_hash=profile["content_hash"],
+            source_projection_ref=source_projection_ref,
+            source_projection_content_sha256=source_projection_content_sha256,
+            observed_source_ref=observed_source_ref,
+            observed_data_ref=observed_data_ref,
+            target_metric=target_metric,
+            unit_id=unit_id,
+            outcome=profile["outcome"],
+            measurement_unit=profile["measurement_unit"],
+            period_ids=periods,
+            row_content_hashes=tuple(row["row_content_hash"] for row in selected),
+            selected_rows_content_hash="sha256:"
+            + hashlib.sha256(encoded.encode("utf-8")).hexdigest(),
+            observed_series_sha256=digest,
+            row_count=len(selected),
+            treatment_assignment_status=profile["treatment_assignment_status"],
+        )
+        return receipt, row_values
 
     @model_validator(mode="after")
     def _verify_receipt(self) -> ForecastProfileMemberV1:

@@ -69,6 +69,7 @@ _SYNTHETIC_EVALUATION_KIND = "foundry.agent_sim.synthetic_world_evaluation"
 _SYNTHETIC_SCHEMA_VERSION = "1.0.0"
 _SYNTHETIC_HOLDOUT_METRIC_SET_V1 = "synthetic_holdout_diagnostic"
 _SYNTHETIC_HOLDOUT_METRIC_SET_V2 = "synthetic_holdout_diagnostic.v2"
+_HOLDOUT_COORDINATE_AXES = frozenset({"unit_id", "region_id", "time"})
 
 
 def _table_slice(table: Mapping[str, np.ndarray], rows: np.ndarray) -> dict[str, np.ndarray]:
@@ -285,6 +286,92 @@ def _holdout_vector(
     return result
 
 
+def _holdout_coordinate_values(value: Any, *, denominator: int) -> list[Any]:
+    """Normalize one explicit row-coordinate vector for exact held-out comparison."""
+    try:
+        values = np.asarray(value, dtype=object)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("synthetic_holdout_prediction_coordinates_invalid") from exc
+    if values.ndim != 1 or values.size != denominator:
+        raise ValueError("synthetic_holdout_prediction_coordinates_denominator_mismatch")
+    normalized = [json_safe(item) for item in values.tolist()]
+    if any(
+        item is None or (isinstance(item, float) and not np.isfinite(item)) for item in normalized
+    ):
+        raise ValueError("synthetic_holdout_prediction_coordinates_invalid")
+    return normalized
+
+
+def _prediction_coordinate_binding(
+    sample: SyntheticWorldSample,
+    coordinates: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """Validate caller coordinates against the exact persisted test-row identity."""
+    if coordinates is None:
+        return {"status": "positional_consumer_asserted"}
+    if not isinstance(coordinates, Mapping) or not coordinates:
+        raise ValueError("synthetic_holdout_prediction_coordinates_missing")
+    if any(not isinstance(name, str) for name in coordinates):
+        raise ValueError("synthetic_holdout_prediction_coordinates_axis_unavailable")
+    columns = tuple(sorted(coordinates))
+    if any(name not in sample.columns for name in columns):
+        raise ValueError("synthetic_holdout_prediction_coordinates_axis_unavailable")
+    if any(name not in _HOLDOUT_COORDINATE_AXES for name in columns):
+        raise ValueError("synthetic_holdout_prediction_coordinates_not_row_identity")
+
+    supplied: dict[str, list[Any]] = {}
+    expected: dict[str, list[Any]] = {}
+    for name in columns:
+        supplied[name] = _holdout_coordinate_values(coordinates[name], denominator=sample.row_count)
+        expected[name] = _holdout_coordinate_values(
+            sample.columns[name], denominator=sample.row_count
+        )
+    if _hash_payload(supplied) != _hash_payload(expected):
+        raise ValueError("synthetic_holdout_prediction_coordinates_mismatch")
+
+    row_keys = {
+        json.dumps(
+            tuple(supplied[name][index] for name in columns),
+            sort_keys=True,
+            allow_nan=False,
+        )
+        for index in range(sample.row_count)
+    }
+    if len(row_keys) != sample.row_count:
+        raise ValueError("synthetic_holdout_prediction_coordinates_not_row_identity")
+    return {
+        "status": "consumer_asserted_row_identity",
+        "coordinate_columns": list(columns),
+        "row_count": sample.row_count,
+        "sample_coordinate_hash": _hash_payload(expected),
+        "coordinate_match": "recomputed",
+        "prediction_association": "consumer_asserted",
+    }
+
+
+def _verify_prediction_coordinate_binding(
+    sample: SyntheticWorldSample,
+    value: Any,
+) -> dict[str, Any]:
+    """Reconcile persisted coordinate metadata against its selected held-out sample."""
+    if not isinstance(value, Mapping):
+        raise ValueError("synthetic_holdout_prediction_coordinates_binding_invalid")
+    if value == {"status": "positional_consumer_asserted"}:
+        return {"status": "positional_consumer_asserted"}
+    columns = value.get("coordinate_columns")
+    if not isinstance(columns, (list, tuple)) or not columns:
+        raise ValueError("synthetic_holdout_prediction_coordinates_binding_invalid")
+    if any(not isinstance(name, str) for name in columns) or len(set(columns)) != len(columns):
+        raise ValueError("synthetic_holdout_prediction_coordinates_binding_invalid")
+    expected = _prediction_coordinate_binding(
+        sample,
+        {name: sample.columns.get(name) for name in columns},
+    )
+    if dict(value) != expected:
+        raise ValueError("synthetic_holdout_prediction_coordinates_binding_mismatch")
+    return expected
+
+
 def _score_holdout_target(
     *,
     target: str,
@@ -451,6 +538,10 @@ def _verify_synthetic_holdout_evaluation(
         "training_usage_status": binding.training_usage_status,
         "metric_denominators": dict.fromkeys(binding.predictions, heldout.row_count),
     }
+    if "prediction_coordinate_binding" in run.evaluation_policy:
+        expected_policy["prediction_coordinate_binding"] = _verify_prediction_coordinate_binding(
+            heldout, run.evaluation_policy["prediction_coordinate_binding"]
+        )
     if (
         run.world_id != heldout.world_id
         or metric_set not in {_SYNTHETIC_HOLDOUT_METRIC_SET_V1, _SYNTHETIC_HOLDOUT_METRIC_SET_V2}
@@ -882,6 +973,7 @@ class SyntheticWorld:
             predictions=predictions,
             actual_columns={model.target_column: model.target_column},
             group_by=group_by,
+            prediction_coordinates={"unit_id": heldout.columns["unit_id"]},
         )
         assert run.holdout_binding is not None
         binding = run.holdout_binding.model_copy(
@@ -909,13 +1001,17 @@ class SyntheticWorld:
         predictions: Mapping[str, Any],
         actual_columns: Mapping[str, str],
         group_by: Iterable[str] = (),
+        prediction_coordinates: Mapping[str, Any] | None = None,
     ) -> EvaluationRun:
         """Score predictions against a fresh-read synthetic test sample.
 
         The training source must be the persisted ``train`` split and the
         scored source must be the persisted ``test`` split. Training use is
         recorded as ``consumer_asserted``; this diagnostic does not qualify a
-        real-world method or policy recommendation.
+        real-world method or policy recommendation. Predictions remain positional
+        unless callers supply row coordinates. Supplied coordinates are checked
+        against the selected test rows; their association with the predictions
+        remains consumer-asserted.
         """
         if not isinstance(predictions, Mapping) or not predictions:
             raise ValueError("synthetic_holdout_predictions_missing")
@@ -933,6 +1029,7 @@ class SyntheticWorld:
             or heldout_spec.model_dump(mode="json") != self.spec.model_dump(mode="json")
         ):
             raise ValueError("synthetic_holdout_scored_world_mismatch")
+        coordinate_binding = _prediction_coordinate_binding(heldout, prediction_coordinates)
         binding = _SyntheticHoldoutBinding(
             training_sample_ref=training_sample_ref,
             heldout_sample_ref=heldout_sample_ref,
@@ -955,6 +1052,7 @@ class SyntheticWorld:
                 "heldout_split": heldout.split,
                 "training_usage_status": binding.training_usage_status,
                 "metric_denominators": dict.fromkeys(binding.predictions, heldout.row_count),
+                "prediction_coordinate_binding": coordinate_binding,
             },
             diagnostics=diagnostics,
             holdout_binding=binding,

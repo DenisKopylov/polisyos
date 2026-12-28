@@ -551,15 +551,18 @@ async def _stock_annual_gdp_candidate(store, tmp_path, monkeypatch, port):
         _authenticated_tenant_scope,
         _TestCurrentJobExecutionOwner,
     )
+    from tests.unit.runtime.quality.test_design_generation import (
+        _candidate_scenario_recording,
+    )
     from tools.quality.validation import check_layer3_gy_design_generation_contract as n4_contract
 
     repo_root = Path(__file__).resolve().parents[4]
-    recording = next(
-        row
-        for row in n4_contract._load_recordings(repo_root)
-        if row["design_problem_id"] == "gy_n4_cgf_decisive_capture_1_20260704_092222_049411"
+    recording = _candidate_scenario_recording()
+    controlled = _controlled_procurement_recording(
+        recording,
+        outcome_variable=port.slot_id,
+        new_scope_review=True,
     )
-    controlled = _controlled_procurement_recording(recording, outcome_variable=port.slot_id)
     problem = _current_compiler_problem(controlled, outcome_variable=port.slot_id)
     problem_data = problem.model_dump(mode="json")
     problem_data["outcome_of_interest"].update(

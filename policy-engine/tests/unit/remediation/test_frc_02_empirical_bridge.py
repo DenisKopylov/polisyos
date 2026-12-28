@@ -49,6 +49,33 @@ _OWNER_SOURCE_ROLE_MAP = {
 }
 
 
+def test_short_training_cannot_supply_a_conformal_three_step_bridge(tmp_path: Path) -> None:
+    """Never promote the short-history fallback to calibrated intervals."""
+    store = FileSystemCAS(tmp_path / "cas")
+    request = _request(
+        _source(
+            store,
+            training=[float(value) for value in range(10, 20)],
+            holdout=[20.0, 21.0, 22.0],
+        ),
+        _rule(store),
+        report_id="frc-owner-short-bridge",
+        train_end=10,
+        horizon=3,
+    )
+    before = {str(item) for item in store.iter_artifact_ids()}
+    with pytest.raises(ValueError, match="requires rolling-origin predictive intervals"):
+        ForecastOwner(store).run(request)
+    # The method may record its interval-hit diagnostic. No owner report,
+    # profile receipt, or calibrated bundle may be issued from this fallback.
+    written = [
+        store.get_manifest(item).kind
+        for item in store.iter_artifact_ids()
+        if str(item) not in before
+    ]
+    assert written == ["ir.forecasting_pit_summary"]
+
+
 def test_forecast_owner_refuses_a_truncated_real_interval_horizon(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -58,12 +85,10 @@ def test_forecast_owner_refuses_a_truncated_real_interval_horizon(
     request = _request(
         _source(
             store,
-            training=[10.0 + index for index in range(10)],
-            holdout=[20.0, 21.0, 22.0],
+            holdout=[31.0, 32.0, 33.0],
         ),
         _rule(store),
         report_id="frc-owner-bridge-truncated-interval",
-        train_end=10,
         horizon=3,
     )
     dispatch = MethodDispatcher.dispatch
@@ -93,23 +118,20 @@ def test_real_forecast_owner_bridge_recomputes_holdout_but_refuses_unbound_persi
 
     store = FileSystemCAS(tmp_path / "cas")
     rule_ref = _rule(store)
-    training = [10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0]
     owner = ForecastOwner(store)
     in_profile = owner.run(
         _request(
-            _source(store, training=training, holdout=[20.0, 21.0, 22.0]),
+            _source(store, holdout=[31.0, 32.0, 33.0]),
             rule_ref,
             report_id="frc-owner-bridge-in-profile",
-            train_end=len(training),
             horizon=3,
         )
     )
     out_of_profile = owner.run(
         _request(
-            _source(store, training=training, holdout=[1000.0, 1001.0, 1002.0]),
+            _source(store, holdout=[1000.0, 1001.0, 1002.0]),
             rule_ref,
             report_id="frc-owner-bridge-out-of-profile",
-            train_end=len(training),
             horizon=3,
         )
     )
@@ -117,8 +139,23 @@ def test_real_forecast_owner_bridge_recomputes_holdout_but_refuses_unbound_persi
     assert in_profile.point_forecast == out_of_profile.point_forecast
     assert in_profile.predictive_intervals == out_of_profile.predictive_intervals
     assert in_profile.coverage_denominator == out_of_profile.coverage_denominator == 3
-    assert in_profile.coverage_numerator != out_of_profile.coverage_numerator
-    assert in_profile.empirical_suitability != out_of_profile.empirical_suitability
+    assert in_profile.coverage_numerator == 3
+    assert out_of_profile.coverage_numerator == 0
+    assert in_profile.empirical_coverage != out_of_profile.empirical_coverage
+    # Different coverage in a single series cannot turn dependent horizons
+    # into independent evidence for the calibration gate.
+    from polisyos.ir import load_forecasting_uncertainty_bundle
+
+    for result in (in_profile, out_of_profile):
+        bundle = load_forecasting_uncertainty_bundle(
+            _ensure_ir_artifact_store(store), result.uncertainty_bundle_ref
+        )
+        assert (
+            bundle.metadata["gate_limitation"]
+            == "single_history_temporal_holdout_is_diagnostic_only"
+        )
+        assert bundle.horizon_policy.gate_eligible is False
+        assert result.empirical_suitability == "blocked"
     assert in_profile.authority_scope == out_of_profile.authority_scope == "predictive_only"
     assert in_profile.bridge_status == out_of_profile.bridge_status == "bridge_pending"
 
@@ -302,13 +339,15 @@ def test_real_forecast_owner_cas_bridge_reopen_reaches_limited_s10_candidate(
     threshold = 0.01
     model_id = str(model_ref.artifact_id)
     policy_id = str(policy_ref.artifact_id)
+    # The longest horizon needs at least 19 calibration residuals at 95%.
+    training = [float(index) for index in range(1, 35)]
     request = _request(
-        _source(store, training=[float(value) for value in range(10, 20)], holdout=[20, 21, 22]),
+        _source(store, training=training, holdout=[35.0, 36.0, 37.0]),
         rule_ref,
         report_id=report_id,
+        train_end=len(training),
         model_spec_ref=model_id,
         policy_spec_ref=policy_id,
-        train_end=10,
         horizon=3,
     )
 

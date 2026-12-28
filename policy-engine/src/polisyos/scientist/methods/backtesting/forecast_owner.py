@@ -31,6 +31,7 @@ from polisyos.core.contracts.forecast_profile_member import (
     FORECAST_PROFILE_MEMBER_SCHEMA,
     FORECAST_PROFILE_MEMBER_SCHEMA_VERSION,
     VALUE_DATA_PROFILE_KIND,
+    VALUE_OWNER_PROJECTION_KIND,
     ForecastProfileMemberV1,
     forecast_profile_observed_series_sha256,
 )
@@ -242,20 +243,23 @@ class _PublishedVintageReceipt(_SourceReceiptBase):
         if (
             ref.media_type != "application/octet-stream"
             or ref.manifest_profile_sha256 is None
-            or str(ref.artifact_id) in {
+            or str(ref.artifact_id)
+            in {
                 str(self.observed_source_ref.artifact_id),
                 str(self.physical_data_ref.artifact_id),
             }
             or self.source_capture_receipt_ref.media_type != "application/octet-stream"
             or self.source_capture_receipt_ref.manifest_profile_sha256 is None
-            or str(self.source_capture_receipt_ref.artifact_id) in {
+            or str(self.source_capture_receipt_ref.artifact_id)
+            in {
                 str(self.observed_source_ref.artifact_id),
                 str(self.physical_data_ref.artifact_id),
                 str(self.source_payload_ref.artifact_id),
             }
             or self.normalized_records_ref.media_type != "application/json"
             or self.normalized_records_ref.manifest_profile_sha256 is None
-            or str(self.normalized_records_ref.artifact_id) in {
+            or str(self.normalized_records_ref.artifact_id)
+            in {
                 str(self.observed_source_ref.artifact_id),
                 str(self.physical_data_ref.artifact_id),
                 str(self.source_payload_ref.artifact_id),
@@ -264,7 +268,9 @@ class _PublishedVintageReceipt(_SourceReceiptBase):
             or self.calendar_years != tuple(sorted(set(self.calendar_years)))
             or len(self.calendar_years) != self.selected_series_shape[0]
             or self.calendar_years
-            != tuple(range(self.calendar_years[0], self.calendar_years[0] + len(self.calendar_years)))
+            != tuple(
+                range(self.calendar_years[0], self.calendar_years[0] + len(self.calendar_years))
+            )
         ):
             raise ValueError("published receipt must bind contiguous ordered calendar rows")
         if any(type(year) is not int or year < 1 for year in self.calendar_years):
@@ -310,7 +316,8 @@ class _ControlledKnownProcessReceipt(_SourceReceiptBase):
         if (
             ref.media_type != "application/json"
             or ref.manifest_profile_sha256 is None
-            or str(ref.artifact_id) in {
+            or str(ref.artifact_id)
+            in {
                 str(self.observed_source_ref.artifact_id),
                 str(self.physical_data_ref.artifact_id),
             }
@@ -341,9 +348,7 @@ class _RetrospectiveForecastContext(BaseModel):
 
     source_vintage_receipt_ref: ArtifactRefModel
     policy_effective_time_status: Literal["not_applicable"]
-    policy_effective_time_reason: Literal[
-        "no_policy_action_in_retrospective_predictive_screening"
-    ]
+    policy_effective_time_reason: Literal["no_policy_action_in_retrospective_predictive_screening"]
 
     @model_validator(mode="after")
     def _validate_receipt_ref(self) -> _RetrospectiveForecastContext:
@@ -509,10 +514,7 @@ class _RetrospectiveForecastOwnerRequest(BaseModel):
             self.observed_source_ref.artifact_id
         ):
             raise ValueError("source-vintage receipt must be distinct from the data snapshot")
-        if (
-            self.value_data_unit_id is not None
-            and self.value_data_unit_id != self.source_unit_id
-        ):
+        if self.value_data_unit_id is not None and self.value_data_unit_id != self.source_unit_id:
             raise ValueError("retrospective source unit disagrees with selected value profile")
         receipt_id = str(context.source_vintage_receipt_ref.artifact_id)
         for item in self.manifest_inputs:
@@ -643,8 +645,7 @@ def _require_exact_manifest_edges(
         for selected_ref, role in required_inputs
     )
     actual = sorted(
-        (str(item.artifact_id), item.role, item.manifest_profile_sha256)
-        for item in manifest.inputs
+        (str(item.artifact_id), item.role, item.manifest_profile_sha256) for item in manifest.inputs
     )
     if actual != expected:
         raise ValueError(f"{artifact_label} has non-exact dependency edges")
@@ -701,6 +702,76 @@ def _resolve_json(
     if _manifest_for_profile(ir_store, artifact_id, selected_profile) != manifest:
         raise ValueError("selected artifact manifest changed during resolution")
     return exact_ref, get_json_artifact(ir_store, exact_ref)
+
+
+def _reconcile_forecast_profile_member(
+    store: ArtifactStore,
+    member: ForecastProfileMemberV1,
+    values: list[float],
+) -> None:
+    """Check the claimed selection against both immutable inputs before fitting."""
+
+    from polisyos.data_forge.read_api.catalog import ActivatedAcquisitionObservationProjection
+
+    profile_ref, profile = _resolve_json(
+        store, member.profile_ref, expected_kind=VALUE_DATA_PROFILE_KIND
+    )
+    selected = profile_ref.manifest_profile_sha256
+    if selected is None or not isinstance(profile, Mapping):
+        raise ValueError("forecast_profile_member_binding_mismatch")
+    manifest = _manifest_for_profile(
+        _ensure_ir_artifact_store(store),
+        ArtifactID.model_validate(str(profile_ref.artifact_id)),
+        selected,
+    )
+    profile_schema = manifest.artifact_schema
+    if profile_schema is None or (
+        profile.get("schema_version"),
+        profile_schema.name,
+        profile_schema.version,
+    ) not in (
+        ("policyos.runtime.value_data_profile.v2", "runtime.value_data_profile.v2", "2.0"),
+        ("policyos.runtime.value_data_profile.v3", "runtime.value_data_profile.v3", "3.0"),
+    ):
+        raise ValueError("forecast_profile_member_binding_mismatch")
+    projection_ref, payload = _resolve_json(
+        store, member.source_projection_ref, expected_kind=VALUE_OWNER_PROJECTION_KIND
+    )
+    projection_profile = projection_ref.manifest_profile_sha256
+    if projection_profile is None:
+        raise ValueError("forecast_profile_member_binding_mismatch")
+    schema = _manifest_for_profile(
+        _ensure_ir_artifact_store(store),
+        ArtifactID.model_validate(str(projection_ref.artifact_id)),
+        projection_profile,
+    ).artifact_schema
+    if schema is None or (schema.name, schema.version) != (
+        "runtime.value_owner_source_projection.v1",
+        "1.0",
+    ):
+        raise ValueError("forecast_profile_member_binding_mismatch")
+    try:
+        _require_exact_manifest_edges(
+            manifest,
+            ((projection_ref, "activated_source_projection"),),
+            artifact_label="value profile",
+        )
+        projection = ActivatedAcquisitionObservationProjection.model_validate(payload)
+        rebuilt, _ = ForecastProfileMemberV1.from_profile_rows(
+            profile=profile,
+            profile_ref=profile_ref,
+            source_projection_ref=projection_ref,
+            source_projection_content_sha256=projection.projection_content_sha256,
+            observed_source_ref=member.observed_source_ref,
+            observed_data_ref=member.observed_data_ref,
+            target_metric=member.target_metric,
+            unit_id=member.unit_id,
+            observed_values=values,
+        )
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("forecast_profile_member_binding_mismatch") from exc
+    if projection.variable_id != member.target_metric or rebuilt != member:
+        raise ValueError("forecast_profile_member_binding_mismatch")
 
 
 def _resolve_opaque_source_bytes(
@@ -1023,9 +1094,7 @@ class ForecastOwner:
         if isinstance(request, ForecastOwnerRequest):
             retrospective_context = None
             source_vintage_receipt_ref = None
-            temporal_metadata = {
-                "temporal_roles": request.temporal_roles.model_dump(mode="json")
-            }
+            temporal_metadata = {"temporal_roles": request.temporal_roles.model_dump(mode="json")}
         else:
             retrospective_context = request.retrospective_context
             source_vintage_receipt_ref = retrospective_context.source_vintage_receipt_ref
@@ -1079,6 +1148,7 @@ class ForecastOwner:
                 raise ValueError(
                     "selected profile member does not bind the resolved observed series"
                 )
+            _reconcile_forecast_profile_member(self._store, profile_member, values.tolist())
         elif profile_member is not None:
             raise ValueError("profile member receipt requires an exact selected profile")
         if request.split.holdout_end > values.size:
@@ -1092,13 +1162,17 @@ class ForecastOwner:
                 expected_kind=SOURCE_RECEIPT_KIND,
             )
             if resolved_vintage_ref != retrospective_context.source_vintage_receipt_ref:
-                raise ValueError("source-vintage receipt did not resolve to its exact selected view")
+                raise ValueError(
+                    "source-vintage receipt did not resolve to its exact selected view"
+                )
             try:
                 source_receipt = _RETROSPECTIVE_SOURCE_RECEIPT_ADAPTER.validate_python(
                     receipt_payload
                 )
             except (TypeError, ValueError, ValidationError) as exc:
-                raise ValueError("source-vintage receipt violates its strict versioned schema") from exc
+                raise ValueError(
+                    "source-vintage receipt violates its strict versioned schema"
+                ) from exc
             receipt_profile = resolved_vintage_ref.manifest_profile_sha256
             if receipt_profile is None:
                 raise ValueError("source-vintage receipt selected profile is missing")
@@ -1158,9 +1232,7 @@ class ForecastOwner:
                     or hashlib.sha256(capture_receipt_bytes).hexdigest()
                     != source_receipt.source_capture_receipt_sha256
                 ):
-                    raise ValueError(
-                        "published capture-receipt digest does not match CAS bytes"
-                    )
+                    raise ValueError("published capture-receipt digest does not match CAS bytes")
                 normalized_records_ref, normalized_records_payload = _resolve_json(
                     self._store,
                     source_receipt.normalized_records_ref,
@@ -1205,23 +1277,17 @@ class ForecastOwner:
                     "source_adapter_id": source_receipt.source_adapter_id,
                     "source_adapter_version": source_receipt.source_adapter_version,
                     "source_adapter_sha256": source_receipt.source_adapter_sha256,
-                    "source_payload_ref": source_receipt.source_payload_ref.model_dump(
-                        mode="json"
-                    ),
+                    "source_payload_ref": source_receipt.source_payload_ref.model_dump(mode="json"),
                     "source_payload_sha256": source_receipt.source_payload_sha256,
                     "source_capture_receipt_ref": (
                         source_receipt.source_capture_receipt_ref.model_dump(mode="json")
                     ),
-                    "source_capture_receipt_sha256": (
-                        source_receipt.source_capture_receipt_sha256
-                    ),
+                    "source_capture_receipt_sha256": (source_receipt.source_capture_receipt_sha256),
                     "normalized_records_ref": source_receipt.normalized_records_ref.model_dump(
                         mode="json"
                     ),
                     "normalized_records_sha256": source_receipt.normalized_records_sha256,
-                    "normalized_records_schema_id": (
-                        source_receipt.normalized_records_schema_id
-                    ),
+                    "normalized_records_schema_id": (source_receipt.normalized_records_schema_id),
                     "normalized_records_schema_version": (
                         source_receipt.normalized_records_schema_version
                     ),
@@ -1244,7 +1310,7 @@ class ForecastOwner:
                             process_parameters,
                             sort_keys=True,
                             separators=(",", ":"),
-                        ensure_ascii=False,
+                            ensure_ascii=False,
                             allow_nan=False,
                         ).encode("utf-8")
                     ).hexdigest()
@@ -1273,9 +1339,7 @@ class ForecastOwner:
                     or any(type(step) is not int for step in process_steps)
                     or tuple(process_steps) != source_receipt.logical_steps
                 ):
-                    raise ValueError(
-                        "controlled-process specification does not match its receipt"
-                    )
+                    raise ValueError("controlled-process specification does not match its receipt")
                 selected_periods = source_receipt.logical_steps
                 period_kind = "controlled_step"
                 source_time_metadata = {
@@ -1317,6 +1381,8 @@ class ForecastOwner:
                 type(period) is not int for period in raw_periods
             ):
                 raise ValueError("selected source periods are missing or malformed")
+            if profile_member is not None and profile_member.period_ids != selected_periods:
+                raise ValueError("forecast_profile_member_binding_mismatch")
             if tuple(raw_periods) != selected_periods:
                 raise ValueError("source receipt periods do not match normalized source rows")
             if (
@@ -1350,9 +1416,7 @@ class ForecastOwner:
                     "selected_field_id": source_receipt.selected_field_id,
                     "selected_series_shape": list(source_receipt.selected_series_shape),
                     "selected_series_sha256": source_receipt.selected_series_sha256,
-                    "selected_projection_schema_id": (
-                        source_receipt.selected_projection_schema_id
-                    ),
+                    "selected_projection_schema_id": (source_receipt.selected_projection_schema_id),
                     "selected_projection_schema_version": (
                         source_receipt.selected_projection_schema_version
                     ),
@@ -1592,8 +1656,7 @@ class ForecastOwner:
         if persisted_bundle.target_id != request.target_metric:
             raise ValueError("persisted uncertainty bundle lost its target binding")
         if any(
-            persisted_bundle.metadata.get(key) != value
-            for key, value in temporal_metadata.items()
+            persisted_bundle.metadata.get(key) != value for key, value in temporal_metadata.items()
         ):
             raise ValueError("persisted uncertainty bundle lost its temporal context")
         pit_ref = persisted_bundle.coverage_diagnostic.pit_summary_ref
@@ -1878,8 +1941,7 @@ class ForecastOwner:
         if persisted_report.policy_spec_ref != expected_policy_id:
             raise ValueError("persisted backtest report lost its policy specification binding")
         if any(
-            persisted_report.metadata.get(key) != value
-            for key, value in temporal_metadata.items()
+            persisted_report.metadata.get(key) != value for key, value in temporal_metadata.items()
         ):
             raise ValueError("persisted backtest report lost its temporal context")
         for field_name, expected_id in (

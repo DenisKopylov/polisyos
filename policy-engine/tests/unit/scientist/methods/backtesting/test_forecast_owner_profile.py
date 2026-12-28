@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from polisyos.core.artifacts import FileSystemCAS, ensure_ir_artifact_store
+from polisyos.core.artifacts import FileSystemCAS, SchemaInfo, ensure_ir_artifact_store
 from polisyos.core.artifacts.manifest import ArtifactRef as CoreArtifactRef
 from polisyos.core.contracts import DataSnapshot, DataSnapshotRef, ForecastProfileMemberV1
 from polisyos.data_forge.domains.catalog.knowledge.overlay import (
@@ -38,8 +38,11 @@ from tests.unit.data_forge.domains.catalog.knowledge.test_overlay import (
     _scenario_with_raw_rows,
 )
 from tests.unit.remediation.test_frc_02_owner import (
+    _controlled_receipt,
     _put_json,
     _request,
+    _retrospective_request,
+    _retrospective_source,
     _rule,
     _source,
 )
@@ -59,7 +62,10 @@ def _to_ir_artifact_ref(ref: CoreArtifactRef) -> ArtifactRefModel:
 
 
 def _cas_profile(
-    store: FileSystemCAS, *, forged_source_row: bool = False
+    store: FileSystemCAS,
+    *,
+    forged_source_row: bool = False,
+    unit_ids: tuple[str, str, str] = ("UA", "PL", "RO"),
 ) -> tuple[
     ArtifactRefModel,
     list[float],
@@ -69,7 +75,7 @@ def _cas_profile(
     values = [float(index + 1) for index in range(34)]
     observations: list[CanonicalAcquisitionObservation] = []
     profile_rows: list[ValueOwnerRow] = []
-    for unit_index, unit_id in enumerate(("UA", "PL", "RO")):
+    for unit_index, unit_id in enumerate(unit_ids):
         for period_id in range(34):
             value = float(period_id + 1 + unit_index)
             observation = CanonicalAcquisitionObservation(
@@ -415,6 +421,138 @@ def test_owner_consumes_exact_prebound_profile_member_receipt_and_report_edges(
         )
 
 
+@pytest.mark.parametrize(
+    "changed_field",
+    [
+        "period_ids",
+        "row_content_hashes",
+        "selected_rows_content_hash",
+        "measurement_unit",
+        "source_projection_content_sha256",
+        "profile_content_hash",
+    ],
+)
+def test_owner_rejects_profile_member_receipt_that_differs_from_reopened_sources(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    changed_field: str,
+) -> None:
+    """Reject a structurally valid receipt that disagrees with its CAS source rows."""
+    from polisyos.scientist.methods.backtesting.forecast_owner import MethodDispatcher
+
+    store = FileSystemCAS(tmp_path / "cas")
+    source_ref = _source(
+        store, holdout=[31.0, 32.0, 33.0, 34.0], training=[float(i) for i in range(1, 31)]
+    )
+    rule_ref = _rule(store)
+    profile_ref, _selected_values, projection_ref, projection = _cas_profile(store)
+    request = _request_with_profile(
+        store,
+        source_ref,
+        rule_ref,
+        profile_ref,
+        projection_ref,
+        projection,
+        unit_id="UA",
+    )
+    member = request.forecast_profile_member
+    assert member is not None
+    updates = {
+        "period_ids": tuple(period + 1 for period in member.period_ids),
+        "row_content_hashes": tuple("sha256:" + "a" * 64 for _ in member.row_content_hashes),
+        "selected_rows_content_hash": "sha256:" + "b" * 64,
+        "measurement_unit": "different synthetic unit",
+        "source_projection_content_sha256": "sha256:" + "c" * 64,
+        "profile_content_hash": "sha256:" + "d" * 64,
+    }
+    request = request.model_copy(
+        update={
+            "forecast_profile_member": member.model_copy(
+                update={changed_field: updates[changed_field]}
+            )
+        }
+    )
+
+    def reject_model_execution(*args: object, **kwargs: object) -> None:
+        raise AssertionError("profile member mismatch reached model execution")
+
+    monkeypatch.setattr(MethodDispatcher, "dispatch", reject_model_execution)
+    with pytest.raises(ValueError, match="forecast_profile_member_binding_mismatch"):
+        ForecastOwner(store).run(request)
+
+
+@pytest.mark.parametrize("shift", [0, 1], ids=["aligned", "source_shifted"])
+def test_retrospective_owner_requires_the_same_profile_and_source_periods(
+    tmp_path: Path,
+    shift: int,
+) -> None:
+    """Shift all source witnesses together, leaving the profile and numeric series fixed."""
+    store = FileSystemCAS(tmp_path / "cas")
+    values = [float(index + 1) for index in range(34)]
+    periods = list(range(shift, 34 + shift))
+    source_ref, physical_data_ref = _retrospective_source(
+        store,
+        values=values,
+        periods=periods,
+    )
+    rule_ref = _rule(store)
+    profile_ref, profile_values, projection_ref, projection = _cas_profile(
+        store, unit_ids=("fixture-index", "PL", "RO")
+    )
+    assert values == profile_values
+    profile_request = _request_with_profile(
+        store,
+        source_ref,
+        rule_ref,
+        profile_ref,
+        projection_ref,
+        projection,
+        unit_id="fixture-index",
+    )
+    receipt_ref = _controlled_receipt(
+        store,
+        source_ref=source_ref,
+        physical_data_ref=physical_data_ref,
+        periods=periods,
+        values=values,
+    )
+    request = _retrospective_request(
+        source_ref,
+        receipt_ref,
+        rule_ref,
+        report_id=f"profile-owner-retrospective-shift-{shift}",
+        train_end=30,
+        horizon=4,
+    ).model_copy(
+        update={
+            "value_data_profile_ref": profile_ref,
+            "value_data_unit_id": "fixture-index",
+            "forecast_profile_member": profile_request.forecast_profile_member,
+        }
+    )
+
+    request = type(request).model_validate(request.model_dump(mode="python"))
+    if shift:
+        with pytest.raises(ValueError, match="forecast_profile_member_binding_mismatch"):
+            ForecastOwner(store)._run_retrospective(request)
+        return
+
+    result = ForecastOwner(store)._run_retrospective(request)
+
+    assert result.value_data_profile_ref == profile_ref
+    assert result.forecast_profile_member_ref is not None
+    persisted_member = ForecastProfileMemberV1.model_validate(
+        get_json_artifact(
+            ensure_ir_artifact_store(store),
+            result.forecast_profile_member_ref,
+        )
+    )
+    assert persisted_member.period_ids == tuple(periods)
+    assert result.observed_source_ref == ArtifactRefModel.model_validate(
+        source_ref.model_dump(mode="python")
+    )
+
+
 def test_owner_consumes_real_value_profile_producer_output_and_persists_candidate_join(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -492,6 +630,10 @@ def test_owner_consumes_real_value_profile_producer_output_and_persists_candidat
             scenario.store,
             snapshot.model_dump(mode="json"),
             kind="fabric.data_snapshot",
+            schema=SchemaInfo(
+                name=DataSnapshot.ARTIFACT_SCHEMA_NAME,
+                version=DataSnapshot.ARTIFACT_SCHEMA_VERSION,
+            ),
         )
         source_ref = DataSnapshotRef(
             artifact_id=snapshot_ref.artifact_id,
@@ -634,4 +776,52 @@ def test_owner_refuses_member_drift_foreign_unit_and_profile_without_producer_ed
             projection_ref,
             projection,
             unit_id="UA",
+        )
+
+    valid = _request_with_profile(
+        store, source_ref, rule_ref, profile_ref, projection_ref, projection, unit_id="UA"
+    )
+    member = valid.forecast_profile_member
+    assert member is not None
+    assert orphan_ref.artifact_id == profile_ref.artifact_id
+    assert orphan_ref.manifest_profile_sha256 != profile_ref.manifest_profile_sha256
+    orphan = valid.model_copy(
+        update={
+            "value_data_profile_ref": orphan_ref,
+            "forecast_profile_member": member.model_copy(update={"profile_ref": orphan_ref}),
+        }
+    )
+    with pytest.raises(ValueError, match="forecast_profile_member_binding_mismatch"):
+        ForecastOwner(store).run(orphan)
+
+    wrong_schema = ArtifactRefModel.model_validate(
+        put_json_artifact(
+            ensure_ir_artifact_store(store),
+            json.loads(store.get_bytes(profile_ref)),
+            kind="runtime.value_data_profile",
+            schema_name="runtime.value_data_profile.v3",
+            schema_version="3.0",
+            inputs=[
+                InputRef(
+                    artifact_id=projection_ref.artifact_id,
+                    role="activated_source_projection",
+                    manifest_profile_sha256=projection_ref.manifest_profile_sha256,
+                )
+            ],
+            canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+    )
+    assert wrong_schema.artifact_id == profile_ref.artifact_id
+    assert wrong_schema.manifest_profile_sha256 != profile_ref.manifest_profile_sha256
+    with pytest.raises(ValueError, match="forecast_profile_member_binding_mismatch"):
+        ForecastOwner(store).run(
+            valid.model_copy(
+                update={
+                    "value_data_profile_ref": wrong_schema,
+                    "forecast_profile_member": member.model_copy(
+                        update={"profile_ref": wrong_schema}
+                    ),
+                }
+            )
         )

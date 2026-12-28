@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from polisyos.core.artifacts import PutOptions, load_core_json_artifact
+from polisyos.core.artifacts import CoreJsonReadLimits, PutOptions, load_core_json_artifact
 from polisyos.core.canon import CanonSpec
 from polisyos.ir.loading.portfolio import (
     PolicyPortfolio,
@@ -111,6 +111,46 @@ def test_candidate_portfolio_reopens_native_simulation_and_rejects_substitution(
     assert "independently_verified_resource_capacity" in result.may_not_use_for
     assert result.model_comparisons["controlled"].status == "compared"
     assert result.model_comparisons["controlled"].joint_residual == 0
+
+    # Reopen the same comparison through 1 selected policy ref. This exercises
+    # the new referenced-roster route through persistence, producer, resource
+    # calculation, and exact readback while preserving the inline route above.
+    policy_ref = case.store.put_json(
+        candidate.policy.model_dump(mode="json"),
+        PutOptions(kind="ir.policy_spec", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    referenced = PolicyPortfolio(
+        portfolio_id="referenced_candidate",
+        policy_refs=[str(policy_ref.artifact_id)],
+        resource_plan=plan,
+    )
+    referenced_ref = persist_candidate_policy_portfolio(case.store, referenced)
+    referenced_request = request.model_copy(
+        update={"portfolio_ref": referenced_ref, "selected_policy_refs": (policy_ref,)}
+    )
+    read_limits = CoreJsonReadLimits(
+        max_bytes=64_000, max_depth=32, max_elements=10_000, max_manifest_bytes=64_000
+    )
+    with pytest.raises(ValueError, match="joint_portfolio_policy_read_limits_required"):
+        execute_joint_portfolio_comparison(case.store, referenced_request, trust=case.trust)
+    referenced_result_ref = execute_joint_portfolio_comparison(
+        case.store, referenced_request, trust=case.trust, direct_read_limits=read_limits
+    )
+    referenced_result = read_joint_portfolio_comparison(
+        case.store, referenced_result_ref, trust=case.trust, direct_read_limits=read_limits
+    )
+    assert referenced_result.resource_status == "exceeded"
+    assert referenced_result.resource_shortage == Decimal("10")
+    assert referenced_result.model_comparisons["controlled"].status == "compared"
+    assert len(case.store.get_manifest(referenced_result_ref).inputs) == 3
+    with pytest.raises(ValueError, match="portfolio_selected_reference_denominator_mismatch"):
+        execute_joint_portfolio_comparison(
+            case.store,
+            referenced_request.model_copy(update={"selected_policy_refs": ()}),
+            trust=case.trust,
+            direct_read_limits=read_limits,
+        )
 
     unknown = PolicyPortfolio(portfolio_id="unknown", policies=[candidate.policy])
     unknown_ref = persist_candidate_policy_portfolio(case.store, unknown)

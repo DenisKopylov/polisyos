@@ -97,7 +97,7 @@ if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactManifest, FileSystemCAS, InputRef
     from polisyos.core.contracts import StateSnapshotRef
     from polisyos.core.registry import RegistryBundleContent
-    from polisyos.ir.governance import ConstraintSpec
+    from polisyos.ir.governance import ConstraintSpec, PolicySpec
     from polisyos.pdc import WorldModelRecord
     from polisyos.scientist.policy_design import CurrentPolicyTrust, MeasuredDecisionResult
 
@@ -1815,6 +1815,7 @@ class JointPortfolioComparisonRequest(_Record):
 
     portfolio_ref: ArtifactRef
     search_ref: ArtifactRef
+    selected_policy_refs: tuple[ArtifactRef, ...] = ()
     ordered_policy_ids: tuple[_ID, ...] = Field(min_length=1)
     joint_candidate_id: _ID
     subset_candidates: tuple[JointSubsetSelection, ...] = ()
@@ -1908,6 +1909,10 @@ def _joint_inputs(request: JointPortfolioComparisonRequest) -> list[InputRef]:
     return [
         input_ref_from_artifact_ref(request.portfolio_ref, role="candidate_portfolio"),
         input_ref_from_artifact_ref(request.search_ref, role="native_search"),
+        *(
+            input_ref_from_artifact_ref(ref, role=f"candidate_policy_source_{index}")
+            for index, ref in enumerate(request.selected_policy_refs)
+        ),
     ]
 
 
@@ -1950,12 +1955,16 @@ def _read_candidate_policy_portfolio(store: FileSystemCAS, ref: ArtifactRef) -> 
 
 def _joint_subsets(
     portfolio: PolicyPortfolio,
+    resolved_policies: tuple[PolicySpec, ...] | None,
     registry: tuple[CandidateMechanism, ...],
     request: JointPortfolioComparisonRequest,
 ) -> tuple[dict[str, CandidateMechanism], dict[tuple[str, ...], str]]:
     """Bind each selected source and ordered composition to its actual native policy."""
-    policies = {item.policy_id: item for item in portfolio.policies}
-    if portfolio.policy_refs or not set(request.ordered_policy_ids) <= policies.keys():
+    source_policies = portfolio.policies if resolved_policies is None else resolved_policies
+    policies = {item.policy_id: item for item in source_policies}
+    if len(policies) != len(source_policies) or not set(request.ordered_policy_ids) <= set(
+        policies
+    ):
         raise ValueError("joint_portfolio_policy_roster_unresolved")
     candidates = {item.candidate_id: item for item in registry}
     sources: dict[str, CandidateMechanism] = {}
@@ -2016,6 +2025,22 @@ def _computed_joint_comparison(
 ) -> JointPortfolioComparison:
     request = JointPortfolioComparisonRequest.model_validate(request.model_dump(mode="python"))
     portfolio = _read_candidate_policy_portfolio(store, request.portfolio_ref)
+    resolved = None
+    resolved_policies = None
+    if portfolio.policy_refs:
+        if direct_read_limits is None:
+            raise ValueError("joint_portfolio_policy_read_limits_required")
+        from polisyos.scientist.methods.search.portfolio_resolution import resolve_policy_portfolio
+
+        resolved = resolve_policy_portfolio(
+            store,
+            portfolio,
+            selected_refs=request.selected_policy_refs,
+            limits=direct_read_limits,
+        )
+        resolved_policies = resolved.policies
+    elif request.selected_policy_refs:
+        raise ValueError("joint_portfolio_unexpected_policy_refs")
     search, prepared = _read_design_search_portfolio_prepared(
         store,
         request.search_ref,
@@ -2023,7 +2048,7 @@ def _computed_joint_comparison(
         composition_limit=composition_limit,
         direct_read_limits=direct_read_limits,
     )
-    _, subsets = _joint_subsets(portfolio, prepared.registry_candidates, request)
+    _, subsets = _joint_subsets(portfolio, resolved_policies, prepared.registry_candidates, request)
     trials = {row.candidate_id: row for row in search.trials}
     joint_trial = trials.get(request.joint_candidate_id)
     if joint_trial is None:
@@ -2031,7 +2056,11 @@ def _computed_joint_comparison(
     metrics = {item.metric_id: item for item in search.request.metrics}
     if request.metric_id not in metrics:
         raise ValueError("joint_portfolio_metric_not_in_native_search")
-    resource = portfolio.assess_combination(set(request.ordered_policy_ids))
+    resource = (
+        resolved.assess_combination(set(request.ordered_policy_ids))
+        if resolved is not None
+        else portfolio.assess_combination(set(request.ordered_policy_ids))
+    )
     assessment = resource.resources
     if assessment is None:
         resource_fields = {

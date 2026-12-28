@@ -96,8 +96,8 @@ class ResolvedPortfolioView:
         store: ArtifactStore,
         source: PolicyPortfolio,
         refs: Sequence[ArtifactRef],
-        policies: Sequence[PolicySpec],
         limits: CoreJsonReadLimits,
+        policies: Sequence[PolicySpec] | None = None,
     ) -> None:
         self._store = store
         if type(limits) is not CoreJsonReadLimits:
@@ -107,11 +107,10 @@ class ResolvedPortfolioView:
         self._refs = tuple(
             ArtifactRef.model_validate(ref.model_dump(mode="python")) for ref in refs
         )
-        self._policies = tuple(
-            PolicySpec.model_validate(row.model_dump(mode="python")) for row in policies
-        )
-        if _resolved_basis(self._store, self._source, self._refs, limits=limits) != self._policies:
+        resolved = _resolved_basis(self._store, self._source, self._refs, limits=limits)
+        if policies is not None and tuple(policies) != resolved:
             raise ValueError("portfolio_resolved_source_mismatch")
+        self._policies = resolved
         self._initial = self.model_dump(mode="python")
 
     @property
@@ -124,6 +123,15 @@ class ResolvedPortfolioView:
         if len(ids) != len(set(ids)):
             raise ValueError("portfolio_resolved_policy_ids_duplicated")
         return ids
+
+    @property
+    def policies(self) -> tuple[PolicySpec, ...]:
+        """Return the initially validated policy basis in declared order.
+
+        Call ``verify_current`` at a boundary where the selected CAS sources must
+        still match their initial content.
+        """
+        return self._policies
 
     @property
     def required_policies(self) -> list[str]:
@@ -239,10 +247,4 @@ def resolve_policy_portfolio(
     refs = tuple(ArtifactRef.model_validate(ref.model_dump(mode="python")) for ref in selected_refs)
     if type(limits) is not CoreJsonReadLimits:
         raise ValueError("portfolio_selected_policy_read_limits_required")
-    policies = _resolved_basis(store, source, refs, limits=limits)
-    result = ResolvedPortfolioView(
-        store=store, source=source, refs=refs, policies=policies, limits=limits
-    )
-    if not result.verify_current():
-        raise ValueError("portfolio_selected_policy_integrity_failed")
-    return result
+    return ResolvedPortfolioView(store=store, source=source, refs=refs, limits=limits)

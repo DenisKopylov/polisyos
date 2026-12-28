@@ -18,6 +18,16 @@ from polisyos.ir.loading.portfolio import (
     PortfolioResourcePlan,
     PortfolioResourcePool,
 )
+from polisyos.runtime.quality.candidate_mechanism_registry import (
+    CandidateMechanism,
+    _compose_policy_sequence,
+)
+from polisyos.runtime.quality.design_search_portfolio import (
+    JointPortfolioComparisonRequest,
+    JointSubsetSelection,
+    _joint_inputs,
+    _joint_subsets,
+)
 from polisyos.scientist.methods.search import portfolio_resolution
 from polisyos.scientist.methods.search.controller import SearchConfig, SearchController
 from polisyos.scientist.methods.search.objective import CompositeObjective
@@ -27,6 +37,11 @@ from polisyos.scientist.methods.search.portfolio_resolution import (
     resolve_policy_portfolio,
 )
 from polisyos.scientist.methods.search.stopping import MaxIterations
+from polisyos.scientist.policy_design import (
+    FiniteProgramBudget,
+    FiniteProgramCandidate,
+    finite_program_schedule,
+)
 from tests._helpers.candidate_mechanism_registry import (
     district_funding_action,
     district_funding_policy,
@@ -120,6 +135,152 @@ def test_resolved_21_policy_refs_reach_real_search_and_shared_calculation(tmp_pa
     assert assessment.status == "valid" and assessment.resources.status == "fit"
     assert view.total_benefit(dict.fromkeys(ids, 1.0)) == 21.0
     assert view.joint_effect_coverage(ids) == "not_established"
+
+    # The comparison bridge sees the same complete selected roster. Build the
+    # actual native source surface: 21 singletons, all 210 pairs, and the one
+    # 21-policy joint candidate. No simulation loop is needed to verify the
+    # binding and whole-roster resource semantics.
+    native: list[CandidateMechanism] = []
+    singles: dict[str, CandidateMechanism] = {}
+    for policy, ref in zip(view.policies, refs, strict=True):
+        candidate = CandidateMechanism(
+            candidate_id=f"single-{policy.policy_id}",
+            mechanism_key=f"mechanism-{policy.policy_id}",
+            policy=policy,
+            actions=(),
+            source_ref=ref,
+            origin="grammar",
+            derivation="authored",
+            goal_metrics=(),
+        )
+        singles[policy.policy_id] = candidate
+        native.append(candidate)
+
+    from itertools import combinations
+
+    pair_candidates: list[CandidateMechanism] = []
+    pair_selections: list[JointSubsetSelection] = []
+    for left, right in combinations(ids, 2):
+        policy = _compose_policy_sequence((singles[left], singles[right]))
+        candidate = CandidateMechanism(
+            candidate_id=f"pair-{left}-{right}",
+            mechanism_key=f"pair-key-{left}-{right}",
+            policy=policy,
+            actions=(),
+            source_ref=refs[0],
+            source_refs=(refs[0], refs[1]),
+            source_policy_ids=(left, right),
+            origin="grammar",
+            derivation="authored",
+            goal_metrics=(),
+        )
+        pair_candidates.append(candidate)
+        pair_selections.append(
+            JointSubsetSelection(policy_ids=(left, right), candidate_id=candidate.candidate_id)
+        )
+    native.extend(pair_candidates)
+    joint_policy = _compose_policy_sequence(tuple(singles[item] for item in ids))
+    joint = CandidateMechanism(
+        candidate_id="joint-21",
+        mechanism_key="joint-key-21",
+        policy=joint_policy,
+        actions=(),
+        source_ref=refs[0],
+        source_refs=refs,
+        source_policy_ids=tuple(ids),
+        origin="grammar",
+        derivation="authored",
+        goal_metrics=(),
+    )
+    native.append(joint)
+    request = JointPortfolioComparisonRequest(
+        portfolio_ref=store.put_json(
+            {"selected": True},
+            PutOptions(kind="test.candidate_portfolio", media_type="application/json"),
+            return_selected_profile=True,
+        ),
+        search_ref=store.put_json(
+            {"selected": True},
+            PutOptions(kind="test.native_search", media_type="application/json"),
+            return_selected_profile=True,
+        ),
+        selected_policy_refs=refs,
+        ordered_policy_ids=tuple(ids),
+        joint_candidate_id=joint.candidate_id,
+        subset_candidates=(
+            *(
+                JointSubsetSelection(policy_ids=(item,), candidate_id=singles[item].candidate_id)
+                for item in ids
+            ),
+            *pair_selections,
+        ),
+        metric_id="metric",
+    )
+    candidates, subsets = _joint_subsets(source, view.policies, tuple(native), request)
+    assert len(candidates) == 232
+    assert len(subsets) == 231
+    assert len(native) == 232
+    assert view.assess_combination(ids).resources.status == "fit"
+    constrained_data = source.model_dump(mode="python")
+    constrained_data["resource_plan"]["pools"][0]["capacities"][0]["amount"] = Decimal("20")
+    constrained_source = PolicyPortfolio.model_validate(constrained_data)
+    constrained_view = resolve_policy_portfolio(
+        store, constrained_source, selected_refs=refs, limits=LIMITS
+    )
+    constrained = constrained_view.assess_combination(ids)
+    assert constrained.status == "invalid"
+    assert constrained.resources.status == "exceeded"
+    assert constrained.resources.shortage == Decimal("1")
+
+    # One omitted pair leaves 231 of the required 232 candidate surface
+    # entries (joint + all singleton/pair trials), so the comparison cannot
+    # claim a complete pairwise prediction.
+    missing_pair_request = request.model_copy(
+        update={"subset_candidates": request.subset_candidates[:-1]}
+    )
+    _, incomplete_subsets = _joint_subsets(
+        source, view.policies, tuple(native), missing_pair_request
+    )
+    assert len(native) == 232 and len(native) - 1 == 231
+    assert len(incomplete_subsets) == 230
+    assert sum(len(policy_ids) == 2 for policy_ids in incomplete_subsets) == 209
+    assert len(ids) * (len(ids) - 1) // 2 == 210
+    missing_pair_id = pair_candidates[-1].candidate_id
+    scheduled = tuple(
+        FiniteProgramCandidate(
+            candidate_id=item.candidate_id,
+            mechanism_id=item.mechanism_key,
+            cheap_score=None if item.candidate_id == missing_pair_id else 1.0,
+            effort_limit=1,
+        )
+        for item in native
+    )
+    full_schedule = finite_program_schedule(
+        scheduled,
+        FiniteProgramBudget(joint_trials=232, work_units=232),
+        "coverage_reserved",
+    )[1]
+    reduced_schedule = finite_program_schedule(
+        scheduled,
+        FiniteProgramBudget(joint_trials=231, work_units=231),
+        "coverage_reserved",
+    )[1]
+    assert len(full_schedule) == 232
+    assert len(reduced_schedule) == 231
+    assert set(full_schedule) - set(reduced_schedule) == {missing_pair_id}
+
+    lineage = _joint_inputs(request)
+    assert len(lineage) == 23
+    assert [item.role for item in lineage[2:]] == [
+        f"candidate_policy_source_{index}" for index in range(21)
+    ]
+    with pytest.raises(ValueError, match="portfolio_selected_reference_denominator_mismatch"):
+        resolve_policy_portfolio(store, source, selected_refs=tuple(reversed(refs)), limits=LIMITS)
+    with pytest.raises(ValueError, match="portfolio_selected_reference_denominator_mismatch"):
+        resolve_policy_portfolio(store, source, selected_refs=refs[:-1], limits=LIMITS)
+    substituted = (*refs[:-1], _selected(store, "outside"))
+    with pytest.raises(ValueError, match="portfolio_selected_reference_denominator_mismatch"):
+        resolve_policy_portfolio(store, source, selected_refs=substituted, limits=LIMITS)
 
     search = PortfolioSearchSpace(view)
     candidates = search.enumerate_combinations()

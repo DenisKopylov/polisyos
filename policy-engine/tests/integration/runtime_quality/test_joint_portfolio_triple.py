@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from polisyos.core.artifacts import load_core_json_artifact
-from polisyos.ir.governance import SelectorAll, SelectorPredicate
+from polisyos.ir.governance import PolicySpec, SelectorAll, SelectorPredicate
 from polisyos.ir.loading.portfolio import (
     PolicyPortfolio,
     PortfolioResourceCapacity,
@@ -21,6 +21,7 @@ from polisyos.ir.loading.portfolio import (
 from polisyos.ir.model_layer import SelectorOperator
 from polisyos.ir.trinity import ModelSpec
 from polisyos.runtime.quality.candidate_mechanism_registry import (
+    CandidateMechanism,
     _compose_policy_sequence,
     execute_candidate_mechanism_registry,
     read_candidate_mechanism_registry,
@@ -255,3 +256,66 @@ def test_three_step_effect_differs_from_every_pair_and_replays(tmp_path: Path) -
     ).model_comparisons["controlled"]
     assert partial.status == "partial" and partial.pairwise_prediction is None
     assert "pairwise_native_results_incomplete" in partial.limitations
+
+
+def test_registry_produces_21_singletons_all_pairs_and_joint_candidate(tmp_path: Path) -> None:
+    """Prove the real N4 producer admits the full 232-program comparison basis."""
+    case = build_candidate_mechanism_case(tmp_path, incomes=(8.0, 16.0))
+    policies = tuple(
+        district_funding_policy(
+            f"policy_{index:02}",
+            district_funding_action(f"action_{index:02}", rate=f".{index + 1:03}"),
+        )
+        for index in range(21)
+    )
+    refs = tuple(case.persist_grammar(policy) for policy in policies)
+    base_ref = asyncio.run(
+        execute_candidate_mechanism_registry(
+            case.store,
+            case.request.model_copy(update={"grammar_refs": refs}),
+            trust=case.trust,
+        )
+    )
+    base = read_candidate_mechanism_registry(case.store, base_ref, trust=case.trust)
+    atomics = {
+        candidate.policy.policy_id: candidate
+        for candidate in base.candidates
+        if len(candidate.policy.interventions) == 1 and candidate.policy.interventions[0].enabled
+    }
+    ids = tuple(policy.policy_id for policy in policies)
+    assert set(atomics) == set(ids)
+    joint_policy = _compose_policy_sequence(tuple(atomics[item] for item in ids))
+    joint_ref = case.persist_grammar(joint_policy)
+    registry_ref = asyncio.run(
+        execute_candidate_mechanism_registry(
+            case.store,
+            case.request.model_copy(
+                update={"grammar_refs": (*refs, joint_ref), "composition_depth": 2}
+            ),
+            trust=case.trust,
+        )
+    )
+    registry = read_candidate_mechanism_registry(case.store, registry_ref, trust=case.trust)
+
+    def selected_policy(policy: PolicySpec) -> CandidateMechanism:
+        matches = [candidate for candidate in registry.candidates if candidate.policy == policy]
+        assert len(matches) == 1
+        return matches[0]
+
+    singleton_candidates = tuple(selected_policy(atomics[item].policy) for item in ids)
+    pair_candidates = tuple(
+        selected_policy(_compose_policy_sequence((atomics[left], atomics[right])))
+        for left, right in combinations(ids, 2)
+    )
+    joint_candidate = selected_policy(joint_policy)
+    assert len(singleton_candidates) == 21
+    assert len(pair_candidates) == 210
+    assert (
+        len(
+            {
+                item.candidate_id
+                for item in (*singleton_candidates, *pair_candidates, joint_candidate)
+            }
+        )
+        == 232
+    )

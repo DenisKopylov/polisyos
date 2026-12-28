@@ -43,6 +43,7 @@ from polisyos.fabric.catalog.resolver_fast_lane import (
     FastLaneResolver,
     FastLaneResolveResult,
 )
+from polisyos.fabric.catalog.search import DEFAULT_CATALOG_SEARCH_PAGE_SIZE
 from polisyos.fabric.catalog.source_bindings import MetricSourceMapping, SourceBindingCollection
 from polisyos.fabric.connectors.base import ConnectionConfig, FetchRequest, FetchResult
 from polisyos.fabric.connectors.profiles.registry import SourceProfileRegistry
@@ -1595,6 +1596,121 @@ def test_fastlane_retains_unselected_candidates_without_planning_their_fetch(
         ]
     assert {item.metric_id for item in observed.candidates} == {adult, youth}
 
+    first_page = retrieval.search_catalog_page(metric_query="participation context", limit=1)
+    assert len(first_page.candidates) == 1
+    assert first_page.next_cursor is not None
+    assert first_page.results_reach == "partial"
+    second_page = retrieval.search_catalog_page(
+        metric_query="participation context",
+        limit=1,
+        cursor=first_page.next_cursor,
+    )
+    assert len(second_page.candidates) == 1
+    assert second_page.page_offset == 1
+    assert second_page.next_cursor is None
+    assert second_page.results_reach == "partial"
+    all_page_candidates = [*first_page.candidates, *second_page.candidates]
+    assert {(item.metric_id, item.dataset_id) for item in all_page_candidates} == adult_bindings
+    assert len({item.candidate_id for item in all_page_candidates}) == len(all_page_candidates)
+    full_page = retrieval.search_catalog_page(metric_query="participation context", limit=10)
+    assert len(full_page.candidates) == len(adult_bindings)
+    assert full_page.page_offset == 0
+    assert full_page.next_cursor is None
+    assert full_page.results_reach == "complete"
+
+
+def test_retrieval_catalog_page_preserves_cursor_across_unbound_metric(
+    tmp_path: Path,
+) -> None:
+    """An empty binding fanout still returns the metric continuation to callers."""
+    contracts = DataContractCollection(
+        contracts=[
+            DataContract(
+                metric_id=metric_id,
+                display_name=f"Shared measure {suffix}",
+                description="Small fixture for catalog pagination.",
+                dtype=DataType.FLOAT,
+                unit="ratio",
+                granularity=Granularity.YEARLY,
+                source_system="example",
+                source_table="series",
+                source_column="value",
+                pii_tier=PIITier.NONE,
+                aliases=["shared catalog measure"],
+            )
+            for metric_id, suffix in (
+                ("local.catalog.alpha", "alpha"),
+                ("local.catalog.zeta", "zeta"),
+            )
+        ]
+    )
+    bindings = SourceBindingCollection(
+        bindings=[
+            MetricSourceMapping(
+                metric_id="local.catalog.zeta",
+                connector_id="worldbank.wdi",
+                dataset_id="zeta-series",
+                trust=0.7,
+                priority=10,
+            )
+        ]
+    )
+    (tmp_path / "data_contracts.json").write_text(contracts.model_dump_json(), encoding="utf-8")
+    (tmp_path / "source_bindings.json").write_text(bindings.model_dump_json(), encoding="utf-8")
+    service = RetrievalService(curated_dir=tmp_path, cas_root=tmp_path / "cas")
+
+    first = service.search_catalog_page(metric_query="shared catalog measure", limit=1)
+    assert not first.candidates
+    assert first.needs_disambiguation
+    assert first.next_cursor is not None
+    assert first.results_reach == "partial"
+    assert first.matching_metrics == 2
+
+    second = service.search_catalog_page(
+        metric_query="shared catalog measure",
+        limit=1,
+        cursor=first.next_cursor,
+    )
+    assert [(item.metric_id, item.dataset_id) for item in second.candidates] == [
+        ("local.catalog.zeta", "zeta-series")
+    ]
+    assert second.needs_disambiguation
+    assert second.next_cursor is None
+    assert second.results_reach == "complete"
+    assert second.page_offset == 0
+    all_candidates = [*first.candidates, *second.candidates]
+    assert len({item.candidate_id for item in all_candidates}) == len(all_candidates)
+
+
+def test_retrieval_catalog_page_refuses_binding_score_drift(
+    labour_curated_dir, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tmp_path, _adult, _youth = labour_curated_dir
+    resolver = FastLaneResolver(curated_dir=tmp_path)
+    first = resolver.search_catalog_page(metric_query="participation context", limit=1)
+    assert first.next_cursor is not None
+
+    original_score = resolver._score_binding
+
+    def _changed_score(*, binding, metric_match, need, scoring_time=None):
+        scores = original_score(
+            binding=binding,
+            metric_match=metric_match,
+            need=need,
+            scoring_time=scoring_time,
+        )
+        if binding.dataset_id == "adult-fallback":
+            return (scores[0] - 0.05, *scores[1:])
+        return scores
+
+    monkeypatch.setattr(resolver, "_score_binding", _changed_score)
+    with pytest.raises(ValueError, match="catalog_candidate_cursor_binding_snapshot_changed"):
+        resolver.search_catalog_page(
+            metric_query="participation context",
+            limit=1,
+            cursor=first.next_cursor,
+        )
+
 
 def test_retrieval_service_refuses_conflicting_fastlane_resolver_policy(
     labour_curated_dir,
@@ -2071,6 +2187,24 @@ def test_worldbank_preview_fallback_fills_declared_empty_country_filter(
     endpoint = "https://example.test/worldbank"
     registry.register(WorldBankConnector, config=ConnectionConfig(url=endpoint))
     service = RetrievalService(curated_dir=tmp_path, registry=registry)
+    first_source_page = service.search_catalog_page(
+        metric_query=metric,
+        geography="DE",
+        limit=1,
+    )
+    assert len(first_source_page.candidates) == 1
+    assert first_source_page.next_cursor is not None
+    second_source_page = service.search_catalog_page(
+        metric_query=metric,
+        geography="DE",
+        limit=1,
+        cursor=first_source_page.next_cursor,
+    )
+    paged_sources = [*first_source_page.candidates, *second_source_page.candidates]
+    assert {candidate.metadata["priority"] for candidate in paged_sources} == {1, 2}
+    assert len({candidate.candidate_id for candidate in paged_sources}) == 2
+    assert second_source_page.next_cursor is None
+
     outcome = service.resolve(
         DataResolveRequest(
             mode="fastlane",
@@ -2442,7 +2576,11 @@ def test_retrieval_service_discover_uses_injected_executor_explore_and_observabi
 
     class _FakeFastLane:
         def search_catalog(
-            self, *, metric_query: str, geography: str | None = None, limit: int = 25
+            self,
+            *,
+            metric_query: str,
+            geography: str | None = None,
+            limit: int = DEFAULT_CATALOG_SEARCH_PAGE_SIZE,
         ):
             del metric_query, geography, limit
             return []

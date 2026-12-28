@@ -7,8 +7,13 @@ the ranked search plan that led to each candidate.
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import heapq
+import json
+import math
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from polisyos.common.logger import logger
 
@@ -16,13 +21,16 @@ from .binding import MetricBinding
 from .semantic import SemanticCatalogIndex, SemanticSearchMatch
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
 
     from .contract import DataContract
     from .source_bindings import MetricSourceMapping
 
 
 _DEFAULT_MAX_RESULTS = 5
+DEFAULT_CATALOG_SEARCH_PAGE_SIZE = 25
+MAX_METRIC_SEARCH_CURSOR_CHARS = 2_048
+MAX_CATALOG_SEARCH_CURSOR_CHARS = 4_096
 
 
 @dataclass
@@ -60,15 +68,21 @@ class SearchResult:
 
 @dataclass
 class SearchResponse:
-    """
-    Complete response from a metric search.
+    """One ranked page from an explainable metric search.
 
     Attributes:
         results: List of search results, sorted by confidence (descending)
         needs_disambiguation: Whether the ranked candidates require clarification
         query: The original query string
-        total_candidates: Total metrics considered
+        total_candidates: Number of contracts in the supplied catalog
         plan_steps: Explainable ordered search-plan steps
+        matching_candidates: Exact count in the declared coverage scope when complete
+        search_reach: Whether the declared route traversed its complete scope
+        results_reach: Whether this response is the full result set or a page
+            within the set. A terminal suffix page is partial even when it has
+            no further cursor; matching_candidates remains the full denominator.
+        next_cursor: Query- and catalog-bound continuation for another page
+        coverage_scope: Candidate population covered by the declared route
     """
 
     results: list[SearchResult]
@@ -76,6 +90,13 @@ class SearchResponse:
     query: str
     total_candidates: int = 0
     plan_steps: list[dict[str, object]] = field(default_factory=list)
+    matching_candidates: int | None = None
+    search_reach: Literal["complete", "partial", "unknown"] = "unknown"
+    results_reach: Literal["complete", "partial", "unknown"] = "unknown"
+    next_cursor: str | None = None
+    page_offset: int = 0
+    catalog_scope: Literal["provided_contracts"] = "provided_contracts"
+    coverage_scope: Literal["none", "exact_alias", "semantic", "lexical"] = "none"
 
     @property
     def best_match(self) -> SearchResult | None:
@@ -110,12 +131,15 @@ class MetricSearcher:
     ) -> None:
         self._contracts: dict[str, DataContract] = {c.metric_id: c for c in contracts}
         self._threshold = threshold
+        if type(max_results) is not int or max_results < 1:
+            raise ValueError("metric_search_page_size_must_be_positive")
         self._max_results = max_results
         self._bindings: list[MetricSourceMapping] = list(bindings or [])
 
         self._alias_index: dict[str, list[str]] = {}
         self._build_alias_index(contracts)
         self._semantic_index = SemanticCatalogIndex(contracts, self._bindings)
+        self._catalog_revision = self._compute_catalog_revision()
 
         logger.debug(
             "MetricSearcher initialized with %s contracts, %s unique aliases",
@@ -126,6 +150,12 @@ class MetricSearcher:
     @property
     def semantic_index(self) -> SemanticCatalogIndex:
         return self._semantic_index
+
+    @property
+    def catalog_revision(self) -> str:
+        """Return the immutable snapshot digest used to bind search cursors."""
+
+        return self._catalog_revision
 
     def refresh_semantic_index(
         self,
@@ -145,7 +175,26 @@ class MetricSearcher:
             self._bindings = list(bindings)
         self._alias_index = {}
         self._build_alias_index(next_contracts)
-        return self._semantic_index.refresh(next_contracts, self._bindings)
+        changed = self._semantic_index.refresh(next_contracts, self._bindings)
+        self._catalog_revision = self._compute_catalog_revision()
+        return changed
+
+    def _compute_catalog_revision(self) -> str:
+        """Bind cursors to the complete contract and source-binding snapshot."""
+
+        contract_payloads = [
+            contract.model_dump(mode="json")
+            for contract in sorted(self._contracts.values(), key=lambda item: item.metric_id)
+        ]
+        binding_payloads = [binding.model_dump(mode="json") for binding in self._bindings]
+        binding_payloads.sort(key=lambda item: json.dumps(item, sort_keys=True, ensure_ascii=False))
+        payload = json.dumps(
+            {"contracts": contract_payloads, "bindings": binding_payloads},
+            sort_keys=True,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest()
 
     def _build_alias_index(self, contracts: Sequence[DataContract]) -> None:
         """Build reverse alias -> metric_id mapping."""
@@ -166,7 +215,13 @@ class MetricSearcher:
                 if contract.metric_id not in self._alias_index[alias_lower]:
                     self._alias_index[alias_lower].append(contract.metric_id)
 
-    def search(self, query: str) -> SearchResponse:
+    def search(
+        self,
+        query: str,
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> SearchResponse:
         """
         Search for metrics matching query using an explainable plan.
 
@@ -176,15 +231,25 @@ class MetricSearcher:
         3. Deterministic lexical fuzzy fallback
         """
 
+        page_size = self._max_results if limit is None else limit
+        if type(page_size) is not int or page_size < 1:
+            raise ValueError("metric_search_page_size_must_be_positive")
+
         query_lower = query.lower().strip()
         plan_steps: list[dict[str, object]] = []
 
         if not query_lower:
+            if cursor is not None:
+                raise ValueError("metric_search_cursor_requires_nonempty_query")
             return SearchResponse(
                 results=[],
                 needs_disambiguation=True,
                 query=query,
                 total_candidates=len(self._contracts),
+                matching_candidates=None,
+                search_reach="unknown",
+                results_reach="unknown",
+                coverage_scope="none",
                 plan_steps=[
                     {
                         "step": "validate_query",
@@ -195,55 +260,86 @@ class MetricSearcher:
                 ],
             )
 
-        exact_results = self._search_exact_alias(query_lower)
+        query_digest = hashlib.sha256(query_lower.encode("utf-8")).hexdigest()
+        cursor_data = (
+            self._decode_cursor(cursor, query_digest=query_digest, page_size=page_size)
+            if cursor is not None
+            else None
+        )
+        page_offset = int(cursor_data["offset"]) if cursor_data is not None else 0
+        cursor_rank = (
+            (-float(cursor_data["after_confidence"]), str(cursor_data["after_metric_id"]))
+            if cursor_data is not None
+            else None
+        )
+
+        exact_count = len(self._alias_index.get(query_lower, ()))
         plan_steps.append(
             {
                 "step": "lexical_exact",
                 "route": "lexical",
-                "status": "matched" if exact_results else "no_match",
-                "candidate_count": len(exact_results),
+                "status": "matched" if exact_count else "no_match",
+                "candidate_count": exact_count,
             }
         )
-        if len(exact_results) == 1 and exact_results[0].confidence == 1.0:
+        if exact_count == 1:
+            exact_result = next(self._iter_exact_alias(query_lower))
+            if cursor_data is not None:
+                raise ValueError("metric_search_cursor_not_applicable_to_unique_exact_match")
             return SearchResponse(
-                results=exact_results,
+                results=[exact_result],
                 needs_disambiguation=False,
                 query=query,
                 total_candidates=len(self._contracts),
                 plan_steps=plan_steps,
+                matching_candidates=1,
+                search_reach="complete" if self._contracts else "unknown",
+                results_reach="complete" if self._contracts else "unknown",
+                coverage_scope="exact_alias",
             )
 
-        semantic_matches = self._semantic_index.search(
-            query_lower,
-            # A smaller display limit keeps the default semantic contender set.
-            limit=max(self._max_results, _DEFAULT_MAX_RESULTS) * 3,
-            min_score=0.28,
-        )
+        semantic_best: SemanticSearchMatch | None = None
+        semantic_count = 0
+        for match in self._semantic_index.iter_search(query_lower, min_score=0.28):
+            semantic_count += 1
+            if semantic_best is None or (-match.score, match.metric_id) < (
+                -semantic_best.score,
+                semantic_best.metric_id,
+            ):
+                semantic_best = match
+
+        lexical_best: SearchResult | None = None
+        lexical_count = 0
+        for result in self._iter_fuzzy(query_lower):
+            lexical_count += 1
+            if lexical_best is None or self._rank_key(result) < self._rank_key(lexical_best):
+                lexical_best = result
+
+        semantic_index_complete = self._semantic_index.metric_ids == frozenset(self._contracts)
         plan_steps.append(
             {
                 "step": "semantic_rank",
                 "route": "semantic",
-                "status": "matched" if semantic_matches else "no_match",
-                "candidate_count": len(semantic_matches),
+                "status": "matched" if semantic_count else "no_match",
+                "candidate_count": semantic_count if semantic_index_complete else None,
+                "enumeration_complete": semantic_index_complete,
                 "embedding_model": self._semantic_index.embedding_model,
             }
         )
-
-        lexical_matches = self._search_fuzzy(query_lower)
         plan_steps.append(
             {
                 "step": "lexical_fallback",
                 "route": "lexical",
-                "status": "matched" if lexical_matches else "no_match",
-                "candidate_count": len(lexical_matches),
+                "status": "matched" if lexical_count else "no_match",
+                "candidate_count": lexical_count,
             }
         )
 
-        semantic_top = semantic_matches[0].score if semantic_matches else 0.0
-        lexical_top = lexical_matches[0].confidence if lexical_matches else 0.0
+        semantic_top = semantic_best.score if semantic_best is not None else 0.0
+        lexical_top = lexical_best.confidence if lexical_best is not None else 0.0
         query_token_count = len(self._tokenize(query_lower))
-        semantic_best_metric = semantic_matches[0].metric_id if semantic_matches else None
-        lexical_best_metric = lexical_matches[0].contract.metric_id if lexical_matches else None
+        semantic_best_metric = semantic_best.metric_id if semantic_best is not None else None
+        lexical_best_metric = lexical_best.contract.metric_id if lexical_best is not None else None
         prefer_semantic = semantic_top >= 0.33 and (
             semantic_top >= (lexical_top + 0.05)
             or (
@@ -257,16 +353,59 @@ class MetricSearcher:
             )
         )
 
-        if exact_results:
-            results = exact_results
+        if exact_count:
+            route = "exact"
+            candidates = self._iter_exact_alias(query_lower)
         elif prefer_semantic:
-            results = self._build_semantic_results(query_lower, semantic_matches, lexical_matches)
+            route = "semantic"
+            candidates = self._iter_semantic_results(query_lower)
         else:
-            results = lexical_matches
+            route = "lexical"
+            candidates = self._iter_fuzzy(query_lower)
 
-        results.sort(key=lambda item: (-item.confidence, item.binding.metric_id))
-        needs_disambiguation = self._needs_disambiguation(results)
-        results = results[: self._max_results]
+        match_count = 0
+        cursor_boundary_seen = cursor_data is None
+        cursor_boundary_offset: int | None = None
+
+        def _page_candidates() -> Iterator[SearchResult]:
+            nonlocal match_count, cursor_boundary_offset, cursor_boundary_seen
+            for result in candidates:
+                match_count += 1
+                rank = self._rank_key(result)
+                if cursor_rank is not None:
+                    if rank <= cursor_rank:
+                        cursor_boundary_offset = (cursor_boundary_offset or 0) + 1
+                    if rank == cursor_rank:
+                        cursor_boundary_seen = True
+                        continue
+                    if rank < cursor_rank:
+                        continue
+                yield result
+
+        page_window = heapq.nsmallest(
+            page_size + 1,
+            _page_candidates(),
+            key=self._rank_key,
+        )
+        if cursor_data is not None and not cursor_boundary_seen:
+            raise ValueError("metric_search_cursor_boundary_not_in_catalog")
+        if cursor_data is not None and cursor_boundary_offset != page_offset:
+            raise ValueError("metric_search_cursor_offset_mismatch")
+        has_more = len(page_window) > page_size
+        results = page_window[:page_size]
+        first_page_candidates = (
+            heapq.nsmallest(2, self._iter_route(query_lower, route), key=self._rank_key)
+            if cursor_data is not None
+            else page_window[:2]
+        )
+        reach = (
+            "complete"
+            if self._contracts and (route == "exact" or semantic_index_complete)
+            else "unknown"
+        )
+        needs_disambiguation = (
+            self._needs_disambiguation(first_page_candidates) or reach == "unknown"
+        )
 
         for result in results:
             if result.is_deprecated:
@@ -276,69 +415,253 @@ class MetricSearcher:
                     result.contract.superseded_by,
                 )
 
+        next_cursor = (
+            self._encode_cursor(
+                query_digest=query_digest,
+                after=results[-1],
+                page_size=page_size,
+                offset=page_offset + len(results),
+            )
+            if has_more and results
+            else None
+        )
         return SearchResponse(
             results=results,
             needs_disambiguation=needs_disambiguation or not results,
             query=query,
             total_candidates=len(self._contracts),
             plan_steps=plan_steps,
+            matching_candidates=match_count if reach == "complete" else None,
+            search_reach=reach,
+            results_reach=(
+                "unknown"
+                if reach == "unknown"
+                else "partial"
+                if has_more or page_offset > 0
+                else "complete"
+            ),
+            next_cursor=next_cursor,
+            page_offset=page_offset,
+            coverage_scope=(
+                "exact_alias"
+                if route == "exact"
+                else "semantic"
+                if route == "semantic"
+                else "lexical"
+            ),
         )
 
-    def _search_exact_alias(self, query_lower: str) -> list[SearchResult]:
-        results: list[SearchResult] = []
-        if query_lower not in self._alias_index:
-            return results
-        for metric_id in self._alias_index[query_lower]:
+    @staticmethod
+    def _rank_key(result: SearchResult) -> tuple[float, str]:
+        return (-result.confidence, result.binding.metric_id)
+
+    def _encode_cursor(
+        self,
+        *,
+        query_digest: str,
+        after: SearchResult,
+        page_size: int,
+        offset: int,
+    ) -> str:
+        payload = {
+            "version": "metric-search-page.v1",
+            "catalog_revision": self._catalog_revision,
+            "query_sha256": query_digest,
+            "page_size": page_size,
+            "offset": offset,
+            "after_confidence": after.confidence,
+            "after_metric_id": after.binding.metric_id,
+        }
+        raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        encoded = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+        if len(encoded) > MAX_METRIC_SEARCH_CURSOR_CHARS:
+            raise ValueError("metric_search_cursor_too_large")
+        return encoded
+
+    def _decode_cursor(
+        self,
+        cursor: str,
+        *,
+        query_digest: str,
+        page_size: int,
+    ) -> dict[str, object]:
+        if (
+            not isinstance(cursor, str)
+            or not cursor
+            or len(cursor) > MAX_METRIC_SEARCH_CURSOR_CHARS
+        ):
+            raise ValueError("metric_search_cursor_invalid")
+        try:
+            padded = cursor + "=" * (-len(cursor) % 4)
+            raw = base64.b64decode(padded.encode("ascii"), altchars=b"-_", validate=True)
+            payload = json.loads(raw)
+        except (ValueError, UnicodeError, json.JSONDecodeError) as exc:
+            raise ValueError("metric_search_cursor_invalid") from exc
+        expected = {
+            "version",
+            "catalog_revision",
+            "query_sha256",
+            "page_size",
+            "offset",
+            "after_confidence",
+            "after_metric_id",
+        }
+        if type(payload) is not dict or set(payload) != expected:
+            raise ValueError("metric_search_cursor_invalid")
+        if payload["version"] != "metric-search-page.v1":
+            raise ValueError("metric_search_cursor_version_unsupported")
+        if payload["catalog_revision"] != self._catalog_revision:
+            raise ValueError("metric_search_cursor_catalog_changed")
+        if payload["query_sha256"] != query_digest:
+            raise ValueError("metric_search_cursor_query_changed")
+        if payload["page_size"] != page_size:
+            raise ValueError("metric_search_cursor_page_size_changed")
+        if type(payload["offset"]) is not int or payload["offset"] < 1:
+            raise ValueError("metric_search_cursor_invalid")
+        if type(payload["after_confidence"]) not in {int, float} or not math.isfinite(
+            payload["after_confidence"]
+        ):
+            raise ValueError("metric_search_cursor_invalid")
+        if not isinstance(payload["after_metric_id"], str) or not payload["after_metric_id"]:
+            raise ValueError("metric_search_cursor_invalid")
+        return payload
+
+    def _iter_exact_alias(self, query_lower: str) -> Iterator[SearchResult]:
+        """Yield every contract that owns the exact normalized alias."""
+
+        for metric_id in self._alias_index.get(query_lower, ()):
             contract = self._contracts[metric_id]
-            results.append(
-                SearchResult(
-                    binding=MetricBinding.from_contract(contract),
-                    contract=contract,
-                    confidence=1.0,
-                    matched_alias=query_lower,
-                    route="lexical",
-                    explanations=(
-                        f"Exact alias match for '{query_lower}'.",
-                        "Semantic search skipped because deterministic lexical match succeeded.",
-                    ),
-                    score_breakdown={"lexical": 1.0, "semantic": 0.0},
-                )
+            yield SearchResult(
+                binding=MetricBinding.from_contract(contract),
+                contract=contract,
+                confidence=1.0,
+                matched_alias=query_lower,
+                route="lexical",
+                explanations=(
+                    f"Exact alias match for '{query_lower}'.",
+                    "Semantic search skipped because deterministic lexical match succeeded.",
+                ),
+                score_breakdown={"lexical": 1.0, "semantic": 0.0},
             )
-        return results
+
+    def _search_exact_alias(self, query_lower: str) -> list[SearchResult]:
+        """Return exact aliases in deterministic result order."""
+
+        return sorted(self._iter_exact_alias(query_lower), key=self._rank_key)
+
+    def _fuzzy_result_for_contract(
+        self,
+        query_lower: str,
+        contract: DataContract,
+    ) -> SearchResult | None:
+        aliases = {
+            value.lower().strip()
+            for value in (
+                contract.metric_id,
+                contract.display_name,
+                *contract.aliases,
+                contract.metric_id.split(".")[-1],
+                *contract.tags,
+            )
+        }
+        best_similarity = 0.0
+        best_alias = ""
+        for alias in aliases:
+            if not alias:
+                continue
+            similarity = self._compute_similarity(query_lower, alias)
+            if similarity > best_similarity or (
+                similarity == best_similarity and similarity > 0.3 and alias < best_alias
+            ):
+                best_similarity = similarity
+                best_alias = alias
+        if best_similarity <= 0.3:
+            return None
+        return SearchResult(
+            binding=MetricBinding.from_contract(contract),
+            contract=contract,
+            confidence=best_similarity,
+            matched_alias=best_alias,
+            route="lexical",
+            explanations=(
+                f"Lexical fallback matched alias '{best_alias}' with "
+                f"similarity {best_similarity:.2f}.",
+            ),
+            score_breakdown={"lexical": best_similarity, "semantic": 0.0},
+        )
+
+    def _iter_fuzzy(self, query_lower: str) -> Iterator[SearchResult]:
+        """Yield one best fuzzy match per metric without a catalog-sized map."""
+
+        for contract in self._contracts.values():
+            result = self._fuzzy_result_for_contract(query_lower, contract)
+            if result is not None:
+                yield result
 
     def _search_fuzzy(self, query_lower: str) -> list[SearchResult]:
-        best_matches: dict[str, tuple[float, str]] = {}
-        for alias, metric_ids in self._alias_index.items():
-            similarity = self._compute_similarity(query_lower, alias)
-            if similarity <= 0.3:
-                continue
-            for metric_id in metric_ids:
-                current = best_matches.get(metric_id)
-                if current is None or similarity > current[0]:
-                    best_matches[metric_id] = (similarity, alias)
-                    continue
-                if similarity == current[0] and alias < current[1]:
-                    best_matches[metric_id] = (similarity, alias)
+        return sorted(self._iter_fuzzy(query_lower), key=self._rank_key)
 
-        results: list[SearchResult] = []
-        for metric_id, (similarity, alias) in best_matches.items():
-            contract = self._contracts[metric_id]
-            results.append(
-                SearchResult(
-                    binding=MetricBinding.from_contract(contract),
-                    contract=contract,
-                    confidence=similarity,
-                    matched_alias=alias,
-                    route="lexical",
-                    explanations=(
-                        f"Lexical fallback matched alias '{alias}' with "
-                        f"similarity {similarity:.2f}.",
-                    ),
-                    score_breakdown={"lexical": similarity, "semantic": 0.0},
-                )
-            )
-        results.sort(key=lambda item: (-item.confidence, item.binding.metric_id))
-        return results
+    def _iter_semantic_results(self, query_lower: str) -> Iterator[SearchResult]:
+        """Yield semantically ranked results with only local lexical enrichment."""
+
+        for match in self._semantic_index.iter_search(query_lower, min_score=0.28):
+            contract = self._contracts.get(match.metric_id)
+            if contract is None:
+                continue
+            lexical = self._fuzzy_result_for_contract(query_lower, contract)
+            yield self._build_semantic_result(query_lower, match, lexical)
+
+    def _iter_route(self, query_lower: str, route: str) -> Iterator[SearchResult]:
+        if route == "exact":
+            yield from self._iter_exact_alias(query_lower)
+        elif route == "semantic":
+            yield from self._iter_semantic_results(query_lower)
+        else:
+            yield from self._iter_fuzzy(query_lower)
+
+    def _build_semantic_result(
+        self,
+        query_lower: str,
+        match: SemanticSearchMatch,
+        lexical: SearchResult | None,
+    ) -> SearchResult:
+        """Build one explainable semantic result using its own lexical aliases."""
+
+        contract = self._contracts[match.metric_id]
+        query_terms = set(self._tokenize(query_lower))
+        lexical_score = lexical.confidence if lexical is not None else 0.0
+        coverage = len(set(match.supporting_tokens)) / max(1, len(query_terms))
+        combined_score = min(1.0, match.score * 0.70 + coverage * 0.25 + lexical_score * 0.05)
+        explanations = [
+            f"Semantic rank {match.score:.2f} from enriched catalog metadata.",
+            f"Query coverage {coverage:.2f}.",
+        ]
+        if match.supporting_tokens:
+            explanations.append("Supporting tokens: " + ", ".join(match.supporting_tokens))
+        if lexical is not None and lexical.matched_alias:
+            explanations.append(f"Lexical hint preserved from alias '{lexical.matched_alias}'.")
+        vector_metadata: dict[str, object] = {
+            "source": match.vector_metadata.source,
+            "schema_version": match.vector_metadata.schema_version,
+            "embedding_model": match.vector_metadata.embedding_model,
+            "timestamp": match.vector_metadata.timestamp,
+            "invalidation_policy": match.vector_metadata.invalidation_policy,
+            "fingerprint": match.vector_metadata.fingerprint,
+        }
+        return SearchResult(
+            binding=MetricBinding.from_contract(contract),
+            contract=contract,
+            confidence=combined_score,
+            matched_alias=lexical.matched_alias if lexical is not None else None,
+            route="semantic",
+            explanations=tuple(explanations),
+            score_breakdown={
+                "semantic": match.score,
+                "coverage": coverage,
+                "lexical": lexical_score,
+            },
+            vector_metadata=vector_metadata,
+        )
 
     def _build_semantic_results(
         self,
@@ -458,10 +781,16 @@ class MetricSearcher:
 
         response = self.search(query)
 
+        if response.search_reach != "complete":
+            raise ValueError(
+                f"Cannot resolve '{query}': search reach is {response.search_reach} "
+                "within the provided metric catalog."
+            )
+
         if response.needs_disambiguation:
             if not response.results:
                 raise ValueError(
-                    f"No metrics found matching '{query}'. "
+                    f"No metrics found matching '{query}' in the provided metric catalog. "
                     f"Available metrics: {list(self._contracts.keys())[:5]}..."
                 )
             options = [

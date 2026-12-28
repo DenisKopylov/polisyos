@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
 import math
 import re
@@ -454,6 +455,12 @@ class SemanticCatalogIndex:
     def embedding_model(self) -> str:
         return self._embedding_model
 
+    @property
+    def metric_ids(self) -> frozenset[str]:
+        """Return the IDs covered by the current in-memory semantic index."""
+
+        return frozenset(self._documents)
+
     def document(self, metric_id: str) -> SemanticCatalogDocument | None:
         return self._documents.get(metric_id)
 
@@ -492,31 +499,46 @@ class SemanticCatalogIndex:
         limit: int = 10,
         min_score: float = 0.2,
     ) -> list[SemanticSearchMatch]:
+        size = max(1, int(limit))
+        return heapq.nsmallest(
+            size,
+            self.iter_search(query, min_score=min_score),
+            key=lambda item: (-item.score, item.metric_id),
+        )
+
+    def iter_search(
+        self,
+        query: str,
+        *,
+        min_score: float = 0.2,
+    ) -> Iterable[SemanticSearchMatch]:
+        """Yield every semantic match without retaining the full ranked set.
+
+        Results are in document insertion order. Callers that need ranking can
+        use :meth:`search` for a bounded top-k or maintain their own bounded
+        page while iterating.
+        """
+
         normalized = query.strip().lower()
         if not normalized:
-            return []
+            return
         query_tokens = _normalize_tokens(normalized)
         if not query_tokens:
-            return []
+            return
         query_vector = _vectorize(query_tokens, dimensions=self._dimensions)
         query_token_set = set(query_tokens)
-        matches: list[SemanticSearchMatch] = []
         for document in self._documents.values():
             score = _cosine_similarity(query_vector, document.vector)
             support = tuple(sorted(query_token_set & set(document.tokens)))
             if score < min_score or not support:
                 continue
-            matches.append(
-                SemanticSearchMatch(
-                    metric_id=document.metric_id,
-                    score=score,
-                    supporting_tokens=support[:8],
-                    vector_metadata=document.vector_metadata,
-                    metadata=dict(document.metadata),
-                )
+            yield SemanticSearchMatch(
+                metric_id=document.metric_id,
+                score=score,
+                supporting_tokens=support,
+                vector_metadata=document.vector_metadata,
+                metadata=dict(document.metadata),
             )
-        matches.sort(key=lambda item: (-item.score, item.metric_id))
-        return matches[: max(1, limit)]
 
     def evaluate(
         self,

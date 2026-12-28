@@ -11,6 +11,7 @@ Covers:
 
 from __future__ import annotations
 
+import base64
 import json
 from pathlib import Path
 
@@ -30,6 +31,7 @@ from polisyos.fabric.catalog.registry import (
     ContractNotFoundError,
     DataContractRegistry,
 )
+from polisyos.fabric.catalog.resolver_fast_lane import FastLaneResolver
 from polisyos.fabric.catalog.search import MetricSearcher
 from polisyos.fabric.catalog.semantic import (
     SemanticEvaluationBenchmarkPack,
@@ -434,6 +436,23 @@ class TestMetricSearcher:
         assert response.best_match is not None
         assert response.best_match.confidence == 1.0
 
+    def test_unique_alias_declares_its_exact_alias_coverage_scope(
+        self, sample_contracts: list[DataContract]
+    ) -> None:
+        """An exact alias hit does not imply semantic-search coverage."""
+        searcher = MetricSearcher(sample_contracts)
+        response = searcher.search("gdp")
+
+        assert response.best_match is not None
+        assert response.best_match.contract.metric_id == "us.macro.gdp_nominal"
+        assert response.coverage_scope == "exact_alias"
+        assert response.search_reach == "complete"
+        assert response.matching_candidates == 1
+        assert any(
+            result.metric_id == "us.macro.gdp_real"
+            for result in searcher.semantic_index.search("gdp", limit=10)
+        )
+
     def test_ambiguous_query_needs_disambiguation(
         self, sample_contracts: list[DataContract]
     ) -> None:
@@ -493,6 +512,240 @@ class TestMetricSearcher:
         assert len(full.results) == 5 and len(limited.results) == 1
         assert full.plan_steps == limited.plan_steps
         assert full.plan_steps[1]["candidate_count"] == len(contracts)
+
+    def test_semantic_search_pages_reach_matches_after_the_first_page(
+        self,
+        sample_contracts: list[DataContract],
+    ) -> None:
+        query = "field canoe saffron compass"
+        template = sample_contracts[0]
+        common = [
+            template.model_copy(
+                update={
+                    "metric_id": f"catalog.metric_{index:02d}",
+                    "display_name": "Common catalog indicator",
+                    "description": query,
+                    "aliases": [f"catalog alias {index:02d}"],
+                    "tags": [],
+                }
+            )
+            for index in range(20)
+        ]
+        late_metric_id = "catalog.metric_late"
+        late = template.model_copy(
+            update={
+                "metric_id": late_metric_id,
+                "display_name": "Common catalog indicator",
+                "description": query + " " + " ".join(f"distinctive{index}" for index in range(50)),
+                "aliases": ["catalog alias late"],
+                "tags": [],
+            }
+        )
+        searcher = MetricSearcher([*common, late], max_results=5)
+
+        first = searcher.search(query)
+
+        assert first.search_reach == "complete"
+        assert first.results_reach == "partial"
+        assert first.total_candidates == 21
+        assert first.matching_candidates == 21
+        assert first.next_cursor is not None
+        assert first.plan_steps[1]["candidate_count"] == 21
+        assert late_metric_id not in {item.contract.metric_id for item in first.results}
+
+        metric_ids = [item.contract.metric_id for item in first.results]
+        response = first
+        while response.next_cursor is not None:
+            response = searcher.search(query, cursor=response.next_cursor)
+            metric_ids.extend(item.contract.metric_id for item in response.results)
+            assert response.search_reach == "complete"
+            assert response.matching_candidates == 21
+
+        assert len(metric_ids) == 21
+        assert len(set(metric_ids)) == 21
+        assert late_metric_id in metric_ids
+        assert response.page_offset == 20
+        assert response.results_reach == "partial"
+        assert response.next_cursor is None
+        full_result = searcher.search(query, limit=50)
+        assert full_result.page_offset == 0
+        assert full_result.next_cursor is None
+        assert full_result.results_reach == "complete"
+        assert full_result.matching_candidates == 21
+
+        resolver = FastLaneResolver.__new__(FastLaneResolver)
+        resolver._searcher = searcher
+        resolver._contracts = {}
+        resolver._bindings = type(
+            "EmptyBindingRegistry", (), {"list_metric_ids": lambda self: []}
+        )()
+        _, first_candidates, needs_clarification, first_page = resolver._resolve_metric_candidates(
+            query
+        )
+        assert first_page is not None
+        assert needs_clarification
+        assert first_page.next_cursor == first.next_cursor
+        assert first_candidates[0].metadata["catalog_search"]["next_cursor"] == first.next_cursor
+        _, second_candidates, second_needs_clarification, second_page = (
+            resolver._resolve_metric_candidates(query, cursor=first.next_cursor)
+        )
+        assert second_page is not None
+        assert second_needs_clarification
+        assert second_page.page_offset == 5
+        assert second_page.results_reach == "partial"
+        assert second_candidates[0].metadata["catalog_search"]["page_offset"] == 5
+        assert second_candidates[0].metadata["catalog_search"]["results_reach"] == "partial"
+
+    def test_search_cursor_is_bound_to_query_catalog_and_page_size(
+        self,
+        sample_contracts: list[DataContract],
+    ) -> None:
+        template = sample_contracts[0]
+        contracts = [
+            template.model_copy(
+                update={
+                    "metric_id": f"catalog.metric_{index:02d}",
+                    "display_name": "Shared indicator",
+                    "description": "field canoe saffron compass",
+                    "aliases": [f"catalog alias {index:02d}"],
+                    "tags": [],
+                }
+            )
+            for index in range(6)
+        ]
+        searcher = MetricSearcher(contracts, max_results=2)
+        first = searcher.search("field canoe saffron compass")
+        assert first.next_cursor is not None
+
+        with pytest.raises(ValueError, match="cursor_query_changed"):
+            searcher.search("different query", cursor=first.next_cursor)
+        with pytest.raises(ValueError, match="cursor_page_size_changed"):
+            searcher.search("field canoe saffron compass", limit=3, cursor=first.next_cursor)
+
+        cursor_payload = json.loads(
+            base64.urlsafe_b64decode(first.next_cursor + "=" * (-len(first.next_cursor) % 4))
+        )
+        cursor_payload["offset"] += 1
+        tampered_cursor = (
+            base64.urlsafe_b64encode(
+                json.dumps(cursor_payload, sort_keys=True, separators=(",", ":")).encode()
+            )
+            .decode()
+            .rstrip("=")
+        )
+        with pytest.raises(ValueError, match="cursor_offset_mismatch"):
+            searcher.search("field canoe saffron compass", cursor=tampered_cursor)
+
+        changed = contracts[0].model_copy(update={"description": "changed catalog revision"})
+        searcher.refresh_semantic_index([changed, *contracts[1:]])
+        with pytest.raises(ValueError, match="cursor_catalog_changed"):
+            searcher.search("field canoe saffron compass", cursor=first.next_cursor)
+
+    def test_empty_catalog_search_has_unknown_reach(self) -> None:
+        response = MetricSearcher([]).search("unemployment")
+
+        assert response.needs_disambiguation
+        assert response.search_reach == "unknown"
+        assert response.results_reach == "unknown"
+        assert response.matching_candidates is None
+
+    def test_pagination_uses_rank_order_for_exact_aliases(
+        self,
+        sample_contracts: list[DataContract],
+    ) -> None:
+        template = sample_contracts[0]
+        contracts = [
+            template.model_copy(
+                update={
+                    "metric_id": f"catalog.metric_{metric_id}",
+                    "display_name": f"Metric {metric_id}",
+                    "description": "Unrelated catalog description.",
+                    "aliases": ["shared exact indicator"],
+                    "tags": [],
+                }
+            )
+            for metric_id in ("z", "a", "b")
+        ]
+        searcher = MetricSearcher(contracts, max_results=1)
+
+        first = searcher.search("shared exact indicator")
+        assert first.results[0].contract.metric_id == "catalog.metric_a"
+        assert first.next_cursor is not None
+
+        second = searcher.search("shared exact indicator", cursor=first.next_cursor)
+        assert second.page_offset == 1
+        assert second.results[0].contract.metric_id == "catalog.metric_b"
+
+    def test_pagination_uses_rank_order_for_fuzzy_and_semantic_hits(
+        self,
+        sample_contracts: list[DataContract],
+    ) -> None:
+        template = sample_contracts[0]
+        lexical_contracts = [
+            template.model_copy(
+                update={
+                    "metric_id": "catalog.lexical_a",
+                    "display_name": "alpha beta delta epsilon",
+                    "description": "Unrelated description.",
+                    "aliases": [],
+                    "tags": [],
+                }
+            ),
+            template.model_copy(
+                update={
+                    "metric_id": "catalog.lexical_z",
+                    "display_name": "alpha beta gamma delta",
+                    "description": "Unrelated description.",
+                    "aliases": [],
+                    "tags": [],
+                }
+            ),
+        ]
+        lexical = MetricSearcher(lexical_contracts, max_results=1)
+        first_lexical = lexical.search("alpha beta gamma")
+        assert first_lexical.best_match is not None
+        assert first_lexical.best_match.contract.metric_id == "catalog.lexical_z"
+        assert first_lexical.next_cursor is not None
+        second_lexical = lexical.search("alpha beta gamma", cursor=first_lexical.next_cursor)
+        assert second_lexical.results[0].contract.metric_id == "catalog.lexical_a"
+
+        query = "income wage access"
+        semantic_contracts = [
+            template.model_copy(
+                update={
+                    "metric_id": "catalog.semantic_a",
+                    "display_name": "Metric A",
+                    "description": "income",
+                    "aliases": [],
+                    "tags": [],
+                }
+            ),
+            template.model_copy(
+                update={
+                    "metric_id": "catalog.semantic_z",
+                    "display_name": "Metric Z",
+                    "description": query,
+                    "aliases": [],
+                    "tags": [],
+                }
+            ),
+            template.model_copy(
+                update={
+                    "metric_id": "catalog.semantic_m",
+                    "display_name": "Metric M",
+                    "description": query + " policy outcome",
+                    "aliases": [],
+                    "tags": [],
+                }
+            ),
+        ]
+        semantic = MetricSearcher(semantic_contracts, max_results=1)
+        first_semantic = semantic.search(query)
+        assert first_semantic.best_match is not None
+        assert first_semantic.best_match.contract.metric_id == "catalog.semantic_z"
+        assert first_semantic.next_cursor is not None
+        second_semantic = semantic.search(query, cursor=first_semantic.next_cursor)
+        assert second_semantic.results[0].contract.metric_id == "catalog.semantic_m"
 
     def test_ambiguous_query_uses_best_alias_per_metric(
         self, sample_contracts: list[DataContract]
@@ -589,6 +842,20 @@ class TestMetricSearcher:
             "World Bank WDI" in enrichment["profile_display_names"]
             or enrichment["profile_display_names"] == []
         )
+
+    def test_semantic_match_preserves_all_supporting_query_tokens(
+        self, sample_contracts: list[DataContract]
+    ) -> None:
+        query = "cobalt violet amber copper silver indigo coral magenta teal azure scarlet jade"
+        contract = sample_contracts[0].model_copy(
+            update={"display_name": "Catalog measure", "description": query, "aliases": []}
+        )
+        searcher = MetricSearcher([contract])
+
+        matches = searcher.semantic_index.search(query, min_score=0.0)
+
+        assert len(matches) == 1
+        assert set(matches[0].supporting_tokens) == set(query.split())
 
     def test_semantic_refresh_invalidates_on_contract_change(
         self, sample_contracts: list[DataContract]

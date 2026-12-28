@@ -33,7 +33,8 @@ from polisyos.core.contracts.control import (
 )
 from polisyos.data_forge.read_api import catalog as catalog_read_api
 from polisyos.fabric._adapters.observability import FABRIC_TRACE_NAMES
-from polisyos.fabric.catalog.resolver_fast_lane import FastLaneResolver
+from polisyos.fabric.catalog.resolver_fast_lane import CatalogCandidatePage, FastLaneResolver
+from polisyos.fabric.catalog.search import DEFAULT_CATALOG_SEARCH_PAGE_SIZE
 from polisyos.fabric.catalog.source_bindings import MetricSourceMapping
 from polisyos.fabric.connectors.base import _LocalCapturePolicy, _safe_local_path
 
@@ -560,9 +561,10 @@ class RetrievalService:
     ) -> None:
         from polisyos.fabric import FastLaneResolutionPolicy
 
-        if fastlane_resolution_policy is not None and type(
-            fastlane_resolution_policy
-        ) is not FastLaneResolutionPolicy:
+        if (
+            fastlane_resolution_policy is not None
+            and type(fastlane_resolution_policy) is not FastLaneResolutionPolicy
+        ):
             raise TypeError("retrieval_service_fastlane_resolution_policy_invalid")
         if (
             fastlane is not None
@@ -1803,7 +1805,7 @@ class RetrievalService:
         *,
         metric_query: str,
         geography: str | None = None,
-        limit: int = 25,
+        limit: int = DEFAULT_CATALOG_SEARCH_PAGE_SIZE,
     ) -> list[MetricCandidate]:
         result: list[MetricCandidate] = self._fastlane.search_catalog(
             metric_query=metric_query,
@@ -1811,6 +1813,22 @@ class RetrievalService:
             limit=limit,
         )
         return result
+
+    def search_catalog_page(
+        self,
+        *,
+        metric_query: str,
+        geography: str | None = None,
+        limit: int = DEFAULT_CATALOG_SEARCH_PAGE_SIZE,
+        cursor: str | None = None,
+    ) -> CatalogCandidatePage:
+        """Return a source-binding page with the metric-search continuation."""
+        return self._fastlane.search_catalog_page(
+            metric_query=metric_query,
+            geography=geography,
+            limit=limit,
+            cursor=cursor,
+        )
 
     def get_index_stats(self) -> IndexStats:
         with self._state_lock:

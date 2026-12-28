@@ -27,6 +27,7 @@ resolve across the Fabric layer.
 | `SourceBindingRegistry`      | Registry for source bindings.               |
 | `FastLaneResolutionPolicy`   | Candidate and fallback output limits.      |
 | `FastLaneResolver`           | Deterministic resolver for metric requests. |
+| `FastLaneResolver.search_catalog_page()` | Resumable bounded page across metric and source-binding rows. |
 | `MetricSearcher`             | Search helper for contract discovery.       |
 | `load_contract_collection()` | Loads curated contract collections.         |
 | `build_source_contract_requirement_bindings()` | Classifies SourceContract candidates against compiled `DataRequirementSpec` rows. |
@@ -38,6 +39,12 @@ resolve across the Fabric layer.
 - Last updated: 2026-05-23
 - Files: 9 Python files
 - Exports: 21
+
+`FastLaneResolver.search_catalog_page()` returns a typed page from the metric
+catalog. Its `limit` counts source-binding candidates, including when one metric
+has many bindings. Use `next_cursor` to continue through remaining bindings or
+past a metric with no matching source bindings; the page reports search and
+result reach separately.
 
 ## Runtime Catalog Selection
 

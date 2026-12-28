@@ -379,6 +379,29 @@ def target_case(
     )
 
 
+def test_policy_target_rejects_seed_difference_between_selected_worlds(
+    target_case: tuple[FileSystemCAS, owner.PolicyTargetRequest],
+) -> None:
+    store, request = target_case
+    programs = []
+    for program in request.space.programs:
+        runs = {
+            world_id: (
+                run.model_copy(
+                    update={"exec_config": run.exec_config.model_copy(update={"seed": 12})}
+                )
+                if world_id == "held"
+                else run
+            )
+            for world_id, run in program.runs.items()
+        }
+        programs.append(program.model_copy(update={"runs": runs}))
+    mismatched_space = request.space.model_copy(update={"programs": tuple(programs)})
+
+    with pytest.raises(ValueError, match="policy_target_cross_world_seed_mismatch"):
+        owner.execute_policy_target(store, request.model_copy(update={"space": mismatched_space}))
+
+
 def _write(path: Path, value: object) -> None:
     assert isinstance(value, (owner.PolicyTargetRequest, ArtifactRef, owner.PolicyTargetRead))
     path.write_text(value.model_dump_json(indent=2) + "\n", encoding="utf-8")
@@ -470,6 +493,13 @@ def test_native_target_bound_and_false_closure(
         and all(26 <= overall <= 34 and small >= 2 for overall, small in oracle[name].values())
     }
     independently_best = max(independently_feasible, key=independently_feasible.__getitem__)
+    independently_ceiling_program = min(
+        independently_feasible,
+        key=lambda name: (
+            -max(overall for overall, _ in oracle[name].values()),
+            name,
+        ),
+    )
     independent_prices = {
         "capacity": (_SCHEDULES["capacity"][0] - 30) * 7,
         "channel": 12,
@@ -483,10 +513,41 @@ def test_native_target_bound_and_false_closure(
     assert full.frontier_status == "proved_on_frozen_space"
     assert full.target_status == "unreachable_on_frozen_space"
     assert full.best_program_id == independently_best == "office"
-    assert full.confirmed_ceiling is not None and full.confirmed_ceiling.successes == 30
-    assert full.confirmed_ceiling.successes == independently_feasible[independently_best]
+    assert full.best_level is not None and full.best_level.successes == 30
+    assert full.confirmed_ceiling is not None and full.confirmed_ceiling.successes == 31
+    assert full.confirmed_ceiling_scope == (
+        "complete_feasible_frozen_program_menu_across_declared_model_worlds"
+    )
+    assert full.confirmed_ceiling.successes == max(
+        overall for overall, _ in oracle[independently_ceiling_program].values()
+    )
+    assert full.confirmed_ceiling_witness is not None
+    assert (full.confirmed_ceiling_witness.program_id, full.confirmed_ceiling_witness.world_id) == (
+        independently_ceiling_program,
+        "held",
+    )
     assert full.remaining_gap == Decimal(".05")
     assert not full.reaches_target
+
+    office = next(row for row in full.readings if row.program_id == "office")
+    world_range = office.model_world_range
+    assert world_range.program_id == "office" and world_range.metric_id == "overall"
+    assert world_range.semantics == "exact_min_max_over_declared_model_worlds"
+    assert world_range.denominator == 40
+    assert (world_range.lower.successes, world_range.upper.successes) == (30, 31)
+    assert (world_range.lower_world_id, world_range.upper_world_id) == ("base", "held")
+    by_world = {row.world_id: row for row in office.world_results}
+    assert world_range.lower_result_ref == by_world["base"].result_ref
+    assert world_range.upper_result_ref == by_world["held"].result_ref
+    tampered_range = world_range.model_dump(mode="python")
+    tampered_range["lower_result_ref"] = world_range.upper_result_ref
+    tampered_reading = office.model_dump(mode="python")
+    tampered_reading["model_world_range"] = tampered_range
+    with pytest.raises(ValueError, match="policy_target_model_world_range_lower_binding_mismatch"):
+        owner.PolicyTargetProgramReading.model_validate(tampered_reading)
+    tampered_range["denominator"] = world_range.denominator + 1
+    with pytest.raises(ValueError, match="policy_target_model_world_range_invalid"):
+        owner.PolicyTargetModelWorldRange.model_validate(tampered_range)
     assert full.hard_legal_ceiling[0].limit == Decimal(".85")
     assert not next(row for row in full.readings if row.program_id == "illegal").hard_limits_pass
     assert not next(
@@ -503,6 +564,28 @@ def test_native_target_bound_and_false_closure(
     assert full.minimum_repair_scope == "minimum_over_frozen_menu"
 
     selected = owner._read(store, full.result_ref, owner._RESULT, owner._RunReceipt)
+
+    # Reopen the persisted exact outcomes against a new target. The model-world
+    # range crosses the threshold, so its maximum is not an impossibility proof.
+    straddling = selected.model_copy(
+        update={"request": request.model_copy(update={"target": Decimal(".76")})}
+    )
+    straddling_ref = owner._persist(
+        store, straddling, owner._RESULT, owner._receipt_inputs(straddling)
+    )
+    straddling_read = owner.read_policy_target(store, straddling_ref)
+    assert not straddling_read.reaches_target
+    assert straddling_read.target_status == "model_world_sensitive"
+    assert straddling_read.next_action == "review_model_world_sensitivity"
+    assert straddling_read.best_level is not None and straddling_read.best_level.successes == 30
+    assert straddling_read.confirmed_ceiling is not None
+    assert straddling_read.confirmed_ceiling.successes == 31
+    assert straddling_read.confirmed_ceiling_witness is not None
+    assert straddling_read.confirmed_ceiling_witness.program_id == "office"
+    assert straddling_read.confirmed_ceiling_witness.world_id == "held"
+    straddling_office = next(row for row in straddling_read.readings if row.program_id == "office")
+    assert straddling_office.model_world_range.lower.successes == 30
+    assert straddling_office.model_world_range.upper.successes == 31
 
     # A fresh native replay at a lower goal. The best outcome and the
     # least-spend qualifying program answer different questions.
@@ -700,6 +783,7 @@ def test_native_target_bound_and_false_closure(
         result = owner.read_policy_target(store, forged)
         assert result.stop_reason == "enumerated"
         assert result.best_level == full.best_level and result.confirmed_ceiling is None
+        assert result.confirmed_ceiling_scope is None
         assert result.frontier_status == "open"
         assert result.target_status == "unresolved"
         assert limitation in result.proof_limitations
@@ -725,6 +809,79 @@ def test_native_target_bound_and_false_closure(
         ),
         encoding="utf-8",
     )
+
+
+def test_native_target_combo_budget_boundary_and_order_stable_selection(
+    target_case: tuple[FileSystemCAS, owner.PolicyTargetRequest],
+) -> None:
+    """Apply a shared budget at its boundary and select tied evidence stably."""
+    store, initial = target_case
+    source_programs = {program.program_id: program for program in initial.space.programs}
+    channel = source_programs["channel"]
+    later = source_programs["later"]
+    capacity = source_programs["capacity"]
+    schedules = {
+        "a": (channel, 30, Decimal(20)),
+        "a_alias": (later, 30, Decimal(20)),
+        "a+b": (capacity, 31, Decimal(40)),
+    }
+    programs = tuple(
+        owner.PolicyTargetProgram(
+            program_id=program_id,
+            channel=source.channel,
+            capacity_required=capacity,
+            delivery_days=source.delivery_days,
+            spend=spend,
+            runs=source.runs,
+        )
+        for program_id, (source, capacity, spend) in schedules.items()
+    )
+    space = initial.space.model_copy(update={"programs": programs})
+
+    def run(
+        order: tuple[owner.PolicyTargetProgram, ...], budget: Decimal
+    ) -> owner.PolicyTargetRead:
+        request = owner.PolicyTargetRequest(
+            space=space.model_copy(update={"programs": order}),
+            target=Decimal(".7"),
+            limits=owner.PolicyTargetLimits(
+                capacity=31,
+                deadline_days=3,
+                budget=budget,
+                channels=("office", "partner"),
+            ),
+        )
+        return owner.read_policy_target(store, owner.execute_policy_target(store, request))
+
+    reversed_programs = tuple(reversed(programs))
+    exact_forward = run(programs, Decimal(40))
+    exact_reverse = run(reversed_programs, Decimal(40))
+    below_forward = run(programs, Decimal("39.999999"))
+
+    assert exact_forward.best_program_id == exact_reverse.best_program_id == "a"
+    assert exact_forward.reaches_target and exact_reverse.reaches_target
+    assert below_forward.best_program_id == "a"
+    assert below_forward.reaches_target
+    for result in (exact_forward, exact_reverse):
+        readings = {row.program_id: row for row in result.readings}
+        assert readings["a"].conservative_level == readings["a_alias"].conservative_level
+        assert readings["a+b"].operational_limits == ()
+    readings = {row.program_id: row for row in below_forward.readings}
+    assert readings["a+b"].operational_limits == ("budget",)
+
+    receipt = owner._read(store, exact_forward.result_ref, owner._RESULT, owner._RunReceipt)
+    trial_index = next(
+        index for index, trial in enumerate(receipt.trials) if trial.program_id == "a_alias"
+    )
+    source_trial = next(trial for trial in receipt.trials if trial.program_id == "a+b")
+    substituted_trials = list(receipt.trials)
+    substituted_trials[trial_index] = substituted_trials[trial_index].model_copy(
+        update={"results": source_trial.results}
+    )
+    substituted = receipt.model_copy(update={"trials": tuple(substituted_trials)})
+    forged = owner._persist(store, substituted, owner._RESULT, owner._receipt_inputs(substituted))
+    with pytest.raises(ValueError, match="policy_target_reopened_execution_basis_mismatch"):
+        owner.read_policy_target(store, forged)
 
 
 def test_native_thousand_person_joint_program_and_control_overlap(
@@ -958,6 +1115,19 @@ def test_native_thousand_person_joint_program_and_control_overlap(
     assert not goal_50.reaches_target
     assert goal_50.best_program_id == "A+B"
     assert goal_50.best_level is not None and goal_50.best_level.successes == 485
+    assert goal_50.confirmed_ceiling is not None and goal_50.confirmed_ceiling.successes == 485
+    assert goal_50.confirmed_ceiling_scope == (
+        "complete_feasible_frozen_program_menu_across_declared_model_worlds"
+    )
+    assert goal_50.confirmed_ceiling_witness is not None
+    assert (
+        goal_50.confirmed_ceiling_witness.program_id,
+        goal_50.confirmed_ceiling_witness.world_id,
+    ) == (
+        "A+B",
+        "base",
+    )
+    assert goal_50.target_status == "unreachable_on_frozen_space"
     assert goal_50.required_successes == 500
     assert goal_50.remaining_gap_count == 15
     assert goal_50.current_limits.budget == Decimal(100)

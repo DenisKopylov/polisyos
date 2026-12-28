@@ -223,6 +223,51 @@ class PolicyTargetWorldReading(_Record):
     hard_bounds: tuple[MeasuredBoundReading, ...]
 
 
+class PolicyTargetModelWorldRange(_Record):
+    """Exact target-outcome range over the named model worlds for one program.
+
+    This is a finite scenario range. It carries no sampling or confidence
+    interpretation and is distinct from the complete-menu model ceiling.
+    """
+
+    program_id: _Name
+    metric_id: _Name
+    denominator: int = Field(gt=0)
+    lower: PolicyTargetLevel
+    upper: PolicyTargetLevel
+    lower_world_id: _Name
+    upper_world_id: _Name
+    lower_result_ref: SimulationResultRef
+    upper_result_ref: SimulationResultRef
+    included_world_ids: tuple[_Name, ...] = Field(min_length=1, max_length=8)
+    semantics: Literal["exact_min_max_over_declared_model_worlds"] = (
+        "exact_min_max_over_declared_model_worlds"
+    )
+
+    @model_validator(mode="after")
+    def _validate_exact_world_range(self) -> Self:
+        if (
+            len(set(self.included_world_ids)) != len(self.included_world_ids)
+            or self.lower.denominator != self.denominator
+            or self.upper.denominator != self.denominator
+            or self.lower.successes > self.denominator
+            or self.upper.successes > self.denominator
+            or self.lower.exact() > self.upper.exact()
+            or self.lower_world_id not in self.included_world_ids
+            or self.upper_world_id not in self.included_world_ids
+        ):
+            raise ValueError("policy_target_model_world_range_invalid")
+        return self
+
+
+class PolicyTargetModelCeilingWitness(_Record):
+    """One selected model-world result that attains the finite-menu ceiling."""
+
+    program_id: _Name
+    world_id: _Name
+    result_ref: SimulationResultRef
+
+
 class PolicyTargetOutcomeOverlap(_Record):
     """Compare target outcomes at identical cohort positions within one simulated world.
 
@@ -262,8 +307,46 @@ class PolicyTargetProgramReading(_Record):
     spend: Decimal
     world_results: tuple[PolicyTargetWorldReading, ...]
     conservative_level: PolicyTargetLevel
+    model_world_range: PolicyTargetModelWorldRange
     hard_limits_pass: bool
     operational_limits: tuple[_OperationalCoordinate, ...]
+
+    @model_validator(mode="after")
+    def _validate_model_world_range_sources(self) -> Self:
+        envelope = self.model_world_range
+        by_world = {row.world_id: row for row in self.world_results}
+        if (
+            len(by_world) != len(self.world_results)
+            or envelope.program_id != self.program_id
+            or envelope.included_world_ids != tuple(sorted(by_world))
+            or any(envelope.metric_id not in row.outcomes for row in self.world_results)
+        ):
+            raise ValueError("policy_target_model_world_range_scope_mismatch")
+
+        lower = min(
+            self.world_results,
+            key=lambda row: (row.outcomes[envelope.metric_id].exact(), row.world_id),
+        )
+        upper = min(
+            self.world_results,
+            key=lambda row: (-row.outcomes[envelope.metric_id].exact(), row.world_id),
+        )
+        if (
+            envelope.denominator != lower.outcomes[envelope.metric_id].denominator
+            or envelope.lower != lower.outcomes[envelope.metric_id]
+            or envelope.lower_world_id != lower.world_id
+            or envelope.lower_result_ref != lower.result_ref
+            or self.conservative_level != envelope.lower
+        ):
+            raise ValueError("policy_target_model_world_range_lower_binding_mismatch")
+        if (
+            envelope.denominator != upper.outcomes[envelope.metric_id].denominator
+            or envelope.upper != upper.outcomes[envelope.metric_id]
+            or envelope.upper_world_id != upper.world_id
+            or envelope.upper_result_ref != upper.result_ref
+        ):
+            raise ValueError("policy_target_model_world_range_upper_binding_mismatch")
+        return self
 
 
 class PolicyTargetRepair(_Record):
@@ -290,7 +373,7 @@ class PolicyTargetLegalCeiling(_Record):
 
 
 class PolicyTargetRead(_Record):
-    """A fresh replay-derived incumbent, proof boundary and ways to reach the target."""
+    """Fresh replay output with selected-world ranges and finite-menu proof scope."""
 
     result_ref: ArtifactRef
     space_ref: ArtifactRef
@@ -320,6 +403,10 @@ class PolicyTargetRead(_Record):
     best_program_id: str | None
     best_level: PolicyTargetLevel | None
     confirmed_ceiling: PolicyTargetLevel | None
+    confirmed_ceiling_witness: PolicyTargetModelCeilingWitness | None
+    confirmed_ceiling_scope: (
+        Literal["complete_feasible_frozen_program_menu_across_declared_model_worlds"] | None
+    )
     required_successes: int = Field(ge=0)
     remaining_gap_count: int | None = Field(ge=0)
     remaining_gap: Decimal | None
@@ -333,6 +420,7 @@ class PolicyTargetRead(_Record):
     reaches_target: bool
     target_status: Literal[
         "witnessed_reachable",
+        "model_world_sensitive",
         "unreachable_on_frozen_space",
         "blocked_by_hard_legal_limit",
         "unresolved",
@@ -347,11 +435,47 @@ class PolicyTargetRead(_Record):
     next_action: Literal[
         "use_reached_candidate",
         "continue_remaining_programs",
+        "review_model_world_sensitivity",
         "try_minimum_repair",
         "confirm_legal_limit",
         "revise_declared_program_space",
     ]
     authority: Literal["finite_candidate_comparison_only"] = "finite_candidate_comparison_only"
+
+    @model_validator(mode="after")
+    def _validate_ceiling_scope(self) -> Self:
+        has_ceiling = self.confirmed_ceiling is not None
+        if has_ceiling != (self.confirmed_ceiling_scope is not None) or has_ceiling != (
+            self.confirmed_ceiling_witness is not None
+        ):
+            raise ValueError("policy_target_confirmed_ceiling_scope_mismatch")
+        if not has_ceiling:
+            return self
+        if self.frontier_status != "proved_on_frozen_space":
+            raise ValueError("policy_target_confirmed_ceiling_requires_complete_frozen_space")
+        feasible = tuple(
+            row for row in self.readings if row.hard_limits_pass and not row.operational_limits
+        )
+        if not feasible:
+            raise ValueError("policy_target_confirmed_ceiling_requires_feasible_program")
+        ceiling_reading = min(
+            feasible,
+            key=lambda row: (
+                -row.model_world_range.upper.exact(),
+                row.program_id,
+                row.model_world_range.upper_world_id,
+            ),
+        )
+        witness = self.confirmed_ceiling_witness
+        if (
+            self.confirmed_ceiling != ceiling_reading.model_world_range.upper
+            or witness is None
+            or witness.program_id != ceiling_reading.program_id
+            or witness.world_id != ceiling_reading.model_world_range.upper_world_id
+            or witness.result_ref != ceiling_reading.model_world_range.upper_result_ref
+        ):
+            raise ValueError("policy_target_confirmed_ceiling_witness_mismatch")
+        return self
 
 
 @dataclass(frozen=True)
@@ -505,6 +629,7 @@ def _basis(store: ArtifactStore, space: PolicyTargetSpace) -> _Basis:
         worlds[identifier] = world
 
     base = worlds[space.base_world]
+    seeds_by_world: dict[str, int] = {}
     for identifier, world in worlds.items():
         if (
             world.region_or_jurisdiction != base.region_or_jurisdiction
@@ -534,6 +659,9 @@ def _basis(store: ArtifactStore, space: PolicyTargetSpace) -> _Basis:
             seeds.add(run.exec_config.seed)
         if len(seeds) != 1:
             raise ValueError("policy_target_world_seed_mismatch")
+        seeds_by_world[identifier] = next(iter(seeds))
+    if len(set(seeds_by_world.values())) != 1:
+        raise ValueError("policy_target_cross_world_seed_mismatch")
     return _Basis(
         worlds=worlds,
         cohorts=cohorts,
@@ -886,6 +1014,14 @@ def read_policy_target(store: ArtifactStore, ref: ArtifactRef) -> PolicyTargetRe
             masks[world][trial.program_id] = mask
             measured.append(model)
         models = tuple(measured)
+        range_lower = min(
+            models,
+            key=lambda row: (row.outcomes[space.target_metric].exact(), row.world_id),
+        )
+        range_upper = min(
+            models,
+            key=lambda row: (-row.outcomes[space.target_metric].exact(), row.world_id),
+        )
         readings[trial.program_id] = PolicyTargetProgramReading(
             program_id=trial.program_id,
             channel=option.channel,
@@ -895,6 +1031,18 @@ def read_policy_target(store: ArtifactStore, ref: ArtifactRef) -> PolicyTargetRe
             world_results=models,
             conservative_level=min(
                 (item.outcomes[space.target_metric] for item in models), key=PolicyTargetLevel.exact
+            ),
+            model_world_range=PolicyTargetModelWorldRange(
+                program_id=trial.program_id,
+                metric_id=space.target_metric,
+                denominator=basis.outcome_basis[space.target_metric].denominator,
+                lower=range_lower.outcomes[space.target_metric],
+                upper=range_upper.outcomes[space.target_metric],
+                lower_world_id=range_lower.world_id,
+                upper_world_id=range_upper.world_id,
+                lower_result_ref=range_lower.result_ref,
+                upper_result_ref=range_upper.result_ref,
+                included_world_ids=tuple(row.world_id for row in models),
             ),
             hard_limits_pass=all(
                 bound.status == "compliant" for model in models for bound in model.hard_bounds
@@ -914,12 +1062,25 @@ def read_policy_target(store: ArtifactStore, ref: ArtifactRef) -> PolicyTargetRe
     feasible = tuple(
         row for row in readings.values() if row.hard_limits_pass and not row.operational_limits
     )
-    best = max(
+    # The frozen menu may arrive in a different order after serialization or a
+    # regenerated search. Break exact outcome-and-cost ties by stable identity
+    # so the same evidence cannot silently name a different incumbent.
+    best = min(
         feasible,
-        key=lambda row: (row.conservative_level.exact(), -Fraction(row.spend)),
+        key=lambda row: (-row.conservative_level.exact(), row.spend, row.program_id),
         default=None,
     )
     level = best.conservative_level if best is not None else None
+    ceiling_reading = min(
+        feasible,
+        key=lambda row: (
+            -row.model_world_range.upper.exact(),
+            row.program_id,
+            row.model_world_range.upper_world_id,
+        ),
+        default=None,
+    )
+    model_ceiling = ceiling_reading.model_world_range.upper if ceiling_reading else None
     target = Fraction(request.target)
     required = ceil(target * denominator)
     reaching = tuple(row for row in feasible if row.conservative_level.exact() >= target)
@@ -970,6 +1131,9 @@ def read_policy_target(store: ArtifactStore, ref: ArtifactRef) -> PolicyTargetRe
     elif not complete:
         next_action = "continue_remaining_programs"
         target_status = "unresolved"
+    elif model_ceiling is not None and model_ceiling.exact() >= target:
+        next_action = "review_model_world_sensitivity"
+        target_status = "model_world_sensitive"
     else:
         next_action = "try_minimum_repair" if pair_repairs else "revise_declared_program_space"
         target_status = "unreachable_on_frozen_space"
@@ -1000,7 +1164,21 @@ def read_policy_target(store: ArtifactStore, ref: ArtifactRef) -> PolicyTargetRe
         readings=tuple(readings.values()),
         best_program_id=best.program_id if best else None,
         best_level=level,
-        confirmed_ceiling=level if complete else None,
+        confirmed_ceiling=model_ceiling if complete else None,
+        confirmed_ceiling_witness=(
+            PolicyTargetModelCeilingWitness(
+                program_id=ceiling_reading.program_id,
+                world_id=ceiling_reading.model_world_range.upper_world_id,
+                result_ref=ceiling_reading.model_world_range.upper_result_ref,
+            )
+            if complete and ceiling_reading is not None
+            else None
+        ),
+        confirmed_ceiling_scope=(
+            "complete_feasible_frozen_program_menu_across_declared_model_worlds"
+            if complete and model_ceiling is not None
+            else None
+        ),
         required_successes=required,
         remaining_gap_count=max(0, required - level.successes) if level is not None else None,
         remaining_gap=_target_gap(target, level),

@@ -22,6 +22,8 @@ from polisyos.scientist.orchestration.engine.budget_ledger import (
     BudgetLedger,
     BudgetLedgerInvocationProfile,
     BudgetLedgerInvocationReservation,
+    BudgetLedgerPhysicalAttemptAuthorizer,
+    BudgetLedgerPhysicalAttemptPolicy,
     BudgetLedgerProducerRecord,
     BudgetLedgerProducerRunBinding,
     BudgetLedgerReentryBudgetScope,
@@ -136,6 +138,83 @@ class BudgetMiddleware:
         if type(ledger) is not FileBudgetLedger:
             raise TypeError("methodjob_compute_requires_file_budget_ledger")
         return ledger
+
+    def supports_durable_physical_scopes(self) -> bool:
+        """Report whether the selected file owner is currently readable and bound.
+
+        This is a readiness observation, not a permit; admission repeats its
+        checks while holding the ledger's process-shared lock.
+        """
+        with self._lock:
+            if type(self._ledger) is not FileBudgetLedger:
+                return False
+            try:
+                self._ledger.continuation_binding()
+            except (OSError, RuntimeError, TypeError, ValueError):
+                return False
+            return True
+
+    def open_physical_scope(
+        self, policy: BudgetLedgerPhysicalAttemptPolicy
+    ) -> BudgetLedgerPhysicalAttemptPolicy:
+        """Select a durable immutable scope without consuming an attempt.
+
+        Args:
+            policy: The owner's exact scope, deadline, cap and binding.
+
+        Returns:
+            The policy durably selected for the scope.
+        """
+        with self._lock:
+            if type(self._ledger) is not FileBudgetLedger:
+                raise RuntimeError("physical_scope_durable_ledger_required")
+            return self._ledger.open_physical_scope(policy)
+
+    def get_physical_scope(self, scope_id: str) -> BudgetLedgerPhysicalAttemptPolicy | None:
+        """Read a selected physical scope from the durable ledger.
+
+        Args:
+            scope_id: Stable logical-operation scope identity.
+
+        Returns:
+            Its existing policy, or None if no scope has been selected.
+        """
+        with self._lock:
+            if type(self._ledger) is not FileBudgetLedger:
+                raise RuntimeError("physical_scope_durable_ledger_required")
+            return self._ledger.get_physical_scope(scope_id)
+
+    def physical_attempt_authorizer(
+        self, policy: BudgetLedgerPhysicalAttemptPolicy
+    ) -> BudgetLedgerPhysicalAttemptAuthorizer:
+        """Return the durable data-request admission callback for one scope.
+
+        Args:
+            policy: The selected scope and immutable attempt rules.
+
+        Returns:
+            A callback that atomically reserves before each physical request.
+        """
+        with self._lock:
+            if type(self._ledger) is not FileBudgetLedger:
+                raise RuntimeError("physical_scope_durable_ledger_required")
+            return self._ledger.physical_attempt_authorizer(policy)
+
+    def physical_health_attempt_authorizer(
+        self, policy: BudgetLedgerPhysicalAttemptPolicy
+    ) -> BudgetLedgerPhysicalAttemptAuthorizer:
+        """Return the durable health-request admission callback for one scope.
+
+        Args:
+            policy: The selected scope and immutable attempt rules.
+
+        Returns:
+            A callback that atomically reserves before each health request.
+        """
+        with self._lock:
+            if type(self._ledger) is not FileBudgetLedger:
+                raise RuntimeError("physical_scope_durable_ledger_required")
+            return self._ledger.physical_health_attempt_authorizer(policy)
 
     def continuation_binding(
         self,

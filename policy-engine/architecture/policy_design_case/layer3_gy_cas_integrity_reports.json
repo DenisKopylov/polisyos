@@ -38,21 +38,21 @@
       "tamper_probe_result": "verify_passed"
     },
     {
-      "artifact_ref": "sha256:1059d80852ae56268af5f9175b55e031fc7bce6f7a89616c333d7410eba88b34",
-      "authority_manifest_ref": "sha256:ec2444d86f40fb339ebabdaf700e86adb176b2339ad71e2f3affb787156c1286",
-      "blob_uri": "cas-blob://sha256:1059d80852ae56268af5f9175b55e031fc7bce6f7a89616c333d7410eba88b34",
+      "artifact_ref": "sha256:0fffdbdc42dd7fc29f4e139ece79868dee7845869d1bcc5702097de3dd8c7c3a",
+      "authority_manifest_ref": "sha256:5674f0599cc1f5e6e28993cee5f6e781922baa32743a371b3c2ffb6fed7c08fd",
+      "blob_uri": "cas-blob://sha256:0fffdbdc42dd7fc29f4e139ece79868dee7845869d1bcc5702097de3dd8c7c3a",
       "canonicalization_rule_ref": "polisyos.canon.json@0.2.0",
-      "duplicate_group_id": "sha256:1059d80852ae56268af5f9175b55e031fc7bce6f7a89616c333d7410eba88b34",
+      "duplicate_group_id": "sha256:0fffdbdc42dd7fc29f4e139ece79868dee7845869d1bcc5702097de3dd8c7c3a",
       "gc_dry_run_result": "retain",
       "gc_retain_reason": "authority_referenced_by:report_index,lineage,workspace",
       "lineage_refs": [
-        "lineage://sha256:1059d80852ae56268af5f9175b55e031fc7bce6f7a89616c333d7410eba88b34"
+        "lineage://sha256:0fffdbdc42dd7fc29f4e139ece79868dee7845869d1bcc5702097de3dd8c7c3a"
       ],
-      "manifest_ref": "cas-manifest://sha256:1059d80852ae56268af5f9175b55e031fc7bce6f7a89616c333d7410eba88b34",
+      "manifest_ref": "cas-manifest://sha256:0fffdbdc42dd7fc29f4e139ece79868dee7845869d1bcc5702097de3dd8c7c3a",
       "mutation_probe_result": "immutable_payload_ref",
-      "payload_digest": "1059d80852ae56268af5f9175b55e031fc7bce6f7a89616c333d7410eba88b34",
+      "payload_digest": "0fffdbdc42dd7fc29f4e139ece79868dee7845869d1bcc5702097de3dd8c7c3a",
       "referrers": [
-        "workspace://gy-f2/1059d80852ae"
+        "workspace://gy-f2/0fffdbdc42dd"
       ],
       "report_index_refs": [
         "report-index://layer3-gy-f2"
@@ -100,7 +100,7 @@
   ],
   "schema_version": "policyos.policy_design_case.layer3_gy.cas_integrity_reports.v1",
   "tamper_probe": {
-    "artifact_ref": "sha256:1059d80852ae56268af5f9175b55e031fc7bce6f7a89616c333d7410eba88b34",
+    "artifact_ref": "sha256:0fffdbdc42dd7fc29f4e139ece79868dee7845869d1bcc5702097de3dd8c7c3a",
     "result": "rejected:sha256 mismatch"
   }
 }

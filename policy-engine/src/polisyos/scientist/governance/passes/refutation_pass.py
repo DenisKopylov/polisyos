@@ -8,9 +8,7 @@ from polisyos.core.governance.passes.base import PassContext, ValidatorPass
 from polisyos.core.governance.profiles import ProfileLevel
 from polisyos.ir.analytics.causal import (
     CausalEffectReport,
-    CausalMethod,
     EstimationStatus,
-    RefutationTestType,
     load_causal_effect_report,
 )
 from polisyos.ir.registry.refs import CausalEffectReportRef
@@ -18,22 +16,6 @@ from polisyos.scientist.governance.passes._artifact_resolution import (
     resolve_optional_artifact_model,
 )
 
-_REQUIRED_TESTS: frozenset[RefutationTestType] = frozenset(
-    {
-        RefutationTestType.PLACEBO_TREATMENT,
-        RefutationTestType.RANDOM_COMMON_CAUSE,
-        RefutationTestType.DATA_SUBSET,
-        RefutationTestType.BOOTSTRAP,
-    }
-)
-
-_DOWHY_METHODS: frozenset[CausalMethod] = frozenset(
-    {
-        CausalMethod.DOWHY_BACKDOOR,
-        CausalMethod.DOWHY_IV,
-        CausalMethod.DOWHY_FRONTDOOR,
-    }
-)
 logger = get_logger(__name__)
 
 
@@ -62,7 +44,8 @@ class RefutationPass(ValidatorPass):
             return issues
         if report.status is not EstimationStatus.SUCCESS:
             return issues
-        if report.method not in _DOWHY_METHODS:
+        required = report.required_refutations
+        if not required:
             return issues
 
         severity = _severity_for_profile(ctx)
@@ -81,8 +64,8 @@ class RefutationPass(ValidatorPass):
             )
             return issues
 
-        observed_tests = {item.test_type for item in report.refutation_results}
-        missing_tests = sorted(item.value for item in (_REQUIRED_TESTS - observed_tests))
+        checks = report.refutation_checks
+        missing_tests = sorted(item.value for item in required if checks[item] is None)
         if missing_tests:
             issues.append(
                 ComplianceIssue(
@@ -97,11 +80,7 @@ class RefutationPass(ValidatorPass):
                 )
             )
 
-        failed_tests = sorted(
-            item.test_type.value
-            for item in report.refutation_results
-            if item.test_type in _REQUIRED_TESTS and not item.passed
-        )
+        failed_tests = sorted(item.value for item in required if checks[item] is False)
         if failed_tests:
             issues.append(
                 ComplianceIssue(

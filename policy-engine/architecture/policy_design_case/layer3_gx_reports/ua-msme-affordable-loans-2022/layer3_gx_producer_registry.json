@@ -1,7 +1,7 @@
 {
   "schema_version": "policyos.policy_design_case.layer3_gx_producer_registry.v1",
   "status": "pass",
-  "producer_count": 9,
+  "producer_count": 19,
   "producers": [
     {
       "producer_ref": "derivation://layer3-gx/concept-alias-graph/ua-msme-affordable-loans-2022",
@@ -47,7 +47,7 @@
       "producer_version": "policyos.layer3.g1.substrate_grounding_search.v1",
       "corpus_ref": "duckdb://production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb#ds_metric_bindings",
       "corpus_path": "production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb",
-      "corpus_snapshot_hash": "sha256:b6597d571d308e1d7f9353a9e77a2fbec2c19c31fe24b34c9e461ca84e1bc573",
+      "corpus_snapshot_hash": "sha256:7bd785cb89ce80ac638c5bd8e6bbca3d8890230afa38efddf8f8bf697ccb59a9",
       "query_or_probe": [
         {
           "ledger_id": "g1-ledger:construct_to_metric_binding:credit_access",
@@ -64,15 +64,15 @@
       ],
       "execution_parameters": {
         "artifact_ref": "repo://architecture/policy_design_case/layer3_g1_substrate_search_ledgers.json#search_ledgers",
-        "artifact_hash": "sha256:4f7ece8c2e18fac5826ae56ae6c1b6d9875511fc55e79ece7a791092cfa2e45b",
+        "artifact_hash": "sha256:9ea8aa10b693c9f3cfeb62dd99ec224ed755e0ad0e4a799c03614e2c207d3783",
         "ledger_count": 2,
         "replayable_ledger_count": 2,
         "ledger_expected_output_hashes": [
-          "sha256:1b1922955aa8aeba498f415538adf144b3333aa89bf3fb1f81a1866aeaaabc37",
-          "sha256:de0c31336ef96a795808ddeb2d34799a1fd7e87ffd000dc9134840e7e014149e"
+          "sha256:108795145708c1b6f624013dc08abe6a7a18a96226a0b43498f8cdf7deab4ba2",
+          "sha256:29c9af43912f8c08f87cd473d47a89bae87be52f505f5b0101560572e7ab592f"
         ]
       },
-      "expected_output_hash": "sha256:4f7ece8c2e18fac5826ae56ae6c1b6d9875511fc55e79ece7a791092cfa2e45b",
+      "expected_output_hash": "sha256:9ea8aa10b693c9f3cfeb62dd99ec224ed755e0ad0e4a799c03614e2c207d3783",
       "replay_command": "uv run python tools/quality/validation/check_policy_design_case_layer3_g1_readiness.py --repo-root . --write",
       "replay_environment": {
         "cwd": ".",
@@ -83,7 +83,7 @@
       "root_refs": [
         "repo://architecture/policy_design_case/layer3_g1_substrate_search_ledgers.json",
         "duckdb://production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb#ds_metric_bindings",
-        "sha256:b6597d571d308e1d7f9353a9e77a2fbec2c19c31fe24b34c9e461ca84e1bc573"
+        "sha256:7bd785cb89ce80ac638c5bd8e6bbca3d8890230afa38efddf8f8bf697ccb59a9"
       ],
       "first_seen_path": "architecture/policy_design_case/layer3_g1_substrate_search_ledgers.json",
       "first_seen_pointer": "$.search_ledgers"
@@ -95,7 +95,7 @@
       "producer_version": "policyos.layer3.g1.substrate_grounding_search.v1",
       "corpus_ref": "duckdb://production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb#ds_metric_bindings",
       "corpus_path": "production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb",
-      "corpus_snapshot_hash": "sha256:b6597d571d308e1d7f9353a9e77a2fbec2c19c31fe24b34c9e461ca84e1bc573",
+      "corpus_snapshot_hash": "sha256:7bd785cb89ce80ac638c5bd8e6bbca3d8890230afa38efddf8f8bf697ccb59a9",
       "query_or_probe": {
         "measurement_provenance": "l1_dcat_query",
         "query_trace_refs": [
@@ -106,18 +106,18 @@
         "query_expansion_trace_refs": [
           "construct:credit_access",
           "query-hash:fd85dc37d824e359f607f3f299bc94463f0670121e9f6379dda0c7608e40dbb3",
-          "repo://architecture/policy_design_case/layer3_gx_concept_alias_graph.json"
+          "repo://architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_concept_alias_graph.json"
         ],
         "resolved_corpus_row_refs": []
       },
       "execution_parameters": {
         "artifact_ref": "repo://architecture/policy_design_case/layer3_g1_search_recall_freshness.json#search_recall_freshness",
-        "artifact_hash": "sha256:bc2112bfbf228d4d742a4add3b8473ea358d21471e7b650024963fb20a7561fd",
+        "artifact_hash": "sha256:c126ff1a7aa8a1225c591f43f2228473fba013b22c70ffe9d1281de15a05f506",
         "corpus_kind": "canonical",
         "search_recall_status": "fail",
         "index_freshness_status": "pass"
       },
-      "expected_output_hash": "sha256:06bb35e09d97fdaf614f18fa87d9ae21df9e47b3db429638077d81b9139d627d",
+      "expected_output_hash": "sha256:6ac34fab8ca43bdcf5df91666b752818775a6dae23eed02bdcbbfe894ad43f22",
       "replay_command": "uv run python tools/quality/validation/check_policy_design_case_layer3_g1_readiness.py --repo-root . --write",
       "replay_environment": {
         "cwd": ".",
@@ -128,7 +128,7 @@
       "root_refs": [
         "repo://architecture/policy_design_case/layer3_g1_search_recall_freshness.json",
         "duckdb://production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb#ds_metric_bindings",
-        "sha256:b6597d571d308e1d7f9353a9e77a2fbec2c19c31fe24b34c9e461ca84e1bc573"
+        "sha256:7bd785cb89ce80ac638c5bd8e6bbca3d8890230afa38efddf8f8bf697ccb59a9"
       ],
       "first_seen_path": "architecture/policy_design_case/layer3_g1_search_recall_freshness.json",
       "first_seen_pointer": "$.search_recall_freshness"
@@ -137,8 +137,8 @@
       "producer_ref": "pdc://layer2/s6/g3/measurability",
       "producer_type": "derivation",
       "root_refs": [],
-      "first_seen_path": "architecture/policy_design_case/layer3_g3_s11_predictive_posture_bindings.json",
-      "first_seen_pointer": "$/s11_predictive_posture_bindings/0/posture_payload/s6_bridge_consumer_rows/0"
+      "first_seen_path": "architecture/policy_design_case/layer3_g3_s11_prerequisite_bindings.json",
+      "first_seen_pointer": "$/s11_prerequisite_bindings/0/s6_bridge_consumer_rows/0"
     },
     {
       "producer_ref": "polisyos.method_requirement.compiler",
@@ -146,6 +146,76 @@
       "root_refs": [],
       "first_seen_path": "architecture/policy_design_case/layer3_g2_method_requirement_bindings.json",
       "first_seen_pointer": "$/method_requirement_bindings/0/method_requirement_specs/0"
+    },
+    {
+      "producer_ref": "polisyos.runtime.http.services.temporal.build_time_source_consistency_audit_projection",
+      "producer_type": "derivation",
+      "root_refs": [],
+      "first_seen_path": "architecture/policy_design_case/layer3_gy_time_source_envelope_audit.json",
+      "first_seen_pointer": "$/audits/0"
+    },
+    {
+      "producer_ref": "polisyos.runtime.quality.data_state_substrate.build_production_data_state_world_model_record",
+      "producer_type": "derivation",
+      "root_refs": [],
+      "first_seen_path": "architecture/policy_design_case/layer3_gy_design_generation_contract.json",
+      "first_seen_pointer": "$/current_wmr_reissue_receipt/owner_projection"
+    },
+    {
+      "producer_ref": "polisyos.runtime.quality.design_generation.generate_design_candidates_under_a",
+      "producer_type": "derivation",
+      "root_refs": [],
+      "first_seen_path": "architecture/policy_design_case/layer3_gy_design_generation_contract.json",
+      "first_seen_pointer": "$/generation_results/1/candidates/0/atom"
+    },
+    {
+      "producer_ref": "polisyos.runtime.quality.substrate_registry.build_substrate_registry_from_existing_catalogs",
+      "producer_type": "derivation",
+      "root_refs": [],
+      "first_seen_path": "architecture/policy_design_case/layer3_gy_second_domain_pack.json",
+      "first_seen_pointer": "$/owner_query_results/s0_registry/registry_payload"
+    },
+    {
+      "producer_ref": "runtime.quality.intervention_substrate.owner-fixture",
+      "producer_type": "test_fixture",
+      "root_refs": [],
+      "first_seen_path": "architecture/policy_design_case/layer3_gy_l6_owner_authority_bindings.json",
+      "first_seen_pointer": "$"
+    },
+    {
+      "producer_ref": "test.joint_simulation:balance_grant",
+      "producer_type": "derivation",
+      "root_refs": [],
+      "first_seen_path": "architecture/policy_design_case/layer3_gy_composition_certificates.json",
+      "first_seen_pointer": "$/recursive_runs/0/nodes/2/joint_simulation_request/intervention_atoms/1"
+    },
+    {
+      "producer_ref": "test.joint_simulation:income_subsidy",
+      "producer_type": "derivation",
+      "root_refs": [],
+      "first_seen_path": "architecture/policy_design_case/layer3_gy_composition_certificates.json",
+      "first_seen_pointer": "$/recursive_runs/0/nodes/2/joint_simulation_request/intervention_atoms/0"
+    },
+    {
+      "producer_ref": "test.world_model_record",
+      "producer_type": "derivation",
+      "root_refs": [],
+      "first_seen_path": "architecture/policy_design_case/layer3_gy_composition_certificates.json",
+      "first_seen_pointer": "$/recursive_runs/0/nodes/2/joint_simulation_request/world_model_record"
+    },
+    {
+      "producer_ref": "tools.quality.validation.check_layer3_gy_acquisition_contract",
+      "producer_type": "derivation",
+      "root_refs": [],
+      "first_seen_path": "architecture/policy_design_case/layer3_gy_acquisition_contract.json",
+      "first_seen_pointer": "$/recorded_rederive_inputs/no_result_world_snapshot/substrate_registry"
+    },
+    {
+      "producer_ref": "{'minLength': 1, 'title': 'Producer Ref', 'type': 'string'}",
+      "producer_type": "derivation",
+      "root_refs": [],
+      "first_seen_path": "architecture/policy_design_case/layer3_gy_intervention_atom_binding_contract.json",
+      "first_seen_pointer": "$/json_schema/properties"
     }
   ],
   "issues": []

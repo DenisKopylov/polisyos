@@ -32982,6 +32982,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["RuntimeApiProblem"];
                 };
             };
+            /** @description A route-specific conflict or refusal; the response code identifies the cause. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -33064,6 +33073,15 @@ export interface operations {
             };
             /** @description Requested representation is not supported for this resource. */
             406: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description A route-specific conflict or refusal; the response code identifies the cause. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -33154,6 +33172,15 @@ export interface operations {
             };
             /** @description Requested representation is not supported for this resource. */
             406: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["RuntimeApiProblem"];
+                };
+            };
+            /** @description A route-specific conflict or refusal; the response code identifies the cause. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

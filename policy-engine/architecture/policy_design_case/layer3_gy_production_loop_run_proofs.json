@@ -30,21 +30,21 @@
         {
           "envelope_artifact_id": "base-ua-msme-credit-worldbank-measurement",
           "envelope_artifact_type": "BaseDataset",
-          "manifest_profile_sha256": "sha256:ac8cddd5d9d566dda743b93a5ca3f518888280884a684d44aa9c87b0939126b4",
-          "payload_artifact_id": "sha256:1059d80852ae56268af5f9175b55e031fc7bce6f7a89616c333d7410eba88b34",
+          "manifest_profile_sha256": "sha256:7fe80016f134429eb2dfc3d02be7a1573d00dc03baf6858d1c7ab5bb75a7523d",
+          "payload_artifact_id": "sha256:0fffdbdc42dd7fc29f4e139ece79868dee7845869d1bcc5702097de3dd8c7c3a",
           "payload_schema_ref": "policyos.policy_design_case.layer3_gy_loop.v1"
         }
       ],
       "output_cas_refs": [
-        "sha256:e07f91aa2c5724d57816c443a96e5f0f6aee3d8854e99cdaf32e15c44e16a99d",
-        "sha256:04829bd174701d6e9cb20cc3a20de9ee94cf446f028b0125c20589cd9a5c3674",
+        "sha256:9ab3326d2550735fd76e2b3ff3d4b5d0f0f4de53302d80534be83d3b73cf7124",
+        "sha256:f68bbfab1e799db92e2457be0a20cc2fb077a4ee232ec3f1db2374a0d5be72b5",
         "sha256:887566787702d83009ee76a751ef81c9b280f9dd3424cc9139a74d1f5cd0ebe9",
-        "sha256:1059d80852ae56268af5f9175b55e031fc7bce6f7a89616c333d7410eba88b34",
+        "sha256:0fffdbdc42dd7fc29f4e139ece79868dee7845869d1bcc5702097de3dd8c7c3a",
         "sha256:0c190a8d887476d93b2767bfa5e7dbeb5915b0d83031ed245fcb24a13bee3079",
-        "sha256:c86b219f51ebaea0104cbf77d31dc1cd2c7a6d58f7eb1f14bac8b8e5db46a80c"
+        "sha256:f56232c7219e26b5cc0fe99188f1e41a931acef45a3e46ce1c5c14d1109e83c4"
       ],
-      "output_replay_proof_ref": "sha256:c86b219f51ebaea0104cbf77d31dc1cd2c7a6d58f7eb1f14bac8b8e5db46a80c",
-      "output_search_exit_contract_ref": "sha256:e07f91aa2c5724d57816c443a96e5f0f6aee3d8854e99cdaf32e15c44e16a99d",
+      "output_replay_proof_ref": "sha256:f56232c7219e26b5cc0fe99188f1e41a931acef45a3e46ce1c5c14d1109e83c4",
+      "output_search_exit_contract_ref": "sha256:9ab3326d2550735fd76e2b3ff3d4b5d0f0f4de53302d80534be83d3b73cf7124",
       "run_id": "run-gy-loop-proof-ua_msme_credit_worldbank_measurement",
       "schema_version": "policyos.policy_design_case.layer3_gy_loop.v2",
       "surface_readbacks": [
@@ -54,7 +54,7 @@
           "observed_authority_path": "workspace_loop",
           "observed_authority_result": "verifier_stamped",
           "observed_job_state": "completed",
-          "observed_search_exit_contract_ref": "sha256:e07f91aa2c5724d57816c443a96e5f0f6aee3d8854e99cdaf32e15c44e16a99d",
+          "observed_search_exit_contract_ref": "sha256:9ab3326d2550735fd76e2b3ff3d4b5d0f0f4de53302d80534be83d3b73cf7124",
           "observed_terminal_kind": "grounded_partial_admissible",
           "read_method": "ControlPlaneStore.current_execution_completed_job_record",
           "requested_endpoint": "/api/v1/control/runs",
@@ -96,14 +96,14 @@
       "legacy_path_disposition": "routed_to_workspace_loop",
       "output_cas_manifest_profiles": [],
       "output_cas_refs": [
-        "sha256:fb60e4aeb1d8ca7196edc3782b4085d4e679210d96bd6092f690e4fc41bdbf5f",
-        "sha256:fe8d092cf1831d9ba4f876ad7d0376a577d98a1b792de299065322a5644773bc",
+        "sha256:8ed93be883bbc777eb5c0cce25825ea2b60389f30ea80c3dd4e6540aed0d9799",
+        "sha256:d5a71aed587600c5332b25d586fd58896abc76c8a7da6a8b5a2c8cc9b9165f04",
         "sha256:42fef6bd0e0e16868332e270f4dbecae8d3e5ecb8295e2651aa1ab30eb0bfc33",
         "sha256:580766d6471bf02cdf088ca42b9fcda1fc57897faa5f007b746a2cc18438d1a1",
-        "sha256:5f844cc0112b05af1c8719029f9037b9c42e87337797aae4eb6dd6e0eb53cf2b"
+        "sha256:a6d3f461344bbc4d52ec713a68d3151b956a6d5145cc2ada4dbef6e5166f0d43"
       ],
-      "output_replay_proof_ref": "sha256:5f844cc0112b05af1c8719029f9037b9c42e87337797aae4eb6dd6e0eb53cf2b",
-      "output_search_exit_contract_ref": "sha256:fb60e4aeb1d8ca7196edc3782b4085d4e679210d96bd6092f690e4fc41bdbf5f",
+      "output_replay_proof_ref": "sha256:a6d3f461344bbc4d52ec713a68d3151b956a6d5145cc2ada4dbef6e5166f0d43",
+      "output_search_exit_contract_ref": "sha256:8ed93be883bbc777eb5c0cce25825ea2b60389f30ea80c3dd4e6540aed0d9799",
       "run_id": "run-gy-loop-proof-tourism_local_development_ceiling_probe",
       "schema_version": "policyos.policy_design_case.layer3_gy_loop.v2",
       "surface_readbacks": [
@@ -113,7 +113,7 @@
           "observed_authority_path": "workspace_loop",
           "observed_authority_result": "acquisition_required",
           "observed_job_state": "completed",
-          "observed_search_exit_contract_ref": "sha256:fb60e4aeb1d8ca7196edc3782b4085d4e679210d96bd6092f690e4fc41bdbf5f",
+          "observed_search_exit_contract_ref": "sha256:8ed93be883bbc777eb5c0cce25825ea2b60389f30ea80c3dd4e6540aed0d9799",
           "observed_terminal_kind": "acquisition_required",
           "read_method": "ControlPlaneStore.current_execution_completed_job_record",
           "requested_endpoint": "/api/v1/control/runs",

@@ -2655,11 +2655,11 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | Field | Type | Required | Default | IR refs |
 | ----- | ---- | -------- | ------- | ------- |
 | `details` | `dict[str, Any]` | `no` | `—` | — |
-| `effect_ratio` | `float` | `yes` | `—` | — |
+| `effect_ratio` | `float \| NoneType` | `yes` | `—` | — |
 | `original_estimate` | `float` | `yes` | `—` | — |
 | `p_value` | `float \| NoneType` | `no` | `—` | — |
 | `passed` | `bool` | `yes` | `—` | — |
-| `refuted_estimate` | `float` | `yes` | `—` | — |
+| `refuted_estimate` | `float \| NoneType` | `yes` | `—` | — |
 | `test_type` | `polisyos.ir.analytics.causal.RefutationTestType` | `yes` | `—` | `polisyos.ir.analytics.causal.RefutationTestType` |
 
 ### `polisyos.ir.analytics.causal.RefutationTestType` { #polisyos-ir-analytics-causal-refutationtesttype }
@@ -15835,6 +15835,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | Enum values |
 | ----------- |
 | `manski_bounds` |
+| `lee_bounds` |
 | `transport_bounds` |
 | `dp_robustness_bounds` |
 | `iv_bounds` |
@@ -15940,6 +15941,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `certificate_kind` | `str \| NoneType` | `no` | `—` | — |
 | `certificate_ref` | `polisyos.ir.registry.refs.DualCertificateRef \| polisyos.ir.registry.refs.BoundsTighteningLogRef \| NoneType` | `no` | `—` | `polisyos.ir.registry.refs.BoundsTighteningLogRef`, `polisyos.ir.registry.refs.DualCertificateRef` |
 | `display_label` | `str` | `no` | `''` | — |
+| `estimand_type` | `str \| NoneType` | `no` | `—` | — |
 | `lower_bound` | `float` | `yes` | `—` | — |
 | `method` | `polisyos.ir.analytics.partial_identification.BoundMethod` | `yes` | `—` | `polisyos.ir.analytics.partial_identification.BoundMethod` |
 | `solver_metadata` | `dict[str, Any]` | `no` | `—` | — |
@@ -28636,7 +28638,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `instrument` | `list[float] \| NoneType` | `no` | `—` | — |
 | `metadata` | `dict[str, Any]` | `no` | `—` | — |
 | `miv_proxy` | `list[float] \| NoneType` | `no` | `—` | — |
-| `outcome` | `list[float]` | `yes` | `—` | — |
+| `outcome` | `list[float \| NoneType]` | `yes` | `—` | — |
 | `schema_version` | `str` | `no` | `'1.0'` | — |
 | `selected` | `list[float] \| NoneType` | `no` | `—` | — |
 | `treatment` | `list[float]` | `yes` | `—` | — |

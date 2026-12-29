@@ -43,6 +43,7 @@ class BoundMethod(str, Enum):
     """Bound method public type."""
 
     MANSKI = "manski_bounds"
+    LEE_BOUNDS = "lee_bounds"
     TRANSPORT_BOUNDS = "transport_bounds"
     DP_ROBUSTNESS = "dp_robustness_bounds"
     IV_BOUNDS = "iv_bounds"
@@ -127,6 +128,8 @@ class PartialIdentificationResult(BaseModel):
 
     @model_validator(mode="after")
     def _compute_derived(self) -> PartialIdentificationResult:
+        if self.method == BoundMethod.LEE_BOUNDS:
+            raise ValueError("conditional_lee_summary_requires_separate_estimand")
         width = self.upper_bound - self.lower_bound
         informative = width < self.informativeness_threshold
         object.__setattr__(self, "bound_width", width)
@@ -251,6 +254,9 @@ class BoundsMethodSummary(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    estimand_type: str | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None
+    )
     method: BoundMethod
     lower_bound: float
     upper_bound: float
@@ -355,6 +361,51 @@ class BoundsBundle(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
+    def has_population_interval(self) -> bool:
+        """Check that a headline excludes conditional selection estimates."""
+
+        def valid(lo: float | None, hi: float | None) -> bool:
+            return bool(
+                lo is not None
+                and hi is not None
+                and np.isfinite([lo, hi, hi - lo]).all()
+                and lo <= hi
+            )
+
+        if (
+            not valid(self.lower_bound, self.upper_bound)
+            or self.estimand_type == "ate_always_selected"
+        ):
+            return False
+        if (self.consensus_lower is not None or self.consensus_upper is not None) and not valid(
+            self.consensus_lower, self.consensus_upper
+        ):
+            return False
+        if any(_legacy_selection_summary(row) for row in self.method_summaries):
+            return False
+        relevant = [
+            row
+            for row in self.method_summaries
+            if (
+                row.estimand_type in (None, self.estimand_type)
+                and row.method is not BoundMethod.LEE_BOUNDS
+            )
+        ]
+        if len(relevant) == len(self.method_summaries):
+            return True
+        if not any(
+            (row.lower_bound, row.upper_bound) == (self.lower_bound, self.upper_bound)
+            for row in relevant
+        ):
+            return False
+        if self.consensus_lower is not None:
+            # A subgroup cannot narrow the population intersection.
+            return (self.consensus_lower, self.consensus_upper) == (
+                max(row.lower_bound for row in relevant),
+                min(row.upper_bound for row in relevant),
+            )
+        return True
+
     def to_value_uncertainty(
         self,
         *,
@@ -364,6 +415,9 @@ class BoundsBundle(BaseModel):
         """Project certified outer bounds for the explicitly named estimand."""
 
         estimand_id = str(getattr(estimand, "estimand_id", "") or "")
+        if not self.has_population_interval():
+            # Keep historical bytes readable without promoting a mixed-target interval.
+            return None
         if estimand_id != self.estimand_type:
             return None
         if (
@@ -606,7 +660,23 @@ def _tightest_method_summary(
     return min(method_summaries, key=lambda item: item.bound_width)
 
 
+def _legacy_selection_summary(row: BoundsMethodSummary) -> bool:
+    """Recognize historical Lee rows that were persisted as IV bounds."""
+    return row.method == BoundMethod.IV_BOUNDS and (
+        row.display_label == "Lee Selection Bounds" or "monotone_selection" in row.assumptions_used
+    )
+
+
 def _headline_method_summary(bundle: BoundsBundle) -> BoundsMethodSummary | None:
+    candidates = [
+        row
+        for row in bundle.method_summaries
+        if (
+            row.estimand_type in (None, bundle.estimand_type)
+            and row.method != BoundMethod.LEE_BOUNDS
+            and not _legacy_selection_summary(row)
+        )
+    ]
     claim = bundle.best_in_class_claim
     if (
         claim is not None
@@ -614,14 +684,14 @@ def _headline_method_summary(bundle: BoundsBundle) -> BoundsMethodSummary | None
         and claim.lower_bound is not None
         and claim.upper_bound is not None
     ):
-        for summary in bundle.method_summaries:
+        for summary in candidates:
             if (
                 summary.method is claim.selected_method
                 and abs(summary.lower_bound - claim.lower_bound) <= 1e-12
                 and abs(summary.upper_bound - claim.upper_bound) <= 1e-12
             ):
                 return summary
-    return _tightest_method_summary(bundle.method_summaries)
+    return _tightest_method_summary(candidates)
 
 
 def refresh_bounds_bundle_sharpness(bundle: BoundsBundle) -> BoundsBundle:

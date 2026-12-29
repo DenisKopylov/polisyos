@@ -22,8 +22,15 @@
       "type": "object"
     },
     "effect_ratio": {
-      "title": "Effect Ratio",
-      "type": "number"
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Effect Ratio"
     },
     "original_estimate": {
       "title": "Original Estimate",
@@ -48,8 +55,15 @@
       "type": "boolean"
     },
     "refuted_estimate": {
-      "title": "Refuted Estimate",
-      "type": "number"
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Refuted Estimate"
     },
     "test_type": {
       "$ref": "#/$defs/RefutationTestType"

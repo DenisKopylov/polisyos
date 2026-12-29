@@ -1,18 +1,20 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from polisyos.core.artifacts import ensure_ir_artifact_store as _ensure_ir_artifact_store
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.foundry.methods.catalog.causal.causal_engine import CausalEngine
 from polisyos.ir.analytics.causal import load_data_readiness_report, load_proof_bundle
 from polisyos.ir.analytics.causal_graph import CausalEdge, CausalGraphModel, EdgeMark, GraphType
+from polisyos.ir.analytics.mgraph import MissingnessKind, build_mgraph
 from polisyos.ir.analytics.negative_certificate import (
     BlockingType,
     EpistemicTier,
     load_negative_certificate,
 )
-from polisyos.ir.analytics.partial_identification import load_bounds_bundle
+from polisyos.ir.analytics.partial_identification import BoundMethod, load_bounds_bundle
 
 
 def _edge(src: str, dst: str, *, bidirected: bool = False) -> CausalEdge:
@@ -29,6 +31,14 @@ def _bow_arc_graph() -> CausalGraphModel:
             _edge("X", "Y"),
             _edge("X", "Y", bidirected=True),
         ],
+    )
+
+
+def _nonrecoverable_outcome_graph() -> CausalGraphModel:
+    return build_mgraph(
+        substantive_vars=["X", "Y"],
+        directed_edges=[("X", "Y")],
+        missingness_map={"Y": MissingnessKind.MNAR},
     )
 
 
@@ -149,6 +159,89 @@ def test_fallback_provides_bounds_on_bow_arc(tmp_path) -> None:
     }
     assert cert.recovery_plan is not None
     assert cert.recovery_plan.candidate_actions
+
+
+@pytest.mark.parametrize("hedge", [True, False])
+def test_fallback_bounds_preserve_missing_outcomes_in_population(tmp_path, hedge: bool) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    engine = CausalEngine(artifact_store=store)
+    graph = _bow_arc_graph() if hedge else _nonrecoverable_outcome_graph()
+    graph = graph.model_copy(
+        update={"metadata": {**graph.metadata, "outcome_support": {"Y": [0.0, 6.0]}}}
+    )
+    report, evidence, cert = engine.run(
+        "X",
+        "Y",
+        graph,
+        data_dict={"X": [0, 0, 1, 1], "Y": [2.0, 99.0, 4.0, np.nan], "selected": [1, 0, 1, 0]},
+    )
+
+    assert report is None
+    assert cert is not None
+    assert cert.blocking_type is (
+        BlockingType.HEDGE_STRUCTURE if hedge else BlockingType.MISSINGNESS_NOT_RECOVERABLE
+    )
+    assert evidence.bounds_bundle_ref is not None
+    bounds = load_bounds_bundle(_ensure_ir_artifact_store(store), evidence.bounds_bundle_ref)
+    assert bounds.estimand_type == "ate"
+    assert (bounds.lower_bound, bounds.upper_bound) == pytest.approx((-4.0, 5.0))
+    assert [row.method for row in bounds.method_summaries] == [BoundMethod.MANSKI]
+    if hedge:
+        assert cert.partial_bounds is not None
+        assert (cert.partial_bounds.lower_bound, cert.partial_bounds.upper_bound) == pytest.approx(
+            (-4.0, 5.0)
+        )
+        assert cert.fallback_result is not None
+        assert cert.fallback_result.parametric_rescue is None
+        assert cert.fallback_result.sensitivity_sweep is None
+    else:
+        assert cert.quantitative_diagnostics["bounds_completion_available"] is True
+
+
+@pytest.mark.parametrize("hedge", [True, False])
+@pytest.mark.parametrize(
+    ("support", "selected", "reason"),
+    [
+        (None, [1, 0, 1, 0], "declared outcome support"),
+        ([0.0, 6.0], [1, 0, 1], "binary selection vector aligned"),
+        ([0.0, 6.0], None, "Nonfinite outcome values"),
+    ],
+)
+def test_fallback_withholds_unsupported_incomplete_outcome_bounds(
+    tmp_path, hedge: bool, support: list[float] | None, selected: list[int] | None, reason: str
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    engine = CausalEngine(artifact_store=store)
+    graph = _bow_arc_graph() if hedge else _nonrecoverable_outcome_graph()
+    if support is not None:
+        graph = graph.model_copy(
+            update={"metadata": {**graph.metadata, "outcome_support": {"Y": support}}}
+        )
+    report, evidence, cert = engine.run(
+        "X",
+        "Y",
+        graph,
+        data_dict={"X": [0, 0, 1, 1], "Y": [2.0, np.nan, 4.0, np.nan], "selected": selected},
+    )
+
+    assert report is None
+    assert cert is not None
+    assert cert.blocking_type is (
+        BlockingType.HEDGE_STRUCTURE if hedge else BlockingType.MISSINGNESS_NOT_RECOVERABLE
+    )
+    assert evidence.bounds_bundle_ref is None
+    assert cert.bounds_bundle is None
+    if hedge:
+        assert cert.partial_bounds is None
+        assert cert.fallback_result is not None
+        assert cert.fallback_result.parametric_rescue is None
+        assert cert.fallback_result.sensitivity_sweep is None
+        assert any(reason in note for note in cert.fallback_result.notes)
+    else:
+        assert cert.quantitative_diagnostics["bounds_completion_available"] is False
+        assert any(
+            reason in note for note in cert.quantitative_diagnostics["bounds_completion_notes"]
+        )
 
 
 def test_fallback_parametric_rescue_monotone(tmp_path) -> None:

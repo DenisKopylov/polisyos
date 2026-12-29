@@ -114,10 +114,7 @@ def build_compilation_truthfulness_report(
     corpus = corpus.resolve()
     with measure_file_reads(root) as input_measurement:
         cases, load_issues = _load_cases(corpus, measurement=input_measurement)
-        case_reports = [
-            _audit_case(case, repo_root=root, source_path=case.get("_source_path"))
-            for case in cases
-        ]
+        case_reports = [_audit_case(case, source_path=case.get("_source_path")) for case in cases]
         input_receipt = input_measurement.snapshot(complete_verdict=not load_issues)
         input_receipt["unresolved_by_construction"].extend(
             [
@@ -750,7 +747,6 @@ def test_self_test_cli_contract(tmp_path: Path) -> None:
 def _audit_case(
     case: Mapping[str, Any],
     *,
-    repo_root: Path,
     source_path: object | None = None,
 ) -> dict[str, Any]:
     case_id = _required_text(
@@ -797,7 +793,7 @@ def _audit_case(
     measurement_reason_code = "w11e_compilation_failed"
     annotations = _expected_annotation_records(case)
     try:
-        compiled = _run_w6_w7(case, repo_root=repo_root, case_id=case_id)
+        compiled = _run_w6_w7(case, case_id=case_id)
         graph = compiled["obligation_graph"]
         obligation_graph_ref = graph.graph_id
         if compiled.get("measurement_status") == "not_measured":
@@ -912,10 +908,8 @@ def _audit_case(
 def _run_w6_w7(
     case: Mapping[str, Any],
     *,
-    repo_root: Path,
     case_id: str,
 ) -> dict[str, Any]:
-    del repo_root
     run_id = _required_text(case.get("run_id") or f"run-{case_id}", field_name="run_id")
     intent_payload = _mapping(case.get("intent")) or case
     intent_text = _compilation_intent_text(case, intent_payload=intent_payload)

@@ -915,3 +915,19 @@ def test_insufficient_sample_size_with_explicit_degrade_does_not_pass_quality() 
     issue_codes = {issue["code"] for issue in report["issues"]}
     assert report["status"] == "warn"
     assert "insufficient_data_degraded" in issue_codes
+
+
+def test_refutations_do_not_establish_sensitivity() -> None:
+    from polisyos.foundry.validation.method_quality import _sensitivity_from_payloads
+
+    for bits in ([], [False] * 4, [True, False], [True] * 4):
+        result = _sensitivity_from_payloads(
+            output={},
+            report={"refutation_results": [{"passed": p} for p in bits]},
+            evidence={},
+            result={},
+            live_result=False,
+        )
+        assert result == (
+            {"status": "not_established", "refutation_count": len(bits)} if bits else {}
+        )

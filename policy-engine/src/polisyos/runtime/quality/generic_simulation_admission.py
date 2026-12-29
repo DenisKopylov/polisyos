@@ -4365,6 +4365,7 @@ class GenericCycleSimulationAdmissionOwner:
                     )
                 from polisyos.runtime.quality.joint_simulation_horizon import (
                     JointSimulationHorizonController,
+                    _replication_seeds,
                 )
 
                 result_request = expected_request if is_successor or is_initial_method else request
@@ -4406,7 +4407,7 @@ class GenericCycleSimulationAdmissionOwner:
                     or result.diagnostics.get("comparator_refs") != list(request.comparator_refs)
                     or result.diagnostics.get("requested_replications") != request.replications
                     or result.diagnostics.get("replication_seeds")
-                    != [request.seed + offset for offset in range(request.replications)]
+                    != list(_replication_seeds(request))
                     or result.world_credal_state_before != request.world_credal_state_before
                     or result.world_credal_state_after != request.world_credal_state_before
                     or (is_successor and result.state_consumption is not None)

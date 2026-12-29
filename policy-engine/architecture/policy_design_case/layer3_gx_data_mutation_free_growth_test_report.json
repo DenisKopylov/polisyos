@@ -19,7 +19,7 @@
     {
       "requirement_id": "g1_dcat_metric_binding_insertion",
       "test_refs": [
-        "tests/unit/runtime/quality/test_layer3_g1_substrate_grounding.py::test_task6_g1_temp_dcat_metric_insertion_changes_candidates_without_authority"
+        "tests/unit/runtime/quality/test_proving_ground_substrate_grounding_search.py::test_task6_g1_temp_dcat_metric_insertion_changes_candidates_without_authority"
       ],
       "missing_test_refs": [],
       "coverage_status": "pass",
@@ -36,7 +36,7 @@
     {
       "requirement_id": "g2_skg_edge_no_calibration",
       "test_refs": [
-        "tests/unit/runtime/quality/test_layer3_g2_causal_forecast.py::test_task6_g2_temp_skg_edge_insertion_is_replayable_but_not_admitted_without_calibration"
+        "tests/unit/runtime/quality/test_proving_ground_causal_forecast_search.py::test_task6_g2_temp_skg_edge_insertion_is_replayable_but_not_admitted_without_calibration"
       ],
       "missing_test_refs": [],
       "coverage_status": "pass",
@@ -53,7 +53,7 @@
     {
       "requirement_id": "g2_skg_edge_governed_calibration_admission",
       "test_refs": [
-        "tests/unit/runtime/quality/test_layer3_g2_causal_forecast.py::test_task6_g2_temp_skg_edge_plus_governed_calibration_changes_reducer_admission"
+        "tests/unit/runtime/quality/test_proving_ground_causal_forecast_search.py::test_task6_g2_temp_skg_edge_plus_governed_calibration_changes_reducer_admission"
       ],
       "missing_test_refs": [],
       "coverage_status": "pass",
@@ -70,7 +70,7 @@
     {
       "requirement_id": "g3_ir_proof_candidate_no_certificate",
       "test_refs": [
-        "tests/unit/runtime/quality/test_layer3_g3_analytics_search.py::test_task6_g3_ir_proof_candidate_insertion_is_replayable_but_not_certificate_authority"
+        "tests/unit/runtime/quality/test_proving_ground_proof_carrying_analytics_search.py::test_task6_g3_ir_proof_candidate_insertion_is_replayable_but_not_certificate_authority"
       ],
       "missing_test_refs": [],
       "coverage_status": "pass",
@@ -87,7 +87,7 @@
     {
       "requirement_id": "gl_legal_threshold_temporal_reissue_gate",
       "test_refs": [
-        "tests/unit/runtime/quality/test_layer3_gl_legal_mandate_search.py::test_task6_gl_temp_legal_threshold_insertion_is_replayable_with_temporal_reissue_gate"
+        "tests/unit/runtime/quality/test_proving_ground_legal_mandate_search.py::test_task6_gl_temp_legal_threshold_insertion_is_replayable_with_temporal_reissue_gate"
       ],
       "missing_test_refs": [],
       "coverage_status": "pass",
@@ -104,7 +104,7 @@
     {
       "requirement_id": "g4_governed_upstream_artifact_promotion",
       "test_refs": [
-        "tests/unit/runtime/quality/test_layer3_g4_promotion_gate.py::test_task6_g4_governed_upstream_artifact_insertion_promotes_after_admission"
+        "tests/unit/runtime/quality/test_proving_ground_governed_promotion_gate.py::test_task6_g4_owner_admission_clears_its_blocker_but_keeps_n9_gate"
       ],
       "missing_test_refs": [],
       "coverage_status": "pass",
@@ -121,7 +121,7 @@
     {
       "requirement_id": "g5_conversion_reducer_inputs_only",
       "test_refs": [
-        "tests/unit/runtime/quality/test_layer3_g5_proving_ground_conversion.py::test_task6_g5_conversion_changes_only_from_governed_reducer_inputs"
+        "tests/unit/runtime/quality/test_proving_ground_conversion.py::test_task6_g5_conversion_changes_only_from_governed_reducer_inputs"
       ],
       "missing_test_refs": [],
       "coverage_status": "pass",
@@ -138,7 +138,7 @@
     {
       "requirement_id": "g8_case_specific_search_health_diagnostic_data",
       "test_refs": [
-        "tests/unit/runtime/quality/test_layer3_g8_health_metric_governance.py::test_task6_g8_pinned_case_search_health_changes_with_case_diagnostic_data"
+        "tests/unit/runtime/quality/test_proving_ground_health_metric_governance.py::test_task6_g8_pinned_case_search_health_changes_with_case_diagnostic_data"
       ],
       "missing_test_refs": [],
       "coverage_status": "pass",
@@ -155,7 +155,7 @@
     {
       "requirement_id": "canonical_corpus_pinned_request_search_health",
       "test_refs": [
-        "tests/unit/runtime/quality/test_layer3_g1_substrate_grounding.py::test_substrate_search_adapter_builds_replayable_ledger_for_pinned_ukraine_construct"
+        "tests/unit/runtime/quality/test_proving_ground_substrate_grounding_search.py::test_substrate_search_adapter_builds_replayable_ledger_for_pinned_ukraine_construct"
       ],
       "missing_test_refs": [],
       "coverage_status": "pass",
@@ -172,7 +172,7 @@
     {
       "requirement_id": "g1_canonical_overlay_injection",
       "test_refs": [
-        "tests/unit/runtime/quality/test_layer3_g1_substrate_grounding.py::test_task6_g1_canonical_overlay_seed_is_recall_only_not_grounding"
+        "tests/unit/runtime/quality/test_proving_ground_substrate_grounding_search.py::test_task6_g1_canonical_overlay_seed_is_recall_only_not_grounding"
       ],
       "missing_test_refs": [],
       "coverage_status": "pass",

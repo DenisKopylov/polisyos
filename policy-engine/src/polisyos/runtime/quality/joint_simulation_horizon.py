@@ -656,6 +656,8 @@ class NCMObservedWorldSlotInput(_StrictModel):
 class JointSimulationRequest(_StrictModel):
     """Controller input matching the GY-N0 seam contract."""
 
+    _historical_step_seeds: bool = PrivateAttr(default=False)
+
     world_model_record_ref: str = Field(..., min_length=1)
     world_model_record: WorldModelRecord
     intervention_atoms: tuple[InterventionAtomBinding, ...]
@@ -1647,10 +1649,38 @@ def _atom_subsets_from_ids(
     )
 
 
-def _replication_seeds(request: JointSimulationRequest) -> tuple[int, ...]:
-    """Derive one deterministic, distinct seed for every requested replicate."""
+def _replication_stride(request: JointSimulationRequest) -> int:
+    """Separate roots only for engines that add a time coordinate to each seed."""
+    if (
+        request.replications <= 1
+        or request.horizon.start == request.horizon.end
+        or request._historical_step_seeds
+    ):
+        return 1
+    kinds = {plan.engine_kind for plan in request.engine_plan}
+    per_step = {"program_graph", "system_dynamics"}
+    if not kinds.intersection(per_step):
+        return 1
+    if not kinds.issubset(per_step):
+        selection = JointSimulationHorizonController()._select_engine(request)
+        if (
+            selection.decision.decision != "selected"
+            or selection.decision.engine_kind not in per_step
+        ):
+            return 1
+    return request.horizon.end - request.horizon.start + 1
 
-    return tuple(int(request.seed) + index for index in range(int(request.replications)))
+
+def _replication_seeds(request: JointSimulationRequest) -> tuple[int, ...]:
+    """Reserve disjoint step ranges while keeping paired runs on identical streams."""
+    stride = _replication_stride(request)
+    first = int(request.seed)
+    last = first + (request.replications - 1) * stride
+    # The graph backend may consume just the low 32 bits of a scalar root.
+    # Never silently wrap a multi-step schedule into an overlapping range.
+    if stride > 1 and (first < 0 or last + request.horizon.end >= 1 << 32):
+        raise JointSimulationControllerError("n5_step_seed_space_exhausted")
+    return tuple(first + index * stride for index in range(int(request.replications)))
 
 
 def _effective_evidence_state(
@@ -4362,6 +4392,8 @@ class JointSimulationHorizonController:
     ) -> JointSimulationResult:
         """Run individual, pairwise, and joint horizons or fail closed."""
 
+        if request._historical_step_seeds:
+            raise JointSimulationControllerError("archived_step_seeds_are_read_only")
         self._last_n5_implementation_capture = None
         # model_copy(update=...) can bypass the request's public field validator.
         # An empty set cannot become a synthetic joint/comparator execution.
@@ -4422,6 +4454,18 @@ class JointSimulationHorizonController:
                 decisions=decisions,
                 gate_disabled=self._settings.disable_coupling_gate,
             )
+        elif not (
+            (
+                decision.engine_kind == "ncm_parallel_worlds"
+                and request.comparator_profile is not None
+            )
+            or (
+                decision.engine_kind == "program_graph"
+                and request.program_graph_comparator_profile is not None
+            )
+        ):
+            for outcome in request.selected_outcomes:
+                _baseline_value(request, outcome)
         semantic_input = None
         if decision.decision == "selected" and decision.engine_kind == "program_graph":
             semantic_input = _require_program_graph_input_preflight(
@@ -4468,6 +4512,11 @@ class JointSimulationHorizonController:
                 else "legacy_baseline_state_compat"
             ),
             "requested_replications": int(request.replications),
+            **(
+                {"replication_seed_schedule": "disjoint_step_ranges.v2"}
+                if _replication_stride(request) > 1
+                else {}
+            ),
             "replication_seeds": list(_replication_seeds(request)),
             "checked_interaction_orders": [],
             "engine_run_claimed": False,
@@ -4884,6 +4933,27 @@ class JointSimulationHorizonController:
             decisions=tuple(decisions),
         )
 
+    def read_archived_step_payload(
+        self,
+        ref: ArtifactRef,
+        *,
+        store: ArtifactReader,
+        expected_request: JointSimulationRequest,
+        expected_receipt_payload_hash: str,
+    ) -> dict[str, Any]:
+        """Read a pinned v1 payload for inspection without admitting it as a current run."""
+        if not expected_receipt_payload_hash or _replication_stride(expected_request) <= 1:
+            raise ValueError("archived_step_seed_basis_required")
+        historical = expected_request.model_copy()
+        historical._historical_step_seeds = True
+        recorded = self._load_selected_result(
+            ref,
+            store=store,
+            expected_request=historical,
+            expected_receipt_payload_hash=expected_receipt_payload_hash,
+        )
+        return recorded.content_bound_payload()
+
     def _load_selected_result(
         self,
         ref: ArtifactRef,
@@ -5053,6 +5123,8 @@ class JointSimulationHorizonController:
                 or result.horizon != request.horizon
                 or result.diagnostics.get("requested_replications") != request.replications
                 or result.diagnostics.get("replication_seeds") != list(_replication_seeds(request))
+                or result.diagnostics.get("replication_seed_schedule")
+                != ("disjoint_step_ranges.v2" if _replication_stride(request) > 1 else None)
                 or not result.trajectories
             ):
                 raise ValueError("result_request_binding_mismatch")

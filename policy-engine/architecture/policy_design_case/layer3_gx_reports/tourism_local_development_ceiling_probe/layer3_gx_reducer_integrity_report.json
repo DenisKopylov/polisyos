@@ -1,45 +1,10 @@
 {
   "schema_version": "policyos.policy_design_case.layer3_gx_reducer_integrity_report.v1",
-  "status": "fail",
-  "positive_status_count": 3,
-  "positive_status_records": [
-    {
-      "artifact_path": "architecture/policy_design_case/layer3_g4_weakest_boundary_composition.json",
-      "json_pointer": "$",
-      "field": "promotion_state",
-      "value": "governed_promoted",
-      "producer_ref": null,
-      "classification": "production_positive_status",
-      "produced_by_present": true,
-      "missing_produced_by_keys": []
-    },
-    {
-      "artifact_path": "architecture/policy_design_case/layer3_g4_weakest_boundary_composition.json",
-      "json_pointer": "$",
-      "field": "status",
-      "value": "pass",
-      "producer_ref": null,
-      "classification": "production_positive_status",
-      "produced_by_present": true,
-      "missing_produced_by_keys": []
-    },
-    {
-      "artifact_path": "architecture/policy_design_case/layer3_g5_conversion_eligibility_ledger.json",
-      "json_pointer": "$",
-      "field": "status",
-      "value": "pass",
-      "producer_ref": null,
-      "classification": "production_positive_status",
-      "produced_by_present": true,
-      "missing_produced_by_keys": [
-        "input_hashes",
-        "output_hash",
-        "reducer_version"
-      ]
-    }
-  ],
-  "missing_reducer_provenance_count": 1,
-  "producer_root_invalid_count": 3,
+  "status": "pass",
+  "positive_status_count": 0,
+  "positive_status_records": [],
+  "missing_reducer_provenance_count": 0,
+  "producer_root_invalid_count": 0,
   "required_reducer_ids": [
     "reduce_g1_source_grounding_closure",
     "reduce_g2_forecast_admission",
@@ -71,9 +36,9 @@
         "repo://architecture/policy_design_case/layer3_g1_search_recall_freshness.json"
       ],
       "input_hashes": {
-        "repo://architecture/policy_design_case/layer3_g1_readiness_manifest.json": "sha256:db9a172ce2bc021fe2a86ea35c85178649600a7f2c0e32650dea45610135e7bc",
+        "repo://architecture/policy_design_case/layer3_g1_readiness_manifest.json": "sha256:d3a3b9816bf4c9d2f7f1b997b200b95a25e43b54ab0b6a461b1b862badb79582",
         "repo://architecture/policy_design_case/layer3_g1_grounded_source_contracts.json": "sha256:99bb3f31d68ebd6c41e286f60fc00f0a6558577c0fa460d86efa2b179c42f60d",
-        "repo://architecture/policy_design_case/layer3_g1_search_recall_freshness.json": "sha256:bc2112bfbf228d4d742a4add3b8473ea358d21471e7b650024963fb20a7561fd"
+        "repo://architecture/policy_design_case/layer3_g1_search_recall_freshness.json": "sha256:c126ff1a7aa8a1225c591f43f2228473fba013b22c70ffe9d1281de15a05f506"
       },
       "issue_codes": [
         "layer3_gx_inline_input_forbidden",
@@ -84,12 +49,12 @@
         "reducer_version": "v1",
         "rule_version": "policyos.layer3.gx.reducer_only_status.v1",
         "input_hashes": {
-          "repo://architecture/policy_design_case/layer3_g1_readiness_manifest.json": "sha256:db9a172ce2bc021fe2a86ea35c85178649600a7f2c0e32650dea45610135e7bc",
+          "repo://architecture/policy_design_case/layer3_g1_readiness_manifest.json": "sha256:d3a3b9816bf4c9d2f7f1b997b200b95a25e43b54ab0b6a461b1b862badb79582",
           "repo://architecture/policy_design_case/layer3_g1_grounded_source_contracts.json": "sha256:99bb3f31d68ebd6c41e286f60fc00f0a6558577c0fa460d86efa2b179c42f60d",
-          "repo://architecture/policy_design_case/layer3_g1_search_recall_freshness.json": "sha256:bc2112bfbf228d4d742a4add3b8473ea358d21471e7b650024963fb20a7561fd"
+          "repo://architecture/policy_design_case/layer3_g1_search_recall_freshness.json": "sha256:c126ff1a7aa8a1225c591f43f2228473fba013b22c70ffe9d1281de15a05f506"
         },
         "vocabulary_status_id": "typed_blocker",
-        "output_hash": "sha256:f730011e0c6480d0930fc8d98e9d30a37f6590f3ab0d8ce5b3f8962f501377d1"
+        "output_hash": "sha256:40aba16982b2d95c9c650c2634dbb1779ee7dc2d32ec5f763aa6dc67da36c510"
       }
     },
     {
@@ -112,7 +77,7 @@
         "repo://architecture/policy_design_case/layer3_g2_readiness_manifest.json"
       ],
       "input_hashes": {
-        "repo://architecture/policy_design_case/layer3_g2_readiness_manifest.json": "sha256:8b2ca69e5d1e04cda917a4e4d22a609ecd50d54718b7c9be60c540f2ca0a3ccd"
+        "repo://architecture/policy_design_case/layer3_g2_readiness_manifest.json": "sha256:69bb9e29eb8125bae55e10ec348b3d32331e16a89a9ebcaaa8ebb6c0e1c8eb40"
       },
       "issue_codes": [
         "layer3_gx_inline_input_forbidden",
@@ -125,10 +90,10 @@
         "reducer_version": "v1",
         "rule_version": "policyos.layer3.gx.reducer_only_status.v1",
         "input_hashes": {
-          "repo://architecture/policy_design_case/layer3_g2_readiness_manifest.json": "sha256:8b2ca69e5d1e04cda917a4e4d22a609ecd50d54718b7c9be60c540f2ca0a3ccd"
+          "repo://architecture/policy_design_case/layer3_g2_readiness_manifest.json": "sha256:69bb9e29eb8125bae55e10ec348b3d32331e16a89a9ebcaaa8ebb6c0e1c8eb40"
         },
         "vocabulary_status_id": "typed_blocker",
-        "output_hash": "sha256:7d6ca790e3d6f2a3e33cc49cc7908d0154f95bcd10215d2ff7cf52f837aed407"
+        "output_hash": "sha256:09c7dd8aafb819a1216b8432e17c4bb93f67761f176287ff96351ed443893517"
       }
     },
     {
@@ -150,7 +115,7 @@
         "repo://architecture/policy_design_case/layer3_g3_readiness_manifest.json"
       ],
       "input_hashes": {
-        "repo://architecture/policy_design_case/layer3_g3_readiness_manifest.json": "sha256:d56d443514bd4ed33679677af82ba6cb514da2de6ae9fac15b24c3d0ff26bb3c"
+        "repo://architecture/policy_design_case/layer3_g3_readiness_manifest.json": "sha256:d7d27ee8ee8c133b00c780241767dc793d6a0e768f0844b12ca407fbe7a8d6f8"
       },
       "issue_codes": [
         "layer3_gx_inline_input_forbidden",
@@ -162,10 +127,10 @@
         "reducer_version": "v1",
         "rule_version": "policyos.layer3.gx.reducer_only_status.v1",
         "input_hashes": {
-          "repo://architecture/policy_design_case/layer3_g3_readiness_manifest.json": "sha256:d56d443514bd4ed33679677af82ba6cb514da2de6ae9fac15b24c3d0ff26bb3c"
+          "repo://architecture/policy_design_case/layer3_g3_readiness_manifest.json": "sha256:d7d27ee8ee8c133b00c780241767dc793d6a0e768f0844b12ca407fbe7a8d6f8"
         },
         "vocabulary_status_id": "typed_blocker",
-        "output_hash": "sha256:54dbbc91351bce9e12efddd40075ca5ac9826a608d4025bf1b3a0bb96bb1f519"
+        "output_hash": "sha256:42e19ac94fa9faaa4992c923b7d7bdb610e5300155a1d03f82a4d0c482e5ed73"
       }
     },
     {
@@ -217,7 +182,14 @@
       "readiness_status": "fail",
       "vocabulary_status_id": "promotion_blocked",
       "blocker_refs": [
-        "layer3_gx_inline_input_forbidden"
+        "layer3_gx_inline_input_forbidden",
+        "layer3_g4_fixture_scoped_grounding_non_authoritative",
+        "layer3_g4_grounded_contract_ref_missing",
+        "layer3_g4_missing_g1_grounded_source_contract",
+        "layer3_g4_required_ref_unresolved",
+        "required_ref_rule_mismatch",
+        "canonical_n9_promotion_sequence_required",
+        "layer3_g4_dependency_not_ready:fail"
       ],
       "limitation_refs": [],
       "input_refs": [
@@ -225,22 +197,29 @@
         "repo://architecture/policy_design_case/layer3_g4_weakest_boundary_composition.json"
       ],
       "input_hashes": {
-        "repo://architecture/policy_design_case/layer3_g4_readiness_manifest.json": "sha256:0790441da71b0a12b5650fd90772e9a4b04071b384ce4125250bb340a4324ae3",
-        "repo://architecture/policy_design_case/layer3_g4_weakest_boundary_composition.json": "sha256:2af5d03a2309529426f5a70aa19161a3132f893a3f2dae6786f74ad9d21c280b"
+        "repo://architecture/policy_design_case/layer3_g4_readiness_manifest.json": "sha256:808976466d230580cd1c2e5be9df42e26db25e357094f1530f53a83763896805",
+        "repo://architecture/policy_design_case/layer3_g4_weakest_boundary_composition.json": "sha256:df79abd43079f7ec569a6f96c2f0d5d26d7443f22bb3d58ce2ef968a02ab30ff"
       },
       "issue_codes": [
-        "layer3_gx_inline_input_forbidden"
+        "layer3_gx_inline_input_forbidden",
+        "layer3_g4_fixture_scoped_grounding_non_authoritative",
+        "layer3_g4_grounded_contract_ref_missing",
+        "layer3_g4_missing_g1_grounded_source_contract",
+        "layer3_g4_required_ref_unresolved",
+        "required_ref_rule_mismatch",
+        "canonical_n9_promotion_sequence_required",
+        "layer3_g4_dependency_not_ready:fail"
       ],
       "produced_by": {
         "reducer_id": "reduce_g4_promotion_state",
         "reducer_version": "v1",
         "rule_version": "policyos.layer3.gx.reducer_only_status.v1",
         "input_hashes": {
-          "repo://architecture/policy_design_case/layer3_g4_readiness_manifest.json": "sha256:0790441da71b0a12b5650fd90772e9a4b04071b384ce4125250bb340a4324ae3",
-          "repo://architecture/policy_design_case/layer3_g4_weakest_boundary_composition.json": "sha256:2af5d03a2309529426f5a70aa19161a3132f893a3f2dae6786f74ad9d21c280b"
+          "repo://architecture/policy_design_case/layer3_g4_readiness_manifest.json": "sha256:808976466d230580cd1c2e5be9df42e26db25e357094f1530f53a83763896805",
+          "repo://architecture/policy_design_case/layer3_g4_weakest_boundary_composition.json": "sha256:df79abd43079f7ec569a6f96c2f0d5d26d7443f22bb3d58ce2ef968a02ab30ff"
         },
         "vocabulary_status_id": "promotion_blocked",
-        "output_hash": "sha256:f632dc337cf873326eebe37851fbd90d148712d18cc088556370610e2c61900e"
+        "output_hash": "sha256:b96ee7f753ee5ce2d44570bc4e387d0739142f15ef687f75502447b9788afaca"
       }
     },
     {
@@ -264,8 +243,8 @@
         "repo://architecture/policy_design_case/layer3_g5_conversion_records.json"
       ],
       "input_hashes": {
-        "repo://architecture/policy_design_case/layer3_g5_readiness_manifest.json": "sha256:8d8e2411179ff25bf7a931a24fffc1d742bc95ac78319fc09628e66182f0eb96",
-        "repo://architecture/policy_design_case/layer3_g5_conversion_records.json": "sha256:48862a8dca521cc4c86de678a8557ca0525605beeb1fd5690089ced0e4b3718f"
+        "repo://architecture/policy_design_case/layer3_g5_readiness_manifest.json": "sha256:f6c2b559331ad6c791fe7656a79f2f84735049883987b986fc2615707ec2e80f",
+        "repo://architecture/policy_design_case/layer3_g5_conversion_records.json": "sha256:aeaa647738a9d433693eb623df25180f4cf02b6c739886ea1f64c8575459c503"
       },
       "issue_codes": [
         "layer3_gx_inline_input_forbidden",
@@ -278,11 +257,11 @@
         "reducer_version": "v1",
         "rule_version": "policyos.layer3.gx.reducer_only_status.v1",
         "input_hashes": {
-          "repo://architecture/policy_design_case/layer3_g5_readiness_manifest.json": "sha256:8d8e2411179ff25bf7a931a24fffc1d742bc95ac78319fc09628e66182f0eb96",
-          "repo://architecture/policy_design_case/layer3_g5_conversion_records.json": "sha256:48862a8dca521cc4c86de678a8557ca0525605beeb1fd5690089ced0e4b3718f"
+          "repo://architecture/policy_design_case/layer3_g5_readiness_manifest.json": "sha256:f6c2b559331ad6c791fe7656a79f2f84735049883987b986fc2615707ec2e80f",
+          "repo://architecture/policy_design_case/layer3_g5_conversion_records.json": "sha256:aeaa647738a9d433693eb623df25180f4cf02b6c739886ea1f64c8575459c503"
         },
         "vocabulary_status_id": "unchanged_blocker",
-        "output_hash": "sha256:4ba65d0ec1bd687ddc6435380d2362152fe86fc8c266181846d9025baeb04588"
+        "output_hash": "sha256:1d100341ff4345a8e6157f11f85c85f9dabfb9899e9b6f7dcd6727e9b9cd8bd1"
       }
     },
     {
@@ -303,7 +282,7 @@
         "repo://architecture/policy_design_case/layer3_g7_readiness_manifest.json"
       ],
       "input_hashes": {
-        "repo://architecture/policy_design_case/layer3_g7_readiness_manifest.json": "sha256:c838f79801c94be5346938648fa08da2471b138e951d21589029a6a9ffab8ce2"
+        "repo://architecture/policy_design_case/layer3_g7_readiness_manifest.json": "sha256:dd50ea254abe81ed013e5b2b9078ef073c0599728946f6872783a5a237e8a0d4"
       },
       "issue_codes": [
         "layer3_gx_inline_input_forbidden",
@@ -314,10 +293,10 @@
         "reducer_version": "v1",
         "rule_version": "policyos.layer3.gx.reducer_only_status.v1",
         "input_hashes": {
-          "repo://architecture/policy_design_case/layer3_g7_readiness_manifest.json": "sha256:c838f79801c94be5346938648fa08da2471b138e951d21589029a6a9ffab8ce2"
+          "repo://architecture/policy_design_case/layer3_g7_readiness_manifest.json": "sha256:dd50ea254abe81ed013e5b2b9078ef073c0599728946f6872783a5a237e8a0d4"
         },
         "vocabulary_status_id": "blocked_by_gx_migration",
-        "output_hash": "sha256:a011585a47cebc34c25bd4c4236a84eec805a9565b411c1bb035cfb49ad2cdcf"
+        "output_hash": "sha256:a105a3fd3699a7e59617686759cc40953d24baa4b0535751d369de4bf4e10971"
       }
     },
     {
@@ -356,37 +335,6 @@
       }
     }
   ],
-  "manifest_override_count": 2,
-  "issues": [
-    {
-      "code": "layer3_gx_reducer_provenance_missing",
-      "path": "architecture/policy_design_case/layer3_gx_reports/tourism_local_development_ceiling_probe/layer3_gx_positive_status_provenance.json",
-      "message": "One or more positive statuses lack reducer provenance.",
-      "missing_record_count": 1
-    },
-    {
-      "code": "layer3_gx_reducer_producer_root_chain_invalid",
-      "path": "architecture/policy_design_case/layer3_gx_reports/tourism_local_development_ceiling_probe/layer3_gx_producer_root_chain_report.json",
-      "message": "Reducer provenance is insufficient when producer-root validation fails.",
-      "invalid_record_count": 3
-    },
-    {
-      "code": "layer3_gx_readiness_manifest_overrides_reducer_output",
-      "path": "architecture/policy_design_case/layer3_g4_readiness_manifest.json#status",
-      "message": "Readiness manifest reports pass while the reducer remains blocked.",
-      "reducer_id": "reduce_g4_promotion_state",
-      "persisted_status": "pass",
-      "reducer_status": "promotion_blocked",
-      "reducer_readiness_status": "fail"
-    },
-    {
-      "code": "layer3_gx_readiness_manifest_overrides_reducer_output",
-      "path": "architecture/policy_design_case/layer3_g5_readiness_manifest.json#status",
-      "message": "Readiness manifest reports pass while the reducer remains blocked.",
-      "reducer_id": "reduce_g5_conversion_outcome",
-      "persisted_status": "pass",
-      "reducer_status": "unchanged_blocker",
-      "reducer_readiness_status": "fail"
-    }
-  ]
+  "manifest_override_count": 0,
+  "issues": []
 }

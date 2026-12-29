@@ -217,6 +217,17 @@ def _native_expression_request(
     )
 
 
+def _preserve_physical_run_capture(
+    source: Any,
+    trajectories: tuple[SimulationTrajectory, ...],
+) -> Any:
+    """Keep measured work attached while a test mutates trajectory evidence."""
+    result = type(source)(trajectories, source.observations, source.budget_observations)
+    result.comparator_record = source.comparator_record
+    result.program_graph_comparator = source.program_graph_comparator
+    return result
+
+
 def _with_native_conditional_comparator(
     request: JointSimulationRequest,
 ) -> JointSimulationRequest:
@@ -941,15 +952,18 @@ def test_missing_pair_basis_is_unsupported_not_false_additivity(
     runners = dict(JointSimulationHorizonController()._engine_runners())
     original = runners["ncm_parallel_worlds"]
 
-    def omit_one_pair(*args: Any, **kwargs: Any) -> tuple[SimulationTrajectory, ...]:
+    def omit_one_pair(*args: Any, **kwargs: Any) -> Any:
         trajectories = original(*args, **kwargs)
-        return tuple(
-            item
-            for item in trajectories
-            if not (
-                item.run_level == "pairwise"
-                and set(item.atom_ids) == {"income_subsidy", "third_atom"}
-            )
+        return _preserve_physical_run_capture(
+            trajectories,
+            tuple(
+                item
+                for item in trajectories
+                if not (
+                    item.run_level == "pairwise"
+                    and set(item.atom_ids) == {"income_subsidy", "third_atom"}
+                )
+            ),
         )
 
     controller = JointSimulationHorizonController()
@@ -988,8 +1002,9 @@ def test_selected_outcome_and_engine_horizon_are_part_of_the_basis(
     runners = dict(JointSimulationHorizonController()._engine_runners())
     original = runners["ncm_parallel_worlds"]
 
-    def corrupt_joint_point(*args: Any, **kwargs: Any) -> tuple[SimulationTrajectory, ...]:
-        trajectories = list(original(*args, **kwargs))
+    def corrupt_joint_point(*args: Any, **kwargs: Any) -> Any:
+        original_output = original(*args, **kwargs)
+        trajectories = list(original_output)
         joint_index = next(
             index for index, item in enumerate(trajectories) if item.run_level == "joint"
         )
@@ -1000,7 +1015,7 @@ def test_selected_outcome_and_engine_horizon_are_part_of_the_basis(
         else:
             point = point.model_copy(update={"step": 1})
         trajectories[joint_index] = joint.model_copy(update={"points": (point,)})
-        return tuple(trajectories)
+        return _preserve_physical_run_capture(original_output, tuple(trajectories))
 
     controller = JointSimulationHorizonController()
     monkeypatch.setattr(
@@ -1136,15 +1151,84 @@ def test_four_atom_cancellation_is_bounded_aggregate_not_additive(
     assert "eligible_joint_engine_missing" not in result.feedback_classification.limitations
 
 
-def test_joint_simulation_requires_explicit_selected_outcome_baseline() -> None:
-    """B19: missing comparator state must not silently become numeric zero."""
+def test_joint_simulation_requires_explicit_selected_outcome_baseline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B19: missing comparator state must refuse before a physical engine call."""
 
+    def unexpected_run(state: Any, params: Any) -> dict[str, Any]:
+        del state, params
+        pytest.fail("missing comparator must be rejected before the engine runs")
+
+    monkeypatch.setattr(NCMEngineMethod, "pure_step", staticmethod(unexpected_run))
     request = _single_step_ncm_request().model_copy(update={"baseline_state": {}})
 
     with pytest.raises(JointSimulationControllerError) as raised:
         JointSimulationHorizonController().run(request)
 
     assert raised.value.code == "baseline_state_missing_for_outcome"
+
+
+def test_paired_program_graph_no_run_remains_limited_without_scalar_baseline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A paired comparator avoids a scalar baseline while a no-run result stays limited."""
+    from types import SimpleNamespace
+
+    from polisyos.runtime.quality import joint_simulation_horizon as owner
+    from polisyos.runtime.quality.joint_simulation_horizon import (
+        EngineDecision,
+        EnginePlan,
+        ProgramGraphPairedComparatorProfileV4,
+    )
+
+    plan = EnginePlan(engine_kind="program_graph", objective_ref="objective://paired-profile")
+    decision = EngineDecision(
+        engine_kind="program_graph",
+        objective_ref=plan.objective_ref,
+        decision="selected",
+        method_fqn="test.program_graph.paired",
+        equilibrium_semantics="none",
+        temporal_capability="static",
+        output_shape="program_state_trajectory",
+        reason="paired comparator controls the baseline",
+    )
+    selected = SimpleNamespace(plan=plan, decision=decision, decisions=(decision,))
+    request = _single_step_ncm_request().model_copy(
+        update={
+            "engine_plan": (plan,),
+            "baseline_state": {},
+            "evidence_state": None,
+            "program_graph_comparator_profile": ProgramGraphPairedComparatorProfileV4(),
+        }
+    )
+    controller = JointSimulationHorizonController.for_contract_testing(
+        disable_coupling_gate=True,
+    )
+    monkeypatch.setattr(controller, "_select_engine", lambda _: selected)
+    semantic_input = SimpleNamespace(
+        request=SimpleNamespace(
+            input_bindings_ref=SimpleNamespace(model_dump=lambda **kwargs: {"fixture": "paired"})
+        )
+    )
+    monkeypatch.setattr(
+        owner, "_require_program_graph_input_preflight", lambda *args, **kwargs: semantic_input
+    )
+    monkeypatch.setattr(
+        controller, "_run_semantic_program_graph_horizon", lambda *args, **kwargs: ()
+    )
+
+    result = controller.run(request)
+
+    assert not result.trajectories
+    assert result.diagnostics["engine_run_claimed"] is False
+    assert result.promotion_ready_value_packet["effect_basis_status"] == (
+        "not_applicable_no_trajectory"
+    )
+    assert (
+        "simulation_only_k_sim_not_world_evidence"
+        in (result.promotion_ready_value_packet["authority_blockers"])
+    )
 
 
 def test_unresolved_comparator_keeps_baseline_subtraction_candidate_only(

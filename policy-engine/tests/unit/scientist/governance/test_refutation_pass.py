@@ -37,11 +37,16 @@ def _failed_refutations() -> list[RefutationResult]:
         RefutationResult(
             test_type=RefutationTestType.PLACEBO_TREATMENT,
             original_estimate=1.0,
-            refuted_estimate=1.02,
+            refuted_estimate=0.02,
             p_value=0.3,
             passed=True,
-            effect_ratio=1.02,
-            details={},
+            effect_ratio=0.02,
+            details={
+                "rule": "refuter_target.v2",
+                "p_value_threshold": 0.05,
+                "effect_tolerance": 0.2,
+                "reference_effect": 0.0,
+            },
         ),
         RefutationResult(
             test_type=RefutationTestType.RANDOM_COMMON_CAUSE,
@@ -50,7 +55,12 @@ def _failed_refutations() -> list[RefutationResult]:
             p_value=0.01,
             passed=False,
             effect_ratio=0.6,
-            details={},
+            details={
+                "rule": "refuter_target.v2",
+                "p_value_threshold": 0.05,
+                "effect_tolerance": 0.2,
+                "reference_effect": 1.0,
+            },
         ),
         RefutationResult(
             test_type=RefutationTestType.DATA_SUBSET,
@@ -59,7 +69,12 @@ def _failed_refutations() -> list[RefutationResult]:
             p_value=0.5,
             passed=True,
             effect_ratio=0.99,
-            details={},
+            details={
+                "rule": "refuter_target.v2",
+                "p_value_threshold": 0.05,
+                "effect_tolerance": 0.2,
+                "reference_effect": 1.0,
+            },
         ),
         RefutationResult(
             test_type=RefutationTestType.BOOTSTRAP,
@@ -68,7 +83,12 @@ def _failed_refutations() -> list[RefutationResult]:
             p_value=0.4,
             passed=True,
             effect_ratio=1.01,
-            details={},
+            details={
+                "rule": "refuter_target.v2",
+                "p_value_threshold": 0.05,
+                "effect_tolerance": 0.2,
+                "reference_effect": 1.0,
+            },
         ),
     ]
 
@@ -169,3 +189,58 @@ def test_refutation_pass_consumes_persisted_report(pass_context_factory, strict_
     assert any(issue.code == "REFUTATION_FAILED" for issue in issues)
     assert not any(issue.code == "REFUTATION_CAUSAL_REPORT_INVALID" for issue in issues)
     assert all(issue.severity == IssueSeverity.BLOCKER for issue in issues)
+
+
+def test_historical_credit_must_be_rechecked_against_the_selected_effect(
+    pass_context_factory, strict_profile
+):
+    from polisyos.scientist.policy_design.objectives import _robustness_score
+
+    ctx = pass_context_factory(profile=strict_profile)
+    report = _base_report(CausalMethod.DOWHY_BACKDOOR)
+    rows = [row.model_copy(update={"passed": True, "details": {}}) for row in _failed_refutations()]
+
+    def read(rows):
+        value = report.model_copy(update={"refutation_results": rows})
+        ctx.state["causal_report"] = value
+        return RefutationPass().validate(ctx), _robustness_score(value)
+
+    issues, score = read(rows)
+    assert score == 0 and any(issue.code == "REFUTATION_TESTS_INCOMPLETE" for issue in issues)
+    assert not any(issue.code == "REFUTATION_FAILED" for issue in issues)
+    current = []
+    for row in rows:
+        target = 0.0 if row.test_type == RefutationTestType.PLACEBO_TREATMENT else 1.0
+        current.append(
+            row.model_copy(
+                update={
+                    "details": {
+                        "rule": "refuter_target.v2",
+                        "reference_effect": target,
+                        "effect_tolerance": 0.2,
+                        "p_value_threshold": 0.05,
+                    },
+                    "p_value": 0.5,
+                    "effect_ratio": target,
+                    "refuted_estimate": target,
+                }
+            )
+        )
+    from polisyos.scientist.methods.discovery.utility_judge import _score_estimation_quality
+
+    assert read(current) == ([], 1.0)
+    for submitted, rate, finding in (
+        ([], 0, "REFUTATION_MISSING"),
+        (current[:1], 0.25, "REFUTATION_TESTS_INCOMPLETE"),
+        ([*current, current[0]], 0.75, "REFUTATION_TESTS_INCOMPLETE"),
+        ([current[0]] * 4, 0, "REFUTATION_TESTS_INCOMPLETE"),
+    ):
+        issues, score = read(submitted)
+        assert score == rate and any(issue.code == finding for issue in issues)
+        quality, _ = _score_estimation_quality(ctx.state["causal_report"])
+        assert abs(quality - (0.4 + 0.3 / 1.4 + 0.3 * rate)) < 1e-10
+    for mutation in [{"p_value": None}, {"original_estimate": 5.0}, {"refuted_estimate": 1.0}]:
+        issues, score = read([current[0].model_copy(update=mutation), *current[1:]])
+        assert score == 0.75 and any(
+            issue.code == "REFUTATION_TESTS_INCOMPLETE" for issue in issues
+        )

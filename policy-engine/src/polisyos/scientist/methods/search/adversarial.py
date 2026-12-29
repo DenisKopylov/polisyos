@@ -390,9 +390,16 @@ class PlatformMetaEvaluator:
             )
         metrics = tracker.compute_metrics()
         alert_codes = _tracker_alert_codes(tracker)
-        rolling_spearman = float(metrics.get("rolling_spearman_correlation", 0.0))
+        observed = metrics["descriptive_metrics"]["rolling_window"]["metrics"][
+            "spearman_correlation"
+        ]
+        rolling_spearman = observed["value"] if observed["status"] == "observed" else None
         routing_mode = _observed_routing_mode(bundle)
-        if rolling_spearman >= self._config.drift_warning_threshold:
+        if rolling_spearman is None:
+            passed = False
+            status = "failed"
+            summary = "The paired window does not establish calibration. Drift cannot be assessed."
+        elif rolling_spearman >= self._config.drift_warning_threshold:
             passed = True
             status = "passed"
             summary = "Calibration remained healthy under the provided replay context."
@@ -421,6 +428,8 @@ class PlatformMetaEvaluator:
             recommendations=recommendations,
             metrics={
                 "rolling_spearman_correlation": rolling_spearman,
+                "spearman_status": observed["status"],
+                "spearman_reason": observed.get("reason"),
                 "routing_mode": routing_mode,
                 "rolling_sample_count": metrics.get("rolling_sample_count", 0),
             },

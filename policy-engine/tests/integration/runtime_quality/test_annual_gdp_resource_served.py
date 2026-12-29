@@ -1800,8 +1800,11 @@ def test_annual_gdp_candidate_experiment_reaches_distinct_fresh_api_n5_reader(
                             history.origin.source_job_id
                         )
                         assert source_job is not None
+                        # Acquisition belongs to the completed NL job. Its downstream
+                        # Core run identifies the distinct run-details resource.
+                        assert source_job.run_id == history.origin.run_id
                         action_response = reader_values["client"].get(
-                            f"/api/v1/runs/{source_job.progress['core_run_id']}"
+                            f"/api/v1/runs/{history.origin.run_id}"
                             "/candidate-acquisition-experiment",
                             headers=reader_values["headers"],
                         )
@@ -2012,6 +2015,7 @@ def test_annual_gdp_candidate_experiment_reaches_distinct_fresh_api_n5_reader(
             source_owner_root=source_inputs.root,
             prepared_catalog=prepared,
             provider_mode="synthetic_settled_candidate",
+            select_local_nl_profile=True,
             seed_only_context_observer=serve_action,
             run_budget_usd=5.0,
             run_budget_scope="metered_paid_producers_and_bounded_candidate",

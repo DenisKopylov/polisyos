@@ -6938,17 +6938,28 @@ class AcquisitionActionService:
             SemanticEpochAdmissionResolutionError,
         )
 
+        from .acquisition_surface_execution import _AdmissionBasisUnverifiedError
+
         execution_bridge_installed = self._production_execution_bridge_installed()
         growth_status: Literal["not_established", "no_growth", "admitted_delta"] = "not_established"
         growth = None
+        basis_unverified = False
         try:
-            execution_ready = self._production_execution_bridge_ready(closure)
+            try:
+                execution_ready = self._production_execution_bridge_ready(closure)
+            except _AdmissionBasisUnverifiedError:
+                # A future measurement needs the route-local baseline. An already
+                # selected result is verified from the current ActionHead instead.
+                execution_ready = False
+                basis_unverified = True
             if execution_bridge_installed:
                 growth_status, growth = (
                     self._production_execution_port.project_world_growth_outcome(closure)
                 )
         except (SemanticEpochAdmissionResolutionError, ValueError, OSError) as exc:
             raise AcquisitionActionServiceError("acquisition_native_admission_unverified") from exc
+        if basis_unverified and (growth is None or growth_status == "not_established"):
+            raise AcquisitionActionServiceError("acquisition_native_admission_unverified")
         measurement = None
         measurement_request = None
         measurement_reason: (
@@ -7113,13 +7124,18 @@ class AcquisitionActionService:
             external_nonclosures=(
                 *(("fresh_positive_production_route:artifact_missing",) if growth is None else ()),
                 *authority_nonclosures,
+                *(
+                    ("worldbank.wdi_admission_basis:verification_missing",)
+                    if basis_unverified
+                    else ()
+                ),
                 "connector_families_except_worldbank.wdi:surface_out_of_scope",
                 *(
                     ("non_fixture_n13b_owner_port:bridge_missing",)
                     if not execution_bridge_installed
                     else (
                         ("worldbank.wdi_route_binding:producer_missing",)
-                        if not execution_ready
+                        if not execution_ready and not basis_unverified
                         else ()
                     )
                 ),

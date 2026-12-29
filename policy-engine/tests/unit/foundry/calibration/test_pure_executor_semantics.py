@@ -1162,7 +1162,10 @@ def test_builtin_and_absent_selectors_keep_real_scalar_execution(field):
 def test_default_global_state_producer_contracts_have_native_conditional_branches(
     mechanism_type, n_agents, record_property
 ):
-    """Census every default GlobalState producer; QueueState is a separate profile."""
+    """Census built-in GlobalState producers and the separate dynamic Boolean slot writer.
+
+    QueueState has its own profile and does not use these GlobalState branches.
+    """
     from polisyos.foundry.methods.catalog.mechanism.runtime_registry import (
         MECHANISM_REGISTRY,
     )
@@ -1170,7 +1173,14 @@ def test_default_global_state_producer_contracts_have_native_conditional_branche
     assert (
         set(DEFAULT_MECHANISM_REGISTRY.mechanisms)
         == set(MECHANISM_REGISTRY)
-        == {"income_tax", "tax_subsidy", "labor_market", "adaptive_agent", "queue"}
+        == {
+            "income_tax",
+            "tax_subsidy",
+            "labor_market",
+            "adaptive_agent",
+            "registered_agent_slot_set",
+            "queue",
+        }
     )
     record_property("backend", jax.default_backend())
     record_property("jax_version", jax.__version__)

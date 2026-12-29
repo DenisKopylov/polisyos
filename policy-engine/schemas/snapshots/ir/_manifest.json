@@ -6,8 +6,8 @@
     "release_fragment_change_class": "persisted-artifact-format",
     "version_owner": "team-ir"
   },
-  "content_hash": "1c6e7b6fd9042b99afb7659b6fac46fe30d06caf6cf05a506f677680fc72bcee",
-  "generated_at": "2026-12-28T19:26:19+00:00",
+  "content_hash": "b09cacdfe50505622c29986703544e45bcad1fc4739e20f99efb63db6ca7a6f1",
+  "generated_at": "2026-12-29T15:00:34+00:00",
   "generator_version": "1.1.0",
   "models": {
     "abm_alignment_report": {
@@ -138,8 +138,8 @@
       "priority": "p1",
       "schema_file": "causal_effect_report.schema.json",
       "schema_version": "1.1",
-      "sha256_full": "9ba3026d8af8ac3642084071a17a22826f5a1641152f6a54901fd6ba3e67ed8e",
-      "sha256_semantic": "c6b0351595f2ce848a0fa656bb8645a1ad86c54b328a106d9a630cbc34308a62",
+      "sha256_full": "e9416de469b7d8638f2d3a1d98adf8d5e9ab1bb91e0ef72a2e6831988d0d10b3",
+      "sha256_semantic": "4e9ffa36e8c1022d7dda8a617094f19ece1cd0bf23a75c3c58f06c2062d361c5",
       "version_field": "schema_version"
     },
     "causal_evidence_bundle": {
@@ -954,8 +954,8 @@
       "priority": "p2",
       "schema_file": "partial_identification_result.schema.json",
       "schema_version": "1.0",
-      "sha256_full": "c9ab7ee40b5c5c9681cac99bb681d0363bdf4dc1da7f2f4a1158347acb650376",
-      "sha256_semantic": "7868e2f67511d8e72a9ee7a726a4f430dd86735ba3473efa54cc5802e1705384",
+      "sha256_full": "237743429f1067e3aec4a7ee460f09e3afe363f2095b6efb77de896e2a09d4e5",
+      "sha256_semantic": "499e37334e21580271428751da23f68d2028620c0a79afe34be20a9eaa5804ae",
       "version_field": "schema_version"
     },
     "phase4_temporal_policy_gate_verdict": {
@@ -1110,8 +1110,8 @@
       "priority": "p1",
       "schema_file": "refutation_result.schema.json",
       "schema_version": null,
-      "sha256_full": "821596e980690f2f7d75e67bda74d2b3f87e8e6a66e124f05056c856e63f5fec",
-      "sha256_semantic": "25e6eea29937f6ec9b3e6d7af03f0f3d81902e84048ee6317bae4aefeef4104b",
+      "sha256_full": "eeaa2554e2c228f9f19dbe238a2cee04d8940f69355022428bea73bab80ff36e",
+      "sha256_semantic": "9e5ed513a8e9a6776b676fbde1dbf5a5affcc2ed31f5fd4169b5d79b3ca62c95",
       "version_field": "schema_version"
     },
     "regime_shift_forecast_bundle": {
@@ -1254,8 +1254,8 @@
       "priority": "p1",
       "schema_file": "transportability_result.schema.json",
       "schema_version": "2.2",
-      "sha256_full": "661d4af267633a0b405123ed636bfdfa47ef2c4e1530068a6298dfa71fd4b8f2",
-      "sha256_semantic": "40d20e7be131e9c1edfd2c3c438d36f668b3a181bcadbc7f186e70a3d4a6a768",
+      "sha256_full": "0be0aa17e864d212efb4cf137018e69ca9132af4f6efd0120f1e8c24c66ae622",
+      "sha256_semantic": "c30b28287e59fc87af22d05b0b8457ae677048080f419c897afc71a1a165b957",
       "version_field": "schema_version"
     },
     "trinity_bundle": {

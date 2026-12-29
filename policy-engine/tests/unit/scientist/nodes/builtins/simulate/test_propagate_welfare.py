@@ -40,6 +40,7 @@ from polisyos.core.contracts.foundry import (
     FeedbackResultRef,
     FeedbackSolveResult,
     FeedbackStateSnapshot,
+    FoundryCompileConfig,
     FoundryExecConfig,
     FoundryExecutionInputBasisRef,
     FoundryInputBindingsRef,
@@ -1150,7 +1151,9 @@ def test_propagate_welfare_uses_typed_normal_scale_independent_of_display_level(
 _B197_REPLAY_BY_STORE_ROOT: dict[str, SimulationResultRef] = {}
 
 
-def _build_b197_tied_execution_source(store: FileSystemCAS, *, include_unassigned: bool = False):
+def _build_b197_tied_execution_source(
+    store: FileSystemCAS, *, include_unassigned: bool = False, random_seed: int | None = None
+):
     """Persist a real selected Foundry graph, plan, state, bindings, and baseline run."""
     registry = build_default_registry_bundle(store, return_selected_profile=True)
     base_state = GlobalState.empty(n_agents=1, n_firms=1)
@@ -1249,6 +1252,7 @@ def _build_b197_tied_execution_source(store: FileSystemCAS, *, include_unassigne
         CompileRequest(
             input_kind="trinity",
             policy_ref=policy_ref,
+            compile_config=FoundryCompileConfig(random_seed=random_seed),
             registry_bundle_ref=registry.bundle_ref,
             return_selected_profile=True,
         ),
@@ -2100,8 +2104,11 @@ def test_b197_source_join_requires_selected_parameter_bytes_and_fresh_consumer_a
         report_ref=fake_basis_report_ref,
         report=report,
     )
-    assert fake_basis_status[0] == "mismatch"
-    assert fake_basis_status[2] == ("calibration_execution_basis_invalid",)
+    # A declared ref with no readable bytes is unavailable evidence. Keep this
+    # distinct from a present artifact whose bytes or profile fail validation.
+    assert fake_basis_status[0] == "not_established"
+    assert "calibration_execution_input_unavailable" in fake_basis_status[1]
+    assert fake_basis_status[2] == ()
 
     changed_override = build_parameter_override_bundle(report)
     assert changed_override is not None
@@ -2597,7 +2604,7 @@ def test_scoped_external_welfare_envelope_must_match_selected_calibration_center
         weights=[1.0, 1.0],
         input_envelopes={
             "B.rate": external(
-                report.calibrated_params["B.rate"],
+                round(report.calibrated_params["B.rate"]),
                 policy=NumericPolicySpec(decimal_places=0),
                 std=2.0,
             )
@@ -5957,7 +5964,8 @@ def _run_ordered_b197_calibrator(store, *, flat=False):
 
     from polisyos.foundry.calibration import OrderedBatchCalibrationProfile
 
-    source = _build_b197_tied_execution_source(store)
+    seed = 83
+    source = _build_b197_tied_execution_source(store, random_seed=seed)
     base = source["base_state"]
     doubled = base.replace(
         agents=base.agents.replace(
@@ -5969,7 +5977,7 @@ def _run_ordered_b197_calibrator(store, *, flat=False):
         row_ids=("first", "second"),
         states=jax.tree.map(lambda a, b: jnp.stack((a, b)), base, doubled),
         row_times=jnp.asarray([20, 20] if flat else [0, 0], dtype=jnp.int32),
-        row_keys=jax.random.split(jax.random.PRNGKey(83), 2),
+        row_keys=jax.random.split(jax.random.PRNGKey(seed), 2),
         target_path="government_balance",
         targets=jnp.asarray([0.0, 0.0] if flat else [36.0, 72.0], dtype=jnp.float32),
         weights=jnp.asarray([1.0, 3.0], dtype=jnp.float32),
@@ -7247,6 +7255,8 @@ def test_selected_contract_models_reject_schema_numeric_string_coercion(
             f"{contract} model JSON view is outside this JSON-schema oracle; source strict read is separate"
         )
     paths = sorted(set(_schema_numeric_paths(payload, schema, schema)), key=repr)
+    if contract == "plan":
+        assert ("random_seed",) in paths, "selected execution plan lost its numeric seed"
     if not paths:
         pytest.skip(f"{contract} fixture has no schema-typed finite numeric leaf")
     # Every actual schema-directed finite numeric leaf is included. Any-typed

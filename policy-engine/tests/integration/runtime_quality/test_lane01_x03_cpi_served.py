@@ -368,8 +368,9 @@ def _run_annual_x03_served_case(
                             history.origin.source_job_id
                         )
                         assert source_job is not None
+                        assert source_job.run_id == history.origin.run_id
                         response = reader_values["client"].get(
-                            f"/api/v1/runs/{source_job.progress['core_run_id']}"
+                            f"/api/v1/runs/{history.origin.run_id}"
                             "/candidate-acquisition-experiment",
                             headers=reader_values["headers"],
                         )
@@ -527,6 +528,7 @@ def _run_annual_x03_served_case(
             run_budget_usd=5.0,
             run_budget_scope="metered_paid_producers_and_bounded_candidate",
             candidate_acquisition_intent="bounded_experiment_voi_unknown",
+            select_local_nl_profile=True,
             invocation_quota_policy=quota,
             seed_problem=problem,
             candidate_profile_builder=partial(build_x03_annual_candidate_profile, case=case),

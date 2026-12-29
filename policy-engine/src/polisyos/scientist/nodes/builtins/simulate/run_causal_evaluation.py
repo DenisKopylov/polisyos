@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from hashlib import sha256
+from math import isclose
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Literal
@@ -415,18 +416,195 @@ def _coerce_sensitivity_input(
     )
 
 
-def _build_refutation_params(
+_DOWHY_REFUTATION_FQN = "causal.refutation.dowhy_refute@1.0.0"
+_REFUTATION_TUNING_PARAMS = frozenset(
+    {
+        "p_value_threshold",
+        "effect_ratio_tolerance",
+        "absolute_effect_tolerance",
+        "data_subset_fraction",
+        "bootstrap_num_simulations",
+    }
+)
+
+
+def _unsupported_refutation_reason(
+    report: CausalEffectReport,
     *,
-    method_params: dict[str, Any],
+    data: GraphCausalData | None,
+    selected_params: dict[str, Any],
+) -> str | None:
+    if report.status != EstimationStatus.SUCCESS:
+        return "selected_estimate_unsuccessful"
+    if not _supports_dowhy_refutation(report):
+        return "unsupported_refutation_method"
+    if (
+        selected_params.get("execution_profile") != "legacy-inprocess"
+        or "worker" in report.metadata
+    ):
+        return "unsupported_refutation_execution_profile"
+    # The in-process refuter currently estimates the 0-to-1 population ATE.
+    contrast = {"control_value": 0, "treatment_value": 1, "target_units": "ate"}
+    if any(
+        params.get(key, expected) != expected
+        for params in (selected_params, report.method_params)
+        for key, expected in contrast.items()
+    ):
+        return "unsupported_refutation_target_or_contrast"
+    if (
+        report.estimand_type != "nonparametric-ate"
+        or report.estimand != report.estimand_type
+        or selected_params.get("estimand_type", "nonparametric-ate") != report.estimand_type
+        or not report.identified_estimand
+    ):
+        return "unsupported_refutation_estimand"
+    if selected_params.get("method_name", "backdoor.linear_regression") != report.inference_method:
+        return "selected_refutation_method_mismatch"
+    if data is None:
+        return "unsupported_refutation_input"
+    if (
+        not (data.graph_dot and data.graph_dot.strip())
+        or report.graph_ref != data.graph_ref
+        or report.metadata.get("graph_supplied") is not True
+    ):
+        return "selected_refutation_graph_unbound"
+    if (report.metadata.get("treatment"), report.metadata.get("outcome")) != (
+        data.treatment,
+        data.outcome,
+    ):
+        return "selected_refutation_target_mismatch"
+    n_treated = int(np.count_nonzero(data.data[:, data.column_names.index(data.treatment)]))
+    if (report.sample_size, report.n_treated, report.n_control) != (
+        data.sample_size,
+        n_treated,
+        data.sample_size - n_treated,
+    ):
+        return "selected_refutation_data_mismatch"
+    return None
+
+
+def _read_bound_refutation_report(
+    *,
+    ctx: ExecutionContext,
+    result: JobResult,
+    inputs: dict[str, core_artifacts.ArtifactRef],
+) -> CausalEffectReport:
+    _reconcile_selected_causal_output(ctx=ctx, result=result)
+    result_ref = _revalidate_causal_artifact_ref(result.method_result_ref)
+    manifest = ctx.store.get_manifest(result_ref)
+    for role, ref in inputs.items():
+        expected = core_artifacts.input_ref_from_artifact_ref(ref, role=f"input:{role}")
+        if [edge for edge in manifest.inputs if edge.role == expected.role] != [expected]:
+            raise ValueError("refutation job input lineage mismatch")
+    return CausalEffectReport.model_validate(result.final_state["report"])
+
+
+def _refutation_report_mismatch(
+    selected: CausalEffectReport, refuted: CausalEffectReport
+) -> str | None:
+    if refuted.status != EstimationStatus.SUCCESS:
+        return "refutation_report_unsuccessful"
+    report_fields = (
+        "method",
+        "inference_method",
+        "estimand",
+        "estimand_type",
+        "identified_estimand",
+        "graph_ref",
+        "sample_size",
+        "n_treated",
+        "n_control",
+    )
+    metadata_fields = ("treatment", "outcome", "graph_supplied")
+    if any(getattr(selected, key) != getattr(refuted, key) for key in report_fields) or any(
+        selected.metadata.get(key) != refuted.metadata.get(key) for key in metadata_fields
+    ):
+        return "refutation_report_basis_mismatch"
+    if not refuted.refutation_results:
+        return "refutation_report_rows_missing"
+    original = selected.point_estimate
+    if (
+        original is None
+        or refuted.point_estimate is None
+        or not isclose(original, refuted.point_estimate, rel_tol=1e-12)
+        or any(
+            not isclose(original, row.original_estimate, rel_tol=1e-12)
+            for row in refuted.refutation_results
+        )
+    ):
+        return "refutation_report_original_effect_mismatch"
+    return None
+
+
+def _run_dowhy_refutation(
+    *,
+    ctx: ExecutionContext,
     state: ExperimentState,
-) -> dict[str, Any]:
-    params: dict[str, Any] = {}
-    if "method_name" in method_params:
-        params["method_name"] = method_params["method_name"]
-    if "estimand_type" in method_params:
-        params["estimand_type"] = method_params["estimand_type"]
-    params.update(_coerce_method_params(state.params.get("causal_refutation_params")))
-    return params
+    report: CausalEffectReport,
+    primary_spec: JobSpec,
+    primary_result: JobResult,
+    data: GraphCausalData | None,
+    input_refs: list[core_artifacts.InputRef],
+) -> tuple[CausalEffectReport | None, dict[str, Any]]:
+    auto: dict[str, Any] = {
+        "enabled": state.params.get("enable_causal_refutation", True) is not False,
+        "attempted": False,
+        "status": "skipped",
+        "method_fqn": _DOWHY_REFUTATION_FQN,
+    }
+    if not auto["enabled"]:
+        return None, auto
+    reason = _unsupported_refutation_reason(
+        report, data=data, selected_params=primary_spec.method_params
+    )
+    if reason is not None:
+        return None, {**auto, "reason": reason}
+
+    source = _revalidate_causal_artifact_ref(state.observational_data_ref)
+    try:
+        estimate_ref = _revalidate_causal_artifact_ref(primary_result.method_result_ref)
+        _read_bound_refutation_report(
+            ctx=ctx, result=primary_result, inputs={"dowhy_observational_data": source}
+        )
+    except (KeyError, OSError, TypeError, ValueError):
+        return None, {**auto, "reason": "selected_refutation_result_unbound"}
+
+    tuning = _coerce_method_params(state.params.get("causal_refutation_params"))
+    params = {key: value for key, value in tuning.items() if key in _REFUTATION_TUNING_PARAMS}
+    params.update(method_name=report.inference_method, estimand_type=report.estimand_type)
+    spec = JobSpec(
+        job_kind="method",
+        method_fqn=_DOWHY_REFUTATION_FQN,
+        method_params=params,
+        input_refs={"dowhy_observational_data": source, "selected_estimate": estimate_ref},
+        seed=primary_spec.seed,
+    )
+    auto["attempted"] = True
+    result = run_job(spec, cas_root=ctx.store.root, method_state=data)
+    if result.issues:
+        return None, {**auto, "status": "failed", "issues": list(result.issues)}
+    try:
+        refuted = _read_bound_refutation_report(ctx=ctx, result=result, inputs=spec.input_refs)
+    except (KeyError, OSError, TypeError, ValueError):
+        return None, {**auto, "status": "failed", "reason": "refutation_result_unbound"}
+    reason = _refutation_report_mismatch(report, refuted)
+    if reason is not None:
+        return None, {**auto, "status": "failed", "reason": reason}
+
+    _append_input_ref(
+        input_refs, artifact_ref=result.method_result_ref, role="causal_refutation_method_result"
+    )
+    _append_input_ref(
+        input_refs,
+        artifact_ref=result.method_evidence_ref,
+        role="causal_refutation_method_evidence",
+    )
+    return refuted, {
+        **auto,
+        "status": "success",
+        "refutation_tests_total": len(refuted.refutation_results),
+        "refutation_tests_passed": len(refuted.verified_refutations),
+    }
 
 
 def _build_sensitivity_params(
@@ -1338,100 +1516,28 @@ class RunCausalEvaluationNode:
                 role="causal_method_evidence",
             )
 
-        refutation_result = None
-        refutation_auto: dict[str, Any] = {
-            "enabled": state.params.get("enable_causal_refutation", True) is not False,
-            "attempted": False,
-            "status": "skipped",
-            "method_fqn": "causal.refutation.dowhy_refute@1.0.0",
-        }
-        should_refute = (
-            _is_dowhy_method(method_fqn)
-            and report.status == EstimationStatus.SUCCESS
-            and _supports_dowhy_refutation(report)
-            and state.params.get("enable_causal_refutation", True) is not False
-        )
-        if should_refute:
-            refutation_auto["attempted"] = True
-            refutation_input = _coerce_refutation_input(observational_data)
-            if refutation_input is None:
-                refutation_auto["status"] = "failed"
-                refutation_auto["reason"] = "unsupported_refutation_input"
-            else:
-                refutation_spec = JobSpec(
-                    job_kind="method",
-                    method_fqn="causal.refutation.dowhy_refute@1.0.0",
-                    method_params=_build_refutation_params(
-                        method_params=method_params,
-                        state=state,
-                    ),
-                    seed=seed,
-                )
-                refutation_result = run_job(
-                    refutation_spec,
-                    cas_root=ctx.store.root,
-                    method_state=refutation_input,
-                )
-                if refutation_result.method_result_ref is not None:
-                    _append_input_ref(
-                        input_refs,
-                        artifact_ref=refutation_result.method_result_ref,
-                        role="causal_refutation_method_result",
-                    )
-                if refutation_result.method_evidence_ref is not None:
-                    _append_input_ref(
-                        input_refs,
-                        artifact_ref=refutation_result.method_evidence_ref,
-                        role="causal_refutation_method_evidence",
-                    )
-                if refutation_result.issues:
-                    refutation_auto["status"] = "failed"
-                    refutation_auto["issues"] = list(refutation_result.issues)
-                else:
-                    ref_output = (
-                        refutation_result.final_state
-                        if isinstance(refutation_result.final_state, dict)
-                        else {}
-                    )
-                    ref_report_raw = ref_output.get("report")
-                    if ref_report_raw is None:
-                        refutation_auto["status"] = "failed"
-                        refutation_auto["reason"] = "missing_refutation_report"
-                    else:
-                        try:
-                            ref_report = CausalEffectReport.model_validate(ref_report_raw)
-                        except _CAUSAL_EVALUATION_VALIDATION_ERRORS as exc:
-                            refutation_auto["status"] = "failed"
-                            refutation_auto["reason"] = f"invalid_refutation_report: {exc}"
-                        else:
-                            diagnostics = list(report.diagnostics)
-                            diagnostics.extend(ref_report.diagnostics)
-                            metadata = dict(report.metadata)
-                            metadata["refutation_auto"] = {
-                                **refutation_auto,
-                                "status": "success",
-                                "refutation_tests_total": len(ref_report.refutation_results),
-                                "refutation_tests_passed": sum(
-                                    1 for item in ref_report.refutation_results if item.passed
-                                ),
-                            }
-                            report = report.model_copy(
-                                update={
-                                    "refutation_results": list(ref_report.refutation_results),
-                                    "diagnostics": diagnostics,
-                                    "metadata": metadata,
-                                }
-                            )
-                            refutation_auto = metadata["refutation_auto"]
-
-        if (
-            _is_dowhy_method(method_fqn)
-            and _supports_dowhy_refutation(report)
-            and "refutation_auto" not in report.metadata
-        ):
-            metadata = dict(report.metadata)
-            metadata["refutation_auto"] = refutation_auto
-            report = report.model_copy(update={"metadata": metadata})
+        if _is_dowhy_method(method_fqn):
+            refuted, auto = _run_dowhy_refutation(
+                ctx=ctx,
+                state=state,
+                report=report,
+                primary_spec=spec,
+                primary_result=result,
+                data=_coerce_refutation_input(observational_data),
+                input_refs=input_refs,
+            )
+            diagnostics = [
+                item for item in report.diagnostics if not item.test_name.startswith("refutation.")
+            ]
+            if refuted is not None:
+                diagnostics.extend(refuted.diagnostics)
+            report = report.model_copy(
+                update={
+                    "refutation_results": [] if refuted is None else refuted.refutation_results,
+                    "diagnostics": diagnostics,
+                    "metadata": {**report.metadata, "refutation_auto": auto},
+                }
+            )
 
         sensitivity_ref = None
         supporting_artifacts: dict[str, core_artifacts.ArtifactRef] = {}

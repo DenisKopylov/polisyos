@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import polisyos.scholar as scholar
 from polisyos.core.contracts import (
     EnrichmentReportV1 as CoreFacadeEnrichmentReportV1,
@@ -20,10 +23,24 @@ from polisyos.core.contracts.scholar import (
 from polisyos.scholar.orchestrator.errors import ScholarAcquireError
 from polisyos.scholar.orchestrator.policies import ScholarPolicy
 from polisyos.scholar.orchestrator.provenance import ScholarFabricCitation
+from polisyos.scholar.search.source_lineage import (
+    ScholarCandidateSourceLineageRecord,
+    ScholarSourceLineageProjection,
+    build_scholar_source_lineage_projection,
+)
 
 
 def test_all_supported_root_exports_resolve_and_reuse_canonical_owner_objects() -> None:
-    assert len(scholar.__all__) == 30
+    inventory = Path(__file__).resolve().parents[3] / "architecture/public_surface/inventory.json"
+    packages = json.loads(inventory.read_bytes())["packages"]
+    (package,) = (row for row in packages if row["module"] == "polisyos.scholar")
+    assert sorted(scholar.__all__) == sorted(package["exports"])
+    assert len(set(scholar.__all__)) == package["export_count"]
+    assert scholar.ScholarCandidateSourceLineageRecord is ScholarCandidateSourceLineageRecord
+    assert scholar.ScholarSourceLineageProjection is ScholarSourceLineageProjection
+    assert (
+        scholar.build_scholar_source_lineage_projection is build_scholar_source_lineage_projection
+    )
     assert all(getattr(scholar, name) is not None for name in scholar.__all__)
 
     assert scholar.ScholarAcquireError is ScholarAcquireError

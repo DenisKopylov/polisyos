@@ -80,59 +80,7 @@ EXPECTED_ARTIFACT_PATHS: tuple[Path, ...] = (
     REGISTRY_RATCHET_DELTA_PATH,
     READINESS_MANIFEST_PATH,
 )
-EXPECTED_MANIFEST_DRIFT_KEYS: tuple[str, ...] = (
-    "status",
-    "schema_version",
-    "rule_version",
-    "g0_dependency_status",
-    "g1_dependency_status",
-    "g2_context_status",
-    "g3_context_status",
-    "gl_context_status",
-    "g4_dependency_readiness_status",
-    "g4_source_design_record_resolution_status",
-    "g4_source_design_record_payload_status",
-    "g4_source_design_record_digest_status",
-    "g4_w12d_payload_source_status",
-    "g4_dependency_artifact_shape_status",
-    "g4_runtime_promotion_lane_collision_status",
-    "g4_generated_artifact_promotion_target_collision_status",
-    "g4_promotion_input_count",
-    "g4_grounded_contract_set_status",
-    "g4_grounded_contract_ref_count",
-    "g4_grounded_contract_binding_scope",
-    "g4_persisted_g1_binding_count",
-    "g4_a_completeness_status",
-    "g4_a_completeness_requirement_count",
-    "g4_a_completeness_missing_requirement_count",
-    "g4_human_decision_integrity_status",
-    "g4_s7_human_decision_payload_status",
-    "g4_high_stakes_human_decision_bypass_status",
-    "g4_s7_manifest_only_blocker_count",
-    "g4_weakest_boundary_status",
-    "promotion_state",
-    "g4_promotion_record_count",
-    "g4_governed_promoted_count",
-    "g4_promotion_blocked_count",
-    "g4_may_not_use_for_completeness_status",
-    "g4_closeout_consumer_gate_status",
-    "g4_pdc_compiler_consumer_gate_status",
-    "g4_g5_promotion_handoff_status",
-    "g4_public_export_projection_status",
-    "g4_public_projection_mode",
-    "g4_public_export_hook_status",
-    "g4_promotion_surface_status",
-    "g4_governance_throughput_status",
-    "g4_conformance_status",
-    "g4_adapter_contract_registry_status",
-    "g4_registry_ratchet_delta_status",
-    "g4_promotion_gate_admission_maturity",
-    "g4_promotion_gate_admission_conformance_ref_count",
-    "g4_generated_artifacts_registration_status",
-    "g4_inventory_surface_status",
-    "g4_reference_docs_status",
-    "g4_health_metric_ids",
-)
+EXPECTED_MANIFEST_DRIFT_KEYS = g4.G4_MANIFEST_RUNTIME_DRIFT_KEYS
 ALL_ISSUE_CODES: tuple[str, ...] = tuple(dict.fromkeys(g4.ALL_ISSUE_CODES))
 SURFACE_AUDIENCES: frozenset[str] = frozenset(("PUBLIC", "REVIEWER", "EXPERT", "MACHINE"))
 
@@ -303,29 +251,12 @@ def _manifest_runtime_drift_keys(
         persisted = _read_json(path)
     except (OSError, json.JSONDecodeError):
         return ["readiness_manifest_unreadable"]
-    runtime_manifest = _dump(runtime_bundle.readiness_manifest)
-    runtime_summary = {
-        **_mapping(runtime_manifest.get("summary")),
-        "schema_version": runtime_manifest.get("schema_version"),
-        "rule_version": runtime_manifest.get("rule_version"),
-        "status": runtime_manifest.get("status"),
-    }
-    persisted_summary = _mapping(persisted.get("summary"))
-    drift_keys: list[str] = []
-    for key in EXPECTED_MANIFEST_DRIFT_KEYS:
-        runtime_value = runtime_summary.get(key)
-        if key in {"status", "promotion_state"} and key not in persisted:
-            drift_keys.append(key)
-            continue
-        if key in persisted and persisted.get(key) != runtime_value:
-            drift_keys.append(key)
-            continue
-        if key in persisted_summary and persisted_summary.get(key) != runtime_value:
-            drift_keys.append(key)
-            continue
-        if key not in persisted and key not in persisted_summary:
-            drift_keys.append(key)
-    return drift_keys
+    return list(
+        g4.g4_manifest_runtime_drift_keys(
+            persisted,
+            _dump(runtime_bundle.readiness_manifest),
+        )
+    )
 
 
 def _manifest_runtime_drift_issues(drift_keys: Sequence[str]) -> list[dict[str, str]]:

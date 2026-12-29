@@ -1967,7 +1967,7 @@ _ATE_INFERENCE_BASIS_OWNER = _declare_hte_json_owner(
     family="ate_inference_basis",
     kind="ir.ate_inference_basis",
     schema_name=ATEInferenceBasisRef.ARTIFACT_SCHEMA_NAME,
-    schema_versions=("1.0", "1.1"),
+    schema_versions=ATEInferenceBasisRef.READABLE_SCHEMA_VERSIONS,
 )
 _HTE_POINT_RESULT_OWNER = _declare_hte_json_owner(
     HTEPointResult,
@@ -2103,7 +2103,7 @@ def load_ate_inference_basis(
         store,
         normalized,
         schema_name=ATEInferenceBasisRef.ARTIFACT_SCHEMA_NAME,
-        schema_version=("1.0", "1.1"),
+        schema_version=ATEInferenceBasisRef.READABLE_SCHEMA_VERSIONS,
     )
     basis = _get_hte_owned_json_artifact(store, normalized, owner=_ATE_INFERENCE_BASIS_OWNER)
     if basis.schema_version != schema_version:

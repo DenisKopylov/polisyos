@@ -474,6 +474,7 @@ def actual_j_witness_semantic_pairs(actual_j_family_pair, actual_j_catalog):
 def test_production_p28_witness_hash_tracks_full_verified_semantics(
     actual_j_witness_semantic_pairs,
 ):
+    bases = []
     projections = []
     for family, raw, semantics, refs, values in actual_j_witness_semantic_pairs:
         original = raw[owner.OUTCOME_RUN_PATH]["production_default_witness"]
@@ -499,7 +500,18 @@ def test_production_p28_witness_hash_tracks_full_verified_semantics(
         assert selected[0]["witness_sha256"] == semantic_hash
         assert selected[0]["request_ref"] == projected["request_ref"]
         assert selected[0]["admission_ref"] == projected["admission_ref"]
+        bases.append(gx["complete_actual_input_basis"])
         projections.append(gx["verification"]["strangle_receipt"])
+    # A receipt digest alone cannot distinguish a changed input from a stale
+    # derivative reference. Require equality of each complete input map.
+    left, right = bases
+    assert set(left) == set(right)
+    for section, before in left.items():
+        after = right[section]
+        assert set(before) == set(after), section
+        for key, value in before.items():
+            assert value == after[key], (section, key)
+
     # Every L receipt and J successor field is retained, not merely the hash.
     assert projections[0] == projections[1]
 

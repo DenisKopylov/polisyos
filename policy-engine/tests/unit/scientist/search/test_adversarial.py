@@ -895,15 +895,22 @@ def test_unknown_stage_b_wrapper_preserves_original_exception_cause() -> None:
     assert seen[0][1] is context
 
 
-def test_platform_meta_evaluator_passes_healthy_sentinel_injection() -> None:
+@pytest.mark.parametrize("constant", [False, True])
+def test_platform_meta_evaluator_passes_healthy_sentinel_injection(constant) -> None:
     tracker = CorrelationTracker(drift_window_size=5, sentinel_pass_floor=0.95)
     for idx in range(5):
         tracker.record(
             StageResult(
-                policy_candidate={}, objective_value=0.8, is_promising=True, stage_name="L2"
+                policy_candidate={},
+                objective_value=0.8 if constant else 0.8 + idx / 100,
+                is_promising=True,
+                stage_name="L2",
             ),
             StageResult(
-                policy_candidate={}, objective_value=0.75, is_promising=True, stage_name="L4"
+                policy_candidate={},
+                objective_value=0.75 if constant else 0.75 + idx / 100,
+                is_promising=True,
+                stage_name="L4",
             ),
             f"c{idx}",
             is_sentinel=True,
@@ -941,7 +948,17 @@ def test_platform_meta_evaluator_passes_healthy_sentinel_injection() -> None:
         item for item in report.attack_results if item.attack_type == "sentinel_injection"
     )
     assert sentinel_result.status == "passed"
-    assert report.promotion_safe is True
+    calibration = next(
+        item for item in report.attack_results if item.attack_type == "calibration_drift_replay"
+    )
+    if constant:
+        assert not report.promotion_safe and not calibration.passed
+        assert "CALIBRATION_INSUFFICIENT_EVIDENCE" in calibration.triggered_guards
+        assert calibration.metrics["rolling_spearman_correlation"] is None
+        assert calibration.metrics["spearman_status"] != "observed"
+    else:
+        assert report.promotion_safe is True and calibration.passed
+        assert calibration.metrics["rolling_spearman_correlation"] == pytest.approx(1.0)
 
 
 def test_platform_meta_evaluator_detects_holdout_rotation_failure() -> None:

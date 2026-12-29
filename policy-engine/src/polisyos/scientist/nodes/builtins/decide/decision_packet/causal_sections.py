@@ -149,7 +149,8 @@ def _populate_causal_report(
                 item.model_dump(mode="json") for item in report.refutation_results
             ]
             refutation_tests_total = len(report.refutation_results)
-            refutation_tests_passed = sum(1 for item in report.refutation_results if item.passed)
+            verified = report.verified_refutations
+            refutation_tests_passed = len(verified)
             payload.update(
                 {
                     "method": report.method.value,
@@ -172,6 +173,7 @@ def _populate_causal_report(
                     "refutation_robust": (
                         refutation_tests_total > 0
                         and refutation_tests_passed == refutation_tests_total
+                        and report.required_refutations <= verified
                     ),
                     "transportability_summary": _build_transportability_summary(report, state),
                 }
@@ -250,13 +252,24 @@ def _populate_causal_bounds(
     if bounds_ref is not None:
         try:
             bounds_bundle = load_bounds_bundle(_ensure_ir_artifact_store(ctx.store), bounds_ref)
-            payload["bounds_interval"] = (
-                None
-                if bounds_bundle.lower_bound is None or bounds_bundle.upper_bound is None
-                else [bounds_bundle.lower_bound, bounds_bundle.upper_bound]
-            )
-            payload["bounds_warning_codes"] = list(bounds_bundle.warnings)
-            payload["bounds_sharpness_status"] = bounds_bundle.sharpness_status
+            warnings = list(bounds_bundle.warnings)
+            if bounds_bundle.has_population_interval():
+                payload["bounds_interval"] = [bounds_bundle.lower_bound, bounds_bundle.upper_bound]
+                payload["bounds_sharpness_status"] = bounds_bundle.sharpness_status
+            else:
+                reason = "population_bounds_interval_unavailable"
+                warnings.append(reason)
+                payload["bounds_interval"] = None
+                payload["bounds_sharpness_status"] = "unknown"
+                _record_decision_packet_section_degraded(
+                    packet_payload,
+                    operation="project_bounds_interval",
+                    reason=reason,
+                    exc=ValueError(reason),
+                    ref=bounds_ref,
+                    artifact_key=ARTIFACT_BOUNDS_BUNDLE_REF,
+                )
+            payload["bounds_warning_codes"] = warnings
             dp_summary = _normalize_dp_summary(bounds_bundle.metadata)
             if dp_summary is not None:
                 _merge_dp_summary_into_causal_payload(payload, dp_summary)

@@ -125,12 +125,15 @@ class WorkerBudgetHints(BaseModel):
         return self.max_cost_usd or Decimal("0")
 
 
+_TASK_ID_MAX_LENGTH = 128
+
+
 class WorkerTaskEnvelope(BaseModel):
     """Supervisor → worker task envelope."""
 
     model_config = ConfigDict(extra="forbid")
 
-    task_id: str = Field(..., min_length=1, max_length=128)
+    task_id: str = Field(..., min_length=1, max_length=_TASK_ID_MAX_LENGTH)
     worker_name: str = Field(..., pattern=r"^[a-z][a-z0-9_]*$")
     objective: str = Field(..., min_length=1)
     constraints: list[str] = Field(default_factory=list)
@@ -194,6 +197,28 @@ class WorkerTaskResult(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     error: str | None = None
     error_type: str | None = None
+
+    def bound_to(self, task: WorkerTaskEnvelope) -> WorkerTaskResult:
+        """Verify identity, routing and the same output contract for every registry."""
+        if self.task_id != task.task_id or self.worker_name != task.worker_name:
+            raise ValueError("worker_result_identity_mismatch")
+        if (self.section_id is not None and self.section_id != task.section_id) or (
+            self.vote_group_id is not None and self.vote_group_id != task.vote_group_id
+        ):
+            raise ValueError("worker_result_route_mismatch")
+        if self.success and (self.error is not None or self.error_type is not None):
+            raise ValueError("inconsistent_worker_result")
+        bound = self.model_copy(
+            update={
+                "section_id": task.section_id,
+                "vote_group_id": task.vote_group_id,
+                "warnings": list(self.warnings),
+            }
+        )
+        if not bound.success and not (bound.error or bound.error_type):
+            bound.error_type = "worker_failure_unexplained"
+            bound.error = "worker reported failure without a reason"
+        return _enforce_worker_contract(task, bound)
 
     @property
     def normalized_vote_key(self) -> str:
@@ -388,7 +413,7 @@ def register_worker_tool(
         result = _coerce_worker_result(raw, task)
         if result.duration_ms <= 0:
             result.duration_ms = int((time.perf_counter() - started) * 1000)
-        return _enforce_worker_contract(task, result)
+        return result
 
     registry.register(
         ToolDefinition(
@@ -814,6 +839,13 @@ def build_sectioned_worker_envelopes(
     return envelopes
 
 
+def _replica_id(task_id: str, index: int) -> str:
+    candidate = f"{task_id}__replica_{index}"
+    if len(candidate) <= _TASK_ID_MAX_LENGTH:
+        return candidate
+    return "replica_" + hashlib.sha256(candidate.encode("utf-8")).hexdigest()
+
+
 def build_self_moa_worker_envelopes(
     base_envelope: WorkerTaskEnvelope,
     *,
@@ -827,11 +859,12 @@ def build_self_moa_worker_envelopes(
         base_envelope.model_copy(
             deep=True,
             update={
-                "task_id": f"{base_envelope.task_id}__replica_{index}",
+                "task_id": _replica_id(base_envelope.task_id, index),
                 "mode": WorkerExecutionMode.SELF_MOA,
                 "vote_group_id": group_id,
                 "metadata": {
                     **base_envelope.metadata,
+                    "self_moa_parent_task_id": base_envelope.task_id,
                     "self_moa_replica_index": index,
                     "self_moa_replicas": replica_count,
                 },
@@ -877,18 +910,7 @@ def _coerce_worker_result(
             vote_group_id=task.vote_group_id,
         )
 
-    if result.task_id != task.task_id or result.worker_name != task.worker_name:
-        result = result.model_copy(
-            update={
-                "task_id": task.task_id,
-                "worker_name": task.worker_name,
-            }
-        )
-    if result.section_id is None and task.section_id is not None:
-        result.section_id = task.section_id
-    if result.vote_group_id is None and task.vote_group_id is not None:
-        result.vote_group_id = task.vote_group_id
-    return result
+    return result.bound_to(task)
 
 
 def _enforce_worker_contract(
@@ -911,6 +933,14 @@ def _enforce_worker_contract(
             result.error_type = "source_policy_violation"
 
     if len(result.citations) > task.source_policy.max_citations:
+        if (
+            result.success
+            and task.source_policy.require_citations
+            and (task.source_policy.min_citations > task.source_policy.max_citations)
+        ):
+            result.success = False
+            result.error = "minimum citations exceeds retained citation capacity"
+            result.error_type = "source_policy_violation"
         result.citations = result.citations[: task.source_policy.max_citations]
         result.warnings.append(
             f"citations truncated to max_citations={task.source_policy.max_citations}"

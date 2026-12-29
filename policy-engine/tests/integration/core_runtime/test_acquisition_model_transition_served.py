@@ -398,14 +398,6 @@ def _run_annual_gdp_first_b(
     | None = None,
 ) -> None:
     """Start with an actual costed route for a source-bound outcome."""
-    import json
-
-    from polisyos.runtime.quality import (
-        acquisition_executor,
-        acquisition_planner,
-        substrate_registry,
-    )
-    from tests._helpers import acquisition_chain, acquisition_production, world_model_record
     from tests._helpers.annual_gdp_candidate import (
         ANNUAL_GDP_VALUE_USD,
         ANNUAL_GDP_WDI_PROFILE,
@@ -413,95 +405,13 @@ def _run_annual_gdp_first_b(
         annual_gdp_catalog_source,
         build_annual_gdp_candidate_profile,
         build_annual_gdp_candidate_provider,
+        install_annual_gdp_route,
     )
-    from tests._helpers.candidate_holdout_resource import wdi_response_for_year
-    from tests._helpers.lane01_wdi_profiles import build_fixture_wdi_authority
     from tests.integration.core_runtime.test_acquisition_retained_sequential_served import (
         _SequentialOracle,
     )
 
-    base_payload = dict(world_model_record.FABRIC_PAYLOAD)
-    base_payload.update(gdp=0.0, tax_rate=0.5)
-    monkeypatch.setattr(world_model_record, "FABRIC_PAYLOAD", base_payload)
-    monkeypatch.setitem(
-        acquisition_planner._ACQUISITION_GAP_BASIS,
-        "global.gdp",
-        {
-            "basis_ref": "fixture-only:hypothetical-gdp-acquisition-input:v1",
-            "collection_mode": "fixture-only annual source routing input",
-            "expert_hours": 1,
-            "calendar_days": 1,
-        },
-    )
-    _authority, entry = build_fixture_wdi_authority(
-        tmp_path / "gdp-entry",
-        ANNUAL_GDP_WDI_PROFILE,
-        attempt_id=_SequentialOracle.attempt_ids[0],
-        subsequent_attempt_ids=_SequentialOracle.attempt_ids[1:],
-    )
-    monkeypatch.setattr(acquisition_chain, "_entry", lambda: entry)
-
-    epoch_catalog = None
-
-    def gdp_authority(repo_root: Path, **_kwargs: object) -> Any:
-        nonlocal epoch_catalog
-        authority, entry = build_fixture_wdi_authority(
-            repo_root,
-            ANNUAL_GDP_WDI_PROFILE,
-            attempt_id=_SequentialOracle.attempt_ids[0],
-            subsequent_attempt_ids=_SequentialOracle.attempt_ids[1:],
-        )
-        epoch_catalog = substrate_registry.resolve_catalog_serving_source(
-            authority.repo_root, selection=None, requested_profile=None
-        )
-        return authority, entry
-
-    monkeypatch.setattr(acquisition_chain, "_resolver", gdp_authority)
-    admit_epoch = acquisition_executor.admit_acquisition_with_production_semantic_epoch
-
-    def admit_wdi_epoch(**inputs: Any) -> Any:
-        # The WDI fixture owns a separate epoch registry and provision. Use its
-        # exact Catalog scope only at that owner, preserving the worker context.
-        active = substrate_registry.current_catalog_serving_source()
-        assert active is not None and active.repo_root != inputs["repo_root"]
-        assert epoch_catalog is not None and epoch_catalog.repo_root == inputs["repo_root"]
-        assert inputs["authority"].repo_root == epoch_catalog.repo_root
-        with substrate_registry.catalog_serving_source_scope(epoch_catalog):
-            return admit_epoch(**inputs)
-
-    monkeypatch.setattr(
-        acquisition_executor, "admit_acquisition_with_production_semantic_epoch", admit_wdi_epoch
-    )
-    monkeypatch.setattr(acquisition_production, "_COUNTRY_CODE", "USA")
-    monkeypatch.setattr(acquisition_production, "_START_YEAR", 2024)
-    monkeypatch.setattr(acquisition_production, "_END_YEAR", 2024)
-    monkeypatch.setattr(acquisition_production, "_INDICATOR_ID", "NY.GDP.MKTP.CD")
-    monkeypatch.setattr(
-        acquisition_production,
-        "_normalized_rows",
-        lambda **_kwargs: [
-            {
-                "country_code": "USA",
-                "country_name": "United States",
-                "indicator_id": "NY.GDP.MKTP.CD",
-                "indicator_name": "GDP (current US$)",
-                "year": 2024,
-                "value": ANNUAL_GDP_VALUE_USD,
-                "unit": "",
-                "decimal": 0,
-            }
-        ],
-    )
-
-    def gdp_raw_body(rows: list[dict[str, object]], **_kwargs: object) -> bytes:
-        # The changed C value is an explicit synthetic response, not a new
-        # external observation; all coordinates and units stay from the capture.
-        assert len(rows) == 1
-        envelope = json.loads(wdi_response_for_year(2024))
-        envelope[1][0]["value"] = rows[0]["value"]
-        return json.dumps(envelope, separators=(",", ":")).encode()
-
-    monkeypatch.setattr(acquisition_production, "_raw_body", gdp_raw_body)
+    install_annual_gdp_route(tmp_path, monkeypatch, attempt_ids=_SequentialOracle.attempt_ids)
 
     _run_genuine_first_b(
         tmp_path,

@@ -685,6 +685,76 @@ def test_real_alternative_namespaces_are_discovered_without_registration(tmp_pat
     assert set(_validator()._iter_gy_marked_artifact_files(tmp_path, (set(), set()))) == expected
 
 
+def test_g3_catalog_schema_references_do_not_claim_the_container(tmp_path: Path) -> None:
+    _init_git_repo(tmp_path)
+    g3_catalog = tmp_path / "architecture/policy_design_case/layer3_g3_ir_catalog_coverage.json"
+    g3_catalog.parent.mkdir(parents=True)
+    g3_catalog.write_text(
+        json.dumps(
+            {
+                "schema_version": "policyos.policy_design_case.layer3_g3_analytics_search.v1",
+                "ir_catalog_coverage": {
+                    "catalog_rows": [
+                        {
+                            "entry_id": "ir-analytics-catalog-entry:example",
+                            "fqn": "polisyos.runtime.example.RegisteredModel",
+                            "module": "polisyos.runtime.example",
+                            "schema_version": (
+                                "policyos.policy_design_case.layer3_gy.openalex_accuracy.v2"
+                            ),
+                        }
+                    ]
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    foreign_g3_catalog = tmp_path / "foreign-g3-catalog.json"
+    foreign_g3_catalog.write_text(g3_catalog.read_text(encoding="utf-8"), encoding="utf-8")
+    foreign_artifact = tmp_path / "foreign-artifact.json"
+    foreign_artifact.write_text(
+        json.dumps(
+            {"metadata": {"schema_version": "policyos.policy_design_case.layer3_gy_probe.v1"}}
+        ),
+        encoding="utf-8",
+    )
+    subprocess.run(
+        [
+            "git",
+            "add",
+            "architecture/policy_design_case/layer3_g3_ir_catalog_coverage.json",
+            "foreign-g3-catalog.json",
+            "foreign-artifact.json",
+        ],
+        cwd=tmp_path,
+        check=True,
+    )
+
+    validator = _validator()
+    detected = validator._iter_gy_marked_artifact_files(
+        tmp_path,
+        (set(), set()),
+        extra_candidate_paths={
+            "architecture/policy_design_case/layer3_g3_ir_catalog_coverage.json",
+            "foreign-g3-catalog.json",
+            "foreign-artifact.json",
+        },
+    )
+
+    assert detected == ["foreign-artifact.json", "foreign-g3-catalog.json"]
+
+    # A real nested marker beside the catalog reference must remain visible.
+    payload = json.loads(g3_catalog.read_text(encoding="utf-8"))
+    payload["ir_catalog_coverage"]["catalog_rows"][0]["metadata"] = {
+        "schema_version": "policyos.policy_design_case.layer3_gy_probe.v1"
+    }
+    g3_catalog.write_text(json.dumps(payload), encoding="utf-8")
+    relative = g3_catalog.relative_to(tmp_path).as_posix()
+    assert relative in validator._iter_gy_marked_artifact_files(
+        tmp_path, (set(), set()), extra_candidate_paths={relative}
+    )
+
+
 def test_marker_scan_covers_git_visible_files_and_refreshes_after_mutation(tmp_path: Path) -> None:
     git_root = tmp_path
     repo_root = git_root / "product"

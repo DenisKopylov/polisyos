@@ -388,3 +388,26 @@ def test_layer3_g4_write_path_omission_keeps_readiness_red(monkeypatch: Any) -> 
     assert "layer3_g4_persisted_artifact_missing" in {
         issue["code"] for issue in validation["issues"]
     }
+
+
+def test_layer3_g4_manifest_drift_caller_uses_runtime_comparator_and_detects_removed_key(
+    tmp_path: Path,
+) -> None:
+    validator = _validator()
+    runtime_bundle = validator.g4.build_layer3_g4_bundle(REPO_ROOT)
+    runtime_manifest = runtime_bundle.readiness_manifest.model_dump(mode="json")
+    persisted = {
+        **runtime_manifest["summary"],
+        **runtime_manifest,
+        "summary": dict(runtime_manifest["summary"]),
+    }
+
+    assert validator.g4.g4_manifest_runtime_drift_keys(persisted, runtime_manifest) == ()
+    manifest_path = tmp_path / validator.READINESS_MANIFEST_PATH
+    manifest_path.parent.mkdir(parents=True)
+    removed_key = "g4_dependency_readiness_status"
+    persisted.pop(removed_key)
+    persisted["summary"].pop(removed_key)
+    manifest_path.write_text(json.dumps(persisted), encoding="utf-8")
+
+    assert validator._manifest_runtime_drift_keys(tmp_path, runtime_bundle) == [removed_key]

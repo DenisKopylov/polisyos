@@ -1160,8 +1160,7 @@ def build_data_mutation_free_growth_test_report(repo_root: Path) -> dict[str, An
             requirement_id="g4_governed_upstream_artifact_promotion",
             test_refs=(
                 "tests/unit/runtime/quality/test_proving_ground_governed_promotion_gate.py::"
-                "test_task6_g4_governed_upstream_artifact_insertion_promotes_after_"
-                "admission",
+                "test_task6_g4_owner_admission_clears_its_blocker_but_keeps_n9_gate",
             ),
             corpus_kind="temp_repo",
         ),
@@ -3681,17 +3680,28 @@ def _data_mutation_coverage_row(
 
 
 def _test_ref_exists(repo_root: Path, test_ref: str) -> bool:
-    path_text, _, node_id = test_ref.partition("::")
+    """Resolve the declared module-level test, without executing the module."""
+    path_text, separator, node_id = test_ref.partition("::")
     path = repo_root / path_text
-    if not path.exists():
+    if not path.is_file():
         return False
-    if not node_id:
+    if not separator:
         return True
-    try:
-        source = path.read_text(encoding="utf-8")
-    except OSError:
+    if not node_id.startswith("test_"):
         return False
-    return f"def {node_id}" in source
+    try:
+        module = ast.parse(path.read_text(encoding="utf-8"), filename=path_text)
+    except (OSError, UnicodeError, SyntaxError, ValueError):
+        return False
+    return (
+        sum(
+            1
+            for statement in module.body
+            if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and statement.name == node_id
+        )
+        == 1
+    )
 
 
 def _write_artifacts(repo_root: Path, artifacts: Mapping[str, Any]) -> list[str]:

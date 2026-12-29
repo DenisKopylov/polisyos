@@ -114,17 +114,32 @@ def _build_vulnerabilities(
                 )
             )
     if causal_report is not None:
-        for index, result in enumerate(causal_report.refutation_results):
-            if result.passed:
+        for index, (kind, verdict) in enumerate(causal_report.refutation_checks.items()):
+            if verdict is True:
                 continue
+            failed = verdict is False
+            effect = (
+                next(
+                    row.refuted_estimate
+                    for row in causal_report.refutation_results
+                    if row.test_type is kind
+                )
+                if failed
+                else None
+            )
             vulnerabilities.append(
                 Vulnerability(
                     vulnerability_id=f"refutation_{index}",
-                    vulnerability_type=VulnerabilityType.EXTREME_SENSITIVITY,
+                    vulnerability_type=VulnerabilityType.EXTREME_SENSITIVITY
+                    if failed
+                    else VulnerabilityType.CONSTRAINT_VIOLATION,
                     severity="high",
-                    objective_value=result.refuted_estimate,
+                    objective_value=effect,
+                    constraint_violated=None if failed else "refutation_evidence_not_established",
                     description=(
-                        f"Refutation test '{result.test_type.value}' failed at Level 5 review."
+                        f"Refutation test '{kind.value}' failed at Level 5 review."
+                        if failed
+                        else f"Current refutation evidence for '{kind.value}' is not established."
                     ),
                 )
             )

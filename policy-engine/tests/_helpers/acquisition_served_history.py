@@ -312,8 +312,14 @@ def _capture_semantic_epoch_finalizer_failure(call):
             frame.f_globals.get("__name__") == "polisyos.runtime.quality.semantic_epoch"
             and frame.f_code.co_name == "finalize_admitted_epoch"
         )
-        if event == "call" and is_finalizer:
-            target_frames.add(id(frame))
+        if event == "call":
+            if is_finalizer:
+                target_frames.add(id(frame))
+            elif not target_frames:
+                return None
+            # Only exceptions inside the finalizer are part of this census.
+            # Tracing every line of reentry distorts its wall-clock budget.
+            frame.f_trace_lines = False
         elif event == "exception":
             exception_type, exception, _traceback = argument
             ancestor = frame
@@ -363,18 +369,31 @@ def _capture_semantic_epoch_finalizer_failure(call):
         sys.settrace(prior_trace)
 
 
+def _read_route_terminal_bytes(
+    raw: bytes, *, schema_version: str
+) -> AcquisitionRouteLoopReceipt | AcquisitionRouteLoopReceiptV2:
+    """Require the selected route receipt to agree with its manifest and wire family."""
+    from polisyos.runtime.quality.acquisition_route_loop import (
+        AcquisitionRouteLoopReceiptV2,
+        parse_acquisition_route_loop_receipt,
+    )
+
+    receipt = parse_acquisition_route_loop_receipt(canon.from_canonical_bytes(raw))
+    assert isinstance(receipt, (AcquisitionRouteLoopReceipt, AcquisitionRouteLoopReceiptV2))
+    assert receipt.schema_version == f"AcquisitionRouteLoopReceipt@{schema_version}"
+    return receipt
+
+
 def _read_owned_terminal(store, ref):
     """Read the actual terminal schema through scoped immutable CAS ownership."""
-    from polisyos.runtime.quality.acquisition_route_loop import AcquisitionRouteLoopReceiptV2
-
     with tenant_scope(None, tenant_id=TENANT, cell_id=CELL):
         manifest = store.get_manifest(ref)
         assert manifest.kind == "runtime_quality.acquisition_route_loop_receipt"
         assert manifest.artifact_schema is not None
-        version = manifest.artifact_schema.version
-        assert version in {"1.0", "2.0"}
-        model = AcquisitionRouteLoopReceiptV2 if version == "2.0" else AcquisitionRouteLoopReceipt
-        return model.model_validate(canon.from_canonical_bytes(store.get_bytes(ref)))
+        assert manifest.artifact_schema.name == "polisyos.runtime.AcquisitionRouteLoopReceipt"
+        return _read_route_terminal_bytes(
+            store.get_bytes(ref), schema_version=manifest.artifact_schema.version
+        )
 
 
 def _assert_completed_acquisition_readback(
@@ -1409,9 +1428,13 @@ def _produce_served_acquisition_history(
     include_default_only_compiled_probe: bool = False,
     sequential_oracle=None,
     provider_mode: str = "recorded_capture",
+    select_local_nl_profile: bool = False,
+    expected_intervention_value: float = 2.0,
     seed_only_observer: Callable[..., None] | None = None,
     seed_only_context_observer: Callable[..., None] | None = None,
     seed_continuation_observer: Callable[..., None] | None = None,
+    recovered_reader_observer: Callable[[ControlPlaneService, artifacts.ArtifactRef], None]
+    | None = None,
     run_budget_usd: float | None = None,
     run_budget_scope: RunBudgetScope | None = None,
     candidate_acquisition_intent: Literal["bounded_experiment_voi_unknown"] | None = None,
@@ -1485,6 +1508,10 @@ def _produce_served_acquisition_history(
 
     if provider_mode not in {"recorded_capture", "synthetic_settled_candidate"}:
         raise ValueError("served_acquisition_provider_mode_unknown")
+    if type(select_local_nl_profile) is not bool:
+        raise TypeError("served_acquisition_local_nl_profile_selection_invalid")
+    if select_local_nl_profile and provider_mode != "synthetic_settled_candidate":
+        raise ValueError("served_acquisition_local_nl_profile_requires_synthetic_provider")
     if local_candidate_root_fixture not in {None, "single_fiscal", "multiple_fiscal"}:
         raise TypeError("served_acquisition_local_candidate_fixture_selector_invalid")
     if type(candidate_scenario_single_set_to) is not bool:
@@ -1717,7 +1744,8 @@ def _produce_served_acquisition_history(
             raise ValueError("served_candidate_seed_limitation_missing")
     owner_scope_profile = (
         acquisition_chain.served_wdi_candidate_scope_profile(recorded_problem)
-        if candidate_acquisition_intent is not None and seed_problem is None
+        if (candidate_acquisition_intent is not None and seed_problem is None)
+        or recorded_problem.runtime_hints.get("n7_scope_profile") is not None
         else None
     )
     compiler_problem = acquisition_chain.served_wdi_compiler_reply_problem(
@@ -1939,12 +1967,6 @@ def _produce_served_acquisition_history(
             "selected_l6_source_witness": selected_l6_witness,
             "selected_data_forge_catalog_path": str(data_forge_catalog),
         }
-        source_root_witness_json = json.dumps(
-            source_root_witness_payload,
-            sort_keys=True,
-            separators=(",", ":"),
-        )
-
         original_kref_builder = credal_reference.build_credal_reference
         selected_root_kref_builder = bind_candidate_cycle_kref_builder_root(
             original_kref_builder,
@@ -1952,7 +1974,7 @@ def _produce_served_acquisition_history(
             mismatch_code="served_candidate_actual_kref_repo_root_mismatch",
         )
 
-        def observe_served_kref(repo_root, *args, **kwargs):
+        def read_bound_kref(repo_root, *args, **kwargs):
             read_start = len(l6_source_reads)
             reference = selected_root_kref_builder(repo_root, *args, **kwargs)
             assert_l6_adapter_installed()
@@ -1967,6 +1989,27 @@ def _produce_served_acquisition_history(
                 actual_l6_reads=l6_source_reads[read_start:],
             )
             actual_witness["actual_build_repo_root"] = str(Path(repo_root).resolve(strict=True))
+            return reference, actual_witness
+
+        # A candidate-only N4 consumes its selected context, not the full
+        # reference. Check the same selected sources independently and never
+        # count this read as a runtime call or as candidate grounding.
+        if include_b09_evidence:
+            with substrate_registry.catalog_serving_source_scope(catalog_serving_source):
+                _, source_check = read_bound_kref(
+                    selected_source_root,
+                    world_model_record=profile.context_inputs.world_model_record,
+                )
+            source_root_witness_payload["independent_kref_readback"] = source_check
+
+        source_root_witness_json = json.dumps(
+            source_root_witness_payload,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+
+        def observe_served_kref(repo_root, *args, **kwargs):
+            reference, actual_witness = read_bound_kref(repo_root, *args, **kwargs)
             actual_kref_witnesses.append(actual_witness)
             return reference
 
@@ -1984,7 +2027,7 @@ def _produce_served_acquisition_history(
     def source_root_witness_json_for_return():
         if selected_source_root is None:
             return None
-        if not actual_kref_witnesses:
+        if not actual_kref_witnesses and not include_b09_evidence:
             raise AssertionError("served_candidate_actual_kref_readback_missing")
         payload = json.loads(source_root_witness_json)
         payload["actual_kref_reads"] = actual_kref_witnesses
@@ -2203,7 +2246,18 @@ def _produce_served_acquisition_history(
             assert control._cycle_substrate_context_admission_owner is not None
             assert control._cycle_substrate_context_admission_owner.store is control._artifact_store
             local_fixture_profile_id = None
-            if local_root or candidate_scenario_single_set_to:
+            use_local_profile = (
+                local_root or candidate_scenario_single_set_to or select_local_nl_profile
+            )
+            include_consolidation = single_fiscal_action or candidate_scenario_single_set_to
+            if select_local_nl_profile:
+                # The synthetic review determines whether the drafter needs
+                # a consolidation call. Check the same sequence after settlement.
+                multipass = json.loads(dict(provider_profile.response_rows)["drafter_multipass"])
+                findings = json.loads(multipass["raw_response"])["findings"]
+                assert isinstance(findings, list)
+                include_consolidation = bool(findings)
+            if use_local_profile:
                 from tests._helpers.local_nl_fixture import install_local_nl_fixture
 
                 local_fixture_profile_id = install_local_nl_fixture(
@@ -2212,9 +2266,7 @@ def _produce_served_acquisition_history(
                     tmp_path,
                     model_id=served_n4_model_id,
                     questions=(fiscal_nl_request,),
-                    include_consolidation=(
-                        single_fiscal_action or candidate_scenario_single_set_to
-                    ),
+                    include_consolidation=include_consolidation,
                     candidate_simulation_profile=profile,
                 )
             provider_completion_count = 0
@@ -2346,16 +2398,14 @@ def _produce_served_acquisition_history(
                     "provider_completion_count": str(provider_completion_count),
                 }
             assert job is not None and job.state == "completed", getattr(job, "error_message", None)
-            if local_root or candidate_scenario_single_set_to:
+            if use_local_profile:
                 from tests._helpers.local_nl_fixture import assert_local_nl_fixture_run
 
                 assert_local_nl_fixture_run(
                     tmp_path,
                     run_id,
                     seed_job_id,
-                    include_consolidation=(
-                        single_fiscal_action or candidate_scenario_single_set_to
-                    ),
+                    include_consolidation=include_consolidation,
                 )
             assert compiled_problems
             for compiled in compiled_problems:
@@ -3330,7 +3380,10 @@ def _produce_served_acquisition_history(
             assert quarantined_history.get("reentry_receipt_ref") is None
             assert quarantined_history.get("old_candidate_id") is None
             assert quarantined_history.get("new_candidate_id") is None
-            assert quarantined_history.get("origin_source_ref") is not None
+            observed_origin = ArtifactRef.model_validate(quarantined_history["origin_source_ref"])
+            assert artifact_ref_identity_key(observed_origin) == artifact_ref_identity_key(
+                seed_n5_input.n4_source_ref
+            )
             assert quarantined_history.get("expected_origin_source_ref") is None
             assert quarantined_history["schema_version"] == (
                 "policyos.runtime.run_candidate_simulation_acquisition_history.v2"
@@ -3792,13 +3845,14 @@ def _produce_served_acquisition_history(
                 expected_profile_baseline[slot_id] = float(typed_value.item())
             assert n5_input.profile.n5.baseline_state == expected_profile_baseline
 
-            target_slot = n5_input.profile.rule.target_world_slot
-            typed_target_value = typed_state_by_slot[target_slot]
+            # An observed outcome and a policy lever can occupy different slots.
+            # Compare against the physical coordinate selected by the refresh.
+            refreshed_value = typed_state_by_slot[candidate_refresh_variable]
             selected_value_in_bound_dtype = np.asarray(
                 selected.observation.value,
-                dtype=typed_target_value.dtype,
+                dtype=refreshed_value.dtype,
             ).item()
-            assert selected_value_in_bound_dtype == typed_target_value.item()
+            assert selected_value_in_bound_dtype == refreshed_value.item()
             declaration = source_v2.model_declaration
             assert (
                 declaration.target_baseline
@@ -3839,7 +3893,8 @@ def _produce_served_acquisition_history(
             assert n5_result.world_model_record_content_hash == (
                 n5_input.materialization.world_model_record_hash
             )
-            assert n5_input.materialization.value == 2
+            assert seed_n5_input.materialization.value == expected_intervention_value
+            assert n5_input.materialization.value == expected_intervention_value
             unselected_baseline = dict(seed_n5_input.profile.n5.baseline_state)
             target_slot = seed_n5_input.materialization.target_world_slot
             unselected_slot = target_slot + ".unselected-control"
@@ -3856,14 +3911,36 @@ def _produce_served_acquisition_history(
                 _selected_target_baseline_hashes,
             )
 
-            assert _selected_target_baseline_hashes(seed_n5_input, unselected_only_input) is None
+            # Two equal digests prove an observed unchanged target. Absence
+            # is reserved for a missing target coordinate or a different slot.
+            previous_digest = continuation["previous_selected_target_baseline_hash"]
+            assert previous_digest is not None
+            unchanged = previous_digest, previous_digest
+            assert (
+                _selected_target_baseline_hashes(seed_n5_input, unselected_only_input) == unchanged
+            )
+            without_target = dict(unselected_baseline)
+            without_target.pop(target_slot)
+            missing = unselected_profile.model_copy(
+                update={
+                    "n5": unselected_profile.n5.model_copy(
+                        update={"baseline_state": without_target}
+                    )
+                }
+            )
+            assert (
+                _selected_target_baseline_hashes(
+                    seed_n5_input, seed_n5_input.model_copy(update={"profile": missing})
+                )
+                is None
+            )
             id_time_only_input = seed_n5_input.model_copy(
                 update={
                     "run_id": seed_n5_input.run_id + "-later",
                     "job_id": seed_n5_input.job_id + "-later",
                 }
             )
-            assert _selected_target_baseline_hashes(seed_n5_input, id_time_only_input) is None
+            assert _selected_target_baseline_hashes(seed_n5_input, id_time_only_input) == unchanged
 
             execution_ref = ArtifactRef.model_validate(
                 diagnostics["candidate_simulation_execution_selected_ref"]
@@ -3904,9 +3981,16 @@ def _produce_served_acquisition_history(
                 n5_input.materialization.world_model_record_hash
             )
             assert execution.n5_result_content_hash == n5_result.receipt.payload_hash
-            assert source_v2.model_declaration.target_baseline != pytest.approx(
-                model_declaration.target_baseline
-            )
+            if candidate_refresh_variable == model_declaration.target_world_slot:
+                assert declaration.target_baseline != pytest.approx(
+                    model_declaration.target_baseline
+                )
+            else:
+                assert candidate_refresh_variable == model_declaration.outcome_variable
+                assert declaration.outcome_baseline != pytest.approx(
+                    model_declaration.outcome_baseline
+                )
+                assert declaration.target_baseline == model_declaration.target_baseline
             computed_outcome = trajectory.points[-1].outcomes[expected_candidate_outcome]
             if remove_acquired_n5_baseline:
                 assert removal_probe_n5_baselines, (
@@ -3931,8 +4015,23 @@ def _produce_served_acquisition_history(
                 + model_declaration.outcome_per_target_unit
                 * (n5_input.materialization.value - model_declaration.target_baseline)
             )
-            assert computed_outcome == pytest.approx(acquired_value_outcome, abs=1e-9)
-            assert computed_outcome != pytest.approx(unacquired_value_outcome, abs=1e-9)
+            if candidate_refresh_profile is not None:
+                # Match the bound state's precision, with two ULPs for the SCM
+                # calculation. A missed refresh must be distinguishable from rounding.
+                physical_outcome = np.asarray(
+                    acquired_value_outcome,
+                    dtype=typed_state_by_slot[expected_candidate_outcome].dtype,
+                )
+                tolerance = 2 * abs(float(np.spacing(physical_outcome)))
+                assert computed_outcome == pytest.approx(
+                    float(physical_outcome), rel=0, abs=tolerance
+                )
+                assert computed_outcome != pytest.approx(
+                    unacquired_value_outcome, rel=0, abs=tolerance
+                )
+            else:
+                assert computed_outcome == pytest.approx(acquired_value_outcome, abs=1e-9)
+                assert computed_outcome != pytest.approx(unacquired_value_outcome, abs=1e-9)
 
             candidate_projection_before_noop = {
                 key: value
@@ -3987,76 +4086,88 @@ def _produce_served_acquisition_history(
             action_payload = canon.from_canonical_bytes(
                 _within_fixture_owner(control._artifact_store.get_bytes, action_job.payload_ref)
             )
-            action_service = container.acquisition_action_service
-            assert action_service is not None
-            third_closure = action_service._resolve(
-                tenant_id=closure.tenant_id,
-                cell_id=closure.cell_id,
-                run_id=run_id,
-            )
-            action_generation = action_service._action_generation(third_closure, third_job_id)
-            requested_phase = action_service._phase_receipt(
-                action_generation=action_generation,
-                closure=third_closure,
-                job_id=third_job_id,
-                decision_ref=str(action_payload["decision_ref"]),
-                receipt_phase="requested",
-                predecessor_receipt_ref=None,
-                owner_receipt_refs=(),
-            )
+            # Exercise the same leased, authenticated worker as the initial
+            # acquisition. A hand-built executing phase cannot own a budget.
             action_sink = control.acquisition_route_sink
-            requested_head = action_sink.get_head(requested_phase)
-            assert requested_head is not None
+            head_key = {
+                "tenant_id": closure.tenant_id,
+                "cell_id": closure.cell_id,
+                "run_id": run_id,
+                "source_job_id": closure.source_job_id,
+                "route_id": closure.route_id,
+                "action_generation": 3,
+            }
+            requested_head = control._control_store.get_acquisition_action_head(**head_key)
+            assert requested_head is not None and requested_head.job_id == third_job_id
             assert requested_head.receipt_phase == "requested"
-            executing_phase = action_service._phase_receipt(
-                action_generation=action_generation,
-                closure=third_closure,
-                job_id=third_job_id,
-                decision_ref=str(action_payload["decision_ref"]),
-                receipt_phase="executing",
-                predecessor_receipt_ref=requested_head.receipt_ref,
-                owner_receipt_refs=(),
-            )
-            executing_head = action_sink.persist_phase(executing_phase)
             bridge = cases[-1].bridge
-            with pytest.raises(ValueError, match="acquisition_action_phase_head_binding_mismatch"):
-                bridge.begin_action(third_closure, requested_head.receipt_ref)
-            selected_route = bridge.selection(third_closure)
-            assert selected_route is not None
-            selected_pointer = bridge._growth_pointer(selected_route, create=False)
-            previous_kind, previous_ref = bridge._read_outcome_pointer(selected_pointer)
-            assert previous_kind == "runtime_quality.acquisition_world_growth_receipt"
-            assert previous_ref == prior_growth_ref
-            with pytest.raises(ValueError, match="acquisition_owner_outcome_not_established"):
-                bridge.recover_admission(third_closure, executing_head.receipt_ref)
-            assert bridge._read_outcome_pointer(selected_pointer) == (
-                "runtime_quality.acquisition_world_growth_receipt",
-                prior_growth_ref,
-            )
-            bridge.begin_action(third_closure, executing_head.receipt_ref)
-
-            # Crash after the immutable current-action no-growth CAS is prepared,
-            # but before its route pointer replaces the previous positive receipt.
+            original_begin = bridge.begin_action
             original_write_pointer = bridge._write_pointer
+            entered = []
 
-            def crash_before_route_pointer(pointer, receipt_ref, *, receipt_kind=None):
-                if receipt_kind == "runtime_quality.acquisition_world_growth_no_growth_receipt":
-                    raise OSError("simulated_loss_before_route_pointer_replace")
-                return original_write_pointer(pointer, receipt_ref, receipt_kind=receipt_kind)
+            def observe_third_action(closure, action_phase_ref):
+                head = control._control_store.get_acquisition_action_head(**head_key)
+                assert head is not None and head.job_id == third_job_id
+                assert head.receipt_phase == "executing" and head.receipt_ref == action_phase_ref
+                with pytest.raises(
+                    ValueError, match="acquisition_action_phase_source_binding_mismatch"
+                ):
+                    original_begin(closure, requested_head.receipt_ref)
+                selected = bridge.selection(closure)
+                assert selected is not None
+                pointer = bridge._growth_pointer(selected, create=False)
+                expected = "runtime_quality.acquisition_world_growth_receipt", prior_growth_ref
+                assert bridge._read_outcome_pointer(pointer) == expected
+                with pytest.raises(ValueError, match="acquisition_owner_outcome_not_established"):
+                    bridge.recover_admission(closure, head.receipt_ref)
+                assert bridge._read_outcome_pointer(pointer) == expected
+                original_begin(closure, action_phase_ref)
+                entered.append((closure, head, selected, pointer))
 
-            monkeypatch.setattr(bridge, "_write_pointer", crash_before_route_pointer)
-            with pytest.raises(OSError, match="simulated_loss_before_route_pointer_replace"):
-                bridge.record_measured_no_growth(
-                    third_closure, action_phase_ref=executing_head.receipt_ref
-                )
-            monkeypatch.setattr(bridge, "_write_pointer", original_write_pointer)
+            class PreparedOutcomeInterrupted(BaseException):
+                """Stop this worker before it can publish or handle the simulated crash."""
+
+            def crash_before_route_pointer(pointer, receipt_ref, **kwargs):
+                if (
+                    kwargs.get("receipt_kind")
+                    == "runtime_quality.acquisition_world_growth_no_growth_receipt"
+                ):
+                    raise PreparedOutcomeInterrupted
+                return original_write_pointer(pointer, receipt_ref, **kwargs)
+
+            with monkeypatch.context() as crash:
+                crash.setattr(bridge, "begin_action", observe_third_action)
+                crash.setattr(bridge, "_write_pointer", crash_before_route_pointer)
+                try:
+                    dispatch_one_control_job(
+                        store=control._control_store,
+                        handler=control._process_control_job,
+                        expected_job_id=third_job_id,
+                    )
+                except PreparedOutcomeInterrupted:
+                    pass
+                else:
+                    outcome = control._control_store.get_job(third_job_id)
+                    assert outcome is not None
+                    pytest.fail(
+                        "Worker did not reach the prepared no-growth interruption "
+                        f"(state={outcome.state}, attempts={outcome.attempt}, "
+                        f"entered={len(entered)}, error={outcome.error_message})"
+                    )
+            ((third_closure, executing_head, selected_route, selected_pointer),) = entered
+            interrupted = control._control_store.get_job(third_job_id)
+            assert interrupted is not None and interrupted.state == "running"
+            assert interrupted.attempt == 1 and interrupted.lease_expires_at is not None
             still_positive_kind, still_positive_ref = bridge._read_outcome_pointer(selected_pointer)
             assert (still_positive_kind, still_positive_ref) == (
                 "runtime_quality.acquisition_world_growth_receipt",
                 prior_growth_ref,
             )
-            selector_path, prepared_selector = bridge._read_action_selector(
-                third_closure, selected_route, executing_head.receipt_ref
+            selector_path, prepared_selector = _within_fixture_owner(
+                bridge._read_action_selector,
+                third_closure,
+                selected_route,
+                executing_head.receipt_ref,
             )
             assert selector_path.exists()
             assert prepared_selector.state == "prepared"
@@ -4073,18 +4184,33 @@ def _produce_served_acquisition_history(
                 "X-Tenant-ID": TENANT,
             }
             route_collection_path = f"/api/v1/runs/{run_id}/acquisition-routes"
+
+            def assert_pending_read(responses, *, selected: bool):
+                # The public route resolves only terminal actions. The owner
+                # can separately distinguish prepared from durably selected
+                # no-growth while HTTP must withhold both representations.
+                assert len(responses) == 2
+                for response in responses:
+                    assert response.status_code == 409, response.text
+                    body = response.json()
+                    assert body["code"] == "acquisition_action_outcome_not_terminal", body
+                    assert (
+                        not {"routes", "world_growth", "admitted_observation_delta"} & body.keys()
+                    )
+                status, observed = _within_fixture_owner(
+                    bridge.project_growth_outcome, third_closure
+                )
+                if selected:
+                    assert status == "no_growth" and observed == growth
+                else:
+                    assert (status, observed) == ("not_established", None)
+
             stale_pointer_reads = (
                 client.get(route_collection_path, headers=route_read_headers),
                 client.get(path, headers=route_read_headers),
             )
-            assert all(response.status_code == 200 for response in stale_pointer_reads), [
-                response.text for response in stale_pointer_reads
-            ]
-            assert stale_pointer_reads[0].json()["routes"][0]["world_growth"] == ("not_established")
-            assert stale_pointer_reads[0].json()["routes"][0]["admitted_observation_delta"] is None
-            assert stale_pointer_reads[1].json()["world_growth"] == "not_established"
-            assert stale_pointer_reads[1].json()["admitted_observation_delta"] is None
-            assert bridge._has_verified_admission_basis(third_closure)
+            assert_pending_read(stale_pointer_reads, selected=False)
+            assert _within_fixture_owner(bridge._has_verified_admission_basis, third_closure)
 
             # Recovery can replace the route pointer before it marks the selector selected.
             # That mixed state is still not a current outcome for either public reader.
@@ -4095,27 +4221,26 @@ def _produce_served_acquisition_history(
 
             monkeypatch.setattr(bridge, "_select_action_outcome", crash_after_route_pointer)
             with pytest.raises(OSError, match="simulated_loss_before_action_selector_select"):
-                bridge.recover_admission(third_closure, executing_head.receipt_ref)
+                _within_fixture_owner(
+                    bridge.recover_admission, third_closure, executing_head.receipt_ref
+                )
             monkeypatch.setattr(bridge, "_select_action_outcome", original_select_action_outcome)
             assert bridge._read_outcome_pointer(selected_pointer) == (
                 "runtime_quality.acquisition_world_growth_no_growth_receipt",
                 prepared_selector.receipt_ref,
             )
-            _prepared_path, pointer_prepared_selector = bridge._read_action_selector(
-                third_closure, selected_route, executing_head.receipt_ref
+            _prepared_path, pointer_prepared_selector = _within_fixture_owner(
+                bridge._read_action_selector,
+                third_closure,
+                selected_route,
+                executing_head.receipt_ref,
             )
             assert pointer_prepared_selector.state == "prepared"
             pointer_replaced_reads = (
                 client.get(route_collection_path, headers=route_read_headers),
                 client.get(path, headers=route_read_headers),
             )
-            assert all(response.status_code == 200 for response in pointer_replaced_reads), [
-                response.text for response in pointer_replaced_reads
-            ]
-            assert pointer_replaced_reads[0].json()["routes"][0]["world_growth"] == (
-                "not_established"
-            )
-            assert pointer_replaced_reads[1].json()["world_growth"] == "not_established"
+            assert_pending_read(pointer_replaced_reads, selected=False)
 
             # A state-only selector rewrite has the same route, executing phase,
             # and owner CAS but no durable producer transition.
@@ -4133,21 +4258,10 @@ def _produce_served_acquisition_history(
                     client.get(route_collection_path, headers=route_read_headers),
                     client.get(path, headers=route_read_headers),
                 )
+                assert_pending_read(state_only_forgery_reads, selected=False)
             finally:
                 selector_path.write_bytes(selector_bytes_before_forgery)
-            assert all(response.status_code == 200 for response in state_only_forgery_reads), [
-                response.text for response in state_only_forgery_reads
-            ]
-            assert state_only_forgery_reads[0].json()["routes"][0]["world_growth"] == (
-                "not_established"
-            )
-            assert state_only_forgery_reads[1].json()["world_growth"] == "not_established"
-            assert (
-                state_only_forgery_reads[0].json()["routes"][0]["admitted_observation_delta"]
-                is None
-            )
-            assert state_only_forgery_reads[1].json()["admitted_observation_delta"] is None
-            assert bridge._has_verified_admission_basis(third_closure)
+            assert _within_fixture_owner(bridge._has_verified_admission_basis, third_closure)
 
             # Independent adapters and overlapping readers use the same durable head and owner lock.
             from concurrent.futures import ThreadPoolExecutor
@@ -4157,11 +4271,7 @@ def _produce_served_acquisition_history(
                     reopened_client.get(route_collection_path, headers=route_read_headers),
                     reopened_client.get(path, headers=route_read_headers),
                 )
-                assert all(response.status_code == 200 for response in reopened_reads), [
-                    response.text for response in reopened_reads
-                ]
-                assert reopened_reads[0].json()["routes"][0]["world_growth"] == ("not_established")
-                assert reopened_reads[1].json()["world_growth"] == "not_established"
+                assert_pending_read(reopened_reads, selected=False)
 
             with ThreadPoolExecutor(max_workers=2) as readers:
                 concurrent_reads = tuple(
@@ -4170,15 +4280,13 @@ def _produce_served_acquisition_history(
                         (route_collection_path, path),
                     )
                 )
-            assert all(response.status_code == 200 for response in concurrent_reads), [
-                response.text for response in concurrent_reads
-            ]
-            assert concurrent_reads[0].json()["routes"][0]["world_growth"] == ("not_established")
-            assert concurrent_reads[1].json()["world_growth"] == "not_established"
+                assert_pending_read(concurrent_reads, selected=False)
 
             # The producer commits selection through the existing ActionHead and event
             # chain. A durable event without its ActionHead transition remains unknown.
-            recovered_current = bridge.recover_admission(third_closure, executing_head.receipt_ref)
+            recovered_current = _within_fixture_owner(
+                bridge.recover_admission, third_closure, executing_head.receipt_ref
+            )
             with monkeypatch.context() as selection_crash:
 
                 def fail_action_head_advance(**_kwargs):
@@ -4190,32 +4298,27 @@ def _produce_served_acquisition_history(
                     fail_action_head_advance,
                 )
                 with pytest.raises(OSError, match="simulated_loss_after_selection_event"):
-                    action_sink.persist_action_outcome_selection(
-                        executing_head.receipt_ref, recovered_current.owner_receipt_refs
+                    _within_fixture_owner(
+                        action_sink.persist_action_outcome_selection,
+                        executing_head.receipt_ref,
+                        recovered_current.owner_receipt_refs,
                     )
             orphan_selection_reads = (
                 client.get(route_collection_path, headers=route_read_headers),
                 client.get(path, headers=route_read_headers),
             )
-            assert all(response.status_code == 200 for response in orphan_selection_reads), [
-                response.text for response in orphan_selection_reads
-            ]
-            assert orphan_selection_reads[0].json()["routes"][0]["world_growth"] == (
-                "not_established"
-            )
-            assert orphan_selection_reads[1].json()["world_growth"] == "not_established"
-            assert (
-                orphan_selection_reads[0].json()["routes"][0]["admitted_observation_delta"] is None
-            )
-            assert orphan_selection_reads[1].json()["admitted_observation_delta"] is None
+            assert_pending_read(orphan_selection_reads, selected=False)
 
             # Reopen the exact event-before-head gap from the existing owner event.
-            selected_head = action_sink.persist_action_outcome_selection(
-                executing_head.receipt_ref, recovered_current.owner_receipt_refs
+            selected_head = _within_fixture_owner(
+                action_sink.persist_action_outcome_selection,
+                executing_head.receipt_ref,
+                recovered_current.owner_receipt_refs,
             )
             assert selected_head.receipt_phase == "outcome_selected"
             assert selected_head.predecessor_receipt_ref == executing_head.receipt_ref
-            selected_snapshot = action_sink.current_action_outcome(
+            selected_snapshot = _within_fixture_owner(
+                action_sink.current_action_outcome,
                 tenant_id=third_closure.tenant_id,
                 cell_id=third_closure.cell_id,
                 run_id=third_closure.run_id,
@@ -4232,7 +4335,8 @@ def _produce_served_acquisition_history(
             assert selection_phase.receipt_phase == "outcome_selected"
             assert selection_phase.predecessor_receipt_ref == executing_head.receipt_ref
             assert selection_phase.owner_receipt_refs == (prepared_selector.receipt_ref,)
-            selection_events = action_sink._event_log.list_events(  # noqa: SLF001
+            selection_events = _within_fixture_owner(
+                action_sink._event_log.list_events,  # noqa: SLF001
                 event_id=selected_head.durable_event_id,
                 run_id=third_closure.run_id,
                 job_id=third_job_id,
@@ -4251,31 +4355,14 @@ def _produce_served_acquisition_history(
                     selected_reopen.get(route_collection_path, headers=route_read_headers),
                     selected_reopen.get(path, headers=route_read_headers),
                 )
-                assert all(response.status_code == 200 for response in selected_reopened_reads), [
-                    response.text for response in selected_reopened_reads
-                ]
-                assert selected_reopened_reads[0].json()["routes"][0]["world_growth"] == (
-                    "no_growth"
-                )
-                assert selected_reopened_reads[1].json()["world_growth"] == "no_growth"
+                assert_pending_read(selected_reopened_reads, selected=True)
 
-            # A current selected receipt is safe to project before its action head becomes terminal.
+            # Internal selection alone cannot publish a nonterminal action.
             selected_before_terminal_reads = (
                 client.get(route_collection_path, headers=route_read_headers),
                 client.get(path, headers=route_read_headers),
             )
-            assert all(
-                response.status_code == 200 for response in selected_before_terminal_reads
-            ), [response.text for response in selected_before_terminal_reads]
-            assert selected_before_terminal_reads[0].json()["routes"][0]["world_growth"] == (
-                "no_growth"
-            )
-            assert (
-                selected_before_terminal_reads[0].json()["routes"][0]["admitted_observation_delta"]
-                == 0
-            )
-            assert selected_before_terminal_reads[1].json()["world_growth"] == "no_growth"
-            assert selected_before_terminal_reads[1].json()["admitted_observation_delta"] == 0
+            assert_pending_read(selected_before_terminal_reads, selected=True)
 
             # Keep the selected route pointer and selector intact while the current-head
             # reader observes no ActionHead. Neither public projection may promote that
@@ -4316,13 +4403,13 @@ def _produce_served_acquisition_history(
             assert json.loads(selector_path.read_text()) == selected_selector_value
 
             # A valid legacy receipt without ActionHead linkage remains historical evidence.
-            _legacy_no_growth, legacy_growth, _legacy_admitted = bridge._verified_no_growth(
-                third_closure, selected_pointer_value[1]
+            _legacy_no_growth, legacy_growth, _legacy_admitted = _within_fixture_owner(
+                bridge._verified_no_growth, third_closure, selected_pointer_value[1]
             )
             legacy_growth = legacy_growth.model_copy(update={"action_phase_ref": None})
             assert legacy_growth.action_phase_ref is None
             try:
-                bridge.persist_growth(third_closure, legacy_growth)
+                _within_fixture_owner(bridge.persist_growth, third_closure, legacy_growth)
                 with monkeypatch.context() as no_legacy_current_head:
                     no_legacy_current_head.setattr(
                         control._control_store,
@@ -4333,7 +4420,7 @@ def _produce_served_acquisition_history(
                         client.get(route_collection_path, headers=route_read_headers),
                         client.get(path, headers=route_read_headers),
                     )
-                    assert bridge.project_growth(third_closure) is None
+                    assert _within_fixture_owner(bridge.project_growth, third_closure) is None
             finally:
                 bridge._write_pointer(
                     selected_pointer,
@@ -4357,13 +4444,7 @@ def _produce_served_acquisition_history(
                 client.get(route_collection_path, headers=route_read_headers),
                 client.get(path, headers=route_read_headers),
             )
-            assert all(response.status_code == 200 for response in removed_selector_reads), [
-                response.text for response in removed_selector_reads
-            ]
-            assert removed_selector_reads[0].json()["routes"][0]["world_growth"] == "no_growth"
-            assert removed_selector_reads[0].json()["routes"][0]["admitted_observation_delta"] == 0
-            assert removed_selector_reads[1].json()["world_growth"] == "no_growth"
-            assert removed_selector_reads[1].json()["admitted_observation_delta"] == 0
+            assert_pending_read(removed_selector_reads, selected=True)
             selector_path.write_bytes(selected_selector_bytes)
 
             tampered_selector = json.loads(selected_selector_bytes)
@@ -4373,13 +4454,7 @@ def _produce_served_acquisition_history(
                 client.get(route_collection_path, headers=route_read_headers),
                 client.get(path, headers=route_read_headers),
             )
-            assert all(response.status_code == 200 for response in tampered_selector_reads), [
-                response.text for response in tampered_selector_reads
-            ]
-            assert tampered_selector_reads[0].json()["routes"][0]["world_growth"] == "no_growth"
-            assert tampered_selector_reads[0].json()["routes"][0]["admitted_observation_delta"] == 0
-            assert tampered_selector_reads[1].json()["world_growth"] == "no_growth"
-            assert tampered_selector_reads[1].json()["admitted_observation_delta"] == 0
+            assert_pending_read(tampered_selector_reads, selected=True)
             selector_path.write_bytes(selected_selector_bytes)
 
             third_decision = authority.AgentActionAuthorityDecision.model_validate(
@@ -4398,13 +4473,22 @@ def _produce_served_acquisition_history(
         with TestClient(app()) as client:
             container = client.app.state.runtime_container
             control = container.control_service
+            # Redelivery must wait for the interrupted worker to lose the
+            # original lease. No database state or worker clock is rewritten.
+            remaining = (interrupted.lease_expires_at - datetime.now(UTC)).total_seconds()
+            if remaining > 0:
+                time.sleep(remaining + 0.025)
             dispatch_one_control_job(
                 store=control._control_store,  # noqa: SLF001
                 handler=control._process_control_job,  # noqa: SLF001
                 expected_job_id=third_job_id,
             )
             completed_job = control._control_store.get_job(third_job_id)
-            assert completed_job is not None and completed_job.state == "completed"
+            assert completed_job is not None and completed_job.state == "completed", (
+                completed_job.state if completed_job else "missing",
+                completed_job.progress.get("error_code") if completed_job else None,
+            )
+            assert completed_job.attempt == 2
             third_progress = completed_job.progress
             assert third_progress["receipt_phase"] == "terminal"
             third_terminal_ref = third_progress["terminal_receipt_ref"]
@@ -4518,6 +4602,27 @@ def _produce_served_acquisition_history(
                 assert forged_no_growth.status_code == 200, forged_no_growth.text
                 assert forged_no_growth.json()["routes"][0]["world_growth"] == "no_growth"
                 assert forged_no_growth.json()["routes"][0]["admitted_observation_delta"] == 0
+                forged_route = forged_no_growth.json()["routes"][0]
+                assert forged_route["execution_capability"] == "producer_missing"
+                assert forged_route["authority_capability"] == "producer_missing"
+                assert (
+                    "worldbank.wdi_admission_basis:verification_missing"
+                    in forged_route["external_nonclosures"]
+                )
+                from polisyos.runtime.http.services.acquisition_action_service import (
+                    AcquisitionActionServiceError,
+                )
+
+                current_service = client.app.state.runtime_container.acquisition_action_service
+                assert current_service is not None
+                with pytest.raises(AcquisitionActionServiceError) as denied:
+                    _within_fixture_owner(
+                        current_service._require_production_execution_bridge,
+                        third_closure,
+                    )
+                assert denied.value.code == "acquisition_native_admission_unverified"
+                assert control._control_store.get_job(third_job_id) == completed_job
+                assert not cases[-1].transport_calls
             finally:
                 growth_pointer.write_bytes(original_growth_pointer)
 
@@ -4696,12 +4801,14 @@ def _produce_served_acquisition_history(
                 third_route_manifest, third_route_bytes, third_route_view = _selected_manifest_view(
                     third_route_ref
                 )
-                second_route_receipt = AcquisitionRouteLoopReceipt.model_validate(
-                    canon.from_canonical_bytes(second_route_bytes)
+                second_route_receipt = _read_route_terminal_bytes(
+                    second_route_bytes, schema_version=str(second_route_view["schema_version"])
                 )
-                third_route_receipt = AcquisitionRouteLoopReceipt.model_validate(
-                    canon.from_canonical_bytes(third_route_bytes)
+                third_route_receipt = _read_route_terminal_bytes(
+                    third_route_bytes, schema_version=str(third_route_view["schema_version"])
                 )
+                assert second_route_receipt == receipt
+                assert third_route_receipt == third_terminal
                 for entry, manifest, receipt, generation, view in (
                     (
                         second_history_entry,
@@ -4819,6 +4926,8 @@ def _produce_served_acquisition_history(
                         "new_epoch_same_content_and_actual_changed_row_reissue_unrun",
                     ],
                 }
+                if recovered_reader_observer is not None:
+                    _within_fixture_owner(recovered_reader_observer, control, second_reentry_ref)
 
     finally:
         port_patch.undo()

@@ -44,7 +44,11 @@ ANNUAL_GDP_SCOPE_REQUEST = (
 _CANDIDATE_ONLY_REQUEST = (
     "All proposals remain candidate-only until independent evidence supports any measured effect."
 )
-ANNUAL_GDP_REQUEST = f"{ANNUAL_GDP_SCOPE_REQUEST} {_CANDIDATE_ONLY_REQUEST}"
+ANNUAL_GDP_REQUEST = (
+    f"{ANNUAL_GDP_SCOPE_REQUEST} {_CANDIDATE_ONLY_REQUEST} "
+    "For global.gdp request economic.gdp for the national economy at country scope, "
+    "with annual observation time from 2024-01-01 through 2024-12-31."
+)
 ANNUAL_GDP_WDI_PROFILE = replace(GDP_PROFILE, fixture_value=float(ANNUAL_GDP_VALUE_USD))
 
 _ANNUAL_GDP_PROBLEM_STATEMENT = (
@@ -60,6 +64,103 @@ _ANNUAL_GDP_OUTCOME_BASELINE_USD = 0.0
 # settlement path. These are declared test counters, not measured tokens or
 # a historical/provider bill. Captured recording usage remains unattested.
 _DECLARED_STAGE_USAGE = {"prompt_tokens": 64, "completion_tokens": 32, "total_tokens": 96}
+
+
+def install_annual_gdp_route(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, attempt_ids: tuple[str, ...]
+) -> None:
+    """Bind the same candidate-only WDI capture and epoch to the declared attempts."""
+    from polisyos.runtime.quality import (
+        acquisition_executor,
+        acquisition_planner,
+        substrate_registry,
+    )
+    from tests._helpers import acquisition_chain, acquisition_production, world_model_record
+    from tests._helpers.candidate_holdout_resource import wdi_response_for_year
+    from tests._helpers.lane01_wdi_profiles import build_fixture_wdi_authority
+
+    base_payload = dict(world_model_record.FABRIC_PAYLOAD)
+    base_payload.update(gdp=0.0, tax_rate=0.5)
+    monkeypatch.setattr(world_model_record, "FABRIC_PAYLOAD", base_payload)
+    monkeypatch.setitem(
+        acquisition_planner._ACQUISITION_GAP_BASIS,
+        "global.gdp",
+        {
+            "basis_ref": "fixture-only:hypothetical-gdp-acquisition-input:v1",
+            "collection_mode": "fixture-only annual source routing input",
+            "expert_hours": 1,
+            "calendar_days": 1,
+        },
+    )
+    _authority, entry = build_fixture_wdi_authority(
+        tmp_path / "gdp-entry",
+        ANNUAL_GDP_WDI_PROFILE,
+        attempt_id=attempt_ids[0],
+        subsequent_attempt_ids=attempt_ids[1:],
+    )
+    monkeypatch.setattr(acquisition_chain, "_entry", lambda: entry)
+
+    epoch_catalog = None
+
+    def gdp_authority(repo_root: Path, **_kwargs: object) -> Any:
+        nonlocal epoch_catalog
+        authority, entry = build_fixture_wdi_authority(
+            repo_root,
+            ANNUAL_GDP_WDI_PROFILE,
+            attempt_id=attempt_ids[0],
+            subsequent_attempt_ids=attempt_ids[1:],
+        )
+        epoch_catalog = substrate_registry.resolve_catalog_serving_source(
+            authority.repo_root, selection=None, requested_profile=None
+        )
+        return authority, entry
+
+    monkeypatch.setattr(acquisition_chain, "_resolver", gdp_authority)
+    admit_epoch = acquisition_executor.admit_acquisition_with_production_semantic_epoch
+
+    def admit_wdi_epoch(**inputs: Any) -> Any:
+        # The WDI fixture owns a separate epoch registry and provision. Use its
+        # exact Catalog scope only at that owner, preserving the worker context.
+        active = substrate_registry.current_catalog_serving_source()
+        assert active is not None and active.repo_root != inputs["repo_root"]
+        assert epoch_catalog is not None and epoch_catalog.repo_root == inputs["repo_root"]
+        assert inputs["authority"].repo_root == epoch_catalog.repo_root
+        with substrate_registry.catalog_serving_source_scope(epoch_catalog):
+            return admit_epoch(**inputs)
+
+    monkeypatch.setattr(
+        acquisition_executor, "admit_acquisition_with_production_semantic_epoch", admit_wdi_epoch
+    )
+    monkeypatch.setattr(acquisition_production, "_COUNTRY_CODE", "USA")
+    monkeypatch.setattr(acquisition_production, "_START_YEAR", 2024)
+    monkeypatch.setattr(acquisition_production, "_END_YEAR", 2024)
+    monkeypatch.setattr(acquisition_production, "_INDICATOR_ID", "NY.GDP.MKTP.CD")
+    monkeypatch.setattr(
+        acquisition_production,
+        "_normalized_rows",
+        lambda **_kwargs: [
+            {
+                "country_code": "USA",
+                "country_name": "United States",
+                "indicator_id": "NY.GDP.MKTP.CD",
+                "indicator_name": "GDP (current US$)",
+                "year": 2024,
+                "value": ANNUAL_GDP_VALUE_USD,
+                "unit": "",
+                "decimal": 0,
+            }
+        ],
+    )
+
+    def gdp_raw_body(rows: list[dict[str, object]], **_kwargs: object) -> bytes:
+        # The changed C value is an explicit synthetic response, not a new
+        # external observation; all coordinates and units stay from the capture.
+        assert len(rows) == 1
+        envelope = json.loads(wdi_response_for_year(2024))
+        envelope[1][0]["value"] = rows[0]["value"]
+        return json.dumps(envelope, separators=(",", ":")).encode()
+
+    monkeypatch.setattr(acquisition_production, "_raw_body", gdp_raw_body)
 
 
 @contextmanager
@@ -218,14 +319,14 @@ def annual_gdp_candidate_problem() -> DesignProblem:
     payload["constraints"] = [
         {
             "constraint_id": "annual_gdp_request_scope",
-            "description": "Keep the candidate within the requested USA 2024 annual GDP scope.",
+            "description": ANNUAL_GDP_SCOPE_REQUEST,
             "hard": True,
             "admissibility_basis": "request_text",
             "source_text": ANNUAL_GDP_SCOPE_REQUEST,
         },
         {
             "constraint_id": "no_authority_without_a",
-            "description": "Generated proposals remain candidate-only.",
+            "description": _CANDIDATE_ONLY_REQUEST,
             "hard": True,
             "admissibility_basis": "request_text",
             "source_text": _CANDIDATE_ONLY_REQUEST,
@@ -520,7 +621,10 @@ def build_annual_gdp_candidate_provider(
 
     controlled = acquisition_chain.controlled_served_wdi_generation_recording(
         source_recording,
-        outcome_variable="global.gdp",
+        # Obtain one fiscal parent per response before deriving the new
+        # tax-rate action and GDP outcome. Never discard a composite action.
+        outcome_variable="global.tax_rate",
+        single_fiscal_action=True,
     )
     source_responses = source_recording.get("responses")
     responses = controlled.get("responses")
@@ -555,6 +659,9 @@ def build_annual_gdp_candidate_provider(
     if len(formalizer_indexes) != 2:
         raise ValueError("annual_gdp_candidate_formalizer_parent_denominator_mismatch")
 
+    # Explicit synthetic country selector in both stages. The registered
+    # set-to mechanism takes only a rate; the causal path is recorded in notes.
+    target = {"kind": "predicate", "field": "id", "operator": "==", "value": "USA"}
     selected_formalizer_hash = acquisition_chain._SERVED_WDI_STAGE_PARENTS["formalizer"][1]
     final_formalizer: dict[str, Any] | None = None
     for index in formalizer_indexes:
@@ -594,6 +701,7 @@ def build_annual_gdp_candidate_provider(
                 "kind": "tax_relief_rate",
                 "intervention_id": _ANNUAL_GDP_INTERVENTION_ID,
                 "schedule": {"start_step": 0, "duration_steps": 1},
+                "target": target,
                 "params": {"rate": 0},
                 "notes": [
                     "do.target=global.tax_rate sign=decrease outcome=global.gdp "
@@ -674,8 +782,7 @@ def build_annual_gdp_candidate_provider(
             }
         )
         TrinityBundle.model_validate(body)
-        response["raw_response"] = json.dumps(body, sort_keys=True, separators=(",", ":"))
-        response["raw_response_hash"] = gy_content_hash(response["raw_response"])
+        _replace_recording_response(response, body)
         if source_row.get("raw_response_hash") == selected_formalizer_hash:
             final_formalizer = response
     if final_formalizer is None:
@@ -712,18 +819,12 @@ def build_annual_gdp_candidate_provider(
                                 "Set the registered global.tax_rate ratio from 0.5 to 0.0."
                             ),
                             "mechanism_type": "tax_relief_rate",
-                            "parameters": {
-                                "rate": 0,
-                                "target_world_slot": "global.tax_rate",
-                                "sign": "decrease",
-                                "outcome_slots": ["global.gdp"],
-                                "effect_path": ["global.tax_rate", "global.gdp"],
-                            },
+                            "parameters": {"rate": 0},
+                            "target": target,
                             "rationale": (
                                 "A declared test-only synthetic SCM provides the USD response; "
                                 "this is not an empirical policy effect."
                             ),
-                            "target_population": "USA national economy",
                         }
                     ],
                 }
@@ -789,7 +890,9 @@ def build_annual_gdp_candidate_provider(
             }
             _replace_recording_response(response, body)
 
-    final_ir_ref = gy_content_hash(json.loads(final_formalizer["raw_response"]))
+    from tests._helpers.generic_n4_served_replay import _reviewed_formalizer_payload_ref
+
+    final_ir_ref = _reviewed_formalizer_payload_ref(json.loads(final_formalizer["raw_response"]))
     selected_critic_rows = [
         response
         for source_row, response in zip(source_responses, responses, strict=True)
@@ -856,11 +959,14 @@ def build_annual_gdp_candidate_provider(
             or gy_content_hash(response.get("raw_response")) != response.get("raw_response_hash")
         ):
             raise ValueError("annual_gdp_candidate_provider_parent_content_mismatch")
+        raw = response["raw_response"]
+        if stage == "drafter_consolidation":
+            raw = acquisition_chain._controlled_consolidation_response(raw)
         row = {
             "status": response["status"],
             "source_model_id": source_recording["model_id"],
-            "raw_response": response["raw_response"],
-            "raw_response_hash": response["raw_response_hash"],
+            "raw_response": raw,
+            "raw_response_hash": gy_content_hash(raw),
             "usage": {
                 **_DECLARED_STAGE_USAGE,
                 "usage_status": "known",
@@ -906,14 +1012,15 @@ def _validate_annual_gdp_provider_stages(
     if provider.descriptor()["usage_basis"] != FIXED_FIXTURE_USAGE_BASIS:
         raise ValueError("annual_gdp_candidate_provider_usage_basis_mismatch")
     from polisyos.ir.trinity import TrinityBundle
-    from polisyos.pdc import gy_content_hash
     from polisyos.scientist.agent.drafter_models import (
         FindingCategory,
         FindingSeverity,
         _ConsolidationPayload,
         _CritiquePayload,
     )
+    from polisyos.scientist.agent.formalizer import _check_draft_interventions
     from polisyos.scientist.agent.protocols import CritiqueReport, DraftResult
+    from tests._helpers.generic_n4_served_replay import _reviewed_formalizer_payload_ref
 
     bodies = {
         stage: json.loads(json.loads(encoded)["raw_response"])
@@ -923,6 +1030,7 @@ def _validate_annual_gdp_provider_stages(
     consolidation = _ConsolidationPayload.model_validate(bodies["drafter_consolidation"])
     multipass = _CritiquePayload.model_validate(bodies["drafter_multipass"])
     trinity = TrinityBundle.model_validate(bodies["formalizer"])
+    _check_draft_interventions(draft, trinity)
     critic = TypeAdapter(CritiqueReport).validate_python(bodies["critic"])
     for finding in multipass.findings:
         FindingCategory(finding.category)
@@ -947,7 +1055,7 @@ def _validate_annual_gdp_provider_stages(
         or trinity.model_spec.calibrated
         or trinity.model_spec.calibration_ref is not None
         or critic.problem_frame_ref != problem.design_problem_id
-        or critic.ir_ref != gy_content_hash(bodies["formalizer"])
+        or critic.ir_ref != _reviewed_formalizer_payload_ref(bodies["formalizer"])
         or critic.verdict != "NEEDS_REVISION"
         or len(critic.issues) != 1
         or critic.warning_count != 1
@@ -963,8 +1071,7 @@ def _replace_recording_response(
     body: dict[str, Any],
 ) -> None:
     """Serialize one controlled stage body and bind its new content hash."""
-    from polisyos.pdc import gy_content_hash
+    from tests._helpers.acquisition_chain import _bind_synthetic_served_response
 
-    raw_response = json.dumps(body, sort_keys=True, separators=(",", ":"))
-    response["raw_response"] = raw_response
-    response["raw_response_hash"] = gy_content_hash(raw_response)
+    response["raw_response"] = json.dumps(body, sort_keys=True, separators=(",", ":"))
+    _bind_synthetic_served_response(response)

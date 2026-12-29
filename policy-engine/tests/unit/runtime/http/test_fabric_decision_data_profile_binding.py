@@ -7,8 +7,9 @@ import pytest
 from _helpers.runtime_http import _record_fixture_owner
 from pydantic import ValidationError
 
-from polisyos.core.artifacts import PutOptions, SchemaInfo, profile_bound_ref
+from polisyos.core.artifacts import ArtifactRef, PutOptions, SchemaInfo, profile_bound_ref
 from polisyos.core.contracts.runtime import LineageGraphView
+from polisyos.core.security.cell import CellSpec, CellTier
 from polisyos.core.security.identity import PolicyOSRole
 from polisyos.core.security.tenant_context import tenant_scope
 from tests.unit.runtime.http.test_runtime_api_authz import (
@@ -16,6 +17,7 @@ from tests.unit.runtime.http.test_runtime_api_authz import (
     _build_secure_client,
     _claims,
     _fixture_bearer,
+    _scenario_create_body,
 )
 
 
@@ -23,7 +25,9 @@ from tests.unit.runtime.http.test_runtime_api_authz import (
 def runtime_api_env(tmp_path):
     from _helpers.runtime_http import build_runtime_api_env, close_runtime_api_env
 
-    env = build_runtime_api_env(tmp_path, include_test_client=True)
+    cell = CellSpec(tier=CellTier.SHARED, region="us-gov-west-1", max_tenants=50)
+    env = build_runtime_api_env(tmp_path, include_test_client=True, cell_id=cell.cell_id)
+    env["test_registered_cell"] = cell
     try:
         yield env
     finally:
@@ -64,6 +68,7 @@ def test_run_fabric_quantity_profile_reaches_the_batch_graph_and_temporal_consum
         opa_client=_AllowOPA(),
         claims_by_token={},
         raise_server_exceptions=False,
+        cell_spec=runtime_api_env["test_registered_cell"],
     )
     provider.put_claim(
         bearer,
@@ -183,6 +188,7 @@ def test_same_bytes_with_sibling_profiles_do_not_share_batch_graph_identity(
         opa_client=_AllowOPA(),
         claims_by_token={},
         raise_server_exceptions=False,
+        cell_spec=runtime_api_env["test_registered_cell"],
     )
     provider.put_claim(
         bearer,
@@ -284,6 +290,7 @@ def test_run_profile_context_and_malformed_or_wrong_typed_profiles_fail_closed(
         opa_client=_AllowOPA(),
         claims_by_token={},
         raise_server_exceptions=False,
+        cell_spec=runtime_api_env["test_registered_cell"],
     )
     provider.put_claim(
         bearer,
@@ -354,9 +361,9 @@ def test_run_profile_context_and_malformed_or_wrong_typed_profiles_fail_closed(
     assert context_mismatch.status_code == 403, context_mismatch.text
     assert context_mismatch.json()["code"] == "authorization_binding_profile_context_mismatch"
     assert kind_refusal.status_code == 409, kind_refusal.text
-    assert kind_refusal.json()["code"] == "canon_profile_selection_unverified"
+    assert kind_refusal.json()["code"] == "authorization_binding_profile_mismatch"
     assert media_refusal.status_code == 409, media_refusal.text
-    assert media_refusal.json()["code"] == "canon_profile_selection_unverified"
+    assert media_refusal.json()["code"] == "authorization_binding_profile_mismatch"
     assert malformed_refusal.status_code in {400, 422}, malformed_refusal.text
     assert legacy.status_code == 200, legacy.text
     legacy_graph = legacy.json()["lineages"][0]
@@ -373,18 +380,24 @@ def test_null_selected_refs_do_not_claim_the_request_run_as_a_lineage_source(
     run_id = runtime_api_env["core_run_id"]
     unrelated_run_id = runtime_api_env["core_run_id_secondary"]
     run = context.run_index.get_run(run_id)
-    unrelated_run = context.run_index.get_run(unrelated_run_id)
     with tenant_scope(
         None,
         tenant_id=runtime_api_env["tenant_a"],
         cell_id=runtime_api_env["cell_a"],
     ):
         selected = context.lineage.selected_decision_packet_ref_for_run(run)
-        unrelated = context.lineage.selected_decision_packet_ref_for_run(unrelated_run)
+        unrelated_artifact_id = runtime_api_env["workflow_report_artifact_id"]
+        unrelated_manifest = context.store.get_manifest(unrelated_artifact_id)
+        unrelated_ref = profile_bound_ref(
+            context.store,
+            ArtifactRef(
+                artifact_id=unrelated_artifact_id,
+                kind=unrelated_manifest.kind,
+                media_type=unrelated_manifest.media_type,
+            ),
+        )
     assert selected is not None
-    assert unrelated is not None
     selected_ref, _provenance = selected
-    unrelated_ref, _unrelated_provenance = unrelated
     assert unrelated_run_id != run_id
     assert unrelated_ref != selected_ref
     _record_fixture_owner(
@@ -396,16 +409,13 @@ def test_null_selected_refs_do_not_claim_the_request_run_as_a_lineage_source(
         runtime_api_env=runtime_api_env,
     )
 
-    scenario = (
-        runtime_api_env["client"].get(f"/api/v1/runs/{run_id}/scenarios").json()["scenarios"][0]
-    )
-    scenario_lineage_id = scenario["model_lineage"]["id"]
     bearer = _fixture_bearer("lineage-null-profile-source-run")
     client, cell, provider = _build_secure_client(
         runtime_api_env,
         opa_client=_AllowOPA(),
         claims_by_token={},
         raise_server_exceptions=False,
+        cell_spec=runtime_api_env["test_registered_cell"],
     )
     provider.put_claim(
         bearer,
@@ -413,7 +423,7 @@ def test_null_selected_refs_do_not_claim_the_request_run_as_a_lineage_source(
             tenant_id=runtime_api_env["tenant_a"],
             cell_id=cell.cell_id,
             jti="jwt-lineage-null-profile-source-run",
-            roles=frozenset({PolicyOSRole.VIEWER}),
+            roles=frozenset({PolicyOSRole.ANALYST}),
         ),
     )
     headers = {
@@ -421,6 +431,7 @@ def test_null_selected_refs_do_not_claim_the_request_run_as_a_lineage_source(
         "X-Tenant-ID": runtime_api_env["tenant_a"],
     }
     unrelated_lineage_id = f"artifact:{unrelated_ref.artifact_id}"
+    scenario_id = "scn_lineage_null_selected_profile"
 
     with tenant_scope(
         None,
@@ -448,6 +459,23 @@ def test_null_selected_refs_do_not_claim_the_request_run_as_a_lineage_source(
     assert wrong_run_service_graph.trust_metadata is None
 
     with client:
+        quantity_response = client.get(
+            f"/api/v1/runs/{run_id}/quantities",
+            headers=headers,
+        )
+        assert quantity_response.status_code == 200, quantity_response.text
+        quantity = next(
+            item
+            for item in quantity_response.json()["quantities"]
+            if item["metric_id"] == "policy_cost"
+        )
+        scenario_create = client.post(
+            f"/api/v1/runs/{run_id}/scenarios",
+            headers=headers,
+            json=_scenario_create_body(scenario_id=scenario_id, quantity=quantity),
+        )
+        assert scenario_create.status_code == 200, scenario_create.text
+        scenario_lineage_id = scenario_create.json()["scenario"]["model_lineage"]["id"]
         all_null = client.post(
             "/api/v1/lineage/batch",
             headers=headers,
@@ -528,7 +556,10 @@ def test_null_selected_refs_do_not_claim_the_request_run_as_a_lineage_source(
     assert scenario_wrong_run_graph.get("source_run_id") is None
     assert scenario_wrong_run_graph.get("trust_metadata") is None
 
-    with pytest.raises(ValidationError, match="source_run_id requires a selected artifact profile"):
+    with pytest.raises(
+        ValidationError,
+        match="verified profile binding requires selected_artifact_ref",
+    ):
         LineageGraphView.model_validate({**matching_graph, "selected_artifact_ref": None})
     with pytest.raises(ValidationError, match="source_run_id requires verified profile binding"):
         LineageGraphView.model_validate(

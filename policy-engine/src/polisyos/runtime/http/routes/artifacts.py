@@ -1947,6 +1947,7 @@ if router is not None:
         "/{packet_id}/drafts",
         response_model=BureaucraticDraftVersionResponse,
         operation_id="save_bureaucratic_draft_version",
+        responses=_ARTIFACT_PROFILE_RESOLUTION_RESPONSES,
         status_code=201,
         dependencies=[Depends(_BUREAUCRATIC_DRAFT_AUTHZ)],
     )
@@ -2052,6 +2053,7 @@ if router is not None:
         "/{packet_id}/drafts/{draft_id}",
         response_model=BureaucraticDraftVersionResponse,
         operation_id="read_bureaucratic_draft_version",
+        responses=_ARTIFACT_PROFILE_RESOLUTION_RESPONSES,
         dependencies=[Depends(_BUREAUCRATIC_DRAFT_READ_AUTHZ)],
     )
     def read_bureaucratic_draft_version(
@@ -2127,6 +2129,7 @@ if router is not None:
         "/{packet_id}/drafts/{draft_id}/export",
         response_model=BureaucraticDraftExportResponse,
         operation_id="export_bureaucratic_draft_version",
+        responses=_ARTIFACT_PROFILE_RESOLUTION_RESPONSES,
         dependencies=[Depends(_BUREAUCRATIC_DRAFT_READ_AUTHZ)],
     )
     def export_bureaucratic_draft_version(

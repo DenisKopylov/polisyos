@@ -1515,11 +1515,7 @@ def _inequality_value(
 
 
 def _robustness_score(report: CausalEffectReport | None) -> float:
-    if report is None or not report.refutation_results:
-        return 0.5
-    required = [item for item in report.refutation_results]
-    passed = sum(1 for item in required if item.passed)
-    return passed / max(len(required), 1)
+    return report.refutation_score if report is not None else 0.5
 
 
 def _transport_score(profile: CrossGraphEvidenceProfile | None) -> float:

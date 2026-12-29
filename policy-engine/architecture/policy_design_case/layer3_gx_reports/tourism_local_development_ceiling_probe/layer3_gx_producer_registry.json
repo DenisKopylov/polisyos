@@ -1,7 +1,7 @@
 {
   "schema_version": "policyos.policy_design_case.layer3_gx_producer_registry.v1",
   "status": "pass",
-  "producer_count": 7,
+  "producer_count": 17,
   "producers": [
     {
       "producer_ref": "derivation://layer3-gx/concept-alias-graph/tourism_local_development_ceiling_probe",
@@ -44,8 +44,8 @@
       "producer_ref": "pdc://layer2/s6/g3/measurability",
       "producer_type": "derivation",
       "root_refs": [],
-      "first_seen_path": "architecture/policy_design_case/layer3_g3_s11_predictive_posture_bindings.json",
-      "first_seen_pointer": "$/s11_predictive_posture_bindings/0/posture_payload/s6_bridge_consumer_rows/0"
+      "first_seen_path": "architecture/policy_design_case/layer3_g3_s11_prerequisite_bindings.json",
+      "first_seen_pointer": "$/s11_prerequisite_bindings/0/s6_bridge_consumer_rows/0"
     },
     {
       "producer_ref": "polisyos.method_requirement.compiler",
@@ -53,6 +53,76 @@
       "root_refs": [],
       "first_seen_path": "architecture/policy_design_case/layer3_g2_method_requirement_bindings.json",
       "first_seen_pointer": "$/method_requirement_bindings/0/method_requirement_specs/0"
+    },
+    {
+      "producer_ref": "polisyos.runtime.http.services.temporal.build_time_source_consistency_audit_projection",
+      "producer_type": "derivation",
+      "root_refs": [],
+      "first_seen_path": "architecture/policy_design_case/layer3_gy_time_source_envelope_audit.json",
+      "first_seen_pointer": "$/audits/0"
+    },
+    {
+      "producer_ref": "polisyos.runtime.quality.data_state_substrate.build_production_data_state_world_model_record",
+      "producer_type": "derivation",
+      "root_refs": [],
+      "first_seen_path": "architecture/policy_design_case/layer3_gy_design_generation_contract.json",
+      "first_seen_pointer": "$/current_wmr_reissue_receipt/owner_projection"
+    },
+    {
+      "producer_ref": "polisyos.runtime.quality.design_generation.generate_design_candidates_under_a",
+      "producer_type": "derivation",
+      "root_refs": [],
+      "first_seen_path": "architecture/policy_design_case/layer3_gy_design_generation_contract.json",
+      "first_seen_pointer": "$/generation_results/1/candidates/0/atom"
+    },
+    {
+      "producer_ref": "polisyos.runtime.quality.substrate_registry.build_substrate_registry_from_existing_catalogs",
+      "producer_type": "derivation",
+      "root_refs": [],
+      "first_seen_path": "architecture/policy_design_case/layer3_gy_second_domain_pack.json",
+      "first_seen_pointer": "$/owner_query_results/s0_registry/registry_payload"
+    },
+    {
+      "producer_ref": "runtime.quality.intervention_substrate.owner-fixture",
+      "producer_type": "test_fixture",
+      "root_refs": [],
+      "first_seen_path": "architecture/policy_design_case/layer3_gy_l6_owner_authority_bindings.json",
+      "first_seen_pointer": "$"
+    },
+    {
+      "producer_ref": "test.joint_simulation:balance_grant",
+      "producer_type": "derivation",
+      "root_refs": [],
+      "first_seen_path": "architecture/policy_design_case/layer3_gy_composition_certificates.json",
+      "first_seen_pointer": "$/recursive_runs/0/nodes/2/joint_simulation_request/intervention_atoms/1"
+    },
+    {
+      "producer_ref": "test.joint_simulation:income_subsidy",
+      "producer_type": "derivation",
+      "root_refs": [],
+      "first_seen_path": "architecture/policy_design_case/layer3_gy_composition_certificates.json",
+      "first_seen_pointer": "$/recursive_runs/0/nodes/2/joint_simulation_request/intervention_atoms/0"
+    },
+    {
+      "producer_ref": "test.world_model_record",
+      "producer_type": "derivation",
+      "root_refs": [],
+      "first_seen_path": "architecture/policy_design_case/layer3_gy_composition_certificates.json",
+      "first_seen_pointer": "$/recursive_runs/0/nodes/2/joint_simulation_request/world_model_record"
+    },
+    {
+      "producer_ref": "tools.quality.validation.check_layer3_gy_acquisition_contract",
+      "producer_type": "derivation",
+      "root_refs": [],
+      "first_seen_path": "architecture/policy_design_case/layer3_gy_acquisition_contract.json",
+      "first_seen_pointer": "$/recorded_rederive_inputs/no_result_world_snapshot/substrate_registry"
+    },
+    {
+      "producer_ref": "{'minLength': 1, 'title': 'Producer Ref', 'type': 'string'}",
+      "producer_type": "derivation",
+      "root_refs": [],
+      "first_seen_path": "architecture/policy_design_case/layer3_gy_intervention_atom_binding_contract.json",
+      "first_seen_pointer": "$/json_schema/properties"
     }
   ],
   "issues": []

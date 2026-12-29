@@ -8,6 +8,7 @@ import threading
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from shutil import copytree
 from typing import TYPE_CHECKING
 
 import pytest
@@ -43,6 +44,94 @@ def compiled_payload(tmp_path_factory):
             fixture.service.close()
 
 
+@pytest.fixture(scope="module")
+def retained_source_compiled(tmp_path_factory):
+    """Bind the bridge tests to a real, retained N4 source handoff."""
+    from polisyos.runtime.quality.generation_cycle import generation_cycle_terminal_state
+    from polisyos.runtime.quality.recursive_generation_cycle import (
+        RECURSIVE_GENERATION_CYCLE_CONTROLLER_REF,
+        RECURSIVE_GENERATION_CYCLE_SCHEMA_VERSION,
+        RecursiveCycleBudget,
+        RecursiveCycleNode,
+        RecursiveGenerationCycleRun,
+    )
+    from tests.unit.runtime.quality.test_generation_source import actual_n4_source
+    from tests.unit.runtime.quality.test_s8_blocked_generation_owner import (
+        _owner_source_harness,
+    )
+
+    source = actual_n4_source.__wrapped__(tmp_path_factory)
+    harness_root = tmp_path_factory.mktemp("normative-retained-source")
+    with pytest.MonkeyPatch.context() as harness_patches:
+        harness = asyncio.run(
+            _owner_source_harness(
+                harness_root,
+                disposition="stop",
+                runtime_source_store=True,
+                source=source,
+                identity_current=True,
+                monkeypatch=harness_patches,
+            )
+        )
+    problem = harness["problem"]
+    run = harness["run"]
+    problem_ref = gy_content_hash(problem.model_dump(mode="json"))
+    assert run.design_problem_ref == problem_ref
+
+    root_ref = f"design-problem://{problem_ref.removeprefix('sha256:')}"
+    graph = bridge.derive_recursive_design_graph(
+        design_ref=root_ref,
+        module_refs=(),
+        parent_child_edges=(),
+        rule_version_ref="policyos.test.normative-generation-source.v1",
+    )
+    terminal = generation_cycle_terminal_state(run)
+    budget = RecursiveCycleBudget(
+        max_depth=0,
+        max_nodes=1,
+        min_cycles_per_leaf=1,
+        max_cycles_per_leaf=1,
+    )
+    recursive_payload = {
+        "schema_version": RECURSIVE_GENERATION_CYCLE_SCHEMA_VERSION,
+        "run_id": "fixture:normative-retained-n4-source",
+        "controller_ref": RECURSIVE_GENERATION_CYCLE_CONTROLLER_REF,
+        "authority_scope": "contract_testing",
+        "recursive_graph": graph.model_dump(mode="json"),
+        "recursive_graph_ref": graph.graph_ref,
+        "recursive_graph_content_hash": gy_content_hash(graph.model_dump(mode="json")),
+        "root_node_ref": root_ref,
+        "root_design_problem_ref": problem_ref,
+        "recursive_budget": budget.model_dump(mode="json"),
+        "observed_max_depth": 0,
+        "nodes": [
+            RecursiveCycleNode(
+                node_ref=root_ref,
+                depth=0,
+                design_problem_ref=problem_ref,
+                cycle_run=run,
+                terminal=terminal,
+            ).model_dump(mode="json")
+        ],
+        "terminal": terminal.model_dump(mode="json"),
+    }
+    recursive = RecursiveGenerationCycleRun.model_validate(
+        {**recursive_payload, "content_hash": gy_content_hash(recursive_payload)}
+    )
+    compiled_payload = {
+        "schema_version": bridge.COMPILED_RECURSIVE_GENERATION_CYCLE_SCHEMA_VERSION,
+        "design_problem_ref": problem_ref,
+        "design_problem": problem.model_dump(mode="json"),
+        "cycle_substrate_context_ref": None,
+        "recursive_run": recursive.model_dump(mode="json"),
+    }
+    compiled = bridge.CompiledRecursiveGenerationCycleRun.model_validate(
+        {**compiled_payload, "content_hash": gy_content_hash(compiled_payload)}
+    )
+    store_root = harness_root / "cas"
+    return compiled, store_root, harness["source_root"]
+
+
 def test_compiled_payload_is_controlled_profile_candidate_n5(compiled_payload):
     """The normative owner fixture must come from the admitted N4→N5 station."""
     compiled = bridge.CompiledRecursiveGenerationCycleRun.model_validate(compiled_payload)
@@ -58,9 +147,32 @@ def test_compiled_payload_is_controlled_profile_candidate_n5(compiled_payload):
 
 
 @pytest.fixture
-def station(tmp_path, compiled_payload):
-    service = _build_control_service(tmp_path)
-    compiled = bridge.CompiledRecursiveGenerationCycleRun.model_validate(compiled_payload)
+def station(tmp_path, retained_source_compiled, monkeypatch):
+    compiled, store_root, source_root = retained_source_compiled
+    from polisyos.runtime.quality import generation_cycle as n6
+
+    run = compiled.recursive_run.leaf_nodes[0].cycle_run
+    assert run is not None
+    # Currentness is synthetic for this station's authorized-success cases only.
+    # Function scope prevents it from masking historical/unappointed controls.
+    currentness = n6.N6DeploymentCurrentnessObservation(
+        status="current",
+        census_verdict="PASS",
+        recorded_identity_status="established",
+        recorded_deployment_identity=run.deployment_identity,
+        loaded_identity_status="established",
+        loaded_deployment_identity=run.deployment_identity,
+        reason_code="n6_currentness_established",
+        unresolved_by_construction=(),
+    )
+    monkeypatch.setattr(n6, "observe_n6_deployment_currentness", lambda **_kwargs: currentness)
+    station_store_root = tmp_path / "retained-source-cas"
+    copytree(store_root, station_store_root)
+    service = _build_control_service(
+        tmp_path,
+        artifact_store=artifacts.FileSystemCAS(station_store_root),
+        repo_root=source_root,
+    )
     source_ref = service._put_json_artifact(
         compiled.model_dump(mode="json"),
         kind="runtime.compiled_recursive_generation_cycle",
@@ -108,14 +220,19 @@ def test_silent_default_cannot_cross_leaf_and_composition_emission(station, defa
     leaf["ranked_recommendations"] = [chosen]
     leaf["decision_request"] = None
     # Deliberately coherently falsify both layers; a copied status checksum is no oracle.
+    persisted_leaf = canon.from_canonical_bytes(
+        service._artifact_store.get_bytes(result.leaf_disposition_refs[node])
+    )
+    assert persisted_leaf["schema_version"] == s8.NORMATIVE_GENERATION_DISPOSITION_V2_SCHEMA_VERSION
+    persisted_leaf["disposition_v1"] = leaf
     leaf_ref = service._artifact_store.put_json(
-        leaf,
+        persisted_leaf,
         artifacts.PutOptions(
             kind=s8.NORMATIVE_GENERATION_DISPOSITION_KIND,
             media_type="application/json",
             schema=artifacts.SchemaInfo(
                 name=s8.NORMATIVE_GENERATION_DISPOSITION_KIND,
-                version=s8.NORMATIVE_GENERATION_DISPOSITION_SCHEMA_VERSION,
+                version=s8.NORMATIVE_GENERATION_DISPOSITION_V2_SCHEMA_VERSION,
             ),
         ),
     )
@@ -126,7 +243,9 @@ def test_silent_default_cannot_cross_leaf_and_composition_emission(station, defa
     projection = _current(service, forged_ref, source_ref, now)
     assert projection["authorization_status"] == "blocked", default
     assert projection["ranked_recommendations"] == [], default
-    assert projection["reason_codes"] == ["p20_normative_generation_disposition_mismatch"]
+    assert projection["leaf_dispositions"][node]["decision_request"]["reason_codes"] == [
+        "p20_normative_authorization_missing"
+    ], default
 
 
 def test_compiled_owner_rejects_leaf_graft_even_when_s8_leaf_is_valid(station):
@@ -168,7 +287,8 @@ def test_same_display_ids_do_not_bind_another_current_compiled_source(station):
         compiled_run_ref=source_ref, evidence=evidence, evaluated_at=now
     )
     assert authorized.authorization_status == "authorized"
-    payload = gy_artifact_self_identity_projection(compiled)
+    payload = compiled.model_dump(mode="json")
+    payload.pop("content_hash")
     payload["recursive_run"].pop("leaf_nodes", None)
     payload["cycle_substrate_context_ref"] = "sha256:" + "a" * 64
     other = bridge.CompiledRecursiveGenerationCycleRun.model_validate(
@@ -206,13 +326,13 @@ def test_same_display_ids_do_not_bind_another_current_compiled_source(station):
     )
     assert fresh.authorization_status == "blocked"
     assert next(iter(fresh.leaf_dispositions.values())).decision_request.reason_codes == (
-        "p20_normative_frontier_source_mismatch",
+        "p20_normative_generation_binding_mismatch",
     )
     assert {
-        (node, leaf.generation_binding.source_run_ref)
+        (node, leaf.generation_binding.compiled_run_ref, leaf.generation_binding.source_run_ref)
         for node, leaf in authorized.leaf_dispositions.items()
     } != {
-        (node, leaf.generation_binding.source_run_ref)
+        (node, leaf.generation_binding.compiled_run_ref, leaf.generation_binding.source_run_ref)
         for node, leaf in fresh.leaf_dispositions.items()
     }
 
@@ -431,7 +551,7 @@ def test_legacy_v1_composition_replays_without_currentness_or_authority(station,
             )
 
 
-def test_outer_v1_replay_rejects_noncanonical_bytes_and_manifest_schema(station, monkeypatch):
+def test_outer_v1_replay_rejects_noncanonical_bytes_and_manifest_schema(station):
     """The outer owner must replay its emitted wire bytes and exact v1 profile."""
     service, _, source_ref = station
     now = datetime.now(UTC)
@@ -482,12 +602,13 @@ def test_outer_v1_replay_rejects_noncanonical_bytes_and_manifest_schema(station,
             name=bridge.NORMATIVE_RUN_DISPOSITION_KIND,
             version=bridge.NORMATIVE_RUN_DISPOSITION_SCHEMA,
         ),
+        canon=artifacts.CanonInfo.from_spec(bridge._NORMATIVE_OUTER_V1_CANON),
     )
-    variant_ref = str(store.put_bytes(raw + b" \n", options).artifact_id)
+    variant_ref = store.put_bytes(raw + b" \n", options, return_selected_profile=True)
     assert canon.from_canonical_bytes(store.get_bytes(variant_ref)) == (
         canon.from_canonical_bytes(raw)
     )
-    with pytest.raises(bridge.P20NormativeChoiceError, match="outer_v1_bytes_mismatch"):
+    with pytest.raises(bridge.P20NormativeChoiceError, match="outer_v1_invalid"):
         bridge.replay_normative_run_disposition(
             store=store,
             owner=owner,
@@ -495,31 +616,32 @@ def test_outer_v1_replay_rejects_noncanonical_bytes_and_manifest_schema(station,
             compiled_run_ref=source_ref,
         )
 
-    original_get_manifest = store.get_manifest
     for name, version in (
         ("runtime.wrong_composition", bridge.NORMATIVE_RUN_DISPOSITION_SCHEMA),
         (bridge.NORMATIVE_RUN_DISPOSITION_KIND, "policyos.normative_generation_composition.v0"),
     ):
         wrong_schema = artifacts.SchemaInfo(name=name, version=version)
-
-        def manifest_with_wrong_schema(artifact_id, schema=wrong_schema):
-            manifest = original_get_manifest(artifact_id)
-            if str(artifact_id) == outer_ref:
-                return manifest.model_copy(update={"artifact_schema": schema})
-            return manifest
-
-        with monkeypatch.context() as changed_manifest:
-            changed_manifest.setattr(store, "get_manifest", manifest_with_wrong_schema)
-            with pytest.raises(
-                bridge.P20NormativeChoiceError,
-                match="outer_v1_schema_mismatch",
-            ):
-                bridge.replay_normative_run_disposition(
-                    store=store,
-                    owner=owner,
-                    disposition_ref=outer_ref,
-                    compiled_run_ref=source_ref,
-                )
+        wrong_ref = store.put_json(
+            canon.from_canonical_bytes(raw),
+            artifacts.PutOptions(
+                kind=name,
+                media_type="application/json",
+                schema=wrong_schema,
+                canon=artifacts.CanonInfo.from_spec(bridge._NORMATIVE_OUTER_V1_CANON),
+            ),
+            canon_spec=bridge._NORMATIVE_OUTER_V1_CANON,
+            return_selected_profile=True,
+        )
+        with pytest.raises(
+            bridge.P20NormativeChoiceError,
+            match="outer_v1_schema_mismatch",
+        ):
+            bridge.replay_normative_run_disposition(
+                store=store,
+                owner=owner,
+                disposition_ref=wrong_ref,
+                compiled_run_ref=source_ref,
+            )
 
 
 @pytest.mark.parametrize("sidecar_ref", [None, "sha256:" + "f" * 64])
@@ -569,7 +691,7 @@ def test_every_current_job_reader_replays_persisted_authority(station, monkeypat
     assert result.persisted_artifact_ref is not None
     assert result.authorization_status == "authorized"
     record = ControlJobRecord(
-        job_id="fixture:current-job",
+        job_id="fixture:key",
         kind="natural_language_run",
         state="completed",
         run_id="fixture:current-run",
@@ -629,7 +751,10 @@ def test_every_current_job_reader_replays_persisted_authority(station, monkeypat
 
 def test_data_only_leaf_growth_preserves_complete_source_identity_sets(station):
     """Two fixture router nodes reuse real generated candidate data; no promotion is claimed."""
-    from polisyos.runtime.quality.recursive_generation_cycle import RecursiveGenerationCycleRun
+    from polisyos.runtime.quality.recursive_generation_cycle import (
+        RecursiveGenerationCycleRun,
+        _blocked_parent_terminal,
+    )
 
     service, compiled, _ = station
     original = compiled.recursive_run
@@ -641,6 +766,7 @@ def test_data_only_leaf_growth_preserves_complete_source_identity_sets(station):
         parent_child_edges=[(root_ref, child) for child in children],
         rule_version_ref=original.recursive_graph.rule_version_ref,
     )
+    root_terminal = _blocked_parent_terminal("observed_coupling_evidence_missing")
     payload = gy_artifact_self_identity_projection(original)
     payload.update(
         recursive_graph=graph.model_dump(mode="json"),
@@ -659,6 +785,7 @@ def test_data_only_leaf_growth_preserves_complete_source_identity_sets(station):
                 "node_ref": root_ref,
                 "cycle_run": None,
                 "child_refs": list(children),
+                "terminal": root_terminal.model_dump(mode="json"),
             },
             *[
                 {
@@ -670,6 +797,7 @@ def test_data_only_leaf_growth_preserves_complete_source_identity_sets(station):
                 for child in children
             ],
         ],
+        terminal=root_terminal.model_dump(mode="json"),
     )
     recursive = RecursiveGenerationCycleRun.model_validate(
         {**payload, "content_hash": gy_content_hash(payload)}
@@ -836,6 +964,7 @@ def test_s8_rejects_post_v1_field_from_raw_persisted_n6_bytes(tmp_path):
     from polisyos.runtime.quality.generation_cycle import (
         GENERATION_CYCLE_SCHEMA_VERSION,
         GenerationCycleRun,
+        currentness_for_generation_cycle_run,
         validate_generation_cycle_run,
         validate_generation_cycle_run_history,
     )
@@ -846,6 +975,14 @@ def test_s8_rejects_post_v1_field_from_raw_persisted_n6_bytes(tmp_path):
     store = artifacts.FileSystemCAS(tmp_path / "cas")
     payload = historical_generation_cycle_v1()["generation_cycle_run"]
     schema_version = payload["schema_version"]
+    currentness = currentness_for_generation_cycle_run(payload)
+    assert currentness.status == "not_established"
+    assert currentness.reason_code == "historical_deployment_identity_not_recorded"
+    assert currentness.census_verdict == "UNRUN"
+    strict_issues = validate_generation_cycle_run(payload)
+    assert len(strict_issues) == 1
+    assert strict_issues[0]["code"] == "strangle_receipt_currentness_not_established"
+    assert strict_issues[0]["reason"] == "historical_deployment_identity_not_recorded"
     put_options = artifacts.PutOptions(
         kind=s8.NORMATIVE_GENERATION_SOURCE_KIND,
         media_type="application/json",
@@ -853,6 +990,7 @@ def test_s8_rejects_post_v1_field_from_raw_persisted_n6_bytes(tmp_path):
             name=s8.NORMATIVE_GENERATION_SOURCE_KIND,
             version=schema_version,
         ),
+        canon=artifacts.CanonInfo.from_spec(canon.CanonSpec(forbid_floats=False)),
     )
     valid_ref = str(
         store.put_json(
@@ -875,16 +1013,19 @@ def test_s8_rejects_post_v1_field_from_raw_persisted_n6_bytes(tmp_path):
     canonical_raw = canon.to_canonical_bytes(payload, canon.CanonSpec(forbid_floats=False))
     assert store.get_bytes(valid_ref) == canonical_raw
     assert validate_generation_cycle_run_history(payload) == ()
-    assert "strangle_receipt_currentness_not_established" in {
-        str(issue.get("code"))
-        for issue in validate_generation_cycle_run(GenerationCycleRun.model_validate(payload))
-    }
+    assert GenerationCycleRun.model_validate(payload).schema_version == schema_version
 
-    noncanonical_ref = str(store.put_bytes(canonical_raw + b" \n", put_options).artifact_id)
+    noncanonical_ref = str(
+        store.put_bytes(
+            canonical_raw + b" \n",
+            put_options,
+            return_selected_profile=True,
+        ).artifact_id
+    )
     assert canon.from_canonical_bytes(store.get_bytes(noncanonical_ref)) == payload
     with pytest.raises(
         s8.P20NormativeChoiceError,
-        match="p20_normative_generation_history_invalid",
+        match="p20_value_schedule_ref_unresolvable",
     ):
         owner._read(
             noncanonical_ref,
@@ -1052,7 +1193,7 @@ def test_historical_v1_leaf_replays_without_a_live_source_checkout(tmp_path, mon
     )
 
 
-def test_outer_v1_wire_reader_checks_exact_bytes_and_manifest_profile(tmp_path, monkeypatch):
+def test_outer_v1_wire_reader_checks_exact_bytes_and_manifest_profile(tmp_path):
     """The direct outer-v1 owner accepts canonical history and rejects wire/profile drift."""
     store, _owner, _leaf, outer, payload, outer_ref, _leaf_ref = (
         _persist_direct_historical_outer_fixture(tmp_path)
@@ -1064,36 +1205,38 @@ def test_outer_v1_wire_reader_checks_exact_bytes_and_manifest_profile(tmp_path, 
             name=bridge.NORMATIVE_RUN_DISPOSITION_KIND,
             version=bridge.NORMATIVE_RUN_DISPOSITION_V1_SCHEMA,
         ),
+        canon=artifacts.CanonInfo.from_spec(bridge._NORMATIVE_OUTER_V1_CANON),
     )
     recorded = bridge._read_normative_run_disposition_v1(store, outer_ref)
     assert bridge._normative_run_disposition_v1_payload(recorded) == payload
     assert recorded.authorization_status == outer.authorization_status == "blocked"
     raw = store.get_bytes(artifacts.ArtifactID.model_validate(outer_ref))
 
-    same_value_ref = str(store.put_bytes(raw + b" \n", options).artifact_id)
+    same_value_ref = store.put_bytes(raw + b" \n", options, return_selected_profile=True)
     assert canon.from_canonical_bytes(store.get_bytes(same_value_ref)) == payload
     with pytest.raises(
         bridge.P20NormativeChoiceError,
-        match="outer_v1_bytes_mismatch",
+        match="outer_v1_invalid",
     ):
         bridge._read_normative_run_disposition_v1(store, same_value_ref)
 
-    original_get_manifest = store.get_manifest
     wrong_schema = artifacts.SchemaInfo(
         name=bridge.NORMATIVE_RUN_DISPOSITION_KIND,
         version="policyos.normative_generation_composition.v0",
     )
-
-    def manifest_with_wrong_schema(artifact_id):
-        manifest = original_get_manifest(artifact_id)
-        if str(artifact_id) == outer_ref:
-            return manifest.model_copy(update={"artifact_schema": wrong_schema})
-        return manifest
-
-    with monkeypatch.context() as changed_manifest:
-        changed_manifest.setattr(store, "get_manifest", manifest_with_wrong_schema)
-        with pytest.raises(
-            bridge.P20NormativeChoiceError,
-            match="outer_v1_schema_mismatch",
-        ):
-            bridge._read_normative_run_disposition_v1(store, outer_ref)
+    wrong_schema_ref = store.put_json(
+        payload,
+        artifacts.PutOptions(
+            kind=bridge.NORMATIVE_RUN_DISPOSITION_KIND,
+            media_type="application/json",
+            schema=wrong_schema,
+            canon=artifacts.CanonInfo.from_spec(bridge._NORMATIVE_OUTER_V1_CANON),
+        ),
+        canon_spec=bridge._NORMATIVE_OUTER_V1_CANON,
+        return_selected_profile=True,
+    )
+    with pytest.raises(
+        bridge.P20NormativeChoiceError,
+        match="outer_v1_schema_mismatch",
+    ):
+        bridge._read_normative_run_disposition_v1(store, wrong_schema_ref)

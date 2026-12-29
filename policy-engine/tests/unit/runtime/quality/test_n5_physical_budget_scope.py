@@ -557,8 +557,10 @@ async def test_recursive_parent_refuses_unbound_physical_scope_before_native_n5(
             generated.surrogate_rankings[0].voi_estimate = 0.0
             return generated
 
+    make_leaf = _lane0_cycle_controller_factory(FileSystemCAS(tmp_path / "lane0-candidate-cas"))
+
     def leaf_factory(node_ref, problem):
-        controller = _lane0_cycle_controller_factory(node_ref, problem)
+        controller = make_leaf(node_ref, problem)
         controller._generation_port = StopAfterOneCandidate()
         return controller
 

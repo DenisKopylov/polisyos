@@ -215,6 +215,7 @@ def test_current_outcome_selection_ignores_non_outcome_raw_and_parquet_only(
     from polisyos.runtime.quality.acquisition_world_growth import (
         AcquisitionWorldGrowthBridge,
         AcquisitionWorldGrowthConfig,
+        AcquisitionWorldGrowthNoGrowthReceipt,
         AcquisitionWorldGrowthReceipt,
         AcquisitionWorldGrowthRoute,
     )
@@ -317,6 +318,52 @@ def test_current_outcome_selection_ignores_non_outcome_raw_and_parquet_only(
     assert sink._verified_current_action_outcome_ref(
         executing, executing_head.receipt_ref, refs
     ) == (growth_ref)
+
+    # A repeat observation carries the qualified payload identity today. The
+    # older spelling is valid only under the same qualified manifest and phase.
+    membership = (
+        {
+            "epoch_id": selection.epoch_id,
+            "passport_id": growth.passport_id,
+            "epoch_activation_state": "active",
+            "admitted_observation_count": growth.admitted_observation_delta,
+        },
+    )
+    repeat = AcquisitionWorldGrowthNoGrowthReceipt.model_validate(
+        {
+            "selection": selection,
+            "growth_receipt_ref": growth_ref,
+            "attempt_ref": raw_ref,
+            "binding_id": growth.binding_id,
+            "passport_id": growth.passport_id,
+            "observed_admitted_observation_count": growth.admitted_observation_delta,
+            "live_evidence_refs": growth.live_evidence_refs,
+            "before": membership,
+            "after": membership,
+            "action_phase_ref": executing_head.receipt_ref,
+        }
+    )
+    for spelling in (repeat.schema_version, "AcquisitionWorldGrowthNoGrowthReceipt@1.1"):
+        repeat_ref = bridge._persist(
+            closure,
+            {**repeat.model_dump(mode="json"), "schema_version": spelling},
+            repeat.ARTIFACT_KIND,
+            repeat.ARTIFACT_SCHEMA_NAME,
+            "admission_no_growth",
+        )
+        repeat_refs = (raw_ref, repeat_ref, executing_head.receipt_ref)
+        assert (
+            sink._verified_current_action_outcome_ref(
+                executing, executing_head.receipt_ref, repeat_refs
+            )
+            == repeat_ref
+        )
+        with pytest.raises(
+            ValueError, match="acquisition_action_owner_outcome_missing_or_ambiguous"
+        ):
+            sink._verified_current_action_outcome_ref(
+                executing, executing_head.receipt_ref, (*repeat_refs, growth_ref)
+            )
 
     # A stable wrong-schema view is not rescued by matching bytes or an event.
     growth_id = ArtifactID.model_validate(growth_ref)

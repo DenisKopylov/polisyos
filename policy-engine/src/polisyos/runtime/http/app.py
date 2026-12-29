@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import tempfile
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -257,9 +258,10 @@ def create_runtime_api_app(
         decision_segments = index_decision_segment_bindings(decision_segment_bindings)
     except ValueError as exc:
         raise RuntimeBootstrapError("Invalid segmented decision selection") from exc
-    normalized_cas_root = Path(cas_root)
+    # Bind relative roots now while preserving caller path components for owner checks.
+    normalized_cas_root = Path(cas_root).absolute()
     normalized_core_runs_root = (
-        Path(core_runs_root)
+        Path(core_runs_root).absolute()
         if core_runs_root is not None
         else _default_core_runs_root(normalized_cas_root)
     )
@@ -1013,9 +1015,19 @@ def _record_runtime_api_metric(
 
 
 def export_runtime_openapi_schema(*, app: Any | None = None) -> dict[str, Any]:
-    """Return the runtime API OpenAPI document from the supplied or freshly built app."""
-    runtime_app = app or create_runtime_api_app()
-    return cast("dict[str, Any]", runtime_app.openapi())
+    """Return the runtime API OpenAPI document from an app or isolated build."""
+    if app is not None:
+        return cast("dict[str, Any]", app.openapi())
+
+    # Building the runtime container provisions durable accounting state. A
+    # schema-only export must keep that state inside a disposable owner.
+    with tempfile.TemporaryDirectory(prefix="policyos-openapi-") as temp_root:
+        root = Path(temp_root)
+        runtime_app = create_runtime_api_app(
+            cas_root=root / "cas",
+            core_runs_root=root / "runs",
+        )
+        return cast("dict[str, Any]", runtime_app.openapi())
 
 
 __all__ = ["create_runtime_api_app", "export_runtime_openapi_schema"]

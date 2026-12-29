@@ -180,6 +180,36 @@ def test_phase2_attempt_population_and_crash_are_not_an_empty_success(
     assert checker.validate(tmp_path)["status"] == "fail"
 
 
+@pytest.mark.parametrize("change", ["component", "scenario", "missing", "no_payload"])
+def test_phase2_incomplete_collection_keeps_previous_family_bytes(tmp_path, monkeypatch, change):
+    """A collection crash must not replace even the first successful projection."""
+    payloads = _validator_only_population()
+    _install_validator_scope(monkeypatch, tmp_path, payloads)
+    before = {path: (tmp_path / path).read_bytes() for path in checker.OUTPUTS}
+    playbook = payloads[checker.PLAYBOOK_PROOF_PATH]
+    playbook["proofs"] = [{"changed": True}]
+    collection = playbook["family_collection"]
+    if change == "component":
+        error = {
+            "code": "phase2_component_crashed",
+            "message": "phase2_return_caller_source_changed",
+        }
+        collection["component_errors"].append(error)
+        payloads[checker.FOUNDRY_PROOF_PATH]["measurement"] = {"status": "fail", "issues": [error]}
+    elif change == "scenario":
+        collection["scenario_attempts"][0].update(
+            status="crashed", error={"code": "phase2_scenario_crashed"}
+        )
+    elif change == "missing":
+        del payloads[checker.FOUNDRY_PROOF_PATH]
+    else:
+        payloads[checker.FOUNDRY_PROOF_PATH] = None
+    report = checker.validate(tmp_path, write=True)
+    assert report["status"] == "fail"
+    assert report["written_artifacts"] == []
+    assert {path: (tmp_path / path).read_bytes() for path in checker.OUTPUTS} == before
+
+
 def test_phase2_json_identity_diff_preserves_absence_null_and_empty_containers():
     variants = [
         {},

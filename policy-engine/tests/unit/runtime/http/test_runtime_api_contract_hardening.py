@@ -61,6 +61,65 @@ def test_openapi_contract_includes_examples_and_problem_payloads() -> None:
     assert violations == []
 
 
+def test_schema_export_uses_disposable_storage_outside_default_runtime_root(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.runtime.http import app as runtime_http
+
+    created: list[dict[str, Any]] = []
+    original_create = runtime_http.create_runtime_api_app
+
+    def capture_create(**kwargs: Any) -> Any:
+        created.append(kwargs)
+        return original_create(**kwargs)
+
+    monkeypatch.setattr(runtime_http, "create_runtime_api_app", capture_create)
+    monkeypatch.chdir(tmp_path)
+    schema = runtime_http.export_runtime_openapi_schema()
+
+    assert schema["openapi"]
+    assert len(created) == 1
+    cas_root = Path(created[0]["cas_root"])
+    core_runs_root = Path(created[0]["core_runs_root"])
+    assert cas_root.is_absolute()
+    assert core_runs_root.is_absolute()
+    assert cas_root.parent == core_runs_root.parent
+    assert not cas_root.parent.exists()
+    assert not (tmp_path / ".polisyos").exists()
+
+
+def test_runtime_app_binds_relative_roots_before_working_directory_changes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.runtime.http.app import create_runtime_api_app
+
+    original_root = tmp_path / "original"
+    later_root = tmp_path / "later"
+    original_root.mkdir()
+    later_root.mkdir()
+    symlink_target = tmp_path / "target" / "nested"
+    symlink_target.mkdir(parents=True)
+    (original_root / "linked").symlink_to(symlink_target, target_is_directory=True)
+    monkeypatch.chdir(original_root)
+    runtime_app = create_runtime_api_app(
+        cas_root=Path("cas"), core_runs_root=Path("linked/../runs")
+    )
+
+    expected_core_runs_root = original_root / "linked/../runs"
+    container = runtime_app.state.runtime_container
+    assert container.config.cas_root == original_root / "cas"
+    assert container.config.core_runs_root == expected_core_runs_root
+    assert (expected_core_runs_root / ".runtime").is_dir()
+    assert (tmp_path / "target" / "runs" / ".runtime").is_dir()
+    assert not (original_root / "runs").exists()
+
+    monkeypatch.chdir(later_root)
+    assert runtime_app.openapi()["openapi"]
+    assert not (later_root / "runs").exists()
+
+
 def test_runtime_api_problem_keeps_nested_diagnostics_separate_from_envelope() -> None:
     """The runtime model, OpenAPI schema, and emitter agree on nested JSON keys."""
 
@@ -633,15 +692,24 @@ def test_model_dispatched_success_examples_match_schema_and_reject_field_drift(
         for _name, value in example_items:
             encoded = json.dumps(value, ensure_ascii=False, allow_nan=False)
             accepted = adapters[operation_id].validate_json(encoded, strict=True)
-            assert accepted.model_dump(mode="json", exclude_unset=True) == value, (
+            projected = (
+                [item.model_dump(mode="json", exclude_unset=True) for item in accepted]
+                if isinstance(accepted, list)
+                else accepted.model_dump(mode="json", exclude_unset=True)
+            )
+            assert projected == value, (
                 operation_id,
                 _name,
             )
 
         example_name, example_value = example_items[0]
-        assert isinstance(example_value, dict)
+        assert isinstance(example_value, (dict, list))
         corrupted_value = deepcopy(example_value)
-        corrupted_value.pop(drift_field)
+        if isinstance(corrupted_value, list):
+            assert corrupted_value and all(isinstance(item, dict) for item in corrupted_value)
+            corrupted_value[0].pop(drift_field)
+        else:
+            corrupted_value.pop(drift_field)
         with pytest.raises(ValidationError):
             adapters[operation_id].validate_json(
                 json.dumps(corrupted_value, ensure_ascii=False, allow_nan=False), strict=True
@@ -1192,13 +1260,13 @@ def test_checked_in_openapi_design_problem_schema_preserves_v1_v2_and_admits_v3(
     )
     openapi_uri = "https://policyos.example/runtime-api/openapi.json"
 
-    def _validator(snapshot: dict[str, Any]) -> Draft202012Validator:
+    def _validator(snapshot: dict[str, Any], schema_name: str) -> Draft202012Validator:
         registry = Registry().with_resource(
             openapi_uri,
             Resource.from_contents(snapshot, default_specification=DRAFT202012),
         )
         return Draft202012Validator(
-            {"$ref": f"{openapi_uri}#/components/schemas/DesignProblem"},
+            {"$ref": f"{openapi_uri}#/components/schemas/{schema_name}"},
             registry=registry,
         )
 
@@ -1270,7 +1338,9 @@ def test_checked_in_openapi_design_problem_schema_preserves_v1_v2_and_admits_v3(
             },
         }
     ).model_dump(mode="json")
-    validator = _validator(openapi)
+    input_validator = _validator(openapi, "DesignProblem-Input")
+    output_validator = _validator(openapi, "DesignProblem-Output")
+    validators = (input_validator, output_validator)
 
     for schema_version in (
         "policyos.runtime.design_problem.v1",
@@ -1280,7 +1350,8 @@ def test_checked_in_openapi_design_problem_schema_preserves_v1_v2_and_admits_v3(
             **problem,
             "schema_version": schema_version,
         }
-        assert validator.is_valid(legacy_payload), schema_version
+        for validator in validators:
+            assert validator.is_valid(legacy_payload), schema_version
 
         dotted_legacy_payload = {
             **legacy_payload,
@@ -1289,7 +1360,8 @@ def test_checked_in_openapi_design_problem_schema_preserves_v1_v2_and_admits_v3(
                 "target_variable": "government.balance",
             },
         }
-        assert not validator.is_valid(dotted_legacy_payload), schema_version
+        for validator in validators:
+            assert not validator.is_valid(dotted_legacy_payload), schema_version
 
     v3_payload = {
         **problem,
@@ -1299,13 +1371,17 @@ def test_checked_in_openapi_design_problem_schema_preserves_v1_v2_and_admits_v3(
             "target_variable": "government.balance",
         },
     }
-    assert validator.is_valid(v3_payload)
+    serialized_v3 = DesignProblem.model_validate(v3_payload, strict=True).model_dump(mode="json")
+    assert serialized_v3 == v3_payload
+    for validator in validators:
+        assert validator.is_valid(serialized_v3)
 
-    without_v3_outcome_arm = deepcopy(openapi)
-    without_v3_outcome_arm["components"]["schemas"]["DesignProblem"]["properties"][
-        "outcome_of_interest"
-    ]["anyOf"] = [{"$ref": "#/components/schemas/OutcomeOfInterest"}]
-    assert not _validator(without_v3_outcome_arm).is_valid(v3_payload)
+    for schema_name in ("DesignProblem-Input", "DesignProblem-Output"):
+        without_v3_outcome_arm = deepcopy(openapi)
+        without_v3_outcome_arm["components"]["schemas"][schema_name]["properties"][
+            "outcome_of_interest"
+        ]["anyOf"] = [{"$ref": "#/components/schemas/OutcomeOfInterest"}]
+        assert not _validator(without_v3_outcome_arm, schema_name).is_valid(serialized_v3)
 
 
 def test_epoch_validity_batch_success_example_matches_its_wire_contract() -> None:
@@ -1573,6 +1649,7 @@ def _assert_ds15_acquisition_openapi_contract(schema: dict[str, object]) -> None
     assert set(version["enum"]) == {
         "AcquisitionRouteProjection@1.1",
         "AcquisitionRouteProjection@1.2",
+        "AcquisitionRouteProjection@1.3",
     }
     model_schema = AcquisitionRouteProjection.model_json_schema(mode="serialization")
     assert projection["oneOf"] == model_schema["oneOf"]
@@ -1582,13 +1659,18 @@ def _assert_ds15_acquisition_openapi_contract(schema: dict[str, object]) -> None
     } == {
         "AcquisitionRouteProjection@1.1": {"enum": [None, "costed_actionable"]},
         "AcquisitionRouteProjection@1.2": {"const": "paid_input_admission_only"},
+        "AcquisitionRouteProjection@1.3": {"enum": [None, "costed_actionable"]},
     }
     assert {
         branch["properties"]["schema_version"]["const"]: branch["properties"][
             "prior_paid_input_admission"
         ]["type"]
         for branch in projection["oneOf"]
-    } == {"AcquisitionRouteProjection@1.1": "null", "AcquisitionRouteProjection@1.2": "object"}
+    } == {
+        "AcquisitionRouteProjection@1.1": "null",
+        "AcquisitionRouteProjection@1.2": "object",
+        "AcquisitionRouteProjection@1.3": "null",
+    }
     model_properties = model_schema["properties"]
     assert (
         projection["properties"]["world_growth"]["enum"] == model_properties["world_growth"]["enum"]

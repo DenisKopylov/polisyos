@@ -92,6 +92,7 @@ def _surface_readbacks(
                     "json": {
                         "genre": "postanova_kmu",
                         "jurisdiction": "ua",
+                        "language": "uk",
                         "trust_view": True,
                     }
                 },

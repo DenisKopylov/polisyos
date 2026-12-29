@@ -729,7 +729,7 @@ def _validate_direct_method_execution_selection_artifacts(
         ref: ArtifactRef,
         *,
         kind: str,
-        schema: SchemaInfo | None,
+        schema: SchemaInfo | tuple[SchemaInfo, ...] | None,
     ) -> CoreJsonManifestBoundedRead:
         ref = _require_full_profile_ref(
             ref,
@@ -745,7 +745,7 @@ def _validate_direct_method_execution_selection_artifacts(
             not _same_selected_artifact_ref(bounded.effective_ref, ref)
             or manifest.kind != kind
             or manifest.media_type != "application/json"
-            or manifest.artifact_schema != schema
+            or manifest.artifact_schema not in (schema if isinstance(schema, tuple) else (schema,))
         ):
             raise ValueError("direct_method_execution_manifest_contract_mismatch")
         return bounded
@@ -1051,30 +1051,28 @@ def _validate_direct_method_execution_selection_artifacts(
                 )
             )
         if selection.hte.kind == "interval_estimate":
-            hte_manifest_specs.extend(
-                (
-                    (
-                        selection.hte_result_ref,
-                        "ir.hte_result",
-                        "ir.hte_result",
-                        "1.0",
-                    ),
-                    (
-                        selection.inference_basis_ref,
-                        "ir.ate_inference_basis",
-                        "polisyos.ir.ATEInferenceBasis",
-                        "1.0",
-                    ),
-                )
-            )
-        if selection.inference_basis_ref is not None and selection.hte.kind == "point_estimate":
             hte_manifest_specs.append(
                 (
-                    selection.inference_basis_ref,
-                    "ir.ate_inference_basis",
-                    "polisyos.ir.ATEInferenceBasis",
+                    selection.hte_result_ref,
+                    "ir.hte_result",
+                    "ir.hte_result",
                     "1.0",
                 )
+            )
+        if selection.hte.kind == "interval_estimate" or (
+            selection.hte.kind == "point_estimate" and selection.inference_basis_ref is not None
+        ):
+            from polisyos.ir.analytics import ATEInferenceBasisRef
+
+            if selection.inference_basis_ref is None:
+                raise ValueError("direct_method_execution_hte_manifest_ref_missing")
+            read_manifest(
+                selection.inference_basis_ref,
+                kind="ir.ate_inference_basis",
+                schema=tuple(
+                    SchemaInfo(name=ATEInferenceBasisRef.ARTIFACT_SCHEMA_NAME, version=version)
+                    for version in ATEInferenceBasisRef.READABLE_SCHEMA_VERSIONS
+                ),
             )
         if selection.hte.kind == "refusal":
             hte_manifest_specs.append(
@@ -4070,15 +4068,10 @@ class AcquisitionRouteLoopAuthoritySink:
             resolve_native_admission_deferral_outcome,
         )
 
+        no_growth_kind = AcquisitionWorldGrowthNoGrowthReceipt.ARTIFACT_KIND
         kinds = {
-            "runtime_quality.acquisition_world_growth_receipt": (
-                AcquisitionWorldGrowthReceipt,
-                AcquisitionWorldGrowthReceipt.ARTIFACT_SCHEMA_NAME,
-            ),
-            "runtime_quality.acquisition_world_growth_no_growth_receipt": (
-                AcquisitionWorldGrowthNoGrowthReceipt,
-                "polisyos.runtime.AcquisitionWorldGrowthNoGrowthReceipt",
-            ),
+            "runtime_quality.acquisition_world_growth_receipt": AcquisitionWorldGrowthReceipt,
+            no_growth_kind: AcquisitionWorldGrowthNoGrowthReceipt,
         }
         candidate_kind = "runtime_quality.acquisition_candidate_action_receipt"
         if candidate_receipt_ref is not None and (
@@ -4150,8 +4143,13 @@ class AcquisitionRouteLoopAuthoritySink:
                 )
                 matches.append(ref)
                 continue
-            expected = kinds[manifest.kind]
-            receipt_type, schema_name = expected
+            receipt_type = kinds[manifest.kind]
+            schema_name = receipt_type.ARTIFACT_SCHEMA_NAME
+            payload_versions = (
+                AcquisitionWorldGrowthNoGrowthReceipt.payload_schema_versions("1.1")
+                if receipt_type is AcquisitionWorldGrowthNoGrowthReceipt
+                else (f"{schema_name}@1.1",)
+            )
             payload = self._artifact_store.get_bytes(artifact_id)
             if "sha256:" + hashlib.sha256(payload).hexdigest() != ref:
                 raise ValueError("acquisition_action_owner_receipt_hash_mismatch")
@@ -4169,7 +4167,7 @@ class AcquisitionRouteLoopAuthoritySink:
                 schema is None
                 or schema.name != schema_name
                 or schema.version != "1.1"
-                or receipt.schema_version != f"{schema_name.rsplit('.', 1)[-1]}@1.1"
+                or receipt.schema_version not in payload_versions
                 or manifest.producer is None
                 or manifest.producer.component != "polisyos.runtime.acquisition_world_growth"
                 or manifest.media_type != "application/json"

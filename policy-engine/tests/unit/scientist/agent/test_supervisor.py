@@ -253,6 +253,7 @@ async def test_supervisor_fail_fast_cancels_pending_workers() -> None:
     assert [item.task_id for item in result.worker_results] == ["task-fail"]
     assert result.worker_results[0].success is False
     assert result.worker_results[0].error == "boom"
+    assert result.skipped_task_ids == ["task-slow-1", "task-slow-2"]
     assert any("task-fail" in warning for warning in result.warnings)
 
 
@@ -512,3 +513,333 @@ async def test_worker_cancellation_does_not_renew_the_shared_allowance() -> None
     )
     assert result.error_type == "worker_skipped"
     assert attempts == ["started"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", list(SupervisorSynthesisMode))
+@pytest.mark.parametrize("ids", [("a", "a", "a__2"), ("a", "a__2", "a")])
+async def test_duplicate_worker_ids_refused_before_invocation_or_reservation(mode, ids) -> None:
+    calls = []
+
+    async def handler(task: WorkerTaskEnvelope) -> str:
+        calls.append(task.task_id)
+        return task.objective
+
+    supervisor = ScientistSupervisorAgent(
+        build_worker_tool_registry({"probe": handler}),
+        config=ScientistSupervisorConfig(max_total_budget_usd=Decimal("1")),
+        share_worker_budget=True,
+    )
+    before = supervisor.reservation_snapshot()
+    assert before is not None
+    tasks = [
+        WorkerTaskEnvelope(
+            task_id=name,
+            worker_name="probe",
+            objective=str(i),
+            budget_hints=WorkerBudgetHints(max_cost_usd=Decimal("0.01")),
+        )
+        for i, name in enumerate(ids)
+    ]
+    with pytest.raises(ValueError, match="duplicate_worker_task_id"):
+        await supervisor.run(tasks, objective="Check disputed sources", mode=mode)
+    assert not calls
+    assert supervisor.reservation_snapshot() == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "relations",
+    [
+        {"depends_on_task_ids": ["a"]},
+        {"metadata": {"depends_on": "a"}},
+        {"metadata": {"depends_on": ["a"], "depends_on_task_ids": ["b"]}},
+    ],
+)
+async def test_self_dependency_is_preserved_for_cycle_refusal(relations) -> None:
+    called = []
+
+    async def handler(task: WorkerTaskEnvelope) -> str:
+        called.append(task.task_id)
+        return task.objective
+
+    supervisor = ScientistSupervisorAgent(build_worker_tool_registry({"probe": handler}))
+    result = await supervisor.run(
+        [
+            WorkerTaskEnvelope(task_id="a", worker_name="probe", objective="Budget", **relations),
+            WorkerTaskEnvelope(task_id="b", worker_name="probe", objective="Law"),
+        ],
+        objective="Check cost and authority",
+    )
+    assert not called
+    assert result.status == "fail"
+    assert [row.task_id for row in result.worker_results] == ["a", "b"]
+    assert all(row.error_type == "worker_dag_cycle" for row in result.worker_results)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("custom_registry", [False, True])
+@pytest.mark.parametrize("changed", ["task_id", "worker_name", "section_id", "vote_group_id"])
+async def test_foreign_worker_output_cannot_unlock_dependents(changed, custom_registry) -> None:
+    calls = []
+
+    async def handler(task: WorkerTaskEnvelope) -> WorkerTaskResult:
+        calls.append(task.task_id)
+        result = WorkerTaskResult(
+            task_id=task.task_id, worker_name=task.worker_name, output_text="foreign conclusion"
+        )
+        return result.model_copy(update={changed: "foreign"})
+
+    class ExternalRegistry:
+        async def aexecute(self, _name, args):
+            result = await handler(WorkerTaskEnvelope.model_validate(args["envelope"]))
+            return SimpleNamespace(error=None, result=result.model_dump(mode="json"), duration_ms=1)
+
+    registry = (
+        ExternalRegistry() if custom_registry else build_worker_tool_registry({"probe": handler})
+    )
+    supervisor = ScientistSupervisorAgent(registry)
+    result = await supervisor.run(
+        [
+            WorkerTaskEnvelope(
+                task_id="a",
+                worker_name="probe",
+                objective="Input",
+                section_id="finance",
+                vote_group_id="one",
+            ),
+            WorkerTaskEnvelope(
+                task_id="a__2",
+                worker_name="probe",
+                objective="Use input",
+                depends_on_task_ids=["a"],
+            ),
+        ],
+        objective="Check result binding",
+    )
+    assert calls == ["a"]
+    assert result.status == "fail"
+    assert not result.winner_task_ids
+    assert "foreign conclusion" not in result.synthesized_text
+    first, child = result.worker_results
+    assert first.task_id == "a" and not first.success
+    assert child.task_id == "a__2" and child.error_type == "worker_dependency_failed"
+
+
+@pytest.mark.asyncio
+async def test_worker_cap_refusal_cannot_look_like_an_execution_failure() -> None:
+    async def handler(task: WorkerTaskEnvelope) -> WorkerTaskResult:
+        return WorkerTaskResult(
+            task_id=task.task_id,
+            worker_name=task.worker_name,
+            success=False,
+            error_type="invalid_worker_output",
+            error="bad value",
+        )
+
+    supervisor = ScientistSupervisorAgent(
+        build_worker_tool_registry({"probe": handler}),
+        config=ScientistSupervisorConfig(max_total_workers=1),
+    )
+    result = await supervisor.run(
+        [
+            WorkerTaskEnvelope(task_id=name, worker_name="probe", objective="Check")
+            for name in ("a", "a__2")
+        ],
+        run_id="audit",
+        objective="Separate rejected output and omitted task",
+    )
+    assert result.status == "fail"
+    assert result.skipped_task_ids == ["a__2"]
+    activities = result.provenance["activity"]
+    assert "activity:error:audit:a" in activities
+    assert "activity:node:audit:a" not in activities
+    assert "activity:error:audit:a__2" not in activities
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [False, True])
+async def test_replica_expansion_preserves_declared_prerequisites(failure) -> None:
+    calls = []
+    identifier = "s" * 128
+
+    async def work(task: WorkerTaskEnvelope) -> WorkerTaskResult:
+        calls.append(task.objective)
+        failed = (
+            failure and task.objective == "first" and task.metadata["self_moa_replica_index"] == 1
+        )
+        return WorkerTaskResult(
+            task_id=task.task_id,
+            worker_name=task.worker_name,
+            success=not failed,
+            error="failed" if failed else None,
+            output_text=task.objective,
+        )
+
+    result = await ScientistSupervisorAgent(build_worker_tool_registry({"probe": work})).run(
+        [
+            WorkerTaskEnvelope(
+                task_id="after",
+                worker_name="probe",
+                objective="next",
+                metadata={"depends_on": identifier},
+            ),
+            WorkerTaskEnvelope(task_id=identifier, worker_name="probe", objective="first"),
+        ],
+        objective="Ordering",
+        mode=SupervisorSynthesisMode.SELF_MOA,
+        self_moa_replicas=2,
+    )
+    assert calls == ["first", "first"] + ([] if failure else ["next", "next"])
+    assert len({r.task_id for r in result.worker_results}) == 4
+    assert {r.metadata["self_moa_parent_task_id"] for r in result.worker_results} == {
+        "after",
+        identifier,
+    }
+    assert not result.skipped_task_ids
+    if failure:
+        assert result.status == "partial"
+        assert all(r.error_type == "worker_dependency_failed" for r in result.worker_results[:2])
+    else:
+        assert result.status == "ok"
+
+
+@pytest.mark.asyncio
+async def test_expansion_cannot_invent_a_missing_prerequisite() -> None:
+    supervisor = ScientistSupervisorAgent(build_worker_tool_registry({}))
+    with pytest.raises(ValueError, match="undeclared_worker_replica_dependency"):
+        await supervisor.run(
+            [
+                WorkerTaskEnvelope(task_id="a", worker_name="probe", objective="Input"),
+                WorkerTaskEnvelope(
+                    task_id="b",
+                    worker_name="probe",
+                    objective="Next",
+                    depends_on_task_ids=["a__replica_0"],
+                ),
+            ],
+            objective="Reject ambiguous dependency",
+            mode=SupervisorSynthesisMode.SELF_MOA,
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("direct", [True, False])
+async def test_malformed_dependencies_do_not_hold_shared_funds(direct) -> None:
+    task = WorkerTaskEnvelope(
+        task_id="a",
+        worker_name="probe",
+        objective="Check",
+        budget_hints=WorkerBudgetHints(max_cost_usd=Decimal("0.1")),
+        metadata={"depends_on": {"id": "b"}},
+    )
+    supervisor = ScientistSupervisorAgent(
+        build_worker_tool_registry({}),
+        config=ScientistSupervisorConfig(max_total_budget_usd=Decimal("1")),
+        share_worker_budget=True,
+    )
+    before = supervisor.reservation_snapshot()
+    action = (
+        supervisor.delegate_worker(task)
+        if direct
+        else supervisor.run([task], objective="Malformed input")
+    )
+    with pytest.raises(ValueError, match="invalid_worker_dependencies"):
+        await action
+    assert supervisor.reservation_snapshot() == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("violation", ["sources", "schema", "status", "ok"])
+async def test_external_registry_answer_must_meet_the_same_worker_contract(violation) -> None:
+    calls = []
+
+    class Registry:
+        async def aexecute(self, _name, args):
+            task = WorkerTaskEnvelope.model_validate(args["envelope"])
+            calls.append(task.task_id)
+            row = WorkerTaskResult(
+                task_id=task.task_id,
+                worker_name=task.worker_name,
+                error="worker failed" if violation == "status" else None,
+                output_data={} if violation == "schema" else {"checked": True},
+                output_text=task.task_id,
+            )
+            return SimpleNamespace(error=None, result=row.model_dump(mode="json"), duration_ms=1)
+
+    result = await ScientistSupervisorAgent(Registry()).run(
+        [
+            WorkerTaskEnvelope(
+                task_id="a",
+                worker_name="probe",
+                objective="Check",
+                expected_output_schema={"type": "object", "required": ["checked"]},
+                source_policy=WorkerSourcePolicy(require_citations=violation == "sources"),
+            ),
+            WorkerTaskEnvelope(
+                task_id="b", worker_name="probe", objective="Use", depends_on_task_ids=["a"]
+            ),
+        ],
+        objective="Validate external output",
+    )
+    if violation == "ok":
+        assert calls == ["a", "b"] and result.status == "ok"
+    else:
+        assert calls == ["a"] and result.status == "fail"
+        assert not result.winner_task_ids
+        assert result.worker_results[-1].error_type == "worker_dependency_failed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("relation", ["a", "missing"])
+async def test_unrunnable_worker_never_consumes_a_shared_hold(relation) -> None:
+    supervisor = ScientistSupervisorAgent(
+        build_worker_tool_registry({}),
+        config=ScientistSupervisorConfig(max_total_budget_usd=Decimal("1")),
+        share_worker_budget=True,
+    )
+    task = WorkerTaskEnvelope(
+        task_id="a",
+        worker_name="probe",
+        objective="Unavailable",
+        depends_on_task_ids=[relation],
+        budget_hints=WorkerBudgetHints(max_cost_usd=Decimal("0.1")),
+    )
+    before = supervisor.reservation_snapshot()
+    assert not (await supervisor.delegate_worker(task)).success
+    assert (await supervisor.run([task], objective="Check")).status == "fail"
+    assert supervisor.reservation_snapshot() == before
+
+
+@pytest.mark.asyncio
+async def test_denied_parent_holds_no_funds_for_dependents_but_does_not_block_sibling() -> None:
+    calls = []
+
+    async def work(task: WorkerTaskEnvelope) -> WorkerTaskResult:
+        calls.append(task.task_id)
+        return WorkerTaskResult(
+            task_id=task.task_id, worker_name=task.worker_name, output_text="visible"
+        )
+
+    supervisor = ScientistSupervisorAgent(
+        build_worker_tool_registry({"probe": work}),
+        config=ScientistSupervisorConfig(max_total_budget_usd=Decimal("1")),
+        share_worker_budget=True,
+    )
+    tasks = [
+        WorkerTaskEnvelope(
+            task_id=tid,
+            worker_name="probe",
+            objective="Check",
+            depends_on_task_ids=parents,
+            budget_hints=WorkerBudgetHints(max_cost_usd=Decimal(cost)),
+        )
+        for tid, cost, parents in [("a", "2", []), ("b", "0.1", ["a"]), ("c", "0.4", [])]
+    ]
+    result = await supervisor.run(tasks, objective="Mixed")
+    assert calls == ["c"]
+    assert result.status == "partial"
+    assert result.skipped_task_ids == ["a"] and result.winner_task_ids == ["c"]
+    assert result.worker_results[0].error_type == "worker_dependency_failed"
+    snapshot = supervisor.reservation_snapshot()
+    assert snapshot is not None and Decimal(snapshot["reserved_usd"]) == Decimal("0.4")

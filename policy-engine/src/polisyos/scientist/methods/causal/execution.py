@@ -68,6 +68,15 @@ class BoundsEstimationRunner:
                 params = self._effective_params(resolved_task)
                 result = BoundsEngineMethod.pure_step(resolved_task.bounds_input, params)
                 bundle = BoundsBundle.model_validate(result["bounds_report"])
+                lower, upper = bundle.lower_bound, bundle.upper_bound
+                if (
+                    lower is None
+                    or upper is None
+                    or bundle.estimand_type != "ate"
+                    or not bundle.has_population_interval()
+                ):
+                    warnings.extend(bundle.warnings)
+                    raise ValueError("population_bounds_interval_unavailable")
                 certificate_payload = result.get("dual_certificate_payload")
                 bundle, bundle_inputs = hydrate_bounds_bundle_with_dual_certificate(
                     _ensure_ir_artifact_store(self.store),
@@ -76,16 +85,7 @@ class BoundsEstimationRunner:
                     inputs=list(base_inputs),
                 )
                 warnings.extend(bundle.warnings)
-                interval = None
-                width = None
-                if bundle.lower_bound is not None and bundle.upper_bound is not None:
-                    lower = _finite_or_none(bundle.lower_bound)
-                    upper = _finite_or_none(bundle.upper_bound)
-                    if lower is not None and upper is not None and upper >= lower:
-                        interval = (lower, upper)
-                        width = upper - lower
-                    else:
-                        warnings.append("non_finite_or_invalid_bounds_interval")
+                width = upper - lower
                 informative_threshold = _finite_threshold(params.get("informative_threshold", 0.5))
                 bounds_ref = persist_bounds_bundle(
                     _ensure_ir_artifact_store(self.store),
@@ -96,9 +96,9 @@ class BoundsEstimationRunner:
                     task_id=resolved_task.task_id,
                     family=family,
                     status="ok",
-                    interval=interval,
+                    interval=(lower, upper),
                     width=width,
-                    informative=bool(width is not None and width < informative_threshold),
+                    informative=width < informative_threshold,
                     warnings=warnings,
                     bounds_bundle_ref=bounds_ref,
                     metadata={

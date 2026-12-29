@@ -365,6 +365,15 @@ class CanonicalLoopRequest(BaseModel):
         """Return the existing real route request id."""
         return f"gy-loop-{self.catalog_mode}-{_slug(self.fixture_id)}"
 
+    def http_idempotency_key(self, body: Mapping[str, Any]) -> str:
+        """Bind retries to this declared loop request and its exact route body."""
+        intent = {
+            "request": self.model_dump(mode="json"),
+            "body": body,
+        }
+        digest = hashlib.sha256(serialize_loop_artifact(intent)).hexdigest()
+        return f"gy-loop-{digest}"
+
     def http_body(self, snapshot_ref: ArtifactRef, root_ref: ArtifactRef) -> dict[str, Any]:
         """Return the complete existing request body with its actual CAS input."""
         body: dict[str, Any] = {
@@ -391,6 +400,22 @@ def canonical_loop_requests() -> tuple[CanonicalLoopRequest, ...]:
             fixture_id="ua_msme_credit_worldbank_measurement",
             catalog_mode="production",
         ),
+    )
+
+
+def _post_durable_loop_run(
+    client: Any,
+    request: CanonicalLoopRequest,
+    body: Mapping[str, Any],
+) -> Any:
+    """Launch one GY operation through the durable production control route."""
+    return client.post(
+        "/api/v1/control/runs",
+        json=body,
+        headers={
+            "X-Request-ID": request.http_request_id(),
+            "Idempotency-Key": request.http_idempotency_key(body),
+        },
     )
 
 
@@ -4519,11 +4544,7 @@ def _run_durable_workspace_loop_observation(
             )
             try:
                 with TestClient(app) as client:
-                    launch_response = client.post(
-                        "/api/v1/control/runs",
-                        json=http_request,
-                        headers={"X-Request-ID": request.http_request_id()},
-                    )
+                    launch_response = _post_durable_loop_run(client, request, http_request)
                     if launch_response.status_code != 200:
                         raise RuntimeError(
                             "Production control route rejected GY loop run: "

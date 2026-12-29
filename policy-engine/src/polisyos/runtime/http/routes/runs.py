@@ -2595,40 +2595,44 @@ def _candidate_acquisition_history_projection(
                         observed_origin_source_ref = selected_origin
                     elif selected_origin.kind != "runtime.generation_source_handoff":
                         raise ValueError("acquisition_history_origin_source_kind_unsupported")
-                    elif compiled.generic_cycle_simulation_handoff is None:
-                        # The compiled handoff can wrap the ordinary root's
-                        # selected V5 candidate. The root leaf owns the ref.
-                        root = next(
-                            node
-                            for node in recursive_run.nodes
-                            if isinstance(node, RecursiveCycleNode)
-                            and node.node_ref == recursive_run.root_node_ref
-                            and node.design_problem_ref == compiled.design_problem_ref
-                        )
-                        root_cycle = root.cycle_run.cycles[-1] if root.cycle_run else None
-                        if root_cycle is not None:
-                            origin_ref = root_cycle.simulation.candidate_simulation_n4_source_ref
-                            input_ref = root_cycle.simulation.candidate_simulation_n5_input_ref
-                            if (origin_ref is None) != (input_ref is None):
-                                raise ValueError("acquisition_history_root_origin_incomplete")
-                            if origin_ref is not None and input_ref is not None:
-                                root_input, root_source = _resolve_n5_v5_source(
-                                    input_ref,
-                                    expected_run_id=source_run_id,
-                                    expected_job_id=source_job_id,
-                                    expected_tenant_id=tenant_id,
-                                    expected_cell_id=cell_id,
-                                )
-                                if (
-                                    artifact_ref_identity_key(root_input.n4_source_ref)
-                                    != artifact_ref_identity_key(origin_ref)
-                                    or root_source.candidate.candidate_id
-                                    != root_cycle.selected_candidate_ref
-                                    or root_source.candidate.atom.content_hash
-                                    != root_cycle.selected_candidate_content_hash
-                                ):
-                                    raise ValueError("acquisition_history_root_origin_mismatch")
-                                observed_origin_source_ref = origin_ref
+                if (
+                    observed_origin_source_ref is None
+                    and compiled.generic_cycle_simulation_handoff is None
+                ):
+                    # A configured V5 root can own the selected N4 input even
+                    # when the compiler emitted no separate recursive handoff.
+                    # Only the original paired, reopened root can supply evidence.
+                    root = next(
+                        node
+                        for node in recursive_run.nodes
+                        if isinstance(node, RecursiveCycleNode)
+                        and node.node_ref == recursive_run.root_node_ref
+                        and node.design_problem_ref == compiled.design_problem_ref
+                    )
+                    root_cycle = root.cycle_run.cycles[-1] if root.cycle_run else None
+                    if root_cycle is not None:
+                        origin_ref = root_cycle.simulation.candidate_simulation_n4_source_ref
+                        input_ref = root_cycle.simulation.candidate_simulation_n5_input_ref
+                        if (origin_ref is None) != (input_ref is None):
+                            raise ValueError("acquisition_history_root_origin_incomplete")
+                        if origin_ref is not None and input_ref is not None:
+                            root_input, root_source = _resolve_n5_v5_source(
+                                input_ref,
+                                expected_run_id=source_run_id,
+                                expected_job_id=source_job_id,
+                                expected_tenant_id=tenant_id,
+                                expected_cell_id=cell_id,
+                            )
+                            if (
+                                artifact_ref_identity_key(root_input.n4_source_ref)
+                                != artifact_ref_identity_key(origin_ref)
+                                or root_source.candidate.candidate_id
+                                != root_cycle.selected_candidate_ref
+                                or root_source.candidate.atom.content_hash
+                                != root_cycle.selected_candidate_content_hash
+                            ):
+                                raise ValueError("acquisition_history_root_origin_mismatch")
+                            observed_origin_source_ref = origin_ref
                 history_entries.append(
                     RunCandidateSimulationAcquisitionHistoryEntry(
                         route_receipt_ref=route_receipt_ref,

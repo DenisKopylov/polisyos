@@ -1199,11 +1199,19 @@ class N5OriginalPreflight:
 
 def n5_replay_seed_schedule_hash(request: JointSimulationRequest) -> str:
     """Hash the actual ordered replication seeds without occurrence labels."""
-    from polisyos.runtime.quality.joint_simulation_horizon import _replication_seeds
+    from polisyos.runtime.quality.joint_simulation_horizon import (
+        _replication_seeds,
+        _replication_stride,
+    )
     from polisyos.runtime.quality.n5_execution_basis import exact_n5_content_hash
 
     return exact_n5_content_hash(
-        {"schema_version": "n5_replay.seed_schedule.v1", "seeds": _replication_seeds(request)}
+        {
+            "schema_version": "n5_replay.seed_schedule.v2"
+            if _replication_stride(request) > 1
+            else "n5_replay.seed_schedule.v1",
+            "seeds": _replication_seeds(request),
+        }
     )
 
 

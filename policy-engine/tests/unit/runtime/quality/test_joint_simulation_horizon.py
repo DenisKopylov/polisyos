@@ -3093,6 +3093,10 @@ def test_semantic_program_graph_horizon_executes_and_reopens_every_selected_step
             result = controller.run(request, _program_graph_input_preflight=preflight)
         finally:
             content_owner._ACTIVE.reset(token)
+        roots = result.diagnostics["replication_seeds"]
+        assert len({root + step for root in roots for step in horizon.steps()}) == 2 * len(
+            horizon.steps()
+        )
         result = content_owner.bind_generic_program_graph_n5_content_observation(
             result, scope=content_scope
         )
@@ -3515,6 +3519,109 @@ def test_rejected_program_graph_does_not_create_input_obligations_before_fallbac
     ]
     assert [item.decision for item in result.engine_decisions] == ["unsupported", "selected"]
     assert callback_calls == []
+
+
+def test_actual_graph_replicates_use_disjoint_step_streams(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Distinct coordinates get distinct N5 streams across all physically executed roles."""
+    from polisyos.runtime.quality import joint_simulation_horizon as owner
+    from polisyos.runtime.quality.n5_replay_execution import n5_replay_seed_schedule_hash
+
+    request = _request().model_copy(
+        update={
+            "engine_plan": (_program_graph_plan(tmp_path),),
+            "selected_outcomes": ("mean_income",),
+            "baseline_state": {"mean_income": 0.0},
+            "seed": 7,
+            "replications": 2,
+        }
+    )
+    executed = []
+    original = owner.execute_program_graph
+
+    def observe(*args, **kwargs):
+        executed.append((kwargs["step"], kwargs["seed"]))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(owner, "execute_program_graph", observe)
+    result = JointSimulationHorizonController().run(request)
+    assert result.trajectories
+    assert {seed for _, seed in executed} == set(range(7, 15))
+    assert set(executed) == {(step, root + step) for step in range(4) for root in (7, 11)}
+    assert len(executed) > len(set(executed))
+    assert result.diagnostics["replication_seeds"] == [7, 11]
+    assert result.diagnostics["replication_seed_schedule"] == "disjoint_step_ranges.v2"
+    verify_simulation_receipt(result.receipt, result.content_bound_payload())
+    later = request.model_copy(update={"horizon": HorizonSpec(start=2, end=8, step=3)})
+    assert owner._replication_seeds(later) == (7, 14)
+    assert n5_replay_seed_schedule_hash(later) != n5_replay_seed_schedule_hash(request)
+    one = request.model_copy(update={"horizon": HorizonSpec(start=3, end=3)})
+    assert owner._replication_seeds(one) == (7, 8)
+    before = len(executed)
+    with pytest.raises(owner.JointSimulationControllerError, match="n5_step_seed_space_exhausted"):
+        JointSimulationHorizonController().run(request.model_copy(update={"seed": (1 << 32) - 3}))
+    assert len(executed) == before
+
+
+def test_archived_step_ranges_are_readable_but_not_current(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from polisyos.runtime.quality import joint_simulation_horizon as owner
+    from polisyos.runtime.quality.generation_cycle import (
+        GenerationCycleError,
+        load_joint_simulation_result,
+        persist_joint_simulation_result,
+    )
+
+    store = FileSystemCAS(tmp_path / "cas")
+    request = _request().model_copy(
+        update={
+            "engine_plan": (_program_graph_plan(tmp_path, store=store),),
+            "selected_outcomes": ("mean_income",),
+            "baseline_state": {"mean_income": 0.0},
+            "seed": 7,
+            "replications": 2,
+        }
+    )
+    controller = JointSimulationHorizonController()
+    with monkeypatch.context() as old:
+        old.setattr(owner, "_replication_stride", lambda _request: 1)
+        result = controller.run(request)
+        ref = persist_joint_simulation_result(result, store=store)
+    args = {
+        "store": store,
+        "expected_request": request,
+        "expected_receipt_payload_hash": result.receipt.payload_hash,
+    }
+    assert controller.read_archived_step_payload(ref, **args)["diagnostics"][
+        "replication_seeds"
+    ] == [7, 8]
+    with pytest.raises(GenerationCycleError):
+        load_joint_simulation_result(ref, **args)
+    with pytest.raises((ValueError, owner.JointSimulationControllerError)):
+        controller.read_archived_step_payload(
+            ref, **{**args, "expected_receipt_payload_hash": "0" * 64}
+        )
+    assert owner._replication_seeds(request) == (7, 11)
+
+
+def test_ineligible_graph_does_not_change_selected_ncm_streams() -> None:
+    from polisyos.runtime.quality import joint_simulation_horizon as owner
+
+    base = _request().model_copy(update={"replications": 2, "seed": 7})
+    rejected = EnginePlan(
+        engine_kind="program_graph",
+        objective_ref="objective://rejected-program-graph",
+        eligibility_conditions=("cyclic",),
+    )
+    request = base.model_copy(update={"engine_plan": (rejected, base.engine_plan[0])})
+    assert owner._replication_seeds(request) == owner._replication_seeds(base) == (7, 8)
+    assert JointSimulationHorizonController().run(request).diagnostics["replication_seeds"] == [
+        7,
+        8,
+    ]
 
 
 def test_program_graph_plan_loops_real_shared_state_executor(tmp_path: Path) -> None:

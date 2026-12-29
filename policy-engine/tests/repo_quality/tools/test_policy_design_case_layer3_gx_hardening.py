@@ -176,6 +176,34 @@ def test_gx_declared_outputs_match_actual_write_set(tmp_path: Path) -> None:
     )
 
 
+def test_task6_free_growth_rejects_an_uncollectable_test_reference(tmp_path: Path) -> None:
+    """A comment, nested definition or name prefix cannot replace the selected test."""
+    owner = _validator()
+    relative = "tests/unit/runtime/quality/test_proving_ground_governed_promotion_gate.py"
+    path = tmp_path / relative
+    path.parent.mkdir(parents=True)
+    selected = "test_task6_g4_owner_admission_clears_its_blocker_but_keeps_n9_gate"
+    key = "g4_governed_upstream_artifact_promotion"
+
+    def row() -> dict[str, Any]:
+        report = owner.build_data_mutation_free_growth_test_report(tmp_path)
+        return next(item for item in report["coverage_rows"] if item["requirement_id"] == key)
+
+    path.write_text(f"async def {selected}(): pass\n", encoding="utf-8")
+    assert row()["coverage_status"] == "pass"
+    for content in (
+        f"# def {selected}(): pass",
+        f"def helper():\n    def {selected}(): pass",
+        f"def {selected}_obsolete(): pass",
+        f"def {selected}(): pass\ndef {selected}(): pass",
+        f"def {selected}():",
+    ):
+        path.write_text(content, encoding="utf-8")
+        rejected = row()
+        assert rejected["coverage_status"] == "missing"
+        assert rejected["missing_test_refs"] == [f"{relative}::{selected}"]
+
+
 def test_task6_gx_data_mutation_free_growth_report_covers_required_slices() -> None:
     validator = _validator()
 

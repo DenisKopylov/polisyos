@@ -214,7 +214,7 @@ def test_native_point_fallback_association_binds_the_materialization_ref_and_rej
             limits=service._observational_read_limits(),
             expected_kind=_BASIS_KIND,
             expected_schema_name=_BASIS_SCHEMA,
-            expected_schema_version="1.0",
+            expected_schema_version="1.1",
         )
         assert basis_bounded.effective_ref.model_dump(mode="json") == basis_ref.model_dump(
             mode="json"
@@ -255,7 +255,7 @@ def test_native_point_fallback_association_binds_the_materialization_ref_and_rej
                 limits: CoreJsonReadLimits,
                 expected_kind: str,
                 expected_schema_name: str,
-                expected_schema_version: str,
+                expected_schema_version: str | tuple[str, ...],
             ) -> tuple[CoreJsonArtifactBoundedRead, object]:
                 nonlocal reads
                 bounded, payload = original_read(
@@ -282,6 +282,45 @@ def test_native_point_fallback_association_binds_the_materialization_ref_and_rej
                 assert reads == 1
             finally:
                 monkeypatch.setattr(owner_module, "_read_profiled_value", original_read)
+
+        assert basis_payload["schema_version"] == "1.1"
+        assert basis_payload["econml_record_sha256"] is None
+        assert basis_payload["econml_payload_inventory_sha256"]
+        refuse_basis_mutation(
+            lambda payload: {**payload, "schema_version": "1.0"},
+            expected_error="owned_attempt_inference_basis_schema_mismatch",
+        )
+
+        # A coherent, readable legacy basis has no wheel inventory. It cannot
+        # authorize an association with the current platform-bound native writer.
+        from dataclasses import replace
+
+        from polisyos.core.artifacts.manifest import SchemaInfo
+
+        legacy = dict(basis_payload)
+        legacy.update(
+            schema_version="1.0",
+            inference_profile_id="econml_native_mean_over_selected_x@1.0",
+            econml_source_profile_sha256=(
+                "27b24c985f552585d38a3cd163301feb0f3755bf1e39c32c3abdbb1b865dba56"
+            ),
+        )
+        for field in (
+            "econml_platform_tag",
+            "econml_wheel_filename",
+            "econml_wheel_sha256",
+            "econml_record_sha256",
+            "econml_payload_inventory_sha256",
+        ):
+            legacy.pop(field)
+        legacy_view = replace(
+            basis_bounded,
+            manifest=basis_bounded.manifest.model_copy(
+                update={"artifact_schema": SchemaInfo(name=_BASIS_SCHEMA, version="1.0")}
+            ),
+        )
+        with pytest.raises(ValueError, match="owned_attempt_legacy_basis_read_only"):
+            owner_module._validate_current_native_basis(legacy_view, legacy)
 
         def omit_materialization_ref(payload: dict[str, Any]) -> dict[str, Any]:
             payload.pop("materialization_binding_ref")

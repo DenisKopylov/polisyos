@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from polisyos.ir.analytics.dual_certificate import (
     StratifiedLPDualCertificateBundle,
@@ -369,11 +370,13 @@ class TestBoundsEngineMethodWithSelection:
         from polisyos.foundry.methods.catalog.causal.bounds_engine import BoundsEngineMethod
 
         state = _make_selection_state()
-        result = BoundsEngineMethod.pure_step(state, {"has_selection": True})
+        result = BoundsEngineMethod.pure_step(
+            state, {"has_selection": True, "y_lower": 0.0, "y_upper": 1.0}
+        )
         report = BoundsBundle.model_validate(result["bounds_report"])
         methods = {r.method for r in report.method_summaries}
-        # Lee bounds use IV_BOUNDS method tag
-        assert BoundMethod.IV_BOUNDS in methods
+        assert BoundMethod.LEE_BOUNDS in methods
+        assert BoundMethod.IV_BOUNDS not in methods
 
 
 class TestBoundsEngineRegistration:
@@ -472,3 +475,127 @@ class TestOptimizationBasedBoundsEstimator:
         pid = result["result"]["partial_id_result"]
         reconstructed = PartialIdentificationResult.model_validate(pid)
         assert reconstructed.method == BoundMethod.MTR_BOUNDS
+
+
+@pytest.mark.parametrize("missing", [0.0, 1.0, -20.0, float("nan")])
+def test_missing_values_are_never_complete_data_or_subgroup_votes(missing) -> None:
+    from polisyos.foundry.methods.catalog.causal.bounds_engine import BoundsEngineMethod
+    from polisyos.ir.analytics.partial_identification import refresh_bounds_bundle_sharpness
+
+    state = {
+        "outcome": [0.0, 1.0, 0.5, 0.5, 0.5, 0.5, missing],
+        "selected": [1, 1, 1, 1, 1, 1, 0],
+        "treatment": [1, 1, 0, 0, 0, 0, 0],
+        "instrument": [1, 1, 0, 0, 0, 0, 0],
+    }
+    result = BoundsEngineMethod.pure_step(
+        state,
+        {
+            "has_selection": True,
+            "has_iv": True,
+            "run_intersection": True,
+            "tighten_bounds": True,
+            "y_lower": 0.0,
+            "y_upper": 1.0,
+        },
+    )
+    bundle = BoundsBundle.model_validate(result["bounds_report"])
+    assert "dual_certificate_payload" not in result
+    assert bundle.dual_certificate_ref is None and bundle.best_in_class_claim is None
+    assert bundle.consensus_lower is None and bundle.consensus_upper is None
+    assert (bundle.lower_bound, bundle.upper_bound) == pytest.approx((-4 / 7, 4 / 7))
+    assert bundle.sharpness_status == "outer_approx"
+    pop, lee = bundle.method_summaries
+    assert pop.estimand_type == "ate" and pop.method is BoundMethod.MANSKI
+    assert lee.method is BoundMethod.LEE_BOUNDS and lee.estimand_type == "ate_always_selected"
+    assert (lee.lower_bound, lee.upper_bound) == pytest.approx((-0.125, 0.125))
+    assert "lee_always_selected_assumptions_not_verified" in bundle.warnings
+    assert refresh_bounds_bundle_sharpness(bundle).sharpness_status == "outer_approx"
+    assert not bundle.point_identified
+    assert bundle.has_population_interval()
+    for rows in (
+        [lee],
+        [
+            pop,
+            lee.model_copy(
+                update={"method": BoundMethod.IV_BOUNDS, "assumptions_used": ["monotone_selection"]}
+            ),
+        ],
+    ):
+        contaminated = bundle.model_copy(update={"method_summaries": rows})
+        assert not BoundsBundle.model_validate_json(
+            contaminated.model_dump_json()
+        ).has_population_interval()
+    assert not bundle.model_copy(
+        update={"consensus_lower": -0.125, "consensus_upper": 0.125}
+    ).has_population_interval()
+
+
+def test_invalid_selection_mask_has_no_invented_interval() -> None:
+    from polisyos.foundry.methods.catalog.causal.bounds_engine import BoundsEngineMethod
+
+    result = BoundsEngineMethod.pure_step(
+        {"outcome": [0.5, 0.2], "treatment": [0, 1], "selected": [1, 2]}, {"has_selection": True}
+    )
+    bundle = BoundsBundle.model_validate(result["bounds_report"])
+    assert not bundle.method_summaries and bundle.lower_bound is None and bundle.upper_bound is None
+    assert bundle.warnings and bundle.sharpness_status == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("mask", "treatment", "outcome"),
+    [
+        (None, [0, 1], [0.2, 0.4]),
+        ([1, 1], [0, 2], [0.2, 0.4]),
+        ([1, 1], [0, 1], [0.2, 1.4]),
+        ([1, 1], [0, 1], [0.2, float("nan")]),
+    ],
+)
+def test_declared_selection_never_bypasses_validation(mask, treatment, outcome):
+    from polisyos.foundry.methods.catalog.causal.bounds_engine import BoundsEngineMethod
+
+    report = BoundsEngineMethod.pure_step(
+        {"treatment": treatment, "outcome": outcome, "selected": mask},
+        {"has_selection": True, "tighten_bounds": True},
+    )
+    bundle = BoundsBundle.model_validate(report["bounds_report"])
+    assert not bundle.has_population_interval()
+    assert "dual_certificate_payload" not in report and bundle.warnings
+
+
+def test_complete_selection_keeps_valid_population_methods():
+    from polisyos.foundry.methods.catalog.causal.bounds_engine import BoundsEngineMethod
+
+    state = {"treatment": [0, 1, 0, 1], "outcome": [0.0, 1.0, 1.0, 0.0], "selected": [1, 1, 1, 1]}
+    bundle = BoundsBundle.model_validate(
+        BoundsEngineMethod.pure_step(state, {"has_selection": True})["bounds_report"]
+    )
+    assert bundle.has_population_interval()
+    assert bundle.method_summaries[-1].method == BoundMethod.LEE_BOUNDS
+
+
+@pytest.mark.parametrize(
+    "support",
+    [
+        {},
+        {"y_lower": 0.0},
+        {"y_upper": 1.0},
+        {"y_lower": False, "y_upper": 1.0},
+        {"y_lower": 0.0, "y_upper": float("inf")},
+    ],
+)
+def test_dispatch_defaults_do_not_assert_missing_outcome_support(support):
+    from polisyos.foundry.methods.catalog.causal.bounds import ManskiBoundsEstimator
+    from polisyos.foundry.methods.catalog.causal.bounds_engine import BoundsEngineMethod
+
+    state = {"treatment": [0, 1, 0, 1], "outcome": [0.1, 0.8, 0.7, None], "selected": [1, 1, 1, 0]}
+    for method in (BoundsEngineMethod, ManskiBoundsEstimator):
+        params = {item.name: item.default for item in method.signature.parameters}
+        params.update(support)
+        if method is ManskiBoundsEstimator:
+            with pytest.raises(ValueError, match="missing_outcomes_require_declared_support"):
+                method.pure_step(state, params)
+        else:
+            report = BoundsBundle.model_validate(method.pure_step(state, params)["bounds_report"])
+            assert not report.has_population_interval()
+            assert "missing_outcomes_require_declared_support" in report.warnings

@@ -1816,10 +1816,8 @@ def _sensitivity_from_payloads(
         return explicit
     refutations = _as_list(report.get("refutation_results"))
     if refutations:
-        return {
-            "status": "pass",
-            "refutation_count": len(refutations),
-        }
+        # Re-estimation checks do not establish a sensitivity analysis.
+        return {"status": "not_established", "refutation_count": len(refutations)}
     if metadata.get("sensitivity_not_applicable_rationale"):
         return {
             "status": "not_applicable",

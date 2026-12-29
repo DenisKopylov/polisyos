@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from datetime import date
+from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
@@ -14,6 +15,7 @@ from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.run.context import RunContext
 from polisyos.foundry.methods.catalog.causal.protocols import DynamicTreatmentData
+from polisyos.ir.analytics.partial_identification import load_bounds_bundle
 from polisyos.ir.governance.policy_spec import TemporalInterventionSequence
 from polisyos.ir.model_layer.types import TimeFrequency
 from polisyos.ir.observation.causal_execution import TemporalDTRTask, load_causal_execution_bundle
@@ -549,6 +551,90 @@ def test_run_causal_contract_execution_node_persists_aggregate_and_primary_refs(
     assert ARTIFACT_BOUNDS_BUNDLE_REF not in current.state.artifacts_index
     assert ARTIFACT_BOUNDS_BUNDLE_REF in outcome.state.artifacts_index
     assert current.state.artifacts_index[ARTIFACT_CAUSAL_EXECUTION_BUNDLE_REF] != bundle_ref
+
+
+def test_c4b_skips_invalid_population_interval_before_selecting_primary_bounds(
+    tmp_path: Path,
+) -> None:
+    ctx = _build_ctx(tmp_path, run_id="R_c4b_selection")
+    bounds_input = {
+        "outcome": [0.0, 1.0, 0.5, 0.5, 0.5, 0.5, -20.0],
+        "treatment": [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        "selected": [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0],
+    }
+    valid_task = {
+        "task_id": "valid_selection",
+        "params": {"y_lower": 0.0, "y_upper": 1.0},
+        "bounds_input": bounds_input,
+        "bundle": {
+            "channels": [
+                {
+                    "family": "household_distribution",
+                    "bound_strategy": "selection_bounds",
+                    "fallback_reason": "missing outcomes",
+                }
+            ]
+        },
+    }
+    invalid_task = {
+        **valid_task,
+        "task_id": "invalid_selection",
+        "bounds_input": {
+            **bounds_input,
+            "selected": [1.0] * 7,
+        },
+    }
+    state = ExperimentState(
+        run_id="R_c4b_selection",
+        params={
+            "bounds_estimation_tasks": [
+                invalid_task,
+                {**valid_task, "task_id": "no_support", "params": {}},
+                valid_task,
+            ]
+        },
+    )
+
+    node = RunCausalContractExecutionNode()
+    outcome = node.execute(ctx, state)
+
+    assert outcome.status == "ok"
+    assert outcome.events[0].attrs["successful_runs"] == 1
+    assert outcome.events[0].attrs["blocked_runs"] == 2
+    store = _ensure_ir_artifact_store(ctx.store)
+    aggregate_ref = outcome.state.artifacts_index[ARTIFACT_CAUSAL_EXECUTION_BUNDLE_REF]
+    aggregate = load_causal_execution_bundle(
+        store, CausalExecutionBundleRef.model_validate(aggregate_ref.model_dump(mode="json"))
+    )
+    blocked, no_support, valid = aggregate.bounds_results
+    assert no_support.task_id == "no_support"
+    assert no_support.status == "blocked" and no_support.interval is None
+    assert (
+        no_support.bounds_bundle_ref is None
+        and "missing_outcomes_require_declared_support" in no_support.warnings
+    )
+    assert blocked.task_id == "invalid_selection"
+    assert blocked.status == "blocked"
+    assert blocked.interval is None
+    assert blocked.bounds_bundle_ref is None
+    assert "ValueError: population_bounds_interval_unavailable" in blocked.warnings
+    assert valid.task_id == "valid_selection"
+    assert valid.status == "ok"
+    assert valid.bounds_bundle_ref is not None
+    assert valid.interval == pytest.approx((-4.0 / 7.0, 4.0 / 7.0))
+
+    primary_ref = outcome.state.artifacts_index[ARTIFACT_BOUNDS_BUNDLE_REF]
+    assert primary_ref.artifact_id.root == valid.bounds_bundle_ref.artifact_id.root
+    bundle = load_bounds_bundle(store, valid.bounds_bundle_ref)
+    assert (bundle.lower_bound, bundle.upper_bound) == valid.interval
+
+    retry_state = outcome.state.model_copy(
+        update={"params": {"bounds_estimation_tasks": [invalid_task]}}
+    )
+    retry = node.execute(ctx, retry_state)
+    assert retry.status == "ok"
+    assert ARTIFACT_BOUNDS_BUNDLE_REF not in retry.state.artifacts_index
+    assert ARTIFACT_BOUNDS_BUNDLE_REF in outcome.state.artifacts_index
 
 
 def test_run_causal_contract_execution_task_assertion_is_not_swallowed(tmp_path) -> None:

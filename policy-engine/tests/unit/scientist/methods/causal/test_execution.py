@@ -122,13 +122,13 @@ def test_bounds_estimation_runner_persists_interval_and_width_reflects_censoring
         task_id="bounds_low_censoring",
         bounds_input=_bounds_input(selected=[1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]),
         bundle=_bounds_bundle(),
-        params={"has_selection": True},
+        params={"has_selection": True, "y_lower": 0.0, "y_upper": 1.0},
     )
     high_censoring = BoundsEstimationTask(
         task_id="bounds_high_censoring",
         bounds_input=_bounds_input(selected=[1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0]),
         bundle=_bounds_bundle(),
-        params={"has_selection": True},
+        params={"has_selection": True, "y_lower": 0.0, "y_upper": 1.0},
     )
 
     low_entry, high_entry = runner.run([low_censoring, high_censoring])
@@ -140,7 +140,13 @@ def test_bounds_estimation_runner_persists_interval_and_width_reflects_censoring
     assert high_entry.interval is not None
     assert high_entry.width is not None
     assert low_entry.width is not None
-    assert high_entry.width >= low_entry.width
+    assert high_entry.width > low_entry.width
+    assert high_entry.bounds_bundle_ref is not None
+    reread = load_bounds_bundle(_ensure_ir_artifact_store(store), high_entry.bounds_bundle_ref)
+    assert (reread.lower_bound, reread.upper_bound) == high_entry.interval
+    assert reread.estimand_type == "ate" and reread.dual_certificate_ref is None
+    assert reread.method_summaries[-1].estimand_type == "ate_always_selected"
+    assert reread.method_summaries[-1].certificate_ref is None
 
     persisted = load_bounds_bundle(_ensure_ir_artifact_store(store), low_entry.bounds_bundle_ref)
     assert persisted.lower_bound is not None
@@ -173,10 +179,11 @@ def test_bounds_estimation_runner_enables_iv_selection_and_surfaces_missing_path
     ok_bundle = load_bounds_bundle(_ensure_ir_artifact_store(store), ok_entry.bounds_bundle_ref)
     methods = {summary.method for summary in ok_bundle.method_summaries}
     assert BoundMethod.LP_BALKE_PEARL in methods
-    assert BoundMethod.IV_BOUNDS in methods
+    assert BoundMethod.LEE_BOUNDS in methods
 
-    assert warning_entry.status == "ok"
-    assert any("skipped" in warning.lower() for warning in warning_entry.warnings)
+    assert warning_entry.status == "blocked"
+    assert warning_entry.interval is None and warning_entry.bounds_bundle_ref is None
+    assert "ValueError: population_bounds_interval_unavailable" in warning_entry.warnings
 
 
 def test_c3_bounds_compiler_to_runner_integration_produces_interval_output(tmp_path) -> None:
@@ -199,6 +206,7 @@ def test_c3_bounds_compiler_to_runner_integration_produces_interval_output(tmp_p
         [
             BoundsEstimationTask(
                 task_id="compiled_bounds_task",
+                params={"y_lower": 0.0, "y_upper": 1.0},
                 bounds_input=artifact.contract,
                 bundle=artifact.bundle,
             )
@@ -304,3 +312,28 @@ def test_bounds_estimation_runner_persists_dual_certificate_for_exact_iv_bounds(
     )
     assert tightening_log.status is TighteningStatus.IMPROVED
     assert tightening_log.entries
+
+
+def test_missing_outcome_support_changes_persisted_population_authority(tmp_path) -> None:
+    store = FileSystemCAS(tmp_path)
+    data = _bounds_input(selected=[1, 1, 1, 0, 1, 1, 0, 1])
+    tasks = [
+        BoundsEstimationTask(
+            task_id=name, bounds_input=data, bundle=_bounds_bundle(), params=params
+        )
+        for name, params in (
+            ("absent", {}),
+            ("unit", {"y_lower": 0.0, "y_upper": 1.0}),
+            ("wide", {"y_lower": -2.0, "y_upper": 3.0}),
+        )
+    ]
+    missing, unit, wide = BoundsEstimationRunner(store=store).run(tasks)
+    assert missing.status == "blocked"
+    assert missing.interval is None and missing.bounds_bundle_ref is None
+    assert "missing_outcomes_require_declared_support" in missing.warnings
+    assert unit.status == wide.status == "ok"
+    assert unit.interval == (-0.375, 0.875)
+    assert wide.interval == (-2.875, 3.375)
+    for entry in (unit, wide):
+        stored = load_bounds_bundle(_ensure_ir_artifact_store(store), entry.bounds_bundle_ref)
+        assert (stored.lower_bound, stored.upper_bound) == entry.interval

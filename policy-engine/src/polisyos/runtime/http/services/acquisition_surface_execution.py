@@ -680,6 +680,10 @@ def _connector_cache_namespace(binding: WorldBankWDIRouteExecutionBinding) -> st
     return f"connector_cache/routes/{_route_scope_token(binding)}"
 
 
+class _AdmissionBasisUnverifiedError(ValueError):
+    """The mutable baseline for a subsequent measurement cannot be verified."""
+
+
 class WorldBankWDIAcquisitionExecutionPort:
     """Lease and execute one canonical WDI attempt for an exact tenant-bound route."""
 
@@ -867,8 +871,13 @@ class WorldBankWDIAcquisitionExecutionPort:
         if bridge is not None and bridge.has_admission_attempt(closure):
             if bridge.has_deferred_admission(closure):
                 return
-            if bridge._has_verified_admission_basis(closure):
-                return
+            try:
+                if bridge._has_verified_admission_basis(closure):
+                    return
+            except (SemanticEpochAdmissionResolutionError, ValueError, OSError) as exc:
+                raise _AdmissionBasisUnverifiedError(
+                    "acquisition_native_admission_unverified"
+                ) from exc
             self._raise_attempt_exhausted()
         for binding in bindings:
             if self._execution_claim_path(binding).exists():

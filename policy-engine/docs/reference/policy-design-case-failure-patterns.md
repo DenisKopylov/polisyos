@@ -1131,3 +1131,15 @@ the binding. Verify both the input and the downstream choice. Where derivation
 is unestablished, preserve the conditional comparison with that limitation on
 every current surface. Reconcile historical numbers before applying current
 limitations. Check the consumer with only that limitation removed.
+
+### P10/P37/P38 — Defaults can supply the missing evidence
+
+**Diagnostic.** Remove the declared outcome range, replace distinct controls
+with copies, or make both rankings constant. Can a default interval, a stored
+success flag or a numeric fallback still authorize the same conclusion?
+
+**Repair.** Resolve the population, support and distinct required checks at
+the producer. Carry the reason for an unavailable result through storage and
+both claim projections. Compare a missing premise with an explicit one and
+with a changed one. Read the persisted decision and verify that an undefined
+comparison cannot promote a candidate, even when a neighboring control passes.

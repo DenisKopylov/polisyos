@@ -18,6 +18,7 @@ from itertools import count
 from pathlib import Path
 from typing import Any
 
+from tools.lib.fs import atomic_write_bytes
 from tools.lib.timing import parse_args_for_timing, run_timed_entrypoint
 from tools.quality.validation.layer3_gy_phase2_foundry import (
     _phase2_bytes as _phase2_bytes,
@@ -144,6 +145,7 @@ def validate(repo_root: Path, *, write: bool = False) -> dict[str, Any]:
             }
         )
     task_status = {}
+    measured_findings: list[dict[str, Any]] = []
     for task, path, schema in (
         ("GY-C1", PLAYBOOK_PROOF_PATH, C1_PROOF_SCHEMA),
         ("GY-C3", FOUNDRY_PROOF_PATH, C3_PROOF_SCHEMA),
@@ -167,7 +169,9 @@ def validate(repo_root: Path, *, write: bool = False) -> dict[str, Any]:
         if any(not isinstance(item, dict) or not item.get("code") for item in task_issues):
             issues.append({"code": "phase2_task_finding_identity_invalid", "path": path})
         else:
-            issues.extend(dict(item, task_id=task, artifact_path=path) for item in task_issues)
+            measured_findings.extend(
+                dict(item, task_id=task, artifact_path=path) for item in task_issues
+            )
         task_status[task] = (
             "pass"
             if measurement["status"] == "pass" and not task_issues and payload.get("proofs")
@@ -198,6 +202,17 @@ def validate(repo_root: Path, *, write: bool = False) -> dict[str, Any]:
     if isinstance(lex, dict):
         _validate_lex_bounds_strangle_receipt(lex, issues)
     _validate_lex_runtime_injection_fence(repo_root, issues)
+    # A completed negative measurement belongs in the successor. A crash,
+    # missing member or invalid input cannot replace the last collected family.
+    # Encode every replacement before touching the first path.
+    pending: dict[str, bytes] = {}
+    if write and not issues and all(isinstance(expected.get(p), dict) for p in OUTPUTS):
+        pending = {
+            name: (json.dumps(expected[name], indent=2, sort_keys=True) + "\n").encode()
+            for name in OUTPUTS
+            if name not in PROTECTED_OUTPUTS
+        }
+    issues.extend(measured_findings)
     written = []
     for relative_path in OUTPUTS:
         expected_payload = expected.get(relative_path)
@@ -205,13 +220,9 @@ def validate(repo_root: Path, *, write: bool = False) -> dict[str, Any]:
             issues.append({"code": "phase2_output_projection_unavailable", "path": relative_path})
             continue
         path = repo_root / relative_path
-        if write and relative_path not in PROTECTED_OUTPUTS:
-            # A successor may record an honest failed measurement. This does
-            # not turn the command green or mutate its historical predecessor.
+        if relative_path in pending:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(
-                json.dumps(expected_payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-            )
+            atomic_write_bytes(path, pending[relative_path])
             written.append(relative_path)
         else:
             committed = _read_json(path, issues)

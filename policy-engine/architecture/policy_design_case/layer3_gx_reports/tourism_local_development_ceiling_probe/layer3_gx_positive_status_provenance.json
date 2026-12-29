@@ -1,9 +1,9 @@
 {
   "schema_version": "policyos.policy_design_case.layer3_gx_positive_status_provenance.v1",
-  "status": "fail",
-  "candidate_positive_status_count": 405,
-  "positive_status_count": 3,
-  "excluded_candidate_count": 402,
+  "status": "pass",
+  "candidate_positive_status_count": 502,
+  "positive_status_count": 0,
+  "excluded_candidate_count": 502,
   "excluded_candidate_records": [
     {
       "artifact_path": "architecture/policy_design_case/layer3_discovery_search_discipline.json",
@@ -35,15 +35,6 @@
     {
       "artifact_path": "architecture/policy_design_case/layer3_g1_conformance_report.json",
       "json_pointer": "$/conformance_report",
-      "field": "status",
-      "value": "pass",
-      "producer_ref": null,
-      "classification": "diagnostic_positive_not_authority",
-      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
-    },
-    {
-      "artifact_path": "architecture/policy_design_case/layer3_g1_free_growth_report.json",
-      "json_pointer": "$/free_growth_report",
       "field": "status",
       "value": "pass",
       "producer_ref": null,
@@ -232,34 +223,7 @@
     },
     {
       "artifact_path": "architecture/policy_design_case/layer3_g3_claim_registry_consumer_gate.json",
-      "json_pointer": "$/claim_registry_consumer_gate",
-      "field": "status",
-      "value": "pass",
-      "producer_ref": null,
-      "classification": "diagnostic_positive_not_authority",
-      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
-    },
-    {
-      "artifact_path": "architecture/policy_design_case/layer3_g3_claim_registry_consumer_gate.json",
-      "json_pointer": "$/claim_registry_consumer_gate/claim_registry_payload",
-      "field": "status",
-      "value": "pass",
-      "producer_ref": null,
-      "classification": "diagnostic_positive_not_authority",
-      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
-    },
-    {
-      "artifact_path": "architecture/policy_design_case/layer3_g3_claim_registry_consumer_gate.json",
       "json_pointer": "$/claim_registry_consumer_gate/claim_registry_payload/ir_analytics_bridge",
-      "field": "status",
-      "value": "pass",
-      "producer_ref": null,
-      "classification": "diagnostic_positive_not_authority",
-      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
-    },
-    {
-      "artifact_path": "architecture/policy_design_case/layer3_g3_conformance_report.json",
-      "json_pointer": "$/conformance_report",
       "field": "status",
       "value": "pass",
       "producer_ref": null,
@@ -303,15 +267,6 @@
       "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
     },
     {
-      "artifact_path": "architecture/policy_design_case/layer3_g3_l2_skg_proof_candidate_bindings.json",
-      "json_pointer": "$/l2_skg_proof_candidate_bindings/0",
-      "field": "status",
-      "value": "pass",
-      "producer_ref": null,
-      "classification": "diagnostic_positive_not_authority",
-      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
-    },
-    {
       "artifact_path": "architecture/policy_design_case/layer3_g3_method_requirement_bindings.json",
       "json_pointer": "$/method_requirement_bindings/0",
       "field": "status",
@@ -341,33 +296,6 @@
     {
       "artifact_path": "architecture/policy_design_case/layer3_g3_public_export_projection_refs.json",
       "json_pointer": "$/public_export_projection_refs",
-      "field": "status",
-      "value": "pass",
-      "producer_ref": null,
-      "classification": "diagnostic_positive_not_authority",
-      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
-    },
-    {
-      "artifact_path": "architecture/policy_design_case/layer3_g3_s11_calibration_bindings.json",
-      "json_pointer": "$/s11_calibration_bindings/0",
-      "field": "status",
-      "value": "pass",
-      "producer_ref": null,
-      "classification": "diagnostic_positive_not_authority",
-      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
-    },
-    {
-      "artifact_path": "architecture/policy_design_case/layer3_g3_s11_predictive_posture_bindings.json",
-      "json_pointer": "$/s11_predictive_posture_bindings/0",
-      "field": "status",
-      "value": "pass",
-      "producer_ref": null,
-      "classification": "diagnostic_positive_not_authority",
-      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
-    },
-    {
-      "artifact_path": "architecture/policy_design_case/layer3_g3_s11_prerequisite_bindings.json",
-      "json_pointer": "$/s11_prerequisite_bindings/0",
       "field": "status",
       "value": "pass",
       "producer_ref": null,
@@ -413,15 +341,6 @@
     {
       "artifact_path": "architecture/policy_design_case/layer3_g3_semantic_spine_bindings.json",
       "json_pointer": "$/semantic_spine_bindings/0",
-      "field": "status",
-      "value": "pass",
-      "producer_ref": null,
-      "classification": "diagnostic_positive_not_authority",
-      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
-    },
-    {
-      "artifact_path": "architecture/policy_design_case/layer3_g3_w12d_consumer_gate.json",
-      "json_pointer": "$/w12d_consumer_gate",
       "field": "status",
       "value": "pass",
       "producer_ref": null,
@@ -843,15 +762,6 @@
       "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
     },
     {
-      "artifact_path": "architecture/policy_design_case/layer3_g4_dependency_readiness_snapshot.json",
-      "json_pointer": "$",
-      "field": "status",
-      "value": "pass",
-      "producer_ref": null,
-      "classification": "diagnostic_positive_not_authority",
-      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
-    },
-    {
       "artifact_path": "architecture/policy_design_case/layer3_g4_g5_promotion_handoff.json",
       "json_pointer": "$",
       "field": "status",
@@ -880,15 +790,6 @@
     },
     {
       "artifact_path": "architecture/policy_design_case/layer3_g4_promotion_input_set.json",
-      "json_pointer": "$",
-      "field": "status",
-      "value": "pass",
-      "producer_ref": null,
-      "classification": "diagnostic_positive_not_authority",
-      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
-    },
-    {
-      "artifact_path": "architecture/policy_design_case/layer3_g4_readiness_manifest.json",
       "json_pointer": "$",
       "field": "status",
       "value": "pass",
@@ -1221,15 +1122,6 @@
       "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
     },
     {
-      "artifact_path": "architecture/policy_design_case/layer3_g5_dependency_readiness_snapshot.json",
-      "json_pointer": "$",
-      "field": "status",
-      "value": "pass",
-      "producer_ref": null,
-      "classification": "diagnostic_positive_not_authority",
-      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
-    },
-    {
       "artifact_path": "architecture/policy_design_case/layer3_g5_effective_evidence_independence.json",
       "json_pointer": "$",
       "field": "status",
@@ -1446,24 +1338,6 @@
       "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
     },
     {
-      "artifact_path": "architecture/policy_design_case/layer3_g5_readiness_manifest.json",
-      "json_pointer": "$",
-      "field": "status",
-      "value": "pass",
-      "producer_ref": null,
-      "classification": "diagnostic_positive_not_authority",
-      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
-    },
-    {
-      "artifact_path": "architecture/policy_design_case/layer3_g5_readiness_manifest.json",
-      "json_pointer": "$/summary",
-      "field": "status",
-      "value": "pass",
-      "producer_ref": null,
-      "classification": "diagnostic_positive_not_authority",
-      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
-    },
-    {
       "artifact_path": "architecture/policy_design_case/layer3_g5_registry_ratchet_delta.json",
       "json_pointer": "$",
       "field": "status",
@@ -1510,7 +1384,25 @@
     },
     {
       "artifact_path": "architecture/policy_design_case/layer3_g6_agent_audit_surface.json",
+      "json_pointer": "$/PUBLIC/compression_result",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g6_agent_audit_surface.json",
       "json_pointer": "$/public_projection_contract_verification",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g6_agent_audit_surface.json",
+      "json_pointer": "$/summary_authority_preservation_verification",
       "field": "status",
       "value": "pass",
       "producer_ref": null,
@@ -1537,6 +1429,15 @@
     },
     {
       "artifact_path": "architecture/policy_design_case/layer3_g6_agent_run_records.json",
+      "json_pointer": "$/agent_run_records/0/orchestration_choice_audit/authority_delta_completeness",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g6_agent_run_records.json",
       "json_pointer": "$/agent_run_records/0/policy_grammar_projection",
       "field": "status",
       "value": "pass",
@@ -1547,6 +1448,33 @@
     {
       "artifact_path": "architecture/policy_design_case/layer3_g6_agent_run_records.json",
       "json_pointer": "$/agent_run_records/0/prompt_tool_ledger_projection",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g6_agent_run_records.json",
+      "json_pointer": "$/agent_run_records/0/prompt_tool_ledger_projection/prompt_tool_ledger/authority_delta_completeness_receipts/0",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g6_agent_run_records.json",
+      "json_pointer": "$/agent_run_records/0/prompt_tool_ledger_projection/prompt_tool_ledger/compression_loss_receipts/0",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g6_agent_run_records.json",
+      "json_pointer": "$/agent_run_records/0/prompt_tool_ledger_projection/prompt_tool_ledger/compression_loss_receipts/0/authority_delta_completeness",
       "field": "status",
       "value": "pass",
       "producer_ref": null,
@@ -2013,6 +1941,15 @@
       "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
     },
     {
+      "artifact_path": "architecture/policy_design_case/layer3_g6_orchestration_choice_audit.json",
+      "json_pointer": "$/authority_delta_completeness",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
       "artifact_path": "architecture/policy_design_case/layer3_g6_orchestration_continuity.json",
       "json_pointer": "$",
       "field": "status",
@@ -2050,6 +1987,33 @@
     },
     {
       "artifact_path": "architecture/policy_design_case/layer3_g6_prompt_tool_ledger_projection.json",
+      "json_pointer": "$/prompt_tool_ledger/authority_delta_completeness_receipts/0",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g6_prompt_tool_ledger_projection.json",
+      "json_pointer": "$/prompt_tool_ledger/compression_loss_receipts/0",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g6_prompt_tool_ledger_projection.json",
+      "json_pointer": "$/prompt_tool_ledger/compression_loss_receipts/0/authority_delta_completeness",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g6_prompt_tool_ledger_projection.json",
       "json_pointer": "$/prompt_tool_ledger/steps/0/tool_call_refs/0",
       "field": "status",
       "value": "pass",
@@ -2060,6 +2024,24 @@
     {
       "artifact_path": "architecture/policy_design_case/layer3_g6_prompt_tool_ledger_projection.json",
       "json_pointer": "$/prompt_tool_ledger/steps/0/validation_refs/0",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g6_public_export_projection_refs.json",
+      "json_pointer": "$/PUBLIC/compression_result",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g6_public_export_projection_refs.json",
+      "json_pointer": "$/public_export_bundle/artifacts/g6_summary_authority_preservation/compression_result",
       "field": "status",
       "value": "pass",
       "producer_ref": null,
@@ -2123,6 +2105,339 @@
     {
       "artifact_path": "architecture/policy_design_case/layer3_g6_tool_contract_summary.json",
       "json_pointer": "$",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/0",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/1",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/2",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/3",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/4",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/5",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/6",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/7",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/8",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/9",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/11",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/13",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/14",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/15",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/16",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/19",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/20",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/21",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/22",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/23",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/24",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/25",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/26",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/27",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/28",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/29",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/30",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/31",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/32",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/33",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/34",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/35",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/36",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/37",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/38",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/39",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_g7_conformance_report.json",
+      "json_pointer": "$/negative_results/40",
       "field": "status",
       "value": "pass",
       "producer_ref": null,
@@ -3480,8 +3795,8 @@
       "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
     },
     {
-      "artifact_path": "architecture/policy_design_case/layer3_gy_composition_certificates.json",
-      "json_pointer": "$/recursive_runs/0/subdesign_contracts/1/search_exit/incompleteness_record/next_best_actions/0/costed_plan/canonical_planner_report",
+      "artifact_path": "architecture/policy_design_case/layer3_gy_acquisition_contract.json",
+      "json_pointer": "$/fail_closed_receipt/planner_report",
       "field": "status",
       "value": "pass",
       "producer_ref": null,
@@ -3489,8 +3804,8 @@
       "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
     },
     {
-      "artifact_path": "architecture/policy_design_case/layer3_gy_composition_certificates.json",
-      "json_pointer": "$/recursive_runs/0/subdesign_contracts/1/search_exit/next_best_actions/0/costed_plan/canonical_planner_report",
+      "artifact_path": "architecture/policy_design_case/layer3_gy_acquisition_contract.json",
+      "json_pointer": "$/no_result_receipt/planner_report",
       "field": "status",
       "value": "pass",
       "producer_ref": null,
@@ -3498,8 +3813,584 @@
       "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
     },
     {
-      "artifact_path": "architecture/policy_design_case/layer3_gy_composition_certificates.json",
-      "json_pointer": "$/recursive_runs/0/subdesign_contracts/1/search_exit/terminal_state/costed_plan/canonical_planner_report",
+      "artifact_path": "architecture/policy_design_case/layer3_gy_acquisition_contract.json",
+      "json_pointer": "$/positive_receipt/planner_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_data_state_substrate_contract.json",
+      "json_pointer": "$/behavioral_checks/l1_l5_honesty",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/domain_runs/education/terminal/costed_plan/canonical_planner_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/domain_runs/first_vertical/terminal/costed_plan/canonical_planner_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/domain_runs/unseen/terminal/costed_plan/canonical_planner_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/proof_recordings/education/authority_source_migration_receipt/historical_recording/compiled_run/recursive_run/nodes/0/cycle_run/cycles/0/acquisition_routing_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/proof_recordings/education/authority_source_migration_receipt/historical_recording/compiled_run/recursive_run/nodes/0/terminal/costed_plan/canonical_planner_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/proof_recordings/education/authority_source_migration_receipt/historical_recording/compiled_run/recursive_run/terminal/costed_plan/canonical_planner_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/proof_recordings/education/authority_source_migration_receipt/historical_recording/historical_context_rebind_receipt/historical_route_projection/terminal/costed_plan/canonical_planner_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/proof_recordings/education/authority_source_migration_receipt/historical_recording/historical_context_rebind_receipt/prior_receipt/historical_route_projection/terminal/costed_plan/canonical_planner_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/proof_recordings/education/authority_source_migration_receipt/historical_route_projection/terminal/costed_plan/canonical_planner_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/proof_recordings/education/authority_source_migration_receipt/prior_context_rebind_receipt/historical_route_projection/terminal/costed_plan/canonical_planner_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/proof_recordings/education/authority_source_migration_receipt/prior_context_rebind_receipt/prior_receipt/historical_route_projection/terminal/costed_plan/canonical_planner_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/proof_recordings/education/compiled_run/recursive_run/nodes/0/cycle_run/cycles/0/acquisition_routing_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/proof_recordings/education/compiled_run/recursive_run/nodes/0/terminal/costed_plan/canonical_planner_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/proof_recordings/education/compiled_run/recursive_run/terminal/costed_plan/canonical_planner_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/proof_recordings/first_vertical/authority_source_migration_receipt/historical_recording/compiled_run/recursive_run/nodes/0/cycle_run/cycles/0/acquisition_routing_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/proof_recordings/first_vertical/authority_source_migration_receipt/historical_recording/compiled_run/recursive_run/nodes/0/terminal/costed_plan/canonical_planner_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/proof_recordings/first_vertical/authority_source_migration_receipt/historical_recording/compiled_run/recursive_run/terminal/costed_plan/canonical_planner_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/proof_recordings/first_vertical/authority_source_migration_receipt/historical_recording/historical_context_rebind_receipt/historical_route_projection/terminal/costed_plan/canonical_planner_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/proof_recordings/first_vertical/authority_source_migration_receipt/historical_recording/historical_context_rebind_receipt/prior_receipt/historical_route_projection/terminal/costed_plan/canonical_planner_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/proof_recordings/first_vertical/authority_source_migration_receipt/historical_route_projection/terminal/costed_plan/canonical_planner_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/proof_recordings/first_vertical/authority_source_migration_receipt/prior_context_rebind_receipt/historical_route_projection/terminal/costed_plan/canonical_planner_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/proof_recordings/first_vertical/authority_source_migration_receipt/prior_context_rebind_receipt/prior_receipt/historical_route_projection/terminal/costed_plan/canonical_planner_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/proof_recordings/first_vertical/compiled_run/recursive_run/nodes/0/cycle_run/cycles/0/acquisition_routing_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/proof_recordings/first_vertical/compiled_run/recursive_run/nodes/0/terminal/costed_plan/canonical_planner_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/proof_recordings/first_vertical/compiled_run/recursive_run/terminal/costed_plan/canonical_planner_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/proof_recordings/unseen/authority_source_migration_receipt/historical_recording/compiled_run/recursive_run/nodes/0/cycle_run/cycles/0/acquisition_routing_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/proof_recordings/unseen/authority_source_migration_receipt/historical_recording/compiled_run/recursive_run/nodes/0/terminal/costed_plan/canonical_planner_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/proof_recordings/unseen/authority_source_migration_receipt/historical_recording/compiled_run/recursive_run/terminal/costed_plan/canonical_planner_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/proof_recordings/unseen/authority_source_migration_receipt/historical_route_projection/terminal/costed_plan/canonical_planner_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/proof_recordings/unseen/compiled_run/recursive_run/nodes/0/cycle_run/cycles/0/acquisition_routing_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/proof_recordings/unseen/compiled_run/recursive_run/nodes/0/terminal/costed_plan/canonical_planner_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+      "json_pointer": "$/proof_recordings/unseen/compiled_run/recursive_run/terminal/costed_plan/canonical_planner_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_design_generation_contract.json",
+      "json_pointer": "$/problem_variation_probe",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_design_generation_contract.json",
+      "json_pointer": "$/prompt_size_gate",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_design_generation_contract.json",
+      "json_pointer": "$/recording_fixture_integrity",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_generation_cycle_contract.json",
+      "json_pointer": "$/generation_cycle_run/cycles/1/acquisition_routing_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_intervention_substrate_contract.json",
+      "json_pointer": "$/behavior_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_intervention_substrate_contract.json",
+      "json_pointer": "$/behavior_report/law_credal_consumers",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_intervention_substrate_contract.json",
+      "json_pointer": "$/behavior_report/manifest_consumers",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_joint_simulation_horizon_contract.json",
+      "json_pointer": "$/contract/positive_gate",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_knowledge_substrate_contract.json",
+      "json_pointer": "$/behavior_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_knowledge_substrate_contract.json",
+      "json_pointer": "$/behavioral_checks/knowledge_substrate",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_n13b_reentry_trace.attempt-002.json",
+      "json_pointer": "$/planner_report_projection",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_n13b_reentry_trace.json",
+      "json_pointer": "$/planner_report_projection",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_openalex_accuracy_report.json",
+      "json_pointer": "$/case_judgments/0",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_openalex_accuracy_report.json",
+      "json_pointer": "$/case_judgments/1",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_openalex_accuracy_report.json",
+      "json_pointer": "$/case_judgments/2",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_openalex_accuracy_report.json",
+      "json_pointer": "$/case_judgments/4",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_openalex_accuracy_report.json",
+      "json_pointer": "$/case_judgments/5",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_openalex_accuracy_report.json",
+      "json_pointer": "$/case_judgments/6",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_openalex_accuracy_report.json",
+      "json_pointer": "$/case_judgments/10",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_openalex_accuracy_report.json",
+      "json_pointer": "$/case_judgments/12",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_outcome_run_v3.json",
+      "json_pointer": "$/gx_validation",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_outcome_run_v3.json",
+      "json_pointer": "$/gx_validation/strangle_receipt/actual_execution_ref",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_phase2_playbook_run_proofs_v4.json",
+      "json_pointer": "$/measurement",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_promotion_contract.json",
+      "json_pointer": "$/contract_lane_anytime_refusal/owner_projection/grounding_decision_certificate/calibration",
+      "field": "status",
+      "value": "calibrated",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_promotion_contract.json",
+      "json_pointer": "$/contract_lane_anytime_refusal/owner_projection/s7_delegation_posture/five_rights_check",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_promotion_contract.json",
+      "json_pointer": "$/non_promotable_contract_stamp/owner_projection/grounding_decision_certificate/calibration",
+      "field": "status",
+      "value": "calibrated",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_promotion_contract.json",
+      "json_pointer": "$/non_promotable_contract_stamp/owner_projection/s7_delegation_posture/five_rights_check",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_promotion_contract.json",
+      "json_pointer": "$/production_honest_shadow/owner_projection/s7_delegation_posture/five_rights_check",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_second_domain_cycle_entry_trace.json",
+      "json_pointer": "$/generation_cycle_run/cycles/0/acquisition_routing_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_second_domain_pack.json",
+      "json_pointer": "$/n7_acquisition/receipt_content/planner_report",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_second_domain_pack.json",
+      "json_pointer": "$/zero_engine_code",
       "field": "status",
       "value": "pass",
       "producer_ref": null,
@@ -3509,6 +4400,15 @@
     {
       "artifact_path": "architecture/policy_design_case/layer3_gy_time_source_envelope_audit.json",
       "json_pointer": "$/s12_ref_dereference/g5_real_ref_evidence",
+      "field": "status",
+      "value": "pass",
+      "producer_ref": null,
+      "classification": "diagnostic_positive_not_authority",
+      "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
+    },
+    {
+      "artifact_path": "architecture/policy_design_case/layer3_gy_value_gate_contract.json",
+      "json_pointer": "$/acquisition_routing/planner_report",
       "field": "status",
       "value": "pass",
       "producer_ref": null,
@@ -3624,54 +4524,6 @@
       "exclusion_reason": "generic_status_without_producer_or_reducer_provenance"
     }
   ],
-  "records": [
-    {
-      "artifact_path": "architecture/policy_design_case/layer3_g4_weakest_boundary_composition.json",
-      "json_pointer": "$",
-      "field": "promotion_state",
-      "value": "governed_promoted",
-      "producer_ref": null,
-      "classification": "production_positive_status",
-      "produced_by_present": true,
-      "missing_produced_by_keys": []
-    },
-    {
-      "artifact_path": "architecture/policy_design_case/layer3_g4_weakest_boundary_composition.json",
-      "json_pointer": "$",
-      "field": "status",
-      "value": "pass",
-      "producer_ref": null,
-      "classification": "production_positive_status",
-      "produced_by_present": true,
-      "missing_produced_by_keys": []
-    },
-    {
-      "artifact_path": "architecture/policy_design_case/layer3_g5_conversion_eligibility_ledger.json",
-      "json_pointer": "$",
-      "field": "status",
-      "value": "pass",
-      "producer_ref": null,
-      "classification": "production_positive_status",
-      "produced_by_present": true,
-      "missing_produced_by_keys": [
-        "input_hashes",
-        "output_hash",
-        "reducer_version"
-      ]
-    }
-  ],
-  "issues": [
-    {
-      "code": "layer3_gx_reducer_provenance_missing",
-      "path": "architecture/policy_design_case/layer3_g5_conversion_eligibility_ledger.json$",
-      "message": "Positive persisted Layer 3 status lacks complete reducer provenance.",
-      "field": "status",
-      "value": "pass",
-      "missing_produced_by_keys": [
-        "input_hashes",
-        "output_hash",
-        "reducer_version"
-      ]
-    }
-  ]
+  "records": [],
+  "issues": []
 }

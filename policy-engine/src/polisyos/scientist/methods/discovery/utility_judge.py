@@ -886,12 +886,7 @@ def _score_estimation_quality(
     low, high = report.confidence_interval
     ci_width = max(0.0, float(high - low))
     ci_score = 1.0 / (1.0 + ci_width)
-    refutations = report.refutation_results
-    refutation_rate = (
-        float(sum(1 for item in refutations if item.passed) / len(refutations))
-        if refutations
-        else 0.5
-    )
+    refutation_rate = report.refutation_score
     score = (0.4 * 1.0) + (0.3 * ci_score) + (0.3 * refutation_rate)
     reasons.append(f"estimation_quality:{score:.3f}")
     return float(score), reasons

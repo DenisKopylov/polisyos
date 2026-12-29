@@ -17,6 +17,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from enum import StrEnum
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
@@ -670,6 +671,16 @@ def persist_l5_candidate_scope_assumption(
     return ref
 
 
+def _legacy_scope_relation_source_hash(
+    relation: epoch_contract.L5SchemaRegimeScopeRelation,
+) -> bytes:
+    """Hash every relation field for exact owner-source membership checks."""
+    return hashlib.sha256(
+        b"polisyos.l5.legacy-scope-relation-source-row.v1\0"
+        + epoch_contract.canonical_epoch_bytes(relation)
+    ).digest()
+
+
 @dataclass(frozen=True)
 class L5CatalogAuthority:
     """L5 authority rows used to cap coverage, trust, and identification."""
@@ -692,6 +703,43 @@ class L5CatalogAuthority:
     epoch_schema_regime_registry_source_bytes: bytes = b""
     epoch_schema_regime_scope_registry_source_bytes: bytes = b""
     scope_relation_artifacts: ArtifactStore | None = field(default=None, compare=False, repr=False)
+
+    @property
+    def _source_bound_legacy_scope_relation_hashes(self) -> frozenset[bytes]:
+        """Check the mutable reference every time the immutable row index is used."""
+        source_ref = self.epoch_schema_regime_scope_registry_ref
+        if (
+            source_ref.kind != "l5.schema_regime_scope_registry"
+            or source_ref.media_type != "application/json"
+            or source_ref.manifest_profile_sha256 is not None
+            or str(source_ref.artifact_id) != self.epoch_schema_regime_scope_registry_content_hash
+        ):
+            return frozenset()
+        return self._legacy_scope_source_index
+
+    @cached_property
+    def _legacy_scope_source_index(self) -> frozenset[bytes]:
+        """Index typed rows only from the hash-bound, immutable registry bytes."""
+        source_bytes = self.epoch_schema_regime_scope_registry_source_bytes
+        source_hash = "sha256:" + hashlib.sha256(source_bytes).hexdigest()
+        if not source_bytes or self.epoch_schema_regime_scope_registry_content_hash != source_hash:
+            return frozenset()
+        try:
+            source_mapping = json.loads(source_bytes)
+            if (
+                not isinstance(source_mapping, Mapping)
+                or source_mapping.get("schema_version")
+                not in (None, "polisyos.l5.schema-regime-scope-registry.v1")
+                or not isinstance(source_mapping.get("relations"), list)
+            ):
+                return frozenset()
+            source_relations = tuple(
+                epoch_contract.L5SchemaRegimeScopeRelation.model_validate(row)
+                for row in source_mapping["relations"]
+            )
+        except (TypeError, ValueError):
+            return frozenset()
+        return frozenset(_legacy_scope_relation_source_hash(row) for row in source_relations)
 
     def load_schema_regime_source_artifact_bytes(self, *, ref: ArtifactRef) -> bytes:
         """Return exact registry bytes only for the matching owner-issued file ref."""
@@ -780,23 +828,26 @@ class L5CatalogAuthority:
                 if ref.media_type != "application/json" or ref.manifest_profile_sha256 is not None:
                     unresolved_regimes.add(relation.schema_regime_id)
                     continue
-                # A content-bearing candidate cannot become a legacy row by
-                # erasing or changing its manifest selector. Missing legacy
-                # bytes retain their historical row-reconciliation behavior.
+                # Legacy relations remain usable only when the exact typed row,
+                # including provenance and both temporal roles, is present in
+                # the hash-validated code-owned registry source. The legacy ref
+                # itself is identity-only, so any CAS object at that ID is a
+                # conflicting content claim rather than provenance evidence.
+                if (
+                    _legacy_scope_relation_source_hash(relation)
+                    not in self._source_bound_legacy_scope_relation_hashes
+                ):
+                    unresolved_regimes.add(relation.schema_regime_id)
+                    continue
                 if self.scope_relation_artifacts is not None:
                     try:
-                        payload = self.scope_relation_artifacts.get_bytes(ref.artifact_id)
-                        if (
-                            len(payload) >= 8
-                            and int.from_bytes(payload[:8], "big") == len(payload) - 8
-                        ):
-                            epoch_contract.L5CandidateScopeAssumption.model_validate_json(
-                                payload[8:]
-                            )
-                            unresolved_regimes.add(relation.schema_regime_id)
-                            continue
-                    except (KeyError, OSError, RuntimeError, TypeError, ValueError):
-                        pass
+                        legacy_payload_exists = self.scope_relation_artifacts.has(ref.artifact_id)
+                    except Exception:
+                        unresolved_regimes.add(relation.schema_regime_id)
+                        continue
+                    if legacy_payload_exists:
+                        unresolved_regimes.add(relation.schema_regime_id)
+                        continue
             else:
                 unresolved_regimes.add(relation.schema_regime_id)
                 continue
@@ -1121,6 +1172,23 @@ def replay_l5_candidate_scope_projection(
     artifacts: ArtifactStore,
 ) -> epoch_contract.ScopedSchemaRegimeProjection:
     """Recompute a candidate receipt and projection from the frozen L5 snapshot."""
+    scope_source_ref = receipt.scope_registry_ref
+    if (
+        scope_source_ref.kind != "l5.schema_regime_scope_registry"
+        or scope_source_ref.media_type != "application/json"
+        or scope_source_ref.manifest_profile_sha256 is not None
+        or str(scope_source_ref.artifact_id) != receipt.scope_registry_content_hash
+    ):
+        raise SubstrateRegistryError("l5_candidate_scope_registry_source_mismatch")
+    try:
+        scope_source_bytes = artifacts.get_bytes(scope_source_ref)
+    except Exception as exc:
+        raise SubstrateRegistryError("l5_candidate_scope_registry_source_unavailable") from exc
+    if (
+        "sha256:" + hashlib.sha256(scope_source_bytes).hexdigest()
+        != receipt.scope_registry_content_hash
+    ):
+        raise SubstrateRegistryError("l5_candidate_scope_registry_source_mismatch")
     owner = L5CatalogAuthority(
         measurement_registry_ref="snapshot-only",
         identification_mode_registry_ref="snapshot-only",
@@ -1137,6 +1205,7 @@ def replay_l5_candidate_scope_projection(
         epoch_schema_regime_registry_content_hash=receipt.regime_registry_content_hash,
         epoch_schema_regime_scope_registry_ref=receipt.scope_registry_ref,
         epoch_schema_regime_scope_registry_content_hash=receipt.scope_registry_content_hash,
+        epoch_schema_regime_scope_registry_source_bytes=scope_source_bytes,
         scope_relation_artifacts=artifacts,
     )
     if owner.resolve_schema_regime_denominator(query=receipt.query) != receipt:

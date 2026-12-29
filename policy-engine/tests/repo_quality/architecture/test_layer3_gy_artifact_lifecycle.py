@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import contextlib
 import json
 import re
@@ -1698,6 +1699,17 @@ def test_layer3_gy_registered_artifact_families_have_lifecycle_metadata(
                 "tests/repo_quality/tools/test_layer3_gy_promotion_contract.py",
                 "-q",
             ]
+        elif family_id == "policy-design-case-layer3-gy-historical-recursive-run-test-input":
+            assert family["lifecycle"] == "source_committed"
+            assert family["outputs"] == ["tests/fixtures/layer3/gy/recursive_run_pre_cas_v1.json"]
+            assert command == [
+                ".venv/bin/python",
+                "-m",
+                "pytest",
+                "tests/unit/runtime/quality/test_depth_n_universality.py"
+                "::test_frozen_check_refuses_stale_composition_run_and_missing_receipt",
+                "-q",
+            ]
         elif family_id == "policy-design-case-layer3-gy-n8-dependency-discriminant":
             assert command[:7] == [
                 "uv",
@@ -2601,7 +2613,24 @@ def test_layer3_gy_phase2_proof_artifacts_are_committed_and_semantic() -> None:
     assert current_lex["schema_version"].endswith(".strangle_receipt.v2")
     assert current_lex["strangle_receipt"]["unexpected_compatibility_assignments"] == []
     assert current_lex["strangle_receipt"]["src_false_assignments"] == []
-    assert len(current_lex["strangle_receipt"]["compatibility_test_assignments"]) == 11
+    compatibility_path = "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py"
+    source = ast.parse((REPO_ROOT / compatibility_path).read_text(encoding="utf-8"))
+    flags = {
+        "require_explicit_parameter_bounds": False,
+        "allow_legacy_shadow_inferred_bounds": True,
+    }
+    expected_lines = sorted(
+        node.lineno
+        for node in ast.walk(source)
+        if isinstance(node, ast.keyword)
+        and node.arg in flags
+        and isinstance(node.value, ast.Constant)
+        and node.value.value is flags[node.arg]
+    )
+    assert expected_lines
+    assert current_lex["strangle_receipt"]["compatibility_test_assignments"] == [
+        f"{compatibility_path}:{line}" for line in expected_lines
+    ]
 
     current_playbook = live_payloads[owner.PLAYBOOK_PROOF_PATH]
     assert current_playbook["schema_version"] == owner.C1_PROOF_SCHEMA
@@ -2739,7 +2768,9 @@ def test_surface_proof_requires_a_real_measurement_lease(
         kwargs["catalog_run_profile"] = catalog_selection.catalog_run_profile
         return original_create_app(*args, **kwargs)
 
-    monkeypatch.setattr(runtime_http_app, "create_runtime_api_app", create_app_with_selected_catalog)
+    monkeypatch.setattr(
+        runtime_http_app, "create_runtime_api_app", create_app_with_selected_catalog
+    )
     with pytest.raises(ValueError, match="surface_measurement_lease_missing"):
         check_layer3_artifact_surface_safety.build_live_proof_payloads(REPO_ROOT)
 
@@ -3228,9 +3259,7 @@ def gy_l_complete_live_population(tmp_path_factory: pytest.TempPathFactory):
     actual_verify = getattr(owner, "_verify_live_loop_observation", None)
     observations = []
     byte_comparison_controls = []
-    catalog_selection = build_isolated_candidate_catalog(
-        tmp_path_factory.mktemp("gy-l-catalog")
-    )
+    catalog_selection = build_isolated_candidate_catalog(tmp_path_factory.mktemp("gy-l-catalog"))
     production_catalog_selection = catalog_selection.model_copy(
         update={"catalog_run_profile": "prod_full"}
     )

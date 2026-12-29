@@ -47,6 +47,7 @@ from polisyos.foundry.methods.catalog.causal.bounds import (
     LeeBoundsEstimator,
     ManskiBoundsEstimator,
     OptimizationBasedBoundsEstimator,
+    _resolve_outcome_support,
 )
 from polisyos.foundry.methods.catalog.causal.lp_bounds import (
     auto_bounds_with_metadata,
@@ -63,7 +64,9 @@ from polisyos.ir import IdentificationMode
 from polisyos.ir.analytics.certified_tightening import build_certified_tightening_claim
 from polisyos.ir.analytics.partial_identification import (
     BoundMethod,
+    BoundsBundle,
     BoundsMethodSummary,
+    BoundSoundnessLevel,
     BoundsReport,
     BoundTighteningLogEntry,
     PartialIdentificationResult,
@@ -93,8 +96,8 @@ def _extract_partial_id(result_dict: dict[str, Any]) -> PartialIdentificationRes
 def _manski_partial_id(result_dict: dict[str, Any]) -> PartialIdentificationResult:
     """Build PartialIdentificationResult from ManskiBoundsEstimator output."""
     inner = result_dict.get("result", {})
-    lb = float(inner.get("ate_lower_bound", -1.0))
-    ub = float(inner.get("ate_upper_bound", 1.0))
+    lb = float(inner["ate_lower_bound"])
+    ub = float(inner["ate_upper_bound"])
     return PartialIdentificationResult(
         method=BoundMethod.MANSKI,
         lower_bound=lb,
@@ -105,18 +108,68 @@ def _manski_partial_id(result_dict: dict[str, Any]) -> PartialIdentificationResu
     )
 
 
-def _lee_partial_id(result_dict: dict[str, Any]) -> PartialIdentificationResult:
-    """Build PartialIdentificationResult from LeeBoundsEstimator output."""
-    inner = result_dict.get("result", {})
-    lb = float(inner.get("ate_lower_bound", -1.0))
-    ub = float(inner.get("ate_upper_bound", 1.0))
-    return PartialIdentificationResult(
-        method=BoundMethod.IV_BOUNDS,
-        lower_bound=lb,
-        upper_bound=ub,
-        confidence=0.9,
-        assumptions_used=["monotone_selection"],
-        display_label="Lee Selection Bounds",
+def _attach_conditional_selection(
+    bundle: BoundsBundle,
+    state: Mapping[str, Any],
+) -> BoundsBundle:
+    """Keep the subgroup interval out of all population-level reductions."""
+    warnings = list(bundle.warnings)
+    rows = list(bundle.method_summaries)
+    try:
+        result = LeeBoundsEstimator.pure_step(state, {})["result"]
+    except ValueError as exc:
+        warnings.append(f"Lee bounds skipped: {exc}")
+    else:
+        rows.append(
+            BoundsMethodSummary(
+                method=BoundMethod.LEE_BOUNDS,
+                estimand_type=result["estimand_type"],
+                lower_bound=result["ate_lower_bound"],
+                upper_bound=result["ate_upper_bound"],
+                bound_width=result["bound_width"],
+                assumptions_used=result["assumptions_used"],
+                soundness_level=BoundSoundnessLevel.ASSUMPTION_ONLY,
+                bounds_type="conditional_selection",
+                display_label="Lee bounds for always-selected units",
+                solver_metadata={"observed_direction": result["monotone_selection_direction"]},
+            )
+        )
+        warnings.append("lee_always_selected_assumptions_not_verified")
+    return bundle.model_copy(update={"method_summaries": rows, "warnings": warnings})
+
+
+def _incomplete_outcome_bundle(
+    state: Mapping[str, Any], lower: float, upper: float
+) -> BoundsBundle:
+    """Bound missing outcomes without using placeholder values in complete-data methods."""
+    warnings = ["incomplete_outcomes_require_selection_aware_methods"]
+    try:
+        r = ManskiBoundsEstimator.pure_step(state, {"y_lower": lower, "y_upper": upper})["result"]
+    except ValueError as exc:
+        return BoundsBundle(warnings=[*warnings, str(exc)])
+    summary = BoundsMethodSummary(
+        method=BoundMethod.MANSKI,
+        estimand_type="ate",
+        lower_bound=r["ate_lower_bound"],
+        upper_bound=r["ate_upper_bound"],
+        bound_width=r["bound_width"],
+        display_label="Manski bounds with missing outcomes",
+        assumptions_used=["bounded_potential_outcomes"],
+        solver_metadata={
+            "y_lower": lower,
+            "y_upper": upper,
+            "n_observed": r["n_observed"],
+            "n_obs": r["n_obs"],
+        },
+    )
+    return BoundsBundle(
+        lower_bound=summary.lower_bound,
+        upper_bound=summary.upper_bound,
+        point_identified=summary.bound_width == 0,
+        sharpness_status="outer_approx",
+        warnings=warnings,
+        method_summaries=[summary],
+        metadata={"tightest_method": summary.method.value, "n_methods": 1},
     )
 
 
@@ -276,8 +329,8 @@ class BoundsEngineMethod:
             }
         ),
         parameters=(
-            ParameterSpec(name="y_lower", default=0.0),
-            ParameterSpec(name="y_upper", default=1.0),
+            ParameterSpec(name="y_lower", default=None),
+            ParameterSpec(name="y_upper", default=None),
             ParameterSpec(name="alpha", default=0.05),
             ParameterSpec(
                 name="has_iv",
@@ -490,8 +543,10 @@ class BoundsEngineMethod:
                 raise TypeError("state must be a mapping or BoundsEstimationInput")
         Y = np.asarray(state["outcome"], dtype=float)
         T = np.asarray(state["treatment"], dtype=float)
-        y_lo = float(params.get("y_lower", 0.0))
-        y_hi = float(params.get("y_upper", 1.0))
+        try:
+            y_lo, y_hi = _resolve_outcome_support(params, state.get("selected"))
+        except (ValueError, TypeError, OverflowError) as error:
+            return {"bounds_report": BoundsBundle(warnings=[str(error)]).model_dump(mode="json")}
         alpha = float(params.get("alpha", 0.05))
         has_iv = bool(params.get("has_iv", False))
         has_selection = bool(params.get("has_selection", False))
@@ -513,6 +568,21 @@ class BoundsEngineMethod:
 
         has_instrument = Z_raw is not None
         has_selected = S_raw is not None
+
+        if has_selection and not has_selected:
+            return {
+                "bounds_report": BoundsBundle(warnings=["selection_indicator_required"]).model_dump(
+                    mode="json"
+                )
+            }
+        if has_selected:
+            population = _incomplete_outcome_bundle(state, y_lo, y_hi)
+            if not population.has_population_interval():
+                return {"bounds_report": population.model_dump(mode="json")}
+            if not np.all(np.asarray(S_raw, dtype=float) == 1.0):
+                if has_selection:
+                    population = _attach_conditional_selection(population, state)
+                return {"bounds_report": population.model_dump(mode="json")}
 
         base_params = {"y_lower": y_lo, "y_upper": y_hi}
         base_state = {"outcome": Y, "treatment": T}
@@ -927,17 +997,6 @@ class BoundsEngineMethod:
                 "IV bounds skipped. Pass instrument data to enable Balke-Pearl bounds."
             )
 
-        # --- Selection path (Lee bounds) ---
-        if has_selection and has_selected:
-            S = np.asarray(S_raw, dtype=float)
-            lee_state = {**base_state, "selected": S}
-            lee_out = LeeBoundsEstimator.pure_step(lee_state, {})
-            partial_id_results.append(_lee_partial_id(lee_out))
-        elif has_selection and not has_selected:
-            warnings.append(
-                "has_selection=True but 'selected' slot not found in state; Lee bounds skipped."
-            )
-
         # --- Monotone Treatment Response path ---
         if has_monotone or run_all:
             mtr_params = {**base_params, "assumption": "mtr"}
@@ -1123,6 +1182,9 @@ class BoundsEngineMethod:
                     if certified_payload is not None:
                         selected_certificate_payload = certified_payload
             bundle = bundle.model_copy(update=bundle_updates)
+
+        if has_selection and has_selected:
+            bundle = _attach_conditional_selection(bundle, state)
 
         response: dict[str, Any] = {
             "bounds_report": bundle.model_dump(mode="json"),

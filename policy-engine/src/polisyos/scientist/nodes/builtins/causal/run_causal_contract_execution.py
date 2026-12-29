@@ -652,7 +652,7 @@ class RunCausalContractExecutionNode:
             ArtifactRef.model_validate(aggregate_ref.model_dump(mode="json"))
         ]
         for entry in bounds_entries:
-            if entry.bounds_bundle_ref is not None:
+            if entry.status == "ok" and entry.bounds_bundle_ref is not None:
                 ref = ArtifactRef.model_validate(entry.bounds_bundle_ref.model_dump(mode="json"))
                 next_state.artifacts_index[ARTIFACT_BOUNDS_BUNDLE_REF] = ref
                 primary_artifacts.append(ref)

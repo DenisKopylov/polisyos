@@ -1048,6 +1048,21 @@ def test_search_post_snapshot_survives_same_generation_worker_admission(
         )
     stop_embedded_control_worker(service)
     request_payload = _request_payload(source_ref, binding_ref)
+
+    def persisted_jobs_and_created_events() -> tuple[tuple[str, ...], tuple[str, ...]]:
+        job_rows = service._control_store._fetchall(
+            "SELECT job_id FROM control_jobs ORDER BY created_at, job_id", ()
+        )
+        created_rows = service._control_store._fetchall(
+            "SELECT job_id FROM control_job_events WHERE event_type = ? ORDER BY job_id, event_id",
+            ("job_created",),
+        )
+        return (
+            tuple(str(row["job_id"]) for row in job_rows),
+            tuple(str(row["job_id"]) for row in created_rows),
+        )
+
+    baseline_jobs, baseline_events = persisted_jobs_and_created_events()
     first_response = client.post(
         "/api/v1/control/runs",
         json=request_payload,
@@ -1174,22 +1189,12 @@ def test_search_post_snapshot_survives_same_generation_worker_admission(
         mode="json", exclude={"resolved_at"}
     ) == second_snapshot.model_dump(mode="json", exclude={"resolved_at"})
 
-    def persisted_jobs_and_created_events() -> tuple[tuple[str, ...], tuple[str, ...]]:
-        job_rows = service._control_store._fetchall(
-            "SELECT job_id FROM control_jobs ORDER BY created_at, job_id", ()
-        )
-        created_rows = service._control_store._fetchall(
-            "SELECT job_id FROM control_job_events WHERE event_type = ? ORDER BY job_id, event_id",
-            ("job_created",),
-        )
-        return (
-            tuple(str(row["job_id"]) for row in job_rows),
-            tuple(str(row["job_id"]) for row in created_rows),
-        )
-
     jobs_before_fresh_post = persisted_jobs_and_created_events()
-    assert set(jobs_before_fresh_post[0]) == {first_job_id, second_job_id}
-    assert set(jobs_before_fresh_post[1]) == {first_job_id, second_job_id}
+    for baseline, current in zip(
+        (baseline_jobs, baseline_events), jobs_before_fresh_post, strict=True
+    ):
+        assert {first_job_id, second_job_id}.isdisjoint(baseline)
+        assert sorted(current) == sorted((*baseline, first_job_id, second_job_id))
 
     fresh_post_response = client.post(
         "/api/v1/control/runs",
@@ -1551,8 +1556,11 @@ def test_owned_hte_outbox_records_first_assessment_without_authority_promotion(
                 admitted_snapshot=second_snapshot,
             )
 
+            assert job_states == [(first_accepted["job_id"], "completed", None)], job_states
             first_snapshot = snapshots[0]
             assert first_snapshot.resolved_projection is not None
+            assert len(first_snapshot.resolved_projection.current_obligations) == 1
+            assert len(first_snapshot.resolved_projection.current_obligations[0].successors) == 1
             first_successor = (
                 first_snapshot.resolved_projection.current_obligations[0].successors[0].observation
             )
@@ -1690,7 +1698,7 @@ def test_owned_hte_outbox_records_first_assessment_without_authority_promotion(
         assert isinstance(selection, dict)
         selected_hte = selection.get("hte")
         assert isinstance(selected_hte, dict)
-        assert selected_hte.get("kind") == "interval_estimate"
+        assert selected_hte.get("kind") == "interval_estimate", selected_hte
         outcome_ref = HTEOutcomeRef.model_validate(selection.get("hte_outcome_ref"), strict=True)
         inference_basis_ref = ATEInferenceBasisRef.model_validate(
             selection.get("inference_basis_ref"), strict=True

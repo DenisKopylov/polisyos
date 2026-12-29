@@ -263,6 +263,24 @@
         },
         "request": {
           "basis": null,
+          "capacity_profile": {
+            "constraints": [
+              [
+                "constraint_store_owner",
+                40
+              ]
+            ],
+            "effective": 40,
+            "limiting_sources": [
+              "constraint_store_owner"
+            ],
+            "operation": "constraint_store_snapshot",
+            "profile_version": "policyos.gy.constraint_store_capacity.v1",
+            "reason": "bounded",
+            "requested": null,
+            "schema_version": "policyos.resource.limit.v1",
+            "unit": "constraint_records"
+          },
           "design_problem": {
             "authority_profile": {
               "authority_refs": [],
@@ -749,6 +767,24 @@
         },
         "request": {
           "basis": null,
+          "capacity_profile": {
+            "constraints": [
+              [
+                "constraint_store_owner",
+                40
+              ]
+            ],
+            "effective": 40,
+            "limiting_sources": [
+              "constraint_store_owner"
+            ],
+            "operation": "constraint_store_snapshot",
+            "profile_version": "policyos.gy.constraint_store_capacity.v1",
+            "reason": "bounded",
+            "requested": null,
+            "schema_version": "policyos.resource.limit.v1",
+            "unit": "constraint_records"
+          },
           "design_problem": {
             "authority_profile": {
               "authority_refs": [],
@@ -1242,6 +1278,24 @@
         },
         "request": {
           "basis": null,
+          "capacity_profile": {
+            "constraints": [
+              [
+                "constraint_store_owner",
+                40
+              ]
+            ],
+            "effective": 40,
+            "limiting_sources": [
+              "constraint_store_owner"
+            ],
+            "operation": "constraint_store_snapshot",
+            "profile_version": "policyos.gy.constraint_store_capacity.v1",
+            "reason": "bounded",
+            "requested": null,
+            "schema_version": "policyos.resource.limit.v1",
+            "unit": "constraint_records"
+          },
           "design_problem": {
             "authority_profile": {
               "authority_refs": [],
@@ -1500,8 +1554,8 @@
   "return_strangles": {
     "caller_basis": {
       "literal_identity_reconciliation": {
-        "ast": 1529,
-        "tokenize": 1529
+        "ast": 1573,
+        "tokenize": 1573
       },
       "reference_projection_task": "GY-C3",
       "references": [
@@ -1616,7 +1670,7 @@
         {
           "column": 23,
           "function": "FoundryMethodOutputConsumer.__init__",
-          "line": 432,
+          "line": 441,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1625,7 +1679,7 @@
         {
           "column": 26,
           "function": "FoundryMethodOutputConsumer.consume_from_state",
-          "line": 445,
+          "line": 454,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1634,7 +1688,7 @@
         {
           "column": 47,
           "function": "FoundryMethodOutputConsumer.consume_from_state",
-          "line": 465,
+          "line": 474,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1643,7 +1697,7 @@
         {
           "column": 19,
           "function": "FoundryMethodOutputConsumer.consume_from_state",
-          "line": 469,
+          "line": 478,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1652,7 +1706,7 @@
         {
           "column": 19,
           "function": "FoundryMethodOutputConsumer.consume_from_state",
-          "line": 471,
+          "line": 480,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1661,7 +1715,7 @@
         {
           "column": 19,
           "function": "FoundryMethodOutputConsumer.consume_from_state",
-          "line": 471,
+          "line": 480,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1670,7 +1724,7 @@
         {
           "column": 16,
           "function": "FoundryMethodOutputConsumer.consume_from_state",
-          "line": 479,
+          "line": 488,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -1679,7 +1733,7 @@
         {
           "column": 16,
           "function": "FoundryMethodOutputConsumer.consume_from_state",
-          "line": 479,
+          "line": 488,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1688,7 +1742,7 @@
         {
           "column": 16,
           "function": "FoundryMethodOutputConsumer.consume_from_state",
-          "line": 479,
+          "line": 488,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1697,7 +1751,7 @@
         {
           "column": 11,
           "function": "FoundryMethodOutputConsumer.consume_from_state",
-          "line": 673,
+          "line": 682,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1706,7 +1760,7 @@
         {
           "column": 25,
           "function": "FoundryMethodOutputConsumer.consume_from_state",
-          "line": 674,
+          "line": 683,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -1715,7 +1769,7 @@
         {
           "column": 25,
           "function": "FoundryMethodOutputConsumer.consume_from_state",
-          "line": 674,
+          "line": 683,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1724,7 +1778,7 @@
         {
           "column": 25,
           "function": "FoundryMethodOutputConsumer.consume_from_state",
-          "line": 674,
+          "line": 683,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1733,7 +1787,7 @@
         {
           "column": 47,
           "function": "FoundryMethodOutputConsumer.consume_from_state",
-          "line": 678,
+          "line": 687,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1742,7 +1796,7 @@
         {
           "column": 15,
           "function": "FoundryMethodOutputConsumer.bind_constraints",
-          "line": 719,
+          "line": 728,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1751,7 +1805,7 @@
         {
           "column": 28,
           "function": "FoundryMethodOutputConsumer.bind_constraints",
-          "line": 726,
+          "line": 735,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1760,7 +1814,7 @@
         {
           "column": 28,
           "function": "FoundryMethodOutputConsumer.bind_constraints",
-          "line": 726,
+          "line": 735,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1769,7 +1823,7 @@
         {
           "column": 23,
           "function": "FoundryMethodOutputConsumer.bind_constraints",
-          "line": 733,
+          "line": 742,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -1778,7 +1832,7 @@
         {
           "column": 23,
           "function": "FoundryMethodOutputConsumer.bind_constraints",
-          "line": 733,
+          "line": 742,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1787,7 +1841,7 @@
         {
           "column": 23,
           "function": "FoundryMethodOutputConsumer.bind_constraints",
-          "line": 733,
+          "line": 742,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1796,7 +1850,7 @@
         {
           "column": 60,
           "function": "FoundryMethodOutputConsumer.bind_constraints",
-          "line": 761,
+          "line": 770,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1805,7 +1859,196 @@
         {
           "column": 8,
           "function": "ConstraintStoreIngestor.__init__",
-          "line": 1127,
+          "line": 1144,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor"
+        },
+        {
+          "column": 12,
+          "function": "ConstraintStoreIngestor.__init__",
+          "line": 1154,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor"
+        },
+        {
+          "column": 12,
+          "function": "ConstraintStoreIngestor.__init__",
+          "line": 1160,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor"
+        },
+        {
+          "column": 46,
+          "function": "ConstraintStoreIngestor.__init__",
+          "line": 1160,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._capacity_profile.constraints"
+        },
+        {
+          "column": 46,
+          "function": "ConstraintStoreIngestor.__init__",
+          "line": 1160,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._capacity_profile"
+        },
+        {
+          "column": 46,
+          "function": "ConstraintStoreIngestor.__init__",
+          "line": 1160,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor"
+        },
+        {
+          "column": 12,
+          "function": "ConstraintStoreIngestor.__init__",
+          "line": 1161,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor"
+        },
+        {
+          "column": 45,
+          "function": "ConstraintStoreIngestor.__init__",
+          "line": 1161,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._capacity_profile.profile_version"
+        },
+        {
+          "column": 45,
+          "function": "ConstraintStoreIngestor.__init__",
+          "line": 1161,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._capacity_profile"
+        },
+        {
+          "column": 45,
+          "function": "ConstraintStoreIngestor.__init__",
+          "line": 1161,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor"
+        },
+        {
+          "column": 12,
+          "function": "ConstraintStoreIngestor.__init__",
+          "line": 1162,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor"
+        },
+        {
+          "column": 39,
+          "function": "ConstraintStoreIngestor.__init__",
+          "line": 1162,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._capacity_profile.requested"
+        },
+        {
+          "column": 39,
+          "function": "ConstraintStoreIngestor.__init__",
+          "line": 1162,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._capacity_profile"
+        },
+        {
+          "column": 39,
+          "function": "ConstraintStoreIngestor.__init__",
+          "line": 1162,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor"
+        },
+        {
+          "column": 12,
+          "function": "ConstraintStoreIngestor.__init__",
+          "line": 1164,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor"
+        },
+        {
+          "column": 12,
+          "function": "ConstraintStoreIngestor.__init__",
+          "line": 1169,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor"
+        },
+        {
+          "column": 12,
+          "function": "ConstraintStoreIngestor.__init__",
+          "line": 1170,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor"
+        },
+        {
+          "column": 12,
+          "function": "ConstraintStoreIngestor.__init__",
+          "line": 1171,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor"
+        },
+        {
+          "column": 28,
+          "function": "ConstraintStoreIngestor.__init__",
+          "line": 1172,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._capacity_constraints"
+        },
+        {
+          "column": 28,
+          "function": "ConstraintStoreIngestor.__init__",
+          "line": 1172,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor"
+        },
+        {
+          "column": 32,
+          "function": "ConstraintStoreIngestor.__init__",
+          "line": 1174,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._capacity_profile_version"
+        },
+        {
+          "column": 32,
+          "function": "ConstraintStoreIngestor.__init__",
+          "line": 1174,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1814,7 +2057,7 @@
         {
           "column": 8,
           "function": "ConstraintStoreIngestor.__init__",
-          "line": 1128,
+          "line": 1176,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1823,7 +2066,43 @@
         {
           "column": 8,
           "function": "ConstraintStoreIngestor.__init__",
-          "line": 1129,
+          "line": 1177,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor"
+        },
+        {
+          "column": 36,
+          "function": "ConstraintStoreIngestor.produce",
+          "line": 1212,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "call",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._capacity_profile.model_dump"
+        },
+        {
+          "column": 36,
+          "function": "ConstraintStoreIngestor.produce",
+          "line": 1212,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._capacity_profile.model_dump"
+        },
+        {
+          "column": 36,
+          "function": "ConstraintStoreIngestor.produce",
+          "line": 1212,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._capacity_profile"
+        },
+        {
+          "column": 36,
+          "function": "ConstraintStoreIngestor.produce",
+          "line": 1212,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1832,7 +2111,7 @@
         {
           "column": 15,
           "function": "ConstraintStoreIngestor.produce",
-          "line": 1167,
+          "line": 1216,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -1841,7 +2120,7 @@
         {
           "column": 15,
           "function": "ConstraintStoreIngestor.produce",
-          "line": 1167,
+          "line": 1216,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1850,7 +2129,7 @@
         {
           "column": 15,
           "function": "ConstraintStoreIngestor.produce",
-          "line": 1167,
+          "line": 1216,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1859,7 +2138,7 @@
         {
           "column": 8,
           "function": "ConstraintStoreIngestor.reconcile_method",
-          "line": 1177,
+          "line": 1226,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -1868,7 +2147,7 @@
         {
           "column": 8,
           "function": "ConstraintStoreIngestor.reconcile_method",
-          "line": 1177,
+          "line": 1226,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1877,7 +2156,7 @@
         {
           "column": 8,
           "function": "ConstraintStoreIngestor.reconcile_method",
-          "line": 1177,
+          "line": 1226,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1886,7 +2165,7 @@
         {
           "column": 11,
           "function": "ConstraintStoreIngestor.reconcile_method",
-          "line": 1178,
+          "line": 1227,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1895,7 +2174,7 @@
         {
           "column": 11,
           "function": "ConstraintStoreIngestor.reconcile_method",
-          "line": 1178,
+          "line": 1227,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1904,7 +2183,7 @@
         {
           "column": 18,
           "function": "ConstraintStoreIngestor.reconcile_method",
-          "line": 1181,
+          "line": 1230,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1913,7 +2192,7 @@
         {
           "column": 18,
           "function": "ConstraintStoreIngestor.reconcile_method",
-          "line": 1181,
+          "line": 1230,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1922,7 +2201,7 @@
         {
           "column": 17,
           "function": "ConstraintStoreIngestor.reconcile_method",
-          "line": 1184,
+          "line": 1233,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1931,7 +2210,7 @@
         {
           "column": 17,
           "function": "ConstraintStoreIngestor.reconcile_method",
-          "line": 1184,
+          "line": 1233,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1940,7 +2219,7 @@
         {
           "column": 8,
           "function": "ConstraintStoreIngestor.reconcile_method",
-          "line": 1190,
+          "line": 1239,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1949,7 +2228,7 @@
         {
           "column": 8,
           "function": "ConstraintStoreIngestor.reconcile_method",
-          "line": 1190,
+          "line": 1239,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1958,7 +2237,7 @@
         {
           "column": 15,
           "function": "ConstraintStoreIngestor.reconcile_method",
-          "line": 1191,
+          "line": 1240,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -1967,7 +2246,7 @@
         {
           "column": 15,
           "function": "ConstraintStoreIngestor.reconcile_method",
-          "line": 1191,
+          "line": 1240,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1976,7 +2255,7 @@
         {
           "column": 15,
           "function": "ConstraintStoreIngestor.reconcile_method",
-          "line": 1191,
+          "line": 1240,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -1985,7 +2264,7 @@
         {
           "column": 17,
           "function": "ConstraintStoreIngestor._admit",
-          "line": 1196,
+          "line": 1245,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -1994,7 +2273,7 @@
         {
           "column": 17,
           "function": "ConstraintStoreIngestor._admit",
-          "line": 1196,
+          "line": 1245,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2003,7 +2282,7 @@
         {
           "column": 17,
           "function": "ConstraintStoreIngestor._admit",
-          "line": 1196,
+          "line": 1245,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2012,7 +2291,7 @@
         {
           "column": 14,
           "function": "ConstraintStoreIngestor._admit",
-          "line": 1197,
+          "line": 1246,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -2021,7 +2300,7 @@
         {
           "column": 14,
           "function": "ConstraintStoreIngestor._admit",
-          "line": 1197,
+          "line": 1246,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2030,7 +2309,7 @@
         {
           "column": 14,
           "function": "ConstraintStoreIngestor._admit",
-          "line": 1197,
+          "line": 1246,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2039,7 +2318,7 @@
         {
           "column": 8,
           "function": "ConstraintStoreIngestor._admit",
-          "line": 1205,
+          "line": 1254,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2048,7 +2327,7 @@
         {
           "column": 8,
           "function": "ConstraintStoreIngestor._admit",
-          "line": 1205,
+          "line": 1254,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2057,7 +2336,7 @@
         {
           "column": 8,
           "function": "ConstraintStoreIngestor._admit",
-          "line": 1210,
+          "line": 1259,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -2066,7 +2345,7 @@
         {
           "column": 8,
           "function": "ConstraintStoreIngestor._admit",
-          "line": 1210,
+          "line": 1259,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2075,7 +2354,7 @@
         {
           "column": 8,
           "function": "ConstraintStoreIngestor._admit",
-          "line": 1210,
+          "line": 1259,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2084,7 +2363,7 @@
         {
           "column": 17,
           "function": "ConstraintStoreIngestor.require",
-          "line": 1222,
+          "line": 1271,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -2093,7 +2372,7 @@
         {
           "column": 17,
           "function": "ConstraintStoreIngestor.require",
-          "line": 1222,
+          "line": 1271,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2102,7 +2381,7 @@
         {
           "column": 17,
           "function": "ConstraintStoreIngestor.require",
-          "line": 1222,
+          "line": 1271,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2111,7 +2390,7 @@
         {
           "column": 17,
           "function": "ConstraintStoreIngestor.require",
-          "line": 1222,
+          "line": 1271,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2120,7 +2399,7 @@
         {
           "column": 12,
           "function": "ConstraintStoreIngestor.require",
-          "line": 1224,
+          "line": 1273,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2129,7 +2408,7 @@
         {
           "column": 12,
           "function": "ConstraintStoreIngestor.require",
-          "line": 1224,
+          "line": 1273,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2138,7 +2417,7 @@
         {
           "column": 41,
           "function": "ConstraintStoreIngestor.require",
-          "line": 1232,
+          "line": 1281,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2147,7 +2426,7 @@
         {
           "column": 41,
           "function": "ConstraintStoreIngestor.require",
-          "line": 1232,
+          "line": 1281,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2156,7 +2435,7 @@
         {
           "column": 19,
           "function": "ConstraintStoreIngestor.require",
-          "line": 1233,
+          "line": 1282,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -2165,7 +2444,7 @@
         {
           "column": 19,
           "function": "ConstraintStoreIngestor.require",
-          "line": 1233,
+          "line": 1282,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2174,7 +2453,7 @@
         {
           "column": 19,
           "function": "ConstraintStoreIngestor.require",
-          "line": 1233,
+          "line": 1282,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2183,7 +2462,7 @@
         {
           "column": 17,
           "function": "ConstraintStoreIngestor.readback",
-          "line": 1246,
+          "line": 1295,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -2192,7 +2471,7 @@
         {
           "column": 17,
           "function": "ConstraintStoreIngestor.readback",
-          "line": 1246,
+          "line": 1295,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2201,7 +2480,7 @@
         {
           "column": 17,
           "function": "ConstraintStoreIngestor.readback",
-          "line": 1246,
+          "line": 1295,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2210,7 +2489,7 @@
         {
           "column": 17,
           "function": "ConstraintStoreIngestor.readback",
-          "line": 1246,
+          "line": 1295,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2219,7 +2498,7 @@
         {
           "column": 14,
           "function": "ConstraintStoreIngestor.readback",
-          "line": 1247,
+          "line": 1296,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -2228,7 +2507,7 @@
         {
           "column": 14,
           "function": "ConstraintStoreIngestor.readback",
-          "line": 1247,
+          "line": 1296,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2237,7 +2516,79 @@
         {
           "column": 14,
           "function": "ConstraintStoreIngestor.readback",
-          "line": 1247,
+          "line": 1296,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor"
+        },
+        {
+          "column": 28,
+          "function": "ConstraintStoreIngestor._current_packet",
+          "line": 1315,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._capacity_constraints"
+        },
+        {
+          "column": 28,
+          "function": "ConstraintStoreIngestor._current_packet",
+          "line": 1315,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor"
+        },
+        {
+          "column": 26,
+          "function": "ConstraintStoreIngestor._current_packet",
+          "line": 1316,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._requested_capacity"
+        },
+        {
+          "column": 26,
+          "function": "ConstraintStoreIngestor._current_packet",
+          "line": 1316,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor"
+        },
+        {
+          "column": 32,
+          "function": "ConstraintStoreIngestor._current_packet",
+          "line": 1317,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._capacity_profile_version"
+        },
+        {
+          "column": 32,
+          "function": "ConstraintStoreIngestor._current_packet",
+          "line": 1317,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor"
+        },
+        {
+          "column": 35,
+          "function": "ConstraintStoreIngestor._current_packet",
+          "line": 1319,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._capacity_profile"
+        },
+        {
+          "column": 35,
+          "function": "ConstraintStoreIngestor._current_packet",
+          "line": 1319,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2246,7 +2597,7 @@
         {
           "column": 19,
           "function": "ConstraintStoreIngestor._current_packet",
-          "line": 1260,
+          "line": 1321,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -2255,7 +2606,7 @@
         {
           "column": 19,
           "function": "ConstraintStoreIngestor._current_packet",
-          "line": 1260,
+          "line": 1321,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2264,7 +2615,7 @@
         {
           "column": 19,
           "function": "ConstraintStoreIngestor._current_packet",
-          "line": 1260,
+          "line": 1321,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2273,7 +2624,7 @@
         {
           "column": 26,
           "function": "ConstraintStoreIngestor._current_packet",
-          "line": 1266,
+          "line": 1327,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -2282,7 +2633,7 @@
         {
           "column": 26,
           "function": "ConstraintStoreIngestor._current_packet",
-          "line": 1266,
+          "line": 1327,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2291,7 +2642,7 @@
         {
           "column": 26,
           "function": "ConstraintStoreIngestor._current_packet",
-          "line": 1266,
+          "line": 1327,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2300,7 +2651,7 @@
         {
           "column": 11,
           "function": "ConstraintStoreIngestor._persist",
-          "line": 1309,
+          "line": 1370,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2309,7 +2660,7 @@
         {
           "column": 11,
           "function": "ConstraintStoreIngestor._persist",
-          "line": 1309,
+          "line": 1370,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2318,7 +2669,7 @@
         {
           "column": 14,
           "function": "ConstraintStoreIngestor._persist",
-          "line": 1332,
+          "line": 1393,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -2327,7 +2678,7 @@
         {
           "column": 14,
           "function": "ConstraintStoreIngestor._persist",
-          "line": 1332,
+          "line": 1393,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2336,7 +2687,7 @@
         {
           "column": 14,
           "function": "ConstraintStoreIngestor._persist",
-          "line": 1332,
+          "line": 1393,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2345,7 +2696,7 @@
         {
           "column": 14,
           "function": "ConstraintStoreIngestor._persist",
-          "line": 1332,
+          "line": 1393,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2354,7 +2705,7 @@
         {
           "column": 41,
           "function": "ConstraintStoreIngestor._persist",
-          "line": 1337,
+          "line": 1398,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2363,7 +2714,7 @@
         {
           "column": 41,
           "function": "ConstraintStoreIngestor._persist",
-          "line": 1337,
+          "line": 1398,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2372,7 +2723,7 @@
         {
           "column": 18,
           "function": "ConstraintStoreIngestor._verified_method_outputs",
-          "line": 1360,
+          "line": 1421,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -2381,7 +2732,7 @@
         {
           "column": 18,
           "function": "ConstraintStoreIngestor._verified_method_outputs",
-          "line": 1360,
+          "line": 1421,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2390,7 +2741,7 @@
         {
           "column": 18,
           "function": "ConstraintStoreIngestor._verified_method_outputs",
-          "line": 1360,
+          "line": 1421,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2399,7 +2750,7 @@
         {
           "column": 18,
           "function": "ConstraintStoreIngestor._verified_method_outputs",
-          "line": 1360,
+          "line": 1421,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2408,7 +2759,7 @@
         {
           "column": 11,
           "function": "ConstraintStoreIngestor._verified_method_outputs",
-          "line": 1361,
+          "line": 1422,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2417,7 +2768,7 @@
         {
           "column": 11,
           "function": "ConstraintStoreIngestor._verified_method_outputs",
-          "line": 1361,
+          "line": 1422,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2426,7 +2777,7 @@
         {
           "column": 61,
           "function": "ConstraintStoreIngestor._verified_method_outputs",
-          "line": 1365,
+          "line": 1426,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2435,7 +2786,7 @@
         {
           "column": 61,
           "function": "ConstraintStoreIngestor._verified_method_outputs",
-          "line": 1365,
+          "line": 1426,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2444,7 +2795,7 @@
         {
           "column": 44,
           "function": "ConstraintStoreIngestor._verified_method_outputs.read",
-          "line": 1379,
+          "line": 1440,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2453,7 +2804,7 @@
         {
           "column": 44,
           "function": "ConstraintStoreIngestor._verified_method_outputs.read",
-          "line": 1379,
+          "line": 1440,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2462,7 +2813,7 @@
         {
           "column": 53,
           "function": "ConstraintStoreIngestor._verified_method_outputs.read",
-          "line": 1381,
+          "line": 1442,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -2471,7 +2822,7 @@
         {
           "column": 53,
           "function": "ConstraintStoreIngestor._verified_method_outputs.read",
-          "line": 1381,
+          "line": 1442,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2480,7 +2831,7 @@
         {
           "column": 53,
           "function": "ConstraintStoreIngestor._verified_method_outputs.read",
-          "line": 1381,
+          "line": 1442,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2489,7 +2840,7 @@
         {
           "column": 53,
           "function": "ConstraintStoreIngestor._verified_method_outputs.read",
-          "line": 1381,
+          "line": 1442,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2498,7 +2849,7 @@
         {
           "column": 16,
           "function": "ConstraintStoreIngestor._verified_method_outputs.read",
-          "line": 1391,
+          "line": 1452,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2507,7 +2858,7 @@
         {
           "column": 16,
           "function": "ConstraintStoreIngestor._verified_method_outputs.read",
-          "line": 1391,
+          "line": 1452,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2516,7 +2867,7 @@
         {
           "column": 57,
           "function": "ConstraintStoreIngestor._verified_method_outputs",
-          "line": 1398,
+          "line": 1459,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2525,7 +2876,7 @@
         {
           "column": 57,
           "function": "ConstraintStoreIngestor._verified_method_outputs",
-          "line": 1398,
+          "line": 1459,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2534,7 +2885,7 @@
         {
           "column": 11,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1482,
+          "line": 1543,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2543,7 +2894,7 @@
         {
           "column": 11,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1482,
+          "line": 1543,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2552,7 +2903,7 @@
         {
           "column": 22,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1490,
+          "line": 1551,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -2561,7 +2912,7 @@
         {
           "column": 22,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1490,
+          "line": 1551,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2570,7 +2921,7 @@
         {
           "column": 22,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1490,
+          "line": 1551,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2579,7 +2930,7 @@
         {
           "column": 47,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1496,
+          "line": 1557,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -2588,7 +2939,7 @@
         {
           "column": 47,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1496,
+          "line": 1557,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2597,7 +2948,7 @@
         {
           "column": 47,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1496,
+          "line": 1557,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2606,7 +2957,7 @@
         {
           "column": 33,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1506,
+          "line": 1567,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -2615,7 +2966,7 @@
         {
           "column": 33,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1506,
+          "line": 1567,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2624,7 +2975,7 @@
         {
           "column": 33,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1506,
+          "line": 1567,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2633,7 +2984,7 @@
         {
           "column": 30,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1520,
+          "line": 1581,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2642,7 +2993,7 @@
         {
           "column": 30,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1520,
+          "line": 1581,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2651,7 +3002,7 @@
         {
           "column": 24,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1522,
+          "line": 1583,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -2660,7 +3011,7 @@
         {
           "column": 24,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1522,
+          "line": 1583,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2669,7 +3020,7 @@
         {
           "column": 24,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1522,
+          "line": 1583,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2678,7 +3029,7 @@
         {
           "column": 27,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1540,
+          "line": 1601,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -2687,7 +3038,7 @@
         {
           "column": 27,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1540,
+          "line": 1601,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2696,7 +3047,7 @@
         {
           "column": 27,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1540,
+          "line": 1601,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2705,7 +3056,7 @@
         {
           "column": 31,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1550,
+          "line": 1611,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -2714,7 +3065,7 @@
         {
           "column": 31,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1550,
+          "line": 1611,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2723,7 +3074,7 @@
         {
           "column": 31,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1550,
+          "line": 1611,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2732,7 +3083,7 @@
         {
           "column": 29,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1558,
+          "line": 1619,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -2741,7 +3092,7 @@
         {
           "column": 29,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1558,
+          "line": 1619,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2750,88 +3101,7 @@
         {
           "column": 29,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1558,
-          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
-          "role": "reference",
-          "star_keyword": false,
-          "target": "ConstraintStoreIngestor"
-        },
-        {
-          "column": 34,
-          "function": "ConstraintStoreIngestor._recompute",
-          "line": 1608,
-          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
-          "role": "call",
-          "star_keyword": false,
-          "target": "ConstraintStoreIngestor._persist"
-        },
-        {
-          "column": 34,
-          "function": "ConstraintStoreIngestor._recompute",
-          "line": 1608,
-          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
-          "role": "reference",
-          "star_keyword": false,
-          "target": "ConstraintStoreIngestor._persist"
-        },
-        {
-          "column": 34,
-          "function": "ConstraintStoreIngestor._recompute",
-          "line": 1608,
-          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
-          "role": "reference",
-          "star_keyword": false,
-          "target": "ConstraintStoreIngestor"
-        },
-        {
-          "column": 35,
-          "function": "ConstraintStoreIngestor._recompute",
-          "line": 1628,
-          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
-          "role": "call",
-          "star_keyword": false,
-          "target": "ConstraintStoreIngestor._persist"
-        },
-        {
-          "column": 35,
-          "function": "ConstraintStoreIngestor._recompute",
-          "line": 1628,
-          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
-          "role": "reference",
-          "star_keyword": false,
-          "target": "ConstraintStoreIngestor._persist"
-        },
-        {
-          "column": 35,
-          "function": "ConstraintStoreIngestor._recompute",
-          "line": 1628,
-          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
-          "role": "reference",
-          "star_keyword": false,
-          "target": "ConstraintStoreIngestor"
-        },
-        {
-          "column": 38,
-          "function": "ConstraintStoreIngestor._recompute",
-          "line": 1673,
-          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
-          "role": "call",
-          "star_keyword": false,
-          "target": "ConstraintStoreIngestor._persist"
-        },
-        {
-          "column": 38,
-          "function": "ConstraintStoreIngestor._recompute",
-          "line": 1673,
-          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
-          "role": "reference",
-          "star_keyword": false,
-          "target": "ConstraintStoreIngestor._persist"
-        },
-        {
-          "column": 38,
-          "function": "ConstraintStoreIngestor._recompute",
-          "line": 1673,
+          "line": 1619,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2865,9 +3135,126 @@
           "target": "ConstraintStoreIngestor"
         },
         {
+          "column": 35,
+          "function": "ConstraintStoreIngestor._recompute",
+          "line": 1709,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "call",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._persist"
+        },
+        {
+          "column": 35,
+          "function": "ConstraintStoreIngestor._recompute",
+          "line": 1709,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._persist"
+        },
+        {
+          "column": 35,
+          "function": "ConstraintStoreIngestor._recompute",
+          "line": 1709,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor"
+        },
+        {
+          "column": 38,
+          "function": "ConstraintStoreIngestor._recompute",
+          "line": 1754,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "call",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._persist"
+        },
+        {
+          "column": 38,
+          "function": "ConstraintStoreIngestor._recompute",
+          "line": 1754,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._persist"
+        },
+        {
+          "column": 38,
+          "function": "ConstraintStoreIngestor._recompute",
+          "line": 1754,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor"
+        },
+        {
+          "column": 34,
+          "function": "ConstraintStoreIngestor._recompute",
+          "line": 1770,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "call",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._persist"
+        },
+        {
+          "column": 34,
+          "function": "ConstraintStoreIngestor._recompute",
+          "line": 1770,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._persist"
+        },
+        {
+          "column": 34,
+          "function": "ConstraintStoreIngestor._recompute",
+          "line": 1770,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor"
+        },
+        {
+          "column": 36,
+          "function": "ConstraintStoreIngestor._recompute",
+          "line": 1813,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "call",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._capacity_profile.model_dump"
+        },
+        {
+          "column": 36,
+          "function": "ConstraintStoreIngestor._recompute",
+          "line": 1813,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._capacity_profile.model_dump"
+        },
+        {
+          "column": 36,
+          "function": "ConstraintStoreIngestor._recompute",
+          "line": 1813,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._capacity_profile"
+        },
+        {
+          "column": 36,
+          "function": "ConstraintStoreIngestor._recompute",
+          "line": 1813,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor"
+        },
+        {
           "column": 28,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1742,
+          "line": 1826,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -2876,7 +3263,7 @@
         {
           "column": 28,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1742,
+          "line": 1826,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2885,16 +3272,61 @@
         {
           "column": 28,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1742,
+          "line": 1826,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
           "target": "ConstraintStoreIngestor"
+        },
+        {
+          "column": 29,
+          "function": "ConstraintStoreIngestor._recompute",
+          "line": 1830,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._capacity_profile.effective"
+        },
+        {
+          "column": 29,
+          "function": "ConstraintStoreIngestor._recompute",
+          "line": 1830,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._capacity_profile"
+        },
+        {
+          "column": 29,
+          "function": "ConstraintStoreIngestor._recompute",
+          "line": 1830,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor"
+        },
+        {
+          "column": 15,
+          "function": "ConstraintStoreIngestor._recompute",
+          "line": 1831,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._capacity_profile.effective"
+        },
+        {
+          "column": 30,
+          "function": "ConstraintStoreIngestor._recompute",
+          "line": 1834,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._capacity_profile.effective"
         },
         {
           "column": 33,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1756,
+          "line": 1836,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -2903,7 +3335,7 @@
         {
           "column": 33,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1756,
+          "line": 1836,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2912,7 +3344,7 @@
         {
           "column": 33,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1756,
+          "line": 1836,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2921,7 +3353,34 @@
         {
           "column": 33,
           "function": "ConstraintStoreIngestor._recompute",
-          "line": 1756,
+          "line": 1836,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor"
+        },
+        {
+          "column": 33,
+          "function": "ConstraintStoreIngestor._recompute",
+          "line": 1841,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._capacity_profile.effective"
+        },
+        {
+          "column": 61,
+          "function": "ConstraintStoreIngestor._recompute",
+          "line": 1848,
+          "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "ConstraintStoreIngestor._capacity_profile"
+        },
+        {
+          "column": 61,
+          "function": "ConstraintStoreIngestor._recompute",
+          "line": 1848,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2930,7 +3389,7 @@
         {
           "column": 11,
           "function": "evaluate_constraint_store_for_phase2",
-          "line": 1844,
+          "line": 1975,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2939,7 +3398,7 @@
         {
           "column": 34,
           "function": "evaluate_constraint_store_for_phase2",
-          "line": 1848,
+          "line": 1979,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -2948,7 +3407,7 @@
         {
           "column": 34,
           "function": "evaluate_constraint_store_for_phase2",
-          "line": 1848,
+          "line": 1979,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2957,7 +3416,7 @@
         {
           "column": 34,
           "function": "evaluate_constraint_store_for_phase2",
-          "line": 1848,
+          "line": 1979,
           "path": "src/polisyos/runtime/quality/workspace/foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -2966,7 +3425,7 @@
         {
           "column": 11,
           "function": "_phase2_constraint_blockers",
-          "line": 473,
+          "line": 479,
           "path": "src/polisyos/runtime/quality/workspace/loop.py",
           "role": "reference",
           "star_keyword": false,
@@ -2975,7 +3434,7 @@
         {
           "column": 15,
           "function": "_phase2_constraint_blockers",
-          "line": 479,
+          "line": 485,
           "path": "src/polisyos/runtime/quality/workspace/loop.py",
           "role": "call",
           "star_keyword": false,
@@ -2984,7 +3443,7 @@
         {
           "column": 15,
           "function": "_phase2_constraint_blockers",
-          "line": 479,
+          "line": 485,
           "path": "src/polisyos/runtime/quality/workspace/loop.py",
           "role": "reference",
           "star_keyword": false,
@@ -2993,7 +3452,7 @@
         {
           "column": 14,
           "function": "_phase2_constraint_blockers",
-          "line": 481,
+          "line": 487,
           "path": "src/polisyos/runtime/quality/workspace/loop.py",
           "role": "reference",
           "star_keyword": false,
@@ -3002,7 +3461,7 @@
         {
           "column": 50,
           "function": "WorkspaceLoop.__init__",
-          "line": 1630,
+          "line": 1667,
           "path": "src/polisyos/runtime/quality/workspace/loop.py",
           "role": "reference",
           "star_keyword": false,
@@ -3011,7 +3470,7 @@
         {
           "column": 27,
           "function": "WorkspaceLoop.run_intent",
-          "line": 2206,
+          "line": 2244,
           "path": "src/polisyos/runtime/quality/workspace/loop.py",
           "role": "call",
           "star_keyword": false,
@@ -3020,7 +3479,7 @@
         {
           "column": 27,
           "function": "WorkspaceLoop.run_intent",
-          "line": 2206,
+          "line": 2244,
           "path": "src/polisyos/runtime/quality/workspace/loop.py",
           "role": "reference",
           "star_keyword": false,
@@ -3029,7 +3488,7 @@
         {
           "column": 31,
           "function": "WorkspaceLoop.run_intent",
-          "line": 2207,
+          "line": 2248,
           "path": "src/polisyos/runtime/quality/workspace/loop.py",
           "role": "call",
           "star_keyword": false,
@@ -3038,7 +3497,7 @@
         {
           "column": 31,
           "function": "WorkspaceLoop.run_intent",
-          "line": 2207,
+          "line": 2248,
           "path": "src/polisyos/runtime/quality/workspace/loop.py",
           "role": "reference",
           "star_keyword": false,
@@ -3047,7 +3506,7 @@
         {
           "column": 31,
           "function": "WorkspaceLoop.run_intent",
-          "line": 2207,
+          "line": 2248,
           "path": "src/polisyos/runtime/quality/workspace/loop.py",
           "role": "reference",
           "star_keyword": false,
@@ -3056,7 +3515,7 @@
         {
           "column": 12,
           "function": "WorkspaceLoop.run_intent",
-          "line": 2214,
+          "line": 2255,
           "path": "src/polisyos/runtime/quality/workspace/loop.py",
           "role": "reference",
           "star_keyword": false,
@@ -3065,7 +3524,7 @@
         {
           "column": 30,
           "function": "WorkspaceLoop.run_intent",
-          "line": 2218,
+          "line": 2259,
           "path": "src/polisyos/runtime/quality/workspace/loop.py",
           "role": "call",
           "star_keyword": false,
@@ -3074,7 +3533,7 @@
         {
           "column": 30,
           "function": "WorkspaceLoop.run_intent",
-          "line": 2218,
+          "line": 2259,
           "path": "src/polisyos/runtime/quality/workspace/loop.py",
           "role": "reference",
           "star_keyword": false,
@@ -3083,7 +3542,7 @@
         {
           "column": 12,
           "function": "WorkspaceLoop.run_intent",
-          "line": 2219,
+          "line": 2260,
           "path": "src/polisyos/runtime/quality/workspace/loop.py",
           "role": "reference",
           "star_keyword": false,
@@ -3092,7 +3551,7 @@
         {
           "column": 46,
           "function": "WorkspaceLoop.run_intent",
-          "line": 2379,
+          "line": 2420,
           "path": "src/polisyos/runtime/quality/workspace/loop.py",
           "role": "call",
           "star_keyword": false,
@@ -3101,7 +3560,7 @@
         {
           "column": 46,
           "function": "WorkspaceLoop.run_intent",
-          "line": 2379,
+          "line": 2420,
           "path": "src/polisyos/runtime/quality/workspace/loop.py",
           "role": "reference",
           "star_keyword": false,
@@ -3110,7 +3569,7 @@
         {
           "column": 28,
           "function": "WorkspaceLoop.run_intent",
-          "line": 2380,
+          "line": 2421,
           "path": "src/polisyos/runtime/quality/workspace/loop.py",
           "role": "reference",
           "star_keyword": false,
@@ -3119,7 +3578,7 @@
         {
           "column": 51,
           "function": "WorkspaceLoop.run_intent",
-          "line": 2458,
+          "line": 2499,
           "path": "src/polisyos/runtime/quality/workspace/loop.py",
           "role": "call",
           "star_keyword": false,
@@ -3128,7 +3587,7 @@
         {
           "column": 51,
           "function": "WorkspaceLoop.run_intent",
-          "line": 2458,
+          "line": 2499,
           "path": "src/polisyos/runtime/quality/workspace/loop.py",
           "role": "reference",
           "star_keyword": false,
@@ -3137,7 +3596,7 @@
         {
           "column": 51,
           "function": "WorkspaceLoop.run_intent",
-          "line": 2458,
+          "line": 2499,
           "path": "src/polisyos/runtime/quality/workspace/loop.py",
           "role": "reference",
           "star_keyword": false,
@@ -3146,7 +3605,7 @@
         {
           "column": 32,
           "function": "WorkspaceLoop.run_intent",
-          "line": 2465,
+          "line": 2506,
           "path": "src/polisyos/runtime/quality/workspace/loop.py",
           "role": "reference",
           "star_keyword": false,
@@ -3155,7 +3614,7 @@
         {
           "column": 38,
           "function": "WorkspaceLoop.run_intent",
-          "line": 2469,
+          "line": 2510,
           "path": "src/polisyos/runtime/quality/workspace/loop.py",
           "role": "reference",
           "star_keyword": false,
@@ -3164,7 +3623,7 @@
         {
           "column": 50,
           "function": "WorkspaceLoop.run_intent",
-          "line": 2472,
+          "line": 2513,
           "path": "src/polisyos/runtime/quality/workspace/loop.py",
           "role": "call",
           "star_keyword": false,
@@ -3173,7 +3632,7 @@
         {
           "column": 50,
           "function": "WorkspaceLoop.run_intent",
-          "line": 2472,
+          "line": 2513,
           "path": "src/polisyos/runtime/quality/workspace/loop.py",
           "role": "reference",
           "star_keyword": false,
@@ -3182,7 +3641,7 @@
         {
           "column": 32,
           "function": "WorkspaceLoop.run_intent",
-          "line": 2473,
+          "line": 2514,
           "path": "src/polisyos/runtime/quality/workspace/loop.py",
           "role": "reference",
           "star_keyword": false,
@@ -3272,7 +3731,7 @@
         {
           "column": 12,
           "function": "_actual_missing_basis_constraint_case",
-          "line": 221,
+          "line": 251,
           "path": "tests/repo_quality/tools/test_layer3_gy_phase2_collection.py",
           "role": "call",
           "star_keyword": false,
@@ -3281,7 +3740,7 @@
         {
           "column": 12,
           "function": "_actual_missing_basis_constraint_case",
-          "line": 221,
+          "line": 251,
           "path": "tests/repo_quality/tools/test_layer3_gy_phase2_collection.py",
           "role": "reference",
           "star_keyword": false,
@@ -3290,7 +3749,7 @@
         {
           "column": 16,
           "function": "_actual_missing_basis_constraint_case",
-          "line": 222,
+          "line": 252,
           "path": "tests/repo_quality/tools/test_layer3_gy_phase2_collection.py",
           "role": "call",
           "star_keyword": false,
@@ -3299,7 +3758,7 @@
         {
           "column": 16,
           "function": "_actual_missing_basis_constraint_case",
-          "line": 222,
+          "line": 252,
           "path": "tests/repo_quality/tools/test_layer3_gy_phase2_collection.py",
           "role": "reference",
           "star_keyword": false,
@@ -3308,7 +3767,7 @@
         {
           "column": 16,
           "function": "_actual_missing_basis_constraint_case",
-          "line": 222,
+          "line": 252,
           "path": "tests/repo_quality/tools/test_layer3_gy_phase2_collection.py",
           "role": "reference",
           "star_keyword": false,
@@ -3317,7 +3776,7 @@
         {
           "column": 67,
           "function": "_actual_missing_basis_constraint_case",
-          "line": 228,
+          "line": 258,
           "path": "tests/repo_quality/tools/test_layer3_gy_phase2_collection.py",
           "role": "reference",
           "star_keyword": false,
@@ -3326,7 +3785,7 @@
         {
           "column": 15,
           "function": "_actual_missing_basis_constraint_case",
-          "line": 229,
+          "line": 259,
           "path": "tests/repo_quality/tools/test_layer3_gy_phase2_collection.py",
           "role": "call",
           "star_keyword": false,
@@ -3335,7 +3794,7 @@
         {
           "column": 15,
           "function": "_actual_missing_basis_constraint_case",
-          "line": 229,
+          "line": 259,
           "path": "tests/repo_quality/tools/test_layer3_gy_phase2_collection.py",
           "role": "reference",
           "star_keyword": false,
@@ -3344,7 +3803,7 @@
         {
           "column": 43,
           "function": "_actual_missing_basis_constraint_case",
-          "line": 229,
+          "line": 259,
           "path": "tests/repo_quality/tools/test_layer3_gy_phase2_collection.py",
           "role": "reference",
           "star_keyword": false,
@@ -3353,7 +3812,7 @@
         {
           "column": 18,
           "function": "_actual_missing_basis_constraint_case",
-          "line": 238,
+          "line": 268,
           "path": "tests/repo_quality/tools/test_layer3_gy_phase2_collection.py",
           "role": "reference",
           "star_keyword": false,
@@ -3362,7 +3821,7 @@
         {
           "column": 15,
           "function": "test_phase2_consumption_projection_requires_the_actual_complete_owner_seal",
-          "line": 323,
+          "line": 353,
           "path": "tests/repo_quality/tools/test_layer3_gy_phase2_collection.py",
           "role": "call",
           "star_keyword": false,
@@ -3371,7 +3830,7 @@
         {
           "column": 15,
           "function": "test_phase2_consumption_projection_requires_the_actual_complete_owner_seal",
-          "line": 323,
+          "line": 353,
           "path": "tests/repo_quality/tools/test_layer3_gy_phase2_collection.py",
           "role": "reference",
           "star_keyword": false,
@@ -3775,8 +4234,8 @@
         },
         {
           "column": 12,
-          "function": "test_oversized_compiled_population_is_a_typed_refusal_with_fresh_cas_basis",
-          "line": 1107,
+          "function": "test_compiled_population_obeys_admitted_capacity_profile_with_fresh_cas_basis",
+          "line": 1127,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -3784,8 +4243,8 @@
         },
         {
           "column": 12,
-          "function": "test_oversized_compiled_population_is_a_typed_refusal_with_fresh_cas_basis",
-          "line": 1107,
+          "function": "test_compiled_population_obeys_admitted_capacity_profile_with_fresh_cas_basis",
+          "line": 1127,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -3793,8 +4252,8 @@
         },
         {
           "column": 13,
-          "function": "test_oversized_compiled_population_is_a_typed_refusal_with_fresh_cas_basis",
-          "line": 1126,
+          "function": "test_compiled_population_obeys_admitted_capacity_profile_with_fresh_cas_basis",
+          "line": 1151,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -3802,8 +4261,8 @@
         },
         {
           "column": 13,
-          "function": "test_oversized_compiled_population_is_a_typed_refusal_with_fresh_cas_basis",
-          "line": 1126,
+          "function": "test_compiled_population_obeys_admitted_capacity_profile_with_fresh_cas_basis",
+          "line": 1151,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -3811,8 +4270,8 @@
         },
         {
           "column": 13,
-          "function": "test_oversized_compiled_population_is_a_typed_refusal_with_fresh_cas_basis",
-          "line": 1126,
+          "function": "test_compiled_population_obeys_admitted_capacity_profile_with_fresh_cas_basis",
+          "line": 1151,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -3820,8 +4279,8 @@
         },
         {
           "column": 17,
-          "function": "test_oversized_compiled_population_is_a_typed_refusal_with_fresh_cas_basis",
-          "line": 1131,
+          "function": "test_compiled_population_obeys_admitted_capacity_profile_with_fresh_cas_basis",
+          "line": 1156,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -3829,8 +4288,8 @@
         },
         {
           "column": 17,
-          "function": "test_oversized_compiled_population_is_a_typed_refusal_with_fresh_cas_basis",
-          "line": 1131,
+          "function": "test_compiled_population_obeys_admitted_capacity_profile_with_fresh_cas_basis",
+          "line": 1156,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -3838,8 +4297,8 @@
         },
         {
           "column": 17,
-          "function": "test_oversized_compiled_population_is_a_typed_refusal_with_fresh_cas_basis",
-          "line": 1131,
+          "function": "test_compiled_population_obeys_admitted_capacity_profile_with_fresh_cas_basis",
+          "line": 1156,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -3847,8 +4306,8 @@
         },
         {
           "column": 15,
-          "function": "test_oversized_compiled_population_is_a_typed_refusal_with_fresh_cas_basis",
-          "line": 1166,
+          "function": "test_compiled_population_obeys_admitted_capacity_profile_with_fresh_cas_basis",
+          "line": 1202,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -3856,8 +4315,8 @@
         },
         {
           "column": 15,
-          "function": "test_oversized_compiled_population_is_a_typed_refusal_with_fresh_cas_basis",
-          "line": 1166,
+          "function": "test_compiled_population_obeys_admitted_capacity_profile_with_fresh_cas_basis",
+          "line": 1202,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -3865,8 +4324,80 @@
         },
         {
           "column": 22,
-          "function": "test_oversized_compiled_population_is_a_typed_refusal_with_fresh_cas_basis",
-          "line": 1167,
+          "function": "test_compiled_population_obeys_admitted_capacity_profile_with_fresh_cas_basis",
+          "line": 1203,
+          "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "polisyos.runtime.quality.workspace.foundry_consumption.ConstraintStoreIngestor"
+        },
+        {
+          "column": 8,
+          "function": "test_compiled_population_obeys_admitted_capacity_profile_with_fresh_cas_basis",
+          "line": 1208,
+          "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "polisyos.runtime.quality.workspace.foundry_consumption.ConstraintStoreIngestor"
+        },
+        {
+          "column": 12,
+          "function": "test_compiled_population_obeys_admitted_capacity_profile_with_fresh_cas_basis",
+          "line": 1213,
+          "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
+          "role": "call",
+          "star_keyword": false,
+          "target": "polisyos.runtime.quality.workspace.foundry_consumption.ConstraintStoreIngestor.require"
+        },
+        {
+          "column": 12,
+          "function": "test_compiled_population_obeys_admitted_capacity_profile_with_fresh_cas_basis",
+          "line": 1213,
+          "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "polisyos.runtime.quality.workspace.foundry_consumption.ConstraintStoreIngestor.require"
+        },
+        {
+          "column": 12,
+          "function": "test_compiled_population_obeys_admitted_capacity_profile_with_fresh_cas_basis",
+          "line": 1213,
+          "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "polisyos.runtime.quality.workspace.foundry_consumption.ConstraintStoreIngestor"
+        },
+        {
+          "column": 8,
+          "function": "test_compiled_population_obeys_admitted_capacity_profile_with_fresh_cas_basis",
+          "line": 1214,
+          "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "polisyos.runtime.quality.workspace.foundry_consumption.ConstraintStoreIngestor"
+        },
+        {
+          "column": 12,
+          "function": "test_compiled_population_obeys_admitted_capacity_profile_with_fresh_cas_basis",
+          "line": 1216,
+          "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
+          "role": "call",
+          "star_keyword": false,
+          "target": "polisyos.runtime.quality.workspace.foundry_consumption.ConstraintStoreIngestor.require"
+        },
+        {
+          "column": 12,
+          "function": "test_compiled_population_obeys_admitted_capacity_profile_with_fresh_cas_basis",
+          "line": 1216,
+          "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
+          "role": "reference",
+          "star_keyword": false,
+          "target": "polisyos.runtime.quality.workspace.foundry_consumption.ConstraintStoreIngestor.require"
+        },
+        {
+          "column": 12,
+          "function": "test_compiled_population_obeys_admitted_capacity_profile_with_fresh_cas_basis",
+          "line": 1216,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -3875,7 +4406,7 @@
         {
           "column": 12,
           "function": "test_constraint_admission_cannot_be_recreated_or_mutated",
-          "line": 1178,
+          "line": 1269,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -3884,7 +4415,7 @@
         {
           "column": 12,
           "function": "test_constraint_admission_cannot_be_recreated_or_mutated",
-          "line": 1178,
+          "line": 1269,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -3893,7 +4424,7 @@
         {
           "column": 13,
           "function": "test_constraint_admission_cannot_be_recreated_or_mutated",
-          "line": 1179,
+          "line": 1270,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -3902,7 +4433,7 @@
         {
           "column": 13,
           "function": "test_constraint_admission_cannot_be_recreated_or_mutated",
-          "line": 1179,
+          "line": 1270,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -3911,7 +4442,7 @@
         {
           "column": 13,
           "function": "test_constraint_admission_cannot_be_recreated_or_mutated",
-          "line": 1179,
+          "line": 1270,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -3920,7 +4451,7 @@
         {
           "column": 16,
           "function": "test_constraint_admission_cannot_be_recreated_or_mutated",
-          "line": 1191,
+          "line": 1282,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -3929,7 +4460,7 @@
         {
           "column": 16,
           "function": "test_constraint_admission_cannot_be_recreated_or_mutated",
-          "line": 1191,
+          "line": 1282,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -3938,7 +4469,7 @@
         {
           "column": 8,
           "function": "test_constraint_admission_cannot_be_recreated_or_mutated",
-          "line": 1195,
+          "line": 1286,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -3947,7 +4478,7 @@
         {
           "column": 8,
           "function": "test_constraint_admission_cannot_be_recreated_or_mutated",
-          "line": 1195,
+          "line": 1286,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -3956,7 +4487,7 @@
         {
           "column": 59,
           "function": "test_constraint_admission_cannot_be_recreated_or_mutated",
-          "line": 1195,
+          "line": 1286,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -3965,7 +4496,7 @@
         {
           "column": 12,
           "function": "test_constraint_readback_rejects_changed_decisive_bytes_with_markers_intact",
-          "line": 1204,
+          "line": 1295,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -3974,7 +4505,7 @@
         {
           "column": 12,
           "function": "test_constraint_readback_rejects_changed_decisive_bytes_with_markers_intact",
-          "line": 1204,
+          "line": 1295,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -3983,7 +4514,7 @@
         {
           "column": 13,
           "function": "test_constraint_readback_rejects_changed_decisive_bytes_with_markers_intact",
-          "line": 1205,
+          "line": 1296,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -3992,7 +4523,7 @@
         {
           "column": 13,
           "function": "test_constraint_readback_rejects_changed_decisive_bytes_with_markers_intact",
-          "line": 1205,
+          "line": 1296,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -4001,7 +4532,7 @@
         {
           "column": 13,
           "function": "test_constraint_readback_rejects_changed_decisive_bytes_with_markers_intact",
-          "line": 1205,
+          "line": 1296,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -4010,7 +4541,7 @@
         {
           "column": 8,
           "function": "test_constraint_readback_rejects_changed_decisive_bytes_with_markers_intact",
-          "line": 1229,
+          "line": 1320,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -4019,7 +4550,7 @@
         {
           "column": 8,
           "function": "test_constraint_readback_rejects_changed_decisive_bytes_with_markers_intact",
-          "line": 1229,
+          "line": 1320,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -4028,7 +4559,7 @@
         {
           "column": 59,
           "function": "test_constraint_readback_rejects_changed_decisive_bytes_with_markers_intact",
-          "line": 1229,
+          "line": 1320,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -4037,7 +4568,7 @@
         {
           "column": 12,
           "function": "test_method_consumption_binds_constraint_custody_and_uses_sealed_decision",
-          "line": 1239,
+          "line": 1330,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -4046,7 +4577,7 @@
         {
           "column": 12,
           "function": "test_method_consumption_binds_constraint_custody_and_uses_sealed_decision",
-          "line": 1239,
+          "line": 1330,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -4055,7 +4586,7 @@
         {
           "column": 16,
           "function": "test_method_consumption_binds_constraint_custody_and_uses_sealed_decision",
-          "line": 1240,
+          "line": 1331,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -4064,7 +4595,7 @@
         {
           "column": 16,
           "function": "test_method_consumption_binds_constraint_custody_and_uses_sealed_decision",
-          "line": 1240,
+          "line": 1331,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -4073,7 +4604,7 @@
         {
           "column": 16,
           "function": "test_method_consumption_binds_constraint_custody_and_uses_sealed_decision",
-          "line": 1240,
+          "line": 1331,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -4082,7 +4613,7 @@
         {
           "column": 25,
           "function": "test_method_consumption_binds_constraint_custody_and_uses_sealed_decision",
-          "line": 1253,
+          "line": 1344,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -4091,7 +4622,7 @@
         {
           "column": 12,
           "function": "_post_method_constraints",
-          "line": 1293,
+          "line": 1384,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -4100,7 +4631,7 @@
         {
           "column": 12,
           "function": "_post_method_constraints",
-          "line": 1293,
+          "line": 1384,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -4109,7 +4640,7 @@
         {
           "column": 16,
           "function": "_post_method_constraints",
-          "line": 1294,
+          "line": 1385,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -4118,7 +4649,7 @@
         {
           "column": 16,
           "function": "_post_method_constraints",
-          "line": 1294,
+          "line": 1385,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -4127,7 +4658,7 @@
         {
           "column": 16,
           "function": "_post_method_constraints",
-          "line": 1294,
+          "line": 1385,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -4136,7 +4667,7 @@
         {
           "column": 57,
           "function": "_post_method_constraints",
-          "line": 1298,
+          "line": 1389,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -4145,7 +4676,7 @@
         {
           "column": 12,
           "function": "test_constraint_projection_bytes_bind_the_complete_parent_role_basis",
-          "line": 1553,
+          "line": 1644,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -4154,7 +4685,7 @@
         {
           "column": 12,
           "function": "test_constraint_projection_bytes_bind_the_complete_parent_role_basis",
-          "line": 1553,
+          "line": 1644,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -4163,7 +4694,7 @@
         {
           "column": 8,
           "function": "test_constraint_projection_bytes_bind_the_complete_parent_role_basis",
-          "line": 1563,
+          "line": 1654,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -4172,7 +4703,7 @@
         {
           "column": 8,
           "function": "test_constraint_projection_bytes_bind_the_complete_parent_role_basis",
-          "line": 1563,
+          "line": 1654,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -4181,7 +4712,7 @@
         {
           "column": 8,
           "function": "test_constraint_projection_bytes_bind_the_complete_parent_role_basis",
-          "line": 1563,
+          "line": 1654,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -4190,7 +4721,7 @@
         {
           "column": 12,
           "function": "test_every_constraint_emission_requires_actual_full_readback",
-          "line": 1592,
+          "line": 1683,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -4199,7 +4730,7 @@
         {
           "column": 12,
           "function": "test_every_constraint_emission_requires_actual_full_readback",
-          "line": 1592,
+          "line": 1683,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -4208,7 +4739,7 @@
         {
           "column": 8,
           "function": "test_every_constraint_emission_requires_actual_full_readback",
-          "line": 1622,
+          "line": 1713,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -4217,7 +4748,7 @@
         {
           "column": 8,
           "function": "test_every_constraint_emission_requires_actual_full_readback",
-          "line": 1622,
+          "line": 1713,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -4226,7 +4757,7 @@
         {
           "column": 8,
           "function": "test_every_constraint_emission_requires_actual_full_readback",
-          "line": 1622,
+          "line": 1713,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -4235,7 +4766,7 @@
         {
           "column": 12,
           "function": "test_candidate_requirement_refusal_and_status_survive_fresh_cas_replay",
-          "line": 2673,
+          "line": 2764,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -4244,7 +4775,7 @@
         {
           "column": 12,
           "function": "test_candidate_requirement_refusal_and_status_survive_fresh_cas_replay",
-          "line": 2673,
+          "line": 2764,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -4253,7 +4784,7 @@
         {
           "column": 13,
           "function": "test_candidate_requirement_refusal_and_status_survive_fresh_cas_replay",
-          "line": 2701,
+          "line": 2792,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -4262,7 +4793,7 @@
         {
           "column": 13,
           "function": "test_candidate_requirement_refusal_and_status_survive_fresh_cas_replay",
-          "line": 2701,
+          "line": 2792,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -4271,7 +4802,7 @@
         {
           "column": 13,
           "function": "test_candidate_requirement_refusal_and_status_survive_fresh_cas_replay",
-          "line": 2701,
+          "line": 2792,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -4280,7 +4811,7 @@
         {
           "column": 34,
           "function": "test_candidate_requirement_refusal_and_status_survive_fresh_cas_replay",
-          "line": 2706,
+          "line": 2797,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -4289,7 +4820,7 @@
         {
           "column": 34,
           "function": "test_candidate_requirement_refusal_and_status_survive_fresh_cas_replay",
-          "line": 2706,
+          "line": 2797,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -4298,7 +4829,7 @@
         {
           "column": 34,
           "function": "test_candidate_requirement_refusal_and_status_survive_fresh_cas_replay",
-          "line": 2706,
+          "line": 2797,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -4307,7 +4838,7 @@
         {
           "column": 12,
           "function": "test_constraint_store_blocks_budget_deferred_mandatory_rules",
-          "line": 3006,
+          "line": 3097,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -4316,7 +4847,7 @@
         {
           "column": 12,
           "function": "test_constraint_store_blocks_budget_deferred_mandatory_rules",
-          "line": 3006,
+          "line": 3097,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -4325,7 +4856,7 @@
         {
           "column": 13,
           "function": "test_constraint_store_blocks_budget_deferred_mandatory_rules",
-          "line": 3007,
+          "line": 3098,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -4334,7 +4865,7 @@
         {
           "column": 13,
           "function": "test_constraint_store_blocks_budget_deferred_mandatory_rules",
-          "line": 3007,
+          "line": 3098,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -4343,7 +4874,7 @@
         {
           "column": 13,
           "function": "test_constraint_store_blocks_budget_deferred_mandatory_rules",
-          "line": 3007,
+          "line": 3098,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -4352,7 +4883,7 @@
         {
           "column": 34,
           "function": "test_constraint_store_blocks_budget_deferred_mandatory_rules",
-          "line": 3015,
+          "line": 3106,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "call",
           "star_keyword": false,
@@ -4361,7 +4892,7 @@
         {
           "column": 34,
           "function": "test_constraint_store_blocks_budget_deferred_mandatory_rules",
-          "line": 3015,
+          "line": 3106,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -4370,7 +4901,7 @@
         {
           "column": 34,
           "function": "test_constraint_store_blocks_budget_deferred_mandatory_rules",
-          "line": 3015,
+          "line": 3106,
           "path": "tests/unit/runtime/quality/test_workspace_foundry_consumption.py",
           "role": "reference",
           "star_keyword": false,
@@ -4386,12 +4917,12 @@
           "target": "polisyos.foundry.methods.catalog.causal.synthetic_control.SyntheticControlMethod"
         }
       ],
-      "source_basis_hash": "sha256:ea6531367a75d93366b39f947b481ca9281e4cb865b55ab8d548d48ccd2505de",
+      "source_basis_hash": "sha256:dabf1c4d6956a166b8e3179db1c137b8cd3fdea606162c49365ce5e5343d416d",
       "source_changed": [],
       "source_denominator": {
         "file_type": "all current .py",
-        "os_walk": 7896,
-        "rglob": 7896,
+        "os_walk": 8214,
+        "rglob": 8214,
         "roots": [
           "src",
           "tools",
@@ -4437,24 +4968,24 @@
           "#/caller_basis/references/9",
           "#/caller_basis/references/10",
           "#/caller_basis/references/11",
-          "#/caller_basis/references/208",
-          "#/caller_basis/references/209",
-          "#/caller_basis/references/210",
-          "#/caller_basis/references/211",
-          "#/caller_basis/references/212",
-          "#/caller_basis/references/213",
-          "#/caller_basis/references/214",
-          "#/caller_basis/references/215",
-          "#/caller_basis/references/216",
-          "#/caller_basis/references/217",
-          "#/caller_basis/references/218",
-          "#/caller_basis/references/219",
-          "#/caller_basis/references/220",
-          "#/caller_basis/references/221",
-          "#/caller_basis/references/222",
-          "#/caller_basis/references/223",
-          "#/caller_basis/references/224",
-          "#/caller_basis/references/319"
+          "#/caller_basis/references/253",
+          "#/caller_basis/references/254",
+          "#/caller_basis/references/255",
+          "#/caller_basis/references/256",
+          "#/caller_basis/references/257",
+          "#/caller_basis/references/258",
+          "#/caller_basis/references/259",
+          "#/caller_basis/references/260",
+          "#/caller_basis/references/261",
+          "#/caller_basis/references/262",
+          "#/caller_basis/references/263",
+          "#/caller_basis/references/264",
+          "#/caller_basis/references/265",
+          "#/caller_basis/references/266",
+          "#/caller_basis/references/267",
+          "#/caller_basis/references/268",
+          "#/caller_basis/references/269",
+          "#/caller_basis/references/372"
         ],
         "remaining_callers_disposition": "Every enumerated SCM helper/class caller resolves the single current owner; explicit retired registry lookup refuses. No N8 authority or historical artifact is reissued here.",
         "removed_loc": {
@@ -4690,6 +5221,23 @@
           "#/caller_basis/references/205",
           "#/caller_basis/references/206",
           "#/caller_basis/references/207",
+          "#/caller_basis/references/208",
+          "#/caller_basis/references/209",
+          "#/caller_basis/references/210",
+          "#/caller_basis/references/211",
+          "#/caller_basis/references/212",
+          "#/caller_basis/references/213",
+          "#/caller_basis/references/214",
+          "#/caller_basis/references/215",
+          "#/caller_basis/references/216",
+          "#/caller_basis/references/217",
+          "#/caller_basis/references/218",
+          "#/caller_basis/references/219",
+          "#/caller_basis/references/220",
+          "#/caller_basis/references/221",
+          "#/caller_basis/references/222",
+          "#/caller_basis/references/223",
+          "#/caller_basis/references/224",
           "#/caller_basis/references/225",
           "#/caller_basis/references/226",
           "#/caller_basis/references/227",
@@ -4718,23 +5266,6 @@
           "#/caller_basis/references/250",
           "#/caller_basis/references/251",
           "#/caller_basis/references/252",
-          "#/caller_basis/references/253",
-          "#/caller_basis/references/254",
-          "#/caller_basis/references/255",
-          "#/caller_basis/references/256",
-          "#/caller_basis/references/257",
-          "#/caller_basis/references/258",
-          "#/caller_basis/references/259",
-          "#/caller_basis/references/260",
-          "#/caller_basis/references/261",
-          "#/caller_basis/references/262",
-          "#/caller_basis/references/263",
-          "#/caller_basis/references/264",
-          "#/caller_basis/references/265",
-          "#/caller_basis/references/266",
-          "#/caller_basis/references/267",
-          "#/caller_basis/references/268",
-          "#/caller_basis/references/269",
           "#/caller_basis/references/270",
           "#/caller_basis/references/271",
           "#/caller_basis/references/272",
@@ -4783,7 +5314,60 @@
           "#/caller_basis/references/315",
           "#/caller_basis/references/316",
           "#/caller_basis/references/317",
-          "#/caller_basis/references/318"
+          "#/caller_basis/references/318",
+          "#/caller_basis/references/319",
+          "#/caller_basis/references/320",
+          "#/caller_basis/references/321",
+          "#/caller_basis/references/322",
+          "#/caller_basis/references/323",
+          "#/caller_basis/references/324",
+          "#/caller_basis/references/325",
+          "#/caller_basis/references/326",
+          "#/caller_basis/references/327",
+          "#/caller_basis/references/328",
+          "#/caller_basis/references/329",
+          "#/caller_basis/references/330",
+          "#/caller_basis/references/331",
+          "#/caller_basis/references/332",
+          "#/caller_basis/references/333",
+          "#/caller_basis/references/334",
+          "#/caller_basis/references/335",
+          "#/caller_basis/references/336",
+          "#/caller_basis/references/337",
+          "#/caller_basis/references/338",
+          "#/caller_basis/references/339",
+          "#/caller_basis/references/340",
+          "#/caller_basis/references/341",
+          "#/caller_basis/references/342",
+          "#/caller_basis/references/343",
+          "#/caller_basis/references/344",
+          "#/caller_basis/references/345",
+          "#/caller_basis/references/346",
+          "#/caller_basis/references/347",
+          "#/caller_basis/references/348",
+          "#/caller_basis/references/349",
+          "#/caller_basis/references/350",
+          "#/caller_basis/references/351",
+          "#/caller_basis/references/352",
+          "#/caller_basis/references/353",
+          "#/caller_basis/references/354",
+          "#/caller_basis/references/355",
+          "#/caller_basis/references/356",
+          "#/caller_basis/references/357",
+          "#/caller_basis/references/358",
+          "#/caller_basis/references/359",
+          "#/caller_basis/references/360",
+          "#/caller_basis/references/361",
+          "#/caller_basis/references/362",
+          "#/caller_basis/references/363",
+          "#/caller_basis/references/364",
+          "#/caller_basis/references/365",
+          "#/caller_basis/references/366",
+          "#/caller_basis/references/367",
+          "#/caller_basis/references/368",
+          "#/caller_basis/references/369",
+          "#/caller_basis/references/370",
+          "#/caller_basis/references/371"
         ],
         "remaining_callers_disposition": "N8 value callers remain their unchanged owner; retired constraint ingress has no admitted caller; ordinary outcome construction/in-memory validation retains its original contract",
         "removed_loc": {
@@ -4797,7 +5381,7 @@
               "sequence_opcodes": 39,
               "unified_diff": 39
             },
-            "replacement_ref": "src/polisyos/runtime/quality/workspace/foundry_consumption.py@sha256:73a45af93bf9256c3218c905e928b9ed43e9606f74f5a5050c2d2fea5e7c1399#ConstraintStoreIngestor.ingest"
+            "replacement_ref": "src/polisyos/runtime/quality/workspace/foundry_consumption.py@sha256:f48a0155aeba7afb47f968d45cf959d4f77a1e94ec3507bb43f2d7b78837d278#ConstraintStoreIngestor.ingest"
           },
           {
             "predecessor_ref": "src/polisyos/runtime/quality/workspace/foundry_consumption.py@e2cf7f10f2853b7561034b8e0ba699e6bacd32ba#evaluate_constraint_store_for_phase2",
@@ -4805,12 +5389,12 @@
               "sequence_opcodes": 19,
               "unified_diff": 19
             },
-            "replacement_ref": "src/polisyos/runtime/quality/workspace/foundry_consumption.py@sha256:73a45af93bf9256c3218c905e928b9ed43e9606f74f5a5050c2d2fea5e7c1399#evaluate_constraint_store_for_phase2"
+            "replacement_ref": "src/polisyos/runtime/quality/workspace/foundry_consumption.py@sha256:f48a0155aeba7afb47f968d45cf959d4f77a1e94ec3507bb43f2d7b78837d278#evaluate_constraint_store_for_phase2"
           }
         ],
         "replacement_ref": [
-          "src/polisyos/runtime/quality/workspace/foundry_consumption.py@sha256:73a45af93bf9256c3218c905e928b9ed43e9606f74f5a5050c2d2fea5e7c1399#ConstraintStoreIngestor.ingest",
-          "src/polisyos/runtime/quality/workspace/foundry_consumption.py@sha256:73a45af93bf9256c3218c905e928b9ed43e9606f74f5a5050c2d2fea5e7c1399#evaluate_constraint_store_for_phase2"
+          "src/polisyos/runtime/quality/workspace/foundry_consumption.py@sha256:f48a0155aeba7afb47f968d45cf959d4f77a1e94ec3507bb43f2d7b78837d278#ConstraintStoreIngestor.ingest",
+          "src/polisyos/runtime/quality/workspace/foundry_consumption.py@sha256:f48a0155aeba7afb47f968d45cf959d4f77a1e94ec3507bb43f2d7b78837d278#evaluate_constraint_store_for_phase2"
         ],
         "task_id": "GY-C3",
         "verified_by": [

@@ -1763,7 +1763,9 @@ def test_build_decision_packet_includes_causal_section(tmp_path) -> None:
     assert payload["causal"]["graph_ref"] == report.graph_ref
     assert payload["causal"]["transportability_summary"]["status"] == "identified"
     assert payload["causal"]["refutation_tests_total"] == 2
-    assert payload["causal"]["refutation_tests_passed"] == 1
+    # Retain the historical verdict, with no credit for an unversioned check.
+    assert payload["causal"]["refutation_results"][0]["passed"] is True
+    assert payload["causal"]["refutation_tests_passed"] == 0
     assert payload["causal"]["refutation_robust"] is False
     assert len(payload["causal"]["refutation_results"]) == 2
     assert payload["uncertainty_bounds"]["causal_effect_point"] == 2.5
@@ -1772,6 +1774,8 @@ def test_build_decision_packet_includes_causal_section(tmp_path) -> None:
     cold_store = FileSystemCAS(tmp_path)
     inspected = read_core_json_artifact(cold_store, packet_ref).value
     interval = {
+        "metric_id": "causal_effect",
+        "gate_eligible": False,
         "lower": 1.0,
         "upper": 4.0,
         "point": 2.5,
@@ -1783,6 +1787,36 @@ def test_build_decision_packet_includes_causal_section(tmp_path) -> None:
         "envelope_ref": envelope_ref.model_dump(mode="json"),
     }
     assert inspected["uncertainty"]["intervals_by_metric"]["causal_effect"] == interval
+
+    # The direct and packet readers must agree even when no refuters apply.
+    from polisyos.scientist.evidence.claims.models import ClaimSupportStatus, ClaimType
+    from polisyos.scientist.evidence.claims.projections import (
+        project_causal_effect_claims,
+        project_decision_packet_claims,
+    )
+
+    untested = report.model_copy(update={"refutation_results": []})
+    untested_ref = persist_causal_effect_report(ir_store, untested)
+    state.artifacts_index[ARTIFACT_CAUSAL_REPORT_REF] = ArtifactRef.model_validate(
+        untested_ref.model_dump(mode="json")
+    )
+    untested_packet = BuildDecisionPacketNode().execute(ctx, state).artifacts[0]
+    packet_body = read_core_json_artifact(cold_store, untested_packet).value
+    assert packet_body["causal"]["refutation_robust"] is False
+    for projector, source in (
+        (project_causal_effect_claims, untested),
+        (project_decision_packet_claims, packet_body),
+    ):
+        ledger = projector(
+            source,
+            run_id=state.run_id,
+            source_artifact_refs=[state.artifacts_index[ARTIFACT_CAUSAL_REPORT_REF]],
+        )
+        (claim,) = [item for item in ledger.claims if item.claim_type is ClaimType.CAUSAL]
+        assert claim.support_status is ClaimSupportStatus.WEAKLY_SUPPORTED
+        assert (
+            claim.metadata["support_status_reason"] == "current_refutation_evidence_not_established"
+        )
 
     # Removing the graph basis changes the downstream packet while leaving the
     # independent transportability and numerical result visible.

@@ -869,12 +869,13 @@ def _build_actionable_side_information(
             vuln.description or vuln.vulnerability_id
             for vuln in stress_report.vulnerabilities
             if str(vuln.severity).lower() in {"critical", "high"}
+            and vuln.constraint_violated != "refutation_evidence_not_established"
         )
     if causal_report is not None:
         sensitivity_failures.extend(
-            result.test_type.value
-            for result in causal_report.refutation_results
-            if not result.passed
+            kind.value
+            for kind, verdict in causal_report.refutation_checks.items()
+            if verdict is False
         )
     subgroup_harms: list[str] = []
     if distributional_report is not None:
@@ -941,7 +942,13 @@ def _build_actionable_side_information(
         subgroup_harm_notes=subgroup_harms,
         legality_failures=legality_failures,
         transport_failures=transport_failures,
-        discovery_ambiguity_notes=[],
+        discovery_ambiguity_notes=[
+            f"refutation_not_established:{kind.value}"
+            for kind, verdict in (
+                causal_report.refutation_checks.items() if causal_report is not None else ()
+            )
+            if verdict is None
+        ],
         policy_budget_explanation=_policy_budget_explanation(candidate),
         compute_budget_explanation=compute_budget_explanation,
         metadata={

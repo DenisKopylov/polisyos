@@ -2884,7 +2884,7 @@ class CausalEngineArtifactsMixin:
             )
 
         diagnostics = dict(negative_cert.quantitative_diagnostics)
-        y, t, extraction_notes = self._extract_hedge_fallback_arrays(
+        y, t, selected, extraction_notes = self._extract_hedge_fallback_arrays(
             data_dict=data_dict,
             treatment=treatment,
             outcome=outcome,
@@ -2892,47 +2892,53 @@ class CausalEngineArtifactsMixin:
         notes = list(extraction_notes)
         bounds_bundle: BoundsBundle | None = negative_cert.bounds_bundle
         dual_certificate_payload: dict[str, Any] | None = None
-        if bounds_bundle is None and diagnostics.get("path_specific_proximal"):
+        path_specific = diagnostics.get("path_specific_proximal")
+        if bounds_bundle is None and path_specific:
             try:
                 from polisyos.foundry.methods.catalog.causal.proximal_mediation import (
                     proximal_mediation_bounds_bundle,
                 )
 
-                bounds_bundle = proximal_mediation_bounds_bundle(
-                    outcome=y,
-                    target_effect=str(diagnostics.get("target_effect") or "psi"),
-                    outcome_support=_resolve_graph_outcome_support(
-                        graph,
-                        outcome=(
-                            outcome
-                            if isinstance(outcome, str)
-                            else next(iter(sorted(outcome)), "outcome")
-                        ),
+                outcome_support = _resolve_graph_outcome_support(
+                    graph,
+                    outcome=(
+                        outcome
+                        if isinstance(outcome, str)
+                        else next(iter(sorted(outcome)), "outcome")
                     ),
-                    assumption_tag="proximal_mediation_structure_failed",
-                    metadata={
-                        "path_specific_proximal": True,
-                        "failed_check": diagnostics.get("failed_check"),
-                    },
-                    warnings=[
-                        "Structural proximal mediation checks failed; returned theorem-specific outer bounds when support information was available.",
-                    ],
                 )
-                notes.append("Computed proximal mediation support-implied bounds bundle.")
+                if outcome_support is None and (selected is not None or extraction_notes):
+                    notes.append("Incomplete outcomes require declared proximal outcome support.")
+                else:
+                    bounds_bundle = proximal_mediation_bounds_bundle(
+                        outcome=y if selected is None else None,
+                        target_effect=str(diagnostics.get("target_effect") or "psi"),
+                        outcome_support=outcome_support,
+                        assumption_tag="proximal_mediation_structure_failed",
+                        metadata={
+                            "path_specific_proximal": True,
+                            "failed_check": diagnostics.get("failed_check"),
+                        },
+                        warnings=[
+                            "Structural proximal mediation checks failed. Returned "
+                            "theorem-specific outer bounds when support was available.",
+                        ],
+                    )
+                    notes.append("Computed proximal mediation support-implied bounds bundle.")
             except Exception as exc:
                 notes.append(f"Proximal mediation bounds completion failed: {exc}")
-        if bounds_bundle is None and y is not None and t is not None:
-            bounds_bundle, bounds_notes, dual_certificate_payload = (
-                self._compute_generic_bounds_bundle(
-                    y=y,
-                    t=t,
+        if bounds_bundle is None:
+            if y is None or t is None:
+                notes.append(
+                    "Observed treatment/outcome vectors unavailable; bounds completion skipped."
                 )
-            )
-            notes.extend(bounds_notes)
-        elif bounds_bundle is None:
-            notes.append(
-                "Observed treatment/outcome vectors unavailable; bounds completion skipped."
-            )
+            elif not (path_specific and selected is not None):
+                bounds_bundle, bounds_notes, dual_certificate_payload = (
+                    self._compute_generic_bounds_bundle(
+                        y=y, t=t, selected=selected, graph=graph, outcome=outcome
+                    )
+                )
+                notes.extend(bounds_notes)
 
         diagnostics.update(
             {

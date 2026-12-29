@@ -236,6 +236,7 @@ class ATEInferenceBasisRef(_ProfiledArtifactRef):
     media_type: Literal["application/json"] = "application/json"
     ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.ir.ATEInferenceBasis"
     ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.1"
+    READABLE_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.0", ARTIFACT_SCHEMA_VERSION)
 
 
 class HTEOutcomeRef(_ProfiledArtifactRef):

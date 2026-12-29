@@ -627,8 +627,8 @@ def test_real_owner_publication_relocates_selected_manifest_views(tmp_path):
     )
 
 
-def test_selector_free_v1_projection_preserves_current_legacy_wire_shape(case):
-    """Exercise v1 dispatch and omission without claiming historic receipt replay."""
+def test_selector_free_v1_projection_preserves_legacy_wire_shape(case):
+    """Preserve the v1 wire shape and reject selected source views it cannot encode."""
     from polisyos.scientist.governance.continuous.governed_public_record import _project
     from polisyos.scientist.governance.continuous.governed_public_record_contracts import (
         PUBLICATION_PROFILE_V1,
@@ -636,7 +636,14 @@ def test_selector_free_v1_projection_preserves_current_legacy_wire_shape(case):
 
     owner, _, packet_ref, _, _ = case
     source = owner.claim_owner.resolve_current_for_packet(decision_packet_ref=packet_ref).ledger
-    document, _ = _project(source, version="v1")
+    with pytest.raises(GovernedPublicRecordError, match="source_schema_profile_unsupported"):
+        _project(source, version="v1")
+
+    # The owner snapshot now has a selected base-ledger view. A v1 public
+    # document has no field for that selector, so use the actual legacy-shaped
+    # source row to exercise the selector-free v1 projection contract.
+    legacy_source = source.model_copy(update={"base_ledger_ref": None})
+    document, _ = _project(legacy_source, version="v1")
 
     assert document["schema_version"] == "polisyos.governed_public_document.v1"
     assert document["profile"] == PUBLICATION_PROFILE_V1

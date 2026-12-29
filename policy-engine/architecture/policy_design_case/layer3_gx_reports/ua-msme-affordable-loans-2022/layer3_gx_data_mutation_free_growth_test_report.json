@@ -104,7 +104,7 @@
     {
       "requirement_id": "g4_governed_upstream_artifact_promotion",
       "test_refs": [
-        "tests/unit/runtime/quality/test_proving_ground_governed_promotion_gate.py::test_task6_g4_governed_upstream_artifact_insertion_promotes_after_admission"
+        "tests/unit/runtime/quality/test_proving_ground_governed_promotion_gate.py::test_task6_g4_owner_admission_clears_its_blocker_but_keeps_n9_gate"
       ],
       "missing_test_refs": [],
       "coverage_status": "pass",

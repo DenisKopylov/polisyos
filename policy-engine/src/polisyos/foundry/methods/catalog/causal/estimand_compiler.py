@@ -83,7 +83,7 @@ class EstimandShape(str, Enum):
     IV = "iv"  # Instrumental variable formula
     DML_COMPATIBLE = "dml_compatible"  # Backdoor with high-dim conditioning → DML
     TRANSPORT_REWEIGHT = "transport_reweight"  # ratio of source/target densities
-    BOUNDS_ONLY = "bounds_only"  # Non-identifiable — Manski/Lee bounds
+    BOUNDS_ONLY = "bounds_only"  # Non-identifiable — population bounds
     UNKNOWN = "unknown"  # Could not classify
     CATE_REQUIRED = "cate_required"  # Heterogeneous treatment effects required
     # Phase-5: Extended identification shapes
@@ -1346,7 +1346,7 @@ def recommend_estimator(
             shape=shape,
             strategy=EstimationStrategy.MANSKI_BOUNDS,
             primary_method_fqn="causal.bounds.manski@1.0.0",
-            fallback_method_fqns=("causal.bounds.lee@1.0.0",),
+            fallback_method_fqns=(),
             requires_cross_fitting=False,
             requires_density_ratio=False,
             confidence=0.7,

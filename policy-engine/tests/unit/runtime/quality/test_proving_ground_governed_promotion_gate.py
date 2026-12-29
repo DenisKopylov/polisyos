@@ -719,16 +719,27 @@ def test_g4_runtime_bundle_uses_resolved_source_design_record_digest() -> None:
         for record in payload["promotion_records"]
         if record["promotion_state"] == "governed_promoted"
     ]
-    assert not any(
-        record["source_design_record_digest"]
-        == "sha256:1111111111111111111111111111111111111111111111111111111111111111"
-        for record in promoted
+    requests = payload["promotion_input_set"]["promotion_requests"]
+    expected = {
+        request["candidate_ref"]: request["source_design_record"]["digest"] for request in requests
+    }
+    records = payload["promotion_records"]
+    assert expected and len(records) == len(expected) == len(requests)
+    assert "sha256:" + "1" * 64 not in expected.values()
+    assert {
+        record["candidate_ref"]: record["source_design_record_digest"] for record in records
+    } == expected
+    assert (
+        payload["readiness_manifest"]["summary"]["g4_source_design_record_digest_status"] == "pass"
     )
     assert payload["weakest_boundary_composition"]["status"] == "fail"
     assert payload["weakest_boundary_composition"]["promotion_state"] == "promotion_blocked"
     assert payload["readiness_manifest"]["status"] == "fail"
     assert payload["readiness_manifest"]["summary"]["promotion_state"] == "promotion_blocked"
-    assert payload["readiness_manifest"]["issue_codes"] == []
+    assert payload["readiness_manifest"]["issue_codes"] == [
+        "layer3_g4_g0_dependency_not_ready",
+        "layer3_g4_g1_dependency_not_ready",
+    ]
     assert payload["readiness_manifest"]["summary"]["g4_grounded_contract_binding_scope"] == (
         "fixture_scoped"
     )
@@ -2490,6 +2501,14 @@ def test_task7_conformance_report_executes_all_negatives() -> None:
     assert payload["performance_contract"]["status"] == "pass"
 
 
+def test_isolated_conformance_cannot_borrow_the_checkout_construct(tmp_path: Path) -> None:
+    """An empty selected root cannot attest a negative using an unrelated data home."""
+    g4 = _g4()
+    for negative in ("missing_a_firewall_ref_promoted", "upstream_may_not_use_for_ignored"):
+        observed = g4._conformance_observed_issue_codes(tmp_path, negative)
+        assert not set(observed).intersection(g4.G4_CONFORMANCE_EXPECTED_ISSUE_CODES[negative])
+
+
 def _isolated_g4_negative_pair(
     tmp_path: Path,
     negative_id: str,
@@ -2503,7 +2522,8 @@ def _isolated_g4_negative_pair(
     else:
         raise AssertionError("synthetic conformance owner input must stay outside the checkout")
 
-    construct_ref = "firm_survival"
+    construct_ref = g4._default_g4_grounded_construct_ref(REPO_ROOT)
+    assert construct_ref != "missing_construct"
     g4._write_isolated_g4_conformance_owner_inputs(repo_root, construct_ref)
     baseline = g4._conformance_request_for_negative(
         negative_id,
@@ -2599,3 +2619,59 @@ def test_task7_validator_rejects_closeout_and_conformance_bypasses() -> None:
         "layer3_g4_upstream_builder_rerun_in_request_path",
         "layer3_g4_weakest_boundary_ignored",
     } <= _issue_codes(report)
+
+
+def test_g4_shape_conformance_is_bound_to_a_clean_registered_artifact_row(
+    tmp_path: Path,
+) -> None:
+    g4 = _g4()
+    negative_id = "dependency_artifact_shape_mismatch"
+    expected = g4.G4_CONFORMANCE_EXPECTED_ISSUE_CODES[negative_id]
+
+    observed = g4._conformance_observed_issue_codes(REPO_ROOT, negative_id)
+
+    assert observed == expected
+    assert g4._conformance_dependency_artifact_shape_issue_codes(tmp_path) == ()
+
+    _, relative_path, key_path = g4.G4_FAMILY_ARTIFACT_SHAPES["g1"][0]
+    payload = json.loads((REPO_ROOT / relative_path).read_text(encoding="utf-8"))
+    nested: Any = payload
+    for key in key_path[:-1]:
+        nested = nested[key]
+    del nested[key_path[-1]]
+    dirty_artifact = tmp_path / relative_path
+    dirty_artifact.parent.mkdir(parents=True)
+    dirty_artifact.write_text(json.dumps(payload), encoding="utf-8")
+
+    assert g4._conformance_dependency_artifact_shape_issue_codes(tmp_path) == ()
+
+
+def test_g4_manifest_conformance_uses_production_drift_comparison_without_saved_self_input() -> (
+    None
+):
+    g4 = _g4()
+    negative_id = "manifest_runtime_drift"
+    expected = g4.G4_CONFORMANCE_EXPECTED_ISSUE_CODES[negative_id]
+    summary = {
+        key: None
+        for key in g4.G4_MANIFEST_RUNTIME_DRIFT_KEYS
+        if key not in {"status", "schema_version", "rule_version"}
+    }
+    baseline = {
+        **summary,
+        **g4.Layer3G4ReadinessManifest(status="pass", summary=summary).model_dump(mode="json"),
+    }
+    mutated_runtime = dict(baseline, status="fail")
+
+    assert g4.g4_manifest_runtime_drift_keys(baseline, baseline) == ()
+    assert g4.g4_manifest_runtime_drift_keys(baseline, mutated_runtime) == ("status",)
+    assert g4._conformance_observed_issue_codes(Path(), negative_id) == expected
+
+    removed = dict(baseline)
+    removed_summary = dict(baseline["summary"])
+    removed.pop("g4_dependency_readiness_status")
+    removed_summary.pop("g4_dependency_readiness_status")
+    removed["summary"] = removed_summary
+    assert g4.g4_manifest_runtime_drift_keys(removed, baseline) == (
+        "g4_dependency_readiness_status",
+    )

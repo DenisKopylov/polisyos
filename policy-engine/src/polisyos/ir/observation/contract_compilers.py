@@ -135,7 +135,7 @@ class BoundsEstimationInput(_MutableModel):
     """Dense payload consumed by partial-identification and bounds estimators."""
 
     schema_version: str = Field("1.0", pattern=SCHEMA_VERSION_PATTERN)
-    outcome: list[float] = Field(..., min_length=1)
+    outcome: list[float | None] = Field(..., min_length=1)
     treatment: list[float] = Field(..., min_length=1)
     instrument: list[float] | None = None
     selected: list[float] | None = None
@@ -151,6 +151,20 @@ class BoundsEstimationInput(_MutableModel):
             value = getattr(self, name)
             if value is not None and len(value) != n_obs:
                 raise ValueError(f"{name} length must match outcome length")
+        if self.selected is None:
+            if any(value is None or not np.isfinite(value) for value in self.outcome):
+                raise ValueError("outcome values must be finite when selection is not supplied")
+        else:
+            if not np.isfinite(self.selected).all() or not np.isin(self.selected, (0.0, 1.0)).all():
+                raise ValueError("selected must contain only finite binary values")
+            for index, (outcome, selected) in enumerate(
+                zip(self.outcome, self.selected, strict=True)
+            ):
+                if outcome is None:
+                    if selected == 1.0:
+                        raise ValueError(f"selected outcome at index {index} is missing")
+                elif not np.isfinite(outcome):
+                    raise ValueError(f"outcome at index {index} must be finite or null")
         return self
 
 
@@ -687,6 +701,15 @@ def _baseline_covariates(
 
 def _finite_list(values: Sequence[float]) -> list[float]:
     return [float(value) for value in values]
+
+
+def _optional_outcome_value(value: float | None, *, selected: float) -> float | None:
+    """Preserve observed outcomes and encode absence only for explicit nonselection."""
+    if value is None or not np.isfinite(value):
+        if selected == 0.0:
+            return None
+        raise ValueError("selected outcomes must be finite")
+    return float(value)
 
 
 def _json_payload_value(value: object) -> object:
@@ -1643,13 +1666,28 @@ class BoundsInputCompiler:
                 ),
             ],
         )
-        outcome, period = _latest_metric_vector(
-            panel,
-            metric_id=spec.outcome_metric_id,
-            units=units,
-            reference_period=None,
-            compiler_id=self.compiler_id,
-        )
+        if spec.selected_metric_id is None:
+            outcome, period = _latest_metric_vector(
+                panel,
+                metric_id=spec.outcome_metric_id,
+                units=units,
+                reference_period=None,
+                compiler_id=self.compiler_id,
+            )
+            outcome_values: list[float | None] = _finite_list(outcome.tolist())
+        else:
+            period = _select_reference_period(
+                panel,
+                metric_id=spec.selected_metric_id,
+                reference_period=None,
+                compiler_id=self.compiler_id,
+            )
+            outcome_map = {
+                _entity_locator(record): float(record.observed_value)
+                for record in panel.records
+                if record.metric_id == spec.outcome_metric_id and record.period_start == period
+            }
+            outcome_values = []
         treatment_map = _period_metric_map(
             panel,
             metric_id=spec.treatment_metric_id,
@@ -1677,6 +1715,27 @@ class BoundsInputCompiler:
                 compiler_id=self.compiler_id,
             )
             selected = _finite_list([mapping[unit_id] for unit_id in units])
+            if not np.isfinite(selected).all() or not np.isin(selected, (0.0, 1.0)).all():
+                raise ObservationContractCompileError(
+                    "selected metric must contain only finite binary values",
+                    compiler_id=self.compiler_id,
+                    field_name=spec.selected_metric_id,
+                )
+            missing_selected_outcomes = [
+                unit_id
+                for unit_id, flag in zip(units, selected, strict=True)
+                if flag == 1.0 and unit_id not in outcome_map
+            ]
+            if missing_selected_outcomes:
+                raise ObservationContractCompileError(
+                    f"missing selected outcomes for units {missing_selected_outcomes}",
+                    compiler_id=self.compiler_id,
+                    field_name=spec.outcome_metric_id,
+                )
+            outcome_values = [
+                _optional_outcome_value(outcome_map.get(unit_id), selected=flag)
+                for unit_id, flag in zip(units, selected, strict=True)
+            ]
         miv_proxy = None
         if spec.miv_proxy_metric_id is not None:
             mapping = _period_metric_map(
@@ -1688,7 +1747,7 @@ class BoundsInputCompiler:
             )
             miv_proxy = _finite_list([mapping[unit_id] for unit_id in units])
         contract = BoundsEstimationInput(
-            outcome=_finite_list(outcome.tolist()),
+            outcome=outcome_values,
             treatment=_finite_list([treatment_map[unit_id] for unit_id in units]),
             instrument=instrument,
             selected=selected,

@@ -196,10 +196,16 @@ def build_x03_annual_design_problem(case: AnnualWDICandidateCase) -> DesignProbl
     )
     payload = base.model_dump(mode="json")
     candidate_only_source = acquisition_chain.SERVED_WDI_CANDIDATE_ONLY_SOURCE
-    raw_request = f"{case.scope_source} {candidate_only_source}"
     country = case.source.country_code
     year = str(case.source.year)
     start_date, end_date = f"{year}-01-01", f"{year}-12-31"
+    raw_request = (
+        f"{case.scope_source} The requested observation uses construct "
+        f"{case.source.construct} for target world slot {case.source.target_slot}. "
+        f"It covers the {case.source.population.replace('_', ' ')} at country scope "
+        f"during annual observation time from {start_date} through {end_date}. "
+        f"{candidate_only_source}"
+    )
     payload["schema_version"] = "policyos.runtime.design_problem.v3"
     payload["domain"] = case.domain
     payload["problem_statement"] = case.scope_source
@@ -271,10 +277,7 @@ def build_x03_annual_design_problem(case: AnnualWDICandidateCase) -> DesignProbl
         if constraint.get("constraint_id") == "fiscal_request_scope":
             constraint.update(
                 {
-                    "description": (
-                        f"Keep the candidate within the declared annual {country} {case.subject} "
-                        f"scope for {year} ({case.unit_description})."
-                    ),
+                    "description": (case.scope_source),
                     "source_text": case.scope_source,
                 }
             )
@@ -334,9 +337,24 @@ def build_x03_annual_candidate_profile(
     source = case.source
     year = str(source.year)
     start_date = f"{year}-01-01"
-    raw_scope_profile = problem.runtime_hints.get("n7_scope_profile")
+    candidate_intents = problem.candidate_acquisition_intents
+    required_need_ids = {
+        need.need_id
+        for need in problem.evidence_acquisition_needs.needs
+        if need.status == "required"
+    }
+    if (
+        candidate_intents is None
+        or len(candidate_intents.intents) != 1
+        or candidate_intents.intents[0].need_id not in required_need_ids
+    ):
+        raise ValueError("x03_annual_candidate_intent_missing_or_unbound")
+    candidate_intent = candidate_intents.intents[0]
+    raw_scope_profile = candidate_intent.to_scope_profile(
+        design_problem_id=problem.design_problem_id
+    )
     if not isinstance(raw_scope_profile, dict):
-        raise ValueError("x03_annual_n7_scope_profile_missing")
+        raise ValueError("x03_annual_candidate_intent_scope_incomplete")
     raw_time_window = raw_scope_profile.get("time_window")
     if not isinstance(raw_time_window, dict):
         raise ValueError("x03_annual_n7_time_window_missing")
@@ -358,7 +376,7 @@ def build_x03_annual_candidate_profile(
         or declared_scope.time_role != "observation_time"
         or raw_scope_profile.get("granularity") != "annual"
     ):
-        raise ValueError("x03_annual_n7_scope_profile_mismatch")
+        raise ValueError("x03_annual_candidate_intent_scope_mismatch")
     candidate_resolution = "country_year"
 
     if (
@@ -366,7 +384,8 @@ def build_x03_annual_candidate_profile(
         or problem.jurisdiction_time.region != source.country_code
         or problem.jurisdiction_time.data_time != year
         or problem.problem_statement != case.scope_source
-        or raw_scope_profile.get("profile_id") != case.scope_profile_id
+        or raw_scope_profile.get("profile_id")
+        != f"candidate_acquisition_intent_{problem.design_problem_id}_{candidate_intent.need_id}"
         or raw_scope_profile.get("required_constructs") != [source.construct]
     ):
         raise ValueError("x03_annual_problem_scope_mismatch")
@@ -562,7 +581,10 @@ def build_x03_annual_candidate_provider(
 
     controlled = acquisition_chain.controlled_served_wdi_generation_recording(
         source_recording,
-        outcome_variable=source.target_slot,
+        # Keep the recorded fiscal action as the single parent before deriving
+        # the candidate tax-rate set-to and requested annual WDI outcome.
+        outcome_variable="global.tax_rate",
+        single_fiscal_action=True,
     )
     source_rows = source_recording.get("responses")
     responses = controlled.get("responses")
@@ -616,9 +638,15 @@ def build_x03_annual_candidate_provider(
         raise ValueError("x03_annual_provider_formalizer_parent_denominator_mismatch")
 
     def set_response(response: dict[str, Any], payload: dict[str, Any]) -> None:
-        raw = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-        response["raw_response"] = raw
-        response["raw_response_hash"] = gy_content_hash(raw)
+        response["raw_response"] = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        acquisition_chain._bind_synthetic_served_response(response)
+
+    target = {
+        "kind": "predicate",
+        "field": "id",
+        "operator": "==",
+        "value": country,
+    }
 
     final_formalizer: dict[str, Any] | None = None
     final_parent_hash = acquisition_chain._SERVED_WDI_STAGE_PARENTS["formalizer"][1]
@@ -655,6 +683,7 @@ def build_x03_annual_candidate_provider(
                 "kind": "tax_relief_rate",
                 "intervention_id": action_id,
                 "schedule": {"start_step": 0, "duration_steps": 1},
+                "target": target,
                 "params": {"rate": 0},
                 "notes": [
                     "do.target=global.tax_rate sign=decrease "
@@ -743,15 +772,8 @@ def build_x03_annual_candidate_provider(
                                 f"{case.target_baseline} to 0.0 in the candidate-only scenario."
                             ),
                             "mechanism_type": "tax_relief_rate",
-                            "target_population": source.population,
-                            "parameters": {
-                                "rate": 0,
-                                "target_world_slot": "global.tax_rate",
-                                "outcome_slots": [source.target_slot],
-                                "effect_path": ["global.tax_rate", source.target_slot],
-                                "sign": "decrease",
-                                "estimand": "candidate_scenario_comparison",
-                            },
+                            "target": target,
+                            "parameters": {"rate": 0},
                             "rationale": limitation,
                         }
                     ],
@@ -788,8 +810,8 @@ def build_x03_annual_candidate_provider(
                     "issues": [
                         {
                             "issue_id": f"LANE01-X03-SYNTHETIC-{case.key.upper()}-001",
-                            "category": "ALIGNMENT",
-                            "severity": "WARNING",
+                            "category": "alignment",
+                            "severity": "warning",
                             "message": limitation,
                             "location": "model_spec.assumptions",
                             "suggestion": (
@@ -809,7 +831,11 @@ def build_x03_annual_candidate_provider(
     if len(critic_matches) != 1:
         raise ValueError("x03_annual_provider_critic_denominator_mismatch")
     critic_payload = json.loads(critic_matches[0]["raw_response"])
-    critic_payload["ir_ref"] = gy_content_hash(json.loads(final_formalizer["raw_response"]))
+    from tests._helpers.generic_n4_served_replay import _reviewed_formalizer_payload_ref
+
+    critic_payload["ir_ref"] = _reviewed_formalizer_payload_ref(
+        json.loads(final_formalizer["raw_response"])
+    )
     set_response(critic_matches[0], critic_payload)
 
     identity = gy_content_hash(
@@ -863,11 +889,14 @@ def build_x03_annual_candidate_provider(
             or gy_content_hash(response.get("raw_response")) != response.get("raw_response_hash")
         ):
             raise ValueError("x03_annual_provider_stage_parent_content_mismatch")
+        raw_response = response["raw_response"]
+        if stage == "drafter_consolidation":
+            raw_response = acquisition_chain._controlled_consolidation_response(raw_response)
         row = {
             "status": "success",
             "source_model_id": source_recording["model_id"],
-            "raw_response": response["raw_response"],
-            "raw_response_hash": response["raw_response_hash"],
+            "raw_response": raw_response,
+            "raw_response_hash": gy_content_hash(raw_response),
             "usage": {**usage, "usage_status": "known"},
             "legacy_counter_availability": "not_established",
             "usage_declaration": "new_synthetic_test_input_not_provider_measurement",

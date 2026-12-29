@@ -10,6 +10,17 @@ from tools.quality.validation import check_compilation_truthfulness as truthfuln
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
+def test_case_only_builder_keeps_unverified_source_basis_unmeasured() -> None:
+    audited = truthfulness._audit_case(_mixed_case_payload())
+
+    assert audited["status"] == "blocked"
+    assert audited["measurement_status"] == "not_measured"
+    assert audited["measurement_reason_code"] == truthfulness.SOURCE_BASIS_NOT_ESTABLISHED
+    assert audited["per_case_truthfulness_score"] is None
+    assert audited["candidate_diagnostic"]["status"] == "candidate_only_not_measured"
+    assert audited["candidate_diagnostic"]["source_basis_status"] == "not_established"
+
+
 def test_compilation_truthfulness_separates_obligation_error_classes(tmp_path: Path) -> None:
     corpus_dir = tmp_path / "corpus"
     corpus_dir.mkdir()

@@ -197,17 +197,12 @@ class ScientistSupervisorAgent:
             mode=mode,
             self_moa_replicas=self_moa_replicas,
         )
-        if self._reservations is not None:
-            admitted = []
-            for envelope in planned:
-                if self._reservations.reserve(envelope, active_run_id):
-                    admitted.append(envelope)
-                else:
-                    skipped.append(envelope.task_id)
-            if len(admitted) != len(planned):
-                warnings.append("worker_reservation_refused")
-            planned = admitted
-        worker_results = await self._execute_envelopes(planned, dag)
+        refused: set[str] = set()
+        worker_results = await self._execute_envelopes(planned, dag, active_run_id, refused)
+        if refused:
+            warnings.append("worker_reservation_refused")
+        finished = {item.task_id for item in worker_results}
+        skipped.extend(item.task_id for item in planned if item.task_id not in finished)
         result = self._synthesize_results(
             run_id=active_run_id,
             mode=mode,
@@ -232,19 +227,10 @@ class ScientistSupervisorAgent:
         run_id: str | None = None,
     ) -> WorkerTaskResult:
         """Invoke a single worker tool from one `WorkerTaskEnvelope`."""
-        if self._reservations is not None and not self._reservations.reserve(
-            envelope, run_id or envelope.task_id
-        ):
-            return WorkerTaskResult(
-                task_id=envelope.task_id,
-                worker_name=envelope.worker_name,
-                success=False,
-                error="worker reservation refused",
-                error_type="worker_skipped",
-                section_id=envelope.section_id,
-                vote_group_id=envelope.vote_group_id,
-            )
-        results = await self._execute_envelopes([envelope], provenance_dag)
+        _validate_worker_graph_inputs([envelope])
+        results = await self._execute_envelopes(
+            [envelope], provenance_dag, run_id or envelope.task_id, set()
+        )
         if results:
             return results[0]
         return WorkerTaskResult(
@@ -266,6 +252,7 @@ class ScientistSupervisorAgent:
     ) -> tuple[list[WorkerTaskEnvelope], list[str], list[str]]:
         """Apply scaling and budget caps before launching workers."""
         requested = list(envelopes)
+        _validate_worker_graph_inputs(requested)
         warnings: list[str] = []
         skipped: list[str] = []
 
@@ -276,15 +263,8 @@ class ScientistSupervisorAgent:
             )
             if self_moa_replicas is not None and self_moa_replicas > replicas:
                 warnings.append(f"self_moa_replicas capped at {replicas}")
-            expanded: list[WorkerTaskEnvelope] = []
-            for envelope in requested:
-                expanded.extend(
-                    build_self_moa_worker_envelopes(
-                        envelope.model_copy(update={"mode": WorkerExecutionMode.SELF_MOA}),
-                        replicas=replicas,
-                    )
-                )
-            requested = expanded
+            requested = _expand_worker_replicas(requested, replicas)
+            _validate_worker_graph_inputs(requested)
         elif mode == SupervisorSynthesisMode.VOTING:
             requested = [
                 envelope.model_copy(update={"mode": WorkerExecutionMode.VOTING})
@@ -296,21 +276,9 @@ class ScientistSupervisorAgent:
                 for envelope in requested
             ]
 
-        unique_envelopes: list[WorkerTaskEnvelope] = []
-        seen_task_ids: dict[str, int] = {}
-        for envelope in requested:
-            count = seen_task_ids.get(envelope.task_id, 0)
-            seen_task_ids[envelope.task_id] = count + 1
-            if count == 0:
-                unique_envelopes.append(envelope)
-            else:
-                deduped_id = f"{envelope.task_id}__{count + 1}"
-                warnings.append(f"duplicate task_id '{envelope.task_id}' renamed to '{deduped_id}'")
-                unique_envelopes.append(envelope.model_copy(update={"task_id": deduped_id}))
-
         planned: list[WorkerTaskEnvelope] = []
         reserved_cost = Decimal("0")
-        for envelope in unique_envelopes:
+        for envelope in requested:
             if len(planned) >= self._config.max_total_workers:
                 skipped.append(envelope.task_id)
                 continue
@@ -338,6 +306,8 @@ class ScientistSupervisorAgent:
         self,
         envelopes: Sequence[WorkerTaskEnvelope],
         provenance_dag: RunProvenanceDAG | None,
+        run_id: str,
+        refused: set[str],
     ) -> list[WorkerTaskResult]:
         semaphore = asyncio.Semaphore(self._config.max_parallel_workers)
         cancel_event = asyncio.Event()
@@ -379,6 +349,12 @@ class ScientistSupervisorAgent:
             try:
                 if cancel_event.is_set():
                     return
+                # Only ready work can acquire a shared hold. Retain it once issued.
+                if self._reservations is not None and not self._reservations.reserve(
+                    envelope, run_id
+                ):
+                    refused.add(envelope.task_id)
+                    return
                 if envelope.budget_hints.timeout_s is None:
                     tool_call = await self._worker_registry.aexecute(
                         envelope.worker_name,
@@ -412,7 +388,9 @@ class ScientistSupervisorAgent:
                         cancel_event.set()
                 else:
                     try:
-                        result = WorkerTaskResult.model_validate(tool_call.result)
+                        result = WorkerTaskResult.model_validate(tool_call.result).bound_to(
+                            envelope
+                        )
                     except _SUPERVISOR_MODEL_ERRORS as exc:
                         result = WorkerTaskResult(
                             task_id=envelope.task_id,
@@ -430,9 +408,12 @@ class ScientistSupervisorAgent:
                     else:
                         if result.duration_ms <= 0:
                             result.duration_ms = tool_call.duration_ms
-                        _record_worker_success(provenance_dag, envelope, result, started_at)
-                        if not result.success and self._config.fail_fast:
-                            cancel_event.set()
+                        if result.success:
+                            _record_worker_success(provenance_dag, envelope, result, started_at)
+                        else:
+                            _record_worker_failure(provenance_dag, envelope, result, started_at)
+                            if self._config.fail_fast:
+                                cancel_event.set()
                 results[index] = result
             except TimeoutError:
                 result = WorkerTaskResult(
@@ -493,7 +474,7 @@ class ScientistSupervisorAgent:
                 failed_dependencies = [
                     task_id
                     for task_id in _worker_dependencies(envelope)
-                    if task_id in failed_or_blocked
+                    if task_id in failed_or_blocked or task_id in refused
                 ]
                 if missing or failed_dependencies:
                     result = WorkerTaskResult(
@@ -532,6 +513,16 @@ class ScientistSupervisorAgent:
                 if result is not None and not result.success:
                     failed_or_blocked.add(result.task_id)
 
+        for task, result in zip(envelopes, results, strict=True):
+            if (
+                task.mode == WorkerExecutionMode.SELF_MOA
+                and result is not None
+                and "self_moa_parent_task_id" in task.metadata
+            ):
+                result.metadata = {
+                    **result.metadata,
+                    "self_moa_parent_task_id": task.metadata["self_moa_parent_task_id"],
+                }
         return [item for item in results if item is not None]
 
     def _synthesize_results(
@@ -754,20 +745,61 @@ def _worker_execution_tiers(
     )
 
 
+def _expand_worker_replicas(
+    tasks: Sequence[WorkerTaskEnvelope],
+    replicas: int,
+) -> list[WorkerTaskEnvelope]:
+    """Preserve prerequisites on original tasks across replica expansion."""
+    groups = {
+        task.task_id: build_self_moa_worker_envelopes(task, replicas=replicas) for task in tasks
+    }
+    generated = {row.task_id for group in groups.values() for row in group}
+    expanded = []
+    for task in tasks:
+        dependencies = []
+        for dependency in _worker_dependencies(task):
+            if dependency in groups:
+                dependencies.extend(row.task_id for row in groups[dependency])
+            elif dependency in generated:
+                raise ValueError("undeclared_worker_replica_dependency")
+            else:
+                dependencies.append(dependency)
+        for replica in groups[task.task_id]:
+            replica.depends_on_task_ids = dependencies.copy()
+            # Both legacy spellings were resolved before IDs changed.
+            replica.metadata.pop("depends_on", None)
+            replica.metadata.pop("depends_on_task_ids", None)
+            expanded.append(replica)
+    return expanded
+
+
+def _validate_worker_graph_inputs(envelopes: Sequence[WorkerTaskEnvelope]) -> None:
+    """Refuse ambiguous identities before spending a worker reservation."""
+    # Renaming duplicate IDs can redirect a downstream dependency.
+    if len({item.task_id for item in envelopes}) != len(envelopes):
+        raise ValueError("duplicate_worker_task_id")
+    for item in envelopes:
+        if not item.task_id.strip() or item.task_id.strip() != item.task_id:
+            raise ValueError("noncanonical_worker_task_id")
+        _worker_dependencies(item)
+
+
 def _worker_dependencies(envelope: WorkerTaskEnvelope) -> list[str]:
-    metadata_dependencies = (
-        envelope.metadata.get("depends_on_task_ids") or envelope.metadata.get("depends_on") or []
-    )
-    raw_dependencies: list[str] = [*envelope.depends_on_task_ids]
-    if isinstance(metadata_dependencies, str):
-        raw_dependencies.append(metadata_dependencies)
-    elif isinstance(metadata_dependencies, Sequence):
-        raw_dependencies.extend(str(item) for item in metadata_dependencies)
-    return [
-        task_id
-        for task_id in dict.fromkeys(item.strip() for item in raw_dependencies)
-        if task_id and task_id != envelope.task_id
-    ]
+    dependencies = list(envelope.depends_on_task_ids)
+    for key in ("depends_on_task_ids", "depends_on"):
+        values = envelope.metadata.get(key, [])
+        if isinstance(values, str):
+            values = [values]
+        if not isinstance(values, (list, tuple)):
+            raise ValueError("invalid_worker_dependencies")
+        dependencies.extend(values)
+    if any(
+        not isinstance(value, str) or not value.strip() or value.strip() != value
+        for value in dependencies
+    ):
+        raise ValueError("invalid_worker_dependency_id")
+    # Keep self-edges so the normal cycle detector can refuse them.
+    return list(dict.fromkeys(dependencies))
 
 
 def _worker_task_alias(task_id: str, index: int) -> str:

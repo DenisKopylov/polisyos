@@ -30,7 +30,7 @@
       "canonical_path": "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
       "canonical_sha256": "sha256:7aab665d5dbf3b017fbc6bc6b27bca3af30d06939024d035d53da8e15055d659",
       "types_path": "packages/runtime-api-client/types.ts",
-      "types_sha256": "sha256:69d495c777925c407096f54d80457aad3f3e8f070a397c6402b86f58911fc33e"
+      "types_sha256": "sha256:9a43604169653dd65ad71c3ad8b597a34694b376dec387db99d913055f93694a"
     }
   },
   "denominators": {

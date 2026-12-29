@@ -30,10 +30,11 @@ from polisyos.scientist.methods.search.controller import (
 from polisyos.scientist.methods.search.objective import (
     CompositeObjective,
     GDPGrowthObjective,
-    ObjectivePresets,
+    InequalityObjective,
     ObjectiveScoreStatus,
     ObjectiveValue,
     OptimizationDirection,
+    RawMetricObjective,
 )
 from polisyos.scientist.methods.search.stages import CheapStage, ExpensiveStage
 from polisyos.scientist.methods.search.stopping import (
@@ -816,13 +817,21 @@ class TestOptimizationFlow:
         def stage_b_evaluator(candidate, context):
             x = candidate.get("x", 1.0)
             return {
-                "simulation_results": {"x": x, "objective_value": x**2},
+                "simulation_results": {
+                    "x": x,
+                    "objective_value": x**2,
+                    "metric_units": {"objective_value": "fixture-unit"},
+                },
                 "feedback": {"verdict": "APPROVE"},
             }
 
         config = SearchConfig(
             stopping=MaxIterations(10),
-            objective=quadratic_objective,
+            objective=RawMetricObjective(
+                "objective_value",
+                direction=OptimizationDirection.MINIMIZE,
+                expected_unit="fixture-unit",
+            ),
         )
 
         controller = SearchController(
@@ -2804,26 +2813,34 @@ class TestObjectives:
 
     def test_gdp_objective_maximizes(self):
         """GDP objective should maximize (negative normalized value)."""
-        obj = GDPGrowthObjective(weight=1.0)
+        obj = GDPGrowthObjective(weight=1.0, expected_unit="fixture-unit")
 
-        result = obj.evaluate({"gdp_change": 0.05})
+        result = obj.evaluate({"gdp_change": 0.05, "metric_units": {"gdp_change": "fixture-unit"}})
 
         assert result.raw_value == 0.05
         assert result.normalized_value == -0.05
 
     def test_composite_combines_correctly(self):
         """Composite objective should combine weighted normalized values."""
-        objective = ObjectivePresets.balanced_growth()
+        objective = CompositeObjective(
+            [
+                GDPGrowthObjective(weight=0.5, expected_unit="fixture-unit"),
+                InequalityObjective(weight=0.2, expected_unit="fixture-unit"),
+            ]
+        )
 
         results = {
             "gdp_change": 0.03,
-            "gov_balance": -100.0,
             "gini_coefficient": 0.35,
+            "metric_units": {
+                "gdp_change": "fixture-unit",
+                "gini_coefficient": "fixture-unit",
+            },
         }
 
         value = objective.evaluate(results)
 
-        assert isinstance(value.raw_value, float)
+        assert value.raw_value == pytest.approx(-0.03 * 0.5 + 0.35 * 0.2)
         assert value.is_satisfied
 
 
@@ -2839,9 +2856,9 @@ class TestObjectives:
         ),
         pytest.param(
             {"gdp_change": 0.05, "budget_deficit": 0.02},
-            -0.04,
-            "available",
-            id="valid-alias-marker-absent",
+            None,
+            "unavailable",
+            id="alias-has-no-selected-period-flow-basis",
         ),
         pytest.param(
             {
@@ -2851,7 +2868,7 @@ class TestObjectives:
                 "budget_deficit_objective_value": None,
             },
             None,
-            "invalid",
+            "unavailable",
             id="conflicting-unavailable-marker",
         ),
         pytest.param(
@@ -2861,8 +2878,8 @@ class TestObjectives:
                 "budget_deficit_objective_usable": True,
                 "budget_deficit_objective_value": 0.02,
             },
-            -0.04,
-            "available",
+            None,
+            "invalid",
             id="producer-paired-marker",
         ),
     ],
@@ -2876,6 +2893,9 @@ def test_expensive_stage_derives_fiscal_limitation_from_embedded_results(
     from polisyos.scientist.methods.search.cold_start import (
         _EmbeddedResultsWorkflowEngine,
     )
+
+    if "gdp_change" in simulation_results:
+        simulation_results.setdefault("metric_units", {})["gdp_change"] = "fixture-unit"
 
     feedback: dict[str, Any] = {"verdict": "APPROVE"}
     if expected_status == "available":
@@ -2920,6 +2940,7 @@ class TestIntegration:
                 "gdp_change": 0.02,
                 "gov_balance": 50.0,
                 "gini_coefficient": 0.3,
+                "metric_units": {"gdp_change": "fixture-unit"},
             },
             "feedback": {"verdict": "APPROVE"},
         }
@@ -2949,7 +2970,7 @@ class TestIntegration:
 
         config = SearchConfig(
             stopping=MaxIterations(2),
-            objective=ObjectivePresets.balanced_growth(),
+            objective=GDPGrowthObjective(expected_unit="fixture-unit"),
         )
 
         controller = SearchController(

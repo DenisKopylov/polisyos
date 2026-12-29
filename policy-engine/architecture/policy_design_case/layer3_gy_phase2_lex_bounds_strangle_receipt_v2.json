@@ -4,26 +4,26 @@
     "assignment_census": {
       "inputs": [
         {
-          "files_read": 3080,
+          "files_read": 3146,
           "files_with_flag_names": {
-            "src/polisyos/scientist/nodes/builtins/planning/run_hierarchical_policy_search.py": "sha256:3d8e71ca1f07995ea9359fc3e85a88714465a9db65f480dfc2635b6d4021e4f6",
-            "src/polisyos/scientist/policy_design/search.py": "sha256:d73c994cd9092fea6cf8306edfd0d2606c107b0b7d0397924a2d451534ef10b5"
+            "src/polisyos/scientist/nodes/builtins/planning/run_hierarchical_policy_search.py": "sha256:97ac6656969f6bce8b68587221aa8bc22c42f346b3806054b1feb47d10229860",
+            "src/polisyos/scientist/policy_design/search.py": "sha256:bc1846bdb84105fd938de2ff1b1ccd0e2b5f8cd0f0f18bf528c45aaa44ad1f4b"
           },
-          "files_without_flag_names": 3078,
-          "read_set_sha256": "sha256:f2058215583d86837b3ef4856a44ca9fb328c2eaff3803d0acab7fa8552139e2",
+          "files_without_flag_names": 3144,
+          "read_set_sha256": "sha256:d0c8a0223b03fb6c5747e53e26fa539fcc8e30e0e0892ee1f85ab32a20221ead",
           "root": "src",
           "selector": "**/*.py"
         },
         {
-          "files_read": 4182,
+          "files_read": 4425,
           "files_with_flag_names": {
-            "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py": "sha256:f1c35c9fe33476edf93339f4e8104cabae732430917734cb315e61d0f1419092",
-            "tests/repo_quality/tools/test_layer3_gy_phase2_collection.py": "sha256:c4f8519c236b11f920d32c2157511ccd91d93c74222b38b7a7e99471feaf82d9",
-            "tests/unit/scientist/nodes/builtins/planning/test_run_hierarchical_policy_search.py": "sha256:d17f3b6e94d5646fd8b4c230864d032c3bf41d86cda244844782aa37c86782e8",
-            "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py": "sha256:46ea424af44f7eac055b6c938e95eba39e408038a8d475c6a25ec08453c1b798"
+            "tests/repo_quality/architecture/test_layer3_gy_artifact_lifecycle.py": "sha256:0c8dcbd8f7ca95119c5def279fb5275f923249779e129f469a276d61964dffe7",
+            "tests/repo_quality/tools/test_layer3_gy_phase2_collection.py": "sha256:0c9625cf31265a5fb999f703450a572e45e72a2d70f12e1402a4a6989c6f0a3b",
+            "tests/unit/scientist/nodes/builtins/planning/test_run_hierarchical_policy_search.py": "sha256:a672669490c3fa8321cddaae6cb51fb97ab297573ba07ec064b8d716646d5ae4",
+            "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py": "sha256:1ccbbea25da1744bcd069ef79a248a7024f43830c8edf685315f34b60f5c95ed"
           },
-          "files_without_flag_names": 4178,
-          "read_set_sha256": "sha256:e47ff91bc1aa459afcb81f373b618bd7898b68d6b564b0b50cca7a7b0be11f0b",
+          "files_without_flag_names": 4421,
+          "read_set_sha256": "sha256:207f0ae91b20b65640dfeaf2ab64b2b89675ec8f0a4336ffabbbaa556378360f",
           "root": "tests",
           "selector": "**/*.py"
         }
@@ -39,17 +39,21 @@
       "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py"
     ],
     "compatibility_test_assignments": [
-      "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py:51",
-      "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py:52",
-      "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py:67",
-      "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py:68",
-      "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py:286",
-      "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py:327",
-      "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py:328",
-      "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py:380",
-      "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py:381",
-      "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py:413",
-      "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py:414"
+      "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py:96",
+      "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py:97",
+      "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py:132",
+      "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py:133",
+      "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py:259",
+      "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py:260",
+      "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py:459",
+      "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py:460",
+      "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py:791",
+      "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py:834",
+      "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py:835",
+      "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py:906",
+      "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py:907",
+      "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py:986",
+      "tests/unit/scientist/policy_design/test_phase_b_hierarchical_search.py:987"
     ],
     "default_flipped": true,
     "deletion_condition": "Remove compatibility tests and the legacy inferred-bounds branch after downstream callers have migrated to explicit bounds.",

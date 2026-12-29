@@ -210,6 +210,24 @@ class RefutationTestType(str, Enum):
     BOOTSTRAP = "bootstrap"
     UNOBSERVED_COMMON_CAUSE = "unobserved_common_cause"
 
+    @classmethod
+    def required_for_dowhy(cls) -> frozenset[RefutationTestType]:
+        """Return the checks required to credit a DoWhy estimate."""
+        return frozenset(
+            (cls.PLACEBO_TREATMENT, cls.RANDOM_COMMON_CAUSE, cls.DATA_SUBSET, cls.BOOTSTRAP)
+        )
+
+    @classmethod
+    def required_for_method(cls, method: CausalMethod) -> frozenset[RefutationTestType]:
+        """Identify the mandatory checks for a supported estimator."""
+        if method in (
+            CausalMethod.DOWHY_BACKDOOR,
+            CausalMethod.DOWHY_IV,
+            CausalMethod.DOWHY_FRONTDOOR,
+        ):
+            return cls.required_for_dowhy()
+        return frozenset()
+
 
 class RefutationResult(BaseModel):
     """Outcome of a single causal refutation or robustness check."""
@@ -218,11 +236,75 @@ class RefutationResult(BaseModel):
 
     test_type: RefutationTestType
     original_estimate: float
-    refuted_estimate: float
+    refuted_estimate: float | None
     p_value: float | None = Field(default=None, ge=0.0, le=1.0)
     passed: bool
-    effect_ratio: float
+    effect_ratio: float | None
     details: dict[str, Any] = Field(default_factory=dict)
+
+    def passes_current_check(self, original_estimate: float | None) -> bool:
+        """Recognize only a current, corroborated positive result."""
+        return self.current_verdict(original_estimate) is True
+
+    def current_verdict(self, original_estimate: float | None) -> bool | None:
+        """Recheck observed evidence, returning None for absent or inconsistent inputs."""
+        if self.details.get("rule") != "refuter_target.v2":
+            return None
+        if (
+            original_estimate is None
+            or self.refuted_estimate is None
+            or self.p_value is None
+            or not math.isclose(
+                self.original_estimate, original_estimate, rel_tol=1e-9, abs_tol=1e-12
+            )
+        ):
+            return None
+        target = (
+            0.0
+            if self.test_type == RefutationTestType.PLACEBO_TREATMENT
+            else self.original_estimate
+        )
+        tolerance = self.details.get("effect_tolerance")
+        threshold = self.details.get("p_value_threshold")
+        if any(
+            type(x) not in (float, int) or not math.isfinite(x) or x < 0
+            for x in (tolerance, threshold)
+        ):
+            return None
+        if threshold > 1 or self.details.get("reference_effect") != target:
+            return None
+        measured_pass = (
+            self.p_value >= threshold and abs(self.refuted_estimate - target) <= tolerance
+        )
+        return measured_pass if measured_pass is self.passed else None
+
+    @staticmethod
+    def assess_checks(
+        rows: list[RefutationResult],
+        *,
+        method: CausalMethod,
+        point: float | None,
+    ) -> dict[RefutationTestType, bool | None]:
+        """Reconcile observed checks with required coverage and reject duplicates."""
+        required = RefutationTestType.required_for_method(method)
+        result: dict[RefutationTestType, bool | None] = {}
+        for row in rows:
+            kind = row.test_type
+            result[kind] = None if kind in result else row.current_verdict(point)
+        for kind in sorted(required, key=lambda item: item.value):
+            result.setdefault(kind, None)
+        return result
+
+    @model_validator(mode="after")
+    def _check_available_effect(self) -> RefutationResult:
+        if self.refuted_estimate is None and (self.passed or self.effect_ratio is not None):
+            raise ValueError("missing_refuted_estimate")
+        if any(
+            v is not None and not math.isfinite(v)
+            for v in (self.original_estimate, self.refuted_estimate, self.effect_ratio)
+        ):
+            raise ValueError("non_finite_refutation")
+        return self
 
 
 class PlaceboResult(BaseModel):
@@ -602,6 +684,39 @@ class CausalEffectReport(BaseModel):
     n_control: int = Field(ge=0)
     pre_periods: int = Field(ge=0)
     post_periods: int = Field(ge=0)
+
+    @property
+    def required_refutations(self) -> frozenset[RefutationTestType]:
+        """Identify the mandatory checks for this estimator."""
+        return RefutationTestType.required_for_method(self.method)
+
+    @property
+    def refutation_checks(self) -> dict[RefutationTestType, bool | None]:
+        """Report measured success, failure or unknown per distinct check."""
+        return RefutationResult.assess_checks(
+            self.refutation_results,
+            method=self.method,
+            point=self.point_estimate if self.status is EstimationStatus.SUCCESS else None,
+        )
+
+    @property
+    def verified_refutations(self) -> frozenset[RefutationTestType]:
+        """Credit each check once, refusing ambiguous or stale evidence."""
+        return frozenset(
+            kind for kind, verdict in self.refutation_checks.items() if verdict is True
+        )
+
+    @property
+    def refutation_score(self) -> float:
+        """Score required coverage, retaining the neutral prior for optional checks."""
+        if self.status is not EstimationStatus.SUCCESS:
+            return 0.0
+        required = self.required_refutations
+        if required:
+            return len(required & self.verified_refutations) / len(required)
+        if not self.refutation_results:
+            return 0.5
+        return len(self.verified_refutations) / len(self.refutation_results)
 
     @model_validator(mode="after")
     def _validate_numbers(self) -> CausalEffectReport:

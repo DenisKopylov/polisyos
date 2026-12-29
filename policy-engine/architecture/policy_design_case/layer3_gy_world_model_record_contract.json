@@ -351,7 +351,7 @@
       },
       "PolicySlotBinding": {
         "additionalProperties": false,
-        "description": "Bind a policy slot id to a concrete path in the bound Foundry state.",
+        "description": "Bind a policy slot to a physical path or a selected registered model layout.\n\n``state_path=None`` is only a candidate mapping. A consumer must resolve\nthe slot in the exact selected registry and persisted snapshot layout\nbefore reading it.",
         "properties": {
           "entity_scope": {
             "minLength": 1,
@@ -364,9 +364,16 @@
             "type": "string"
           },
           "state_path": {
-            "minLength": 1,
-            "title": "State Path",
-            "type": "string"
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State Path"
           },
           "temporal_granularity": {
             "minLength": 1,

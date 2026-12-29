@@ -9,11 +9,13 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+from pydantic_core import PydanticSerializationError
 
 import polisyos.core.artifacts.ownership as ownership_module
 from polisyos.core.artifacts.ids import ArtifactID as CoreArtifactID
 from polisyos.core.artifacts.manifest import (
     ArtifactGovernanceInfo,
+    ArtifactManifest,
     ArtifactRef,
     InputRef,
     ProducerInfo,
@@ -314,6 +316,29 @@ def test_constructed_artifact_ref_serializes_foreign_artifact_id_without_warning
             for warning in caught
             if "PydanticSerializationUnexpectedValue" in str(warning.message)
         ]
+
+
+@pytest.mark.parametrize("model", [ArtifactRef, InputRef, ArtifactManifest])
+def test_artifact_wire_projection_validates_foreign_raw_id_without_callbacks(model) -> None:
+    calls: list[str] = []
+
+    class DisplayID(IRArtifactID):
+        def __str__(self) -> str:
+            calls.append("display")
+            return "sha256:" + "c" * 64
+
+        def model_dump(self, **kwargs):
+            calls.append("dump")
+            return "sha256:" + "d" * 64
+
+    wire = "sha256:" + "b" * 64
+    ref = model.model_construct(artifact_id=DisplayID.model_validate(wire))
+    for mode in ("python", "json"):
+        assert ref.model_dump(mode=mode)["artifact_id"] == wire
+        invalid = ref.model_copy(update={"artifact_id": DisplayID.model_construct(root="invalid")})
+        with pytest.raises(PydanticSerializationError, match="ArtifactID"):
+            invalid.model_dump(mode=mode)
+    assert calls == []
 
 
 def test_tenant_scoped_cas_keeps_canonical_content_hashes_without_cross_tenant_reads(

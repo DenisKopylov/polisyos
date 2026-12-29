@@ -388,6 +388,14 @@ def _optional_same_ref(left: object | None, right: object | None) -> bool:
     return _same_ref(left, right)
 
 
+def _matches_manifest_schema(
+    schema: SchemaInfo | None, name: str, versions: str | tuple[str, ...]
+) -> bool:
+    """Match only owner-declared versions of the exact selected artifact schema."""
+    allowed = (versions,) if isinstance(versions, str) else versions
+    return schema is not None and schema.name == name and schema.version in allowed
+
+
 def _read_profiled_value(
     *,
     service: OwnedAttemptAnchorRuntimeHost,
@@ -395,7 +403,7 @@ def _read_profiled_value(
     limits: CoreJsonReadLimits,
     expected_kind: str,
     expected_schema_name: str,
-    expected_schema_version: str,
+    expected_schema_version: str | tuple[str, ...],
 ) -> tuple[CoreJsonArtifactBoundedRead, object]:
     """Resolve one exact bounded JSON view and check its owner-declared manifest identity."""
     from polisyos.core.artifacts import read_core_json_artifact_bounded
@@ -414,8 +422,9 @@ def _read_profiled_value(
     if (
         manifest.kind != expected_kind
         or manifest.media_type != "application/json"
-        or manifest.artifact_schema
-        != SchemaInfo(name=expected_schema_name, version=expected_schema_version)
+        or not _matches_manifest_schema(
+            manifest.artifact_schema, expected_schema_name, expected_schema_version
+        )
     ):
         raise ValueError("owned_attempt_artifact_manifest_identity_mismatch")
     return bounded, bounded.value
@@ -427,7 +436,7 @@ def _read_projection_manifest(
     selected_ref: ArtifactRef,
     expected_kind: str,
     expected_schema_name: str,
-    expected_schema_version: str,
+    expected_schema_version: str | tuple[str, ...],
 ) -> ArtifactManifest:
     """Resolve a selected manifest view without reading its artifact payload."""
     exact_ref = _require_full_profile_ref(
@@ -442,8 +451,9 @@ def _read_projection_manifest(
         manifest.artifact_id != exact_ref.artifact_id
         or manifest.kind != expected_kind
         or manifest.media_type != "application/json"
-        or manifest.artifact_schema
-        != SchemaInfo(name=expected_schema_name, version=expected_schema_version)
+        or not _matches_manifest_schema(
+            manifest.artifact_schema, expected_schema_name, expected_schema_version
+        )
         or artifact_manifest_profile_sha256(manifest) != exact_ref.manifest_profile_sha256
     ):
         raise ValueError("owned_attempt_projection_manifest_identity_mismatch")
@@ -2454,6 +2464,33 @@ def _point_result_matches_writer_ready(
     )
 
 
+def _validate_current_native_basis(
+    bounded: CoreJsonArtifactBoundedRead, payload: object
+) -> ATEInferenceBasis:
+    """A legacy basis stays readable but cannot substantiate a v1.1 writer capture."""
+    from polisyos.core.contracts.runtime import _validate_strict_json_wire_payload
+    from polisyos.ir.analytics import ATEInferenceBasis, ATEInferenceBasisRef
+
+    schema = bounded.manifest.artifact_schema
+    if (
+        not isinstance(payload, dict)
+        or schema is None
+        or payload.get("schema_version") != schema.version
+    ):
+        raise ValueError("owned_attempt_inference_basis_schema_mismatch")
+    try:
+        basis = _validate_strict_json_wire_payload(
+            payload,
+            TypeAdapter(ATEInferenceBasis),
+            invalid_code="owned_attempt_inference_basis_invalid",
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValueError("owned_attempt_inference_basis_invalid") from exc
+    if basis.schema_version != ATEInferenceBasisRef.ARTIFACT_SCHEMA_VERSION:
+        raise ValueError("owned_attempt_legacy_basis_read_only")
+    return basis
+
+
 def _basis_matches_writer_ready(
     *,
     basis: ATEInferenceBasis,
@@ -2469,6 +2506,8 @@ def _basis_matches_writer_ready(
     resource_evidence: dict[str, object],
 ) -> bool:
     """Reconcile every native basis value with the producer capture and owner."""
+    from polisyos.ir.analytics import ATEInferenceBasisRef
+
     capture = anchor.input_capture
     request = capture.request_context
     if outcome.kind == "interval_estimate":
@@ -2495,7 +2534,10 @@ def _basis_matches_writer_ready(
         )
     expected.update(
         {
-            "schema_version": "1.0",
+            "schema_version": ATEInferenceBasisRef.ARTIFACT_SCHEMA_VERSION,
+            # The current native profile binds the wheel payload inventory.
+            # An installer-specific RECORD digest cannot substitute for it.
+            "econml_record_sha256": None,
             "method_profile_id": capture.method_profile_id,
             "selected_x_sha256": capture.selected_x_sha256,
             "contrast_status": (
@@ -3212,7 +3254,7 @@ def resolve_owned_attempt_anchor_association(
         _validate_strict_json_wire_payload,
     )
     from polisyos.ir.analytics import (
-        ATEInferenceBasis,
+        ATEInferenceBasisRef,
         HTEIntervalOutcome,
         HTEOutcome,
         HTEPointOutcome,
@@ -3562,17 +3604,10 @@ def resolve_owned_attempt_anchor_association(
                 selected_ref=inference_basis_ref,
                 limits=limits,
                 expected_kind="ir.ate_inference_basis",
-                expected_schema_name="polisyos.ir.ATEInferenceBasis",
-                expected_schema_version="1.0",
+                expected_schema_name=ATEInferenceBasisRef.ARTIFACT_SCHEMA_NAME,
+                expected_schema_version=ATEInferenceBasisRef.READABLE_SCHEMA_VERSIONS,
             )
-            try:
-                basis = _validate_strict_json_wire_payload(
-                    basis_payload,
-                    TypeAdapter(ATEInferenceBasis),
-                    invalid_code="owned_attempt_inference_basis_invalid",
-                )
-            except (TypeError, ValueError) as exc:
-                raise ValueError("owned_attempt_inference_basis_invalid") from exc
+            basis = _validate_current_native_basis(basis_bounded, basis_payload)
             _require_manifest_input_roles(
                 bounded=basis_bounded,
                 inputs=_numeric_hte_manifest_input_roles(
@@ -3679,17 +3714,10 @@ def resolve_owned_attempt_anchor_association(
             selected_ref=inference_basis_ref,
             limits=limits,
             expected_kind="ir.ate_inference_basis",
-            expected_schema_name="polisyos.ir.ATEInferenceBasis",
-            expected_schema_version="1.0",
+            expected_schema_name=ATEInferenceBasisRef.ARTIFACT_SCHEMA_NAME,
+            expected_schema_version=ATEInferenceBasisRef.READABLE_SCHEMA_VERSIONS,
         )
-        try:
-            basis = _validate_strict_json_wire_payload(
-                basis_payload,
-                TypeAdapter(ATEInferenceBasis),
-                invalid_code="owned_attempt_inference_basis_invalid",
-            )
-        except (TypeError, ValueError) as exc:
-            raise ValueError("owned_attempt_inference_basis_invalid") from exc
+        basis = _validate_current_native_basis(basis_bounded, basis_payload)
         _require_manifest_input_roles(
             bounded=basis_bounded,
             inputs=_numeric_hte_manifest_input_roles(
@@ -3812,6 +3840,7 @@ def resolve_owned_attempt_anchor_projection_association(
         DirectMethodExecutionSelection,
         _validate_method_execution_selection_wire_payload,
     )
+    from polisyos.ir.analytics import ATEInferenceBasisRef
 
     if not all(isinstance(value, str) and value for value in (run_id, expected_job_id, tenant_id)):
         raise ValueError("owned_attempt_projection_lookup_keys_invalid")
@@ -4009,7 +4038,7 @@ def resolve_owned_attempt_anchor_projection_association(
         ref: ArtifactRef,
         kind: str,
         schema_name: str,
-        schema_version: str,
+        schema_version: str | tuple[str, ...],
     ) -> ArtifactManifest:
         manifest = _read_projection_manifest(
             service=service,
@@ -4120,8 +4149,8 @@ def resolve_owned_attempt_anchor_projection_association(
                     code="owned_attempt_projection_recomputed_rows_mismatch",
                 ),
                 "ir.ate_inference_basis",
-                "polisyos.ir.ATEInferenceBasis",
-                "1.0",
+                ATEInferenceBasisRef.ARTIFACT_SCHEMA_NAME,
+                ATEInferenceBasisRef.READABLE_SCHEMA_VERSIONS,
             )
         elif inference_basis_ref is not None:
             read_manifest(
@@ -4138,8 +4167,8 @@ def resolve_owned_attempt_anchor_projection_association(
                 "inference_basis",
                 inference_basis_ref,
                 "ir.ate_inference_basis",
-                "polisyos.ir.ATEInferenceBasis",
-                "1.0",
+                ATEInferenceBasisRef.ARTIFACT_SCHEMA_NAME,
+                ATEInferenceBasisRef.READABLE_SCHEMA_VERSIONS,
             )
     if invocation_basis_ref is not None:
         try:

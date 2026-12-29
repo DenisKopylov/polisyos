@@ -4482,9 +4482,12 @@ class FileBudgetLedger:
         # Constructor defaults are permitted for an explicit bootstrap only.
         # Every published byte record must also pass the strict persisted inlet.
         normalized = _decode_snapshot(payload.decode("utf-8"))
+        # tempfile applies lexical abspath normalization, which can choose a different
+        # directory from the ledger path when a symlink is followed by ``..``.
+        temp_parent = self._path.parent.resolve(strict=True)
         temp_fd, temp_name = tempfile.mkstemp(
             prefix=f".{self._path.name}.tmp-",
-            dir=self._path.parent,
+            dir=temp_parent,
         )
         replaced = False
         try:

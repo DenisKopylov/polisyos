@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import pytest
 from _helpers.runtime_http import _record_fixture_view_owner
 
 from polisyos.core.artifacts import artifact_manifest_profile_sha256
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.security.identity import PolicyOSRole
+from polisyos.core.security.tenant_context import tenant_scope
+from polisyos.runtime.http.services.lineage import LineageSurfaceAdmissionError
 from tests.unit.runtime.http.test_runtime_api_authz import (
     _AllowOPA,
     _build_secure_client,
@@ -101,13 +104,32 @@ def test_compact_lineage_batch_local_benchmark_meets_phase6_budget(runtime_api_e
 
 
 def test_full_lineage_graph_local_benchmark_meets_phase6_budget(runtime_api_env) -> None:
-    container = runtime_api_env["app"].state.runtime_container
-    service = container.runtime_api_context.lineage
-    artifact_id = runtime_api_env["decision_packet_artifact_id"]
+    context = runtime_api_env["app"].state.runtime_api_ctx
+    service = context.lineage
+    run = context.run_index.get_run(runtime_api_env["core_run_id"])
+    with tenant_scope(
+        None,
+        tenant_id=runtime_api_env["tenant_a"],
+        cell_id=runtime_api_env["cell_a"],
+    ):
+        selected = service.selected_decision_packet_ref_for_run(run)
+    assert selected is not None
+    artifact_ref, _provenance = selected
 
-    report = service.benchmark_full_lineage_graph([artifact_id])
+    with tenant_scope(
+        None,
+        tenant_id=runtime_api_env["tenant_a"],
+        cell_id=runtime_api_env["cell_a"],
+    ):
+        report = service.benchmark_full_lineage_graph([artifact_ref])
+        profileless = service.benchmark_full_lineage_graph([str(artifact_ref.artifact_id)])
+        tampered = artifact_ref.model_copy(update={"manifest_profile_sha256": "sha256:" + "f" * 64})
+        with pytest.raises(LineageSurfaceAdmissionError) as refused:
+            service.benchmark_full_lineage_graph([tampered])
 
     assert report["root_count"] == 1
     assert report["node_count"] >= 1
     assert report["p95_ms"] <= 500.0
-    assert report["is_complete"] is True
+    assert report["is_complete"] is True, report
+    assert profileless["is_complete"] is False
+    assert refused.value.decision.blocking is True

@@ -347,14 +347,19 @@ def test_two_public_releases_keep_exact_history_across_gap_expiry_and_handoff(
 
     catalog_source = build_isolated_candidate_catalog(tmp_path)
     first = _build_publication_case(tmp_path / "initial", monkeypatch, catalog_source)
-    _prepare_and_authorize(first)
+    first_alias = {"alias": "initial-policy-record"}
+    second_alias = {"alias": "independent-policy-record"}
+    alias_path = public_decisions.PUBLIC_DECISION_INDEX_PATH
+    _prepare_and_authorize(first, discoverable_alias=first_alias["alias"])
     with _public_client(first, public_reader) as (first_http, first_owner):
         first_id, first_issued = _issue_and_read(first, first_http)
         clock.at = base + timedelta(seconds=4)
         second = _build_publication_case(tmp_path / "independent", monkeypatch, catalog_source)
-        _prepare_and_authorize(second)
+        _prepare_and_authorize(second, discoverable_alias=second_alias["alias"])
         with _public_client(second, public_reader) as (second_http, second_owner):
             second_id, second_issued = _issue_and_read(second, second_http)
+            assert first_http.get(alias_path, params=first_alias).json()["record_id"] == first_id
+            assert second_http.get(alias_path, params=second_alias).json()["record_id"] == second_id
             binding = first_owner.resolve_selected_custody_binding(first_id)
             # Straddle the actual signed review boundary. The second mandate
             # was issued later and remains current throughout the handoff.
@@ -436,7 +441,12 @@ def test_two_public_releases_keep_exact_history_across_gap_expiry_and_handoff(
             first_before = _get(first_http, first_id)
             second_before = _get(second_http, second_id)
             assert first_before["signature_window"]["status"] == "within_signed_window"
+            assert first_before["signature_window"]["custody_disposition"] == "review_required"
+            assert first_before["cryptographic_signature"] == "valid"
+            assert first_before["public_document_digest"] == first_issued["public_document_digest"]
+            assert first_http.get(alias_path, params=first_alias).status_code == 404
             assert second_before["signature_window"]["custody_disposition"] == "monitored"
+            assert second_http.get(alias_path, params=second_alias).json()["record_id"] == second_id
             assert (
                 read_published_signature_obligation(
                     store,

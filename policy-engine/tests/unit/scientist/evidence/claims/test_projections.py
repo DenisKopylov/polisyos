@@ -102,7 +102,7 @@ def test_causal_effect_projection_marks_failed_refutations_as_review_required() 
     assert ledger.claims[0].counterevidence_refs == []
     assert (
         ledger.claims[0].metadata["support_status_reason"]
-        == "failed_refutation_limits_support_without_materialized_conflict"
+        == "current_refutation_evidence_not_established"
     )
     assert ledger.claims[0].publishability is ClaimPublishability.REVIEW_REQUIRED
 
@@ -258,3 +258,66 @@ def test_state_claim_projection_validator_blocks_decision_artifact_without_claim
 
     assert result.passed is False
     assert result.violations == ["missing_claims_ref_for_decision_bearing_state"]
+
+
+def test_refutation_evidence_has_the_same_meaning_in_both_claim_ledgers() -> None:
+    from polisyos.ir.analytics.causal import CausalMethod, RefutationTestType
+
+    base = {
+        "status": "success",
+        "method": CausalMethod.DOWHY_BACKDOOR.value,
+        "estimand": "ATE",
+        "point_estimate": 1.0,
+        "refutation_robust": True,
+    }
+    current = []
+    for kind in sorted(RefutationTestType.required_for_dowhy(), key=lambda item: item.value):
+        target = 0.0 if kind is RefutationTestType.PLACEBO_TREATMENT else 1.0
+        current.append(
+            {
+                "test_type": kind.value,
+                "original_estimate": 1.0,
+                "passed": True,
+                "effect_ratio": target,
+                "refuted_estimate": target,
+                "p_value": 0.5,
+                "details": {
+                    "rule": "refuter_target.v2",
+                    "reference_effect": target,
+                    "effect_tolerance": 0.2,
+                    "p_value_threshold": 0.05,
+                },
+            }
+        )
+    weak = ClaimSupportStatus.WEAKLY_SUPPORTED
+    missing = "current_refutation_evidence_not_established"
+    for rows, patch, support, reason in (
+        (current, {}, ClaimSupportStatus.SUPPORTED, None),
+        ([], {}, weak, missing),
+        (current[:1], {}, weak, missing),
+        ([*current, current[0]], {}, weak, missing),
+        ([dict(row, details={}) for row in current], {}, weak, missing),
+        (current, {"point_estimate": 2.0}, weak, missing),
+        (
+            [dict(current[0], p_value=0.01, passed=False), *current[1:]],
+            {},
+            weak,
+            "failed_refutation_limits_support_without_materialized_conflict",
+        ),
+        (
+            current,
+            {"status": "failed"},
+            ClaimSupportStatus.NOT_EVALUABLE,
+            "causal_estimation_not_successful",
+        ),
+    ):
+        report = {**base, "refutation_results": rows, **patch}
+        for project, payload in (
+            (project_causal_effect_claims, report),
+            (project_decision_packet_claims, {"causal": report}),
+        ):
+            ledger = project(payload, run_id="run_causal", source_artifact_refs=[_ref("1")])
+            (claim,) = [item for item in ledger.claims if item.claim_type is ClaimType.CAUSAL]
+            assert claim.support_status is support
+            assert claim.metadata.get("support_status_reason") == reason
+            assert not claim.counterevidence_refs

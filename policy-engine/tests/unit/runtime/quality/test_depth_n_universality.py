@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Callable
 from decimal import Decimal
 from importlib import import_module
 from itertools import pairwise
@@ -172,10 +173,9 @@ class _Lane0SimulationPort:
         )
 
 
-@pytest.fixture
-def lane0_recursive_controller(tmp_path: Path) -> RecursiveGenerationCycleController:
-    candidate_store = FileSystemCAS(tmp_path / "lane0-candidate-cas")
-
+def _lane0_cycle_controller_factory(
+    candidate_store: FileSystemCAS,
+) -> Callable[[str, DesignProblem], GenerationCycleController]:
     def make_leaf(node_ref: str, problem: DesignProblem) -> GenerationCycleController:
         del node_ref, problem
         return GenerationCycleController(
@@ -189,8 +189,15 @@ def lane0_recursive_controller(tmp_path: Path) -> RecursiveGenerationCycleContro
             artifact_store=candidate_store,
         )
 
+    return make_leaf
+
+
+@pytest.fixture
+def lane0_recursive_controller(tmp_path: Path) -> RecursiveGenerationCycleController:
+    candidate_store = FileSystemCAS(tmp_path / "lane0-candidate-cas")
+
     return RecursiveGenerationCycleController.for_contract_testing(
-        cycle_controller_factory=make_leaf,
+        cycle_controller_factory=_lane0_cycle_controller_factory(candidate_store),
         repo_root=REPO_ROOT,
         artifact_store=candidate_store,
     )

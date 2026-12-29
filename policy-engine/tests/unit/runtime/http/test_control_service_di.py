@@ -95,6 +95,35 @@ class _NeverCalledEvalSafetyVerifier:
         raise AssertionError("simulation-only control fixture called EvalSafety verifier")
 
 
+def _assert_raw_artifact_capacity_and_authority_denial(
+    client: Any,
+    artifact_ref: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep capacity and purpose-scoped denial observable on a large N5 artifact."""
+    path = f"/api/v1/artifacts/{artifact_ref.artifact_id}/content"
+    params = {"manifest_profile_sha256": artifact_ref.manifest_profile_sha256}
+    headers = {"Accept": "application/octet-stream"}
+
+    with monkeypatch.context() as bounded_capacity:
+        bounded_capacity.setenv("POLISYOS_RUNTIME_RAW_JSON_MAX_ELEMENTS", "100000")
+        capacity_refusal = client.get(path, params=params, headers=headers)
+    assert capacity_refusal.status_code == 413, capacity_refusal.text
+    assert capacity_refusal.json()["code"] == "artifact_raw_structure_capacity_exceeded"
+    assert capacity_refusal.json()["extensions"]["max_elements"] == 100000
+    assert "payload" not in capacity_refusal.json()
+
+    with monkeypatch.context() as declared_capacity:
+        declared_capacity.setenv("POLISYOS_RUNTIME_RAW_JSON_MAX_ELEMENTS", "5000000")
+        authority_refusal = client.get(path, params=params, headers=headers)
+    assert authority_refusal.status_code == 409, authority_refusal.text
+    assert authority_refusal.json()["code"] == "authority_surface_admission_blocked"
+    assert authority_refusal.json()["extensions"]["authority_surface_decision"]["purpose"] == (
+        "runtime_closeout_authority"
+    )
+    assert "payload" not in authority_refusal.json()
+
+
 def _explicit_simulation_execution_context(problem: object) -> EvaluationExecutionContext:
     from tests.unit.runtime.quality.test_value_gate import (
         _candidate,
@@ -1240,7 +1269,7 @@ async def test_direct_recursive_http_and_replay_share_one_owner_context_ref(
     "action",
     [
         pytest.param("blocked", id="blocked-writer-refusal"),
-        pytest.param("stop", id="completed-stop-n9-projection"),
+        pytest.param("stop", id="completed-stop-graft-refusal"),
     ],
 )
 async def test_generation_cycle_projection_respects_n6_status(
@@ -1248,14 +1277,16 @@ async def test_generation_cycle_projection_respects_n6_status(
     monkeypatch: pytest.MonkeyPatch,
     action: str,
 ) -> None:
-    """Exercise blocked refusal and the completed-stop N9 projection path."""
+    """Reject receipt grafts; protected N9 signer issuance has its own integration harness."""
+
+    # Positive signed issuance/commit is exercised through the real issuer in
+    # tests/integration/runtime_quality/test_protected_normative_decision.py.
 
     from pydantic import ValidationError
 
     from polisyos.pdc import gy_content_hash
     from polisyos.runtime.quality.generation_cycle import (
         GenerationCycleController,
-        GenerationCycleRun,
         PendingN8ValuePort,
     )
     from polisyos.runtime.quality.recursive_generation_cycle import (
@@ -1273,23 +1304,12 @@ async def test_generation_cycle_projection_respects_n6_status(
     runtime = PromotionRuntime(store=FileSystemCAS(tmp_path / "promotion-cas"))
     verifier = _NeverCalledEvalSafetyVerifier()
     grafted_payload = {"receipt": "adversarially-grafted"}
-    parsed_payloads: list[object] = []
     projection_inputs: list[dict[str, object]] = []
-    parsed_receipt = object()
-
-    def parse_receipt(payload: object) -> object:
-        parsed_payloads.append(payload)
-        return parsed_receipt
 
     def project_receipt(**kwargs: object) -> None:
         projection_inputs.append(kwargs)
         return None
 
-    monkeypatch.setattr(
-        generation_cycle_service,
-        "CanonicalPromotionReceipt",
-        SimpleNamespace(model_validate=parse_receipt),
-    )
     monkeypatch.setattr(
         generation_cycle_service,
         "project_pre_n9_open_world_limitations",
@@ -1344,7 +1364,7 @@ async def test_generation_cycle_projection_respects_n6_status(
             assert leaf.cycle_run.source_custody_limitation is None
 
             # Treat the served projection input as a re-hashed persisted artifact:
-            # its real owner N6 run is preserved while an N9 receipt is grafted.
+            # its real owner N6 run is preserved with an unverified receipt graft.
             payload = produced.model_dump(mode="json")
             payload.pop("content_hash")
             graft_count = 0
@@ -1385,22 +1405,15 @@ async def test_generation_cycle_projection_respects_n6_status(
             match="blocked_generation_cycle_n9_admission_mismatch",
         ):
             await compile_served_projection(action)
-        assert parsed_payloads == []
         assert projection_inputs == []
         return
 
-    compiled = await compile_served_projection(action)
-    assert isinstance(compiled, generation_cycle_service.CompiledRecursiveGenerationCycleRun)
-    stop_cycle = compiled.recursive_run.leaf_nodes[0].cycle_run
-    assert stop_cycle is not None
-    assert stop_cycle.terminal_status == "completed"
-    assert stop_cycle.cycles[-1].voi_decision.next_action == "stop"
-    assert parsed_payloads == [grafted_payload]
-    assert len(projection_inputs) == 1
-    assert projection_inputs[0]["receipt"] is parsed_receipt
-    n9_source = projection_inputs[0]["n9_source"]
-    assert type(n9_source.run) is GenerationCycleRun
-    assert n9_source.run.run_id == stop_cycle.run_id
+    with pytest.raises(
+        generation_cycle_service.PublicExportRedactionError,
+        match="generation_cycle_n9_promotion_receipt_invalid",
+    ):
+        await compile_served_projection(action)
+    assert projection_inputs == []
 
 
 def test_control_service_exposes_one_narrow_human_decision_sink(tmp_path) -> None:
@@ -5961,17 +5974,7 @@ async def test_fresh_run_details_get_keeps_local_n5_and_sibling_failure_checkpoi
             assert observation["lineage_status"] == "not_established"
             assert projection.get("n4_child_profile_bindings", []) == []
             assert source_n5_ref in run["root_artifacts"]
-            artifact_response = client.get(
-                f"/api/v1/artifacts/{n5_ref.artifact_id}/content",
-                params={"manifest_profile_sha256": n5_ref.manifest_profile_sha256},
-                headers={"Accept": "application/octet-stream"},
-            )
-            assert artifact_response.status_code == 409, artifact_response.text
-            raw_problem = artifact_response.json()
-            assert raw_problem["code"] == "authority_surface_admission_blocked"
-            assert raw_problem["extensions"]["authority_surface_decision"]["purpose"] == (
-                "runtime_closeout_authority"
-            )
+            _assert_raw_artifact_capacity_and_authority_denial(client, n5_ref, monkeypatch)
 
             assert compiled_ref.manifest_profile_sha256 is not None
             assert compiled_ref.manifest_profile_sha256 != n5_ref.manifest_profile_sha256
@@ -6338,13 +6341,9 @@ async def test_same_leaf_n5_preservation_removal_then_restored_revision_body(
                             "exception_type": type(fixture.original_cause).__name__,
                             "message": str(fixture.original_cause),
                         }
-                        raw_response = client.get(
-                            f"/api/v1/artifacts/{result_ref.artifact_id}/content",
-                            params={"manifest_profile_sha256": result_ref.manifest_profile_sha256},
-                            headers={"Accept": "application/octet-stream"},
+                        _assert_raw_artifact_capacity_and_authority_denial(
+                            client, result_ref, case_patch
                         )
-                        assert raw_response.status_code == 409, raw_response.text
-                        assert raw_response.json()["code"] == "authority_surface_admission_blocked"
             finally:
                 fixture.service.close()
     assert len({job_id for job_id, _run_id, _root in identities}) == 2
@@ -6379,8 +6378,12 @@ async def test_served_nl_job_projects_n4_gateway_unavailable_without_artifact_or
 ) -> None:
     """A real served candidate request records N4 unavailability as a typed limitation."""
 
+    from polisyos.core.security.tenant_context import tenant_scope
     from polisyos.runtime.http.services.control import nl_pipeline
     from polisyos.runtime.quality.generation_source import GenerationSourceRepository
+    from polisyos.scientist.orchestration.engine.budget import BudgetState
+    from polisyos.scientist.orchestration.engine.budget_ledger import FileBudgetLedger
+    from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
     from polisyos.scientist.orchestration.llm import factory as llm_factory
     from tests.unit.runtime.http.test_nl_pipeline_materialization import (
         _design_problem_tool_args,
@@ -6428,6 +6431,12 @@ async def test_served_nl_job_projects_n4_gateway_unavailable_without_artifact_or
     )
 
     service = _build_control_service(tmp_path)
+    service.bind_llm_producer_settlement_store(
+        BudgetMiddleware(
+            BudgetState(),
+            ledger=FileBudgetLedger(tmp_path / "producer-settlement-ledger.json"),
+        )
+    )
     try:
         request = NaturalLanguageRunRequest(
             request=raw_request,
@@ -6469,7 +6478,11 @@ async def test_served_nl_job_projects_n4_gateway_unavailable_without_artifact_or
 
         completed = service._control_store.get_job(launch.job_id)
         assert completed is not None
-        assert completed.state == "completed"
+        assert completed.state == "completed", (
+            completed.error_message,
+            completed.progress.get("failure"),
+            completed.progress.get("core_terminal_status"),
+        )
         progress = completed.progress
         assert progress["status"] == "not_established"
         assert progress["execution_band"] == "candidate"
@@ -6482,7 +6495,31 @@ async def test_served_nl_job_projects_n4_gateway_unavailable_without_artifact_or
         assert progress["n8_status"] == "not_run"
         assert progress["n9_status"] == "not_run"
         assert progress["s8_status"] == "not_run"
-        assert progress["runtime_diagnostic_event_status"] == "persisted"
+        diagnostic_events = service._diagnostic_event_log.list_events(
+            run_id=launch.run_id,
+            job_id=launch.job_id,
+            limit=20,
+        )
+        completed_diagnostics = [
+            record
+            for record in diagnostic_events
+            if record.event.event_type == "polisyos.runtime.diagnostic.phase_transition.v1"
+            and record.event.state_after == "completed"
+        ]
+        assert len(completed_diagnostics) == 1
+        with tenant_scope(None, tenant_id="tenant-fixture", cell_id="cell-fixture"):
+            diagnostic_payload = service._diagnostic_event_log.load_payload(
+                completed_diagnostics[0]
+            )
+        assert diagnostic_payload is not None
+        assert diagnostic_payload["n4_status"] == "generation_unavailable"
+        assert diagnostic_payload["limitation_code"] == "n4_generation_unavailable"
+        assert diagnostic_payload["downstream_stages"] == {
+            "n5": "not_run",
+            "n8": "not_run",
+            "n9": "not_run",
+            "s8": "not_run",
+        }
         assert generation_factory_calls == [model_id]
         assert compiler_gateway.generate_calls
         assert owner_source_contexts == [
@@ -6701,7 +6738,10 @@ async def _exercise_predictive_calibration_run_surface(
     from polisyos.core.contracts import DataSnapshot, DataSnapshotRef
     from polisyos.core.contracts.runtime import RunCandidateSimulationProjection
     from polisyos.core.security.tenant_context import tenant_scope
-    from polisyos.data_forge.read_api.catalog import default_acquisition_overlay_path
+    from polisyos.data_forge.read_api.catalog import (
+        DatasetCatalogStore,
+        default_acquisition_overlay_path,
+    )
     from polisyos.ir import (
         CanonSpec,
         InputRef,
@@ -6716,7 +6756,10 @@ async def _exercise_predictive_calibration_run_surface(
         PredictiveCalibrationAssociation,
         PredictiveCalibrationRequest,
     )
-    from polisyos.runtime.quality.generation_cycle import RealValueOwnerGateway
+    from polisyos.runtime.quality.generation_cycle import (
+        RealValueOwnerGateway,
+        ValueOwnerAccessError,
+    )
     from polisyos.runtime.quality.substrate_registry import (
         CatalogServingSourceSelection,
         catalog_serving_source_scope,
@@ -6724,6 +6767,7 @@ async def _exercise_predictive_calibration_run_surface(
         resolve_catalog_serving_source,
     )
     from polisyos.scientist.methods.backtesting.forecast_owner import ForecastOwner
+    from tests._helpers.catalog_source_admission import admit_fixture_catalog_source
     from tests.unit.remediation.test_frc_02_owner import _rule, _source, _spec
 
     # Synthetic identities satisfy the real Fabric tenant sidecar contract and
@@ -6831,6 +6875,7 @@ async def _exercise_predictive_calibration_run_surface(
     cas_root = tmp_path / ".polisyos"
     shared_cas = FileSystemCAS(cas_root)
     bounded_source_root: Path | None = None
+    default_owner_repo_root: Path | None = None
     if include_owner_profile:
         from polisyos.runtime.quality import generation_cycle as generation_cycle_module
         from tests.integration.core_runtime.test_acquisition_world_growth_chain import (
@@ -6840,13 +6885,13 @@ async def _exercise_predictive_calibration_run_surface(
         # This served fixture consumes a source-owned L1 variable route, not the
         # default generic compiler requirement. Opt into the actual N7 source
         # emitter as its canonical route tests do; keep its grounding and CAS joins.
-        with monkeypatch.context() as source_emission:
-            source_emission.setattr(
+        with monkeypatch.context() as wdi_fixture_scope:
+            wdi_fixture_scope.setattr(
                 generation_cycle_module, "_N7_SOURCE_SEMANTIC_EMISSION_ENABLED", True
             )
             owner_admission = await _admit_served_wdi_projection(
                 tmp_path / "profile-owner",
-                monkeypatch,
+                wdi_fixture_scope,
                 request,
                 baseline_country_code="UKR",
                 baseline_period_count=14,
@@ -6855,93 +6900,192 @@ async def _exercise_predictive_calibration_run_surface(
                 revised_source=False,
                 artifact_store=shared_cas,
             )
-        owner_repo_root = owner_admission.served.case.authority.repo_root
-        owner_overlay_path = owner_admission.served.case.call_args["overlay_path"]
-        assert (
-            owner_overlay_path.resolve()
-            == default_acquisition_overlay_path(owner_repo_root).resolve()
+        wdi_owner_repo_root = owner_admission.served.case.authority.repo_root
+        default_owner_repo_root = wdi_owner_repo_root
+        wdi_owner_overlay_path = owner_admission.served.case.call_args["overlay_path"]
+        tenant_overlay_root = (
+            owner_admission.served.case.bridge.runtime_root
+            / "runtime"
+            / "acquisition"
+            / "world-growth"
+        ).resolve()
+        selected_overlay = wdi_owner_overlay_path.resolve()
+        assert selected_overlay.is_relative_to(tenant_overlay_root)
+        assert selected_overlay != default_acquisition_overlay_path(wdi_owner_repo_root).resolve()
+        wdi_source = admit_fixture_catalog_source(
+            repo_root=wdi_owner_repo_root,
+            database_path=owner_admission.served.case.authority.baseline_path,
         )
-        selected_source = resolve_catalog_serving_source(
-            owner_repo_root,
-            selection=None,
-            requested_profile="preflight_core",
+        wdi_source = replace(
+            wdi_source,
+            overlay_path=wdi_owner_overlay_path,
+            read_source_identity=DatasetCatalogStore.identify_read_sources(
+                wdi_source.database_path,
+                overlay_path=wdi_owner_overlay_path,
+            ),
         )
+        active_wdi_rows = owner_admission.projection.observations
+        assert len(active_wdi_rows) == 1
+        assert {row.observation.year for row in active_wdi_rows} == {2024}
+        active_wdi_observation_ids = {row.observation.observation_id for row in active_wdi_rows}
+        import duckdb
+
+        with duckdb.connect(
+            str(owner_admission.served.case.authority.baseline_path), read_only=True
+        ) as con:
+            baseline_rows = con.execute(
+                "SELECT observation_id FROM ds_observations "
+                "WHERE canonical_var = ? ORDER BY observation_id",
+                ["government.balance"],
+            ).fetchall()
+        assert len(baseline_rows) == 14
+        assert active_wdi_observation_ids.isdisjoint(str(row[0]) for row in baseline_rows)
         tenant_cas = shared_cas.for_tenant(tenant_id, cell_id=cell_id)
-        with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
-            with catalog_serving_source_scope(selected_source):
-                value_profile = RealValueOwnerGateway(
-                    repo_root=owner_repo_root,
-                    catalog_serving_source=selected_source,
-                    catalog_overlay_path=owner_overlay_path,
-                    artifact_store=tenant_cas,
-                    activated_observation_projection=owner_admission.projection,
-                ).load_value_data_profile(
-                    candidate=object(),
-                    problem=owner_admission.served.closure.design_problem_basis,
-                    world_record=object(),
-                )
-            profile_unit_id = value_profile.rows[0].unit_id
-            profile_rows = tuple(
-                sorted(
-                    (row for row in value_profile.rows if row.unit_id == profile_unit_id),
-                    key=lambda row: row.period_id,
-                )
+        with (
+            tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id),
+            catalog_serving_source_scope(wdi_source),
+            pytest.raises(ValueOwnerAccessError) as insufficient_active_periods,
+        ):
+            RealValueOwnerGateway(
+                repo_root=wdi_owner_repo_root,
+                catalog_serving_source=wdi_source,
+                catalog_overlay_path=wdi_owner_overlay_path,
+                artifact_store=tenant_cas,
+                activated_observation_projection=owner_admission.projection,
+            ).load_value_data_profile(
+                candidate=object(),
+                problem=owner_admission.served.closure.design_problem_basis,
+                world_record=object(),
             )
-            assert len(profile_rows) == 15
-            assert len({row.period_id for row in profile_rows}) == len(profile_rows)
-            profile_values = [row.outcome_value for row in profile_rows]
-            ir_store = _ensure_ir_artifact_store(tenant_cas)
-            projection_ref = put_json_artifact(
+        assert insufficient_active_periods.value.code == "acquire_data:value_owner_rows_missing"
+
+        # The positive calibration witness gets a separately admitted, locally
+        # scoped 34-period owner projection for the run's 30/4 train/holdout split.
+        # The WDI projection above stays a one-period negative control; its 14
+        # baseline rows cannot pad the active set.
+        from tests._helpers.semantic_epoch_native import (
+            make_native_multivariable_active_projections,
+        )
+
+        profile_owner = make_native_multivariable_active_projections(
+            tmp_path / "profile-owner-positive",
+            source_rows=[
+                {
+                    "country_code": "UA",
+                    "year": year,
+                    "balance": float(year - 2000),
+                    "condition_json": json.dumps({"unit": "usd"}),
+                }
+                for year in range(1991, 2025)
+            ],
+            variable_specs=(
+                {
+                    "target_variable": "government.balance",
+                    "raw_field": "balance",
+                    "raw_unit": "usd",
+                    "canonical_unit": "usd",
+                    "valid_min": -100.0,
+                    "valid_max": 100.0,
+                    "temporal_start": "1991",
+                    "temporal_end": "2024",
+                },
+            ),
+            condition_units_by_raw_field={"balance": "usd"},
+            artifact_store=tenant_cas,
+        )
+        owner_repo_root = profile_owner.repo_root
+        owner_overlay_path = profile_owner.overlay_path
+        selected_source = admit_fixture_catalog_source(
+            repo_root=owner_repo_root,
+            database_path=profile_owner.baseline_path,
+        )
+        with (
+            tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id),
+            catalog_serving_source_scope(selected_source),
+        ):
+            value_profile = RealValueOwnerGateway(
+                repo_root=owner_repo_root,
+                catalog_serving_source=selected_source,
+                catalog_overlay_path=owner_overlay_path,
+                artifact_store=tenant_cas,
+                activated_observation_projection=profile_owner.projections["government.balance"],
+            ).load_value_data_profile(
+                candidate=object(),
+                problem=owner_admission.served.closure.design_problem_basis,
+                world_record=object(),
+            )
+        profile_unit_id = value_profile.rows[0].unit_id
+        profile_rows = tuple(
+            sorted(
+                (row for row in value_profile.rows if row.unit_id == profile_unit_id),
+                key=lambda row: row.period_id,
+            )
+        )
+        assert profile_unit_id == "UA"
+        assert tuple(row.period_id for row in profile_rows) == tuple(range(1991, 2025))
+        assert len(profile_rows) == 34
+        profile_values = [row.outcome_value for row in profile_rows]
+        ir_store = _ensure_ir_artifact_store(tenant_cas)
+        projection_ref = put_json_artifact(
+            ir_store,
+            profile_owner.projections["government.balance"].model_dump(mode="json"),
+            kind="runtime.value_owner_source_projection",
+            schema_name="runtime.value_owner_source_projection.v1",
+            schema_version="1.0",
+            canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+        selected_profile_ref = ArtifactRef.model_validate(
+            put_json_artifact(
                 ir_store,
-                owner_admission.projection.model_dump(mode="json"),
-                kind="runtime.value_owner_source_projection",
-                schema_name="runtime.value_owner_source_projection.v1",
-                schema_version="1.0",
+                value_profile.model_dump(mode="json"),
+                kind="runtime.value_data_profile",
+                schema_name="runtime.value_data_profile.v2",
+                schema_version="2.0",
+                inputs=(
+                    InputRef(
+                        artifact_id=projection_ref["artifact_id"],
+                        role="activated_source_projection",
+                        manifest_profile_sha256=projection_ref["manifest_profile_sha256"],
+                    ),
+                ),
                 canon_spec=CanonSpec(forbid_floats=False),
                 return_selected_profile=True,
             )
-            selected_profile_ref = ArtifactRef.model_validate(
-                put_json_artifact(
-                    ir_store,
-                    value_profile.model_dump(mode="json"),
-                    kind="runtime.value_data_profile",
-                    schema_name="runtime.value_data_profile.v2",
-                    schema_version="2.0",
-                    inputs=(
-                        InputRef(
-                            artifact_id=projection_ref["artifact_id"],
-                            role="activated_source_projection",
-                            manifest_profile_sha256=projection_ref["manifest_profile_sha256"],
+        )
+        observed_data_ref = put_json_artifact(
+            ir_store,
+            {value_profile.outcome: profile_values},
+            kind="test.forecast.profile_observed_data",
+            schema_name="test.forecast.profile_observed_data.v1",
+            schema_version="1.0",
+            canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+        observed_snapshot = DataSnapshot(
+            data_ref=ArtifactRef.model_validate(observed_data_ref),
+            stats={"rows": len(profile_values), "source": "selected_owner_profile_fixture"},
+        )
+        selected_profile_observed_ref = DataSnapshotRef.model_validate(
+            put_json_artifact(
+                ir_store,
+                observed_snapshot.model_dump(mode="json"),
+                kind="fabric.data_snapshot",
+                schema_name="polisyos.core.DataSnapshot",
+                schema_version="0.2.0",
+                inputs=(
+                    InputRef(
+                        artifact_id=observed_snapshot.data_ref.artifact_id,
+                        role="data_ref",
+                        manifest_profile_sha256=(
+                            observed_snapshot.data_ref.manifest_profile_sha256
                         ),
                     ),
-                    canon_spec=CanonSpec(forbid_floats=False),
-                    return_selected_profile=True,
-                )
-            )
-            observed_data_ref = put_json_artifact(
-                ir_store,
-                {value_profile.outcome: profile_values},
-                kind="test.forecast.profile_observed_data",
-                schema_name="test.forecast.profile_observed_data.v1",
-                schema_version="1.0",
+                ),
                 canon_spec=CanonSpec(forbid_floats=False),
                 return_selected_profile=True,
             )
-            observed_snapshot = DataSnapshot(
-                data_ref=ArtifactRef.model_validate(observed_data_ref),
-                stats={"rows": len(profile_values), "source": "selected_owner_profile_fixture"},
-            )
-            selected_profile_observed_ref = DataSnapshotRef.model_validate(
-                put_json_artifact(
-                    ir_store,
-                    observed_snapshot.model_dump(mode="json"),
-                    kind="fabric.data_snapshot",
-                    schema_name="polisyos.core.DataSnapshot",
-                    schema_version="0.2.0",
-                    canon_spec=CanonSpec(forbid_floats=False),
-                    return_selected_profile=True,
-                )
-            )
+        )
 
         # Build a second real Data Forge owner projection whose source contains two
         # distinct declared condition groups for each unit-period. The candidate
@@ -6967,11 +7111,8 @@ async def _exercise_predictive_calibration_run_surface(
                     {"series": series}, sort_keys=True, separators=(",", ":")
                 ),
             }
-            for year, values in zip(
-                (2021, 2022, 2023, 2024),
-                ((-20.0, -18.0), (-19.0, -17.0), (-18.0, -16.0), (-17.0, -15.0)),
-                strict=True,
-            )
+            for year in range(1991, 2025)
+            for values in ((float(year - 2000), float(year - 1999)),)
             for series, value in zip(("published", "revised"), values, strict=True)
         ]
         local_owner = make_native_multivariable_active_projections(
@@ -6981,15 +7122,15 @@ async def _exercise_predictive_calibration_run_surface(
                 {
                     "target_variable": "government.balance",
                     "raw_field": "balance",
-                    "raw_unit": "percent_gdp",
-                    "canonical_unit": "percent_gdp",
+                    "raw_unit": "usd",
+                    "canonical_unit": "usd",
                     "valid_min": -100.0,
                     "valid_max": 100.0,
-                    "temporal_start": "2021",
+                    "temporal_start": "1991",
                     "temporal_end": "2024",
                 },
             ),
-            condition_units_by_raw_field={"balance": "percent_gdp"},
+            condition_units_by_raw_field={"balance": "usd"},
             artifact_store=tenant_cas,
         )
         local_projection = local_owner.projections["government.balance"]
@@ -7002,10 +7143,11 @@ async def _exercise_predictive_calibration_run_surface(
                     observation.value,
                     observation.dataset_id,
                     observation.observation_id,
-                    "percent_gdp",
+                    "usd",
                 )
             )
-        assert tuple(sorted(local_sources_by_period)) == (2021, 2022, 2023, 2024)
+        assert tuple(sorted(local_sources_by_period)) == tuple(range(1991, 2025))
+        assert len(local_sources_by_period) == 34
         assert all(len(rows) == 2 for rows in local_sources_by_period.values())
         local_profile_rows = tuple(
             _value_owner_row(
@@ -7020,11 +7162,11 @@ async def _exercise_predictive_calibration_run_surface(
         local_profile_payload = {
             "schema_version": "policyos.runtime.value_data_profile.v2",
             "outcome": "government.balance",
-            "measurement_unit": "percent_gdp",
+            "measurement_unit": "usd",
             "rows": local_rows_payload,
             "owner_row_count": len(local_profile_rows),
             "unit_count": 1,
-            "period_count": 4,
+            "period_count": len(local_profile_rows),
             "available_data_modalities": _derived_value_data_modalities(local_profile_rows),
             "treatment_assignment_status": "owner_assignment_unresolved",
             "owner_access_ref": "candidate://actual-local-lift-owner-row-aggregate",
@@ -7087,6 +7229,15 @@ async def _exercise_predictive_calibration_run_surface(
                     kind="fabric.data_snapshot",
                     schema_name="polisyos.core.DataSnapshot",
                     schema_version="0.2.0",
+                    inputs=(
+                        InputRef(
+                            artifact_id=local_observed_snapshot.data_ref.artifact_id,
+                            role="data_ref",
+                            manifest_profile_sha256=(
+                                local_observed_snapshot.data_ref.manifest_profile_sha256
+                            ),
+                        ),
+                    ),
                     canon_spec=CanonSpec(forbid_floats=False),
                     return_selected_profile=True,
                 )
@@ -7270,6 +7421,12 @@ async def _exercise_predictive_calibration_run_surface(
         source_repo_root=None,
         catalog_source_selection: CatalogServingSourceSelection | None = None,
     ):
+        if source_repo_root is not None:
+            app_source_repo_root = source_repo_root
+        elif catalog_source_selection is None and default_owner_repo_root is not None:
+            app_source_repo_root = default_owner_repo_root
+        else:
+            app_source_repo_root = owner_repo_root
         app_options: dict[str, Any] = {}
         if allow_candidate_run_predictive_calibration_surface is not None:
             app_options["allow_candidate_run_predictive_calibration_surface"] = (
@@ -7280,7 +7437,7 @@ async def _exercise_predictive_calibration_run_surface(
                 cas_root=cas_root,
                 core_runs_root=core_runs_root,
                 allow_fixture_identity=True,
-                repo_root=owner_repo_root if source_repo_root is None else source_repo_root,
+                repo_root=app_source_repo_root,
                 catalog_run_profile=(
                     selected_source.catalog_run_profile
                     if catalog_source_selection is None
@@ -7298,9 +7455,7 @@ async def _exercise_predictive_calibration_run_surface(
                 control_service = application.state.runtime_container.control_service
                 assert control_service is not None
                 app_source = control_service.catalog_serving_source
-                expected_repo_root = (
-                    owner_repo_root if source_repo_root is None else source_repo_root
-                ).resolve()
+                expected_repo_root = app_source_repo_root.resolve()
                 assert app_source.repo_root == expected_repo_root
                 if bounded_source_root is not None:
                     assert app_source.database_path == selected_source.database_path
@@ -8076,6 +8231,7 @@ async def _exercise_predictive_calibration_run_surface(
 
         control_service = fresh_app.state.runtime_container.control_service
         assert control_service is not None
+        assert control_service._control_store._sqlite_path == fixture_control_store_path
         event_log = control_service._diagnostic_event_log
         original_list_events = event_log.list_events
         stored_events = original_list_events(run_id=core_run_id, job_id=job_id)
@@ -8496,21 +8652,27 @@ async def _exercise_predictive_calibration_run_surface(
             )
         assert unguarded_response.status_code == 201, unguarded_response.text
 
+    assert default_owner_repo_root is not None
     wrong_source = resolve_catalog_serving_source(
-        tmp_path,
+        default_owner_repo_root,
         selection=None,
         requested_profile=selected_source.catalog_run_profile,
     )
-    source_bytes_before_refusals = cas_byte_inventory()
-    source_events_before_refusals = event_receipts(
-        event_log.list_events(run_id=core_run_id, job_id=job_id)
-    )
+    live_source_event_log = fixture.service._diagnostic_event_log
+    assert fixture.service._control_store._sqlite_path == fixture_control_store_path
     wrong_source_app = new_reader_app(catalog_source_selection=wdi_source_selection)
     with TestClient(wrong_source_app) as wrong_source_client:
+        wait_for_startup_maintenance(wrong_source_app)
         wrong_source_service = wrong_source_app.state.runtime_container.control_service
         assert wrong_source_service is not None
+        assert wrong_source_service._control_store._sqlite_path == fixture_control_store_path
         restored_source = wrong_source_service.catalog_serving_source
         assert restored_source is not wrong_source
+        wrong_source_bytes_before_get = cas_byte_inventory()
+        with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+            wrong_source_events_before_get = event_receipts(
+                live_source_event_log.list_events(run_id=core_run_id, job_id=job_id)
+            )
         with monkeypatch.context() as wrong_source_probe:
             wrong_source_probe.setattr(
                 ControlPlaneService,
@@ -8530,13 +8692,26 @@ async def _exercise_predictive_calibration_run_surface(
                 "predictive_calibration_value_profile_invalid"
             )
         assert wrong_source_service.catalog_serving_source is restored_source
+        assert cas_byte_inventory() == wrong_source_bytes_before_get
+        with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+            assert (
+                event_receipts(live_source_event_log.list_events(run_id=core_run_id, job_id=job_id))
+                == wrong_source_events_before_get
+            )
 
     missing_source_app = new_reader_app(catalog_source_selection=wdi_source_selection)
     with TestClient(missing_source_app) as missing_source_client:
+        wait_for_startup_maintenance(missing_source_app)
         missing_source_service = missing_source_app.state.runtime_container.control_service
         assert missing_source_service is not None
+        assert missing_source_service._control_store._sqlite_path == fixture_control_store_path
         restored_source = missing_source_service.catalog_serving_source
         assert restored_source is not None
+        missing_source_bytes_before_get = cas_byte_inventory()
+        with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+            missing_source_events_before_get = event_receipts(
+                live_source_event_log.list_events(run_id=core_run_id, job_id=job_id)
+            )
         with monkeypatch.context() as missing_source_probe:
             missing_source_probe.setattr(
                 ControlPlaneService,
@@ -8556,10 +8731,12 @@ async def _exercise_predictive_calibration_run_surface(
                 "predictive_calibration_catalog_serving_source_context_missing"
             )
         assert missing_source_service.catalog_serving_source is restored_source
-    assert cas_byte_inventory() == source_bytes_before_refusals
-    assert event_receipts(event_log.list_events(run_id=core_run_id, job_id=job_id)) == (
-        source_events_before_refusals
-    )
+        assert cas_byte_inventory() == missing_source_bytes_before_get
+        with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+            assert (
+                event_receipts(live_source_event_log.list_events(run_id=core_run_id, job_id=job_id))
+                == missing_source_events_before_get
+            )
 
 
 def test_parent_joint_atom_binding_requires_full_source_owned_identity() -> None:

@@ -2334,7 +2334,21 @@ class GovernedPublicRecordOwner:
                 continue
             try:
                 with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
-                    record, draft, mandate, key, admission = self._resolve_public_index(record_id)
+                    with self._authorized_public_index(record_id) as resolved:
+                        record, draft, mandate, key, admission = resolved
+                        if (
+                            mandate.discoverable_alias != alias
+                            or not record.issued_at <= observed_at < mandate.valid_until
+                            or admission.verifier_epoch != self.slot.verifier_epoch
+                            or key.revoked
+                            or self._mandate_keys[mandate.authority_key_id].revoked
+                        ):
+                            continue
+                        binding = (
+                            self._selected_custody_binding(record, draft, mandate, admission)
+                            if self._custody_observation_reader is not None
+                            else None
+                        )
                     current = self.claim_owner.resolve_current_for_packet(
                         decision_packet_ref=draft.snapshot.decision_packet_ref
                     )
@@ -2346,16 +2360,11 @@ class GovernedPublicRecordOwner:
             except (OSError, RuntimeError, TypeError, ValueError, KeyError):
                 continue
             if (
-                mandate.discoverable_alias != alias
-                or type(current) is not PacketBoundClaimLedgerSnapshot
+                type(current) is not PacketBoundClaimLedgerSnapshot
                 or current != draft.snapshot
-                or not record.issued_at <= observed_at < mandate.valid_until
                 or not self._alias_signature_status_is_current(
-                    record, draft, mandate, admission, observed_at=observed_at
+                    record, mandate, binding, observed_at=observed_at
                 )
-                or admission.verifier_epoch != self.slot.verifier_epoch
-                or key.revoked
-                or self._mandate_keys[mandate.authority_key_id].revoked
             ):
                 continue
             if match is not None:
@@ -2366,29 +2375,36 @@ class GovernedPublicRecordOwner:
     def _alias_signature_status_is_current(
         self,
         record: GovernedPublicRecord,
-        draft: _PrivateDraft,
         mandate: PublicationMandateStatement,
-        admission: _PrivateAdmission,
+        binding: GovernedPublicCustodyBinding | None,
         *,
         observed_at: datetime,
     ) -> bool:
-        """Require a completed current review once the signed staleness window ends."""
+        """Respect custody observations and the mandate's signed staleness window."""
         review_due_at = record.issued_at + timedelta(seconds=mandate.staleness_after_seconds)
-        if observed_at < review_due_at:
-            return True
+        within_signed_window = observed_at < review_due_at
         reader = self._custody_observation_reader
         if reader is None:
+            return within_signed_window
+        if binding is None:
             return False
         try:
-            binding = self._selected_custody_binding(record, draft, mandate, admission)
             observation = reader(binding)
         except (GovernedPublicRecordError, KeyError, OSError, RuntimeError, TypeError, ValueError):
             return False
-        return bool(
-            type(observation) is GovernedPublicSignatureObservation
-            and observation.binding == binding
-            and review_due_at <= observation.observed_at <= observed_at
-            and observation.coverage == "complete_for_selected_cut"
+        if observation is None:
+            return within_signed_window
+        if (
+            type(observation) is not GovernedPublicSignatureObservation
+            or observation.binding != binding
+            or not record.issued_at <= observation.observed_at <= observed_at
+            or observation.coverage != "complete_for_selected_cut"
+        ):
+            return False
+        if within_signed_window:
+            return observation.disposition == "monitored"
+        return (
+            observation.observed_at >= review_due_at
             and observation.disposition == "protected_review_recorded"
         )
 

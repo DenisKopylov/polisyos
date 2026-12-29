@@ -95,14 +95,14 @@ def _extract_confidence_interval(estimate: Any) -> tuple[float, float] | None:
     else:
         raw = np.asarray(interval, dtype=float)
     flat = raw.reshape(-1)
-    if flat.size < 2:
+    if flat.size != 2:
         return None
     lower = float(flat[0])
     upper = float(flat[1])
     if not np.isfinite(lower) or not np.isfinite(upper):
         return None
     if lower > upper:
-        lower, upper = upper, lower
+        return None
     return lower, upper
 
 
@@ -135,7 +135,12 @@ def _to_safe_details(payload: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _extract_p_value(refutation: Any) -> float | None:
-    raw = getattr(refutation, "p_value", None)
+    result = getattr(refutation, "refutation_result", None)
+    raw = (
+        result["p_value"]
+        if isinstance(result, Mapping) and "p_value" in result
+        else getattr(refutation, "p_value", None)
+    )
     if isinstance(raw, dict):
         raw = raw.get("p_value")
     if raw is None:
@@ -153,7 +158,7 @@ def _extract_p_value(refutation: Any) -> float | None:
     return None
 
 
-def _extract_refuted_estimate(refutation: Any, *, fallback: float) -> float:
+def _extract_refuted_estimate(refutation: Any) -> float | None:
     for attr in ("new_effect", "new_effect_estimate", "refuted_effect"):
         if hasattr(refutation, attr):
             candidate = getattr(refutation, attr)
@@ -172,15 +177,14 @@ def _extract_refuted_estimate(refutation: Any, *, fallback: float) -> float:
     if hasattr(refutation, "new_effect_array"):
         try:
             values = np.asarray(refutation.new_effect_array, dtype=float).reshape(-1)
-            values = values[np.isfinite(values)]
-            if values.size > 0:
+            if values.size > 0 and np.isfinite(values).all():
                 return float(np.mean(values))
         except Exception as exc:
             logger.debug("Ignored exception: %s", exc)
 
     raw_result = getattr(refutation, "refutation_result", None)
     if isinstance(raw_result, Mapping):
-        for key in ("new_effect", "refuted_effect", "effect"):
+        for key in ("new_effect", "refuted_effect"):
             if key not in raw_result:
                 continue
             try:
@@ -193,15 +197,14 @@ def _extract_refuted_estimate(refutation: Any, *, fallback: float) -> float:
                 )
                 continue
 
-    return fallback
+    return None
 
 
-def _compute_effect_ratio(*, original: float, refuted: float) -> float:
-    if abs(original) <= 1.0e-12:
-        if abs(refuted) <= 1.0e-12:
-            return 1.0
-        return math.copysign(float("inf"), refuted)
-    return float(refuted / original)
+def _compute_effect_ratio(*, original: float, refuted: float | None) -> float | None:
+    if refuted is None or original == 0:
+        return None
+    ratio = refuted / original
+    return ratio if math.isfinite(ratio) else None
 
 
 @foundry_method(
@@ -243,6 +246,7 @@ class DoWhyRefute:
             ParameterSpec(name="method_name", default="backdoor.linear_regression"),
             ParameterSpec(name="p_value_threshold", default=0.05),
             ParameterSpec(name="effect_ratio_tolerance", default=0.20),
+            ParameterSpec(name="absolute_effect_tolerance", default=0.0),
             ParameterSpec(name="data_subset_fraction", default=0.80),
             ParameterSpec(name="bootstrap_num_simulations", default=100),
         ),
@@ -266,11 +270,11 @@ class DoWhyRefute:
         assumptions={
             "graph_correctness": "Causal graph is correctly specified.",
             "identifiability": "Target estimand is identifiable under graph assumptions.",
-            "robustness_rule": "Refutation passes when effect ratio remains near 1.0.",
+            "robustness_rule": "Require a measured effect and significance test against zero for placebo or the original estimate for stability checks.",
         },
         when_to_use="Validate causal estimate robustness via placebo treatment, random common cause, data subset refuters",
         when_not_to_use="No prior causal estimate to validate; purely exploratory analysis",
-        output_interpretation="Refutation test statistics. Estimate should be stable under placebo/random cause. Large deviation = suspect.",
+        output_interpretation="Refutation test statistics. Placebo should be near zero. Other estimates should remain stable.",
     )
 
     _METHOD_MAP: ClassVar[dict[str, CausalMethod]] = {
@@ -298,6 +302,11 @@ class DoWhyRefute:
         estimand_type = str(params.get("estimand_type", "nonparametric-ate"))
         p_value_threshold = float(params.get("p_value_threshold", 0.05))
         effect_ratio_tolerance = float(params.get("effect_ratio_tolerance", 0.20))
+        absolute_tolerance = float(params.get("absolute_effect_tolerance", 0.0))
+        if not 0 <= p_value_threshold <= 1 or any(
+            not math.isfinite(x) or x < 0 for x in (absolute_tolerance, effect_ratio_tolerance)
+        ):
+            raise ValueError("invalid_refutation_threshold")
         subset_fraction = float(params.get("data_subset_fraction", 0.80))
         bootstrap_num_simulations = int(params.get("bootstrap_num_simulations", 100))
         seed = int(params.get("__seed__", 0) or 0)
@@ -341,8 +350,17 @@ class DoWhyRefute:
                 treatment=data.treatment,
                 outcome=data.outcome,
                 graph=data.graph_dot,
+                estimand_type=estimand_type,
             )
-            identified = model.identify_effect(proceed_when_unidentifiable=False)
+            from polisyos.foundry.methods.catalog.causal.dowhy_identify_estimate import (
+                _extract_identified_estimand_type,
+            )
+
+            identified = model.identify_effect(
+                estimand_type=estimand_type, proceed_when_unidentifiable=False
+            )
+            if _extract_identified_estimand_type(identified) not in (None, estimand_type):
+                raise ValueError("refutation_estimand_mismatch")
             estimate = model.estimate_effect(identified, method_name=method_name)
             original_estimate = _to_float_scalar(estimate.value)
         except Exception as exc:
@@ -366,85 +384,89 @@ class DoWhyRefute:
             )
 
         ci = _extract_confidence_interval(estimate)
-        if ci is None:
-            epsilon = max(abs(original_estimate) * 1e-9, 1e-9)
-            ci = (original_estimate - epsilon, original_estimate + epsilon)
+        if ci is None or not ci[0] <= original_estimate <= ci[1]:
+            reason = "Refutation requires a measured confidence interval for the original estimate"
+            report = build_failure_report(
+                method=causal_method,
+                status=EstimationStatus.NUMERICAL_FAILURE,
+                reason=reason,
+                estimand=estimand_type,
+                sample_size=sample_size,
+                n_treated=n_treated,
+                n_control=n_control,
+                pre_periods=0,
+                post_periods=0,
+                assumptions=assumptions,
+                point_estimate=original_estimate,
+                method_params=method_params,
+                identified_estimand=str(identified),
+                estimand_type=estimand_type,
+                graph_ref=data.graph_ref,
+                confidence_level=None,
+                metadata={"inference_status": "point_only", "confidence_interval_available": False},
+            )
+            return wrap_causal_output(report, warnings=[reason])
 
         refutation_results: list[RefutationResult] = []
         diagnostics: list[DiagnosticTest] = []
         for test_type, refuter_method in DoWhyRefute._REFUTER_METHODS:
             refuter_kwargs: dict[str, Any] = {}
-            if test_type is RefutationTestType.DATA_SUBSET:
+            if (
+                test_type is RefutationTestType.PLACEBO_TREATMENT
+                and causal_method is CausalMethod.DOWHY_IV
+            ):
+                refuter_kwargs["placebo_type"] = "permute"
+            elif test_type is RefutationTestType.DATA_SUBSET:
                 refuter_kwargs["subset_fraction"] = subset_fraction
             elif test_type is RefutationTestType.BOOTSTRAP:
                 refuter_kwargs["num_simulations"] = bootstrap_num_simulations
 
-            refuted_estimate = original_estimate
+            # A fresh stream per refuter advances between serial draws. Repeating a
+            # scalar seed for every subset can resample exactly the same rows.
+            stream = np.random.SeedSequence(seed, spawn_key=(len(refutation_results),))
+            rng = np.random.RandomState(stream.generate_state(4))
+            target = 0.0 if test_type is RefutationTestType.PLACEBO_TREATMENT else original_estimate
+            tolerance = max(absolute_tolerance, abs(original_estimate) * effect_ratio_tolerance)
+            details: dict[str, Any] = _to_safe_details(
+                {
+                    "refuter_method": refuter_method,
+                    "kwargs": refuter_kwargs,
+                    "rule": "refuter_target.v2",
+                    "seed": seed,
+                    "stream_index": len(refutation_results),
+                    "reference_effect": target,
+                    "effect_tolerance": tolerance,
+                    "p_value_threshold": p_value_threshold,
+                }
+            )
+            refuted_estimate: float | None = None
             p_value: float | None = None
-            passed = False
-            run_error: Exception | None = None
-            call_kwargs = dict(refuter_kwargs)
             try:
-                call_kwargs["random_state"] = seed
                 refutation = model.refute_estimate(
                     identified,
                     estimate,
                     method_name=refuter_method,
-                    **call_kwargs,
+                    random_state=rng,
+                    n_jobs=1,
+                    **refuter_kwargs,
                 )
-            except TypeError:
-                call_kwargs = dict(refuter_kwargs)
-                try:
-                    refutation = model.refute_estimate(
-                        identified,
-                        estimate,
-                        method_name=refuter_method,
-                        **call_kwargs,
-                    )
-                except Exception as exc:
-                    run_error = exc
-                    refutation = None
             except Exception as exc:
-                run_error = exc
-                refutation = None
-
-            details: dict[str, Any]
-            if run_error is None and refutation is not None:
-                refuted_estimate = _extract_refuted_estimate(
-                    refutation,
-                    fallback=original_estimate,
-                )
-                p_value = _extract_p_value(refutation)
-                effect_ratio = _compute_effect_ratio(
-                    original=original_estimate,
-                    refuted=refuted_estimate,
-                )
-                passed = (
-                    np.isfinite(effect_ratio)
-                    and abs(effect_ratio - 1.0) <= effect_ratio_tolerance
-                    and (p_value is None or p_value >= p_value_threshold)
-                )
-                details = _to_safe_details(
-                    {
-                        "refuter_method": refuter_method,
-                        "kwargs": call_kwargs,
-                        "seed": seed,
-                        "result": str(refutation),
-                    }
-                )
+                details["error"] = str(exc)
             else:
-                effect_ratio = _compute_effect_ratio(
-                    original=original_estimate,
-                    refuted=refuted_estimate,
-                )
-                details = _to_safe_details(
-                    {
-                        "refuter_method": refuter_method,
-                        "kwargs": call_kwargs,
-                        "seed": seed,
-                        "error": str(run_error),
-                    }
-                )
+                refuted_estimate = _extract_refuted_estimate(refutation)
+                p_value = _extract_p_value(refutation)
+            effect_ratio = _compute_effect_ratio(
+                original=original_estimate, refuted=refuted_estimate
+            )
+            details["refuted_estimate_available"] = refuted_estimate is not None
+            details["significance_available"] = p_value is not None
+            passed = (
+                refuted_estimate is not None
+                and p_value is not None
+                and p_value >= p_value_threshold
+                and math.isfinite(tolerance)
+                and abs(refuted_estimate - target) <= tolerance
+            )
 
             result_item = RefutationResult(
                 test_type=test_type,
@@ -459,7 +481,7 @@ class DoWhyRefute:
             diagnostics.append(
                 DiagnosticTest(
                     test_name=f"refutation.{test_type.value}",
-                    statistic=effect_ratio if np.isfinite(effect_ratio) else None,
+                    statistic=effect_ratio,
                     p_value=p_value,
                     passed=passed,
                     details=dict(details),

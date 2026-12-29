@@ -8,6 +8,7 @@ plane API exposes them correctly.
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -32,6 +33,22 @@ def _bootstrap_real_registry():
     yield
     ConnectorRegistry.reset_instance()
     SourceProfileRegistry.reset_instance()
+
+
+@pytest.fixture
+def full_profile_runtime_api_env(tmp_path, pytestconfig):
+    """Build the API without the published-catalog fixture's scoped profile registry."""
+    from tests._helpers.runtime_http import build_runtime_api_env, close_runtime_api_env
+
+    env = build_runtime_api_env(
+        tmp_path,
+        include_test_client=True,
+        app_kwargs={"repo_root": Path(pytestconfig.rootpath).resolve(strict=True)},
+    )
+    try:
+        yield env
+    finally:
+        close_runtime_api_env(env)
 
 
 @pytest.fixture
@@ -121,39 +138,48 @@ class TestE2EConnectorsList:
 
 
 class TestE2ESourceProfiles:
-    def test_lists_all_15_profiles(self, runtime_api_env):
-        client = runtime_api_env["client"]
+    def test_lists_all_15_profiles(self, full_profile_runtime_api_env):
+        client = full_profile_runtime_api_env["client"]
         resp = client.get("/api/v1/control/data/profiles")
         assert resp.status_code == 200
         body = resp.json()
         assert len(body["profiles"]) >= 15
+        registry = full_profile_runtime_api_env[
+            "app"
+        ].state.runtime_container.control_registry_providers.source_profiles
+        assert [profile["profile_id"] for profile in body["profiles"]] == [
+            profile.profile_id for profile in registry.list_all()
+        ]
 
-    def test_wave1_profiles_present(self, runtime_api_env):
-        client = runtime_api_env["client"]
+    def test_wave1_profiles_present(self, full_profile_runtime_api_env):
+        client = full_profile_runtime_api_env["client"]
         resp = client.get("/api/v1/control/data/profiles")
         body = resp.json()
         ids = {p["profile_id"] for p in body["profiles"]}
         wave1 = {"worldbank_wdi", "eurostat_public", "ukons_public", "ecb_sdmx", "oecd_sdmx"}
         assert wave1.issubset(ids), f"Missing Wave-1 profiles: {wave1 - ids}"
 
-    def test_wave2_profiles_present(self, runtime_api_env):
-        client = runtime_api_env["client"]
+    def test_wave2_profiles_present(self, full_profile_runtime_api_env):
+        client = full_profile_runtime_api_env["client"]
         resp = client.get("/api/v1/control/data/profiles")
         body = resp.json()
         ids = {p["profile_id"] for p in body["profiles"]}
         wave2 = {"imf_sdmx", "bis_sdmx", "data_gov_uk", "data_gov_us"}
         assert wave2.issubset(ids), f"Missing Wave-2 profiles: {wave2 - ids}"
 
-    def test_profile_connector_available_flag(self, runtime_api_env):
-        client = runtime_api_env["client"]
+    def test_profile_connector_available_flag(self, full_profile_runtime_api_env):
+        client = full_profile_runtime_api_env["client"]
         resp = client.get("/api/v1/control/data/profiles")
         body = resp.json()
+        connector_registry = full_profile_runtime_api_env[
+            "app"
+        ].state.runtime_container.control_registry_providers.connectors
+        registered_families = {
+            entry.metadata.namespace for entry in connector_registry.query_entries()
+        }
         for p in body["profiles"]:
             assert "connector_available" in p
-            # All profiles should have their connectors available now
-            assert p["connector_available"] is True, (
-                f"Profile {p['profile_id']} connector not available"
-            )
+            assert p["connector_available"] is (p["connector_family"] in registered_families)
 
 
 # ---------------------------------------------------------------------------

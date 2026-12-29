@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
@@ -745,14 +745,22 @@ class LineageService:
             },
         }
 
-    def benchmark_full_lineage_graph(self, artifact_ids: list[str]) -> dict[str, Any]:
-        """Measure representative full artifact-lineage graph lookup latency."""
-        roots = [ArtifactID.model_validate(artifact_id) for artifact_id in artifact_ids]
+    def benchmark_full_lineage_graph(
+        self,
+        artifact_ids: Sequence[str | ArtifactRef],
+    ) -> dict[str, Any]:
+        """Measure full graph lookup while preserving supplied root profiles."""
+        roots: list[ArtifactID | ArtifactRef] = [
+            artifact_id
+            if isinstance(artifact_id, ArtifactRef)
+            else ArtifactID.model_validate(artifact_id)
+            for artifact_id in artifact_ids
+        ]
         started = perf_counter()
         graph = self.build_for_artifact_ids(roots)
         elapsed_ms = (perf_counter() - started) * 1000.0
         return {
-            "root_count": len(artifact_ids),
+            "root_count": len(roots),
             "node_count": graph.total_nodes,
             "edge_count": graph.total_edges,
             "p95_ms": elapsed_ms,

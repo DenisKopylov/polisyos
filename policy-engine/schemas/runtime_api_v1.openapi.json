@@ -76884,6 +76884,32 @@
             },
             "description": "Requested representation is not supported for this resource."
           },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "A route-specific conflict or refusal; the response code identifies the cause.",
+                    "value": {
+                      "code": "conflict",
+                      "detail": "conflict while processing request.",
+                      "error": "conflict",
+                      "instance": "/api/v1/artifacts/{packet_id}/drafts",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 409,
+                      "status_code": 409,
+                      "title": "Conflict",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "A route-specific conflict or refusal; the response code identifies the cause."
+          },
           "422": {
             "content": {
               "application/json": {
@@ -77248,6 +77274,32 @@
             },
             "description": "Requested representation is not supported for this resource."
           },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "A route-specific conflict or refusal; the response code identifies the cause.",
+                    "value": {
+                      "code": "conflict",
+                      "detail": "conflict while processing request.",
+                      "error": "conflict",
+                      "instance": "/api/v1/artifacts/{packet_id}/drafts/{draft_id}",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 409,
+                      "status_code": 409,
+                      "title": "Conflict",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "A route-specific conflict or refusal; the response code identifies the cause."
+          },
           "422": {
             "content": {
               "application/json": {
@@ -77564,6 +77616,32 @@
               }
             },
             "description": "Requested representation is not supported for this resource."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "examples": {
+                  "default": {
+                    "summary": "A route-specific conflict or refusal; the response code identifies the cause.",
+                    "value": {
+                      "code": "conflict",
+                      "detail": "conflict while processing request.",
+                      "error": "conflict",
+                      "instance": "/api/v1/artifacts/{packet_id}/drafts/{draft_id}/export",
+                      "request_id": "req_0123456789abcdef",
+                      "status": 409,
+                      "status_code": 409,
+                      "title": "Conflict",
+                      "type": "about:blank"
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RuntimeApiProblem"
+                }
+              }
+            },
+            "description": "A route-specific conflict or refusal; the response code identifies the cause."
           },
           "422": {
             "content": {

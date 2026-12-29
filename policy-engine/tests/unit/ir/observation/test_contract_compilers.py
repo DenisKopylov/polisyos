@@ -803,3 +803,56 @@ def test_compile_all_and_downstream_methods_accept_compiled_contracts(tmp_path) 
     _assert_primary_payload(spec_out)
     _assert_primary_payload(leontief_out)
     assert backtest_report.n_scenarios == 1
+
+
+def test_bounds_compiler_preserves_explicitly_unselected_missing_outcome() -> None:
+    from polisyos.ir.observation.contract_compilers import ObservationContractCompileError
+
+    panel = _observation_panel(n_units=8)
+
+    def omit_outcome(entity_id):
+        missing = panel.model_copy(
+            update={
+                "records": [
+                    row
+                    for row in panel.records
+                    if row.metric_id != "outcome_score" or row.entity_id != entity_id
+                ]
+            }
+        )
+        return (
+            ObservationContractCompilerSuite()
+            .compile_all(
+                observation_panel=missing,
+                bounds_spec=BoundsEstimationCompileSpec(
+                    spec_id="bounds_missing_unselected",
+                    outcome_metric_id="outcome_score",
+                    treatment_metric_id="treatment",
+                    selected_metric_id="selected",
+                    instrument_metric_id="instrument",
+                ),
+            )
+            .artifacts["bounds_estimation_input"]
+        )
+
+    artifact = omit_outcome("hh_07")
+    assert artifact.contract.selected == [1.0] * 7 + [0.0]
+    assert len(artifact.contract.outcome) == len(artifact.contract.treatment) == 8
+    assert artifact.contract.outcome[-1] is None
+    assert all(value is not None for value in artifact.contract.outcome[:-1])
+    assert artifact.bundle.contract_payload["outcome"][-1] is None
+    with pytest.raises(ObservationContractCompileError, match="missing selected outcomes"):
+        omit_outcome("hh_06")
+
+
+def test_bounds_input_rejects_missing_selected_and_unselected_without_selection() -> None:
+    from polisyos.ir.observation.contract_compilers import BoundsEstimationInput
+
+    with pytest.raises(ValidationError, match="selected outcome at index 0 is missing"):
+        BoundsEstimationInput(outcome=[None, 0.5], treatment=[0.0, 1.0], selected=[1.0, 0.0])
+    with pytest.raises(
+        ValidationError, match="outcome values must be finite when selection is not supplied"
+    ):
+        BoundsEstimationInput(outcome=[None, 0.5], treatment=[0.0, 1.0])
+    with pytest.raises(ValidationError, match="finite binary values"):
+        BoundsEstimationInput(outcome=[0.2, None], treatment=[0.0, 1.0], selected=[2.0, 0.0])

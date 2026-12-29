@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -16,6 +17,7 @@ from polisyos.core.artifacts import (
     artifact_ref_for_manifest,
     load_core_json_artifact,
 )
+from polisyos.ir import CausalMethod, RefutationResult
 from polisyos.scientist.evidence.claims.models import (
     ClaimLedger,
     ClaimPublishability,
@@ -179,6 +181,7 @@ def project_decision_packet_claims(
     if isinstance(causal, Mapping) and causal.get("status") is not None:
         estimand = _string_or_none(causal.get("estimand")) or "causal estimand"
         estimate = causal.get("point_estimate")
+        support, reason = _causal_support(causal)
         claims.append(
             _claim(
                 run_id=run_id,
@@ -187,16 +190,8 @@ def project_decision_packet_claims(
                 source_label="decision_packet.causal",
                 readiness_level=readiness_level,
                 evidence_refs=source_refs,
-                support_status_override=(
-                    ClaimSupportStatus.WEAKLY_SUPPORTED
-                    if causal.get("refutation_robust") is False
-                    else None
-                ),
-                support_status_reason=(
-                    "failed_refutation_limits_support_without_materialized_conflict"
-                    if causal.get("refutation_robust") is False
-                    else None
-                ),
+                support_status_override=support,
+                support_status_reason=reason,
                 source_attribution=["causal_effect_report"],
                 uncertainty_profile_ref=_first_ref_by_kind(source_refs, "uncertainty"),
             )
@@ -537,21 +532,7 @@ def project_causal_effect_claims(
     status = _string_or_none(payload.get("status")) or "unknown"
     estimand = _string_or_none(payload.get("estimand")) or "causal estimand"
     point = payload.get("point_estimate")
-    failed_refutations = _has_failed_refutations(payload)
-    support_status_override = (
-        ClaimSupportStatus.NOT_EVALUABLE
-        if status != "success"
-        else ClaimSupportStatus.WEAKLY_SUPPORTED
-        if failed_refutations
-        else None
-    )
-    support_status_reason = (
-        "causal_estimation_not_successful"
-        if status != "success"
-        else "failed_refutation_limits_support_without_materialized_conflict"
-        if failed_refutations
-        else None
-    )
+    support_status_override, support_status_reason = _causal_support(payload)
     claim = _claim(
         run_id=run_id,
         claim_type=ClaimType.CAUSAL,
@@ -780,11 +761,38 @@ def _first_ref_by_kind(refs: Iterable[ArtifactRef], token: str) -> ArtifactRef |
     return None
 
 
-def _has_failed_refutations(payload: Mapping[str, Any]) -> bool:
-    refutations = payload.get("refutation_results")
-    if not isinstance(refutations, list):
-        return False
-    return any(isinstance(item, Mapping) and item.get("passed") is False for item in refutations)
+def _causal_support(payload: Mapping[str, Any]) -> tuple[ClaimSupportStatus | None, str | None]:
+    """Apply the same coverage rule to the report and its decision-packet projection."""
+    if payload.get("status") != "success":
+        return ClaimSupportStatus.NOT_EVALUABLE, "causal_estimation_not_successful"
+    point = payload.get("point_estimate")
+    if type(point) not in (int, float) or not math.isfinite(point):
+        return ClaimSupportStatus.NOT_EVALUABLE, "causal_estimate_unavailable"
+    unavailable = (
+        ClaimSupportStatus.WEAKLY_SUPPORTED,
+        "current_refutation_evidence_not_established",
+    )
+    failed = (
+        ClaimSupportStatus.WEAKLY_SUPPORTED,
+        "failed_refutation_limits_support_without_materialized_conflict",
+    )
+    rows = payload.get("refutation_results", [])
+    if not isinstance(rows, list):
+        return unavailable
+    try:
+        method = CausalMethod(payload.get("method"))
+        checks = RefutationResult.assess_checks(
+            [RefutationResult.model_validate(row) for row in rows], method=method, point=point
+        )
+    except (ValueError, TypeError):
+        return unavailable
+    if False in checks.values():
+        return failed
+    if None in checks.values() or payload.get("refutation_robust") is False:
+        return unavailable
+    if not checks:
+        return unavailable
+    return None, None
 
 
 def _has_meaningful_value(value: Any) -> bool:

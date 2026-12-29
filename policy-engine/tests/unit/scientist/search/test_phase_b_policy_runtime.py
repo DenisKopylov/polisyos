@@ -332,9 +332,20 @@ def _causal_effect_report() -> CausalEffectReport:
             RefutationResult(
                 test_type=test_type,
                 original_estimate=1.2,
-                refuted_estimate=1.15,
+                refuted_estimate=0.0 if test_type is RefutationTestType.PLACEBO_TREATMENT else 1.15,
                 passed=True,
-                effect_ratio=0.95,
+                p_value=0.5,
+                effect_ratio=0.0
+                if test_type is RefutationTestType.PLACEBO_TREATMENT
+                else 1.15 / 1.2,
+                details={
+                    "rule": "refuter_target.v2",
+                    "reference_effect": 0.0
+                    if test_type is RefutationTestType.PLACEBO_TREATMENT
+                    else 1.2,
+                    "effect_tolerance": 0.24,
+                    "p_value_threshold": 0.05,
+                },
             )
             for test_type in (
                 RefutationTestType.PLACEBO_TREATMENT,
@@ -1565,6 +1576,17 @@ def test_synthetic_runtime_caps_readiness_and_blocks_promotion(tmp_path, monkeyp
 
     assert result.judge_verdict.composite_decision == "promote"
     assert result.promotion_decision.promoted is False
+    current = bundle.causal_effect_report
+    assert current is not None
+    legacy = current.model_copy(
+        update={
+            "refutation_results": [
+                row.model_copy(update={"details": {}}) for row in current.refutation_results
+            ]
+        }
+    )
+    reviewed = JudgeStack().evaluate(bundle.model_copy(update={"causal_effect_report": legacy}))
+    assert reviewed.composite_decision == "reject"
     assert result.promotion_decision.reason == "evaluation_source_not_promotable"
     assert result.readiness_contract.readiness_level == DecisionReadiness.RESEARCH_ARTIFACT
     assert result.readiness_contract.metadata["readiness_cap"] == "research_artifact"

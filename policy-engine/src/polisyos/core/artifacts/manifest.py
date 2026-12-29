@@ -14,6 +14,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    RootModel,
     field_serializer,
     field_validator,
     model_validator,
@@ -230,7 +231,7 @@ class InputRef(BaseModel):
 
     @field_serializer("artifact_id")
     def _serialize_artifact_id(self, value: object) -> str:
-        return str(value)
+        return _artifact_id_wire_text(value)
 
     @field_validator("manifest_profile_sha256")
     @classmethod
@@ -273,7 +274,7 @@ class ArtifactRef(BaseModel):
 
     @field_serializer("artifact_id")
     def _serialize_artifact_id(self, value: object) -> str:
-        return _revalidate_artifact_id(value).root
+        return _artifact_id_wire_text(value)
 
     @field_validator("manifest_profile_sha256")
     @classmethod
@@ -354,7 +355,7 @@ class ArtifactManifest(BaseModel):
 
     @field_serializer("artifact_id")
     def _serialize_artifact_id(self, value: object) -> str:
-        return str(value)
+        return _artifact_id_wire_text(value)
 
     @model_validator(mode="after")
     def _require_versioned_schema_for_selected_input_views(self) -> ArtifactManifest:
@@ -383,6 +384,15 @@ def _native_model_fields(value: object) -> dict[str, Any]:
     if entries is None or any(type(name) is not str for name, _ in entries):
         raise TypeError("artifact selector requires native model fields with string keys")
     return dict(entries)
+
+
+def _artifact_id_wire_text(value: object) -> str:
+    """Project an ID wrapper to validated wire text without changing CAS selector types."""
+    if type.__subclasscheck__(RootModel, type(value)):
+        # A constructed reference may retain the IR layer's own root model.
+        # Do not delegate the wire identity to its display or dump callbacks.
+        value = _native_model_fields(value).get("root")
+    return _revalidate_artifact_id(value).root
 
 
 def _revalidate_artifact_id(value: object) -> ArtifactID:

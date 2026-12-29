@@ -241,6 +241,60 @@ G4_CONFORMANCE_EXPECTED_ISSUE_CODES: dict[str, tuple[str, ...]] = {
         "layer3_g4_promotion_gate_admission_without_conformance",
     ),
 }
+G4_MANIFEST_RUNTIME_DRIFT_KEYS: tuple[str, ...] = (
+    "status",
+    "schema_version",
+    "rule_version",
+    "g0_dependency_status",
+    "g1_dependency_status",
+    "g2_context_status",
+    "g3_context_status",
+    "gl_context_status",
+    "g4_dependency_readiness_status",
+    "g4_source_design_record_resolution_status",
+    "g4_source_design_record_payload_status",
+    "g4_source_design_record_digest_status",
+    "g4_w12d_payload_source_status",
+    "g4_dependency_artifact_shape_status",
+    "g4_runtime_promotion_lane_collision_status",
+    "g4_generated_artifact_promotion_target_collision_status",
+    "g4_promotion_input_count",
+    "g4_grounded_contract_set_status",
+    "g4_grounded_contract_ref_count",
+    "g4_grounded_contract_binding_scope",
+    "g4_persisted_g1_binding_count",
+    "g4_a_completeness_status",
+    "g4_a_completeness_requirement_count",
+    "g4_a_completeness_missing_requirement_count",
+    "g4_human_decision_integrity_status",
+    "g4_s7_human_decision_payload_status",
+    "g4_high_stakes_human_decision_bypass_status",
+    "g4_s7_manifest_only_blocker_count",
+    "g4_weakest_boundary_status",
+    "promotion_state",
+    "g4_promotion_record_count",
+    "g4_governed_promoted_count",
+    "g4_promotion_blocked_count",
+    "g4_may_not_use_for_completeness_status",
+    "g4_closeout_consumer_gate_status",
+    "g4_pdc_compiler_consumer_gate_status",
+    "g4_g5_promotion_handoff_status",
+    "g4_public_export_projection_status",
+    "g4_public_projection_mode",
+    "g4_public_export_hook_status",
+    "g4_promotion_surface_status",
+    "g4_governance_throughput_status",
+    "g4_conformance_status",
+    "g4_adapter_contract_registry_status",
+    "g4_registry_ratchet_delta_status",
+    "g4_promotion_gate_admission_maturity",
+    "g4_promotion_gate_admission_conformance_ref_count",
+    "g4_generated_artifacts_registration_status",
+    "g4_inventory_surface_status",
+    "g4_reference_docs_status",
+    "g4_health_metric_ids",
+)
+
 G4_PERFORMANCE_SOURCE_REFS: tuple[Path, ...] = (
     Path("src/polisyos/runtime/quality/proving_ground/governed_promotion_gate.py"),
     Path("tools/quality/validation/check_policy_design_case_layer3_g4_readiness.py"),
@@ -3795,9 +3849,11 @@ def _conformance_observed_issue_codes(
         "missing_a_firewall_ref_promoted",
         "upstream_may_not_use_for_ignored",
     }:
-        return _isolated_g4_conformance_issue_codes(negative_id)
-    if negative_id in {"dependency_artifact_shape_mismatch", "manifest_runtime_drift"}:
-        return G4_CONFORMANCE_EXPECTED_ISSUE_CODES[negative_id]
+        return _isolated_g4_conformance_issue_codes(repo_root, negative_id)
+    if negative_id == "dependency_artifact_shape_mismatch":
+        return _conformance_dependency_artifact_shape_issue_codes(repo_root)
+    if negative_id == "manifest_runtime_drift":
+        return _conformance_manifest_runtime_drift_issue_codes()
     if negative_id in {
         "promotion_record_claims_closeout",
         "promotion_record_rewrites_closeout_reader",
@@ -3823,7 +3879,142 @@ def _conformance_observed_issue_codes(
     )
 
 
-def _isolated_g4_conformance_issue_codes(negative_id: str) -> tuple[str, ...]:
+def g4_manifest_runtime_drift_keys(
+    persisted_manifest: Mapping[str, Any],
+    runtime_manifest: Mapping[str, Any],
+) -> tuple[str, ...]:
+    """Compare the persisted manifest with the selected G4 runtime projection.
+
+    The tool supplies persisted JSON bytes as the first mapping and the typed
+    runtime owner's serialized readiness manifest as the second mapping. This
+    pure comparison keeps drift semantics in the runtime contract and leaves
+    filesystem selection and parsing with the calling owner.
+    """
+    runtime_summary_payload = runtime_manifest.get("summary")
+    runtime_summary = (
+        dict(runtime_summary_payload) if isinstance(runtime_summary_payload, Mapping) else {}
+    )
+    runtime_summary.update(
+        schema_version=runtime_manifest.get("schema_version"),
+        rule_version=runtime_manifest.get("rule_version"),
+        status=runtime_manifest.get("status"),
+    )
+    persisted_summary_payload = persisted_manifest.get("summary")
+    persisted_summary = (
+        persisted_summary_payload if isinstance(persisted_summary_payload, Mapping) else {}
+    )
+    drift_keys: list[str] = []
+    for key in G4_MANIFEST_RUNTIME_DRIFT_KEYS:
+        runtime_value = runtime_summary.get(key)
+        if key in {"status", "promotion_state"} and key not in persisted_manifest:
+            drift_keys.append(key)
+            continue
+        if key in persisted_manifest and persisted_manifest.get(key) != runtime_value:
+            drift_keys.append(key)
+            continue
+        if key in persisted_summary and persisted_summary.get(key) != runtime_value:
+            drift_keys.append(key)
+            continue
+        if key not in persisted_manifest and key not in persisted_summary:
+            drift_keys.append(key)
+    return tuple(drift_keys)
+
+
+def _conformance_dependency_artifact_shape_issue_codes(repo_root: Path) -> tuple[str, ...]:
+    """Observe one registered G1 shape failure against its clean retained row."""
+    rows = tuple(
+        row
+        for row in G4_FAMILY_ARTIFACT_SHAPES.get("g1", ())
+        if row[0] == "g1_grounded_source_contracts"
+    )
+    if len(rows) != 1:
+        return ()
+    _artifact_id, relative_path, key_path = rows[0]
+    source_path = repo_root / relative_path
+    if not source_path.is_file() or not key_path:
+        return ()
+    expected = G4_CONFORMANCE_EXPECTED_ISSUE_CODES["dependency_artifact_shape_mismatch"][0]
+    try:
+        baseline = load_g4_dependency_artifacts(repo_root, required_families=("g1",))
+    except (OSError, ValueError):
+        return ()
+    baseline_row = next((row for row in baseline if row.artifact_id == _artifact_id), None)
+    if baseline_row is None or baseline_row.status != "pass" or baseline_row.issue_codes:
+        return ()
+
+    try:
+        payload = _read_json(source_path)
+    except (OSError, ValueError):
+        return ()
+    owner: object = payload
+    for key in key_path[:-1]:
+        if not isinstance(owner, Mapping):
+            return ()
+        owner = owner.get(key)
+    if not isinstance(owner, dict) or key_path[-1] not in owner:
+        return ()
+    mutated = json.loads(json.dumps(payload))
+    nested: object = mutated
+    for key in key_path[:-1]:
+        if not isinstance(nested, dict):
+            return ()
+        nested = nested.get(key)
+    if not isinstance(nested, dict) or key_path[-1] not in nested:
+        return ()
+    del nested[key_path[-1]]
+    with tempfile.TemporaryDirectory(prefix="polisyos-g4-shape-conformance-") as temporary_root:
+        isolated_root = Path(temporary_root)
+        isolated_path = isolated_root / relative_path
+        isolated_path.parent.mkdir(parents=True, exist_ok=True)
+        isolated_path.write_text(json.dumps(mutated, sort_keys=True), encoding="utf-8")
+        try:
+            observed = load_g4_dependency_artifacts(isolated_root, required_families=("g1",))
+        except (OSError, ValueError):
+            return ()
+    observed_row = next((row for row in observed if row.artifact_id == _artifact_id), None)
+    if (
+        observed_row is None
+        or observed_row.status != "fail"
+        or observed_row.issue_codes != (expected,)
+    ):
+        return ()
+    return observed_row.issue_codes
+
+
+def _conformance_manifest_runtime_drift_issue_codes() -> tuple[str, ...]:
+    """Prove the shared comparator catches a status drift without stored self-input.
+
+    Conformance runs while the G4 runtime bundle is being built, before the
+    readiness manifest can be persisted. A typed minimal pair exercises the
+    canonical full key set independently of any previous G4 output; the readiness
+    tool separately compares its persisted manifest with the current runtime
+    bundle after file IO.
+    """
+    baseline_summary = {
+        key: None
+        for key in G4_MANIFEST_RUNTIME_DRIFT_KEYS
+        if key not in {"status", "schema_version", "rule_version"}
+    }
+    baseline_manifest = {
+        **baseline_summary,
+        **Layer3G4ReadinessManifest(
+            status="pass",
+            summary=baseline_summary,
+        ).model_dump(mode="json"),
+    }
+    if g4_manifest_runtime_drift_keys(baseline_manifest, baseline_manifest):
+        return ()
+    mutated_runtime_manifest = dict(baseline_manifest, status="fail")
+    observed_keys = g4_manifest_runtime_drift_keys(
+        baseline_manifest,
+        mutated_runtime_manifest,
+    )
+    if observed_keys != ("status",):
+        return ()
+    return G4_CONFORMANCE_EXPECTED_ISSUE_CODES["manifest_runtime_drift"]
+
+
+def _isolated_g4_conformance_issue_codes(repo_root: Path, negative_id: str) -> tuple[str, ...]:
     """Run selected G4 negative controls against throwaway owner-shaped inputs.
 
     The temporary root is outside the checkout and only observed issue codes leave
@@ -3837,16 +4028,15 @@ def _isolated_g4_conformance_issue_codes(negative_id: str) -> tuple[str, ...]:
     }:
         raise ValueError(f"Unsupported isolated G4 conformance negative: {negative_id}")
 
+    construct_ref = _default_g4_grounded_construct_ref(repo_root)
+    if construct_ref == "missing_construct":
+        # Missing owner inputs cannot demonstrate the requested negative.
+        # The report records the absent expected issue and fails conformance.
+        return ()
     with tempfile.TemporaryDirectory(prefix="polisyos-g4-conformance-") as temporary_root:
         isolated_root = Path(temporary_root).resolve()
-        try:
-            isolated_root.relative_to(REPO_ROOT.resolve())
-        except ValueError:
-            pass
-        else:
+        if any(isolated_root.is_relative_to(root.resolve()) for root in (REPO_ROOT, repo_root)):
             raise ValueError("G4 conformance owner inputs must remain outside the product root")
-
-        construct_ref = "firm_survival"
         _write_isolated_g4_conformance_owner_inputs(isolated_root, construct_ref)
         baseline_request = _conformance_request_for_negative(
             negative_id,

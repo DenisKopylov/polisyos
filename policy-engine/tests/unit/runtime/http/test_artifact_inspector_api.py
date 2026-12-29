@@ -653,6 +653,7 @@ def test_decision_export_replacement_withdrawal_never_revives_signed_predecessor
         assert before is not None and before.status == DecisionValidityStatus.ACTIVE
         replacement_owner, _, replacement_packet, _ = _build_packet_bound_owner_case(
             store=case.context.store,
+            packet_census_store=case.context.store.for_tenant(_TENANT, cell_id=case.cell_id),
             head_index_root=tmp_path / "replacement-heads",
             completed_batches=case.decision_validity,
             claim_metadata={

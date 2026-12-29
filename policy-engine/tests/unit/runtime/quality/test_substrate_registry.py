@@ -1147,12 +1147,141 @@ def test_candidate_l5_scope_assumption_is_bound_and_cannot_authorize_siblings(
     )
     note_relation = relation.model_copy(update={"relation_provenance_ref": note_ref})
     note_owner = replace(owner, schema_regime_scope_relations=(note_relation,))
-    assert (
-        semantic_epoch._resolve_selected_reference_graph(
-            store, {"snapshot": snapshot_ref(note_owner)}
-        )
-        is None
+
+    def assert_unresolved_consumers(
+        candidate: L5CatalogAuthority,
+        *,
+        query_scope_ref: str,
+        valid_effect_value: date,
+    ) -> None:
+        for purpose in (
+            "candidate_simulation",
+            "publication",
+            "data_state_binding",
+            "substrate_inventory",
+        ):
+            blocked_receipt, blocked_projection = resolve_l5_schema_regime_projection(
+                candidate,
+                scope_identity_ref=query_scope_ref,
+                valid_effect_value=valid_effect_value,
+                authority_purpose=purpose,
+            )
+            assert blocked_receipt.status == blocked_projection.status == "unresolved"
+            with pytest.raises(SubstrateRegistryError):
+                substrate_module._entries_from_l5(
+                    candidate, receipt=blocked_receipt, projection=blocked_projection
+                )
+            with pytest.raises(data_state_substrate.DataStateSubstrateError):
+                data_state_substrate._schema_regime_decision(
+                    candidate,
+                    receipt=blocked_receipt,
+                    projection=blocked_projection,
+                    period_start="2025-01",
+                    period_end="2025-01",
+                )
+
+    assert_unresolved_consumers(
+        note_owner, query_scope_ref=scope_ref, valid_effect_value=date(2025, 1, 1)
     )
+
+    # An absent digest cannot create a legacy relation. The exact registered
+    # rows from the loaded source remain admissible with their original scope,
+    # provenance, and time values.
+    registered_owner = replace(loaded, scope_relation_artifacts=store)
+    registered_relation = loaded.schema_regime_scope_relations[0]
+    registered_scope_ref = registered_relation.scope_identity_refs[0]
+    registered_receipt, registered_projection = resolve_l5_schema_regime_projection(
+        registered_owner,
+        scope_identity_ref=registered_scope_ref,
+        valid_effect_value=date(2021, 1, 1),
+        authority_purpose="candidate_simulation",
+    )
+    assert registered_receipt.status == registered_projection.status == "resolved"
+    assert registered_projection.applicable_regime_ids == ("ukraine_schema_v1",)
+
+    # A warmed registry index may cache immutable bytes, but the nested
+    # ArtifactRef can still be retagged without replacing the frozen owner.
+    rebound = replace(
+        registered_owner,
+        epoch_schema_regime_scope_registry_ref=(
+            registered_owner.epoch_schema_regime_scope_registry_ref.model_copy(deep=True)
+        ),
+    )
+    assert rebound.resolve_schema_regime_denominator(query=registered_receipt.query).status == (
+        "resolved"
+    )
+    rebound.epoch_schema_regime_scope_registry_ref.media_type = "text/plain"
+    assert_unresolved_consumers(
+        rebound,
+        query_scope_ref=registered_scope_ref,
+        valid_effect_value=date(2021, 1, 1),
+    )
+
+    store.put_bytes(
+        loaded.epoch_schema_regime_scope_registry_source_bytes,
+        PutOptions(kind="l5.schema_regime_scope_registry", media_type="application/json"),
+    )
+    mixed_owner = replace(
+        loaded,
+        schema_regimes={**loaded.schema_regimes, regime_id: regime},
+        schema_regime_rows={**loaded.schema_regime_rows, regime_id: regime_row},
+        schema_regime_scope_relations=(*loaded.schema_regime_scope_relations, relation),
+        scope_relation_artifacts=store,
+    )
+    mixed_receipt, mixed_projection = resolve(mixed_owner, "candidate_simulation")
+    assert mixed_receipt.status == mixed_projection.status == "resolved"
+    replayed_projection = substrate_module.replay_l5_candidate_scope_projection(
+        regimes=mixed_owner.schema_regime_rows,
+        relations=mixed_owner.schema_regime_scope_relations,
+        changepoints=mixed_owner.schema_regime_changepoints,
+        receipt=mixed_receipt,
+        artifacts=store,
+    )
+    assert replayed_projection == mixed_projection
+
+    unseen_ref = ArtifactRef(
+        artifact_id=ArtifactID.model_validate(
+            "sha256:" + hashlib.sha256(b"unseen-legacy-scope-relation").hexdigest()
+        ),
+        kind="l5.schema_regime_scope_relation",
+        media_type="application/json",
+    )
+    assert not store.has(unseen_ref.artifact_id)
+    unseen_relation = registered_relation.model_copy(update={"relation_provenance_ref": unseen_ref})
+    unseen_owner = replace(
+        registered_owner,
+        schema_regime_scope_relations=(
+            unseen_relation,
+            *loaded.schema_regime_scope_relations[1:],
+        ),
+    )
+    assert_unresolved_consumers(
+        unseen_owner,
+        query_scope_ref=registered_scope_ref,
+        valid_effect_value=date(2021, 1, 1),
+    )
+
+    for changed_registered_relation in (
+        registered_relation.model_copy(update={"scope_identity_refs": ("sha256:" + "d" * 64,)}),
+        registered_relation.model_copy(
+            update={
+                "purpose_admission_from": registered_relation.purpose_admission_from
+                + timedelta(days=1)
+            }
+        ),
+    ):
+        changed_owner = replace(
+            registered_owner,
+            schema_regime_scope_relations=(
+                changed_registered_relation,
+                *loaded.schema_regime_scope_relations[1:],
+            ),
+        )
+        assert_unresolved_consumers(
+            changed_owner,
+            query_scope_ref=registered_scope_ref,
+            valid_effect_value=date(2021, 1, 1),
+        )
 
     blob, _ = store._paths(selected_ref.artifact_id)
     held_blob = blob.with_suffix(".held-by-test")
@@ -1322,6 +1451,32 @@ def test_third_regime_and_novel_domain_agree_across_epoch_generation_and_l4(
         visibility_knowledge_from=datetime(2020, 1, 1, tzinfo=UTC),
         purpose_admission_from=datetime(2020, 1, 1, tzinfo=UTC),
     )
+
+    def source_artifact(kind: str, source: dict[str, object]) -> tuple[ArtifactRef, str, bytes]:
+        payload = json.dumps(
+            source, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode()
+        digest = "sha256:" + hashlib.sha256(payload).hexdigest()
+        return (
+            ArtifactRef(
+                artifact_id=ArtifactID.model_validate(digest),
+                kind=kind,
+                media_type="application/json",
+            ),
+            digest,
+            payload,
+        )
+
+    regime_source = json.loads(l5.epoch_schema_regime_registry_source_bytes)
+    regime_source["regimes"][novel_id] = novel_row
+    regime_source_ref, regime_source_hash, regime_source_bytes = source_artifact(
+        "l5.schema_regime_registry", regime_source
+    )
+    scope_source = json.loads(l5.epoch_schema_regime_scope_registry_source_bytes)
+    scope_source["relations"].append(novel_relation.model_dump(mode="json"))
+    scope_source_ref, scope_source_hash, scope_source_bytes = source_artifact(
+        "l5.schema_regime_scope_registry", scope_source
+    )
     extended = replace(
         l5,
         schema_regimes={**l5.schema_regimes, novel_id: novel_regime},
@@ -1330,6 +1485,12 @@ def test_third_regime_and_novel_domain_agree_across_epoch_generation_and_l4(
             *l5.schema_regime_scope_relations,
             novel_relation,
         ),
+        epoch_schema_regime_registry_ref=regime_source_ref,
+        epoch_schema_regime_registry_content_hash=regime_source_hash,
+        epoch_schema_regime_registry_source_bytes=regime_source_bytes,
+        epoch_schema_regime_scope_registry_ref=scope_source_ref,
+        epoch_schema_regime_scope_registry_content_hash=scope_source_hash,
+        epoch_schema_regime_scope_registry_source_bytes=scope_source_bytes,
     )
     receipt, projection = resolve_l5_schema_regime_projection(
         extended,

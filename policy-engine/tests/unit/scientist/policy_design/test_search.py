@@ -474,11 +474,7 @@ def test_rejected_structure_cannot_spend_parameter_budget_or_absorb_an_accepted_
 def test_search_context_identifies_the_evaluated_proposal_and_its_parent() -> None:
     structure = _base_structure()
     coordinator = HierarchicalSearchCoordinator(
-        config=HierarchicalSearchConfig(
-            max_parameter_iterations=2,
-            require_explicit_parameter_bounds=False,
-            allow_legacy_shadow_inferred_bounds=True,
-        )
+        config=HierarchicalSearchConfig(max_parameter_iterations=2)
     )
     calls: list[str] = []
     initial = {

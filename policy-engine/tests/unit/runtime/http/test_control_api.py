@@ -29,6 +29,7 @@ from polisyos.core.contracts.decision_validity import (
 )
 from polisyos.core.security.identity import PolicyOSRole
 from polisyos.core.security.tenant_context import tenant_scope
+from polisyos.fabric.connectors import SourceProfile
 from polisyos.fabric.connectors.registry import ConnectorRegistry
 from polisyos.fabric.data_plane.orchestrator import IngestionResult
 from polisyos.ir.connectors import ConnectorCapability, ConnectorMetadataSpec
@@ -170,6 +171,29 @@ def test_explicit_non_simulation_attempt_blocks_before_workspace_loop(
         service.close()
 
 
+@pytest.fixture
+def secure_run_runtime_api_env(tmp_path, monkeypatch, pytestconfig):
+    """Build a served run and secure client in one valid, identical cell."""
+    from polisyos.core.security import CellSpec, CellTier
+    from tests._helpers.runtime_http import (
+        build_runtime_api_env_with_fixture_catalog,
+        close_runtime_api_env,
+    )
+
+    cell = CellSpec(tier=CellTier.SHARED, region="us-gov-west-1", max_tenants=50)
+    env = build_runtime_api_env_with_fixture_catalog(
+        tmp_path,
+        app_kwargs={"repo_root": pytestconfig.rootpath.resolve(strict=True)},
+        monkeypatch=monkeypatch,
+        cell_id=cell.cell_id,
+    )
+    env["test_registered_cell"] = cell
+    try:
+        yield env
+    finally:
+        close_runtime_api_env(env)
+
+
 def _secure_control_client(
     runtime_api_env,
     *,
@@ -276,7 +300,10 @@ def _production_approval_scorecard(
 
 
 def _persist_scorecard(runtime_api_env, scorecard: dict[str, object]) -> str:
-    store = FileSystemCAS(runtime_api_env["cas_root"])
+    store = FileSystemCAS(runtime_api_env["cas_root"]).for_tenant(
+        runtime_api_env["tenant_a"],
+        cell_id=runtime_api_env["cell_a"],
+    )
     ref = store.put_json(
         scorecard,
         ArtifactWriteOptions(
@@ -284,12 +311,6 @@ def _persist_scorecard(runtime_api_env, scorecard: dict[str, object]) -> str:
             media_type="application/json",
         ),
         canon_spec=CanonSpec(forbid_floats=False),
-    )
-    store.record_artifact_owner(
-        ref.artifact_id,
-        tenant_id=runtime_api_env["tenant_a"],
-        cell_id=runtime_api_env["cell_a"],
-        writer="test",
     )
     return str(ref.artifact_id)
 
@@ -1009,18 +1030,20 @@ class TestProductionApproval:
 
     def test_production_approval_blocks_missing_decision_producer(
         self,
-        runtime_api_env,
+        secure_run_runtime_api_env,
         tmp_path,
     ):
         client, cell_id, headers = _secure_control_client(
-            runtime_api_env,
+            secure_run_runtime_api_env,
             role=PolicyOSRole.ADMIN,
             case_id="production-approval-persisted-scorecard",
         )
-        run_id = runtime_api_env["core_run_id"]
+        run_id = secure_run_runtime_api_env["core_run_id"]
+        indexed_run = client.app.state.runtime_api_ctx.run_index.get_run(run_id)
+        assert indexed_run.details.cell_id == cell_id
         evidence_bundle = tmp_path / "quality-evidence"
-        scorecard_store = FileSystemCAS(runtime_api_env["cas_root"]).for_tenant(
-            runtime_api_env["tenant_a"], cell_id=cell_id
+        scorecard_store = FileSystemCAS(secure_run_runtime_api_env["cas_root"]).for_tenant(
+            secure_run_runtime_api_env["tenant_a"], cell_id=cell_id
         )
         scorecard_ref = scorecard_store.put_json(
             _production_approval_scorecard(
@@ -1047,12 +1070,12 @@ class TestProductionApproval:
                 },
             )
 
-        assert response.status_code == 503
+        assert response.status_code == 503, response.text
         body = response.json()
         assert body["code"] == "DS9-DECISION-PRODUCER-MISSING"
         assert not (evidence_bundle / "production_approval_packet.json").exists()
 
-        store = FileSystemCAS(runtime_api_env["cas_root"])
+        store = FileSystemCAS(secure_run_runtime_api_env["cas_root"])
         assert all(
             store.get_manifest(artifact_id).kind != "runtime.production_approval_packet"
             for artifact_id in store.iter_artifact_ids()
@@ -1060,31 +1083,31 @@ class TestProductionApproval:
 
     def test_served_v2_approval_refuses_pointer_owner_without_packet_artifact(
         self,
-        runtime_api_env,
+        secure_run_runtime_api_env,
         tmp_path,
         monkeypatch: pytest.MonkeyPatch,
     ):
         from polisyos.runtime.quality.approval import build_production_approval_packet
 
         client, cell_id, headers = _secure_control_client(
-            runtime_api_env,
+            secure_run_runtime_api_env,
             role=PolicyOSRole.ADMIN,
             case_id="production-approval-pointer-v2-refusal",
         )
-        run_id = runtime_api_env["core_run_id"]
+        run_id = secure_run_runtime_api_env["core_run_id"]
         evidence_bundle = tmp_path / "quality-evidence-pointer-refusal"
         scorecard = _production_approval_scorecard(
             run_id=run_id,
             evidence_bundle_path=str(evidence_bundle),
         )
-        scorecard_ref = _persist_scorecard(runtime_api_env, scorecard)
+        scorecard_ref = _persist_scorecard(secure_run_runtime_api_env, scorecard)
         _align_secure_artifact_ownership(
-            runtime_api_env,
+            secure_run_runtime_api_env,
             client=client,
             cell_id=cell_id,
             artifact_ids=(scorecard_ref,),
         )
-        store = FileSystemCAS(runtime_api_env["cas_root"])
+        store = FileSystemCAS(secure_run_runtime_api_env["cas_root"])
         packet_ids_before = {
             str(artifact_id)
             for artifact_id in store.iter_artifact_ids()
@@ -1095,7 +1118,7 @@ class TestProductionApproval:
         packet = base_packet.model_copy(
             update={
                 "schema_version": "policyos.production_approval_packet.v2",
-                "tenant_id": runtime_api_env["tenant_a"],
+                "tenant_id": secure_run_runtime_api_env["tenant_a"],
                 "run_id": run_id,
                 "production_basis_ref": _sha("b"),
                 "production_basis_digest": _sha("b"),
@@ -1143,7 +1166,7 @@ class TestProductionApproval:
         with client:
             owner_evidence = (
                 client.app.state.runtime_container.runtime_api_context.store.ownership_evidence(
-                    tenant_id=runtime_api_env["tenant_a"],
+                    tenant_id=secure_run_runtime_api_env["tenant_a"],
                     cell_id=cell_id,
                 )
             )
@@ -1160,7 +1183,7 @@ class TestProductionApproval:
                 },
             )
 
-        assert response.status_code == 503
+        assert response.status_code == 503, response.text
         assert response.json()["code"] == "DS9-APPROVAL-OWNER-BINDING-REQUIRES-V3"
         packet_ids_after = {
             str(artifact_id)
@@ -1172,21 +1195,21 @@ class TestProductionApproval:
 
     def test_persisted_control_progress_does_not_bypass_producer_trust(
         self,
-        runtime_api_env,
+        secure_run_runtime_api_env,
         tmp_path,
     ):
         client, cell_id, headers = _secure_control_client(
-            runtime_api_env,
+            secure_run_runtime_api_env,
             role=PolicyOSRole.ADMIN,
             case_id="production-approval-control-progress",
         )
-        run_id = runtime_api_env["core_run_id"]
+        run_id = secure_run_runtime_api_env["core_run_id"]
         evidence_bundle = tmp_path / "quality-evidence-from-progress"
         scorecard = _production_approval_scorecard(
             run_id=run_id,
             evidence_bundle_path=str(evidence_bundle),
         )
-        scorecard_ref = _persist_scorecard(runtime_api_env, scorecard)
+        scorecard_ref = _persist_scorecard(secure_run_runtime_api_env, scorecard)
         scorecard_with_ref = {
             **scorecard,
             "quality_scorecard_ref": scorecard_ref,
@@ -1196,7 +1219,7 @@ class TestProductionApproval:
             },
         }
         _align_secure_artifact_ownership(
-            runtime_api_env,
+            secure_run_runtime_api_env,
             client=client,
             cell_id=cell_id,
             artifact_ids=(scorecard_ref,),
@@ -1269,15 +1292,17 @@ class TestProductionApproval:
         assert response.status_code == 403, response.text
         assert response.json()["code"] == "authorization_binding_scorecard_tenant_mismatch"
 
-    def test_run_production_approval_rejects_incomplete_override(self, runtime_api_env, tmp_path):
+    def test_run_production_approval_rejects_incomplete_override(
+        self, secure_run_runtime_api_env, tmp_path
+    ):
         client, cell_id, headers = _secure_control_client(
-            runtime_api_env,
+            secure_run_runtime_api_env,
             role=PolicyOSRole.ADMIN,
             case_id="production-approval-incomplete-override",
         )
-        run_id = runtime_api_env["core_run_id"]
+        run_id = secure_run_runtime_api_env["core_run_id"]
         scorecard_ref = _persist_scorecard(
-            runtime_api_env,
+            secure_run_runtime_api_env,
             _production_approval_scorecard(
                 run_id=run_id,
                 evidence_bundle_path=str(tmp_path / "quality-evidence"),
@@ -1285,7 +1310,7 @@ class TestProductionApproval:
             ),
         )
         _align_secure_artifact_ownership(
-            runtime_api_env,
+            secure_run_runtime_api_env,
             client=client,
             cell_id=cell_id,
             artifact_ids=(scorecard_ref,),
@@ -1306,7 +1331,7 @@ class TestProductionApproval:
                 },
             )
 
-        assert response.status_code == 422
+        assert response.status_code == 422, response.text
 
 
 class TestDecisionValidity:
@@ -2149,7 +2174,7 @@ class TestLaunchNlRun:
         assert refused.json()["code"] == "nl_data_snapshot_not_admitted"
 
         malformed_profile_ref = snapshot_ref.model_copy(
-            update={"manifest_profile_sha256": "0" * 64}
+            update={"manifest_profile_sha256": "sha256:" + "0" * 64}
         )
         malformed_profile = client.post(
             "/api/v1/control/runs/nl",
@@ -2161,7 +2186,9 @@ class TestLaunchNlRun:
             },
         )
         assert malformed_profile.status_code == 422
-        assert malformed_profile.json()["code"] == "nl_data_snapshot_not_admitted"
+        assert malformed_profile.json()["code"] == "nl_data_snapshot_not_admitted", (
+            malformed_profile.text
+        )
 
     def test_launch_nl_run_with_llm_model(self, runtime_api_env):
         client = runtime_api_env["client"]
@@ -2179,7 +2206,7 @@ class TestLaunchNlRun:
         assert body["job_id"]
         assert "claude-sonnet" in body["message"]
 
-    def test_launch_nl_run_with_llm_models(self, runtime_api_env):
+    def test_launch_nl_run_refuses_unorchestrated_model_comparison(self, runtime_api_env):
         client = runtime_api_env["client"]
         resp = client.post(
             "/api/v1/control/runs/nl",
@@ -2192,11 +2219,9 @@ class TestLaunchNlRun:
                 "per_model_budget_usd": 1.0,
             },
         )
-        assert resp.status_code == 200
-        body = resp.json()
-        assert body["status"] == "accepted"
-        assert body["job_id"]
-        assert "model variants" in body["message"]
+        assert resp.status_code == 422, resp.text
+        assert resp.json()["code"] == "llm_multi_profile_comparison_not_orchestrated"
+        assert "job_id" not in resp.json()
 
     def test_launch_nl_run_accepts_execution_plan_payload(self, runtime_api_env):
         client = runtime_api_env["client"]
@@ -2817,6 +2842,29 @@ def test_list_connectors_and_profiles_are_producer_backed(
         "query_entries",
         lambda *args, **kwargs: (connector_entry,),
     )
+    source_profile = SourceProfile(
+        profile_id="fixture_source_profile",
+        display_name="Fixture source profile",
+        description="typed source profile fixture",
+        connector_family="worldbank",
+        base_url="https://example.test/api",
+        source_organization="Fixture",
+        estimated_datasets=1,
+    )
+    profile_registry = control._registry_providers.source_profiles
+    monkeypatch.setattr(profile_registry, "list_all", lambda: [source_profile])
+    monkeypatch.setattr(
+        profile_registry,
+        "get",
+        lambda profile_id: source_profile if profile_id == source_profile.profile_id else None,
+    )
+    monkeypatch.setattr(
+        profile_registry,
+        "list_by_family",
+        lambda connector_family: [source_profile]
+        if connector_family == source_profile.connector_family
+        else [],
+    )
 
     tenant_id = runtime_api_env["tenant_a"]
     cell_id = runtime_api_env["cell_a"]
@@ -2862,7 +2910,7 @@ def test_list_connectors_and_profiles_are_producer_backed(
         connector_ids = artifacts_of_kind("fabric.connector_registry_snapshot")
         profile_ids = artifacts_of_kind("fabric.source_profile_registry_snapshot")
         receipt_ids = artifacts_of_kind("runtime.source_profile_owner_receipt")
-        assert len(connector_ids) == len(profile_ids) == len(receipt_ids) == 1
+        assert len(connector_ids) == len(profile_ids) == len(receipt_ids) == 1, response.text
         connector_id, profile_id, receipt_id = (
             connector_ids[0],
             profile_ids[0],
@@ -2876,6 +2924,9 @@ def test_list_connectors_and_profiles_are_producer_backed(
             connector_snapshot_bytes = store.get_bytes(connector_id)
             connector_snapshot = from_canonical_bytes(connector_snapshot_bytes)
             profile_snapshot = from_canonical_bytes(store.get_bytes(profile_id))
+        assert [row["profile_id"] for row in profile_snapshot["profiles"]] == [
+            "fixture_source_profile"
+        ]
 
         owner_evidence_ids = frozenset(
             str(artifact_id) for artifact_id in (*connector_ids, *profile_ids, *receipt_ids)
@@ -2942,13 +2993,17 @@ class TestSourceProfiles:
         assert isinstance(body["profiles"], list)
         assert "meta" in body
 
-    def test_list_profiles_has_builtin(self, runtime_api_env):
+    def test_list_profiles_projects_the_configured_registry(self, runtime_api_env):
         client = runtime_api_env["client"]
         resp = client.get("/api/v1/control/data/profiles")
         body = resp.json()
         profile_ids = [p["profile_id"] for p in body["profiles"]]
+        source_registry = runtime_api_env[
+            "app"
+        ].state.runtime_container.control_registry_providers.source_profiles
+        configured_ids = [profile.profile_id for profile in source_registry.list_all()]
+        assert profile_ids == configured_ids
         assert "worldbank_wdi" in profile_ids
-        assert "ecb_sdmx" in profile_ids
 
     def test_profile_has_expected_fields(self, runtime_api_env):
         client = runtime_api_env["client"]
@@ -3247,14 +3302,14 @@ class TestIngestStreamingWindowed:
                 json={
                     "datasets": [
                         {
-                            "connector_id": "test.conn",
+                            "connector_id": "worldbank.wdi",
                             "dataset_id": "ds1",
                         }
                     ],
                     "execution_mode": "streaming_windowed",
                 },
             )
-        assert resp.status_code == 200
+        assert resp.status_code == 200, resp.text
         body = resp.json()
         assert body["mode_effective"] == "streaming_windowed"
 
@@ -3451,6 +3506,12 @@ def test_lex_search_preserves_truth_fields_through_api(
 ) -> None:
     import duckdb
 
+    from polisyos.data_forge.domains.legal.batch.embedder import (
+        build_local_embeddings_and_indexes,
+    )
+    from polisyos.runtime.http.container import LegalQueryEncoderProvider
+    from tests._helpers.runtime_api.legal_search_profile_fixture import FixtureLegalQueryEncoder
+
     output_dir = tmp_path / "lex-truth-projection"
     output_dir.mkdir()
     database = output_dir / "lex_knowledge_graph.duckdb"
@@ -3504,7 +3565,7 @@ def test_lex_search_preserves_truth_fields_through_api(
                 'fact-1', 'Worker', 'is entitled to', 'Leave',
                 'Worker is entitled to annual leave', 0.91, 'right',
                 'Працівник має право на щорічну відпустку',
-                'grounded_fact', 'exact_quote', 'canonicalized', 'resolved',
+                'search_candidate', 'exact_quote', 'canonicalized', 'resolved',
                 'complete', 'entitlement', 'direct_norm', 0.88, 0.97,
                 '[]', 'high', 'doc-1', 'family-1', 'version-2026', 'UA',
                 'labor', '2026-01-01', '', 'effective', 'resolved',
@@ -3514,17 +3575,72 @@ def test_lex_search_preserves_truth_fields_through_api(
             )
             """
         )
+        connection.execute("ALTER TABLE lex_facts ADD COLUMN subject_uk VARCHAR")
+        connection.execute("ALTER TABLE lex_facts ADD COLUMN object_uk VARCHAR")
+        connection.execute("ALTER TABLE lex_facts ADD COLUMN action_canon VARCHAR")
+        connection.execute("ALTER TABLE lex_facts ADD COLUMN norm_type_canon VARCHAR")
+        connection.execute("ALTER TABLE lex_facts ADD COLUMN condition_text_uk VARCHAR")
+        connection.execute("ALTER TABLE lex_facts ADD COLUMN exception_text_uk VARCHAR")
+        connection.execute("ALTER TABLE lex_facts ADD COLUMN procedure_text_uk VARCHAR")
+        connection.execute("ALTER TABLE lex_facts ADD COLUMN thresholds_json VARCHAR")
+        connection.execute(
+            "UPDATE lex_facts SET subject_uk = 'Працівник', object_uk = 'Відпустка', "
+            "action_canon = 'entitlement', norm_type_canon = 'entitlement', "
+            "condition_text_uk = '', exception_text_uk = '', "
+            "procedure_text_uk = '', thresholds_json = '{}'"
+        )
+        connection.execute(
+            "CREATE TABLE lex_entities (entity_id VARCHAR, name_en VARCHAR, name_uk VARCHAR, "
+            "entity_type VARCHAR, aliases_en VARCHAR, aliases_uk VARCHAR)"
+        )
+        connection.execute(
+            "INSERT INTO lex_entities VALUES ('entity-1', 'Worker', 'Працівник', 'concept', '', '')"
+        )
+        connection.execute(
+            "CREATE TABLE lex_provisions (provision_id VARCHAR, provision_text VARCHAR)"
+        )
+        connection.execute(
+            "INSERT INTO lex_provisions VALUES ('provision-1', 'Annual leave provision')"
+        )
     finally:
         connection.close()
 
+    encoder = FixtureLegalQueryEncoder()
+    build_local_embeddings_and_indexes(
+        db_path=database,
+        output_dir=output_dir,
+        embedding_model="controlled-legal-search-fixture",
+        embedding_device="cpu",
+        embedding_batch_size=2,
+        embedding_chunk_size=8,
+        encoder=encoder,
+    )
+    provider = LegalQueryEncoderProvider(encoder)
+    container = runtime_api_env["app"].state.runtime_container
+    container.legal_query_encoder_provider = provider
+    container.control_service.bind_legal_query_encoder_provider(provider)
+
+    profile_response = runtime_api_env["client"].get(
+        "/api/v1/control/lex/search-profile",
+        params={"output_dir": str(output_dir)},
+    )
+    assert profile_response.status_code == 200, profile_response.text
+    intent = profile_response.json()["query_generation_intent"]
+
     response = runtime_api_env["client"].post(
         "/api/v1/control/lex/search",
-        json={"query": "annual leave", "top_k": 5, "output_dir": str(output_dir)},
+        json={
+            "query": "annual leave",
+            "top_k": 5,
+            "output_dir": str(output_dir),
+            "query_generation_intent": intent,
+        },
     )
 
     assert response.status_code == 200
+    assert response.json()["results"], response.text
     item = response.json()["results"][0]
-    assert item["trust_tier"] == "grounded_fact"
+    assert item["trust_tier"] == "search_candidate"
     assert item["grounding_status"] == "exact_quote"
     assert item["canonical_status"] == "canonicalized"
     assert item["reference_resolution_status"] == "resolved"

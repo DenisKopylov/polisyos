@@ -12,6 +12,7 @@
       "description": "Bound method public type.",
       "enum": [
         "manski_bounds",
+        "lee_bounds",
         "transport_bounds",
         "dp_robustness_bounds",
         "iv_bounds",

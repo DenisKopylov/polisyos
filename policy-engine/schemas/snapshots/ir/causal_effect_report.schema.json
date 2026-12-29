@@ -12,6 +12,7 @@
       "description": "Bound method public type.",
       "enum": [
         "manski_bounds",
+        "lee_bounds",
         "transport_bounds",
         "dp_robustness_bounds",
         "iv_bounds",
@@ -869,8 +870,15 @@
           "type": "object"
         },
         "effect_ratio": {
-          "title": "Effect Ratio",
-          "type": "number"
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Effect Ratio"
         },
         "original_estimate": {
           "title": "Original Estimate",
@@ -895,8 +903,15 @@
           "type": "boolean"
         },
         "refuted_estimate": {
-          "title": "Refuted Estimate",
-          "type": "number"
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Refuted Estimate"
         },
         "test_type": {
           "$ref": "#/$defs/RefutationTestType"

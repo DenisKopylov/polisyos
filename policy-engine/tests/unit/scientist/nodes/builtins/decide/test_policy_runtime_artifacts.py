@@ -259,6 +259,12 @@ def test_runtime_vulnerabilities_reuse_typed_constraint_distributional_and_refut
                 p_value=0.01,
                 passed=False,
                 effect_ratio=0.1,
+                details={
+                    "rule": "refuter_target.v2",
+                    "p_value_threshold": 0.05,
+                    "effect_tolerance": 0.2,
+                    "reference_effect": 0.0,
+                },
             )
         ],
     )
@@ -290,6 +296,17 @@ def test_runtime_vulnerabilities_reuse_typed_constraint_distributional_and_refut
     assert by_id["distributional_q1"].affected_kpis == ["income"]
     assert by_id["refutation_0"].vulnerability_type is VulnerabilityType.EXTREME_SENSITIVITY
     assert by_id["refutation_0"].objective_value == 0.1
+    legacy = causal_report.refutation_results[0].model_copy(update={"passed": True, "details": {}})
+    limited = build_vulnerabilities(
+        evaluation=evaluation,
+        distributional=None,
+        causal_report=causal_report.model_copy(update={"refutation_results": [legacy]}),
+        governance_report=None,
+    )
+    gap = next(item for item in limited if item.vulnerability_id == "refutation_0")
+    assert gap.vulnerability_type is VulnerabilityType.CONSTRAINT_VIOLATION
+    assert gap.constraint_violated == "refutation_evidence_not_established"
+    assert gap.objective_value is None
     assert by_id["governance_reject"].vulnerability_type is VulnerabilityType.CONSTRAINT_VIOLATION
 
     approved_with_issues = build_vulnerabilities(

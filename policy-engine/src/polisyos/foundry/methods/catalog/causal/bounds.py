@@ -29,6 +29,20 @@ from polisyos.foundry.methods.catalog.causal.model_class_compatibility import (
 from polisyos.ir.analytics.partial_identification import BoundMethod, PartialIdentificationResult
 
 
+def _resolve_outcome_support(params: Mapping[str, Any], selected: Any) -> tuple[float, float]:
+    """Require declared finite limits when any population outcomes are missing."""
+    lower, upper = params.get("y_lower"), params.get("y_upper")
+    if selected is not None and np.any(np.asarray(selected, dtype=float) == 0):
+        if (
+            type(lower) not in (float, int)
+            or type(upper) not in (float, int)
+            or not np.isfinite([lower, upper]).all()
+            or lower > upper
+        ):
+            raise ValueError("missing_outcomes_require_declared_support")
+    return (0.0 if lower is None else float(lower), 1.0 if upper is None else float(upper))
+
+
 def _result_slot() -> frozenset[SlotSpec]:
     return frozenset({SlotSpec("result", SlotType.SCALAR, Unit("result", "json"))})
 
@@ -58,8 +72,8 @@ class ManskiBoundsEstimator:
         ),
         output_slots=_result_slot(),
         parameters=(
-            ParameterSpec(name="y_lower", default=0.0),
-            ParameterSpec(name="y_upper", default=1.0),
+            ParameterSpec(name="y_lower", default=None),
+            ParameterSpec(name="y_upper", default=None),
         ),
         fidelity=FidelityLevel.HIGH,
         complexity=ComplexityClass.O_N,
@@ -88,9 +102,43 @@ class ManskiBoundsEstimator:
     def pure_step(state: Mapping[str, Any], params: Mapping[str, Any]) -> dict[str, Any]:
         Y = np.asarray(state["outcome"], dtype=float)
         T = np.asarray(state["treatment"], dtype=float)
-        y_lo = float(params.get("y_lower", 0.0))
-        y_hi = float(params.get("y_upper", 1.0))
+        y_lo, y_hi = _resolve_outcome_support(params, state.get("selected"))
         n = len(Y)
+
+        if state.get("selected") is not None:
+            # Unseen outcomes have the full support on both potential arms.
+            selected = np.asarray(state["selected"], dtype=float)
+            if (
+                not n
+                or Y.ndim != 1
+                or T.shape != Y.shape
+                or selected.shape != Y.shape
+                or not np.isin(T, (0, 1)).all()
+                or not np.isin(selected, (0, 1)).all()
+            ):
+                raise ValueError("invalid_selection_vectors")
+            observed = selected == 1
+            if (
+                not np.isfinite([y_lo, y_hi]).all()
+                or y_lo > y_hi
+                or not np.isfinite(Y[observed]).all()
+                or np.any((Y[observed] < y_lo) | (Y[observed] > y_hi))
+            ):
+                raise ValueError("observed_outcome_outside_declared_support")
+            treated_obs = observed & (T == 1)
+            control_obs = observed & (T == 0)
+            lower = float(np.mean(np.where(treated_obs, Y, y_lo) - np.where(control_obs, Y, y_hi)))
+            upper = float(np.mean(np.where(treated_obs, Y, y_hi) - np.where(control_obs, Y, y_lo)))
+            return {
+                "result": {
+                    "ate_lower_bound": lower,
+                    "ate_upper_bound": upper,
+                    "bound_width": upper - lower,
+                    "p_treated": float(np.mean(T)),
+                    "n_obs": n,
+                    "n_observed": int(observed.sum()),
+                }
+            }
 
         treated = T > 0.5
         p1 = float(np.mean(treated))
@@ -172,62 +220,104 @@ class LeeBoundsEstimator:
 
     @staticmethod
     def pure_step(state: Mapping[str, Any], params: Mapping[str, Any]) -> dict[str, Any]:
-        Y = np.asarray(state["outcome"], dtype=float)
-        T = np.asarray(state["treatment"], dtype=float)
-        S = np.asarray(state["selected"], dtype=float)
-        n = len(Y)
+        """Compute empirical Lee bounds with fractional trimming.
 
-        treated = T > 0.5
-        selected = S > 0.5
+        The estimand is the average treatment effect for always-selected units
+        under monotone treatment effects on selection. The direction follows
+        the observed arm with the higher selection rate.
+        """
+        del params
+        try:
+            outcome = np.asarray(state["outcome"], dtype=float)
+            treatment = np.asarray(state["treatment"], dtype=float)
+            selected = np.asarray(state["selected"], dtype=float)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("outcome, treatment, and selected must be numeric vectors") from exc
 
-        # Selected outcomes by group
-        y1 = Y[treated & selected]
-        y0 = Y[~treated & selected]
-        n1_sel = len(y1)
-        n0_sel = len(y0)
-        n1_tot = int(np.sum(treated))
-        n0_tot = int(np.sum(~treated))
+        if outcome.ndim != 1 or treatment.ndim != 1 or selected.ndim != 1:
+            raise ValueError("outcome, treatment, and selected must be one-dimensional")
+        if not outcome.size or len(treatment) != len(outcome) or len(selected) != len(outcome):
+            raise ValueError("outcome, treatment, and selected must have equal nonzero length")
+        if not np.isfinite(treatment).all() or not np.isin(treatment, (0.0, 1.0)).all():
+            raise ValueError("treatment must contain only finite binary values")
+        if not np.isfinite(selected).all() or not np.isin(selected, (0.0, 1.0)).all():
+            raise ValueError("selected must contain only finite binary values")
 
-        if n1_sel == 0 or n0_sel == 0:
-            return {"result": {"ate_lower": 0.0, "ate_upper": 0.0, "n_obs": n}}
+        treated = treatment == 1.0
+        is_selected = selected == 1.0
+        n_treated = int(np.count_nonzero(treated))
+        n_control = len(treated) - n_treated
+        if n_treated == 0 or n_control == 0:
+            raise ValueError("Lee bounds require both treatment arms")
 
-        # Selection rates
-        s1 = n1_sel / max(n1_tot, 1)
-        s0 = n0_sel / max(n0_tot, 1)
+        y_treated = outcome[treated & is_selected]
+        y_control = outcome[~treated & is_selected]
+        if not y_treated.size or not y_control.size:
+            raise ValueError("Lee bounds require selected outcomes in both treatment arms")
+        if not np.isfinite(y_treated).all() or not np.isfinite(y_control).all():
+            raise ValueError("selected outcomes must be finite")
 
-        # Trimming proportion
-        if s1 > s0:
-            # Trim from treated group
-            trim_frac = 1.0 - s0 / s1
-            y1_sorted = np.sort(y1)
-            n_trim = int(np.round(trim_frac * n1_sel))
-            # Lower bound: trim from top
-            y1_lower = y1_sorted[: n1_sel - n_trim] if n_trim > 0 else y1_sorted
-            # Upper bound: trim from bottom
-            y1_upper = y1_sorted[n_trim:] if n_trim > 0 else y1_sorted
-            ate_lower = float(np.mean(y1_lower) - np.mean(y0))
-            ate_upper = float(np.mean(y1_upper) - np.mean(y0))
+        rate_treated = len(y_treated) / n_treated
+        rate_control = len(y_control) / n_control
+        mean_treated = float(np.mean(y_treated))
+        mean_control = float(np.mean(y_control))
+        if rate_treated > rate_control:
+            trimming_fraction = 1.0 - rate_control / rate_treated
+            retained_mass = len(y_treated) * rate_control / rate_treated
+            lower = _fractional_trimmed_mean(y_treated, retained_mass, keep_high=False)
+            upper = _fractional_trimmed_mean(y_treated, retained_mass, keep_high=True)
+            ate_lower = lower - mean_control
+            ate_upper = upper - mean_control
+            direction = "treatment_increases_selection"
+        elif rate_control > rate_treated:
+            trimming_fraction = 1.0 - rate_treated / rate_control
+            retained_mass = len(y_control) * rate_treated / rate_control
+            lower = _fractional_trimmed_mean(y_control, retained_mass, keep_high=True)
+            upper = _fractional_trimmed_mean(y_control, retained_mass, keep_high=False)
+            ate_lower = mean_treated - lower
+            ate_upper = mean_treated - upper
+            direction = "treatment_decreases_selection"
         else:
-            # Trim from control group
-            trim_frac = 1.0 - s1 / s0
-            y0_sorted = np.sort(y0)
-            n_trim = int(np.round(trim_frac * n0_sel))
-            y0_upper = y0_sorted[: n0_sel - n_trim] if n_trim > 0 else y0_sorted
-            y0_lower = y0_sorted[n_trim:] if n_trim > 0 else y0_sorted
-            ate_lower = float(np.mean(y1) - np.mean(y0_lower))
-            ate_upper = float(np.mean(y1) - np.mean(y0_upper))
+            trimming_fraction = 0.0
+            ate_lower = mean_treated - mean_control
+            ate_upper = ate_lower
+            direction = "equal_observed_selection_rates"
 
         return {
             "result": {
                 "ate_lower_bound": min(ate_lower, ate_upper),
                 "ate_upper_bound": max(ate_lower, ate_upper),
                 "bound_width": abs(ate_upper - ate_lower),
-                "trimming_fraction": trim_frac,
-                "selection_rate_treated": s1,
-                "selection_rate_control": s0,
-                "n_obs": n,
+                "trimming_fraction": trimming_fraction,
+                "selection_rate_treated": rate_treated,
+                "selection_rate_control": rate_control,
+                "estimand_type": "ate_always_selected",
+                "assumptions_used": ["randomized_treatment_assignment", "monotone_selection"],
+                "monotone_selection_direction": direction,
+                "n_obs": len(outcome),
             }
         }
+
+
+def _fractional_trimmed_mean(values: np.ndarray, retained_mass: float, *, keep_high: bool) -> float:
+    """Average the retained fraction of an empirical outcome distribution."""
+    ordered = np.sort(values)
+    if keep_high:
+        ordered = ordered[::-1]
+    if not np.isfinite(retained_mass) or retained_mass <= 0.0:
+        raise ValueError("Lee trimming must retain positive empirical mass")
+    if retained_mass > len(ordered) + 1e-12:
+        raise ValueError("Lee trimming cannot retain more mass than observed")
+    retained_mass = min(retained_mass, float(len(ordered)))
+    nearest_integer = int(round(retained_mass))
+    if abs(retained_mass - nearest_integer) <= 1e-12:
+        retained_mass = float(nearest_integer)
+    complete = int(np.floor(retained_mass))
+    fraction = retained_mass - complete
+    total = float(np.sum(ordered[:complete]))
+    if fraction > 0.0:
+        total += fraction * float(ordered[complete])
+    return total / retained_mass
 
 
 def _make_partial_id_result(

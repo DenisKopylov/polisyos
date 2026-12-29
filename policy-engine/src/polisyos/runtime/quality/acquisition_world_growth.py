@@ -1935,6 +1935,14 @@ class AcquisitionWorldGrowthNoGrowthReceipt(_Strict):
     after: tuple[_PriorMembership, ...]
     action_phase_ref: str | None = Field(default=None, pattern=_SHA)
 
+    @classmethod
+    def payload_schema_versions(cls, version: str) -> tuple[str, str]:
+        """Bind current and historical payload spellings to one manifest version."""
+        return (
+            f"{cls.ARTIFACT_SCHEMA_NAME}@{version}",
+            f"AcquisitionWorldGrowthNoGrowthReceipt@{version}",
+        )
+
     @model_validator(mode="after")
     def _recompute_zero_delta(self) -> Self:
         if self.schema_version.endswith("@1.0") and self.action_phase_ref is not None:
@@ -7773,14 +7781,11 @@ class AcquisitionWorldGrowthBridge:
             raise ValueError("acquisition_world_growth_receipt_unverified")
         value = load_core_json_artifact(artifact_store, selected_ref, raw_payload_bytes=payload)
         if kind in (_GROWTH_KIND, _NO_GROWTH_KIND, _DEFERRAL_KIND) and schema is not None:
-            expected_payload_schema_versions = (f"{schema_name}@{schema.version}",)
-            if kind == _NO_GROWTH_KIND:
-                # Earlier typed payloads used the short class name while their
-                # manifest schema was runtime-qualified. Keep that exact legacy
-                # spelling readable; new receipts use the qualified identity.
-                expected_payload_schema_versions += (
-                    f"AcquisitionWorldGrowthNoGrowthReceipt@{schema.version}",
-                )
+            expected_payload_schema_versions = (
+                AcquisitionWorldGrowthNoGrowthReceipt.payload_schema_versions(schema.version)
+                if kind == _NO_GROWTH_KIND
+                else (f"{schema_name}@{schema.version}",)
+            )
             if value.get("schema_version") not in expected_payload_schema_versions:
                 raise ValueError("acquisition_world_growth_receipt_schema_mismatch")
         elif (
@@ -8777,7 +8782,9 @@ class AcquisitionWorldGrowthBridge:
         AcquisitionWorldGrowthRoute, AcquisitionRoutePhaseReceipt, ControlJobExecutionAdmission
     ]:
         """Bind the budget window to the same authenticated action and executing ancestry."""
-        if closure.ordinary_offer is None or self._source_control_service is None:
+        if self._source_control_service is None or (
+            closure.ordinary_offer is None and self._configured_ordinary_refresh(closure) is None
+        ):
             raise ValueError("ordinary_source_budget_owner_not_established")
         selected = self.selection(closure)
         if selected is None or self.action_head_sink is None:
@@ -8812,30 +8819,43 @@ class AcquisitionWorldGrowthBridge:
             raise ValueError("ordinary_source_budget_route_changed")
         return selected, phase, admission
 
+    def _configured_ordinary_refresh(
+        self, closure: VerifiedAcquisitionRouteClosure
+    ) -> AcquisitionCandidateWorldRefresh | None:
+        """Resolve the exact candidate refresh independently of supplier pricing."""
+        selected = self.selection(closure)
+        if selected is None:
+            return None
+        return next(
+            (item for item in self.config.candidate_world_refreshes if item.key == selected.key),
+            None,
+        )
+
     def _ordinary_reentry_budget_profile(
         self, closure: VerifiedAcquisitionRouteClosure
     ) -> CandidateSimulationScenarioProfile | None:
-        """Use the original finite candidate allocation on the configured offer path."""
+        """Reuse the original allocation for a metered, configured candidate refresh."""
         from polisyos.core.artifacts import load_core_json_artifact
         from polisyos.runtime.quality.cycle_substrate import (
             ConfiguredCandidateSimulationContextAdmissionOwner,
         )
 
         if (
-            closure.ordinary_offer is None
-            or closure.native_derivation_leaf_scope is not None
+            closure.native_derivation_leaf_scope is not None
             or self.candidate_source_selection(closure) is not None
         ):
+            return None
+        # A single ordinary route may have no separate supplier offer. The
+        # selected refresh can still require physical N5 work charged to the
+        # original run. Neither the refresh nor a quote grants spending rights.
+        refresh = self._configured_ordinary_refresh(closure)
+        if closure.ordinary_offer is None and refresh is None:
             return None
         payload = load_core_json_artifact(self.artifact_store, closure.source_payload_ref)
         if not isinstance(payload, dict):
             raise ValueError("ordinary_source_budget_payload_unverified")
         if payload.get("run_budget_scope") != "metered_paid_producers_and_bounded_candidate":
             return None
-        key = closure.tenant_id, closure.cell_id, closure.run_id, closure.route_id
-        refresh = next(
-            (item for item in self.config.candidate_world_refreshes if item.key == key), None
-        )
         if refresh is None:
             raise ValueError("ordinary_source_budget_profile_not_established")
         owner = self.cycle_substrate_context_admission_owner

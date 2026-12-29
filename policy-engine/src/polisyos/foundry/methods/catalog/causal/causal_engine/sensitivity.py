@@ -17,6 +17,7 @@ if TYPE_CHECKING:
         _is_binary_treatment_vector,
         _linear_iv_rescue_result,
         _looks_discrete_vector,
+        _resolve_graph_outcome_support,
         _singleton_query_name,
         _wright_path_tracing_rescue_result,
         bounds_bundle_from_partial_identification_result,
@@ -252,7 +253,7 @@ class CausalEngineSensitivityMixin:
             or NegativeCertificate.auto_suggest_experiments(BlockingType.HEDGE_STRUCTURE)
         )
 
-        y, t, extraction_notes = self._extract_hedge_fallback_arrays(
+        y, t, selected, extraction_notes = self._extract_hedge_fallback_arrays(
             data_dict=data_dict,
             treatment=treatment,
             outcome=outcome,
@@ -262,16 +263,53 @@ class CausalEngineSensitivityMixin:
         bounds_result = None
         bounds_tier = None
         dual_certificate_payload = None
+        selection_bounds = None
         if y is not None and t is not None:
-            bounds_result, bounds_tier, bounds_notes, dual_certificate_payload = (
-                self._compute_hedge_bounds(y=y, t=t)
-            )
+            if selected is None:
+                bounds_result, bounds_tier, bounds_notes, dual_certificate_payload = (
+                    self._compute_hedge_bounds(y=y, t=t)
+                )
+            else:
+                from polisyos.ir.analytics.partial_identification import (
+                    BoundMethod,
+                    PartialIdentificationResult,
+                )
+
+                selection_bounds, bounds_notes, dual_certificate_payload = (
+                    self._compute_generic_bounds_bundle(
+                        y=y, t=t, selected=selected, graph=graph, outcome=outcome
+                    )
+                )
+                if selection_bounds is not None:
+                    manski = next(
+                        (
+                            row
+                            for row in selection_bounds.method_summaries
+                            if row.method is BoundMethod.MANSKI
+                        ),
+                        None,
+                    )
+                    if manski is not None:
+                        bounds_result = PartialIdentificationResult(
+                            method=manski.method,
+                            lower_bound=manski.lower_bound,
+                            upper_bound=manski.upper_bound,
+                            confidence=1.0,
+                            assumptions_used=manski.assumptions_used,
+                            display_label=manski.display_label,
+                            soundness_level=manski.soundness_level,
+                            solver_metadata=manski.solver_metadata,
+                        )
+                        bounds_tier = EpistemicTier.PARTIAL_IDENTIFICATION
+                notes.append(
+                    "Incomplete outcomes; skipped complete-data rescues and sensitivity sweep."
+                )
             notes.extend(bounds_notes)
         else:
             notes.append("Observed treatment/outcome vectors unavailable; skipped tiers 1-3.")
 
         parametric_rescue = None
-        if y is not None and t is not None:
+        if y is not None and t is not None and selected is None:
             monotone_rescue, monotone_notes = self._compute_monotone_rescue(
                 y=y,
                 t=t,
@@ -295,7 +333,7 @@ class CausalEngineSensitivityMixin:
                 parametric_rescue = monotone_rescue
 
         sensitivity_sweep = None
-        if y is not None and t is not None:
+        if y is not None and t is not None and selected is None:
             sensitivity_sweep, sensitivity_notes = self._compute_sensitivity_sweep(y=y, t=t)
             notes.extend(sensitivity_notes)
 
@@ -338,19 +376,24 @@ class CausalEngineSensitivityMixin:
                 "Suggested experiments remain Tier-4 guidance for resolving the hedge directly."
             )
         constructive_message = " ".join(part for part in constructive_parts if part)
-        bounds_bundle = (
-            bounds_bundle_from_partial_identification_result(
-                bounds_result,
-                rescue_actions=[item.description for item in suggestions if item.description],
-                warnings=list(notes),
-                metadata={
-                    "epistemic_tier": bounds_tier.value if bounds_tier is not None else None,
-                    "fallback_level": fallback_result.fallback_level,
-                },
+        rescue_actions = [item.description for item in suggestions if item.description]
+        metadata = {
+            "epistemic_tier": bounds_tier.value if bounds_tier is not None else None,
+            "fallback_level": fallback_result.fallback_level,
+        }
+        bounds_bundle = None
+        if selection_bounds is not None:
+            bounds_bundle = selection_bounds.model_copy(
+                update={
+                    "rescue_actions": rescue_actions,
+                    "warnings": [*selection_bounds.warnings, *notes],
+                    "metadata": {**selection_bounds.metadata, **metadata},
+                }
             )
-            if bounds_result is not None
-            else None
-        )
+        elif bounds_result is not None:
+            bounds_bundle = bounds_bundle_from_partial_identification_result(
+                bounds_result, rescue_actions=rescue_actions, warnings=notes, metadata=metadata
+            )
         updated = negative_cert.model_copy(
             update={
                 "partial_bounds": bounds_result,
@@ -374,18 +417,32 @@ class CausalEngineSensitivityMixin:
         *,
         y: np.ndarray,
         t: np.ndarray,
+        selected: np.ndarray | None,
+        graph: CausalGraphModel,
+        outcome: str | frozenset[str],
     ) -> tuple[BoundsBundle | None, list[str], dict[str, Any] | None]:
-        """Compute generic fallback bounds for non-hedge blockers when data permit it."""
+        """Compute population bounds using the canonical bounds engine."""
         from polisyos.foundry.methods.catalog.causal.bounds_engine import BoundsEngineMethod
 
-        try:
-            result = BoundsEngineMethod.pure_step(
-                {"outcome": y, "treatment": t},
-                {
-                    "run_intersection": True,
-                    "use_auto_bounds": True,
-                },
+        state = {"outcome": y, "treatment": t}
+        params: dict[str, Any] = {
+            "run_intersection": selected is None,
+            "use_auto_bounds": selected is None,
+        }
+        if selected is not None:
+            outcome_name = _singleton_query_name(outcome, "outcome")
+            support = (
+                _resolve_graph_outcome_support(graph, outcome=outcome_name)
+                if outcome_name is not None
+                else None
             )
+            if support is None:
+                return None, ["Incomplete outcomes require declared outcome support."], None
+            state["selected"] = selected
+            params.update(y_lower=support[0], y_upper=support[1])
+
+        try:
+            result = BoundsEngineMethod.pure_step(state, params)
             payload = result.get("bounds_report")
             if payload is None:
                 return None, ["Bounds engine returned no canonical bounds bundle."], None
@@ -394,6 +451,12 @@ class CausalEngineSensitivityMixin:
                 if isinstance(payload, BoundsBundle)
                 else BoundsBundle.model_validate(payload)
             )
+            if selected is not None and not bundle.has_population_interval():
+                return (
+                    None,
+                    ["Selection-aware population bounds unavailable.", *bundle.warnings],
+                    None,
+                )
             dual_certificate_payload = result.get("dual_certificate_payload")
             return (
                 bundle,
@@ -411,10 +474,10 @@ class CausalEngineSensitivityMixin:
         data_dict: dict[str, Any] | None,
         treatment: str | frozenset[str],
         outcome: str | frozenset[str],
-    ) -> tuple[np.ndarray | None, np.ndarray | None, list[str]]:
-        """Extract aligned treatment/outcome vectors for fallback analysis."""
+    ) -> tuple[np.ndarray | None, np.ndarray | None, np.ndarray | None, list[str]]:
+        """Extract aligned fallback vectors and carry any incomplete selection mask."""
         if not data_dict:
-            return None, None, []
+            return None, None, None, []
 
         treatment_name = (
             treatment if isinstance(treatment, str) else next(iter(sorted(treatment)), "treatment")
@@ -436,25 +499,47 @@ class CausalEngineSensitivityMixin:
         )
         y_raw = next((candidate for candidate in outcome_candidates if candidate is not None), None)
         if t_raw is None or y_raw is None:
-            return None, None, []
+            return None, None, None, []
 
+        selected_raw = data_dict.get("selected")
         try:
-            t = np.asarray(t_raw, dtype=float).ravel()
-            y = np.asarray(y_raw, dtype=float).ravel()
-        except Exception:
-            return None, None, ["Could not coerce treatment/outcome into numeric arrays."]
+            t = np.asarray(t_raw, dtype=float)
+            y = np.asarray(y_raw, dtype=float)
+            selected = np.asarray(selected_raw, dtype=float) if selected_raw is not None else None
+        except (TypeError, ValueError, OverflowError):
+            return None, None, None, ["Could not coerce fallback vectors into numeric arrays."]
 
-        if len(t) != len(y) or len(t) == 0:
-            return None, None, ["Treatment/outcome arrays were missing or misaligned."]
+        if selected is None:
+            y, t = y.ravel(), t.ravel()
+        elif y.ndim != 1 or selected.shape != y.shape or not np.isin(selected, (0, 1)).all():
+            return None, None, None, ["Expected a binary selection vector aligned with outcomes."]
 
-        finite_mask = np.isfinite(t) & np.isfinite(y)
-        if not np.all(finite_mask):
-            t = t[finite_mask]
-            y = y[finite_mask]
+        if t.shape != y.shape or not t.size:
+            return None, None, None, ["Treatment/outcome arrays were missing or misaligned."]
 
-        if len(t) == 0:
-            return None, None, ["No finite treatment/outcome pairs remained after filtering."]
-        return y, t, []
+        if selected is not None and np.any(selected == 0):
+            if (
+                _singleton_query_name(treatment, "treatment") is None
+                or _singleton_query_name(outcome, "outcome") is None
+            ):
+                return (
+                    None,
+                    None,
+                    None,
+                    ["Selection-aware fallback requires one treatment and one outcome."],
+                )
+            return y, t, selected, []
+
+        if not np.isfinite(t).all():
+            return None, None, None, ["Fallback requires finite treatment for every row."]
+        if not np.isfinite(y).all():
+            return (
+                None,
+                None,
+                None,
+                ["Nonfinite outcome values require a selection mask marking the missing rows."],
+            )
+        return y, t, None, []
 
     def _compute_hedge_bounds(
         self,

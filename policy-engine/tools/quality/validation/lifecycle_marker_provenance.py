@@ -15,6 +15,8 @@ from tools.quality.validation.lifecycle_audit_constants import (
     ScanExclusions,
 )
 
+_G3_ANALYTICS_SEARCH_SCHEMA = "policyos.policy_design_case.layer3_g3_analytics_search.v1"
+
 
 def _load_marker_scan_exclusions(
     repo_root: Path,
@@ -185,12 +187,63 @@ def _artifact_has_gy_provenance(
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError, UnicodeDecodeError):
             return False
+        if _is_g3_analytics_catalog(path, payload):
+            payload = _without_g3_catalog_schema_references(payload)
         return _contains_gy_provenance(payload, schema_prefixes=schema_prefixes)
     if suffix == ".md":
         return _markdown_has_gy_lifecycle_marker(path)
     if suffix == ".toml":
         return _toml_has_gy_lifecycle_marker(path)
     return False
+
+
+def _is_g3_analytics_catalog(path: Path, value: object) -> bool:
+    """Return whether the JSON is the registered G3 catalog artifact."""
+    return (
+        tuple(path.parts[-3:])
+        == ("architecture", "policy_design_case", "layer3_g3_ir_catalog_coverage.json")
+        and isinstance(value, dict)
+        and value.get("schema_version") == _G3_ANALYTICS_SEARCH_SCHEMA
+    )
+
+
+def _is_g3_catalog_row(value: object) -> bool:
+    """Recognize a catalog row whose schema version describes a registered entry."""
+    return (
+        isinstance(value, dict)
+        and isinstance(value.get("entry_id"), str)
+        and value["entry_id"].startswith("ir-analytics-catalog-entry:")
+        and isinstance(value.get("fqn"), str)
+        and bool(value["fqn"])
+        and isinstance(value.get("module"), str)
+        and bool(value["module"])
+    )
+
+
+def _without_g3_catalog_schema_references(value: dict[str, Any]) -> dict[str, Any]:
+    """Remove row-level schema references from a G3 inventory before marker discovery.
+
+    The catalog rows describe registered IR schemas, including GY schemas. Those
+    references do not change the G3 file's producer or lifecycle owner. Other
+    provenance fields in the file remain available to recursive marker discovery.
+    """
+    coverage = value.get("ir_catalog_coverage")
+    if not isinstance(coverage, dict):
+        return value
+    rows = coverage.get("catalog_rows")
+    if not isinstance(rows, list):
+        return value
+
+    filtered_coverage = dict(coverage)
+    filtered_coverage["catalog_rows"] = [
+        {key: item for key, item in row.items() if key != "schema_version"}
+        if _is_g3_catalog_row(row)
+        else row
+        for row in rows
+    ]
+    filtered = dict(value)
+    filtered["ir_catalog_coverage"] = filtered_coverage
+    return filtered
 
 
 def _contains_gy_provenance(

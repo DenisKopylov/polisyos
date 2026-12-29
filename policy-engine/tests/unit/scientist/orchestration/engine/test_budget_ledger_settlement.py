@@ -94,6 +94,27 @@ print(json.dumps(out))
 """
 
 
+def test_file_ledger_temp_write_uses_same_symlink_dotdot_directory_as_owner(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "target" / "nested"
+    target.mkdir(parents=True)
+    owner = tmp_path / "owner"
+    owner.mkdir()
+    (owner / "linked").symlink_to(target, target_is_directory=True)
+    ledger_path = owner / "linked" / ".." / "runs" / "llm-cost-ledger.json"
+
+    ledger = FileBudgetLedger(ledger_path)
+    initial_state = BudgetState()
+    assert ledger.load_or_bootstrap(initial_state) == initial_state
+
+    resolved_path = target.parent / "runs" / "llm-cost-ledger.json"
+    assert resolved_path.is_file()
+    assert ledger_path.read_bytes() == resolved_path.read_bytes()
+    assert not (owner / "runs" / "llm-cost-ledger.json").exists()
+    assert FileBudgetLedger(ledger_path).snapshot() == ledger.snapshot()
+
+
 def _command(path: Path, action: str, spec: dict[str, Any]) -> tuple[list[str], dict[str, str]]:
     source_root = Path(__file__).resolve().parents[5] / "src"
     return (

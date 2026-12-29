@@ -6,7 +6,7 @@ owner = "team-core"
 summary = "The Common lazy facade recognizes the existing text helper module while preserving the collapse_ws implementation and consumer function identity."
 evidence = [
   "src/polisyos/common/__init__.py",
-  "src/polisyos/common/text.py",
+  "src/polisyos/common/text/__init__.py",
   "src/polisyos/common/README.md",
   "tests/unit/common/test_package_rehome.py",
   "tests/unit/common/test_lex_text.py",

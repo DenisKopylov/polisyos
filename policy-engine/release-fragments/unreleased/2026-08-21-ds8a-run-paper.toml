@@ -8,7 +8,7 @@ evidence = [
   "docs/superpowers/journals/2026-08-21-ds8-case-evidence-workspace.md",
   "tests/unit/runtime/http/test_run_paper_api.py",
   "tests/unit/runtime/http/test_cycle_board_projection_service.py",
-  "tests/unit/runtime/http/test_runtime_openapi_hardening.py",
+  "tests/unit/runtime/http/test_runtime_api_contract_hardening.py",
   "schemas/runtime_api_v1.openapi.json",
 ]
 compatibility = "The additive run-paper operation and DTO family require regeneration of both generated TypeScript client families. Existing run and Cycle Board fields remain compatible."

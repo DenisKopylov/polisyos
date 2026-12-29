@@ -5,7 +5,7 @@ component = "platform"
 owner = "team-polisyos"
 summary = "Common bootstrap, security, and SLSA settings now share environment parsers owned by polisyos.common.config."
 evidence = [
-  "src/polisyos/common/config.py",
+  "src/polisyos/common/config/__init__.py",
   "src/polisyos/core/security/settings.py",
   "src/polisyos/core/security/slsa/config.py",
   "tests/unit/common/mirror_contracts/test_env_parsing.py",

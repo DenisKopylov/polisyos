@@ -6,7 +6,7 @@ owner = "team-polisyos"
 summary = "Expose the shared optional selected-artifact reader from the supported Common canonical-profile module while preserving the existing underscored compatibility import path."
 evidence = [
   "src/polisyos/common/canonical_profile.py",
-  "src/polisyos/common/_selected_artifact_intake.py",
+  "src/polisyos/common/_selected_artifact_intake/__init__.py",
   "src/polisyos/common/README.md",
   "tests/unit/common/test__selected_artifact_intake.py",
   "src/polisyos/ir/analytics/simulation_proof_bridge.py",

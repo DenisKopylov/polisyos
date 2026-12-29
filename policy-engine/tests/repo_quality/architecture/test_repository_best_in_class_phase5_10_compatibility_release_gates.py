@@ -1355,6 +1355,31 @@ def test_current_unreleased_public_api_review_findings_are_preserved(tmp_path: P
     )
 
 
+def test_unreleased_source_and_test_evidence_resolves() -> None:
+    """A package move must not leave the release evidence pointing to the old file."""
+    root = REPO_ROOT.resolve()
+    fragments = load_fragments(root / "release-fragments/unreleased")
+    assert fragments
+    missing: list[tuple[str, str]] = []
+    for fragment in fragments:
+        evidence = fragment["evidence"]
+        assert isinstance(evidence, list)
+        assert len(set(evidence)) == len(evidence), fragment["__path__"]
+        for item in evidence:
+            # A pytest node may point into a file. Some references name whole suites.
+            if not item.startswith(("tests/", "src/")):
+                continue
+            path, selector, _ = item.partition("::")
+            target = root / path
+            if (
+                target.resolve() != target
+                or not target.is_relative_to(root)
+                or not (target.is_file() or (not selector and target.is_dir()))
+            ):
+                missing.append((Path(str(fragment["__path__"])).name, item))
+    assert not missing, missing
+
+
 def test_current_unreleased_fragments_have_typed_metadata_and_resolved_docs(
     tmp_path: Path,
 ) -> None:

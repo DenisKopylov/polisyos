@@ -7,7 +7,7 @@ summary = "The generic Data Forge exceptions now belong to the existing kernel p
 evidence = [
   "tests/unit/data_forge/test_exception_ownership.py",
   "tests/unit/data_forge/legal_batch/test_lex_shared_contract_relocation.py",
-  "tests/unit/lex/mirror_contracts/test_api.py",
+  "tests/unit/lex/test_api_contract.py",
   "tests/unit/data_forge/kernel/test_artifacts.py",
 ]
 compatibility = "The supported polisyos.data_forge root exports and class names remain unchanged. The unlisted internal polisyos.data_forge.errors module is removed; source consumers must import generic errors from polisyos.data_forge or polisyos.data_forge.kernel and legal corpus errors from polisyos.data_forge.domains.legal.contracts. Historical pickle payloads refer to the old module global. No package-level compatibility promise is declared for this unlisted module; deployments persisting these payloads need a migration or compatibility decision. Runtime Lex error classes remain separate and unchanged."

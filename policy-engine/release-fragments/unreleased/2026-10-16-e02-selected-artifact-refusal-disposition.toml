@@ -6,7 +6,7 @@ owner = "team-polisyos"
 summary = "Malformed present selected artifacts remain typed refusals at affected proof, Phase 3, and selected-claims consumers; the tested whole-CAS outage is projected as a job-level dependency failure rather than selected-artifact absence. NL producer-selected artifact profiles remain variant-bound through citation, quality-report, and per-variant prompt-tool-ledger manifest lineage."
 evidence = [
   "src/polisyos/common/canonical_profile.py",
-  "src/polisyos/common/_selected_artifact_intake.py",
+  "src/polisyos/common/_selected_artifact_intake/__init__.py",
   "src/polisyos/ir/analytics/simulation_proof_bridge.py",
   "src/polisyos/scientist/policy_design/phase3.py",
   "src/polisyos/runtime/http/services/control/nl_pipeline.py",

@@ -5,7 +5,6 @@ component = "foundry"
 owner = "team-foundry"
 summary = "Mechanism runtime descriptors use the existing method-catalog owner and canonical MethodRegistry; all inventoried repository callers migrate and the unlisted private root module is removed."
 evidence = [
-  "src/polisyos/foundry/_registry.py",
   "src/polisyos/foundry/methods/catalog/mechanism/runtime_registry.py",
   "src/polisyos/foundry/extensions/registry.py",
   "tests/unit/foundry/methods/test_foundry_v2_unified_runtime.py",

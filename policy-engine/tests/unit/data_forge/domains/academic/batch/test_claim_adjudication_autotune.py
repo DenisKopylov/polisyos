@@ -288,17 +288,29 @@ def test_successful_claim_promotion_changes_runtime_selection(tmp_path) -> None:
     assert pointer.metadata["promoted_by_policy"] == claim_promotion_policy()
     assert "unit" not in pointer.metadata["promoted_by_policy"]
 
-    mismatch = registry.consider_promotion(
+    unit_mismatch = registry.consider_promotion(
         "claim_adjudication",
         candidate_ref,
         evaluation_ref,
         default_claim_adjudication_promotion_policy().model_copy(update={"unit": "ratio"}),
         suite_ref=suite_ref,
     )
-    # Catches a canonicalization change that accidentally makes explicit policy mismatches
-    # admissible after omitting null fields from the default policy.
+    assert unit_mismatch.promoted is False
+    assert unit_mismatch.reason == "metric_unit_mismatch"
+    assert registry.get("claim_adjudication") == pointer
+
+    mismatch = registry.consider_promotion(
+        "claim_adjudication",
+        candidate_ref,
+        evaluation_ref,
+        default_claim_adjudication_promotion_policy().model_copy(update={"min_improvement": 0.01}),
+        suite_ref=suite_ref,
+    )
+    # A changed threshold must be refused by the claim-specific policy check.
+    # The distinct default-policy projection test covers omitted optional fields.
     assert mismatch.promoted is False
     assert mismatch.reason == "claim_promotion_policy_mismatch"
+    assert registry.get("claim_adjudication") == pointer
     reloaded = loader.load()
     assert reloaded.prompt_variants == ["promoted-variant"]
 
@@ -552,9 +564,10 @@ def test_protected_evaluation_rejects_unbound_search_gp_input_edge(tmp_path) -> 
         guardrails={"primary_metric_available": True},
     )
 
+    before = {path.relative_to(store.root) for path in store.root.rglob("*") if path.is_file()}
     with pytest.raises(
         ValueError,
-        match="claim_adjudication_unbound_input_role:search_gp_fit_basis",
+        match="benchmark_evaluation_unbound_input_role:search_gp_fit_basis",
     ):
         persist_benchmark_evaluation(
             store,
@@ -565,3 +578,6 @@ def test_protected_evaluation_rejects_unbound_search_gp_input_edge(tmp_path) -> 
                 input_ref_from_artifact_ref(fit_basis_ref, role="search_gp_fit_basis"),
             ],
         )
+
+    after = {path.relative_to(store.root) for path in store.root.rglob("*") if path.is_file()}
+    assert after == before

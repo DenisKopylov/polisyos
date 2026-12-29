@@ -200,15 +200,23 @@ export function PolicyDiffView({ runAId, runBId }: PolicyDiffViewProps) {
             />
 
             <div className="grid gap-4 xl:grid-cols-2">
-              <OutcomeDelta
-                deltas={deltas}
-                activeMetricId={activeDelta?.metric_id}
-              />
+              {activeDelta ? (
+                <OutcomeDelta
+                  deltas={deltas}
+                  activeMetricId={activeDelta.metric_id}
+                />
+              ) : (
+                <p role="status">
+                  {t("pages.runs.policyDiff.selectedMetric")} —{" "}
+                  {t("common.unavailable")}.{" "}
+                  {t("pages.runs.policyDiff.rankedDeltasLabel")}.
+                </p>
+              )}
               <DistributionDelta deltas={deltas} />
-              <SubgroupDeltaMatrix deltas={deltas} />
+              <SubgroupDeltaMatrix />
               <IdentifiabilityTrajectory deltas={deltas} />
-              <GovernanceRadarDiff deltas={deltas} />
-              <BudgetFlowDiff deltas={deltas} />
+              <GovernanceRadarDiff deltas={activeDelta ? [activeDelta] : []} />
+              <BudgetFlowDiff />
               <ProvenanceDrift deltas={deltas} />
               <AssumptionDiff
                 frame={payload.comparison_frame}

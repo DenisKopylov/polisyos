@@ -462,6 +462,17 @@ class _DecisionLineageState(BaseModel):
     )
 
 
+class _SnapshotInvalidation(BaseModel):
+    """A continuing restriction on an immutable snapshot in this owner's index."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    event: DecisionDependencyEvent
+    generated_occurrence: bool = False
+    # Only the verified correction entry point may narrow to a selected view.
+    selected_input: InputRef | None = None
+
+
 class _DecisionDependencyIndex(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -469,6 +480,9 @@ class _DecisionDependencyIndex(BaseModel):
     dependency_kind: DecisionDependencyKind
     artifact_id: str | None = None
     packet_refs: list[str] = Field(default_factory=list)
+    invalidations: tuple[_SnapshotInvalidation, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
     lineage_keys: list[str] = Field(default_factory=list)
     updated_at: datetime = Field(default_factory=utc_now)
 
@@ -802,7 +816,7 @@ class _DecisionValidityStateStore:
     ) -> None:
         self._save_model(self._dependency_path(state.dependency_key, owner_scope), state)
 
-    def load_dedupe_event_id(self, dedupe_key: str) -> str | None:
+    def _dedupe_payload(self, dedupe_key: str) -> dict[str, Any] | None:
         path = self._dedupe_path(dedupe_key)
         if not path.exists():
             return None
@@ -810,10 +824,85 @@ class _DecisionValidityStateStore:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             raise RuntimeError("decision_validity_owner_state_corrupt") from exc
+        if not isinstance(payload, dict):
+            raise RuntimeError("decision_validity_owner_state_corrupt")
         value = payload.get("event_id")
         if not isinstance(value, str) or not value:
             raise RuntimeError("decision_validity_owner_state_corrupt")
-        return value
+        return payload
+
+    def load_dedupe_event_id(self, dedupe_key: str) -> str | None:
+        payload = self._dedupe_payload(dedupe_key)
+        return str(payload["event_id"]) if payload is not None else None
+
+    def _pending_snapshot_path(self, dedupe_key: str) -> Path:
+        path = self._dedupe_path(dedupe_key)
+        return path.parent / "pending_snapshots" / path.name
+
+    def list_pending_snapshots(self) -> tuple[_SnapshotInvalidation, ...]:
+        """Recover the whole dependency set while its individual indexes are being updated."""
+        folder = self._pending_snapshot_path("").parent
+        pending: list[_SnapshotInvalidation] = []
+        for path in sorted(folder.glob("*.json")):
+            item = self._load_model_strict(path, _SnapshotInvalidation)
+            if item is None:
+                # Completion writes every index before clearing the pending file.
+                continue
+            if path != self._pending_snapshot_path(item.event.dedupe_key):
+                raise RuntimeError("decision_validity_owner_state_corrupt")
+            pending.append(item)
+        return tuple(pending)
+
+    def snapshot_delivery(self, dedupe_key: str) -> _SnapshotInvalidation | None:
+        """Resolve the original intent before interpreting a retried request's fields."""
+        pending = self._load_model_strict(
+            self._pending_snapshot_path(dedupe_key), _SnapshotInvalidation
+        )
+        if pending is not None:
+            if pending.event.dedupe_key != dedupe_key:
+                raise RuntimeError("decision_validity_owner_state_corrupt")
+            return pending
+        payload = self._dedupe_payload(dedupe_key)
+        if payload is None or "snapshot_key" not in payload:
+            return None
+        key = payload["snapshot_key"]
+        if not isinstance(key, str) or _immutable_snapshot_id(key) is None:
+            raise RuntimeError("decision_validity_owner_state_corrupt")
+        row = self.load_dependency_index(key, owner_scope=self.artifact_owner_scope())
+        if row is not None:
+            for item in row.invalidations:
+                if (
+                    item.event.dedupe_key == dedupe_key
+                    and item.event.event_id == payload["event_id"]
+                    and key in item.event.dependency_keys
+                ):
+                    return item
+        raise RuntimeError("decision_validity_owner_state_corrupt")
+
+    def begin_snapshot_delivery(self, item: _SnapshotInvalidation) -> None:
+        """Bind every target before the first dependency or consumer changes."""
+        self._save_model(self._pending_snapshot_path(item.event.dedupe_key), item)
+
+    def finish_snapshot_delivery(self, item: _SnapshotInvalidation) -> None:
+        """Keep a pointer to the original event even for a delivery with no readers."""
+        event = item.event
+        key = next(key for key in event.dependency_keys if _immutable_snapshot_id(key) is not None)
+        self._write_bytes_atomic(
+            self._dedupe_path(event.dedupe_key),
+            json.dumps(
+                {"event_id": event.event_id, "snapshot_key": key},
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8"),
+        )
+        self.clear_pending_snapshot(event.dedupe_key)
+
+    def clear_pending_snapshot(self, dedupe_key: str) -> None:
+        """Retire a pending record only after the complete acknowledgement is durable."""
+        pending = self._pending_snapshot_path(dedupe_key)
+        if pending.exists():
+            pending.unlink()
+            self._fsync_directory(pending.parent)
 
     def save_dedupe_event_id(self, dedupe_key: str, event_id: str) -> None:
         path = self._dedupe_path(dedupe_key)
@@ -2571,10 +2660,22 @@ class DecisionValidityService:
                 "superseded_by_ref": None,
             }
         )
+        inherited = self._snapshot_invalidations(dependency_keys, selected_packet_ref)
+        if inherited and previous is not None:
+            # Never replay an active baseline over a restriction or a supersession.
+            return self._record_late_invalidations(packet_ref, previous, inherited)
+        sticky = _dedupe_trigger_records(
+            [trigger for event in inherited for trigger in _trigger_records_from_event(event)]
+        )
+        if inherited:
+            evaluation = _restrict_snapshot_evaluation(evaluation, sticky).model_copy(
+                update={"supersedes_decision_ref": None}
+            )
         self._persist_evaluation(
             packet_ref=packet_ref,
             evaluation=evaluation,
-            sticky_triggers=[],
+            sticky_triggers=sticky,
+            registration_events=tuple(inherited),
             monitoring_contract_ref=monitoring_contract_ref,
             packet_owner=packet_owner,
         )
@@ -2593,6 +2694,9 @@ class DecisionValidityService:
                 for dependency in section.dependencies
             ),
         )
+        if inherited:
+            # A late result remains readable, but cannot replace a newer head.
+            return evaluation
         packet_state = self._state.load_packet(packet_ref)
         if supersedes_ref and supersedes_ref != packet_ref and custody is not None:
             assignment_ref = envelope.custody_assignment_ref
@@ -3602,7 +3706,7 @@ class DecisionValidityService:
             if age <= timedelta(seconds=self._ttl):
                 loaded = self._load_evaluation(current_state.evaluation_ref)
                 if loaded is not None:
-                    return self._overlay_epoch_pending(loaded)
+                    return self._current_projection(loaded, current_state)
 
         payload = (
             packet_payload if packet_payload is not None else self._load_packet_payload(packet_ref)
@@ -3612,12 +3716,15 @@ class DecisionValidityService:
             packet_payload=payload,
             current_state=current_state,
         )
+        if current_state is None and self._snapshot_invalidations(evaluation.dependency_keys, None):
+            # A cold, unregistered read has no verified selected packet to project.
+            raise ValueError("decision_validity_snapshot_registration_required")
         self._persist_evaluation(
             packet_ref=packet_ref,
             evaluation=evaluation,
             sticky_triggers=list(current_state.sticky_triggers) if current_state else [],
         )
-        return self._overlay_epoch_pending(evaluation)
+        return self._current_projection(evaluation, current_state)
 
     def read_current_projection(self, packet_ref: str) -> DecisionValidityEvaluation:
         """Read current owner state plus a restart-safe pending-batch overlay."""
@@ -3737,7 +3844,7 @@ class DecisionValidityService:
             or evaluation.status != state.current_status
         ):
             return None
-        return self._overlay_epoch_pending(evaluation)
+        return self._current_projection(evaluation, state)
 
     def _read_exact_epoch_batch_evaluation(
         self,
@@ -4024,8 +4131,30 @@ class DecisionValidityService:
         if state is not None and state.evaluation_ref is not None:
             loaded = self._load_evaluation(state.evaluation_ref)
             if loaded is not None:
-                return self._overlay_epoch_pending(loaded)
+                return self._current_projection(loaded, state)
         return self.ensure_evaluation(packet_ref)
+
+    def _current_projection(
+        self,
+        evaluation: DecisionValidityEvaluation,
+        state: _DecisionPacketState | None,
+    ) -> DecisionValidityEvaluation:
+        """Hold current use during interrupted fan-out, leaving historical reads unchanged."""
+        if state is not None:
+            pending = self._snapshot_invalidations(
+                state.dependency_keys, state.owner.selected_packet_ref if state.owner else None
+            )
+            if pending:
+                completed = {row.triggered_by_event_id for row in state.transition_history}
+                missing = [
+                    trigger
+                    for event in pending
+                    if event.event_id not in completed
+                    for trigger in _trigger_records_from_event(event)
+                ]
+                if missing:
+                    evaluation = _restrict_snapshot_evaluation(evaluation, missing)
+        return self._overlay_epoch_pending(evaluation)
 
     def _overlay_epoch_pending(
         self,
@@ -4233,17 +4362,30 @@ class DecisionValidityService:
                 if str(exc) == "world_model_correction_dependent_consumer_unestablished":
                     raise
                 raise ValueError("world_model_correction_dependent_consumer_unestablished") from exc
+        snapshot, updates = self._plan_snapshot_invalidations(event, exact_snapshot_edge)
         return self._record_dependency_event_for_packets(
-            event=event,
+            event=snapshot.event if snapshot is not None else event,
             packet_refs=dependent_packet_refs,
+            updates=tuple(updates),
+            snapshot=snapshot,
         )
 
-    @_owner_transactional
     def record_dependency_event(
         self,
         *,
         event: DecisionDependencyEvent,
     ) -> list[DecisionValidityEvaluation]:
+        """Record an event with an established occurrence time."""
+        return self.record_dependency_delivery(event=event, generated_occurrence=False)[1]
+
+    @_owner_transactional
+    def record_dependency_delivery(
+        self,
+        *,
+        event: DecisionDependencyEvent,
+        generated_occurrence: bool,
+    ) -> tuple[DecisionDependencyEvent, list[DecisionValidityEvaluation]]:
+        """Return the admitted event and its projections, preserving the first delivery clock."""
         owner_rows = tuple(self._state.load_dependency(key) for key in event.dependency_keys)
         if any(
             row is not None and row.dependency_kind == DecisionDependencyKind.SEMANTIC_EPOCH
@@ -4258,7 +4400,13 @@ class DecisionValidityService:
                 for packet_ref in dependency.packet_refs
             )
         )
-        return self._record_dependency_event_for_packets(event=event, packet_refs=packet_refs)
+        snapshot, updates = self._plan_snapshot_invalidations(
+            event, None, generated_occurrence=generated_occurrence
+        )
+        admitted = snapshot.event if snapshot is not None else event
+        return admitted, self._record_dependency_event_for_packets(
+            event=admitted, packet_refs=packet_refs, updates=tuple(updates), snapshot=snapshot
+        )
 
     @_owner_transactional
     def apply_institutional_event_intake(
@@ -4509,11 +4657,164 @@ class DecisionValidityService:
             )
         return tuple(evaluations.values())
 
+    def _plan_snapshot_invalidations(
+        self,
+        event: DecisionDependencyEvent,
+        selected_input: InputRef | None,
+        *,
+        generated_occurrence: bool = False,
+    ) -> tuple[_SnapshotInvalidation | None, list[_DecisionDependencyIndex]]:
+        """Keep invalidations of immutable inputs even if the reader arrives later."""
+        previous = self._state.snapshot_delivery(event.dedupe_key)
+        if previous is not None:
+            # The HTTP adapter creates a delivery ID and a clock when none was supplied.
+            # Neither a changed status nor a removed key may sidestep this comparison.
+            transport = {"recorded_at", "event_id"}
+            if generated_occurrence:
+                transport.add("occurred_at")
+            if (
+                previous.generated_occurrence != generated_occurrence
+                or previous.selected_input != selected_input
+                or previous.event.model_dump(mode="json", exclude=transport)
+                != event.model_dump(mode="json", exclude=transport)
+            ):
+                raise ValueError("decision_validity_dependency_event_conflict")
+            event = previous.event
+        if (
+            event.trigger_type != DecisionTriggerType.DATA_INVALIDATION
+            or event.status != DecisionValidityStatus.STALE
+        ):
+            return None, []
+        scope = self._state.artifact_owner_scope()
+        prior_id = self._state.load_dedupe_event_id(event.dedupe_key)
+        updates: list[_DecisionDependencyIndex] = []
+        selected: _SnapshotInvalidation | None = None
+        for key in dict.fromkeys(event.dependency_keys):
+            artifact = _immutable_snapshot_id(key)
+            if artifact is None:
+                continue
+            selected = previous or _SnapshotInvalidation(
+                event=event,
+                selected_input=selected_input,
+                generated_occurrence=generated_occurrence,
+            )
+            row = self._state.load_dependency_index(key, owner_scope=scope)
+            if row is None:
+                row = _DecisionDependencyIndex(
+                    dependency_key=key,
+                    dependency_kind=DecisionDependencyKind.DATA_SNAPSHOT,
+                    artifact_id=artifact,
+                )
+            if (
+                row.dependency_kind != DecisionDependencyKind.DATA_SNAPSHOT
+                or row.artifact_id != artifact
+            ):
+                raise ValueError("decision_dependency_owner_identity_mismatch")
+            existing = next(
+                (
+                    item
+                    for item in row.invalidations
+                    if item.event.dedupe_key == event.dedupe_key
+                    or item.event.event_id == event.event_id
+                ),
+                None,
+            )
+            if existing is not None:
+                if existing != selected:
+                    raise ValueError("decision_validity_dependency_event_conflict")
+                continue
+            if prior_id is not None:
+                raise ValueError("decision_validity_snapshot_scope_not_established")
+            updates.append(
+                row.model_copy(
+                    update={
+                        "invalidations": (*row.invalidations, selected),
+                        "updated_at": utc_now(),
+                    }
+                )
+            )
+        return selected, updates
+
+    def _snapshot_invalidations(
+        self,
+        dependency_keys: list[str],
+        selected_packet_ref: ArtifactRef | None,
+    ) -> list[DecisionDependencyEvent]:
+        """Resolve existing restrictions before publishing the first evaluation."""
+        events: list[DecisionDependencyEvent] = []
+        pending: tuple[_SnapshotInvalidation, ...] | None = None
+        for key in dependency_keys:
+            artifact = _immutable_snapshot_id(key)
+            if artifact is None:
+                continue
+            if pending is None:
+                pending = self._state.list_pending_snapshots()
+            row = self._state.load_dependency_index(
+                key, owner_scope=self._state.artifact_owner_scope()
+            )
+            if (
+                row is not None
+                and row.invalidations
+                and (
+                    row.dependency_kind != DecisionDependencyKind.DATA_SNAPSHOT
+                    or row.artifact_id != artifact
+                )
+            ):
+                raise ValueError("decision_dependency_owner_identity_mismatch")
+            restrictions = [item for item in pending if key in item.event.dependency_keys]
+            if row is not None:
+                restrictions.extend(row.invalidations)
+            selected = None
+            if any(item.selected_input is not None for item in restrictions):
+                if selected_packet_ref is None:
+                    raise ValueError("decision_validity_snapshot_profile_not_established")
+                manifest = self._store.get_manifest(selected_packet_ref)
+                edges = [edge for edge in manifest.inputs if edge.role == "input.data_snapshot_ref"]
+                if (
+                    len(edges) != 1
+                    or str(edges[0].artifact_id) != artifact
+                    or edges[0].manifest_profile_sha256 is None
+                ):
+                    raise ValueError("decision_validity_snapshot_profile_not_established")
+                selected = edges[0]
+            for item in restrictions:
+                if (
+                    key not in item.event.dependency_keys
+                    or item.event.trigger_type != DecisionTriggerType.DATA_INVALIDATION
+                    or item.event.status != DecisionValidityStatus.STALE
+                    or (
+                        item.selected_input is not None
+                        and (
+                            str(item.selected_input.artifact_id) != artifact
+                            or item.selected_input.role != "input.data_snapshot_ref"
+                            or item.selected_input.manifest_profile_sha256 is None
+                        )
+                    )
+                ):
+                    raise ValueError("decision_validity_snapshot_scope_not_established")
+                if item.selected_input is None or selected == item.selected_input:
+                    events.append(item.event)
+        return _dedupe_events(events)
+
+    def _record_late_invalidations(
+        self,
+        packet_ref: str,
+        state: _DecisionPacketState,
+        events: list[DecisionDependencyEvent],
+    ) -> DecisionValidityEvaluation:
+        completed = {row.triggered_by_event_id for row in state.transition_history}
+        for event in events:
+            if event.event_id not in completed:
+                self._apply_event_to_packet(packet_ref=packet_ref, event=event)
+        return self.read_current_projection(packet_ref)
+
     def _record_dependency_event_for_packets(
         self,
         *,
         event: DecisionDependencyEvent,
         packet_refs: list[str],
+        updates: tuple[_DecisionDependencyIndex, ...] = (),
+        snapshot: _SnapshotInvalidation | None = None,
     ) -> list[DecisionValidityEvaluation]:
         completed: set[str] = set()
         for packet_ref in packet_refs:
@@ -4534,8 +4835,16 @@ class DecisionValidityService:
                 for transition in packet.transition_history
             ):
                 completed.add(packet_ref)
+        # Admit the immutable restriction only after checking every member.
+        # If an application stops here, a retry will resume its remaining packets.
         if self._state.load_dedupe_event_id(event.dedupe_key):
+            if snapshot is not None:
+                self._state.clear_pending_snapshot(event.dedupe_key)
             return [self.ensure_evaluation(packet_ref) for packet_ref in packet_refs]
+        if snapshot is not None:
+            self._state.begin_snapshot_delivery(snapshot)
+        for row in updates:
+            self._state.save_dependency(row, owner_scope=self._state.artifact_owner_scope())
 
         if event.trigger_type == DecisionTriggerType.CONTEXT_PROFILE_DRIFT:
             get_operational_monitor().record_alert(
@@ -4554,7 +4863,10 @@ class DecisionValidityService:
                 else self._apply_event_to_packet(packet_ref=packet_ref, event=event)
             )
             evaluations.append(evaluation)
-        self._state.save_dedupe_event_id(event.dedupe_key, event.event_id)
+        if snapshot is None:
+            self._state.save_dedupe_event_id(event.dedupe_key, event.event_id)
+        else:
+            self._state.finish_snapshot_delivery(snapshot)
         return evaluations
 
     @_owner_transactional
@@ -4903,6 +5215,7 @@ class DecisionValidityService:
         monitoring_contract_ref: str | None = None,
         hte_target: _CompletedHteTarget | None = None,
         packet_owner: _DecisionPacketOwner | None = None,
+        registration_events: tuple[DecisionDependencyEvent, ...] = (),
         custody_event: DecisionDependencyEvent | None = None,
     ) -> ArtifactRef:
         packet_artifact_id = ArtifactID.model_validate(packet_ref)
@@ -4929,6 +5242,23 @@ class DecisionValidityService:
         events = list(state.lifecycle_events) if state is not None else []
         transitions = list(state.transition_history) if state is not None else []
         last_transition_at = state.last_transition_at if state is not None else None
+        for event in registration_events:
+            events.append(event)
+            last_transition_at = evaluation.evaluated_at
+            transitions.append(
+                DecisionValidityTransition(
+                    transition_id=f"decision_transition_{uuid.uuid4().hex[:12]}",
+                    packet_ref=packet_ref,
+                    decision_lineage_key=evaluation.decision_lineage_key,
+                    previous_status=None,
+                    current_status=evaluation.status,
+                    reason=event.reason,
+                    occurred_at=last_transition_at,
+                    triggered_by_event_id=event.event_id,
+                    evaluation_ref=str(evaluation_ref.artifact_id),
+                    review_required=evaluation.review_required,
+                )
+            )
         if custody_event is not None:
             assert state is not None
             events = _dedupe_events([*events, custody_event])
@@ -5640,6 +5970,36 @@ def _load_baseline(packet_payload: dict[str, Any]) -> DecisionValidityEvaluation
         return DecisionValidityEvaluation.model_validate(value)
     except _DECISION_VALIDITY_MODEL_ERRORS:
         return None
+
+
+def _immutable_snapshot_id(key: str) -> str | None:
+    """Restrict continuing invalidation to an exact content-addressed snapshot."""
+    if not key.startswith("data_snapshot:sha256:"):
+        return None
+    artifact = key.removeprefix("data_snapshot:")
+    try:
+        parsed = ArtifactID.model_validate(artifact)
+    except ValueError:
+        return None
+    return artifact if str(parsed) == artifact else None
+
+
+def _restrict_snapshot_evaluation(
+    evaluation: DecisionValidityEvaluation,
+    sticky: list[DecisionTriggerRecord],
+) -> DecisionValidityEvaluation:
+    status = evaluation.status
+    for trigger in sticky:
+        status = _max_status(status, trigger.status)
+    return evaluation.model_copy(
+        update={
+            "status": status,
+            "review_required": evaluation.review_required or _is_review_required_status(status),
+            "recommended_action": _recommended_action(status),
+            "triggers": _dedupe_trigger_records([*evaluation.triggers, *sticky]),
+            "reasons": _dedupe_strings([*evaluation.reasons, *(item.reason for item in sticky)]),
+        }
+    )
 
 
 def _dedupe_strings(values: list[str]) -> list[str]:

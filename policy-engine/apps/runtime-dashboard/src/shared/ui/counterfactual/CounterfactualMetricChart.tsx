@@ -9,6 +9,7 @@ import { cn } from "@/shared/lib/utils";
 import {
   finiteInterval,
   finitePoint,
+  formatQuantityValue,
   type QuantityFormatOptions,
 } from "@/shared/ui/quantity/quantity-format";
 import { Quantity } from "@/shared/ui/quantity/Quantity";
@@ -114,13 +115,13 @@ function MetricChartRow({
   renderInterval: (interval: string) => string;
 }) {
   const point = finitePoint(row.quantity.point) ? row.quantity.point : null;
-  const width =
-    point === null
-      ? null
-      : Math.max(2, Math.min(100, (Math.abs(point) / domain) * 100));
+  const width = point === null ? null : (Math.abs(point) / domain) * 50;
   const interval = finiteInterval(row.quantity.uncertainty?.ci_95);
+  const endpoint = (value: number) =>
+    formatQuantityValue({ ...row.quantity, point: value }, { format, locale })
+      .value;
   const intervalLabel = interval
-    ? `${interval[0].toLocaleString(locale)}-${interval[1].toLocaleString(locale)}`
+    ? `${endpoint(interval[0])}-${endpoint(interval[1])}`
     : null;
 
   return (
@@ -131,15 +132,20 @@ function MetricChartRow({
       <span className="text-muted font-semibold">{label}</span>
       <div className="bg-muted/30 relative h-2 overflow-hidden rounded-full">
         <span
-          className={cn(
-            "absolute inset-y-0 left-0 rounded-full",
-            row.className,
-          )}
+          aria-hidden="true"
+          className="bg-muted absolute inset-y-0 left-1/2 w-px"
+        />
+        <span
+          className={cn("absolute inset-y-0 rounded-full", row.className)}
           data-counterfactual-value-state={
             width === null ? "unknown" : "scalar"
           }
           data-testid={`counterfactual-bar-${row.key}`}
-          style={width === null ? undefined : { width: `${width}%` }}
+          style={
+            width === null || point === null
+              ? undefined
+              : { width: `${width}%`, [point < 0 ? "right" : "left"]: "50%" }
+          }
         />
       </div>
       <span data-testid={`counterfactual-value-${row.key}`}>
@@ -171,5 +177,5 @@ function resolveDomain(quantities: QuantityValueOutput[]) {
     }
     return values;
   });
-  return Math.max(1, ...candidates);
+  return Math.max(0, ...candidates) || 1;
 }

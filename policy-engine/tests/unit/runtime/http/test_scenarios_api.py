@@ -4,7 +4,11 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from _helpers.runtime_http import build_runtime_api_env
+from _helpers.runtime_http import (
+    build_runtime_api_env,
+    build_runtime_api_env_from_fixture_seed,
+    close_runtime_api_env,
+)
 
 from polisyos.core.artifacts import ensure_ir_artifact_store as _ensure_ir_artifact_store
 from polisyos.core.artifacts.store import FileSystemCAS
@@ -333,6 +337,67 @@ def test_create_scenario_draft_is_fetchable(runtime_api_env) -> None:
     fetched = client.get("/api/v1/scenarios/scn_operator_fixture")
     assert fetched.status_code == 200
     assert fetched.json()["scenario"]["policy_question"] == "What if policy cost is capped?"
+    # Saved input, including a no-op, is not a model result. Even a new draft
+    # shadowing the already viewed generated preview must not inherit its values.
+    path = f"/api/v1/runs/{run_id}"
+    preview = client.get(f"{path}/scenarios").json()["scenarios"][0]
+    assert preview["lifecycle_status"] == "generated"
+    assert client.get(f"{path}/metrics", params={"scenario_id": preview["id"]}).json()["metrics"]
+    for index, factor in enumerate((0.9, 1.0, 1.1)):
+        scenario_id = preview["id"] if index == 2 else f"scn_alternative_{index}"
+        value = {**quantity, "point": round(quantity["point"] * factor, 6)}
+        intervention = {**body["interventions"][0], "value": value}
+        created = client.post(
+            f"{path}/scenarios", json={**body, "id": scenario_id, "interventions": [intervention]}
+        )
+        assert created.status_code == 200, created.text
+        metrics = client.get(f"{path}/metrics", params={"scenario_id": scenario_id})
+        assert metrics.status_code == 200, metrics.text
+        result = metrics.json()
+        assert result["scenario"] == created.json()["scenario"]
+        assert result["scenario"]["interventions"][0]["value"] == value
+        assert result["metrics"] == {}
+        caps = client.get(f"/api/v1/scenarios/{scenario_id}/capabilities")
+        assert caps.status_code == 200
+        surfaces = caps.json()["capabilities"]
+        assert {item["surface"] for item in surfaces if item["supported"]} == {"lineage", "whatif"}
+        for item in surfaces:
+            if item["surface"] in {"charts", "quantities", "run_metrics"}:
+                assert item["reason_code"] == "scenario_execution_not_established"
+                assert item["supported_modes"] == []
+
+    model = client.get(
+        f"/api/v1/lineage/{result['scenario']['model_lineage']['id']}",
+        params={"scenario_id": preview["id"]},
+    )
+    assert model.status_code == 200, model.text
+    assert model.json()["lineage"]["status"] == "pending"
+    for kind in ("projection", "delta", "result"):
+        lineage_id = f"scenario:{preview['id']}:{kind}"
+        url = f"/api/v1/lineage/{lineage_id}"
+        graph = client.get(url, params={"scenario_id": preview["id"]})
+        assert graph.status_code == 200, graph.text
+        assert graph.json()["lineage"]["status"] == "untraced"
+        for fmt in ("openlineage", "prov"):
+            export = client.get(f"{url}/export/{fmt}")
+            assert export.status_code == 400, export.text
+            assert export.json()["code"] == "unsupported_lineage_export"
+
+
+def test_unknown_scenario_cannot_borrow_the_generated_preview(runtime_api_env) -> None:
+    client = runtime_api_env["client"]
+    path = f"/api/v1/runs/{runtime_api_env['core_run_id']}"
+    unknown = "scn_unsaved_alternative"
+    response = client.get(f"{path}/metrics", params={"scenario_id": unknown})
+    assert response.status_code == 404
+    assert response.json()["code"] == "scenario_not_found"
+    listed = client.get(f"{path}/scenarios").json()["scenarios"]
+    assert unknown not in {item["id"] for item in listed}
+    preview = client.get(f"{path}/metrics", params={"scenario_id": listed[0]["id"]})
+    assert preview.status_code == 200
+    assert (
+        preview.json()["metrics"]["policy_cost"]["counterfactual"]["lineage"]["status"] == "pending"
+    )
 
 
 def test_created_scenario_survives_fresh_runtime_context(tmp_path) -> None:
@@ -380,8 +445,15 @@ def test_created_scenario_survives_fresh_runtime_context(tmp_path) -> None:
     assert scenario["manifest_hash"].startswith("sha256:")
     assert scenario["revision"] == 1
 
-    second_env = build_runtime_api_env(tmp_path)
+    close_runtime_api_env(first_env)
+    second_env = build_runtime_api_env_from_fixture_seed(first_env)
     second_client = second_env["client"]
+    reopened = second_client.get(
+        f"/api/v1/runs/{run_id}/metrics", params={"scenario_id": scenario["id"]}
+    )
+    assert reopened.status_code == 200
+    assert reopened.json()["scenario"] == scenario
+    assert reopened.json()["metrics"] == {}
     fetched = second_client.get("/api/v1/scenarios/scn_durable_fixture")
 
     assert fetched.status_code == 200

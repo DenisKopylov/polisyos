@@ -277,6 +277,7 @@ export function acquisitionGrowthQueryOptions(
 export function acquisitionRoutesQueryOptions(
   runId: string,
   client: AcquisitionRoutesClient = runtimeAcquisitionRoutesClient,
+  authorityScopeKey?: string,
 ) {
   return {
     queryFn: async () =>
@@ -284,7 +285,7 @@ export function acquisitionRoutesQueryOptions(
         runId,
         await client.listAcquisitionRoutes(runId),
       ),
-    queryKey: queryKeys.runAcquisitionRoutes(runId),
+    queryKey: queryKeys.runAcquisitionRoutes(runId, authorityScopeKey),
   };
 }
 
@@ -292,6 +293,7 @@ export function acquisitionRouteQueryOptions(
   runId: string,
   routeId: string,
   client: AcquisitionRoutesClient = runtimeAcquisitionRoutesClient,
+  authorityScopeKey?: string,
 ) {
   return {
     queryFn: async () =>
@@ -300,7 +302,7 @@ export function acquisitionRouteQueryOptions(
         routeId,
         await client.getAcquisitionRoute(runId, routeId),
       ),
-    queryKey: queryKeys.runAcquisitionRoute(runId, routeId),
+    queryKey: queryKeys.runAcquisitionRoute(runId, routeId, authorityScopeKey),
   };
 }
 
@@ -322,10 +324,11 @@ export function useAcquisitionGrowth(
 export function useAcquisitionRoutes(
   runId: string,
   client: AcquisitionRoutesClient = runtimeAcquisitionRoutesClient,
+  authorityScopeKey?: string,
 ) {
   return useGovernedQuery(
     governedQueryOptions(
-      acquisitionRoutesQueryOptions(runId, client),
+      acquisitionRoutesQueryOptions(runId, client, authorityScopeKey),
       acquisitionAuthorityQueryPolicy(),
     ),
   );
@@ -335,10 +338,11 @@ export function useAcquisitionRoute(
   runId: string,
   routeId: string,
   client: AcquisitionRoutesClient = runtimeAcquisitionRoutesClient,
+  authorityScopeKey?: string,
 ) {
   return useGovernedQuery(
     governedQueryOptions(
-      acquisitionRouteQueryOptions(runId, routeId, client),
+      acquisitionRouteQueryOptions(runId, routeId, client, authorityScopeKey),
       acquisitionAuthorityQueryPolicy(),
     ),
   );

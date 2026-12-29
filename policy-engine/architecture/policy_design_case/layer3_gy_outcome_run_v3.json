@@ -1,39 +1,39 @@
 {
   "artifacts_index": {
     "authority_derivation_trace_refs": [],
-    "outcome_replay_proof_ref": "sha256:80024bd8bae0f85759e8f8c29dd6ebe2129ad0044090f6bdf4a14541dbdb2b53",
+    "outcome_replay_proof_ref": "sha256:f9bee633015926d2ae298e764ede221f54934826591dc0418e1e86b06ace895c",
     "output_artifact_payload_refs": [
-      "sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858"
+      "sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3"
     ],
     "output_cas_manifest_profiles": [],
-    "production_loop_run_proof_ref": "sha256:7ef0da13466d5432aa5c277f00b8372457105c77950c69329d87e06757d98e98",
-    "search_exit_contract_ref": "sha256:aaa3986b33016f2bad95bfcf86ac153811c77039b46db936349cf895efbcf9c8",
-    "search_ledger_ref": "sha256:9d4759221c07186b84e0306e7c9bf437f4674050d25146470e8b886190542e03"
+    "production_loop_run_proof_ref": "sha256:4586905609b09afd8ca5fc2fb5ac0fae0c3fa00f3a256e8d4fb545699c52691c",
+    "search_exit_contract_ref": "sha256:a8edf96c012cc2ffb864948f9e8a229f31a4ab78a806c5d409e1ff380f1cc115",
+    "search_ledger_ref": "sha256:ea48820aef3202e814966e18ef81f010ab3c9f2d8c8e4fd1d8e0524c934acf80"
   },
   "cas_resolution_checks": [
     {
-      "artifact_ref": "sha256:aaa3986b33016f2bad95bfcf86ac153811c77039b46db936349cf895efbcf9c8",
-      "payload_sha256": "sha256:aaa3986b33016f2bad95bfcf86ac153811c77039b46db936349cf895efbcf9c8",
+      "artifact_ref": "sha256:a8edf96c012cc2ffb864948f9e8a229f31a4ab78a806c5d409e1ff380f1cc115",
+      "payload_sha256": "sha256:a8edf96c012cc2ffb864948f9e8a229f31a4ab78a806c5d409e1ff380f1cc115",
       "resolved": true
     },
     {
-      "artifact_ref": "sha256:9d4759221c07186b84e0306e7c9bf437f4674050d25146470e8b886190542e03",
-      "payload_sha256": "sha256:9d4759221c07186b84e0306e7c9bf437f4674050d25146470e8b886190542e03",
+      "artifact_ref": "sha256:ea48820aef3202e814966e18ef81f010ab3c9f2d8c8e4fd1d8e0524c934acf80",
+      "payload_sha256": "sha256:ea48820aef3202e814966e18ef81f010ab3c9f2d8c8e4fd1d8e0524c934acf80",
       "resolved": true
     },
     {
-      "artifact_ref": "sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858",
-      "payload_sha256": "sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858",
+      "artifact_ref": "sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3",
+      "payload_sha256": "sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3",
       "resolved": true
     },
     {
-      "artifact_ref": "sha256:80024bd8bae0f85759e8f8c29dd6ebe2129ad0044090f6bdf4a14541dbdb2b53",
-      "payload_sha256": "sha256:80024bd8bae0f85759e8f8c29dd6ebe2129ad0044090f6bdf4a14541dbdb2b53",
+      "artifact_ref": "sha256:f9bee633015926d2ae298e764ede221f54934826591dc0418e1e86b06ace895c",
+      "payload_sha256": "sha256:f9bee633015926d2ae298e764ede221f54934826591dc0418e1e86b06ace895c",
       "resolved": true
     },
     {
-      "artifact_ref": "sha256:7ef0da13466d5432aa5c277f00b8372457105c77950c69329d87e06757d98e98",
-      "payload_sha256": "sha256:7ef0da13466d5432aa5c277f00b8372457105c77950c69329d87e06757d98e98",
+      "artifact_ref": "sha256:4586905609b09afd8ca5fc2fb5ac0fae0c3fa00f3a256e8d4fb545699c52691c",
+      "payload_sha256": "sha256:4586905609b09afd8ca5fc2fb5ac0fae0c3fa00f3a256e8d4fb545699c52691c",
       "resolved": true
     }
   ],
@@ -46,13 +46,13 @@
     "case_id": "ua-msme-affordable-loans-2022",
     "complete_gx_artifact_denominator": 316,
     "complete_gx_python_denominator": 2354,
-    "complete_input_basis_sha256": "sha256:cddab98d8333a2cd43569529efe58047511e240864b0ce3ecaf772e86dd52c54",
+    "complete_input_basis_sha256": "sha256:abb6e9cd15f230c0ecbb3188ee076f91d05c65d74d50b176a29d8c85fd0bf83f",
     "family_owner_sha256": "sha256:7fd4db0f85d8b79169cb370792cbb0418545c14c1cc8cd1f52d4a54862443fc2",
     "finding_identities": [],
     "input_artifact_hashes": {
       "architecture/policy_design_case/layer3_gy_graded_outcome_routing_report_v2.json": "sha256:fe73d3a87656c6cdf511d4dae3961c638d8b7b7194b20b6c23cbda3cfcfd2f29",
-      "architecture/policy_design_case/layer3_gy_outcome_replay_proof_v2.json": "sha256:c30c057a08793701c741df58394541a93bc0ba1809e2d4d6f2cbf2ba4d53b5d5",
-      "architecture/policy_design_case/layer3_gy_outcome_run_v3.json": "sha256:12e9c8d8494b490fe4b211dd106adb275d3471056deba78a3f80b55c512deb31",
+      "architecture/policy_design_case/layer3_gy_outcome_replay_proof_v2.json": "sha256:527887b0b499c8a2a918c29344b88ca07ba81f882a4e4e008b7e8c3f0ebc9a27",
+      "architecture/policy_design_case/layer3_gy_outcome_run_v3.json": "sha256:2a193fe5a12038439727b96512a36d1ec1df7d014ccbc506ac387b35cd49b2ec",
       "architecture/policy_design_case/layer3_gy_production_loop_run_proofs.json": "sha256:3fe92ab7a25176620622e94ccb5ddf8ef71583af452b56b0fa0b638e21d106a5"
     },
     "input_projection_rule": "gy_outcome_v3_excludes_only_gx_validator_status_and_gx_validation_envelope",
@@ -64,7 +64,7 @@
     "strangle_receipt": {
       "actual_execution_ref": {
         "claim": "Actual complete GX execution; current outcome admission independently requires pass.",
-        "input_basis_sha256": "sha256:cddab98d8333a2cd43569529efe58047511e240864b0ce3ecaf772e86dd52c54",
+        "input_basis_sha256": "sha256:abb6e9cd15f230c0ecbb3188ee076f91d05c65d74d50b176a29d8c85fd0bf83f",
         "report_sha256": "sha256:659a6c1be1d6238b6fe46d66e3e2878ec4517800c1a8e05fd1110c71d6c67698",
         "status": "pass"
       },
@@ -73,7 +73,7 @@
           "ast": 222,
           "tokenize": 222
         },
-        "source_basis_hash": "sha256:dabf1c4d6956a166b8e3179db1c137b8cd3fdea606162c49365ce5e5343d416d",
+        "source_basis_hash": "sha256:cd0b403a7d820b4458bb13ca3ba446554b0fdf0195147c953a165b47ad6efc7f",
         "source_changed": [],
         "source_denominator": {
           "file_type": "all current .py",
@@ -7397,8 +7397,8 @@
       "schema_version": "policyos.layer3.gy.post_output_gx_strangle.v1",
       "successor_strangles": [
         {
-          "admission_ref": "sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858",
-          "caller_basis_ref": "sha256:dabf1c4d6956a166b8e3179db1c137b8cd3fdea606162c49365ce5e5343d416d",
+          "admission_ref": "sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3",
+          "caller_basis_ref": "sha256:cd0b403a7d820b4458bb13ca3ba446554b0fdf0195147c953a165b47ad6efc7f",
           "default_after": "original_pinned_demand_to_actual_source_attempts_and_S1_before_terminal",
           "default_before": "production_catalog_with_fixture_demand_and_benchmark_path",
           "disposition": "fenced_default_flipped",
@@ -7423,7 +7423,7 @@
             "tests/unit/runtime/quality/workspace/test_production_case_admission.py::test_production_p28_witness_rejects_retained_decisions_without_actual_s1"
           ],
           "witness_ref": "architecture/policy_design_case/layer3_gy_outcome_run_v3.json#/production_default_witness",
-          "witness_sha256": "sha256:9d8cb07aa070cd649b80fc2ff3af8e1aeb7cbbae2e5677d0f39ff050c1ad5202"
+          "witness_sha256": "sha256:5f6545a2910010662efc00a86074cea728c9a97fd93c0b05d410bea82ca643f9"
         }
       ],
       "verified_by": [
@@ -7447,8 +7447,8 @@
     "readback": {
       "method": "GET",
       "observed_output_cas_manifest_profiles": [],
-      "observed_search_exit_contract_hash": "sha256:36b415b44123e9f354d71ac54bf3dcb774f6322ef28833fd13a2d5efac4300d1",
-      "observed_search_exit_contract_ref": "sha256:aaa3986b33016f2bad95bfcf86ac153811c77039b46db936349cf895efbcf9c8",
+      "observed_search_exit_contract_hash": "sha256:6d1013a5ce87a6826c6e9719ac2b8833b531e79bf161a080c46f09c6dda05176",
+      "observed_search_exit_contract_ref": "sha256:a8edf96c012cc2ffb864948f9e8a229f31a4ab78a806c5d409e1ff380f1cc115",
       "observed_state": "completed",
       "status_code": 200,
       "surface": "/api/v1/control/jobs/15f921e865e25be284387ea24bae90c3"
@@ -7506,17 +7506,17 @@
       "missing_data": [],
       "unmet_required_ports": [
         {
-          "attempt_receipt_ref": "sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858",
+          "attempt_receipt_ref": "sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3",
           "construct_ref": "credit_access",
           "reason": "original_construct_evidence_admission_owner_missing"
         },
         {
-          "attempt_receipt_ref": "sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858",
+          "attempt_receipt_ref": "sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3",
           "construct_ref": "firm_survival",
           "reason": "original_construct_evidence_admission_owner_missing"
         },
         {
-          "attempt_receipt_ref": "sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858",
+          "attempt_receipt_ref": "sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3",
           "construct_ref": "credit_program_enrollment",
           "reason": "original_construct_evidence_admission_owner_missing"
         }
@@ -7529,8 +7529,8 @@
     "sha256:5b472e7ad8839c7d822bd62c403109d2ca799b4a468d8cae03490732e73b7728": "sha256:5b472e7ad8839c7d822bd62c403109d2ca799b4a468d8cae03490732e73b7728",
     "sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab": "sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab"
   },
-  "outcome_replay_proof_ref": "sha256:80024bd8bae0f85759e8f8c29dd6ebe2129ad0044090f6bdf4a14541dbdb2b53",
-  "output_hash": "sha256:36b415b44123e9f354d71ac54bf3dcb774f6322ef28833fd13a2d5efac4300d1",
+  "outcome_replay_proof_ref": "sha256:f9bee633015926d2ae298e764ede221f54934826591dc0418e1e86b06ace895c",
+  "output_hash": "sha256:6d1013a5ce87a6826c6e9719ac2b8833b531e79bf161a080c46f09c6dda05176",
   "owner": "team-runtime-quality",
   "producer_roots": [
     {
@@ -7544,14 +7544,14 @@
   ],
   "production_case_outcome": {
     "case_id": "ua-msme-affordable-loans-2022",
-    "final_run_hash": "sha256:36b415b44123e9f354d71ac54bf3dcb774f6322ef28833fd13a2d5efac4300d1",
+    "final_run_hash": "sha256:6d1013a5ce87a6826c6e9719ac2b8833b531e79bf161a080c46f09c6dda05176",
     "input_artifact_ref": "sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab",
     "outcome_kind": "a_spec_gap",
     "status": "refused",
     "useful_design_credit": false
   },
   "production_default_witness": {
-    "admission_ref": "sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858",
+    "admission_ref": "sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3",
     "claim_ids": [
       "credit_access",
       "firm_survival",
@@ -7639,13 +7639,13 @@
     "legacy_path_disposition": "routed_to_workspace_loop",
     "output_cas_manifest_profiles": [],
     "output_cas_refs": [
-      "sha256:aaa3986b33016f2bad95bfcf86ac153811c77039b46db936349cf895efbcf9c8",
-      "sha256:9d4759221c07186b84e0306e7c9bf437f4674050d25146470e8b886190542e03",
-      "sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858",
-      "sha256:80024bd8bae0f85759e8f8c29dd6ebe2129ad0044090f6bdf4a14541dbdb2b53"
+      "sha256:a8edf96c012cc2ffb864948f9e8a229f31a4ab78a806c5d409e1ff380f1cc115",
+      "sha256:ea48820aef3202e814966e18ef81f010ab3c9f2d8c8e4fd1d8e0524c934acf80",
+      "sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3",
+      "sha256:f9bee633015926d2ae298e764ede221f54934826591dc0418e1e86b06ace895c"
     ],
-    "output_replay_proof_ref": "sha256:80024bd8bae0f85759e8f8c29dd6ebe2129ad0044090f6bdf4a14541dbdb2b53",
-    "output_search_exit_contract_ref": "sha256:aaa3986b33016f2bad95bfcf86ac153811c77039b46db936349cf895efbcf9c8",
+    "output_replay_proof_ref": "sha256:f9bee633015926d2ae298e764ede221f54934826591dc0418e1e86b06ace895c",
+    "output_search_exit_contract_ref": "sha256:a8edf96c012cc2ffb864948f9e8a229f31a4ab78a806c5d409e1ff380f1cc115",
     "run_id": "run-gy-loop-proof-ua_msme_credit_worldbank_measurement",
     "schema_version": "policyos.policy_design_case.layer3_gy_loop.v2",
     "surface_readbacks": [
@@ -7655,7 +7655,7 @@
         "observed_authority_path": "workspace_loop",
         "observed_authority_result": "repair_required",
         "observed_job_state": "completed",
-        "observed_search_exit_contract_ref": "sha256:aaa3986b33016f2bad95bfcf86ac153811c77039b46db936349cf895efbcf9c8",
+        "observed_search_exit_contract_ref": "sha256:a8edf96c012cc2ffb864948f9e8a229f31a4ab78a806c5d409e1ff380f1cc115",
         "observed_terminal_kind": "a_spec_gap",
         "read_method": "ControlPlaneStore.current_execution_completed_job_record",
         "requested_endpoint": "/api/v1/control/runs",
@@ -7672,21 +7672,11 @@
     "worker_lease_id": "control-worker-gy-loop-proof-production-ua-msme-credit-worldbank-measurement",
     "workspace_loop_invocation_id": "workspace-loop-cb3d8b6919f35a73"
   },
-  "production_loop_run_proof_ref": "sha256:7ef0da13466d5432aa5c277f00b8372457105c77950c69329d87e06757d98e98",
+  "production_loop_run_proof_ref": "sha256:4586905609b09afd8ca5fc2fb5ac0fae0c3fa00f3a256e8d4fb545699c52691c",
   "proof_source": "production_http_route_recomputed",
   "recorded_production_evidence": {
     "additional_payloads": {
-      "sha256:5b472e7ad8839c7d822bd62c403109d2ca799b4a468d8cae03490732e73b7728": {
-        "data_ref": {
-          "artifact_id": "sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab",
-          "kind": "gy.loop.proof.root",
-          "manifest_profile_sha256": "sha256:ece6dbdd831629e161b60609461b8013cb8a4621de57b14eda102c37cf8ba206",
-          "media_type": "application/json"
-        },
-        "notes": [],
-        "stats": {}
-      },
-      "sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858": {
+      "sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3": {
         "catalog_sources": [
           {
             "byte_size": 1320693760,
@@ -7696,7 +7686,7 @@
           null,
           null
         ],
-        "checked_at": "2026-12-29T15:55:37.077967Z",
+        "checked_at": "2026-12-29T19:27:20.661480Z",
         "custody_scope": "catalog_attempt_and_graded_refusal_recomputation_only",
         "graded_decisions": [
           {
@@ -7850,7 +7840,7 @@
             "rule_version_ref": "policyos.runtime.layer2.graded_outcome.v1",
             "schema_version": "policyos.runtime.layer2.graded_outcome.v1",
             "source_authority": "deterministic_producer",
-            "ttl_expires_at": "2026-12-29T15:55:37.077967Z"
+            "ttl_expires_at": "2026-12-29T19:27:20.661480Z"
           },
           {
             "authority_level": "governed",
@@ -7872,7 +7862,7 @@
             "rule_version_ref": "policyos.runtime.layer2.graded_outcome.v1",
             "schema_version": "policyos.runtime.layer2.graded_outcome.v1",
             "source_authority": "deterministic_producer",
-            "ttl_expires_at": "2026-12-29T15:55:37.077967Z"
+            "ttl_expires_at": "2026-12-29T19:27:20.661480Z"
           },
           {
             "authority_level": "governed",
@@ -7894,7 +7884,7 @@
             "rule_version_ref": "policyos.runtime.layer2.graded_outcome.v1",
             "schema_version": "policyos.runtime.layer2.graded_outcome.v1",
             "source_authority": "deterministic_producer",
-            "ttl_expires_at": "2026-12-29T15:55:37.077967Z"
+            "ttl_expires_at": "2026-12-29T19:27:20.661480Z"
           }
         ],
         "metric_population_basis": {
@@ -27858,9 +27848,19 @@
         "source_read_error": null,
         "substantive_source_support": "not_established",
         "transport_occurrence": "not_attempted"
+      },
+      "sha256:5b472e7ad8839c7d822bd62c403109d2ca799b4a468d8cae03490732e73b7728": {
+        "data_ref": {
+          "artifact_id": "sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab",
+          "kind": "gy.loop.proof.root",
+          "manifest_profile_sha256": "sha256:ece6dbdd831629e161b60609461b8013cb8a4621de57b14eda102c37cf8ba206",
+          "media_type": "application/json"
+        },
+        "notes": [],
+        "stats": {}
       }
     },
-    "admission_ref": "sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858",
+    "admission_ref": "sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3",
     "intake_context": {
       "authority_limit": "request_custody_only_not_source_evidence",
       "request_source_path": "architecture/policy_design_case/layer3_gx_data_home/cases/ua-msme-affordable-loans-2022/layer3_gx_pinned_request.json",
@@ -27878,37 +27878,37 @@
       "scope_source_sha256": "sha256:cdf2a9c584d9102726c9598d72b9be315b9641bc0cc7f895aed7176c8b32b089"
     },
     "records": {
+      "sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3": {
+        "manifest_json": "{\"artifact_id\":\"sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3\",\"byte_size\":492706,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":false,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-29T19:30:15Z\",\"inputs\":[{\"artifact_id\":\"sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab\",\"manifest_profile_sha256\":\"sha256:ece6dbdd831629e161b60609461b8013cb8a4621de57b14eda102c37cf8ba206\",\"role\":\"production_case_input\"}],\"integrity\":{\"sha256\":\"143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3\"},\"kind\":\"pdc.gy.production_case_admission\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"producer\":{\"component\":\"polisyos.runtime.quality.workspace.loop.production_case\",\"version\":\"1\"},\"schema\":{\"name\":\"policyos.gy.production_case_admission.v1\",\"version\":\"1.0\"},\"warnings\":[]}",
+        "payload_locator": "additional"
+      },
+      "sha256:4586905609b09afd8ca5fc2fb5ac0fae0c3fa00f3a256e8d4fb545699c52691c": {
+        "manifest_json": "{\"artifact_id\":\"sha256:4586905609b09afd8ca5fc2fb5ac0fae0c3fa00f3a256e8d4fb545699c52691c\",\"byte_size\":2434,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":false,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-29T19:33:04Z\",\"inputs\":[],\"integrity\":{\"sha256\":\"4586905609b09afd8ca5fc2fb5ac0fae0c3fa00f3a256e8d4fb545699c52691c\"},\"kind\":\"pdc.gy.production_loop_run_proof\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"schema\":{\"name\":\"polisyos.runtime.ProductionLoopRunProof\",\"version\":\"2.0\"},\"warnings\":[]}",
+        "payload_locator": "production_loop_run_proof"
+      },
       "sha256:5b472e7ad8839c7d822bd62c403109d2ca799b4a468d8cae03490732e73b7728": {
-        "manifest_json": "{\"artifact_id\":\"sha256:5b472e7ad8839c7d822bd62c403109d2ca799b4a468d8cae03490732e73b7728\",\"byte_size\":284,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":true,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-29T15:55:33Z\",\"inputs\":[{\"artifact_id\":\"sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab\",\"manifest_profile_sha256\":\"sha256:ece6dbdd831629e161b60609461b8013cb8a4621de57b14eda102c37cf8ba206\",\"role\":\"data_ref\"}],\"integrity\":{\"sha256\":\"5b472e7ad8839c7d822bd62c403109d2ca799b4a468d8cae03490732e73b7728\"},\"kind\":\"fabric.data_snapshot\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"schema\":{\"name\":\"polisyos.core.DataSnapshot\",\"version\":\"0.2.0\"},\"warnings\":[]}",
+        "manifest_json": "{\"artifact_id\":\"sha256:5b472e7ad8839c7d822bd62c403109d2ca799b4a468d8cae03490732e73b7728\",\"byte_size\":284,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":true,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-29T19:27:18Z\",\"inputs\":[{\"artifact_id\":\"sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab\",\"manifest_profile_sha256\":\"sha256:ece6dbdd831629e161b60609461b8013cb8a4621de57b14eda102c37cf8ba206\",\"role\":\"data_ref\"}],\"integrity\":{\"sha256\":\"5b472e7ad8839c7d822bd62c403109d2ca799b4a468d8cae03490732e73b7728\"},\"kind\":\"fabric.data_snapshot\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"schema\":{\"name\":\"polisyos.core.DataSnapshot\",\"version\":\"0.2.0\"},\"warnings\":[]}",
         "payload_locator": "additional"
       },
       "sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab": {
-        "manifest_json": "{\"artifact_id\":\"sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab\",\"byte_size\":4220,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":false,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-29T15:55:33Z\",\"inputs\":[],\"integrity\":{\"sha256\":\"5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab\"},\"kind\":\"gy.loop.proof.root\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"schema\":{\"name\":\"polisyos.gy.loop.proof.root\",\"version\":\"1.0\"},\"warnings\":[]}",
+        "manifest_json": "{\"artifact_id\":\"sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab\",\"byte_size\":4220,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":false,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-29T19:27:17Z\",\"inputs\":[],\"integrity\":{\"sha256\":\"5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab\"},\"kind\":\"gy.loop.proof.root\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"schema\":{\"name\":\"polisyos.gy.loop.proof.root\",\"version\":\"1.0\"},\"warnings\":[]}",
         "payload_locator": "intake_source"
       },
-      "sha256:7ef0da13466d5432aa5c277f00b8372457105c77950c69329d87e06757d98e98": {
-        "manifest_json": "{\"artifact_id\":\"sha256:7ef0da13466d5432aa5c277f00b8372457105c77950c69329d87e06757d98e98\",\"byte_size\":2434,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":false,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-29T16:01:32Z\",\"inputs\":[],\"integrity\":{\"sha256\":\"7ef0da13466d5432aa5c277f00b8372457105c77950c69329d87e06757d98e98\"},\"kind\":\"pdc.gy.production_loop_run_proof\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"schema\":{\"name\":\"polisyos.runtime.ProductionLoopRunProof\",\"version\":\"2.0\"},\"warnings\":[]}",
-        "payload_locator": "production_loop_run_proof"
+      "sha256:62e3513630de486b9a6dda136aa91ce1110fe15285e82057aa989ab45a4f4013": {
+        "manifest_json": "{\"artifact_id\":\"sha256:62e3513630de486b9a6dda136aa91ce1110fe15285e82057aa989ab45a4f4013\",\"byte_size\":1468,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":false,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-29T19:33:03Z\",\"inputs\":[{\"artifact_id\":\"sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab\",\"manifest_profile_sha256\":\"sha256:ece6dbdd831629e161b60609461b8013cb8a4621de57b14eda102c37cf8ba206\",\"role\":\"production_case_input\"},{\"artifact_id\":\"sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3\",\"role\":\"production_case_input\"}],\"integrity\":{\"sha256\":\"62e3513630de486b9a6dda136aa91ce1110fe15285e82057aa989ab45a4f4013\"},\"kind\":\"pdc.gy.production_workspace\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"producer\":{\"component\":\"polisyos.runtime.quality.workspace.loop.production_case\",\"version\":\"1\"},\"schema\":{\"name\":\"policyos.gy.production_workspace.v1\",\"version\":\"1.0\"},\"warnings\":[]}",
+        "payload_locator": "production_workspace"
       },
-      "sha256:80024bd8bae0f85759e8f8c29dd6ebe2129ad0044090f6bdf4a14541dbdb2b53": {
-        "manifest_json": "{\"artifact_id\":\"sha256:80024bd8bae0f85759e8f8c29dd6ebe2129ad0044090f6bdf4a14541dbdb2b53\",\"byte_size\":2826,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":false,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-29T16:01:32Z\",\"inputs\":[],\"integrity\":{\"sha256\":\"80024bd8bae0f85759e8f8c29dd6ebe2129ad0044090f6bdf4a14541dbdb2b53\"},\"kind\":\"pdc.gy.outcome_replay_proof\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"schema\":{\"name\":\"polisyos.runtime.OutcomeReplayProof\",\"version\":\"2.0\"},\"warnings\":[]}",
-        "payload_locator": "outcome_replay"
-      },
-      "sha256:9d4759221c07186b84e0306e7c9bf437f4674050d25146470e8b886190542e03": {
-        "manifest_json": "{\"artifact_id\":\"sha256:9d4759221c07186b84e0306e7c9bf437f4674050d25146470e8b886190542e03\",\"byte_size\":2461,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":false,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-29T16:01:32Z\",\"inputs\":[],\"integrity\":{\"sha256\":\"9d4759221c07186b84e0306e7c9bf437f4674050d25146470e8b886190542e03\"},\"kind\":\"pdc.gy.search_ledger\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"schema\":{\"name\":\"polisyos.pdc.gy.SearchLedger\",\"version\":\"2.0\"},\"warnings\":[]}",
-        "payload_locator": "search_ledger"
-      },
-      "sha256:aaa3986b33016f2bad95bfcf86ac153811c77039b46db936349cf895efbcf9c8": {
-        "manifest_json": "{\"artifact_id\":\"sha256:aaa3986b33016f2bad95bfcf86ac153811c77039b46db936349cf895efbcf9c8\",\"byte_size\":11732,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":false,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-29T16:01:32Z\",\"inputs\":[],\"integrity\":{\"sha256\":\"aaa3986b33016f2bad95bfcf86ac153811c77039b46db936349cf895efbcf9c8\"},\"kind\":\"pdc.gy.search_exit_contract\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"schema\":{\"name\":\"polisyos.pdc.gy.SearchExitContract\",\"version\":\"2.0\"},\"warnings\":[]}",
+      "sha256:a8edf96c012cc2ffb864948f9e8a229f31a4ab78a806c5d409e1ff380f1cc115": {
+        "manifest_json": "{\"artifact_id\":\"sha256:a8edf96c012cc2ffb864948f9e8a229f31a4ab78a806c5d409e1ff380f1cc115\",\"byte_size\":11732,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":false,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-29T19:33:03Z\",\"inputs\":[],\"integrity\":{\"sha256\":\"a8edf96c012cc2ffb864948f9e8a229f31a4ab78a806c5d409e1ff380f1cc115\"},\"kind\":\"pdc.gy.search_exit_contract\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"schema\":{\"name\":\"polisyos.pdc.gy.SearchExitContract\",\"version\":\"2.0\"},\"warnings\":[]}",
         "payload_locator": "search_exit_contract"
       },
-      "sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858": {
-        "manifest_json": "{\"artifact_id\":\"sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858\",\"byte_size\":492706,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":false,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-29T15:58:53Z\",\"inputs\":[{\"artifact_id\":\"sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab\",\"manifest_profile_sha256\":\"sha256:ece6dbdd831629e161b60609461b8013cb8a4621de57b14eda102c37cf8ba206\",\"role\":\"production_case_input\"}],\"integrity\":{\"sha256\":\"b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858\"},\"kind\":\"pdc.gy.production_case_admission\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"producer\":{\"component\":\"polisyos.runtime.quality.workspace.loop.production_case\",\"version\":\"1\"},\"schema\":{\"name\":\"policyos.gy.production_case_admission.v1\",\"version\":\"1.0\"},\"warnings\":[]}",
-        "payload_locator": "additional"
+      "sha256:ea48820aef3202e814966e18ef81f010ab3c9f2d8c8e4fd1d8e0524c934acf80": {
+        "manifest_json": "{\"artifact_id\":\"sha256:ea48820aef3202e814966e18ef81f010ab3c9f2d8c8e4fd1d8e0524c934acf80\",\"byte_size\":2461,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":false,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-29T19:33:03Z\",\"inputs\":[],\"integrity\":{\"sha256\":\"ea48820aef3202e814966e18ef81f010ab3c9f2d8c8e4fd1d8e0524c934acf80\"},\"kind\":\"pdc.gy.search_ledger\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"schema\":{\"name\":\"polisyos.pdc.gy.SearchLedger\",\"version\":\"2.0\"},\"warnings\":[]}",
+        "payload_locator": "search_ledger"
       },
-      "sha256:f2a4ae56337ad94bea4caefa60fbed2d6f7b6040bf587a5708b8c27d2e618697": {
-        "manifest_json": "{\"artifact_id\":\"sha256:f2a4ae56337ad94bea4caefa60fbed2d6f7b6040bf587a5708b8c27d2e618697\",\"byte_size\":1468,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":false,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-29T16:01:31Z\",\"inputs\":[{\"artifact_id\":\"sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab\",\"manifest_profile_sha256\":\"sha256:ece6dbdd831629e161b60609461b8013cb8a4621de57b14eda102c37cf8ba206\",\"role\":\"production_case_input\"},{\"artifact_id\":\"sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858\",\"role\":\"production_case_input\"}],\"integrity\":{\"sha256\":\"f2a4ae56337ad94bea4caefa60fbed2d6f7b6040bf587a5708b8c27d2e618697\"},\"kind\":\"pdc.gy.production_workspace\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"producer\":{\"component\":\"polisyos.runtime.quality.workspace.loop.production_case\",\"version\":\"1\"},\"schema\":{\"name\":\"policyos.gy.production_workspace.v1\",\"version\":\"1.0\"},\"warnings\":[]}",
-        "payload_locator": "production_workspace"
+      "sha256:f9bee633015926d2ae298e764ede221f54934826591dc0418e1e86b06ace895c": {
+        "manifest_json": "{\"artifact_id\":\"sha256:f9bee633015926d2ae298e764ede221f54934826591dc0418e1e86b06ace895c\",\"byte_size\":2826,\"canon\":{\"ensure_ascii\":false,\"exclude_none\":true,\"forbid_floats\":false,\"forbid_nan_inf\":true,\"max_depth\":128,\"name\":\"polisyos.canon.json\",\"separators\":[\",\",\":\"],\"sort_keys\":true,\"version\":\"0.2.0\"},\"created_at\":\"2026-12-29T19:33:04Z\",\"inputs\":[],\"integrity\":{\"sha256\":\"f9bee633015926d2ae298e764ede221f54934826591dc0418e1e86b06ace895c\"},\"kind\":\"pdc.gy.outcome_replay_proof\",\"manifest_schema_version\":\"v3\",\"media_type\":\"application/json\",\"schema\":{\"name\":\"polisyos.runtime.OutcomeReplayProof\",\"version\":\"2.0\"},\"warnings\":[]}",
+        "payload_locator": "outcome_replay"
       }
     },
     "request_ref": "sha256:5f1292d7ed4ee492d3709ca30169c5fe044168038cec0af5ab5329492b771aab",
@@ -27941,7 +27941,7 @@
           "obligation-production-firm-survival",
           "obligation-production-credit-program-enrollment"
         ],
-        "payload_ref": "sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858",
+        "payload_ref": "sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3",
         "payload_schema_ref": "policyos.gy.production_case_admission.v1",
         "producer_operation": {
           "operation_id": "workspace.production_case_admission",
@@ -27960,9 +27960,9 @@
         "ref": {
           "artifact_id": "admission-ua-msme-affordable-loans-2022",
           "artifact_type": "ProductionCaseAdmission",
-          "content_hash": "sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858",
+          "content_hash": "sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3",
           "schema_ref": "policyos.gy.production_case_admission.v1",
-          "uri": "sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858",
+          "uri": "sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3",
           "version": "v1"
         },
         "verification": {
@@ -28053,17 +28053,17 @@
         "missing_data": [],
         "unmet_required_ports": [
           {
-            "attempt_receipt_ref": "sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858",
+            "attempt_receipt_ref": "sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3",
             "construct_ref": "credit_access",
             "reason": "original_construct_evidence_admission_owner_missing"
           },
           {
-            "attempt_receipt_ref": "sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858",
+            "attempt_receipt_ref": "sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3",
             "construct_ref": "firm_survival",
             "reason": "original_construct_evidence_admission_owner_missing"
           },
           {
-            "attempt_receipt_ref": "sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858",
+            "attempt_receipt_ref": "sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3",
             "construct_ref": "credit_program_enrollment",
             "reason": "original_construct_evidence_admission_owner_missing"
           }
@@ -28085,7 +28085,7 @@
         "obligation_id": "obligation-production-credit-access",
         "obligation_type": "original_construct_evidence_admission",
         "raised_by": {
-          "artifact_ref": "sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858"
+          "artifact_ref": "sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3"
         },
         "resolution_options": [
           {
@@ -28111,7 +28111,7 @@
         "obligation_id": "obligation-production-firm-survival",
         "obligation_type": "original_construct_evidence_admission",
         "raised_by": {
-          "artifact_ref": "sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858"
+          "artifact_ref": "sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3"
         },
         "resolution_options": [
           {
@@ -28137,7 +28137,7 @@
         "obligation_id": "obligation-production-credit-program-enrollment",
         "obligation_type": "original_construct_evidence_admission",
         "raised_by": {
-          "artifact_ref": "sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858"
+          "artifact_ref": "sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3"
         },
         "resolution_options": [
           {
@@ -28157,9 +28157,9 @@
       {
         "artifact_id": "admission-ua-msme-affordable-loans-2022",
         "artifact_type": "ProductionCaseAdmission",
-        "content_hash": "sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858",
+        "content_hash": "sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3",
         "schema_ref": "policyos.gy.production_case_admission.v1",
-        "uri": "sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858",
+        "uri": "sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3",
         "version": "v1"
       }
     ],
@@ -28175,7 +28175,7 @@
       "counterexample_conversion_rate": null,
       "counterexample_population_state": "not_applicable",
       "counterexample_refs": [],
-      "deterministic_replay_key": "sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858",
+      "deterministic_replay_key": "sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3",
       "events": [
         {
           "actor": {
@@ -28190,7 +28190,7 @@
             "obligation-production-credit-program-enrollment"
           ],
           "cycle_index": 0,
-          "decision_record_ref": "sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858",
+          "decision_record_ref": "sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3",
           "event_id": "event-ws-production-ua-msme-affordable-loans-2022-s1",
           "event_type": "production_source_admission_and_s1_refused",
           "input_artifacts": [
@@ -28208,13 +28208,13 @@
             {
               "artifact_id": "admission-ua-msme-affordable-loans-2022",
               "artifact_type": "ProductionCaseAdmission",
-              "content_hash": "sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858",
+              "content_hash": "sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3",
               "schema_ref": "policyos.gy.production_case_admission.v1",
-              "uri": "sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858",
+              "uri": "sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3",
               "version": "v1"
             }
           ],
-          "timestamp": "2026-12-29T15:55:37.077967+00:00",
+          "timestamp": "2026-12-29T19:27:20.661480+00:00",
           "workspace_id": "ws-production-ua-msme-affordable-loans-2022"
         }
       ],
@@ -28225,7 +28225,7 @@
       "population_state": "not_established",
       "replay_levels": [],
       "schema_version": "policyos.gy.refused_workspace_search_ledger.v1",
-      "source_admission_ref": "sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858",
+      "source_admission_ref": "sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3",
       "unavailable_reason": "original_construct_evidence_admission_owner_missing",
       "workspace_id": "ws-production-ua-msme-affordable-loans-2022"
     },
@@ -28303,7 +28303,7 @@
         "max_depth": 0
       },
       "refusal_reason": "original_construct_evidence_admission_owner_missing",
-      "refusal_source_admission_ref": "sha256:b9325c48460870656647d45d5493bf14a4ded8c9509ef8abaa68405e51cc9858",
+      "refusal_source_admission_ref": "sha256:143f86325e4534bf44359d986d292dcbf2b5abaeef03c823ee48bf4a7b65a7b3",
       "scope": {
         "case_id": "ua-msme-affordable-loans-2022",
         "construct_scope_query": "Ukraine MSME credit access World Bank firm measurement",
@@ -28313,10 +28313,10 @@
       },
       "workspace_id": "ws-production-ua-msme-affordable-loans-2022"
     },
-    "workspace_contract_ref": "sha256:f2a4ae56337ad94bea4caefa60fbed2d6f7b6040bf587a5708b8c27d2e618697",
+    "workspace_contract_ref": "sha256:62e3513630de486b9a6dda136aa91ce1110fe15285e82057aa989ab45a4f4013",
     "workspace_id": "ws-production-ua-msme-affordable-loans-2022"
   },
-  "search_exit_contract_ref": "sha256:aaa3986b33016f2bad95bfcf86ac153811c77039b46db936349cf895efbcf9c8",
+  "search_exit_contract_ref": "sha256:a8edf96c012cc2ffb864948f9e8a229f31a4ab78a806c5d409e1ff380f1cc115",
   "terminal_outcome": "a_spec_gap",
   "trigger_kind": "http_control_route",
   "useful_design_credit": false

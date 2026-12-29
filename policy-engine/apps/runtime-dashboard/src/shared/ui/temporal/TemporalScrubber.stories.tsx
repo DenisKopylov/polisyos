@@ -91,7 +91,7 @@ type Story = StoryObj<typeof meta>;
 export const Default: Story = {
   args: {
     labels: {
-      now: "Now",
+      now: "Latest valid time",
       observed: "Observed",
       simulated: "Simulated",
       slider: "Temporal cursor",

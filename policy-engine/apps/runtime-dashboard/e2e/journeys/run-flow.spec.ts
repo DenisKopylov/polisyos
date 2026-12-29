@@ -154,6 +154,50 @@ test.describe("runtime-dashboard run flow", () => {
     await expect(page.getByTestId("run-deck-slide-evidence")).toBeVisible();
   });
 
+  test("keeps the focused run through virtualization and pointer movement", async ({
+    page,
+  }) => {
+    const { core_run_id: target } = readFixtureMetadata();
+    await page.route(/\/api\/v1\/runs\?/, async (route) => {
+      const response = await route.fetch();
+      const body = (await response.json()) as {
+        runs: { run_id: string }[];
+        page: { limit: number };
+      };
+      const sample = body.runs.find((row) => row.run_id === target);
+      if (!sample) throw new Error("Core run absent from fixture");
+      const runs = Array.from({ length: 50 }, (_, index) => ({
+        ...sample,
+        run_id: index === 23 ? target : `focus-row-${index}`,
+      }));
+      await route.fulfill({
+        response,
+        json: {
+          ...body,
+          page: { ...body.page, count: runs.length, total: runs.length },
+          runs,
+        },
+      });
+    });
+    await page.goto("/runs");
+    await waitForDashboardSurface(page, "runs-list");
+    const row = (index: number) =>
+      page.locator(`[data-run-row-id][data-index="${index}"]`);
+    await row(0).focus();
+    for (let index = 1; index <= 23; index += 1) {
+      await page.keyboard.press("ArrowDown");
+      await expect(row(index)).toBeFocused();
+    }
+    await expect(row(0)).toHaveCount(0);
+    await expect(row(23)).toHaveAttribute("data-run-row-id", target);
+    await row(22).hover();
+    await expect(row(23)).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(
+      (url) => url.pathname === `/runs/${target}/overview`,
+    );
+  });
+
   test("supports blocked-run replan and explorer-driven comparison", async ({
     page,
   }) => {

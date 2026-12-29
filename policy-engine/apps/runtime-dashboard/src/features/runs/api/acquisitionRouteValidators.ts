@@ -6,6 +6,8 @@ import type {
   AcquisitionGrowthPayload,
   MeasurementAcquisitionOutcome,
   MeasurementAcquisitionRequestProjection,
+  NativeDerivationLeafRouteProjection,
+  NativeModelInputTargetProjection,
 } from "@polisyos/runtime-api-client";
 import { coreArtifactRefSchema } from "@/api/validators";
 
@@ -494,19 +496,125 @@ export type MeasurementAcquisitionRouteV13 = Extract<
   { schema_version: "AcquisitionRouteProjection@1.3" }
 >;
 
+const nativeDerivationLeafRouteProjectionSchema = z
+  .object({
+    cell_id: z.string(),
+    derivation_bundle_ref: coreArtifactRefSchema
+      .extend({
+        kind: z.literal("runtime.quality.n7_derivation_bundle"),
+        manifest_profile_sha256: z.string().regex(/^sha256:[0-9a-f]{64}$/u),
+      })
+      .strict(),
+    planner_record_id: z.string(),
+    reason_codes: z.array(z.string()),
+    requirement_gap_id: z.string(),
+    route_id: z.string().regex(/^sha256:[0-9a-f]{64}$/u),
+    route_status: z.literal("inputs_pending"),
+    run_id: z.string(),
+    schema_version: z.literal("NativeDerivationLeafRouteProjection@1.0"),
+    selected_supplier_ref: coreArtifactRefSchema.nullable().optional(),
+    source_node_id: z.string(),
+    tenant_id: z.string(),
+  })
+  .strict() satisfies z.ZodType<NativeDerivationLeafRouteProjection>;
+
+const selectedNativeModelInputTargetRef = (kind: string) =>
+  coreArtifactRefSchema
+    .extend({
+      kind: z.literal(kind),
+      media_type: z.literal("application/json"),
+      manifest_profile_sha256: z.string().regex(/^sha256:[0-9a-f]{64}$/u),
+    })
+    .strict();
+
+const nativeModelInputTargetProjectionSchema = z
+  .object({
+    action_authority: z.literal("not_established"),
+    cell_id: z.string(),
+    configured_port_source_ref: selectedNativeModelInputTargetRef(
+      "runtime.quality.n7_configured_candidate_port_source",
+    ),
+    model_goal_status: z.literal("inputs_pending"),
+    model_input_obligation_ref: selectedNativeModelInputTargetRef(
+      "runtime.quality.model_input_obligation",
+    ),
+    obligation_set_ref: selectedNativeModelInputTargetRef(
+      "runtime.quality.model_input_obligation_set",
+    ),
+    planner_record_id: z.string(),
+    planner_report_ref: selectedNativeModelInputTargetRef(
+      "runtime.acquisition_planner_report",
+    ),
+    publication_authority: z.literal(false),
+    reason_codes: z
+      .array(z.literal("native_derivation_plan_not_selected"))
+      .length(1),
+    requirement_gap_id: z.string(),
+    route_id: z.string().regex(/^sha256:[0-9a-f]{64}$/u),
+    run_id: z.string(),
+    schema_version: z.literal("NativeModelInputTargetProjection@1.0"),
+    source_currentness: z.literal("not_established"),
+    tenant_id: z.string(),
+  })
+  .strict() satisfies z.ZodType<NativeModelInputTargetProjection>;
+
+const acquisitionRouteListItemSchema = z.union([
+  acquisitionRouteProjectionSchema,
+  nativeDerivationLeafRouteProjectionSchema,
+  nativeModelInputTargetProjectionSchema,
+]);
+
+export type AcquisitionRouteListItem = z.infer<
+  typeof acquisitionRouteListItemSchema
+>;
+
+/**
+ * Identify an ordinary acquisition route projection in a heterogeneous list.
+ *
+ * This only identifies the ordinary route wire form. It does not establish
+ * action readiness, action authority, or publication authority.
+ */
+export function isAcquisitionOffer(
+  item: AcquisitionRouteListItem,
+): item is AcquisitionRouteProjection {
+  return acquisitionRouteProjectionSchema.safeParse(item).success;
+}
+
 export const acquisitionRouteListResponseSchema = z
   .object({
-    routes: z.array(acquisitionRouteProjectionSchema),
+    routes: z.array(acquisitionRouteListItemSchema),
     run_id: z.string().min(1),
   })
   .strict()
   .superRefine((value, context) => {
+    const routeIds = new Set<string>();
+    const firstRoute = value.routes[0];
     for (const [index, route] of value.routes.entries()) {
       if (route.run_id !== value.run_id) {
         context.addIssue({
           code: "custom",
           message: "acquisition route is cross-bound to another run",
           path: ["routes", index, "run_id"],
+        });
+      }
+      if (routeIds.has(route.route_id)) {
+        context.addIssue({
+          code: "custom",
+          message: "acquisition route list contains a duplicate route id",
+          path: ["routes", index, "route_id"],
+        });
+      } else {
+        routeIds.add(route.route_id);
+      }
+      if (
+        firstRoute &&
+        (route.tenant_id !== firstRoute.tenant_id ||
+          route.cell_id !== firstRoute.cell_id)
+      ) {
+        context.addIssue({
+          code: "custom",
+          message: "acquisition route list mixes tenant or cell scope",
+          path: ["routes", index],
         });
       }
     }

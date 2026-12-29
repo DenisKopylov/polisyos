@@ -1,9 +1,16 @@
 import { onlineManager } from "@tanstack/react-query";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { Route, Routes } from "react-router-dom";
 
+import { HumanDecisionGate } from "@/features/runs/components/HumanDecisionGate";
 import CaseWorkspacePage from "@/features/runs/routes/CaseWorkspacePage";
 import { buildHumanDecisionFacts } from "@/features/runs/domain/humanDecisionPresentation";
 import { humanDecisionGateResponseSchema } from "@/api/validators";
@@ -79,6 +86,14 @@ function renderGate(body: Record<string, unknown>) {
   );
 }
 
+function captureHumanDecisionGate(packet: typeof available) {
+  const parsed = humanDecisionGateResponseSchema.parse(packet);
+  return {
+    packet: parsed,
+    rawPacketBytes: new TextEncoder().encode(JSON.stringify(parsed)),
+  };
+}
+
 describe("HumanDecisionGate", () => {
   afterEach(() => {
     permissions.canCreateHumanDecision = true;
@@ -123,6 +138,102 @@ describe("HumanDecisionGate", () => {
         "unknown",
       );
     }
+  });
+
+  it("keeps draft fields on an identical signed read and clears them for a sibling basis", () => {
+    const original = availableHumanDecisionGate();
+    const onSubmit = vi.fn(async () => undefined);
+    const onOpenEvidence = vi.fn(async () => undefined);
+    const props = {
+      canMutate: true,
+      onOpenEvidence,
+      onSubmit,
+    };
+    const view = renderWithProviders(
+      <HumanDecisionGate
+        {...props}
+        captured={captureHumanDecisionGate(original)}
+      />,
+      { initialEntries: ["/runs/run-1/case"] },
+    );
+
+    for (const [label, value] of [
+      ["Accountability statement", "This explains my decision."],
+      [
+        "Dissent / disconfirming evidence",
+        "I considered this counterevidence.",
+      ],
+      ["Override reason", "The stated exception applies."],
+      ["Blocking reason", "A required condition is unmet."],
+      ["Decision mode", "override"],
+    ] as const) {
+      const field = screen.getByLabelText(label);
+      fireEvent.change(field, { target: { value } });
+      expect(field).toHaveValue(value);
+    }
+
+    const sameRead = captureHumanDecisionGate(structuredClone(original));
+    view.rerender(<HumanDecisionGate {...props} captured={sameRead} />);
+    expect(screen.getByLabelText("Accountability statement")).toHaveValue(
+      "This explains my decision.",
+    );
+    expect(
+      screen.getByLabelText("Dissent / disconfirming evidence"),
+    ).toHaveValue("I considered this counterevidence.");
+    expect(screen.getByLabelText("Decision mode")).toHaveValue("override");
+
+    const nextSourceRef = digest("9");
+    const nextBasisRef = digest("8");
+    const nextRequestRef = digest("7");
+    const nextExposureSessionRef = digest("6");
+    const evidenceDigest = original.exposure.completed_artifact_digests[1]!;
+    const selector = {
+      ...original.continuation!,
+      basis_digest: nextBasisRef,
+      basis_ref: nextBasisRef,
+      decision_request_digest: nextRequestRef,
+      decision_request_ref: nextRequestRef,
+      exposure_session_ref: nextExposureSessionRef,
+      source_ref: nextSourceRef,
+    };
+    const sibling = humanDecisionGateResponseSchema.parse({
+      ...original,
+      continuation: selector,
+      contestability: {
+        ...original.contestability!,
+        href:
+          "/runs/run-1/case?appeal_case_id=case.fixture" +
+          `&source_kind=agent_action_authority&source_ref=${encodeURIComponent(nextSourceRef)}`,
+        source_ref: nextSourceRef,
+      },
+      decision_request_digest: nextRequestRef,
+      decision_request_ref: nextRequestRef,
+      exposure: {
+        ...original.exposure,
+        completed_artifact_digests: [nextBasisRef, evidenceDigest],
+        exposure_session_ref: nextExposureSessionRef,
+        required_artifact_digests: [nextBasisRef, evidenceDigest],
+      },
+      source_ref: nextSourceRef,
+      submission: {
+        ...original.submission!,
+        selector,
+      },
+    });
+    view.rerender(
+      <HumanDecisionGate
+        {...props}
+        captured={captureHumanDecisionGate(sibling)}
+      />,
+    );
+    expect(screen.getByLabelText("Accountability statement")).toHaveValue("");
+    expect(
+      screen.getByLabelText("Dissent / disconfirming evidence"),
+    ).toHaveValue("");
+    expect(screen.getByLabelText("Override reason")).toHaveValue("");
+    expect(screen.getByLabelText("Blocking reason")).toHaveValue("");
+    expect(screen.getByLabelText("Decision mode")).toHaveValue("ordinary");
+    expect(onSubmit).not.toHaveBeenCalled();
   });
 
   it("renders every parsed packet fact in its DOM roster", async () => {

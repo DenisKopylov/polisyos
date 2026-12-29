@@ -278,10 +278,20 @@ function requestedDecision(): AcquisitionDecisionRequestResponseCurrent {
   };
 }
 
+function ownerDecision(): AcquisitionDecisionRequestResponseCurrent {
+  return {
+    ...requestedDecision(),
+    authority_decision_ref: digest("a"),
+    human_decision_request: null,
+    outcome: "decision_available",
+  };
+}
+
 function acceptedExecution(): AcquisitionExecutionResponseCurrent {
   return {
-    authority_decision_ref: requestedDecision().authority_decision_ref,
-    job_id: "acquisition-job-1",
+    authority_decision_ref: digest("b"),
+    job_id:
+      "acquisition-9a0cc271d515559721e9afe7b1591ea1198d8681bc34a0e6aa58ebb0744a081e",
     receipt_phase: "requested",
     route_id: runRoute().route_id,
     run_id: "run-1",
@@ -376,7 +386,14 @@ describe("AcquisitionApprovalFlow", () => {
     Object.values(mocks).forEach((mock) => mock.mockReset());
     mocks.refetchRoute.mockResolvedValue({ data: routeCapture() });
     mocks.refetchGrowth.mockResolvedValue({ data: undefined });
-    mocks.requestDecision.mockResolvedValue(requestedDecision());
+    mocks.requestDecision.mockImplementation(() =>
+      Promise.resolve(
+        mocks.createDecision.mock.calls.length ||
+          mocks.recoverPending.mock.calls.length
+          ? ownerDecision()
+          : requestedDecision(),
+      ),
+    );
     mocks.createDecision.mockResolvedValue({
       kind: "created",
       receipt: {
@@ -397,7 +414,11 @@ describe("AcquisitionApprovalFlow", () => {
     mocks.useHumanDecisionGate.mockReturnValue({
       clear: mocks.clearGate,
       data: {
-        packet: { continuation: { source_kind: "agent_action_authority" } },
+        packet: {
+          continuation: { source_kind: "agent_action_authority" },
+          source_kind: "agent_action_authority",
+          source_ref: requestedDecision().authority_decision_ref,
+        },
       },
       hasSelector: true,
       isError: false,
@@ -500,7 +521,10 @@ describe("AcquisitionApprovalFlow", () => {
     );
 
     await waitFor(() => expect(mocks.execute).toHaveBeenCalledTimes(1));
-    expect(mocks.requestDecision).toHaveBeenCalledTimes(1);
+    expect(mocks.requestDecision).toHaveBeenCalledTimes(2);
+    expect(mocks.requestDecision.mock.calls[1]).toEqual(
+      mocks.requestDecision.mock.calls[0],
+    );
     expect(mocks.createDecision).toHaveBeenCalledTimes(1);
     expect(mocks.createDecision.mock.calls[0]?.[0]).toMatchObject({
       body: {
@@ -520,10 +544,11 @@ describe("AcquisitionApprovalFlow", () => {
       exposureSessionRef: digest("x"),
       runId: "run-1",
     });
-    expect(mocks.refetchRoute).toHaveBeenCalledTimes(2);
+    expect(mocks.refetchRoute).toHaveBeenCalledTimes(4);
     const executeBody = mocks.execute.mock.calls[0]?.[2];
+    expect(executeBody).toEqual(mocks.requestDecision.mock.calls[0]?.[2]);
+    expect(executeBody).not.toHaveProperty("human_decision_record_ref");
     expect(executeBody).toMatchObject({
-      human_decision_record_ref: digest("h"),
       planner_report_hash: digest("p"),
       route_projection_hash: digest("r"),
     });
@@ -551,7 +576,7 @@ describe("AcquisitionApprovalFlow", () => {
       "completed:terminal",
     );
     expect(timeline.getByRole("link", { name: terminalReceipt })).toBeVisible();
-    expect(mocks.refetchRoute).toHaveBeenCalledTimes(3);
+    expect(mocks.refetchRoute).toHaveBeenCalledTimes(5);
     expect(mocks.refetchGrowth).toHaveBeenCalledTimes(1);
 
     selectedJob = { ...selectedJob, meta: { request_id: "request-2" } };
@@ -560,10 +585,60 @@ describe("AcquisitionApprovalFlow", () => {
       "completed:terminal",
     );
     expect(timeline.getByRole("link", { name: terminalReceipt })).toBeVisible();
-    expect(mocks.refetchRoute).toHaveBeenCalledTimes(3);
+    expect(mocks.refetchRoute).toHaveBeenCalledTimes(5);
     expect(mocks.refetchGrowth).toHaveBeenCalledTimes(1);
     expect(mocks.execute).toHaveBeenCalledTimes(1);
     expect(mocks.resolvePending).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for owner appointment without creating a second human record", async () => {
+    mocks.requestDecision.mockResolvedValue(requestedDecision());
+    renderFlow();
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "Request accountable review" }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Approve through DS9" }),
+    );
+    const check = await screen.findByRole("button", {
+      name: "Check authorization and submit if authorized",
+    });
+    await waitFor(() => expect(check).toBeEnabled());
+    expect(screen.getByText(/The mandate owner must confirm/)).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Approve through DS9" }),
+    ).toBeNull();
+    expect(mocks.execute).not.toHaveBeenCalled();
+    mocks.requestDecision.mockResolvedValue(ownerDecision());
+    await user.click(check);
+    await waitFor(() => expect(mocks.execute).toHaveBeenCalledTimes(1));
+    expect(mocks.requestDecision).toHaveBeenCalledTimes(3);
+    expect(mocks.execute.mock.calls[0]).toEqual(
+      mocks.requestDecision.mock.calls[0],
+    );
+    expect(mocks.createDecision).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/The mandate owner must confirm/)).toBeNull();
+  });
+
+  it("withholds a requested receipt for a different job on the same route", async () => {
+    mocks.requestDecision.mockResolvedValue(ownerDecision());
+    mocks.execute.mockResolvedValue({
+      ...acceptedExecution(),
+      job_id: "foreign-job",
+      authority_decision_ref: ownerDecision().authority_decision_ref,
+    });
+    renderFlow();
+    await userEvent
+      .setup()
+      .click(
+        screen.getByRole("button", { name: "Request accountable review" }),
+      );
+    expect(
+      await screen.findByText("DS15-SAME-CASE-MISMATCH"),
+    ).toBeInTheDocument();
+    expect(mocks.useControlJobStatus).not.toHaveBeenCalledWith("foreign-job");
+    expect(screen.queryByTestId("acquisition-job-phase")).toBeNull();
   });
 
   it("does not continue after the current exposure changes", async () => {
@@ -712,9 +787,10 @@ describe("AcquisitionApprovalFlow", () => {
     expect(mocks.createDecision).toHaveBeenCalledTimes(1);
     expect(mocks.recoverPending).toHaveBeenCalledTimes(1);
     expect(mocks.revalidateGate).toHaveBeenCalledTimes(2);
-    expect(mocks.execute.mock.calls[0]?.[2]).toMatchObject({
-      human_decision_record_ref: digest("h"),
-    });
+    expect(mocks.requestDecision).toHaveBeenCalledTimes(2);
+    expect(mocks.execute.mock.calls[0]).toEqual(
+      mocks.requestDecision.mock.calls[0],
+    );
   });
 
   it("refuses the old review when its route changes before submission", async () => {
@@ -739,7 +815,7 @@ describe("AcquisitionApprovalFlow", () => {
     expect(mocks.execute).not.toHaveBeenCalled();
   });
 
-  it("does not apply a saved approval to a changed route in the same run", async () => {
+  it("does not recover a saved approval from a changed route in the same run", async () => {
     const pending = {
       binding_rule: "policyos.runtime.human_decision_submission_binding.v2",
       binding_sha256: digest("b"),
@@ -752,7 +828,6 @@ describe("AcquisitionApprovalFlow", () => {
       mocks.recoveryPosture.mockReturnValue(result);
       return result;
     });
-    mocks.recoverPending.mockResolvedValueOnce(recoveredHumanDecisionResult());
     const { rerender } = renderFlow();
     const user = userEvent.setup();
     await user.click(
@@ -765,10 +840,10 @@ describe("AcquisitionApprovalFlow", () => {
     const replacement = runRoute({ route_projection_hash: digest("v") });
     mocks.refetchRoute.mockResolvedValue({ data: routeCapture(replacement) });
     rerender(flowTree(replacement));
-    await user.click(
-      screen.getByRole("button", { name: "Check this submission" }),
-    );
-    await waitFor(() => expect(mocks.recoverPending).toHaveBeenCalledTimes(1));
+    expect(
+      screen.queryByRole("button", { name: "Check this submission" }),
+    ).not.toBeInTheDocument();
+    expect(mocks.recoverPending).not.toHaveBeenCalled();
     expect(mocks.createDecision).toHaveBeenCalledTimes(1);
     expect(mocks.revalidateGate).toHaveBeenCalledTimes(1);
     expect(mocks.resolvePending).not.toHaveBeenCalled();
@@ -845,23 +920,43 @@ describe("AcquisitionApprovalFlow", () => {
     await waitFor(() => expect(mocks.recoverPending).toHaveBeenCalledTimes(1));
 
     mocks.recoveryPosture.mockReturnValue(null);
-    rerender(flowTree(runRoute({ run_id: "run-2" })));
-    await waitFor(() =>
-      expect(
-        screen.queryByTestId("human-decision-submission-status"),
-      ).not.toBeInTheDocument(),
+    const secondRun = runRoute({ run_id: "run-2" });
+    rerender(flowTree(secondRun));
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "The current acquisition route could not be verified.",
     );
     expect(
-      screen.getByRole("button", { name: "Request accountable review" }),
-    ).toBeDisabled();
-    resolveRecovery?.(recoveredHumanDecisionResult());
+      screen.queryByRole("button", { name: "Request accountable review" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("human-decision-submission-status"),
+    ).not.toBeInTheDocument();
 
-    await waitFor(() => expect(mocks.execute).not.toHaveBeenCalled());
-    await waitFor(() =>
-      expect(
-        screen.getByRole("button", { name: "Request accountable review" }),
-      ).toBeEnabled(),
-    );
+    const secondCapture = routeCapture(secondRun);
+    mocks.useAcquisitionRoute.mockReturnValue({
+      data: secondCapture,
+      refetch: mocks.refetchRoute,
+    });
+    mocks.refetchRoute.mockResolvedValue({ data: secondCapture });
+    rerender(flowTree(secondRun));
+    const secondReview = screen.getByRole("button", {
+      name: "Request accountable review",
+    });
+    expect(secondReview).toBeDisabled();
+    expect(
+      screen.queryByRole("button", { name: "Check this submission" }),
+    ).not.toBeInTheDocument();
+
+    const finishRecovery = resolveRecovery;
+    if (!finishRecovery) throw new Error("Expected an in-flight recovery");
+    await act(async () => {
+      finishRecovery(recoveredHumanDecisionResult());
+    });
+
+    expect(secondReview).toBeEnabled();
+    expect(mocks.execute).not.toHaveBeenCalled();
+    expect(mocks.resolvePending).not.toHaveBeenCalled();
+    expect(mocks.revalidateGate).toHaveBeenCalledTimes(1);
     expect(mocks.createDecision).toHaveBeenCalledTimes(1);
     expect(mocks.createDecision.mock.calls[0]?.[0].runId).toBe("run-1");
     expect(
@@ -897,6 +992,11 @@ describe("AcquisitionApprovalFlow", () => {
 
   it("re-admits a prior paid input through current review and the hash-bound DS9 action", async () => {
     const route = paidInputAdmissionRoute();
+    mocks.execute.mockResolvedValue({
+      ...acceptedExecution(),
+      job_id:
+        "acquisition-71d2d37eb8f2e60941dd6e3e1cf008c4027312075c4c9baa7dde9e58a7bbb228",
+    });
     mocks.refetchRoute.mockResolvedValue({ data: routeCapture(route) });
     renderFlow(route);
     const user = userEvent.setup();
@@ -934,9 +1034,10 @@ describe("AcquisitionApprovalFlow", () => {
     );
     await waitFor(() => expect(mocks.execute).toHaveBeenCalledTimes(1));
     const executionBody = mocks.execute.mock.calls[0]?.[2];
+    expect(executionBody).toEqual(decisionBody);
+    expect(executionBody).not.toHaveProperty("human_decision_record_ref");
     expect(executionBody).toMatchObject({
-      human_decision_record_ref: digest("h"),
-      idempotency_key: `${route.route_projection_hash}:${digest("h")}`,
+      idempotency_key: route.route_projection_hash,
       route_projection_hash: route.route_projection_hash,
     });
     expect(executionBody).not.toHaveProperty("prior_paid_input_admission");
@@ -1003,7 +1104,7 @@ describe("AcquisitionApprovalFlow", () => {
     expect(mocks.execute).not.toHaveBeenCalled();
   });
 
-  it("rejects stale decision replay when the owner route changes before execute", async () => {
+  it("rejects stale decision replay before recording a human decision", async () => {
     mocks.refetchRoute
       .mockResolvedValueOnce({ data: routeCapture() })
       .mockResolvedValueOnce({
@@ -1037,7 +1138,7 @@ describe("AcquisitionApprovalFlow", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(
-      "There was a problem with this action. Check the run status before trying again.",
+      "This review action could not be completed. Check the run status before trying again.",
     );
     expect(alert).not.toHaveTextContent("DS15-STALE-DECISION-REPLAY");
     const code = screen.getByText("DS15-STALE-DECISION-REPLAY");
@@ -1046,6 +1147,7 @@ describe("AcquisitionApprovalFlow", () => {
       screen.getByText("Technical details", { selector: "summary" }),
     );
     expect(code).toBeVisible();
+    expect(mocks.createDecision).not.toHaveBeenCalled();
     expect(mocks.execute).not.toHaveBeenCalled();
   });
 
@@ -1098,6 +1200,53 @@ describe("AcquisitionApprovalFlow", () => {
       "Checking the current acquisition route.",
     );
     expect(screen.queryByTestId("acquisition-route-detail")).toBeNull();
+  });
+
+  it("drops a late decision even when its exact route returns after a failed read", async () => {
+    let completeDecision:
+      | ((value: AcquisitionDecisionRequestResponseCurrent) => void)
+      | undefined;
+    mocks.requestDecision.mockImplementation(
+      () =>
+        new Promise<AcquisitionDecisionRequestResponseCurrent>((resolve) => {
+          completeDecision = resolve;
+        }),
+    );
+    const route = runRoute();
+    const captured = routeCapture(route);
+    const { rerender } = renderFlow(route);
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "Request accountable review" }),
+    );
+    await waitFor(() => expect(mocks.requestDecision).toHaveBeenCalledTimes(1));
+
+    mocks.useAcquisitionRoute.mockReturnValue({
+      data: captured,
+      isError: true,
+      refetch: mocks.refetchRoute,
+    });
+    rerender(flowTree(route));
+    expect(
+      screen.queryByRole("button", { name: "Request accountable review" }),
+    ).not.toBeInTheDocument();
+    mocks.useAcquisitionRoute.mockReturnValue({
+      data: captured,
+      refetch: mocks.refetchRoute,
+    });
+    rerender(flowTree(route));
+
+    const finishDecision = completeDecision;
+    if (!finishDecision)
+      throw new Error("Expected an in-flight decision request");
+    await act(async () => {
+      finishDecision({
+        ...requestedDecision(),
+        outcome: "decision_available",
+        human_decision_request: null,
+      });
+    });
+    expect(mocks.execute).not.toHaveBeenCalled();
   });
 
   it("does not misclassify reordered JSON object keys as a stale route", async () => {

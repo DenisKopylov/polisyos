@@ -679,6 +679,69 @@ describe("layout surfaces", () => {
     },
   );
 
+  it.each(["report", "case", "deck"])(
+    "refuses a pasted cursor before mounting %s and preserves replay pins",
+    (route) => {
+      authorizeRunViewing();
+      const base = "/runs/run-1/" + route;
+      const query = "?source_ref=a%2Fb&revision=one&revision=two&unknown=z%20x";
+      const mounted = renderWithRouter(
+        <AppShell>
+          <div>Replay reader</div>
+        </AppShell>,
+        base +
+          query +
+          "&valid_at=bad&t=2026-04-12&%74x_at=a&branch=draft&snapshot_id=b&scenario_id=c&cf_mode=scenario#trace",
+      );
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "common.replayTimeUnsupported",
+      );
+      expect(
+        screen.getByRole("link", { name: "common.openWithoutTime" }),
+      ).toHaveAttribute("href", base + query + "#trace");
+      expect(screen.queryByText("Replay reader")).not.toBeInTheDocument();
+      expect(connectedTemporalScrubberMock).not.toHaveBeenCalled();
+      mounted.unmount();
+      renderWithRouter(
+        <AppShell>
+          <div>Replay reader</div>
+        </AppShell>,
+        base + query + "#trace",
+      );
+      expect(screen.getByText("Replay reader")).toBeVisible();
+      expect(useRunScenariosMock).not.toHaveBeenCalled();
+      expect(
+        screen.queryByTestId("counterfactual-shell-rail"),
+      ).not.toBeInTheDocument();
+      expect(connectedTemporalScrubberMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("can clear a mode-only scenario link without changing the report anchor", () => {
+    authorizeRunViewing();
+    renderWithRouter(
+      <AppShell>
+        <div>Strict reader</div>
+      </AppShell>,
+      "/runs/run-1/report?cf_mode=compare#trace",
+    );
+    expect(screen.queryByText("Strict reader")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "common.openWithoutTime" }),
+    ).toHaveAttribute("href", "/runs/run-1/report#trace");
+  });
+
+  it("keeps a temporal run tab mounted with its requested cursor", () => {
+    renderWithRouter(
+      <AppShell>
+        <div>Temporal reader</div>
+      </AppShell>,
+      "/runs/run-1/timeline?valid_at=2026-04-12",
+    );
+    expect(screen.getByText("Temporal reader")).toBeVisible();
+    expect(screen.getByTestId("connected-temporal-scrubber")).toBeVisible();
+  });
+
   it("does not mount run-scoped controls for the global Cycle Board", () => {
     renderWithRouter(
       <AppShell>

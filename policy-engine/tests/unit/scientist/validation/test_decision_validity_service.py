@@ -136,8 +136,66 @@ def test_policy_dependency_requires_exact_profiled_policy_ref(tmp_path: Path) ->
         )
 
 
+def _register_snapshot_packet(
+    store: FileSystemCAS,
+    service: DecisionValidityService,
+    *,
+    run_id: str,
+    lineage_key: str,
+    snapshot_ref: ArtifactRef,
+) -> ArtifactRef:
+    dependency_key = f"data_snapshot:{snapshot_ref.artifact_id}"
+    dependency = DecisionDependencyRef(
+        kind=DecisionDependencyKind.DATA_SNAPSHOT,
+        key=dependency_key,
+        artifact_id=str(snapshot_ref.artifact_id),
+    )
+    envelope = DecisionValidityEnvelope(
+        decision_lineage_key=lineage_key,
+        policy_fingerprint=f"policy:{lineage_key}",
+        data_basis=DecisionBasisSection(dependencies=[dependency]),
+    )
+    baseline = DecisionValidityEvaluation(
+        decision_lineage_key=lineage_key,
+        status=DecisionValidityStatus.ACTIVE,
+        dependency_keys=[dependency_key],
+    )
+    packet_ref = store.put_json(
+        {
+            "schema_version": "3.4",
+            "run_id": run_id,
+            "decision_validity_envelope": envelope.model_dump(mode="json"),
+            "decision_validity_baseline": baseline.model_dump(mode="json"),
+        },
+        PutOptions(
+            kind="scientist.decision_packet",
+            media_type="application/json",
+            schema=SchemaInfo(
+                name="polisyos.scientist.DecisionPacket",
+                version="3.4",
+            ),
+            inputs=[
+                InputRef(
+                    artifact_id=snapshot_ref.artifact_id,
+                    role="input.data_snapshot_ref",
+                    manifest_profile_sha256=snapshot_ref.manifest_profile_sha256,
+                )
+            ],
+        ),
+        return_selected_profile=True,
+    )
+    service.register_decision_packet(
+        packet_ref=str(packet_ref.artifact_id),
+        envelope=envelope,
+        baseline=baseline,
+        selected_packet_ref=packet_ref,
+    )
+    return packet_ref
+
+
 def test_world_model_correction_invalidates_only_packets_bound_to_previous_snapshot(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A corrected source reaches every dependent packet and preserves unrelated bases."""
 
@@ -175,73 +233,32 @@ def test_world_model_correction_invalidates_only_packets_bound_to_previous_snaps
         {"revision": "independent"}, snapshot_options, return_selected_profile=True
     )
 
-    def register_packet(*, run_id: str, lineage_key: str, snapshot_ref: ArtifactRef) -> ArtifactRef:
-        dependency_key = f"data_snapshot:{snapshot_ref.artifact_id}"
-        dependency = DecisionDependencyRef(
-            kind=DecisionDependencyKind.DATA_SNAPSHOT,
-            key=dependency_key,
-            artifact_id=str(snapshot_ref.artifact_id),
-        )
-        envelope = DecisionValidityEnvelope(
-            decision_lineage_key=lineage_key,
-            policy_fingerprint=f"policy:{lineage_key}",
-            data_basis=DecisionBasisSection(dependencies=[dependency]),
-        )
-        baseline = DecisionValidityEvaluation(
-            decision_lineage_key=lineage_key,
-            status=DecisionValidityStatus.ACTIVE,
-            dependency_keys=[dependency_key],
-        )
-        packet_ref = store.put_json(
-            {
-                "schema_version": "3.4",
-                "run_id": run_id,
-                "decision_validity_envelope": envelope.model_dump(mode="json"),
-                "decision_validity_baseline": baseline.model_dump(mode="json"),
-            },
-            PutOptions(
-                kind="scientist.decision_packet",
-                media_type="application/json",
-                schema=SchemaInfo(
-                    name="polisyos.scientist.DecisionPacket",
-                    version="3.4",
-                ),
-                inputs=[
-                    InputRef(
-                        artifact_id=snapshot_ref.artifact_id,
-                        role="input.data_snapshot_ref",
-                        manifest_profile_sha256=snapshot_ref.manifest_profile_sha256,
-                    )
-                ],
-            ),
-            return_selected_profile=True,
-        )
-        service.register_decision_packet(
-            packet_ref=str(packet_ref.artifact_id),
-            envelope=envelope,
-            baseline=baseline,
-            selected_packet_ref=packet_ref,
-        )
-        return packet_ref
-
     dependent_packet_refs = (
-        register_packet(
+        _register_snapshot_packet(
+            store,
+            service,
             run_id="dependent-one",
             lineage_key="lineage.dependent.one",
             snapshot_ref=previous_snapshot_ref,
         ),
-        register_packet(
+        _register_snapshot_packet(
+            store,
+            service,
             run_id="dependent-two",
             lineage_key="lineage.dependent.two",
             snapshot_ref=previous_snapshot_ref,
         ),
     )
-    alternate_profile_packet_ref = register_packet(
+    alternate_profile_packet_ref = _register_snapshot_packet(
+        store,
+        service,
         run_id="alternate-profile",
         lineage_key="lineage.alternate.profile",
         snapshot_ref=alternate_profile_snapshot_ref,
     )
-    independent_packet_ref = register_packet(
+    independent_packet_ref = _register_snapshot_packet(
+        store,
+        service,
         run_id="independent",
         lineage_key="lineage.independent",
         snapshot_ref=independent_snapshot_ref,
@@ -299,6 +316,33 @@ def test_world_model_correction_invalidates_only_packets_bound_to_previous_snaps
     )
     service._state.save_dependency(dependency_index, owner_scope=owner_scope)
 
+    # Stop after persisting the index entry but before updating any subscriber.
+    def interrupt(**_kwargs: object) -> None:
+        raise InterruptedError("stopped before first subscriber")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "_apply_event_to_packet", interrupt)
+        with pytest.raises(InterruptedError, match="stopped before first subscriber"):
+            service.record_world_model_correction_event(
+                event=event,
+                predecessor_packet_ref=dependent_packet_refs[0],
+                previous_snapshot_ref=previous_snapshot_ref,
+            )
+    service = DecisionValidityService(root.for_tenant(tenant_id, cell_id))
+    for ref in dependent_packet_refs:
+        pid = str(ref.artifact_id)
+        assert service.read_current_projection(pid).status is DecisionValidityStatus.STALE
+        assert service.ensure_evaluation(pid).status is DecisionValidityStatus.STALE
+        assert service.ensure_evaluation(pid, force=True).status is DecisionValidityStatus.STALE
+        pending = service._state.load_packet(pid)
+        assert pending is not None and not pending.lifecycle_events
+    assert service.read_current_projection(
+        str(alternate_profile_packet_ref.artifact_id)
+    ).is_current_for_use()
+    assert service.read_current_projection(
+        str(independent_packet_ref.artifact_id)
+    ).is_current_for_use()
+
     evaluations = service.record_world_model_correction_event(
         event=event,
         predecessor_packet_ref=dependent_packet_refs[0],
@@ -345,6 +389,230 @@ def test_world_model_correction_invalidates_only_packets_bound_to_previous_snaps
         state = fresh._state.load_packet(str(ref.artifact_id))
         assert state is not None
         assert [row for row in state.lifecycle_events if row.event_id == event.event_id] == [event]
+
+    # Reopen the owner before a delayed worker registers. Its old basis must
+    # never become active, even if the lineage already has a corrected head.
+    service = DecisionValidityService(root.for_tenant(tenant_id, cell_id))
+    current = _register_snapshot_packet(
+        store,
+        service,
+        run_id="corrected",
+        lineage_key="lineage.current",
+        snapshot_ref=corrected_snapshot_ref,
+    )
+    late = _register_snapshot_packet(
+        store,
+        service,
+        run_id="late",
+        lineage_key="lineage.current",
+        snapshot_ref=previous_snapshot_ref,
+    )
+    assert service.is_current_selected_packet(current)
+    assert not service.is_current_selected_packet(late)
+    late_id = str(late.artifact_id)
+    projected = service.read_current_projection(late_id)
+    assert projected.status is DecisionValidityStatus.STALE
+    assert not projected.is_current_for_use()
+    assert projected.supersedes_decision_ref is None
+    assert event.reason in projected.reasons
+    assert service.read_current_projection(str(current.artifact_id)).is_current_for_use()
+    alternate_late = _register_snapshot_packet(
+        store,
+        service,
+        run_id="alternate-late",
+        lineage_key="lineage.other",
+        snapshot_ref=alternate_profile_snapshot_ref,
+    )
+    assert service.read_current_projection(str(alternate_late.artifact_id)).is_current_for_use()
+    persisted = json.loads(store.get_bytes(late))
+    registered = service.register_decision_packet(
+        packet_ref=late_id,
+        selected_packet_ref=late,
+        envelope=DecisionValidityEnvelope.model_validate(persisted["decision_validity_envelope"]),
+        baseline=DecisionValidityEvaluation.model_validate(persisted["decision_validity_baseline"]),
+    )
+    assert registered.status is DecisionValidityStatus.STALE
+    for _ in range(2):
+        delivery = service.record_world_model_correction_event(
+            event=event,
+            predecessor_packet_ref=dependent_packet_refs[0],
+            previous_snapshot_ref=previous_snapshot_ref,
+        )
+        assert {row.decision_packet_ref for row in delivery} == {
+            late_id,
+            *(str(ref.artifact_id) for ref in dependent_packet_refs),
+        }
+        assert all(row.status is DecisionValidityStatus.STALE for row in delivery)
+    state = service._state.load_packet(late_id)
+    assert state is not None
+    assert state.lifecycle_events == [event]
+    assert [row.triggered_by_event_id for row in state.transition_history] == [event.event_id]
+    assert service.ensure_evaluation(late_id, force=True).status is DecisionValidityStatus.STALE
+    assert service.is_current_selected_packet(current)
+
+
+def test_snapshot_invalidation_before_first_consumer_is_owner_scoped(tmp_path: Path) -> None:
+    """A late reader must not turn a recorded invalidation back into an active result."""
+    root = FileSystemCAS(tmp_path)
+    tenant_id, cell_id = "tenant-world-correction", "cell-world-correction"
+    store = root.for_tenant(tenant_id, cell_id)
+    service = DecisionValidityService(store)
+    snapshot_options = PutOptions(
+        kind="fixture.data_snapshot",
+        media_type="application/json",
+        schema=SchemaInfo(name="fixture.data_snapshot", version="1.0"),
+    )
+    # An immutable dependency may also be retired before its first consumer.
+    unseen = store.put_json({"revision": "unseen"}, snapshot_options, return_selected_profile=True)
+    notice = DecisionDependencyEvent(
+        event_id="unseen.event",
+        dedupe_key="unseen.correction",
+        trigger_type=DecisionTriggerType.DATA_INVALIDATION,
+        status=DecisionValidityStatus.STALE,
+        reason="snapshot_retracted",
+        dependency_keys=[f"data_snapshot:{unseen.artifact_id}"],
+    )
+    assert service.record_dependency_event(event=notice) == []
+    service = DecisionValidityService(root.for_tenant(tenant_id, cell_id))
+    delayed = _register_snapshot_packet(
+        store, service, run_id="delayed", lineage_key="lineage.delayed", snapshot_ref=unseen
+    )
+    delayed_id = str(delayed.artifact_id)
+    assert service.read_current_projection(delayed_id).status is DecisionValidityStatus.STALE
+    retried = service.record_dependency_event(
+        event=notice.model_copy(update={"event_id": "new.delivery"})
+    )
+    assert len(retried) == 1 and retried[0].status is DecisionValidityStatus.STALE
+    with pytest.raises(ValueError, match="decision_validity_dependency_event_conflict"):
+        service.record_dependency_event(event=notice.model_copy(update={"reason": "different"}))
+    state = service._state.load_packet(delayed_id)
+    assert state is not None and state.lifecycle_events == [notice]
+
+    with pytest.raises(ValueError, match="decision_validity_dependency_event_conflict"):
+        service.record_dependency_event(
+            event=notice.model_copy(
+                update={
+                    "occurred_at": notice.occurred_at + timedelta(days=1),
+                }
+            )
+        )
+
+    # A conflict in an existing subscriber must not leave a restriction for a new one.
+    next_snapshot = store.put_json(
+        {"revision": "next"}, snapshot_options, return_selected_profile=True
+    )
+    next_key = f"data_snapshot:{next_snapshot.artifact_id}"
+    with pytest.raises(ValueError, match="decision_validity_dependency_event_conflict"):
+        service.record_dependency_event(
+            event=notice.model_copy(
+                update={
+                    "dedupe_key": "collision",
+                    "dependency_keys": [next_key, *notice.dependency_keys],
+                }
+            )
+        )
+    scope = service._state.artifact_owner_scope()
+    assert service._state.load_dependency_index(next_key, owner_scope=scope) is None
+
+    # An old acknowledgement lacks the exact event and cannot establish a new restriction.
+    service._state.save_dedupe_event_id("historic.delivery", "old.id")
+    with pytest.raises(ValueError, match="decision_validity_snapshot_scope_not_established"):
+        service.record_dependency_event(
+            event=notice.model_copy(
+                update={
+                    "dedupe_key": "historic.delivery",
+                    "event_id": "old.id",
+                    "dependency_keys": [next_key],
+                }
+            )
+        )
+    assert service._state.load_dependency_index(next_key, owner_scope=scope) is None
+
+    # Same immutable bytes in a different owner do not inherit the first owner's rule.
+    store = root.for_tenant("separate-tenant", "separate-cell")
+    service = DecisionValidityService(store)
+    other = store.put_json({"revision": "unseen"}, snapshot_options, return_selected_profile=True)
+    assert other.artifact_id == unseen.artifact_id
+    independent = _register_snapshot_packet(
+        store,
+        service,
+        run_id="independent-owner",
+        lineage_key="lineage.delayed",
+        snapshot_ref=other,
+    )
+    assert service.read_current_projection(str(independent.artifact_id)).is_current_for_use()
+
+
+def test_snapshot_invalidation_covers_unwritten_index_after_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An interruption after one index update must not unfreeze the other snapshot."""
+    root = FileSystemCAS(tmp_path)
+    store = root.for_tenant("tenant-correction", "cell-correction")
+    service = DecisionValidityService(store)
+    refs = [
+        store.put_json(
+            {"revision": i},
+            PutOptions(
+                kind="fixture.data_snapshot",
+                media_type="application/json",
+                schema=SchemaInfo(name="fixture.data_snapshot", version="1.0"),
+            ),
+            return_selected_profile=True,
+        )
+        for i in range(3)
+    ]
+    registered = [
+        _register_snapshot_packet(
+            store, service, run_id=f"job-{i}", lineage_key=f"lineage-{i}", snapshot_ref=ref
+        )
+        for i, ref in enumerate(refs)
+    ]
+    event = DecisionDependencyEvent(
+        event_id="batch.before.second",
+        dedupe_key="correction.batch",
+        trigger_type=DecisionTriggerType.DATA_INVALIDATION,
+        status=DecisionValidityStatus.STALE,
+        reason="retracted_batch",
+        dependency_keys=[f"data_snapshot:{ref.artifact_id}" for ref in refs[:2]],
+    )
+    original = service._state.save_dependency
+
+    def interrupt_after_write(*args, **kwargs):
+        original(*args, **kwargs)
+        raise InterruptedError("partial index")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service._state, "save_dependency", interrupt_after_write)
+        with pytest.raises(InterruptedError, match="partial index"):
+            service.record_dependency_event(event=event)
+    service = DecisionValidityService(root.for_tenant("tenant-correction", "cell-correction"))
+    assert [service.read_current_projection(str(ref.artifact_id)).status for ref in registered] == [
+        DecisionValidityStatus.STALE,
+        DecisionValidityStatus.STALE,
+        DecisionValidityStatus.ACTIVE,
+    ]
+    assert len(service._state.list_pending_snapshots()) == 1
+    with pytest.raises(ValueError, match="decision_validity_dependency_event_conflict"):
+        service.record_dependency_event(event=event.model_copy(update={"dependency_keys": []}))
+    late = _register_snapshot_packet(
+        store, service, run_id="later", lineage_key="late", snapshot_ref=refs[1]
+    )
+    assert (
+        service.read_current_projection(str(late.artifact_id)).status
+        is DecisionValidityStatus.STALE
+    )
+    for _ in range(2):
+        result = service.record_dependency_event(event=event)
+        assert {row.decision_packet_ref for row in result} == {
+            str(ref.artifact_id) for ref in (*registered[:2], late)
+        }
+        assert all(row.status is DecisionValidityStatus.STALE for row in result)
+    assert not service._state.list_pending_snapshots()
+    for ref in (*registered[:2], late):
+        row = service._state.load_packet(str(ref.artifact_id))
+        assert row is not None and row.lifecycle_events == [event]
+        assert [step.triggered_by_event_id for step in row.transition_history] == [event.event_id]
 
 
 def test_verified_institutional_harm_only_affects_exact_owner_scope(tmp_path: Path) -> None:

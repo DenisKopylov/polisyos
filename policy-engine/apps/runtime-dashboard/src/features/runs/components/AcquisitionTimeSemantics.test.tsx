@@ -591,7 +591,11 @@ describe("acquisition decision-root time semantics", () => {
       }
       useAcquisitionRoutesMock.mockReturnValue({
         data: { packet: { routes, run_id: "run-1" } },
+        isError: false,
+        isFetchedAfterMount: true,
+        isFetching: false,
         isLoading: false,
+        isPaused: false,
       });
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false } },

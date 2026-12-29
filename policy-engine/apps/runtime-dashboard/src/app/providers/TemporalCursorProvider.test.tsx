@@ -170,7 +170,7 @@ describe("TemporalCursorProvider", () => {
     );
 
     expect(document.documentElement.lang).toBe("uk");
-    const slider = screen.getByRole("slider", { name: "Temporal cursor" });
+    const slider = screen.getByRole("slider", { name: "Вибір часу" });
     fireEvent.keyDown(slider, { key: "ArrowRight" });
     act(() => {
       vi.advanceTimersByTime(150);
@@ -193,13 +193,19 @@ describe("TemporalCursorProvider", () => {
 
     function expectSelectedDates(locale: "en-US" | "uk-UA") {
       const formatter = new Intl.DateTimeFormat(locale, {
+        timeZone: "UTC",
         day: "numeric",
         month: "long",
         year: "numeric",
       });
-      const validDate = formatter.format(new Date(selectedValidAt));
-      const recordedDate = formatter.format(new Date(selectedTxAt));
-      const announcement = `Policy time moved to ${validDate}; knowledge as of ${recordedDate}`;
+      const validDate =
+        formatter.format(new Date(selectedValidAt)) + " 12:00:00 UTC";
+      const recordedDate =
+        formatter.format(new Date(selectedTxAt)) + " 12:00:00 UTC";
+      const announcement =
+        locale === "uk-UA"
+          ? `Вибрано час дії ${validDate}. Час реєстрації ${recordedDate}`
+          : `Requested valid time ${validDate}. Knowledge as of ${recordedDate}`;
       expect(screen.getByText(validDate)).toBeInTheDocument();
       expect(slider).toHaveAttribute("aria-valuetext", announcement);
       expect(screen.getByText(announcement)).toHaveAttribute(

@@ -84,3 +84,18 @@ export function replaceTemporalScopeInCurrentUrl(
   writeTemporalScopeToSearchParams(url.searchParams, scope);
   window.history.replaceState(window.history.state, "", url);
 }
+
+/** Preserve signed replay bytes, duplicate keys and unknown parameters verbatim. */
+export function withoutReplayOverrides(search: string) {
+  const entries = search.replace(/^\?/, "").split("&");
+  const retained = entries.filter((entry) => {
+    const firstKey = new URLSearchParams(entry).keys().next().value;
+    return (
+      firstKey !== "cf_mode" &&
+      !CANONICAL_PARAMS.some((key) => key === firstKey)
+    );
+  });
+  if (retained.length === entries.length) return search;
+  const query = retained.join("&");
+  return query ? "?" + query : "";
+}

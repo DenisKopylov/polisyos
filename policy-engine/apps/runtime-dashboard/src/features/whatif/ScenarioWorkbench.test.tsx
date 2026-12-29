@@ -45,9 +45,14 @@ const saved = metricsWithManifest({
   revision: 2,
   status: "draft",
 });
+const calculated = metricsWithManifest({
+  ...saved.scenario,
+  status: "computed",
+});
 const generated = metricsWithManifest(
   {
     ...fixture.scenario,
+    model_family: "runtime-counterfactual-linearized",
     computed_at: "2026-02-11T13:00:00Z",
     manifest_hash: "",
   },
@@ -147,7 +152,7 @@ function scenarioMetrics(runId: string, scenarioId: string) {
 
 describe("ScenarioWorkbench", () => {
   it.each([
-    ["saved", saved, saved],
+    ["saved", calculated, calculated],
     ["generated", generated, generatedListing],
   ])(
     "keeps the %s scenario quantities and computation time separate from the run epoch",
@@ -185,6 +190,9 @@ describe("ScenarioWorkbench", () => {
       expect(screen.getByRole("combobox", { name: "Scenario" })).toHaveValue(
         scenario.id,
       );
+      expect(
+        screen.queryByText(/sensitivity example.*fixed percentages/i) !== null,
+      ).toBe(payload === generated);
       expect(requestedScenarios).toEqual([scenario.id]);
       const intervention = scenario.interventions[0];
       if (!intervention)
@@ -489,6 +497,55 @@ describe("ScenarioWorkbench", () => {
       ).not.toBeInTheDocument();
     },
   );
+
+  it.each([
+    ["saved", saved, "This draft has no model result."],
+    ["generated", generated, "No scenario metrics available."],
+  ] as const)(
+    "retains the %s inputs without inventing a projection",
+    async (_, payload, message) => {
+      server.use(
+        http.get("*/api/v1/runs/:runId/scenarios", () =>
+          HttpResponse.json(scenarioList(payload)),
+        ),
+        http.get("*/api/v1/runs/:runId/metrics", () =>
+          HttpResponse.json({ ...payload, metrics: {} }),
+        ),
+      );
+      renderWorkbench(payload.run_id);
+      expect(
+        await screen.findByText(message, { exact: false }),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("combobox", { name: "Scenario" })).toHaveValue(
+        payload.scenario.id,
+      );
+      expect(screen.queryByRole("figure")).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("time-semantics-epoch"),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    },
+  );
+
+  it("withholds cached preview rows even when the draft and reference hashes match", async () => {
+    server.use(
+      http.get("*/api/v1/runs/:runId/scenarios", () =>
+        HttpResponse.json(scenarioList(saved)),
+      ),
+      http.get("*/api/v1/runs/:runId/metrics", () => HttpResponse.json(saved)),
+    );
+    renderWorkbench(saved.run_id);
+    expect(
+      await screen.findByText(/comparison hidden.*draft/i),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Scenario" })).toHaveValue(
+      saved.scenario.id,
+    );
+    expect(screen.queryByRole("figure")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("time-semantics-epoch"),
+    ).not.toBeInTheDocument();
+  });
 
   it("reports an explicit empty scenario list without inferring support", async () => {
     const requestMetrics = vi.fn(() => HttpResponse.json(metricsFixture));

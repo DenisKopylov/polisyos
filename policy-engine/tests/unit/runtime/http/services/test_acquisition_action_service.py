@@ -2381,3 +2381,10 @@ def test_current_measurement_recommendation_stays_candidate_and_blocks_collectio
     assert projection.measurement_action_readiness == "review_required"
     assert projection.measurement_request == request
     assert projection.route_status is None
+
+    # A schedule without an offer has no measurement to review either.
+    closure.ordinary_offer = None
+    schedule = service._projection(closure)
+    assert schedule.authority_capability == schedule.execution_capability == "ready"
+    assert schedule.measurement_request_status == "not_applicable"
+    assert schedule.route_status is None

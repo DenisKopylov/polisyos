@@ -6,28 +6,19 @@ import { toIntlLocale } from "@/shared/i18n/locale";
 import {
   formatTemporalAnnouncement,
   formatTemporalDate,
-  type TemporalEventPoint,
   type TemporalScope,
 } from "@/shared/lib/domain/temporal";
 import { useMaybeTemporalCursor } from "./TemporalRuntimeBridge";
 import { Button } from "@polisyos/atlas-ui";
 import { cn } from "@/shared/lib/utils";
 import { TemporalCursorMarker } from "./TemporalCursorMarker";
-import { TemporalLegend } from "./TemporalLegend";
 
 type TemporalScrubberProps = {
   className?: string;
-  labels?: Partial<typeof DEFAULT_LABELS>;
+  labels?: Partial<Record<"now" | "slider" | "observed" | "simulated", string>>;
 };
 
 type TemporalCursor = NonNullable<ReturnType<typeof useMaybeTemporalCursor>>;
-
-const DEFAULT_LABELS = {
-  now: "Now",
-  observed: "Observed",
-  simulated: "Simulated",
-  slider: "Temporal cursor",
-};
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -49,8 +40,9 @@ function TemporalScrubberInner({
   cursor,
   labels,
 }: TemporalScrubberProps & { cursor: TemporalCursor }) {
-  const mergedLabels = { ...DEFAULT_LABELS, ...labels };
-  const { locale } = useOptionalI18n();
+  const { locale, t } = useOptionalI18n();
+  const latestLabel = labels?.now ?? t("common.latestValidTime");
+  const sliderLabel = labels?.slider ?? t("common.temporalCursor");
   const intlLocale = toIntlLocale(locale);
   const [announcedScope, setAnnouncedScope] = useState<Pick<
     TemporalScope,
@@ -99,6 +91,17 @@ function TemporalScrubberInner({
     Number.isFinite(latest) &&
     latest > earliest;
 
+  const coordinates = useMemo(() => {
+    const times = new Set<number>();
+    if (earliest !== null && latest !== null) {
+      for (const point of cursor.eventPoints) {
+        const at = Date.parse(point.validAt ?? "");
+        if (at >= earliest && at <= latest) times.add(at);
+      }
+    }
+    return [...times].sort((a, b) => a - b);
+  }, [cursor.eventPoints, earliest, latest]);
+
   const markerPosition = useMemo(() => {
     if (!hasUsableRange || earliest === null || latest === null) {
       return 1;
@@ -119,7 +122,7 @@ function TemporalScrubberInner({
   );
 
   const commitValue = useCallback(
-    (nextValue: number) => {
+    (nextValue: number, direction = 0) => {
       if (
         !hasUsableRange ||
         earliest === null ||
@@ -128,12 +131,17 @@ function TemporalScrubberInner({
       ) {
         return;
       }
+      if (frameRef.current !== null) {
+        window.cancelAnimationFrame(frameRef.current);
+        frameRef.current = null;
+      }
       const validAt = nearestValidTime(
         Math.min(Math.max(nextValue, earliest), latest),
-        cursor.eventPoints,
-        earliest,
-        latest,
+        coordinates,
+        value,
+        direction,
       );
+      if (direction && Date.parse(validAt) === value) return;
       const nextScope = {
         ...(cursor.effectiveScope ?? {}),
         txAt: effectiveTxAt,
@@ -151,6 +159,8 @@ function TemporalScrubberInner({
     },
     [
       announce,
+      coordinates,
+      value,
       cursor,
       earliest,
       effectiveTxAt,
@@ -178,10 +188,30 @@ function TemporalScrubberInner({
         return;
       }
       let amount = 0;
-      if (event.key === "ArrowLeft") {
-        amount = event.altKey ? -HOUR : event.shiftKey ? -WEEK : -DAY;
+      if (event.key === "ArrowDown") {
+        amount = coordinates.length
+          ? -1
+          : -continuousStep(HOUR, latest - earliest);
+      } else if (event.key === "ArrowUp") {
+        amount = coordinates.length
+          ? 1
+          : continuousStep(HOUR, latest - earliest);
+      } else if (event.key === "ArrowLeft") {
+        amount = event.altKey
+          ? -HOUR
+          : event.shiftKey
+            ? -WEEK
+            : coordinates.length
+              ? -1
+              : -continuousStep(DAY, latest - earliest);
       } else if (event.key === "ArrowRight") {
-        amount = event.altKey ? HOUR : event.shiftKey ? WEEK : DAY;
+        amount = event.altKey
+          ? HOUR
+          : event.shiftKey
+            ? WEEK
+            : coordinates.length
+              ? 1
+              : continuousStep(DAY, latest - earliest);
       } else if (event.key === "PageUp") {
         amount = MONTH;
       } else if (event.key === "PageDown") {
@@ -198,9 +228,17 @@ function TemporalScrubberInner({
         return;
       }
       event.preventDefault();
-      commitValue(value + amount);
+      commitValue(value + amount, Math.sign(amount));
     },
-    [commitValue, cursor, earliest, hasUsableRange, latest, value],
+    [
+      commitValue,
+      coordinates.length,
+      cursor,
+      earliest,
+      hasUsableRange,
+      latest,
+      value,
+    ],
   );
 
   if (!hasUsableRange || earliest === null || latest === null) {
@@ -223,14 +261,15 @@ function TemporalScrubberInner({
       <div className="relative min-w-0 flex-1">
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 top-1/2 h-px -translate-y-1/2 overflow-hidden rounded-full"
-          style={{
-            background:
-              "linear-gradient(90deg, var(--chart-primary) 0 72%, transparent 72% 100%)",
-          }}
+          className="pointer-events-none absolute inset-x-0 top-1/2 h-px bg-[var(--line)]"
+        />
+        <ValidityTicks
+          times={coordinates}
+          earliest={earliest}
+          latest={latest}
         />
         <input
-          aria-label={mergedLabels.slider}
+          aria-label={sliderLabel}
           aria-valuemax={latest}
           aria-valuemin={earliest}
           aria-valuenow={value}
@@ -242,35 +281,21 @@ function TemporalScrubberInner({
             schedulePreview(Number(event.currentTarget.value))
           }
           onKeyDown={handleKeyDown}
-          step={HOUR}
+          step="any"
           type="range"
           value={Math.min(Math.max(value, earliest), latest)}
         />
         <TemporalCursorMarker position={markerPosition} />
-        {cursor.eventPoints.slice(0, 24).map((point) => (
-          <span
-            key={point.id}
-            aria-hidden="true"
-            className="absolute top-1/2 z-0 h-2 w-px -translate-y-1/2 bg-[var(--line)]"
-            style={{
-              left: `${eventPosition(point, earliest, latest) * 100}%`,
-            }}
-          />
-        ))}
       </div>
-      <TemporalLegend
-        observedLabel={mergedLabels.observed}
-        simulatedLabel={mergedLabels.simulated}
-      />
       <Button
-        aria-label={mergedLabels.now}
+        aria-label={latestLabel}
         leading={<Clock aria-hidden="true" size={14} />}
         onClick={() => commitValue(latest)}
         size="sm"
         type="button"
         variant="ghost"
       >
-        {mergedLabels.now}
+        {latestLabel}
       </Button>
       <span aria-atomic="true" aria-live="polite" className="sr-only">
         {announcement}
@@ -282,35 +307,89 @@ function TemporalScrubberInner({
   );
 }
 
-function eventPosition(
-  point: TemporalEventPoint,
-  earliest: number,
-  latest: number,
-) {
-  const timestamp = Date.parse(point.validAt ?? point.timestamp);
-  if (!Number.isFinite(timestamp) || latest <= earliest) {
-    return 0;
-  }
-  return Math.min(Math.max((timestamp - earliest) / (latest - earliest), 0), 1);
+// The runtime supplies valid times, not an observed/simulated boundary.
+// Merge ticks only for drawing. Every distinct event remains selectable.
+function ValidityTicks({
+  times,
+  earliest,
+  latest,
+}: {
+  times: readonly number[];
+  earliest: number;
+  latest: number;
+}) {
+  const track = useRef<SVGSVGElement>(null);
+  const [width, setWidth] = useState(0);
+  useEffect(() => {
+    const node = track.current;
+    if (!node) return;
+    function measure() {
+      if (node) setWidth(Math.floor(node.getBoundingClientRect().width));
+    }
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  const path = useMemo(() => {
+    if (width <= 0) return "";
+    const ticks: string[] = [];
+    let previous = -1;
+    for (const time of times) {
+      const x = Math.round(
+        ((time - earliest) / (latest - earliest)) * (width - 1),
+      );
+      if (x !== previous) ticks.push("M" + String(x + 0.5) + " 0v8");
+      previous = x;
+    }
+    return ticks.join(" ");
+  }, [times, earliest, latest, width]);
+  return (
+    <svg
+      aria-hidden="true"
+      data-testid="validity-ticks"
+      ref={track}
+      viewBox={width > 0 ? "0 0 " + String(width) + " 8" : undefined}
+      preserveAspectRatio="none"
+      className="text-muted-foreground pointer-events-none absolute inset-x-0 top-1/2 h-2 w-full -translate-y-1/2"
+    >
+      {path ? (
+        <path data-testid="validity-tick-path" d={path} stroke="currentColor" />
+      ) : null}
+    </svg>
+  );
 }
 
 function nearestValidTime(
   target: number,
-  points: TemporalEventPoint[],
-  earliest: number,
-  latest: number,
+  points: readonly number[],
+  current: number,
+  direction: number,
 ) {
-  let selected = target;
-  let smallestDistance = Infinity;
-  for (const point of points) {
-    const validTime = Date.parse(point.validAt ?? "");
-    if (validTime >= earliest && validTime <= latest) {
-      const distance = Math.abs(validTime - target);
-      if (distance < smallestDistance) {
-        selected = validTime;
-        smallestDistance = distance;
-      }
-    }
+  if (points.length === 0) return new Date(target).toISOString();
+  let lo = 0;
+  let hi = points.length;
+  while (lo < hi) {
+    const middle = Math.floor((lo + hi) / 2);
+    if (points[middle]! < target) lo = middle + 1;
+    else hi = middle;
   }
+  const before = points[lo - 1];
+  const after = points[lo];
+  let selected =
+    before !== undefined &&
+    (after === undefined || target - before <= after - target)
+      ? before
+      : after!;
+  if (direction > 0 && selected <= current) selected = after ?? current;
+  if (direction < 0 && selected >= current) selected = before ?? current;
   return new Date(selected).toISOString();
+}
+
+function continuousStep(standardStep: number, rangeDuration: number) {
+  return Math.min(standardStep, Math.max(1, Math.floor(rangeDuration / 3)));
 }

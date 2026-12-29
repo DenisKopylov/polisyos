@@ -2525,6 +2525,11 @@ describe("OverviewTab", () => {
       expect(rows[index]).toHaveTextContent(terminal!);
       expect(rows[index]).toHaveTextContent(decision!);
       expect(rows[index]).toHaveTextContent(status!);
+      expect(
+        rows[index]?.textContent?.includes(
+          "Coverage of alternatives is unverified.",
+        ),
+      ).toBe(terminal === "frontier_stable");
     }
     expect(rows[2]).not.toHaveTextContent("abstained");
     expect(rows[3]).toHaveTextContent("abstained");
@@ -3934,6 +3939,7 @@ describe("OverviewTab", () => {
       "child-partial: grounded_partial_admissible",
     );
     expect(panel).toHaveTextContent("child-stable: frontier_stable");
+    expect(panel).toHaveTextContent("Coverage of alternatives is unverified.");
     expect(panel).toHaveTextContent("Root promotion status (N9): not_run");
   });
 

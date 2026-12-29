@@ -67,6 +67,57 @@ function buildEvidenceRows(required: string[], completed: string[]) {
   });
 }
 
+// Draft text belongs to the exact signed request, basis, and mandate being reviewed.
+function humanDecisionFormScopeKey(
+  gate: CapturedHumanDecisionGateResponse["packet"],
+) {
+  const selector = gate.continuation ?? gate.submission?.selector ?? null;
+  const request = gate.decision_request;
+  const mandate = gate.mandate;
+
+  return JSON.stringify([
+    gate.tenant_id,
+    gate.run_id,
+    gate.source_kind,
+    gate.source_ref,
+    gate.decision_request_ref,
+    gate.decision_request_digest,
+    selector
+      ? [
+          selector.source_kind,
+          selector.source_ref,
+          "action_kind" in selector ? selector.action_kind : null,
+          selector.basis_ref,
+          selector.basis_digest,
+          selector.decision_request_ref,
+          selector.decision_request_digest,
+          selector.exposure_session_ref,
+          selector.presentation_contract_ref,
+          selector.principal_binding_ref,
+          selector.reviewer_separation_ref,
+        ]
+      : null,
+    mandate
+      ? [
+          mandate.mandate_record_ref,
+          mandate.mandate_owner_ref,
+          mandate.operation_id,
+          mandate.action_kind,
+          mandate.valid_from,
+          mandate.valid_until,
+        ]
+      : null,
+    request
+      ? [
+          request.case_id,
+          request.required_role,
+          request.decision_due_at,
+          request.decidable_until,
+        ]
+      : null,
+  ]);
+}
+
 export function HumanDecisionGate({
   canMutate,
   captured,
@@ -78,8 +129,12 @@ export function HumanDecisionGate({
   const [accountabilityStatement, setAccountabilityStatement] = useState("");
   const [blockingReason, setBlockingReason] = useState("");
   const [dissentStatement, setDissentStatement] = useState("");
-  const [operationError, setOperationError] =
-    useState<GateOperationError | null>(null);
+  const scopeKey = humanDecisionFormScopeKey(gate);
+  const [draftKey, setDraftKey] = useState(scopeKey);
+  const [errorState, setOperationError] = useState<
+    (GateOperationError & { scopeKey: string }) | null
+  >(null);
+  const operationError = errorState?.scopeKey === scopeKey ? errorState : null;
   const [overrideReason, setOverrideReason] = useState("");
   const [pending, setPending] = useState(false);
   const [modes, setModes] = useState<
@@ -90,6 +145,17 @@ export function HumanDecisionGate({
       >
     >
   >({});
+  // Drop the previous draft before the new basis renders. An unresolved
+  // operation continues to hold the submission lock until its own completion.
+  if (draftKey !== scopeKey) {
+    setDraftKey(scopeKey);
+    setAccountabilityStatement("");
+    setBlockingReason("");
+    setDissentStatement("");
+    setOverrideReason("");
+    setModes({});
+    setOperationError(null);
+  }
   const facts = useMemo(() => buildHumanDecisionFacts(gate), [gate]);
   const evidenceRows = useMemo(
     () =>
@@ -116,6 +182,7 @@ export function HumanDecisionGate({
       await onOpenEvidence(artifactDigest);
     } catch (error) {
       setOperationError({
+        scopeKey,
         operation: "open_evidence",
         code: surfacedErrorCode(error, "DS9-EVIDENCE-OPEN-FAILED"),
       });
@@ -141,6 +208,7 @@ export function HumanDecisionGate({
       });
     } catch (error) {
       setOperationError({
+        scopeKey,
         operation: "submit",
         code: surfacedErrorCode(error, "DS9-HUMAN-DECISION-SUBMIT-FAILED"),
       });

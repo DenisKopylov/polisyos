@@ -429,6 +429,15 @@ function textList(value: unknown): string[] {
     : [];
 }
 
+function SearchStopScope({ terminal }: { terminal: string }) {
+  const { t } = useI18n();
+  return terminal === "frontier_stable" ? (
+    <span className="block">
+      {t("pages.runs.genericCycleSimulation.frontierStopScope")}
+    </span>
+  ) : null;
+}
+
 function leafTerminalKindRows(value: unknown): Array<[string, string]> {
   const terminalKinds = asRecord(value);
   if (terminalKinds === null) {
@@ -1695,6 +1704,7 @@ function AcquisitionHistorySection({
                           },
                         )}
                       </p>
+                      <SearchStopScope terminal={cheap.terminal_kind} />
                       <p>{cheap.voi_reason}</p>
                       {cheap.current_planner_report_ref ? (
                         <Link
@@ -2255,7 +2265,10 @@ function CandidateSimulationPanel({ run }: { run: RunDetailsView }) {
           </p>
           {leafTerminalKindRows(checkpoint.leaf_terminal_kinds).map(
             ([child, kind]) => (
-              <p key={child}>{child + ": " + kind}</p>
+              <p key={child}>
+                {child + ": " + kind}
+                <SearchStopScope terminal={kind} />
+              </p>
             ),
           )}
           {failedBranches.map((branch, index) => {
@@ -2421,6 +2434,7 @@ function GenericCycleSimulationPanel({
                   refinement: cycle.refinement_decision,
                   search: cycle.search_iteration_status,
                 })}
+                <SearchStopScope terminal={cycle.terminal_kind} />
               </p>
               <p>
                 {t("pages.runs.genericCycleSimulation.cycleHistorySignals", {
@@ -2818,6 +2832,7 @@ function GenericCycleSimulationPanel({
                 data-testid="overview-generic-cycle-terminal-kind"
               >
                 {nodeRef + ": " + kind}
+                <SearchStopScope terminal={kind} />
               </p>
             ))
           ) : (

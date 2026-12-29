@@ -211,16 +211,98 @@ describe("PolicyDiffView", () => {
         screen.getByRole("region", { name: "Comparison frame" }),
       ).getByText(/2 comparable metrics/i),
     ).toBeVisible();
-    expect(screen.getByText("Causal deltas")).toBeInTheDocument();
+    expect(screen.getByText("Metric differences")).toBeInTheDocument();
+    expect(screen.queryByText("Causal deltas")).not.toBeInTheDocument();
     expect(screen.getAllByText("Employment rate").length).toBeGreaterThan(0);
     expect(screen.getByText("Provenance drift")).toBeInTheDocument();
 
     expect(getSpy.mock.calls).toEqual([
       [
         "/api/v1/runs/compare",
-        { params: { query: { a: "run-a", b: "run-b" } } },
+        { params: { query: { a: "run-a", b: "run-b" } }, cache: "no-store" },
       ],
     ]);
+  });
+
+  it.each(["wait_time", "cost_of_delay"])(
+    "does not infer budgets, group shares or causal effects from %s",
+    async (id) => {
+      const [template] = policyDiffFixture.deltas ?? [];
+      if (!template) throw new Error("Missing comparison fixture");
+      const deltas = Array.from({ length: 9 }, (_, index) => ({
+        ...template,
+        label: `Waiting time ${index + 1}`,
+        metric_id: `${id}_${index + 1}`,
+        decision_salience: index ? 0.15 : 0.82,
+        significance: "uncertain" as const,
+        dominance: "none" as const,
+      }));
+      mockRuntimeGetSuccess({ ...policyDiffFixture, deltas });
+      const user = userEvent.setup();
+      renderPolicyDiffView();
+      const nav = await screen.findByRole("navigation", {
+        name: "Select a metric",
+      });
+      expect(within(nav).getAllByRole("button")).toHaveLength(deltas.length);
+      expect(nav).not.toHaveTextContent(/%|causal/i);
+      expect(within(nav).getByText("9", { exact: true })).toBeVisible();
+      for (const [name, reason] of [
+        ["Budget impact", /does not establish/i],
+        ["Effects by group", /no separate estimates/i],
+      ] as const) {
+        const panel = screen.getByRole("region", { name });
+        expect(panel).toHaveTextContent(reason);
+        expect(panel).not.toHaveTextContent(/Waiting time|%|Employment rate/i);
+      }
+      const last = within(nav).getByRole("button", { name: /Waiting time 9/ });
+      last.focus();
+      await user.keyboard("{Enter}");
+      expect(last).toHaveAttribute("aria-current", "true");
+      expect(screen.getByTestId("policy-diff-view")).toHaveAttribute(
+        "data-active-metric-id",
+        `${id}_9`,
+      );
+      expect(screen.getByTestId("governance-radar-diff")).toHaveTextContent(
+        "Waiting time 9",
+      );
+      expect(screen.getByTestId("governance-radar-diff")).toHaveTextContent(
+        "0.15",
+      );
+      expect(screen.getByTestId("governance-radar-diff")).not.toHaveTextContent(
+        "0.82",
+      );
+    },
+  );
+
+  it("keeps a missing selection distinct from the first available metric", async () => {
+    window.localStorage.setItem(LOCALE_STORAGE_KEY, "uk");
+    mockRuntimeGetSuccess(policyDiffFixture);
+    renderPolicyDiffView("run-b", "/compare/run-a/run-b?metric=gone");
+    expect(
+      await screen.findByText(
+        /Вибраний показник — Недоступно\. Вибрати показник\./u,
+      ),
+    ).toBeVisible();
+    expect(
+      screen.queryByTestId("governance-significance"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("policy-diff-active-a"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("article", { name: /Employment rate/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("region", { name: /^Вплив на\sбюджет$/u }),
+    ).not.toHaveTextContent("Policy cost");
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /Policy cost/i }));
+    expect(screen.getByTestId("policy-diff-active-a")).toHaveTextContent(
+      "Policy cost",
+    );
+    expect(screen.getByTestId("governance-radar-diff")).toHaveTextContent(
+      "Policy cost",
+    );
   });
 
   it("keeps point changes on their outcome cards when distributions are unavailable", async () => {
@@ -453,6 +535,7 @@ describe("PolicyDiffView", () => {
       expect(summary.getByText("blocked", { exact: true })).toBeVisible();
       expect(summary.getByText("no_compatible_metric_units")).toBeVisible();
       expect(screen.queryByText("Causal deltas")).not.toBeInTheDocument();
+      expect(screen.queryByText("Metric differences")).not.toBeInTheDocument();
       expect(
         summary.queryByText(/1 comparable metric/i),
       ).not.toBeInTheDocument();

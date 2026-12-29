@@ -81,6 +81,79 @@ describe("counterfactual controls", () => {
     expect(screen.getAllByText(/95% CI/)).toHaveLength(3);
   });
 
+  it.each([
+    [-10, "5%", "right"],
+    [0, "0%", "left"],
+    [10, "5%", "left"],
+    [0.1, "0.05%", "left"],
+  ] as const)(
+    "places a difference of %s at the shared zero",
+    (point, width, side) => {
+      const metric = {
+        ...counterfactualMetric,
+        actual: {
+          ...counterfactualMetric.actual,
+          point: 90,
+          uncertainty: {
+            method: "bootstrap",
+            identifiability: "estimated" as const,
+            disputed: false,
+            ci_95: [80, 100] as [number, number],
+          },
+        },
+        counterfactual: {
+          ...counterfactualMetric.counterfactual,
+          point: 90 + point,
+          uncertainty: null,
+        },
+        delta: { ...counterfactualMetric.delta, point, uncertainty: null },
+      };
+      render(<CounterfactualMetricChart metric={metric} />, {
+        wrapper: Providers,
+      });
+      const bar = screen.getByTestId("counterfactual-bar-delta");
+      expect(bar).toHaveAttribute("data-counterfactual-value-state", "scalar");
+      expect(bar.style.width).toBe(width);
+      expect(bar.style[side]).toBe("50%");
+      expect(screen.getByTestId("counterfactual-bar-actual").style.width).toBe(
+        "45%",
+      );
+    },
+  );
+
+  it("uses the magnitude of small values as the scale without rounding one to zero", () => {
+    const metric = {
+      ...counterfactualMetric,
+      actual: {
+        ...counterfactualMetric.actual,
+        point: -0.000002,
+        uncertainty: null,
+      },
+      counterfactual: {
+        ...counterfactualMetric.counterfactual,
+        point: -0.000001,
+        uncertainty: null,
+      },
+      delta: {
+        ...counterfactualMetric.delta,
+        point: 0.000001,
+        uncertainty: null,
+      },
+    };
+    render(<CounterfactualMetricChart metric={metric} />, {
+      wrapper: Providers,
+    });
+    const actual = screen.getByTestId("counterfactual-bar-actual");
+    expect(actual.style.right).toBe("50%");
+    expect(actual.style.width).toBe("50%");
+    expect(screen.getByTestId("counterfactual-bar-delta").style.width).toBe(
+      "25%",
+    );
+    expect(screen.getByTestId("counterfactual-value-delta")).toHaveTextContent(
+      "1E-6",
+    );
+  });
+
   it("shows only assumptions bound by the generated metric artifact", () => {
     render(
       <CounterfactualMetricChart

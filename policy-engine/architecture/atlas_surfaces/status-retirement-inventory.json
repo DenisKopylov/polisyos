@@ -24,7 +24,7 @@
     "ds19": {
       "path": "architecture/atlas_surfaces/frontend-disposition-register.json",
       "ledger_id": "atlas-frontend-disposition-register",
-      "sha256": "sha256:444b386d9dd020ee497560e130a070d9271fc0922b25a242a8e21ce21a03ec6e"
+      "sha256": "sha256:15d43eb9e55337edd569218d81348b2cd9ed5a98a7e1e31b178313090c835e2a"
     },
     "generated_client": {
       "canonical_path": "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
@@ -483,7 +483,7 @@
         },
         {
           "path": "apps/runtime-dashboard/src/features/runs/compare/compare-math.ts",
-          "line": 27,
+          "line": 30,
           "kind": "prop"
         },
         {
@@ -1394,7 +1394,7 @@
         },
         {
           "path": "apps/runtime-dashboard/src/app/layout/AppShell.tsx",
-          "line": 107,
+          "line": 109,
           "kind": "prop"
         },
         {
@@ -1604,12 +1604,12 @@
         },
         {
           "path": "apps/runtime-dashboard/src/features/runs/routes/CaseWorkspacePage.tsx",
-          "line": 903,
+          "line": 1164,
           "kind": "prop"
         },
         {
           "path": "apps/runtime-dashboard/src/features/runs/routes/CaseWorkspacePage.tsx",
-          "line": 927,
+          "line": 1188,
           "kind": "prop"
         },
         {
@@ -5558,8 +5558,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/runs/routes/tabs/OverviewTab.tsx",
-        "start_line": 957,
-        "end_line": 960,
+        "start_line": 966,
+        "end_line": 969,
         "field_name": "artifactStatus"
       },
       "literal_members": [
@@ -6463,8 +6463,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/runs/api/acquisitionRouteValidators.ts",
-        "start_line": 461,
-        "end_line": 461,
+        "start_line": 463,
+        "end_line": 463,
         "field_name": "qualification_status"
       },
       "literal_members": [
@@ -6488,8 +6488,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/runs/api/acquisitionRouteValidators.ts",
-        "start_line": 470,
-        "end_line": 470,
+        "start_line": 472,
+        "end_line": 472,
         "field_name": "qualification_status"
       },
       "literal_members": [
@@ -6513,8 +6513,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/runs/api/acquisitionRouteValidators.ts",
-        "start_line": 479,
-        "end_line": 479,
+        "start_line": 481,
+        "end_line": 481,
         "field_name": "qualification_status"
       },
       "literal_members": [
@@ -6538,8 +6538,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/runs/api/acquisitionRouteValidators.ts",
-        "start_line": 488,
-        "end_line": 488,
+        "start_line": 490,
+        "end_line": 490,
         "field_name": "route_status"
       },
       "literal_members": [
@@ -6563,8 +6563,8 @@
       "current_definition_state": "present",
       "source_span": {
         "path": "apps/runtime-dashboard/src/features/runs/api/acquisitionRouteValidators.ts",
-        "start_line": 924,
-        "end_line": 924,
+        "start_line": 1032,
+        "end_line": 1032,
         "field_name": "score_status"
       },
       "literal_members": [

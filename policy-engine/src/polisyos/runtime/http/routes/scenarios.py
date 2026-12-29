@@ -353,6 +353,7 @@ def get_scenario_capabilities(
         kind="runtime.scenario_capabilities",
     )
     capabilities = ctx.scenarios.capabilities_for_run(
+        manifest=manifest,
         run=run,
         temporal_scope=temporal_scope,
         regime_shift_forecast_bundle_ref=regime_shift_forecast_bundle_ref,

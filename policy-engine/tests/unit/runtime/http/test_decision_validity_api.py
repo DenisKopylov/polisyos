@@ -514,7 +514,12 @@ def test_canonical_epoch_origin_reaches_registered_http_batch_intake(
                 requested_query_context_ref=kwargs["requested_query_context_ref"],
             ).target_refs[0]
             owner = control._decision_validity_service
-            store = control._artifact_store
+            # The independent census requires the exact, owner-scoped filesystem
+            # view. The HTTP service keeps its normal guarded reader on the same root.
+            store = owner.store
+            assert store is control._artifact_store
+            scoped_store = store.for_tenant(runtime_api_env["tenant_a"], cell.cell_id)
+            assert scoped_store.root == store.root
             # The real Claim owner mechanism consumes exact persisted fixture
             # issuance evidence. This configures no production institution.
             policy = _fixture_policy(store)
@@ -525,10 +530,10 @@ def test_canonical_epoch_origin_reaches_registered_http_batch_intake(
                 issuance_verifier=_FixtureIssuanceVerifier(store),
                 head_index_root=tmp_path / "claim-heads",
                 decision_packets=ArtifactStoreDecisionPacketRootRepository(
-                    store=store, verifier_provenance_ref=policy.verifier_provenance_ref
+                    store=scoped_store, verifier_provenance_ref=policy.verifier_provenance_ref
                 ),
                 independent_walk=FilesystemArtifactStoreClaimRootWalk(
-                    store=store, artifact_root=store.root
+                    store=scoped_store, artifact_root=scoped_store.root
                 ),
                 completed_batches=owner,
             )
@@ -1034,3 +1039,40 @@ def test_publish_decision_validity_event_updates_registered_packets(runtime_api_
             sibling_summary = service.get_summary(str(sibling_packet_ref.artifact_id), force=True)
         assert sibling_summary["status"] == "active"
         assert sibling_summary["lifecycle"]["events"] == []
+
+        def deliver_snapshot(**changes: object):
+            return client.post(
+                "/api/v1/control/decision-validity/events",
+                headers={
+                    "Authorization": f"Bearer {bearer}",
+                    "X-Tenant-ID": runtime_api_env["tenant_a"],
+                    "X-PolicyOS-Step-Up": _install_bound_test_step_up(client),
+                },
+                json={
+                    "trigger_type": "data_invalidation",
+                    "status": "stale",
+                    "reason": "fixture_retracted",
+                    "dependency_keys": ["data_snapshot:sha256:" + "c" * 64],
+                    "dedupe_key": "snapshot-early",
+                    **changes,
+                },
+            )
+
+        first = deliver_snapshot()
+        duplicate = deliver_snapshot()
+        assert first.status_code == duplicate.status_code == 200, (first.text, duplicate.text)
+        assert first.json()["affected_packets"] == []
+        assert duplicate.json()["event_id"] == first.json()["event_id"]
+        changed = deliver_snapshot(occurred_at="2026-03-12T14:00:00Z")
+        assert changed.status_code == 409, changed.text
+        assert changed.json()["code"] == "decision_validity_dependency_event_conflict"
+
+        for alteration in (
+            {"status": "revoked"},
+            {"dependency_keys": []},
+            {"dependency_keys": ["another-key"]},
+        ):
+            changed = deliver_snapshot(**alteration)
+            assert changed.status_code == 409, changed.text
+            assert changed.json()["code"] == "decision_validity_dependency_event_conflict"
+        assert deliver_snapshot().json()["event_id"] == first.json()["event_id"]

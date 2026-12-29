@@ -21546,8 +21546,18 @@ class ControlPlaneService(
                     event=event
                 )
             else:
-                evaluations = decision_validity.record_dependency_event(event=event)
+                event, evaluations = decision_validity.record_dependency_delivery(
+                    event=event, generated_occurrence=request.occurred_at is None
+                )
         except ValueError as exc:
+            if str(exc) in {
+                "decision_validity_dependency_event_conflict",
+                "decision_validity_snapshot_scope_not_established",
+            }:
+                raise conflict(
+                    "The previous delivery cannot establish this snapshot correction.",
+                    code=str(exc),
+                ) from exc
             if world_correction is not None:
                 if str(exc) == "world_model_correction_predecessor_changed":
                     raise conflict(

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
@@ -11,6 +12,7 @@ import { cycleBoardProjectionPacketFixture } from "../src/test/fixtures/depthNCy
 import { runPaperPacketFixture } from "../src/test/fixtures/runPaper";
 import {
   installDashboardTestState,
+  installHumanDecisionIdentity,
   readFixtureMetadata,
 } from "./helpers/runtime-dashboard";
 
@@ -127,7 +129,7 @@ function acquisitionGrowthPacket(terminal: boolean) {
         tier_decay_findings: [],
       },
       n13b_history: acquisitionHistory(terminal),
-      schema_version: "policyos.runtime.acquisition_growth_projection.v1",
+      schema_version: "policyos.runtime.acquisition_growth_projection.v2",
       structural_routes: [],
       summary: {
         actual_network_call_count: 18,
@@ -157,12 +159,12 @@ function acquisitionGrowthPacket(terminal: boolean) {
         status: "passed",
         validator_id:
           "governed_projection_validation_worker:validate_acquisition_growth",
-        validator_version: "policyos.runtime.acquisition_growth_projection.v1",
+        validator_version: "policyos.runtime.acquisition_growth_projection.v2",
       },
     },
     source_dependency_hash: digest("3"),
     source_rule_version: "GY-plan-rev18+3.5.12-D1-D6",
-    source_schema_version: "policyos.runtime.acquisition_growth_projection.v1",
+    source_schema_version: "policyos.runtime.acquisition_growth_projection.v2",
     stable_address: "/api/v1/exports/governed-projections/acquisition-growth",
   };
 }
@@ -176,6 +178,10 @@ function acquisitionBoardPacket() {
       backlog: Array.from({ length: 15 }, (_, index) => ({
         authority_boundary: "ranking_only_not_voi",
         binding_confidence: 0,
+        binding_count: 1,
+        gap_kind: "connector_gap",
+        score_status: "established",
+        score_unavailable_reason: null,
         classification_basis:
           index === 7 ? "independently_reconciled" : "not_established",
         gap_class: index === 7 ? "data_gap" : "not_established",
@@ -239,6 +245,25 @@ async function installAcquisitionFixture(
     acquisitionGrowthPacket(readCount > 1),
 ) {
   const routePacket = acquisitionRoute(runId);
+  const jobId =
+    "acquisition-" +
+    createHash("sha256")
+      .update(
+        [
+          routePacket.tenant_id,
+          routePacket.cell_id,
+          runId,
+          routePacket.route_id,
+          routePacket.planner_report_hash,
+          routePacket.route_projection_hash,
+          "",
+        ].join("\0"),
+      )
+      .digest("hex");
+  let approved = false;
+  let ownerAttached = false;
+  let originalBody: string | null = null;
+  let executionCount = 0;
   const routeWire = ` ${JSON.stringify(routePacket)}\n`;
   const gate = gateForRun(runId);
   const paper = runPaperPacketFixture();
@@ -252,26 +277,7 @@ async function installAcquisitionFixture(
   let growthReads = 0;
   let jobReads = 0;
 
-  await page.route("**/api/v1/auth/me", async (route) => {
-    const response = await route.fetch();
-    const payload = (await response.json()) as {
-      permissions?: string[];
-      [key: string]: unknown;
-    };
-    await route.fulfill({
-      response,
-      json: {
-        ...payload,
-        permissions: [
-          ...new Set([
-            ...(payload.permissions ?? []),
-            "runs.review",
-            "runs.human_decisions.create",
-          ]),
-        ],
-      },
-    });
-  });
+  await installHumanDecisionIdentity(page, runId);
 
   await page.route(
     "**/api/v1/exports/governed-projections/acquisition-growth*",
@@ -332,11 +338,19 @@ async function installAcquisitionFixture(
         );
         expect(body.planner_report_hash).toBe(routePacket.planner_report_hash);
         expect(body.human_decision_record_ref).toBeUndefined();
+        expect(body.idempotency_key).toBe(routePacket.route_projection_hash);
+        originalBody ??= request.postData();
+        expect(request.postData()).toBe(originalBody);
+        const ready = approved && ownerAttached;
         await requestRoute.fulfill({
           json: {
-            authority_decision_ref: humanDecisionSourceRef,
-            human_decision_request: { required_role: "budget_owner" },
-            outcome: "decision_required",
+            authority_decision_ref: ready
+              ? digest("1")
+              : humanDecisionSourceRef,
+            human_decision_request: ready
+              ? null
+              : { required_role: "budget_owner" },
+            outcome: ready ? "decision_available" : "decision_required",
             route_id: routePacket.route_id,
             run_id: runId,
             world_growth: "no_growth",
@@ -347,11 +361,15 @@ async function installAcquisitionFixture(
       }
       if (request.method() === "POST" && pathname === `${detail}/execute`) {
         const body = request.postDataJSON() as Record<string, unknown>;
-        expect(body.human_decision_record_ref).toBe(digest("5"));
+        executionCount += 1;
+        expect(executionCount).toBe(1);
+        expect(approved && ownerAttached).toBe(true);
+        expect(body.human_decision_record_ref).toBeUndefined();
+        expect(request.postData()).toBe(originalBody);
         await requestRoute.fulfill({
           json: {
-            authority_decision_ref: humanDecisionSourceRef,
-            job_id: "acquisition-job-ds15",
+            authority_decision_ref: digest("2"),
+            job_id: jobId,
             receipt_phase: "requested",
             route_id: routePacket.route_id,
             run_id: runId,
@@ -386,6 +404,9 @@ async function installAcquisitionFixture(
     async (route) => {
       expect(route.request().method()).toBe("POST");
       const body = route.request().postDataJSON() as Record<string, unknown>;
+      expect(body.source_ref).toBe(humanDecisionSourceRef);
+      expect(approved).toBe(false);
+      approved = body.action === "approve";
       await route.fulfill({
         json: {
           durable_event_id: "human-decision-event-ds15",
@@ -401,32 +422,36 @@ async function installAcquisitionFixture(
     },
   );
 
-  await page.route(
-    "**/api/v1/control/jobs/acquisition-job-ds15",
-    async (route) => {
-      jobReads += 1;
-      const terminal = jobReads > 1;
-      await route.fulfill({
-        json: {
-          effective_execution_profile: "production",
-          job_id: "acquisition-job-ds15",
-          kind: "acquisition",
-          meta: { request_id: `job-read-${String(jobReads)}` },
-          progress: terminal
-            ? {
-                receipt_phase: "terminal",
-                terminal_receipt_ref: digest("6"),
-              }
-            : { receipt_phase: "executing" },
-          run_id: runId,
-          state: terminal ? "completed" : "running",
-        },
-        status: 200,
-      });
-    },
-  );
+  await page.route(`**/api/v1/control/jobs/${jobId}`, async (route) => {
+    jobReads += 1;
+    const terminal = jobReads > 1;
+    await route.fulfill({
+      json: {
+        effective_execution_profile: "production",
+        job_id: jobId,
+        kind: "acquisition",
+        meta: { request_id: `job-read-${String(jobReads)}` },
+        progress: terminal
+          ? {
+              receipt_phase: "terminal",
+              terminal_receipt_ref: digest("6"),
+            }
+          : { receipt_phase: "executing" },
+        run_id: runId,
+        state: terminal ? "completed" : "running",
+      },
+      status: 200,
+    });
+  });
 
-  return { routePacket, routeWire };
+  return {
+    routePacket,
+    routeWire,
+    attachOwner: () => {
+      ownerAttached = true;
+    },
+    executions: () => executionCount,
+  };
 }
 
 test.describe("DS15 acquisition route loop", () => {
@@ -453,6 +478,7 @@ test.describe("DS15 acquisition route loop", () => {
     const requestReview = flow.getByRole("button", {
       name: "Request accountable review",
     });
+    await expect(requestReview).toBeEnabled();
     await requestReview.focus();
     await expect(requestReview).toBeFocused();
     await page.keyboard.press("Enter");
@@ -464,6 +490,15 @@ test.describe("DS15 acquisition route loop", () => {
       .locator("#human-decision-dissent")
       .fill("Disconfirming evidence was reviewed and remains visible.");
     await page.getByRole("button", { name: "approve", exact: true }).click();
+    const checkOwner = flow.getByRole("button", {
+      name: "Check authorization and submit if authorized",
+    });
+    await expect(checkOwner).toBeEnabled();
+    await expect(flow).toContainText("Human approval recorded.");
+    expect(fixture.executions()).toBe(0);
+    fixture.attachOwner();
+    await checkOwner.focus();
+    await page.keyboard.press("Enter");
 
     await expect(
       page.getByTestId("acquisition-timeline-focus-target"),
@@ -473,11 +508,16 @@ test.describe("DS15 acquisition route loop", () => {
       { timeout: 10_000 },
     );
     await expect(flow).toContainText("quarantined_no_growth");
+    expect(fixture.executions()).toBe(1);
     await expect(flow).toContainText("deeper_terminal");
     await expect(flow.getByText(digest("6"), { exact: true })).toBeVisible();
 
     const liveStatus = flow.locator('[aria-live="polite"]').first();
-    await expect(liveStatus).toContainText("quarantined_no_growth");
+    await expect(liveStatus).toContainText("completed:terminal");
+    await expect(liveStatus).not.toContainText("quarantined_no_growth");
+    await expect(
+      flow.locator('[data-acquisition-scope="global_n13b_history"]'),
+    ).toContainText("Global history across runs");
     const accessibility = await new AxeBuilder({ page })
       .include('[data-testid="acquisition-approval-flow"]')
       .analyze();
@@ -502,6 +542,7 @@ test.describe("DS15 acquisition route loop", () => {
       animations: "disabled",
       caret: "hide",
       maxDiffPixels: 100,
+      timeout: 20000,
     });
   });
 
@@ -543,12 +584,38 @@ test.describe("DS15 acquisition route loop", () => {
       layout.viewportWidth + 1,
     );
 
+    const mobileNav = page.locator("nav.mobile-nav");
+    await expect(mobileNav).toBeVisible();
+    const tabs = mobileNav.getByRole("link");
+    expect(await tabs.count()).toBeGreaterThan(1);
+    for (const tab of await tabs.all()) {
+      await tab.focus();
+      await expect(tab).toBeInViewport({ ratio: 0.95 });
+    }
+    const action = flow.getByRole("button", {
+      name: "Request accountable review",
+    });
+    await action.focus();
+    await expect(action).toBeFocused();
+    await expect
+      .poll(() =>
+        action.evaluate((element) => {
+          const rect = element.getBoundingClientRect();
+          const center = document.elementFromPoint(
+            rect.left + rect.width / 2,
+            rect.top + rect.height / 2,
+          );
+          return element.contains(center);
+        }),
+      )
+      .toBe(true);
     await expect(flow).toHaveScreenshot(
       "ds15-pending-production-dark-mobile.png",
       {
         animations: "disabled",
         caret: "hide",
         maxDiffPixels: 100,
+        timeout: 20000,
       },
     );
   });
@@ -606,6 +673,7 @@ test.describe("DS15 acquisition route loop", () => {
         animations: "disabled",
         caret: "hide",
         maxDiffPixels: 100,
+        timeout: 20000,
       },
     );
   });

@@ -17,7 +17,9 @@ export function GovernanceRadarDiff({ deltas }: GovernanceRadarDiffProps) {
       <div>
         <p className="eyebrow">{t("pages.runs.policyDiff.governanceTitle")}</p>
         <h3 className="text-lg font-semibold">
-          {t("pages.runs.policyDiff.governanceSubtitle")}
+          {top
+            ? `${t("pages.runs.policyDiff.governanceSubtitle")} ${top.label}`
+            : t("pages.runs.policyDiff.unknown")}
         </h3>
       </div>
       {top ? (

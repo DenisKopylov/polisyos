@@ -287,7 +287,11 @@ export function presentRunAcquisitionRoute(
   const costEstablished = hasBoundCostBasis(route);
   const routeStatusAllowsReview = paidInputAdmission
     ? route.route_status === "paid_input_admission_only"
-    : route.route_status === "costed_actionable";
+    : route.route_status === "costed_actionable" &&
+      (route.schema_version !== "AcquisitionRouteProjection@1.3" ||
+        (route.measurement_request_status === "not_applicable" &&
+          route.world_growth === "not_established" &&
+          costEstablished));
 
   return Object.freeze({
     acquisitionMode: paidInputAdmission

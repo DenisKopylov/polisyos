@@ -123,9 +123,10 @@ def _persist_run_paper_fixture_binding(
     from polisyos.pdc import persist_s2_design_search_run, run_s2_shadow_design_loop
 
     search_run = run_s2_shadow_design_loop(_build_run_paper_search_input(fixture_role=fixture_role))
+    # The ledger reader resolves nested candidates beyond the three returned refs.
     persisted = persist_s2_design_search_run(
         search_run,
-        store=store,
+        store=store.for_tenant(tenant_id, cell_id),
         run_id=run_id,
         tenant_id=tenant_id,
         cell_id=cell_id,

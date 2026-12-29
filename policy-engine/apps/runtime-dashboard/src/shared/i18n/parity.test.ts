@@ -1459,7 +1459,27 @@ const MIGRATION_HISTORY_GOVERNANCE_KEYS = new Set([
   "pages.artifacts.migrationHistory.unavailable",
 ]);
 
+const ACQUISITION_ROUTE_SELECTION_KEYS = new Set([
+  "pages.cycleBoard.acquisition.route.chooseRoute",
+  "pages.cycleBoard.acquisition.route.chooseRoutePlaceholder",
+  "pages.cycleBoard.acquisition.route.missingBasis",
+  "pages.cycleBoard.acquisition.route.nativeLeaf",
+  "pages.cycleBoard.acquisition.route.nativeTarget",
+  "pages.cycleBoard.acquisition.route.noCurrentRoutes",
+  "pages.cycleBoard.acquisition.route.routeListChecking",
+  "pages.cycleBoard.acquisition.route.routeListUnavailable",
+  "pages.cycleBoard.acquisition.route.selectionChanged",
+]);
+
 const PRESENTATION_ADDITIONS = new Set([
+  "pages.cycleBoard.acquisition.action.globalHistoryScope",
+  "common.openWithoutTime",
+  "common.replayTimeUnsupported",
+  "common.latestValidTime",
+  "common.temporalCursor",
+  "pages.cycleBoard.acquisition.action.checkOwner",
+  "pages.cycleBoard.acquisition.action.waitingOwner",
+  "pages.runs.genericCycleSimulation.frontierStopScope",
   "pages.composer.measuredReplay.leave",
   "pages.composer.measuredReplay.limit",
   "pages.composer.measuredReplay.loading",
@@ -1541,12 +1561,15 @@ const PRESENTATION_ADDITIONS = new Set([
   "pages.lex.extractionConfidenceNotice",
   "panels.agentPipeline.verdictWarning",
   "shared.ui.counterfactual.baselineValueUnavailable",
+  "shared.ui.counterfactual.draftComparison",
+  "shared.ui.counterfactual.draftNoEstimate",
   "shared.ui.counterfactual.metricsLoadError",
   "shared.ui.counterfactual.metricsResponseMismatch",
   "shared.ui.counterfactual.scenarioInventory",
   "shared.ui.counterfactual.scenarioInventoryAvailable",
   "shared.ui.counterfactual.scenarioStatus",
   "shared.ui.counterfactual.scenarioValueUnavailable",
+  "shared.ui.counterfactual.sensitivityPreview",
   "shared.ui.counterfactual.validationUnavailable",
   "shared.ui.trustView.toggleLabel",
   "sourceClaims.publishability.blocked",
@@ -1796,6 +1819,7 @@ const RECONCILED_ACTIVE_LOCALE_KEYS = new Set([
   ...V32_ACTIVE_LOCALE_ADDITIONS,
   ...V32_GENERATION_BOUND_COMPLETION_LOCALE_ADDITIONS_SET,
   ...R07_ACTIVE_LOCALE_ADDITIONS,
+  ...ACQUISITION_ROUTE_SELECTION_KEYS,
   ...PRESENTATION_ADDITIONS,
 ]);
 
@@ -1822,6 +1846,7 @@ const ACTIVE_LOCALE_LEAF_COUNT =
   V32_GENERATION_BOUND_COMPLETION_LOCALE_ADDITIONS_SET.size +
   R07_ACTIVE_LOCALE_ADDITIONS.size +
   PROGRAM_PLANNING_KEYS.size +
+  ACQUISITION_ROUTE_SELECTION_KEYS.size +
   PRESENTATION_ADDITIONS.size;
 const BASE_NON_COUNT_MESSAGE_COUNT = 351;
 const MODEL_INPUT_CONTINUATION_MESSAGE_PATHS = [
@@ -4886,6 +4911,7 @@ describe("locale catalogs", () => {
         V32_GENERATION_BOUND_COMPLETION_LOCALE_ADDITIONS_SET.size +
         R07_ACTIVE_LOCALE_ADDITIONS.size +
         PROGRAM_PLANNING_KEYS.size +
+        ACQUISITION_ROUTE_SELECTION_KEYS.size +
         PRESENTATION_ADDITIONS.size,
     );
     expect(
@@ -4994,8 +5020,11 @@ describe("locale catalogs", () => {
     expect(
       activeLocaleKeys.filter((path) => R07_ACTIVE_LOCALE_ADDITIONS.has(path)),
     ).toEqual([...R07_ACTIVE_LOCALE_ADDITIONS].sort(comparePaths));
+    expect(hashPathSet(ACQUISITION_ROUTE_SELECTION_KEYS)).toBe(
+      "e974b423f108832539b376d382d6ed7f6d52350cf5699b4001cb136014681473",
+    );
     expect(hashPathSet(PRESENTATION_ADDITIONS)).toBe(
-      "b436b4f44d83d5e6095bacce933b71677611b6cb2df93470594ffee2a7a13afb",
+      "131c99e93f707abd85f3bfba1d795a975e80737495439895a6ce4d0999d1d393",
     );
     expect(hashPathSet(R07_ACTIVE_LOCALE_ADDITIONS)).toBe(
       "54cccf4433a27440fb7c8d124dbea19b261e72a5348b8a19e1862280e25a7029",

@@ -83,10 +83,27 @@ export const queryKeys = {
       runId,
       { temporal: temporalScopeKey(temporalScope) },
     ] as const,
-  runAcquisitionRoutes: (runId: string) =>
-    ["runtime", "run", runId, "acquisition-routes"] as const,
-  runAcquisitionRoute: (runId: string, routeId: string) =>
-    ["runtime", "run", runId, "acquisition-routes", routeId] as const,
+  runAcquisitionRoutes: (runId: string, authorityScopeKey?: string) =>
+    [
+      "runtime",
+      "run",
+      runId,
+      "acquisition-routes",
+      ...(authorityScopeKey ? [{ authorityScopeKey }] : []),
+    ] as const,
+  runAcquisitionRoute: (
+    runId: string,
+    routeId: string,
+    authorityScopeKey?: string,
+  ) =>
+    [
+      "runtime",
+      "run",
+      runId,
+      "acquisition-routes",
+      routeId,
+      ...(authorityScopeKey ? [{ authorityScopeKey }] : []),
+    ] as const,
   runPaper: (runId: string, rawReplaySearch: string) =>
     ["runtime", "run", runId, "paper", { rawReplaySearch }] as const,
   humanDecisionGate: (runId: string, selectorKey: string) =>

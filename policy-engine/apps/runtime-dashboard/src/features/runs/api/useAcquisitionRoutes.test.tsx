@@ -7,8 +7,11 @@ import { queryKeys } from "@/api/queryKeys";
 import {
   acquisitionAuthorityQueryPolicy,
   acquisitionGrowthQueryOptions,
+  acquisitionRouteQueryOptions,
+  acquisitionRoutesQueryOptions,
   narrowAcquisitionRouteCollection,
   useAcquisitionGrowth,
+  useAcquisitionRoutes,
   type AcquisitionGrowthRequest,
   type AcquisitionRoutesClient,
 } from "./useAcquisitionRoutes";
@@ -635,5 +638,59 @@ describe("acquisition route governed reads", () => {
         rawPacketBytes: new TextEncoder().encode("wire"),
       }),
     ).toThrow(/run mismatch/iu);
+  });
+
+  it("keeps a previous authority scope's acquisition reads out of a mounted collection", async () => {
+    const oldScope = "old-actor";
+    const currentScope = "current-actor";
+    const runId = "run-a";
+    const routeId = "route-a";
+    const currentCapture = {
+      packet: { routes: [], run_id: runId },
+      rawPacketBytes: new Uint8Array([2]),
+    };
+    const client = {
+      ...clientFixture(),
+      listAcquisitionRoutes: vi.fn(async () => currentCapture),
+    };
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const oldCapture = {
+      ...currentCapture,
+      rawPacketBytes: new Uint8Array([1]),
+    };
+    queryClient.setQueryData(
+      acquisitionRoutesQueryOptions(runId, client, oldScope).queryKey,
+      oldCapture,
+    );
+    const oldDetail = acquisitionRouteQueryOptions(
+      runId,
+      routeId,
+      client,
+      oldScope,
+    ).queryKey;
+    const currentDetail = acquisitionRouteQueryOptions(
+      runId,
+      routeId,
+      client,
+      currentScope,
+    ).queryKey;
+    expect(currentDetail).not.toEqual(oldDetail);
+
+    const { result } = renderHook(
+      () => useAcquisitionRoutes(runId, client, currentScope),
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <QueryClientProvider client={queryClient}>
+            {children}
+          </QueryClientProvider>
+        ),
+      },
+    );
+    expect(result.current.data).toBeUndefined();
+    await waitFor(() => expect(result.current.isFetchedAfterMount).toBe(true));
+    expect(result.current.data).toEqual(currentCapture);
+    expect(client.listAcquisitionRoutes).toHaveBeenCalledExactlyOnceWith(runId);
   });
 });

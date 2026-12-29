@@ -1,4 +1,10 @@
-import { startTransition, useEffect, useMemo, useRef } from "react";
+import {
+  startTransition,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 
 import { useRuns } from "@/api/hooks/useRuns";
@@ -84,7 +90,10 @@ export default function RunsList() {
   const explorerRef = useRef<HTMLDivElement | null>(null);
   const skipExplorerButtonRef = useRef<HTMLButtonElement | null>(null);
   const pendingExplorerFocusRef = useRef(false);
-  const pendingFocusRowIndexRef = useRef<number | null>(null);
+  const pendingFocusRowRef = useRef<{
+    runId: string;
+    sourceRunId: string | null;
+  } | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
   const parsedSearch = parseRunsListSearchParams(searchParams);
   const status = parsedSearch.status ?? "";
@@ -329,26 +338,84 @@ export default function RunsList() {
     void copyRow(activeRun, columns);
   }
 
-  useEffect(() => {
-    const pendingRowIndex = pendingFocusRowIndexRef.current;
-    if (pendingRowIndex === null) {
+  const pendingFocusCleanupRef = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    const pending = pendingFocusRowRef.current;
+    if (pending && !displayedRuns.some((row) => row.run_id === pending.runId)) {
+      pendingFocusCleanupRef.current?.();
+    }
+  }, [displayedRuns]);
+
+  function requestFocusForRun(runId: string, sourceRunId: string | null) {
+    pendingFocusCleanupRef.current?.();
+    const pendingFocus = { runId, sourceRunId };
+    pendingFocusRowRef.current = pendingFocus;
+    const explorer = explorerRef.current;
+    if (!explorer) {
+      pendingFocusRowRef.current = null;
       return;
     }
 
-    const focusPendingRow = () => {
-      const rows =
-        explorerRef.current?.querySelectorAll<HTMLElement>("[data-run-row-id]");
-      const row = rows?.item(pendingRowIndex);
-      if (row) {
-        row.focus();
-        pendingFocusRowIndexRef.current = null;
+    let frameId: number | null = null;
+    let observer: MutationObserver | null = null;
+    const cleanup = () => {
+      if (frameId !== null) {
+        window.cancelAnimationFrame(frameId);
+      }
+      observer?.disconnect();
+      document.removeEventListener("focusin", cancelOnFocusChange, true);
+      if (pendingFocusRowRef.current === pendingFocus) {
+        pendingFocusRowRef.current = null;
+      }
+      if (pendingFocusCleanupRef.current === cleanup) {
+        pendingFocusCleanupRef.current = null;
+      }
+    };
+    const sourceRow = () =>
+      sourceRunId
+        ? (Array.from(
+            explorer.querySelectorAll<HTMLElement>("[data-run-row-id]"),
+          ).find((row) => row.dataset.runRowId === sourceRunId) ?? null)
+        : null;
+    const focusWhenReady = () => {
+      if (pendingFocusRowRef.current !== pendingFocus) {
+        return;
+      }
+
+      const currentSourceRow = sourceRow();
+      const sourceStillFocused = sourceRunId
+        ? document.activeElement === currentSourceRow
+        : document.activeElement === explorer;
+      if (!sourceStillFocused) {
+        cleanup();
+        return;
+      }
+
+      const targetRow = Array.from(
+        explorer.querySelectorAll<HTMLElement>("[data-run-row-id]"),
+      ).find((row) => row.dataset.runRowId === runId);
+      if (targetRow) {
+        cleanup();
+        targetRow.focus();
+      }
+    };
+    const cancelOnFocusChange = (event: FocusEvent) => {
+      const expectedTarget = sourceRunId ? sourceRow() : explorer;
+      if (event.target !== expectedTarget) {
+        cleanup();
       }
     };
 
-    focusPendingRow();
-    const frameId = window.requestAnimationFrame(focusPendingRow);
-    return () => window.cancelAnimationFrame(frameId);
-  }, [activeRunId]);
+    pendingFocusCleanupRef.current = cleanup;
+    document.addEventListener("focusin", cancelOnFocusChange, true);
+    observer = new MutationObserver(focusWhenReady);
+    observer.observe(explorer, { childList: true, subtree: true });
+    frameId = window.requestAnimationFrame(focusWhenReady);
+  }
+
+  useEffect(() => {
+    return () => pendingFocusCleanupRef.current?.();
+  }, []);
 
   useEffect(() => {
     if (!pendingExplorerFocusRef.current) {
@@ -390,12 +457,12 @@ export default function RunsList() {
     return () => window.cancelAnimationFrame(frameId);
   }, [activeRunId, displayedRuns.length, runsFetching, runsLoading]);
 
-  function moveSelection(delta: number) {
+  function moveSelection(delta: number, currentRunId: string | null) {
     if (displayedRuns.length === 0) {
       return;
     }
-    const currentIndex = activeRunId
-      ? displayedRuns.findIndex((run) => run.run_id === activeRunId)
+    const currentIndex = currentRunId
+      ? displayedRuns.findIndex((run) => run.run_id === currentRunId)
       : 0;
     const baseIndex = currentIndex >= 0 ? currentIndex : 0;
     const nextIndex = Math.max(
@@ -403,7 +470,11 @@ export default function RunsList() {
       Math.min(displayedRuns.length - 1, baseIndex + delta),
     );
     const nextRunId = displayedRuns[nextIndex]?.run_id ?? null;
-    pendingFocusRowIndexRef.current = nextRunId ? nextIndex : null;
+    if (nextRunId && nextRunId !== currentRunId) {
+      requestFocusForRun(nextRunId, currentRunId);
+    } else {
+      pendingFocusCleanupRef.current?.();
+    }
     setActiveRunId(nextRunId);
   }
 
@@ -418,18 +489,26 @@ export default function RunsList() {
       return;
     }
 
+    const target = event.target;
+    const rowRunId =
+      target instanceof HTMLElement
+        ? (target.closest<HTMLElement>("[data-run-row-id]")?.dataset.runRowId ??
+          null)
+        : null;
+    const selectedRunId =
+      rowRunId ?? (target === explorerRef.current ? activeRunId : null);
+
     if (event.key === "j" || event.key === "ArrowDown") {
       event.preventDefault();
-      moveSelection(1);
+      moveSelection(1, selectedRunId);
       return;
     }
     if (event.key === "k" || event.key === "ArrowUp") {
       event.preventDefault();
-      moveSelection(-1);
+      moveSelection(-1, selectedRunId);
       return;
     }
-    if (event.key === "Enter" && activeRunId) {
-      const target = event.target;
+    if (event.key === "Enter" && selectedRunId) {
       if (
         target instanceof HTMLElement &&
         target.closest("a, button, summary, input, select, textarea")
@@ -437,7 +516,7 @@ export default function RunsList() {
         return;
       }
       event.preventDefault();
-      navigate(`/runs/${activeRunId}/overview`);
+      navigate(`/runs/${selectedRunId}/overview`);
     }
   }
 

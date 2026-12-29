@@ -109,6 +109,19 @@ Notes:
 - Build-time validity without runtime enforcement is a P01/P10 variant. A
   proof, benchmark, or offline validator is not runtime authority until the
   runtime path consumes it and fails closed when it is absent or failing.
+- P02/P10/P38. Does the proposed change reach the calculation, or does only
+  its identifier survive? Compare a no-op and opposing interventions on the
+  same baseline with a known response. A saved draft can retain its exact
+  inputs without an estimate. Check capability discovery, graphs, exports and
+  a matching cached response. A built-in sensitivity example cannot supply
+  the missing execution for a different proposal.
+- P02/P08/P09. If a worker finishes on a retired input after the correction
+  was acknowledged, can its first result become current? Distinguish delivery
+  to existing readers from a continuing restriction on the selected input.
+  Check the restriction under the same owner before registering another reader.
+  Reverse the arrival order, restart, and retry twice. Compare the recorded
+  transitions and current head with a corrected sibling, a different selected
+  view and another owner. Include the case with no readers at first delivery.
 - P01/P02 also have a temporal handshake: can evidence created **after** its
   bound source exists enter the current lifecycle, or does the producer persist
   a new result while every current reader keeps the old head? Exercise source

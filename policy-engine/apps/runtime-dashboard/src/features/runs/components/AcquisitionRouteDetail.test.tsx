@@ -473,7 +473,11 @@ describe("AcquisitionRouteDetail", () => {
 
     render(
       <LocaleProvider>
-        <AcquisitionRouteDetail kind="run" route={route} />
+        <AcquisitionRouteDetail
+          action={<Button>Review acquisition</Button>}
+          kind="run"
+          route={route}
+        />
       </LocaleProvider>,
     );
 
@@ -481,6 +485,9 @@ describe("AcquisitionRouteDetail", () => {
       screen.getByRole("region", { name: "Measurement recommendation" }),
     );
     expect(result.getByText("annual national employment share")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Review acquisition" }),
+    ).not.toBeInTheDocument();
     expect(result.getByText("total_labor_force: 12000000")).toBeVisible();
     expect(result.getByText("90 days")).toBeVisible();
     expect(result.getByText("0.25")).toBeVisible();
@@ -542,7 +549,11 @@ describe("AcquisitionRouteDetail", () => {
 
       render(
         <LocaleProvider>
-          <AcquisitionRouteDetail kind="run" route={route} />
+          <AcquisitionRouteDetail
+            action={<Button>Review acquisition</Button>}
+            kind="run"
+            route={route}
+          />
         </LocaleProvider>,
       );
 
@@ -550,6 +561,9 @@ describe("AcquisitionRouteDetail", () => {
         screen.getByRole("region", { name: "Measurement recommendation" }),
       );
       expect(result.getByRole("status")).toHaveTextContent(expected);
+      expect(
+        screen.queryByRole("button", { name: "Review acquisition" }),
+      ).not.toBeInTheDocument();
       expect(result.queryByText("no_measurement_handoff")).toBeNull();
     },
   );

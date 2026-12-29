@@ -7813,7 +7813,7 @@ AUTHORITY_PRESENTATION_COUNTS = {
     "badge_benign": 110,
 }
 AUTHORITY_BADGE_PARTITION_SHA256 = (
-    "sha256:9db7b56b6d50594ca6409ce3f4148bad495da63066fa5e9be73a92ab01f4df0a"
+    "sha256:7ee2ff0452f427a4cadc9bf40364e7d4a9a7323c7b897f6c5b31c780aadcaa04"
 )
 if sum(BENIGN_BADGE_CLASS_COUNTS.values()) != AUTHORITY_PRESENTATION_COUNTS["badge_benign"]:
     raise RuntimeError("DS19 authority Badge benign class count drift")

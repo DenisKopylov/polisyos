@@ -93,6 +93,7 @@ export function ScenarioWorkbench({
       : manifestHash && jsonValueEquals(selectedScenario, response.scenario);
     if (!manifestMatches) return null;
     const rows = Object.values(response.metrics);
+    if (rows.length === 0) return { scenario: response.scenario, rows };
     // The Runtime computes the reference hash even for generated manifests.
     const refHash = manifestHash || rows[0]?.scenario_ref.manifest_hash;
     return refHash &&
@@ -117,7 +118,9 @@ export function ScenarioWorkbench({
           ? "mismatch"
           : selectedResult.rows.length === 0
             ? "empty"
-            : "available";
+            : selectedScenario.status === "draft"
+              ? "draft_rows"
+              : "available";
   const metricsMessage =
     metricsState === "pending"
       ? t("shared.ui.counterfactual.loadingMetrics")
@@ -126,8 +129,16 @@ export function ScenarioWorkbench({
         : metricsState === "mismatch"
           ? t("shared.ui.counterfactual.metricsResponseMismatch")
           : metricsState === "empty"
-            ? t("shared.ui.counterfactual.noMetrics")
-            : null;
+            ? displayedScenario?.status === "draft"
+              ? t("shared.ui.counterfactual.draftNoEstimate")
+              : t("shared.ui.counterfactual.noMetrics")
+            : metricsState === "draft_rows"
+              ? t("shared.ui.counterfactual.draftComparison")
+              : metricsState === "available" &&
+                  displayedScenario?.model_family ===
+                    "runtime-counterfactual-linearized"
+                ? t("shared.ui.counterfactual.sensitivityPreview")
+                : null;
   const metrics =
     metricsState === "available" ? (selectedResult?.rows ?? []) : [];
   const pickerDisabledReason =

@@ -14,6 +14,7 @@ import { TimeSemanticsLabel } from "@/shared/ui/temporal/TimeSemanticsLabel";
 import { Badge, Card } from "@polisyos/atlas-ui";
 
 export type AcquisitionExecutionTimelineProps = Readonly<{
+  expectedJobId?: string;
   decision?: AcquisitionDecisionRequestResponseCurrent | null;
   execution?: AcquisitionExecutionResponseCurrent | null;
   growthHistory?: AcquisitionGrowthPayload["n13b_history"] | null;
@@ -89,6 +90,7 @@ function assertSameCase(
 
 function timelineFacts({
   decision,
+  expectedJobId,
   execution,
   growthHistory,
   humanDecision,
@@ -131,6 +133,9 @@ function timelineFacts({
   }
   if (execution) {
     assertSameCase(route, execution);
+    if (expectedJobId && execution.job_id !== expectedJobId) {
+      throw new TypeError("DS15-SAME-CASE-MISMATCH");
+    }
     if (!humanDecision && decision?.outcome !== "decision_available") {
       throw new TypeError("DS15-APPROVAL-WITHOUT-EXECUTION");
     }
@@ -143,7 +148,13 @@ function timelineFacts({
       const hasVersionedExecutionAttribution =
         execution.receipt_phase !== "requested" &&
         execution.selected_receipt_ref != null;
-      if (!hasVersionedExecutionAttribution) {
+      // Preview and admission are separate persisted decisions. The request
+      // binds a fresh acceptance to its independently derived job id.
+      const requestedHere =
+        execution.receipt_phase === "requested" &&
+        decision.outcome === "decision_available" &&
+        execution.job_id === expectedJobId;
+      if (!hasVersionedExecutionAttribution && !requestedHere) {
         throw new TypeError("DS15-SAME-CASE-MISMATCH");
       }
     }
@@ -203,6 +214,9 @@ export function AcquisitionExecutionTimeline(
 ) {
   const { t } = useI18n();
   const facts = timelineFacts(props);
+  const latestRouteStatus = facts
+    .filter((fact) => fact.scope === "run_route")
+    .at(-1)?.status;
   const factStatus = (status: string) =>
     status === "custodyExpired"
       ? t("pages.runs.report.humanDecision.submission.custodyExpiredTimeline")
@@ -232,7 +246,7 @@ export function AcquisitionExecutionTimeline(
       </div>
 
       <p className="font-mono text-sm" aria-live="polite">
-        {facts.at(-1)?.status}
+        {latestRouteStatus}
       </p>
 
       <ol
@@ -248,7 +262,14 @@ export function AcquisitionExecutionTimeline(
             key={`${fact.scope}:${fact.phase}:${String(index)}`}
           >
             <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 [&>*]:max-w-full [&>*]:min-w-0 [&>*]:break-all">
-              <strong>{fact.phase}</strong>
+              <strong>
+                {fact.scope === "global_n13b_history"
+                  ? t(
+                      "pages.cycleBoard.acquisition.action.globalHistoryScope",
+                    ) + " · "
+                  : null}
+                {fact.phase}
+              </strong>
               <Badge kind={fact.scope === "run_route" ? "outline" : "warn"}>
                 {factStatus(fact.status)}
               </Badge>

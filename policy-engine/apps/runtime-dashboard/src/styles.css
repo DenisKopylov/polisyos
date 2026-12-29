@@ -1512,6 +1512,12 @@
 
 /* Tier 1: Mobile (< 640px) — bottom nav, collapsible cards, simplified */
 @media (max-width: 639px) {
+  :root {
+    scroll-padding-block-end: calc(
+      var(--mobile-nav-height, 64px) + var(--safe-area-inset-bottom, 0px) + 8px
+    );
+  }
+
   .atlas-shell-frame {
     inline-size: 100vw;
     padding-inline: 0;

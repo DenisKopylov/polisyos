@@ -11,7 +11,10 @@ export function formatSignedNumber(value: number | null | undefined) {
   if (typeof value !== "number" || Number.isNaN(value)) {
     return "n/a";
   }
-  return `${value >= 0 ? "+" : ""}${value.toFixed(Math.abs(value) < 1 ? 3 : 2)}`;
+  const rounded = value.toFixed(Math.abs(value) < 1 ? 3 : 2);
+  const display =
+    value !== 0 && Number(rounded) === 0 ? value.toExponential(2) : rounded;
+  return `${value >= 0 ? "+" : ""}${display}`;
 }
 
 export function saliencePercent(delta: SalienceInput) {

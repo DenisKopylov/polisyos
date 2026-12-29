@@ -670,6 +670,7 @@ describe("Cycle Board production consumer census", watchdog, () => {
     ]);
     expect(census.paperDirectFetchCalls).toEqual([]);
     expect(census.paperHookCalls).toEqual([
+      "features/composer/state/useMeasuredReplay.ts",
       "features/runs/routes/RunDeckPage.tsx",
       "features/runs/routes/RunReportPage.tsx",
     ]);

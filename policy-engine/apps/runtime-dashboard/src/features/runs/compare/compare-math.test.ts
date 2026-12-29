@@ -13,6 +13,9 @@ describe("compare-math", () => {
   it("formats labels and signed values for diff surfaces", () => {
     expect(formatSignedNumber(0.1234)).toBe("+0.123");
     expect(formatSignedNumber(-8)).toBe("-8.00");
+    expect(formatSignedNumber(0.00004)).toBe("+4.00e-5");
+    expect(formatSignedNumber(-0.00004)).toBe("-4.00e-5");
+    expect(formatSignedNumber(0)).toBe("+0.000");
     expect(significanceLabel("not_comparable")).toBe("not comparable");
     expect(comparabilityLabel("warning")).toBe("Comparable with warnings");
   });

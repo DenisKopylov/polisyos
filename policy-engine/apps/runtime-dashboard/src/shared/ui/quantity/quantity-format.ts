@@ -18,7 +18,7 @@ export function formatQuantityValue(
   quantity: QuantityValue,
   options: QuantityFormatOptions = {},
 ): FormattedQuantity {
-  const value = formatPoint(quantity.point, options);
+  const value = formatPoint(quantity.point === 0 ? 0 : quantity.point, options);
   const formatOwnsUnit =
     options.format === "percent" || options.format === "currency";
   const unit =
@@ -97,9 +97,22 @@ function formatPoint(
     }).format(value);
   }
 
-  return new Intl.NumberFormat(options.locale, {
+  const formatter = new Intl.NumberFormat(options.locale, {
     maximumFractionDigits: options.maximumFractionDigits ?? 4,
     minimumFractionDigits: options.minimumFractionDigits,
     notation,
-  }).format(value);
+  });
+  const text = formatter.format(value);
+  // A default decimal display should not collapse a nonzero effect to zero.
+  // Honor an explicitly requested reporting precision.
+  if (
+    notation === "standard" &&
+    options.maximumFractionDigits === undefined &&
+    value !== 0 &&
+    Math.abs(value) < 1 &&
+    text === formatter.format(value < 0 ? -0 : 0)
+  ) {
+    return formatPoint(value, { ...options, format: "scientific" });
+  }
+  return text;
 }

@@ -7071,17 +7071,14 @@ class AcquisitionActionService:
             recommended_strategy=closure.planner_record.recommended_strategy.value,
             cost_basis=closure.cost_basis_record.model_dump(mode="json"),
             replay_pins=self._pins(closure),
+            # Only a current, costed offer can enter ordinary review.
+            # Measurement handoffs retain their separate decision path.
             route_status=(
                 "paid_input_admission_only"
                 if closure.prior_paid_input_admission is not None
                 else (
                     "costed_actionable"
-                    if (
-                        measurement_request is not None
-                        and measurement_action_readiness == "not_applicable"
-                        and authority_ready
-                        and growth is None
-                    )
+                    if offer is not None and handoff is None and authority_ready and growth is None
                     else None
                 )
             ),

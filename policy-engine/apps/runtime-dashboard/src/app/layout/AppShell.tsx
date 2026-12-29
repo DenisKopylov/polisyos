@@ -1,5 +1,5 @@
 import { useState, type PropsWithChildren } from "react";
-import { matchPath, useLocation } from "react-router-dom";
+import { Link, matchPath, useLocation } from "react-router-dom";
 
 import {
   resolveScenarioInventory,
@@ -11,6 +11,8 @@ import { coreRunIdFromDetails } from "@/api/runIdentity";
 import { useMaybeAuthz } from "@/app/authz/AuthzProvider";
 import { AppMobileNav } from "@/app/layout/AppMobileNav";
 import { ConnectedTemporalScrubber } from "@/app/layout/ConnectedTemporalScrubber";
+import { withoutReplayOverrides } from "@/app/providers/temporal-url";
+import { resolveRoutePrefetchEntry } from "@/app/routes/routeManifest";
 import { GlobalRuntimeBanner } from "@/app/layout/GlobalRuntimeBanner";
 import type { CounterfactualMode } from "@/app/providers/scenario-scope";
 import { useFeatureFlags } from "@/app/providers/FeatureFlagProvider";
@@ -106,6 +108,14 @@ export default function AppShell({ children }: PropsWithChildren) {
   const authz = useMaybeAuthz();
   const canViewRuns = authz?.status === "ready" && authz.can("runs.view");
   const runId = resolveRunId(location.pathname);
+  const kind = resolveRoutePrefetchEntry(location.pathname)?.entry.kind;
+  // A single cursor cannot bind a strict replay packet or the deck's mixed reads.
+  const replayOnly =
+    kind === "runPaper" || kind === "caseInspection" || kind === "runDeck";
+  const replaySearch = replayOnly
+    ? withoutReplayOverrides(location.search)
+    : location.search;
+  const unsupportedSelection = replaySearch !== location.search;
 
   return (
     <div className="atlas-shell-frame" data-testid="app-shell">
@@ -136,15 +146,37 @@ export default function AppShell({ children }: PropsWithChildren) {
               onOpenHelp={() => setShortcutsHelpOpen(true)}
               onOpenSearch={() => setCommandPaletteOpen(true)}
             />
-            <ConnectedTemporalScrubber
-              className={runId ? "mb-2" : "mb-4"}
-              runId={runId}
-            />
-            {runId && flags.enableWhatIfAnalysis && canViewRuns ? (
+            {!replayOnly && (
+              <ConnectedTemporalScrubber
+                className={runId ? "mb-2" : "mb-4"}
+                runId={runId}
+              />
+            )}
+            {!replayOnly &&
+            runId &&
+            flags.enableWhatIfAnalysis &&
+            canViewRuns ? (
               <CounterfactualShellRail runId={runId} />
             ) : null}
             <main id="main-content" className="shell-main" tabIndex={-1}>
-              {children}
+              {unsupportedSelection ? (
+                <div role="alert">
+                  <p>{t("common.replayTimeUnsupported")}</p>
+                  <Link
+                    reloadDocument
+                    to={{
+                      pathname: location.pathname,
+                      search: replaySearch,
+                      hash: location.hash,
+                    }}
+                    className="underline"
+                  >
+                    {t("common.openWithoutTime")}
+                  </Link>
+                </div>
+              ) : (
+                children
+              )}
             </main>
           </div>
         </div>

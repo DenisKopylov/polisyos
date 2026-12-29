@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -872,4 +873,130 @@ function asRecord(value: unknown) {
   }
 
   return value as Record<string, unknown>;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export async function installHumanDecisionIdentity(page: Page, runId: string) {
+  const VISUAL_CLOCK_TIME = "2026-01-01T00:00:00.000Z";
+  await page.route("**/api/v1/auth/me", async (route) => {
+    const requestUrl = new URL(route.request().url());
+    if (
+      route.request().method() !== "GET" ||
+      requestUrl.pathname !== "/api/v1/auth/me"
+    ) {
+      await route.fallback();
+      return;
+    }
+    const response = await route.fetch();
+    const payload: unknown = await response.json();
+    if (!isRecord(payload) || !Array.isArray(payload.permissions)) {
+      throw new TypeError("DS9 visual fixture expected auth permissions");
+    }
+    const permissions = payload.permissions.filter(
+      (permission): permission is string => typeof permission === "string",
+    );
+    const authority = isRecord(payload.organization_authority)
+      ? payload.organization_authority
+      : {};
+    const actionStatus = isRecord(authority.action_status)
+      ? authority.action_status
+      : {};
+    const appointments = Array.isArray(authority.appointments)
+      ? authority.appointments
+      : [];
+    const userId = payload.user_id;
+    const tenantId = payload.tenant_id;
+    const cellId = payload.cell_id;
+    if (
+      typeof userId !== "string" ||
+      typeof tenantId !== "string" ||
+      typeof cellId !== "string"
+    ) {
+      throw new TypeError("DS9 visual fixture expected a scoped user identity");
+    }
+    const decisionCreatePermission = "runs.human_decisions.create";
+    const fixtureAuthSessionRevision = `sha256:${createHash("sha256")
+      .update(
+        JSON.stringify([
+          "policyos.visual-fixture.auth-me.v1",
+          userId,
+          tenantId,
+          cellId,
+          runId,
+          decisionCreatePermission,
+        ]),
+      )
+      .digest("hex")}`;
+    // Give this synthetic visual identity a matching exact fixture grant so
+    // the test exercises the available form and exact approval checks.
+    const visualAppointment = {
+      appointment_id: `visual-human-decision-create:${runId}`,
+      revision: 1,
+      subject: userId,
+      issuer: "policyos.visual-fixture",
+      tenant_id: tenantId,
+      cell_id: cellId,
+      document_sha256: `sha256:${"0".repeat(64)}`,
+      source_id: "policyos.visual-fixture",
+      selected_fragment: null,
+      actions: [
+        {
+          permission: decisionCreatePermission,
+          resource_kind: "run",
+          resource_id: runId,
+          effect: "allow",
+          status: "allowed",
+          reason: "visual fixture control state",
+        },
+      ],
+      effective_at: VISUAL_CLOCK_TIME,
+      expires_at: "2026-12-31T00:00:00.000Z",
+      recorded_at: VISUAL_CLOCK_TIME,
+      reason: "visual fixture control state",
+      verifier: "policyos.visual-fixture",
+      status: "verified",
+    };
+    const membershipRevision = authority.membership_revision;
+    const sourceRevision = authority.source_revision;
+    await route.fulfill({
+      response,
+      json: {
+        ...payload,
+        auth_session_revision: fixtureAuthSessionRevision,
+        organization_authority: {
+          ...authority,
+          membership_revision:
+            typeof membershipRevision === "number" &&
+            Number.isInteger(membershipRevision) &&
+            membershipRevision > 0
+              ? membershipRevision
+              : 1,
+          source_revision:
+            typeof sourceRevision === "number" &&
+            Number.isInteger(sourceRevision) &&
+            sourceRevision >= 0
+              ? sourceRevision
+              : 1,
+          membership_source:
+            typeof authority.membership_source === "string"
+              ? authority.membership_source
+              : "policyos.visual-fixture",
+          group_ids: Array.isArray(authority.group_ids)
+            ? authority.group_ids.filter(
+                (groupId): groupId is string => typeof groupId === "string",
+              )
+            : [],
+          action_status: {
+            ...actionStatus,
+            [decisionCreatePermission]: "organization_appointment_verified",
+          },
+          appointments: [...appointments, visualAppointment],
+        },
+        permissions: [...new Set([...permissions, decisionCreatePermission])],
+      },
+    });
+  });
 }

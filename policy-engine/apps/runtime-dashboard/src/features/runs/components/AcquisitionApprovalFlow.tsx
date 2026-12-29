@@ -1,12 +1,13 @@
 import { onlineManager } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AcquisitionRouteMutationRequest } from "@polisyos/runtime-api-client";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 
 import { useControlJobStatus } from "@/api/hooks/useControlJobStatus";
 import type {
   AcquisitionDecisionRequestResponseCurrent,
   AcquisitionExecutionResponseCurrent,
+  AcquisitionRouteListItem,
   AcquisitionRouteProjection,
 } from "@/features/runs/api/acquisitionRouteValidators";
 import {
@@ -22,13 +23,13 @@ import {
   humanDecisionSubmissionScopeKey,
   type HumanDecisionCreateController,
   type HumanDecisionCreateReceipt,
+  type HumanDecisionGateResponse,
   type HumanDecisionMutationRequest,
   type HumanDecisionReplaySelector,
   type HumanDecisionSubmissionResult,
   type HumanDecisionSubmissionScope,
   useCreateHumanDecision,
   useHumanDecisionGate,
-  withoutHumanDecisionOwnedQuery,
 } from "@/features/runs/api/useHumanDecisions";
 import { AcquisitionRouteDetail } from "@/features/runs/components/AcquisitionRouteDetail";
 import { HumanDecisionGate } from "@/features/runs/components/HumanDecisionGate";
@@ -58,14 +59,15 @@ export type HumanDecisionRecoveryContext = Readonly<{
 type AcquisitionApprovalFlowProps = Readonly<{
   canMutate: boolean;
   createDecision?: HumanDecisionCreateController<HumanDecisionRecoveryContext>;
+  onPendingChange?: (pending: boolean) => void;
   route: AcquisitionRouteProjection;
+  routeCurrent?: boolean;
 }>;
 
-type AcquisitionApprovalFlowContentProps = Readonly<{
-  canMutate: boolean;
-  createDecision: HumanDecisionCreateController<HumanDecisionRecoveryContext>;
-  route: AcquisitionRouteProjection;
-}>;
+type AcquisitionApprovalFlowContentProps = AcquisitionApprovalFlowProps &
+  Readonly<{
+    createDecision: HumanDecisionCreateController<HumanDecisionRecoveryContext>;
+  }>;
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -73,17 +75,47 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
 
 function mutationForRoute(
   route: AcquisitionRouteProjection,
-  humanDecisionRecordRef?: string,
 ): AcquisitionRouteMutationRequest {
   return {
-    human_decision_record_ref: humanDecisionRecordRef,
-    idempotency_key: humanDecisionRecordRef
-      ? `${route.route_projection_hash}:${humanDecisionRecordRef}`
-      : route.route_projection_hash,
+    // The owner binds the DS9 record to the mandate. Editing either selector
+    // after review would identify a different protected resource.
+    // Preserve the original omission, including its serialized body digest.
+    idempotency_key: route.route_projection_hash,
     planner_report_hash: route.planner_report_hash,
     replay_pins: route.replay_pins,
     route_projection_hash: route.route_projection_hash,
   };
+}
+
+// Interoperate with AcquisitionActionService._job_id_for_request. This only
+// identifies the deferred job. The server independently establishes permission.
+async function requestedJobId(
+  route: AcquisitionRouteProjection,
+  body: AcquisitionRouteMutationRequest,
+): Promise<string> {
+  const fields = [
+    route.tenant_id,
+    route.cell_id,
+    route.run_id,
+    route.route_id,
+    body.planner_report_hash,
+    body.idempotency_key,
+    body.human_decision_record_ref ?? "",
+  ];
+  if (route.route_id !== body.route_projection_hash) {
+    fields.push("current-projection", body.route_projection_hash);
+  }
+  if (fields.some((field) => field.includes("\0"))) {
+    throw new TypeError("DS15-SAME-CASE-MISMATCH");
+  }
+  const bytes = new TextEncoder().encode(fields.join("\0"));
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+  return (
+    "acquisition-" +
+    Array.from(new Uint8Array(digest), (x) =>
+      x.toString(16).padStart(2, "0"),
+    ).join("")
+  );
 }
 
 function jsonValuesEqual(left: unknown, right: unknown): boolean {
@@ -112,11 +144,24 @@ function jsonValuesEqual(left: unknown, right: unknown): boolean {
   );
 }
 
-function sameRoute(
-  expected: AcquisitionRouteProjection,
-  actual: AcquisitionRouteProjection,
-) {
+/** Compare the complete read-back basis of two acquisition routes. */
+export function sameAcquisitionRoute(
+  expected: AcquisitionRouteListItem,
+  actual: AcquisitionRouteListItem,
+): boolean {
   return jsonValuesEqual(expected, actual);
+}
+
+/** Identify the Runtime action kind reserved for the acquisition review flow. */
+export function isAcquisitionReview(
+  packet: HumanDecisionGateResponse,
+): boolean {
+  const continuation = packet.continuation;
+  const actionKind =
+    continuation?.source_kind === "agent_action_authority"
+      ? continuation.action_kind
+      : packet.mandate?.action_kind;
+  return actionKind === "runtime.evidence.acquisition.execute";
 }
 
 function surfacedError(error: unknown, fallbackCode?: string) {
@@ -155,9 +200,8 @@ function sameSubmissionScope(
 export function AcquisitionApprovalFlow(props: AcquisitionApprovalFlowProps) {
   return props.createDecision ? (
     <AcquisitionApprovalFlowContent
-      canMutate={props.canMutate}
+      {...props}
       createDecision={props.createDecision}
-      route={props.route}
     />
   ) : (
     <AcquisitionApprovalFlowWithLocalController {...props} />
@@ -166,7 +210,9 @@ export function AcquisitionApprovalFlow(props: AcquisitionApprovalFlowProps) {
 
 function AcquisitionApprovalFlowWithLocalController({
   canMutate,
+  onPendingChange,
   route,
+  routeCurrent = true,
 }: AcquisitionApprovalFlowProps) {
   const scope = useMemo<HumanDecisionSubmissionScope>(
     () => ({
@@ -184,7 +230,9 @@ function AcquisitionApprovalFlowWithLocalController({
     <AcquisitionApprovalFlowContent
       canMutate={canMutate}
       createDecision={createDecision}
+      onPendingChange={onPendingChange}
       route={route}
+      routeCurrent={routeCurrent}
     />
   );
 }
@@ -192,47 +240,91 @@ function AcquisitionApprovalFlowWithLocalController({
 function AcquisitionApprovalFlowContent({
   canMutate,
   createDecision,
+  onPendingChange,
   route,
+  routeCurrent = true,
 }: AcquisitionApprovalFlowContentProps) {
   const { t } = useI18n();
   const location = useLocation();
-  const navigate = useNavigate();
-  const routeQuery = useAcquisitionRoute(route.run_id, route.route_id);
-  const growthQuery = useAcquisitionGrowth();
-  const gateQuery = useHumanDecisionGate(
+  const scopeKey = humanDecisionSubmissionScopeKey(createDecision.scope);
+  const routeQuery = useAcquisitionRoute(
     route.run_id,
-    location.search,
-    true,
-    humanDecisionSubmissionScopeKey(createDecision.scope),
+    route.route_id,
+    undefined,
+    scopeKey,
   );
+  const capturedRoute = routeQuery.data;
+  const routeDetail = capturedRoute?.packet;
+  const detailAvailable =
+    !routeQuery.isError &&
+    !routeQuery.isPaused &&
+    routeDetail?.run_id === route.run_id &&
+    routeDetail.route_id === route.route_id;
+  const detailMatchesRoute =
+    detailAvailable && sameAcquisitionRoute(route, routeDetail);
+  const reviewBasisAvailable = routeCurrent && detailMatchesRoute;
+  const authorityWindow = useMemo(
+    () => ({ authorized: canMutate && reviewBasisAvailable }),
+    [canMutate, reviewBasisAvailable],
+  );
+  const growthQuery = useAcquisitionGrowth();
   const [issued, setDecision] = useState<{
     decision: AcquisitionDecisionRequestResponseCurrent;
     route: AcquisitionRouteProjection;
+    scope: HumanDecisionSubmissionScope;
   } | null>(null);
+  const currentDecision =
+    reviewBasisAvailable &&
+    issued &&
+    sameAcquisitionRoute(issued.route, route) &&
+    sameSubmissionScope(issued.scope, createDecision.scope)
+      ? issued
+      : null;
+  const requestedReviewRef =
+    currentDecision?.decision.outcome === "decision_required"
+      ? currentDecision.decision.authority_decision_ref
+      : null;
+  const gateQuery = useHumanDecisionGate(
+    route.run_id,
+    requestedReviewRef
+      ? `?source_kind=agent_action_authority&source_ref=${encodeURIComponent(requestedReviewRef)}`
+      : location.search,
+    routeCurrent && detailAvailable,
+    JSON.stringify([scopeKey, route.route_id, route.route_projection_hash]),
+  );
   const [humanDecision, setHumanDecision] =
     useState<HumanDecisionCreateReceipt | null>(null);
   const [submissionResult, setSubmissionResult] =
     useState<HumanDecisionSubmissionResult | null>(null);
-  const [execution, setExecution] =
-    useState<AcquisitionExecutionResponseCurrent | null>(null);
+  const [accepted, setAccepted] = useState<{
+    receipt: AcquisitionExecutionResponseCurrent;
+    decision: AcquisitionDecisionRequestResponseCurrent;
+    expectedJobId: string;
+  } | null>(null);
+  const [awaitingOwner, setAwaitingOwner] = useState(false);
+  const execution = accepted?.receipt ?? null;
   const [flowError, setFlowError] = useState<{
     code: string;
     source: "parent" | "submission";
   } | null>(null);
   const [pending, setPending] = useState(false);
+  useLayoutEffect(() => {
+    onPendingChange?.(pending);
+  }, [pending, onPendingChange]);
   const actionInFlight = useRef(false);
   const executionStarted = useRef(false);
-  const recoveryContext = useRef<HumanDecisionRecoveryContext | null>(null);
+  const [recoveryContext, setRecoveryContext] =
+    useState<HumanDecisionRecoveryContext | null>(null);
   const activeRoute = useRef(route);
   const activeRunId = useRef(route.run_id);
   const activeScope = useRef(createDecision.scope);
-  const canMutateRef = useRef(canMutate);
+  const activeAuthorityWindow = useRef(authorityWindow);
   useLayoutEffect(() => {
     activeRoute.current = route;
     activeRunId.current = route.run_id;
     activeScope.current = createDecision.scope;
-    canMutateRef.current = canMutate;
-  }, [route, createDecision.scope, canMutate]);
+    activeAuthorityWindow.current = authorityWindow;
+  }, [route, createDecision.scope, authorityWindow]);
   const componentMounted = useRef(false);
   const reviewSurface = useRef<HTMLDivElement>(null);
   const reviewWasVisible = useRef(false);
@@ -244,30 +336,37 @@ function AcquisitionApprovalFlowContent({
     componentMounted.current = true;
     return () => {
       componentMounted.current = false;
-      recoveryContext.current = null;
     };
   }, []);
 
   useEffect(() => {
-    recoveryContext.current = null;
+    setRecoveryContext(null);
     setDecision(null);
+    setAwaitingOwner(false);
     setHumanDecision(null);
     setSubmissionResult(null);
-    setExecution(null);
+    setAccepted(null);
     setFlowError(null);
     if (!actionInFlight.current) setPending(false);
   }, [route.run_id]);
 
   useEffect(() => {
     setDecision(null);
+    setAwaitingOwner(false);
+    setRecoveryContext(null);
     setHumanDecision(null);
     setSubmissionResult(null);
-    setExecution(null);
+    setAccepted(null);
     setFlowError(null);
   }, [
     createDecision.scope.actorKey,
     createDecision.scope.authorizationGeneration,
   ]);
+
+  useEffect(() => {
+    if (reviewBasisAvailable) return;
+    setDecision(null);
+  }, [reviewBasisAvailable]);
 
   function assertCurrentRun(expectedRunId: string) {
     if (
@@ -287,7 +386,8 @@ function AcquisitionApprovalFlowContent({
       componentMounted.current &&
       activeRunId.current === expectedRunId &&
       route.run_id === expectedRunId &&
-      canMutateRef.current &&
+      activeAuthorityWindow.current === authorityWindow &&
+      authorityWindow.authorized &&
       activeScope.current.authorized &&
       sameSubmissionScope(activeScope.current, expectedScope)
     );
@@ -329,13 +429,21 @@ function AcquisitionApprovalFlowContent({
     assertCurrentAuthority(context.runId, context.scope);
     if (
       !context.acquisitionRoute ||
-      !sameRoute(context.acquisitionRoute, activeRoute.current)
+      !sameAcquisitionRoute(context.acquisitionRoute, activeRoute.current)
     ) {
       throw new TypeError("DS15-STALE-DECISION-REPLAY");
     }
   }
 
-  const recoveryPosture = createDecision.recoveryPosture;
+  const savedRecoveryContext = createDecision.pendingContext ?? recoveryContext;
+  const recoveryMatchesRoute =
+    detailMatchesRoute &&
+    savedRecoveryContext?.acquisitionRoute &&
+    savedRecoveryContext.scope.actorKey === createDecision.scope.actorKey &&
+    sameAcquisitionRoute(savedRecoveryContext.acquisitionRoute, route);
+  const recoveryPosture = recoveryMatchesRoute
+    ? createDecision.recoveryPosture
+    : null;
   const recoveryStatusKey =
     submissionResult?.kind === "created"
       ? "created"
@@ -372,7 +480,7 @@ function AcquisitionApprovalFlowContent({
       result.kind === "recovery_pending" ||
       result.kind === "recovery_not_established"
     ) {
-      recoveryContext.current = context;
+      setRecoveryContext(context);
       gateQuery.clear();
       return;
     }
@@ -382,12 +490,12 @@ function AcquisitionApprovalFlowContent({
     gateQuery.clear();
     if (result.kind === "recovered_expired") {
       createDecision.resolvePending();
-      recoveryContext.current = null;
+      setRecoveryContext(null);
       return;
     }
     if (context.input.action !== "approve") {
       createDecision.resolvePending();
-      recoveryContext.current = null;
+      setRecoveryContext(null);
       return;
     }
 
@@ -420,22 +528,23 @@ function AcquisitionApprovalFlowContent({
         throw new TypeError("DS15-AUTHORITY-DECISION-REF-MISSING");
       }
       assertCurrentSubmission(context);
-      await executeFresh(
-        sourceRef,
-        receipt.record_ref,
-        context.runId,
-        context.scope,
-      );
+      setDecision(null);
+      setAwaitingOwner(true);
       createDecision.resolvePending();
+      await requestCurrentDecision(context.runId, context.scope, true);
     } finally {
-      recoveryContext.current = null;
+      setRecoveryContext(null);
     }
   }
 
   async function checkSavedHumanDecision() {
     if (actionInFlight.current) return;
-    const context = createDecision.pendingContext ?? recoveryContext.current;
-    if (!context || !createDecision.canRecoverPending) {
+    const context = createDecision.pendingContext ?? recoveryContext;
+    if (
+      !context?.acquisitionRoute ||
+      !sameAcquisitionRoute(context.acquisitionRoute, activeRoute.current) ||
+      !createDecision.canRecoverPending
+    ) {
       setFlowError({
         code: "human_decision_recovery_not_pending",
         source: "parent",
@@ -446,7 +555,7 @@ function AcquisitionApprovalFlowContent({
     if (context.scope.actorKey !== recoveryScope.actorKey) {
       return;
     }
-    assertCurrentRun(context.runId);
+    assertCurrentAuthority(context.runId, recoveryScope);
     actionInFlight.current = true;
     setFlowError(null);
     setPending(true);
@@ -481,8 +590,8 @@ function AcquisitionApprovalFlowContent({
       result.isPaused ||
       !fresh ||
       fresh.run_id !== expectedRunId ||
-      !sameRoute(route, fresh) ||
-      !sameRoute(activeRoute.current, fresh)
+      !sameAcquisitionRoute(route, fresh) ||
+      !sameAcquisitionRoute(activeRoute.current, fresh)
     ) {
       throw new TypeError("DS15-STALE-DECISION-REPLAY");
     }
@@ -490,10 +599,9 @@ function AcquisitionApprovalFlowContent({
   }
 
   async function executeFresh(
-    authorityDecisionRef: string,
-    humanDecisionRecordRef?: string,
-    expectedRunId = route.run_id,
-    expectedScope = activeScope.current,
+    preparedDecision: AcquisitionDecisionRequestResponseCurrent,
+    expectedRunId: string,
+    expectedScope: HumanDecisionSubmissionScope,
   ) {
     if (executionStarted.current || execution) return;
     executionStarted.current = true;
@@ -502,92 +610,104 @@ function AcquisitionApprovalFlowContent({
       requireOnline();
       const fresh = await freshBoundRoute(expectedRunId, expectedScope);
       assertCurrentAuthority(expectedRunId, expectedScope);
-      if (fresh.run_id !== expectedRunId) {
+      if (
+        fresh.run_id !== expectedRunId ||
+        preparedDecision.outcome !== "decision_available" ||
+        preparedDecision.route_id !== fresh.route_id ||
+        preparedDecision.run_id !== expectedRunId
+      ) {
         throw new TypeError("DS15-SAME-CASE-MISMATCH");
       }
+      const body = mutationForRoute(fresh);
+      const expectedJobId = await requestedJobId(fresh, body);
+      assertCurrentAuthority(expectedRunId, expectedScope);
+      if (!sameAcquisitionRoute(activeRoute.current, fresh)) {
+        throw new TypeError("DS15-STALE-DECISION-REPLAY");
+      }
+      requireOnline();
       const receipt = await executeAcquisitionRoute(
         fresh.run_id,
         fresh.route_id,
-        mutationForRoute(fresh, humanDecisionRecordRef),
+        body,
       );
       if (
         receipt.run_id !== fresh.run_id ||
         receipt.route_id !== fresh.route_id ||
-        receipt.authority_decision_ref !== authorityDecisionRef
+        receipt.job_id !== expectedJobId ||
+        (receipt.receipt_phase !== "requested" &&
+          !receipt.selected_receipt_ref &&
+          receipt.authority_decision_ref !==
+            preparedDecision.authority_decision_ref)
       ) {
         throw new TypeError("DS15-SAME-CASE-MISMATCH");
       }
-      assertCurrentAuthority(expectedRunId, expectedScope);
-      setExecution(receipt);
+      assertCurrentScope(expectedRunId, expectedScope);
+      setAccepted({ receipt, decision: preparedDecision, expectedJobId });
+      setAwaitingOwner(false);
     } catch (error) {
       executionStarted.current = false;
       throw error;
     }
   }
 
-  function openDecisionSelector(authorityDecisionRef: string) {
-    const retained = withoutHumanDecisionOwnedQuery(location.search);
-    const parameters = new URLSearchParams(
-      retained.startsWith("?") ? retained.slice(1) : retained,
+  async function requestCurrentDecision(
+    expectedRunId: string,
+    expectedScope: HumanDecisionSubmissionScope,
+    afterHumanReview: boolean,
+  ) {
+    assertCurrentAuthority(expectedRunId, expectedScope);
+    requireOnline();
+    const currentPresentation = presentRunAcquisitionRoute(route);
+    if (!currentPresentation.costEstablished) {
+      throw new TypeError("DS15-COST-NOT-ESTABLISHED");
+    }
+    if (!currentPresentation.actionEligible) {
+      throw new TypeError("DS15-ROUTE-NOT-ELIGIBLE");
+    }
+    const fresh = await freshBoundRoute(route.run_id, expectedScope);
+    assertCurrentAuthority(route.run_id, expectedScope);
+    if (!presentRunAcquisitionRoute(fresh).actionEligible) {
+      throw new TypeError("DS15-ROUTE-NOT-ELIGIBLE");
+    }
+    const response = await requestAcquisitionDecision(
+      fresh.run_id,
+      fresh.route_id,
+      mutationForRoute(fresh),
     );
-    parameters.set("source_kind", "agent_action_authority");
-    parameters.set("source_ref", authorityDecisionRef);
-    navigate(
-      {
-        pathname: location.pathname,
-        search: `?${parameters.toString()}`,
-      },
-      { replace: true },
-    );
+    if (
+      response.run_id !== fresh.run_id ||
+      response.route_id !== fresh.route_id
+    ) {
+      throw new TypeError("DS15-SAME-CASE-MISMATCH");
+    }
+    assertCurrentAuthority(route.run_id, expectedScope);
+    if (!sameAcquisitionRoute(activeRoute.current, fresh)) {
+      throw new TypeError("DS15-STALE-DECISION-REPLAY");
+    }
+    // A recorded human opinion has no authority to release a job. While
+    // the mandate owner is attaching it, withhold a duplicate review form.
+    if (afterHumanReview && response.outcome !== "decision_available") {
+      setDecision(null);
+      return;
+    }
+    setDecision({
+      decision: response,
+      route: structuredClone(fresh),
+      scope: expectedScope,
+    });
+    if (response.outcome === "decision_available") {
+      await executeFresh(response, expectedRunId, expectedScope);
+    }
   }
 
   async function prepareDecision() {
-    if (actionInFlight.current) return;
+    if (actionInFlight.current || execution) return;
     const expectedScope = activeScope.current;
-    assertCurrentAuthority(route.run_id, expectedScope);
     actionInFlight.current = true;
     setFlowError(null);
     setPending(true);
     try {
-      requireOnline();
-      const currentPresentation = presentRunAcquisitionRoute(route);
-      if (!currentPresentation.costEstablished) {
-        throw new TypeError("DS15-COST-NOT-ESTABLISHED");
-      }
-      if (!currentPresentation.actionEligible) {
-        throw new TypeError("DS15-ROUTE-NOT-ELIGIBLE");
-      }
-      const fresh = await freshBoundRoute(route.run_id, expectedScope);
-      assertCurrentAuthority(route.run_id, expectedScope);
-      if (!presentRunAcquisitionRoute(fresh).actionEligible) {
-        throw new TypeError("DS15-ROUTE-NOT-ELIGIBLE");
-      }
-      const response = await requestAcquisitionDecision(
-        fresh.run_id,
-        fresh.route_id,
-        mutationForRoute(fresh),
-      );
-      if (
-        response.run_id !== fresh.run_id ||
-        response.route_id !== fresh.route_id
-      ) {
-        throw new TypeError("DS15-SAME-CASE-MISMATCH");
-      }
-      assertCurrentAuthority(route.run_id, expectedScope);
-      if (!sameRoute(activeRoute.current, fresh)) {
-        throw new TypeError("DS15-STALE-DECISION-REPLAY");
-      }
-      setDecision({ decision: response, route: structuredClone(fresh) });
-      if (response.outcome === "decision_available") {
-        await executeFresh(
-          response.authority_decision_ref,
-          undefined,
-          route.run_id,
-          expectedScope,
-        );
-      } else {
-        openDecisionSelector(response.authority_decision_ref);
-      }
+      await requestCurrentDecision(route.run_id, expectedScope, awaitingOwner);
     } catch (error) {
       if (isCurrentAuthority(route.run_id, expectedScope)) {
         setFlowError({ code: surfacedError(error), source: "parent" });
@@ -614,7 +734,20 @@ function AcquisitionApprovalFlowContent({
     );
   }, [growthQuery, jobQuery.data, routeQuery]);
 
-  const capturedGate = gateQuery.data;
+  const gatePacket = gateQuery.data?.packet;
+  const capturedGate =
+    routeCurrent &&
+    !awaitingOwner &&
+    !execution &&
+    gatePacket &&
+    !gateQuery.isError &&
+    !gateQuery.isPaused &&
+    (requestedReviewRef
+      ? gatePacket.source_kind === "agent_action_authority" &&
+        gatePacket.source_ref === requestedReviewRef
+      : !isAcquisitionReview(gatePacket))
+      ? gateQuery.data
+      : undefined;
   useEffect(() => {
     if (!capturedGate) {
       reviewWasVisible.current = false;
@@ -631,21 +764,33 @@ function AcquisitionApprovalFlowContent({
     if (execution) timelineFocus.current?.focus();
   }, [execution]);
 
-  if (routeQuery.isError || routeQuery.isPaused || !routeQuery.data) {
+  if (!routeCurrent || !detailAvailable) {
+    if (!routeCurrent && !execution) return null;
     return (
-      <Card role="status">
-        <p>
-          {t(
-            routeQuery.isPending && !routeQuery.isPaused
-              ? "pages.cycleBoard.acquisition.route.currentRouteChecking"
-              : "pages.cycleBoard.acquisition.route.currentRouteUnavailable",
-          )}
-        </p>
+      <Card role="status" className="space-y-2 text-sm">
+        {routeCurrent ? (
+          <div>
+            {t(
+              routeQuery.isPending && !routeQuery.isPaused
+                ? "pages.cycleBoard.acquisition.route.currentRouteChecking"
+                : "pages.cycleBoard.acquisition.route.currentRouteUnavailable",
+            )}
+          </div>
+        ) : null}
+        {execution ? (
+          <dl className="space-y-1" data-testid="acquisition-accepted-receipt">
+            <dt>{t("common.admissionRecovery.job")}</dt>
+            <dd className="font-mono break-all">{execution.job_id}</dd>
+            <dt>{t("common.admissionRecovery.status")}</dt>
+            <dd className="font-mono">
+              {execution.status} · {execution.receipt_phase}
+            </dd>
+          </dl>
+        ) : null}
       </Card>
     );
   }
 
-  const routeDetail = routeQuery.data.packet;
   const routePresentation = presentRunAcquisitionRoute(routeDetail);
   const costEstablished = routePresentation.costEstablished;
 
@@ -663,6 +808,7 @@ function AcquisitionApprovalFlowContent({
             <Button
               disabled={
                 !canMutate ||
+                !detailMatchesRoute ||
                 !costEstablished ||
                 !routePresentation.actionEligible ||
                 pending ||
@@ -675,12 +821,19 @@ function AcquisitionApprovalFlowContent({
               variant="primary"
             >
               {t(
-                routePresentation.acquisitionMode ===
-                  "paid_input_admission_only"
-                  ? "pages.cycleBoard.acquisition.action.requestAdmissionReview"
-                  : "pages.cycleBoard.acquisition.action.requestReview",
+                awaitingOwner
+                  ? "pages.cycleBoard.acquisition.action.checkOwner"
+                  : routePresentation.acquisitionMode ===
+                      "paid_input_admission_only"
+                    ? "pages.cycleBoard.acquisition.action.requestAdmissionReview"
+                    : "pages.cycleBoard.acquisition.action.requestReview",
               )}
             </Button>
+            {awaitingOwner ? (
+              <p role="status">
+                {t("pages.cycleBoard.acquisition.action.waitingOwner")}
+              </p>
+            ) : null}
             {!costEstablished ? (
               <p
                 className="font-mono text-sm"
@@ -689,18 +842,23 @@ function AcquisitionApprovalFlowContent({
                 {t("pages.cycleBoard.acquisition.action.costNotEstablished")}
               </p>
             ) : null}
+            {!detailMatchesRoute && !execution ? (
+              <p role="status" className="text-sm">
+                {t("pages.cycleBoard.acquisition.route.selectionChanged")}
+              </p>
+            ) : null}
           </div>
         }
         kind="run"
         route={routeDetail}
       />
 
-      {routeQuery.data ? (
+      {capturedRoute ? (
         <Button
           onClick={() =>
             downloadAcquisitionRoutePacket(
               route.run_id,
-              routeQuery.data.rawPacketBytes,
+              capturedRoute.rawPacketBytes,
             )
           }
           type="button"
@@ -728,14 +886,18 @@ function AcquisitionApprovalFlowContent({
           <HumanDecisionGate
             canMutate={
               canMutate &&
-              issued !== null &&
-              sameRoute(issued.route, route) &&
-              sameRoute(issued.route, routeDetail) &&
+              requestedReviewRef !== null &&
+              capturedGate.packet.source_ref === requestedReviewRef &&
+              detailMatchesRoute &&
               !pending &&
               !createDecision.isPending &&
               !createDecision.hasUnresolvedSubmission
             }
             captured={capturedGate}
+            key={JSON.stringify([
+              capturedGate.packet.source_kind,
+              capturedGate.packet.source_ref,
+            ])}
             onOpenEvidence={async (artifactDigest) => {
               const expectedScope = activeScope.current;
               assertCurrentScope(route.run_id, expectedScope);
@@ -775,9 +937,13 @@ function AcquisitionApprovalFlowContent({
               try {
                 requireOnline();
                 if (
-                  !issued ||
-                  !sameRoute(issued.route, activeRoute.current) ||
-                  !sameRoute(issued.route, routeDetail)
+                  !currentDecision ||
+                  !requestedReviewRef ||
+                  !sameAcquisitionRoute(
+                    currentDecision.route,
+                    activeRoute.current,
+                  ) ||
+                  !detailMatchesRoute
                 ) {
                   throw new TypeError("DS15-STALE-DECISION-REPLAY");
                 }
@@ -792,9 +958,12 @@ function AcquisitionApprovalFlowContent({
                 assertCurrentAuthority(route.run_id, expectedScope);
                 if (
                   freshGate.packet.run_id !== route.run_id ||
-                  !sameRoute(issued.route, activeRoute.current) ||
-                  freshGate.packet.source_ref !==
-                    issued.decision.authority_decision_ref ||
+                  freshGate.packet.source_kind !== "agent_action_authority" ||
+                  !sameAcquisitionRoute(
+                    currentDecision.route,
+                    activeRoute.current,
+                  ) ||
+                  freshGate.packet.source_ref !== requestedReviewRef ||
                   !jsonValuesEqual(freshGate.packet.continuation, continuation)
                 ) {
                   throw new TypeError("DS15-SAME-CASE-MISMATCH");
@@ -815,14 +984,16 @@ function AcquisitionApprovalFlowContent({
                 }) as HumanDecisionReplaySelector;
                 context = freezeHumanDecisionSubmissionContext({
                   body,
-                  acquisitionRoute: issued.route,
+                  acquisitionRoute: currentDecision.route,
                   continuation: exactContinuation,
                   exposureSessionRef,
                   input: exactInput,
                   runId: route.run_id,
                   scope: expectedScope,
                 });
-                recoveryContext.current = context;
+                await freshBoundRoute(route.run_id, expectedScope);
+                assertCurrentSubmission(context);
+                setRecoveryContext(context);
                 const result = await createDecision.mutateAsync({
                   body,
                   context,
@@ -840,22 +1011,26 @@ function AcquisitionApprovalFlowContent({
                 }
                 await finishHumanDecisionSubmission(result, context);
               } catch (error) {
+                const staleRoute =
+                  error instanceof Error &&
+                  error.message === "DS15-STALE-DECISION-REPLAY";
                 if (isCurrentAuthority(route.run_id, expectedScope)) {
                   setFlowError({
                     code: surfacedError(error),
-                    source: "submission",
+                    source: staleRoute ? "parent" : "submission",
                   });
                 }
                 if (
                   isCurrentAuthority(route.run_id, expectedScope) &&
-                  error instanceof HumanDecisionRecoveryAttemptError
+                  (staleRoute ||
+                    error instanceof HumanDecisionRecoveryAttemptError)
                 ) {
                   gateQuery.clear();
                 } else if (
                   isCurrentAuthority(route.run_id, expectedScope) &&
                   !createDecision.recoveryPosture
                 ) {
-                  recoveryContext.current = null;
+                  setRecoveryContext(null);
                 }
                 throw error;
               } finally {
@@ -912,7 +1087,7 @@ function AcquisitionApprovalFlowContent({
           {recoveryPosture?.kind === "recovery_unavailable" ? (
             <code>{recoveryPosture.code}</code>
           ) : null}
-          {createDecision.canRecoverPending ? (
+          {recoveryMatchesRoute && createDecision.canRecoverPending ? (
             <Button
               disabled={pending}
               onClick={() => void checkSavedHumanDecision()}
@@ -946,11 +1121,8 @@ function AcquisitionApprovalFlowContent({
         tabIndex={-1}
       >
         <AcquisitionExecutionTimeline
-          decision={
-            issued && sameRoute(issued.route, routeDetail)
-              ? issued.decision
-              : null
-          }
+          decision={accepted?.decision ?? currentDecision?.decision ?? null}
+          expectedJobId={accepted?.expectedJobId}
           execution={execution}
           growthHistory={growthQuery.data?.payload.n13b_history}
           humanDecision={humanDecision}

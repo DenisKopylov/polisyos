@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -13,6 +14,10 @@ import {
   subscribeAuthSession,
 } from "@/app/auth/authSession";
 import { useAuthzDecision, useMaybeAuthz } from "@/app/authz/AuthzProvider";
+import {
+  isAcquisitionOffer,
+  type AcquisitionRouteListItem,
+} from "@/features/runs/api/acquisitionRouteValidators";
 import { useAcquisitionRoutes } from "@/features/runs/api/useAcquisitionRoutes";
 import { useCaseInspection } from "@/features/runs/api/useCaseInspection";
 import { useEpochStaleness } from "@/features/runs/api/useEpochStaleness";
@@ -31,6 +36,8 @@ import type { RunPaperPacket } from "@/features/runs/api/useRunPaper";
 import { CandidateCapacity } from "@/features/runs/components/CandidateCapacity";
 import {
   AcquisitionApprovalFlow,
+  isAcquisitionReview,
+  sameAcquisitionRoute,
   type HumanDecisionRecoveryContext,
 } from "@/features/runs/components/AcquisitionApprovalFlow";
 import { CaseExecutorWorkspace } from "@/features/runs/components/CaseExecutorWorkspace";
@@ -65,7 +72,13 @@ import {
   TimeSemanticsLabel,
 } from "@/shared/ui/temporal/TimeSemanticsLabel";
 import { exportCapturedResponseBytes } from "@/shared/ui/dataExport";
-import { Button, Card, EmptyState, PanelSkeleton } from "@polisyos/atlas-ui";
+import {
+  Button,
+  Card,
+  EmptyState,
+  PanelSkeleton,
+  Select,
+} from "@polisyos/atlas-ui";
 
 function semanticNodeValue(node: RunPaperSemanticNode): string {
   switch (node.kind) {
@@ -421,29 +434,38 @@ function CaseWorkspaceDocument({ packet }: { packet: RunPaperPacket }) {
 
 function HumanDecisionWorkspace({
   canCreateHumanDecision,
+  currentAcquisitionOffer,
   currentCaseId,
   createDecision,
   runId,
 }: Readonly<{
   canCreateHumanDecision: boolean;
+  currentAcquisitionOffer?: AcquisitionRouteListItem;
   currentCaseId: string | null;
   createDecision: HumanDecisionCreateController<HumanDecisionRecoveryContext>;
   runId: string;
 }>) {
   const { t } = useI18n();
   const location = useLocation();
+  const showGate = currentAcquisitionOffer === undefined;
+  const gateWindow = useMemo(() => ({ visible: showGate }), [showGate]);
+  const activeGateWindow = useRef(gateWindow);
   const activeRunId = useRef(runId);
   const activeScope = useRef(createDecision.scope);
   useLayoutEffect(() => {
     activeRunId.current = runId;
     activeScope.current = createDecision.scope;
-  }, [runId, createDecision.scope]);
+    activeGateWindow.current = gateWindow;
+  }, [runId, createDecision.scope, gateWindow]);
   const mounted = useRef(false);
   const gateQuery = useHumanDecisionGate(
     runId,
     location.search,
-    true,
-    humanDecisionSubmissionScopeKey(createDecision.scope),
+    showGate,
+    JSON.stringify([
+      humanDecisionSubmissionScopeKey(createDecision.scope),
+      showGate,
+    ]),
   );
   const [submissionResult, setSubmissionResult] =
     useState<HumanDecisionSubmissionResult | null>(null);
@@ -451,9 +473,20 @@ function HumanDecisionWorkspace({
     null,
   );
   const [recoveryChecking, setRecoveryChecking] = useState(false);
-  const capturedGate = gateQuery.data;
+  const capturedGate = showGate ? gateQuery.data : undefined;
+  const acquisitionReview = Boolean(
+    capturedGate && isAcquisitionReview(capturedGate.packet),
+  );
+  const savedAcquisitionRoute = createDecision.pendingContext?.acquisitionRoute;
+  // The offer owns continuation only while the same offer is selected. The case
+  // still owns historical receipt recovery for its unresolved submission.
+  const recoveryInCurrentOffer = Boolean(
+    currentAcquisitionOffer &&
+    savedAcquisitionRoute &&
+    sameAcquisitionRoute(currentAcquisitionOffer, savedAcquisitionRoute),
+  );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
@@ -500,6 +533,13 @@ function HumanDecisionWorkspace({
     }
   }
 
+  function assertGateScope(expected: HumanDecisionSubmissionScope) {
+    assertCurrentScope(expected);
+    if (!gateWindow.visible || activeGateWindow.current !== gateWindow) {
+      throw new TypeError("human_decision_submission_scope_changed");
+    }
+  }
+
   function surfacedErrorCode(error: unknown): string {
     return error &&
       typeof error === "object" &&
@@ -510,7 +550,7 @@ function HumanDecisionWorkspace({
   }
 
   async function checkSavedSubmission() {
-    if (!createDecision.canRecoverPending) return;
+    if (recoveryInCurrentOffer || !createDecision.canRecoverPending) return;
     const expectedScope = activeScope.current;
     if (!isCurrentAuthority(expectedScope)) return;
     setRecoveryChecking(true);
@@ -527,7 +567,9 @@ function HumanDecisionWorkspace({
       }
       setSubmissionResult(result);
       setRecoveryErrorCode(null);
-      gateQuery.clear();
+      if (!savedAcquisitionRoute && activeGateWindow.current === gateWindow) {
+        gateQuery.clear();
+      }
       if (
         result.kind !== "recovery_pending" &&
         result.kind !== "recovery_not_established"
@@ -544,7 +586,10 @@ function HumanDecisionWorkspace({
   }
 
   const recoveryPosture = createDecision.recoveryPosture;
-  const recoveryCanBeChecked = createDecision.canRecoverPending;
+  const recoveryCanBeChecked =
+    !recoveryInCurrentOffer &&
+    canCreateHumanDecision &&
+    createDecision.canRecoverPending;
   const submissionStatusKey = recoveryErrorCode
     ? "recoveryUnavailable"
     : submissionResult?.kind === "created"
@@ -564,9 +609,12 @@ function HumanDecisionWorkspace({
                   : recoveryPosture?.kind === "recovery_unavailable"
                     ? "recoveryUnavailable"
                     : null;
+  const showSubmissionStatus = !recoveryInCurrentOffer && submissionStatusKey;
+  if (!showGate && !showSubmissionStatus) return null;
+
   return (
     <div className="space-y-4" data-testid="human-decision-workspace">
-      {submissionStatusKey ? (
+      {showSubmissionStatus ? (
         <Card
           className="space-y-2"
           data-testid="human-decision-submission-status"
@@ -575,7 +623,7 @@ function HumanDecisionWorkspace({
           <p>
             {t(
               "pages.runs.report.humanDecision.submission." +
-                submissionStatusKey,
+                showSubmissionStatus,
             )}
           </p>
           {submissionResult?.kind === "recovery_pending" ? (
@@ -604,9 +652,11 @@ function HumanDecisionWorkspace({
           ) : null}
         </Card>
       ) : null}
-      <div data-testid="case-workspace-time-semantics">
-        <TimeSemanticsLabel />
-      </div>
+      {showGate ? (
+        <div data-testid="case-workspace-time-semantics">
+          <TimeSemanticsLabel />
+        </div>
+      ) : null}
       {capturedGate ? (
         <Button
           data-testid="human-decision-machine-export"
@@ -623,10 +673,10 @@ function HumanDecisionWorkspace({
           {t("pages.runs.report.humanDecision.machineExport")}
         </Button>
       ) : null}
-      {gateQuery.hasSelector && gateQuery.isLoading ? (
+      {showGate && gateQuery.hasSelector && gateQuery.isLoading ? (
         <PanelSkeleton rows={6} />
       ) : null}
-      {gateQuery.hasSelector && gateQuery.isError ? (
+      {showGate && gateQuery.hasSelector && gateQuery.isError ? (
         <Card data-testid="human-decision-gate-error">
           <EmptyState
             body={t("pages.runs.report.humanDecision.unavailableBody")}
@@ -638,6 +688,7 @@ function HumanDecisionWorkspace({
         <HumanDecisionGate
           canMutate={
             canCreateHumanDecision &&
+            !acquisitionReview &&
             createDecision.scope.authorized &&
             !createDecision.isPending &&
             !createDecision.hasUnresolvedSubmission
@@ -645,7 +696,7 @@ function HumanDecisionWorkspace({
           captured={capturedGate}
           onOpenEvidence={async (artifactDigest) => {
             const expectedScope = activeScope.current;
-            assertCurrentScope(expectedScope);
+            assertGateScope(expectedScope);
             const current = gateQuery.data?.packet;
             const continuation = current?.continuation;
             const exposureSessionRef = current?.exposure.exposure_session_ref;
@@ -657,7 +708,7 @@ function HumanDecisionWorkspace({
               artifactDigest,
               exposureSessionRef,
             );
-            assertCurrentScope(expectedScope);
+            assertGateScope(expectedScope);
             exportCapturedResponseBytes(
               "policyos-run-" +
                 runId +
@@ -667,11 +718,15 @@ function HumanDecisionWorkspace({
               evidence.mediaType,
             );
             await gateQuery.revalidate(continuation);
-            assertCurrentScope(expectedScope);
+            assertGateScope(expectedScope);
           }}
           onSubmit={async (input) => {
             const expectedScope = activeScope.current;
+            assertGateScope(expectedScope);
             assertCurrentAuthority(expectedScope);
+            if (acquisitionReview) {
+              throw new TypeError("DS15-STALE-DECISION-REPLAY");
+            }
             const continuation = gateQuery.data?.packet.continuation;
             if (!continuation) {
               throw new TypeError(
@@ -679,9 +734,11 @@ function HumanDecisionWorkspace({
               );
             }
             const fresh = await gateQuery.revalidate(continuation);
+            assertGateScope(expectedScope);
             assertCurrentAuthority(expectedScope);
             if (
               fresh.packet.run_id !== runId ||
+              isAcquisitionReview(fresh.packet) ||
               !fresh.packet.continuation ||
               JSON.stringify(fresh.packet.continuation) !==
                 JSON.stringify(continuation)
@@ -710,6 +767,7 @@ function HumanDecisionWorkspace({
               exposureSessionRef,
               runId,
             });
+            assertGateScope(expectedScope);
             assertCurrentAuthority(expectedScope);
             if (
               (result.kind === "created" ||
@@ -739,6 +797,218 @@ function HumanDecisionWorkspace({
           tenantId={capturedGate.packet.tenant_id}
         />
       ) : null}
+    </div>
+  );
+}
+
+type NativeAcquisitionItem = Extract<
+  AcquisitionRouteListItem,
+  { schema_version: `Native${string}` }
+>;
+
+function nativeAcquisitionLabel(route: NativeAcquisitionItem) {
+  return route.schema_version === "NativeDerivationLeafRouteProjection@1.0"
+    ? "pages.cycleBoard.acquisition.route.nativeLeaf"
+    : "pages.cycleBoard.acquisition.route.nativeTarget";
+}
+
+function ReadOnlyNativeAcquisition({
+  route,
+}: {
+  route: NativeAcquisitionItem;
+}) {
+  const { t } = useI18n();
+  const leaf =
+    route.schema_version === "NativeDerivationLeafRouteProjection@1.0";
+  return (
+    <Card className="space-y-2">
+      <h2 className="font-semibold">{t(nativeAcquisitionLabel(route))}</h2>
+      <code className="text-xs break-all">{route.route_id}</code>
+      <dl className="grid gap-2 text-sm sm:grid-cols-2">
+        <div>
+          <dt>{t("pages.cycleBoard.acquisition.route.requirement")}</dt>
+          <dd className="font-mono break-all">{route.requirement_gap_id}</dd>
+        </div>
+        <div>
+          <dt>{t("pages.cycleBoard.acquisition.route.status")}</dt>
+          <dd className="font-mono">
+            {leaf ? route.route_status : route.model_goal_status}
+          </dd>
+        </div>
+        <div className="sm:col-span-2">
+          <dt>{t("pages.cycleBoard.acquisition.route.missingBasis")}</dt>
+          <dd>
+            <ul className="space-y-1 font-mono">
+              {route.reason_codes.map((reason) => (
+                <li key={reason}>{reason}</li>
+              ))}
+            </ul>
+          </dd>
+        </div>
+      </dl>
+    </Card>
+  );
+}
+
+type AcquisitionSelection = Readonly<{
+  route: AcquisitionRouteListItem;
+  revision: number;
+  changed?: true;
+}>;
+
+function CaseAcquisitionWorkspace({
+  canCreateHumanDecision,
+  createDecision,
+  currentCaseId,
+  runId,
+}: Readonly<{
+  canCreateHumanDecision: boolean;
+  createDecision: HumanDecisionCreateController<HumanDecisionRecoveryContext>;
+  currentCaseId: string | null;
+  runId: string;
+}>) {
+  const { t } = useI18n();
+  const routesQuery = useAcquisitionRoutes(
+    runId,
+    undefined,
+    humanDecisionSubmissionScopeKey(createDecision.scope),
+  );
+  const packet = routesQuery.data?.packet;
+  const routes =
+    !routesQuery.isError &&
+    !routesQuery.isPaused &&
+    routesQuery.isFetchedAfterMount &&
+    packet?.run_id === runId
+      ? packet.routes
+      : undefined;
+  const checking =
+    !routesQuery.isError &&
+    !routesQuery.isPaused &&
+    !routes &&
+    (routesQuery.isPending || routesQuery.isFetching);
+  const [selection, setSelection] = useState<AcquisitionSelection | null>();
+  const [actionPending, setActionPending] = useState(false);
+  const actionPendingRef = useRef(false);
+  const onPendingChange = useCallback((pending: boolean) => {
+    actionPendingRef.current = pending;
+    setActionPending(pending);
+  }, []);
+  const selected =
+    selection && !selection.changed
+      ? routes?.find(
+          (route) =>
+            route.route_id === selection.route.route_id &&
+            sameAcquisitionRoute(selection.route, route),
+        )
+      : undefined;
+
+  if (routes && selection === undefined) {
+    const [onlyRoute] = routes.length === 1 ? routes : [];
+    setSelection(onlyRoute ? { route: onlyRoute, revision: 0 } : null);
+  } else if (routes && selection && !selection.changed && !selected) {
+    setSelection({ ...selection, changed: true });
+  }
+
+  const selectedOffer =
+    selection && isAcquisitionOffer(selection.route)
+      ? { route: selection.route, revision: selection.revision }
+      : undefined;
+  const statusKey = checking
+    ? "routeListChecking"
+    : !routes
+      ? "routeListUnavailable"
+      : selection?.changed
+        ? "selectionChanged"
+        : routes.length === 0
+          ? "noCurrentRoutes"
+          : null;
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-end gap-2">
+        {routes && routes.length > 0 ? (
+          <label className="max-w-full min-w-0 space-y-1">
+            <span className="block font-semibold">
+              {t("pages.cycleBoard.acquisition.route.chooseRoute")}
+            </span>
+            <Select
+              className="w-full"
+              disabled={actionPending}
+              onChange={(event) => {
+                if (actionPendingRef.current) return;
+                const route = routes.find(
+                  ({ route_id }) => route_id === event.currentTarget.value,
+                );
+                if (!route) return;
+                setSelection({
+                  route,
+                  revision:
+                    selection && sameAcquisitionRoute(selection.route, route)
+                      ? selection.revision
+                      : (selection?.revision ?? 0) + 1,
+                });
+              }}
+              value={selected?.route_id ?? ""}
+            >
+              <option value="" disabled>
+                {t("pages.cycleBoard.acquisition.route.chooseRoutePlaceholder")}
+              </option>
+              {routes.map((route) => (
+                <option key={route.route_id} value={route.route_id}>
+                  {isAcquisitionOffer(route)
+                    ? route.recommended_strategy
+                    : t(nativeAcquisitionLabel(route))}
+                  {" · "}
+                  {route.route_id}
+                </option>
+              ))}
+            </Select>
+          </label>
+        ) : null}
+        <Button
+          disabled={routesQuery.isFetching || routesQuery.isPaused}
+          onClick={() => void routesQuery.refetch()}
+          type="button"
+          variant="ghost"
+        >
+          {t("common.refresh")}
+        </Button>
+        {statusKey ? (
+          <div role="status" className="w-full text-sm">
+            {t(`pages.cycleBoard.acquisition.route.${statusKey}`)}
+          </div>
+        ) : null}
+      </div>
+      {routes && routes.length > 0 ? (
+        <div data-testid="case-acquisition-selector-time-semantics">
+          <TimeSemanticsLabel
+            className="sm:grid-cols-2 lg:grid-cols-3"
+            epochSemantics={epochNonreceipt()}
+          />
+        </div>
+      ) : null}
+      {selected && !isAcquisitionOffer(selected) ? (
+        <ReadOnlyNativeAcquisition route={selected} />
+      ) : null}
+      {selectedOffer ? (
+        <AcquisitionApprovalFlow
+          canMutate={canCreateHumanDecision}
+          createDecision={createDecision}
+          key={selectedOffer.revision}
+          onPendingChange={onPendingChange}
+          route={selectedOffer.route}
+          routeCurrent={Boolean(selected)}
+        />
+      ) : null}
+      <HumanDecisionWorkspace
+        canCreateHumanDecision={canCreateHumanDecision}
+        createDecision={createDecision}
+        currentAcquisitionOffer={
+          selected && isAcquisitionOffer(selected) ? selected : undefined
+        }
+        currentCaseId={currentCaseId}
+        runId={runId}
+      />
     </div>
   );
 }
@@ -776,9 +1046,7 @@ function AuthorizedCaseWorkspace({
     ),
     runId,
   });
-  const routesQuery = useAcquisitionRoutes(runId);
   const reviewEffectiveness = useHumanDecisionReviewEffectiveness(runId);
-  const acquisitionRoute = routesQuery.data?.packet.routes[0];
 
   if (query.isLoading) return <PanelSkeleton rows={8} />;
   if (!inspectedCase) {
@@ -861,23 +1129,16 @@ function AuthorizedCaseWorkspace({
           runId={runId}
         />
         <CaseWorkspaceDocument packet={inspectedCase.packet} />
-        {routesQuery.isLoading ? <PanelSkeleton rows={6} /> : null}
-        {acquisitionRoute ? (
-          <AcquisitionApprovalFlow
-            canMutate={canCreateHumanDecision}
-            createDecision={createDecision}
-            key={acquisitionRoute.run_id}
-            route={acquisitionRoute}
-          />
-        ) : (
-          <HumanDecisionWorkspace
-            canCreateHumanDecision={canCreateHumanDecision}
-            currentCaseId={currentCaseId}
-            createDecision={createDecision}
-            key={runId}
-            runId={runId}
-          />
-        )}
+        <CaseAcquisitionWorkspace
+          canCreateHumanDecision={canCreateHumanDecision}
+          createDecision={createDecision}
+          currentCaseId={currentCaseId}
+          key={JSON.stringify([
+            runId,
+            humanDecisionSubmissionScopeKey(createDecision.scope),
+          ])}
+          runId={runId}
+        />
         {reviewEffectiveness.data ? (
           <HumanDecisionReviewEffectivenessPanel
             report={reviewEffectiveness.data}

@@ -236,6 +236,21 @@ describe("Quantity", () => {
     }
   });
 
+  it("preserves nonzero signs at the default decimal precision", () => {
+    const show = (point: number | null, maximumFractionDigits?: number) =>
+      formatQuantityValue(
+        { ...verifiedQuantity, point },
+        { locale: "en", maximumFractionDigits },
+      ).value;
+    expect(show(0)).toBe("0");
+    expect(show(-0)).toBe("0");
+    expect(show(null)).toBe("-");
+    expect(show(0.000001)).toBe("1E-6");
+    expect(show(-0.000001)).toBe("-1E-6");
+    expect(show(0.000001, 2)).toBe("0");
+    expect(show(0.25)).toBe("0.25");
+  });
+
   it("does not append a ratio unit to percent-formatted values", () => {
     renderWithProviders(
       <Quantity

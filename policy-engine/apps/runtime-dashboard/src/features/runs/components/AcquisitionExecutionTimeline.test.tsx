@@ -398,6 +398,25 @@ const routeHistoryMatrix = routeControls.flatMap((routeControl) =>
 );
 
 describe("AcquisitionExecutionTimeline", () => {
+  it("announces the selected route status when global history has a terminal outcome", () => {
+    render(
+      <LocaleProvider>
+        <AcquisitionExecutionTimeline
+          growthHistory={projectedN13bNoGrowthHistory()}
+          route={route()}
+        />
+      </LocaleProvider>,
+    );
+
+    const timeline = screen.getByTestId("acquisition-execution-timeline");
+    const liveStatus = within(timeline).getByText("costed_actionable", {
+      selector: '[aria-live="polite"]',
+    });
+    expect(liveStatus).toBeInTheDocument();
+    expect(liveStatus).not.toHaveTextContent("quarantined_no_growth");
+    expect(timeline).toHaveTextContent("quarantined_no_growth");
+  });
+
   it("renders refusal, cost, approval, execution and raw-terminal unknown history without claiming no growth", () => {
     render(
       <LocaleProvider>

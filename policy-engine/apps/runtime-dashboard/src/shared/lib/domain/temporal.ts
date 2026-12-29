@@ -220,10 +220,16 @@ export function formatTemporalAnnouncement(
   scope: TemporalScope,
   locale = "en",
 ) {
-  const policyTime = `Policy time moved to ${formatTemporalDate(scope.validAt, locale)}`;
+  const selected = formatTemporalDate(scope.validAt, locale);
+  const knowledge = formatTemporalDate(scope.txAt, locale);
+  if (locale.startsWith("uk")) {
+    return scope.txAt
+      ? "Вибрано час дії " + selected + ". Час реєстрації " + knowledge
+      : "Вибрано час дії " + selected;
+  }
   return scope.txAt
-    ? `${policyTime}; knowledge as of ${formatTemporalDate(scope.txAt, locale)}`
-    : policyTime;
+    ? "Requested valid time " + selected + ". Knowledge as of " + knowledge
+    : "Requested valid time " + selected;
 }
 
 export function formatTemporalDate(
@@ -234,11 +240,13 @@ export function formatTemporalDate(
   if (!normalized) {
     return "latest";
   }
-  return new Intl.DateTimeFormat(locale, {
+  const date = new Intl.DateTimeFormat(locale, {
+    timeZone: "UTC",
     day: "numeric",
     month: "long",
     year: "numeric",
   }).format(new Date(normalized));
+  return date + " " + normalized.slice(11, -1).replace(/\.000$/, "") + " UTC";
 }
 
 function normalizeOptionalString(value: string | null | undefined) {

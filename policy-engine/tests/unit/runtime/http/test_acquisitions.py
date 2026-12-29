@@ -734,6 +734,9 @@ def test_configured_ordinary_offers_keep_signed_acceptance_after_expiry(
             assert {route["route_id"] for route in routes_response.json()["routes"]} == {
                 closure.route_id for closure in selected
             }
+            for route in routes_response.json()["routes"]:
+                assert route["authority_capability"] == "producer_missing"
+                assert route.get("route_status") is None
             for closure, request, path, subject in selections:
                 refused, digest = trust.post(
                     client,
@@ -758,9 +761,25 @@ def test_configured_ordinary_offers_keep_signed_acceptance_after_expiry(
         trust.raw["acquisition_authority"]["mandates"] = mandates
 
         with TestClient(app()) as client:
-            for (closure, request, _path, subject), digest, slot in zip(
+            headers = {
+                "Authorization": trust.authorization_header(subjects[0]),
+                "X-Tenant-ID": tenant_id,
+            }
+            listing = client.get(f"/api/v1/runs/{run_id}/acquisition-routes", headers=headers)
+            assert listing.status_code == 200, listing.text
+            current = {row["route_id"]: row for row in listing.json()["routes"]}
+            assert set(current) == {closure.route_id for closure in selected}
+            for (closure, request, path, subject), digest, slot in zip(
                 selections, digests, mandates, strict=True
             ):
+                detail = client.get(path, headers=headers)
+                assert detail.status_code == 200, detail.text
+                route = current[closure.route_id]
+                assert detail.json() == route
+                assert route["measurement_request_reason"] == "no_measurement_handoff"
+                assert route["authority_capability"] == route["execution_capability"] == "ready"
+                assert route.get("route_status") == "costed_actionable"
+                assert route["qualification_predicate"] == "not_established"
                 _refusal, human_ref = served_fixture._approve_served_acquisition_request(
                     client,
                     request,

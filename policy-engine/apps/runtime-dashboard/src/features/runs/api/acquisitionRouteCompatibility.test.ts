@@ -1,6 +1,8 @@
 import type {
   HistoricalProducerAvailabilityReadReceipt,
   MovementRecord,
+  NativeDerivationLeafRouteProjection,
+  NativeModelInputTargetProjection,
 } from "@polisyos/runtime-api-client";
 
 import { packetToVisibleCycleBoard } from "@/features/runs/components/cycleBoardPresentation";
@@ -12,12 +14,31 @@ import {
   narrowAcquisitionRouteDetail,
 } from "./useAcquisitionRoutes";
 import {
+  type AcquisitionRouteListItem,
   type PaidInputAdmissionAcquisitionRouteV12,
   type PendingAcquisitionRouteV11,
   acquisitionDecisionRequestResponseSchema,
   acquisitionExecutionResponseSchema,
+  isAcquisitionOffer,
 } from "./acquisitionRouteValidators";
 import { narrowDepthNCycleBoardHeroProjection } from "./useDepthNCycleBoardProjection";
+
+type NativeDerivationLeafListItem = Extract<
+  AcquisitionRouteListItem,
+  { schema_version: "NativeDerivationLeafRouteProjection@1.0" }
+>;
+
+type NativeModelInputTargetListItem = Extract<
+  AcquisitionRouteListItem,
+  { schema_version: "NativeModelInputTargetProjection@1.0" }
+>;
+
+type NativeArtifactRefFixture<Kind extends string> = {
+  artifact_id: string;
+  kind: Kind;
+  manifest_profile_sha256: string;
+  media_type: "application/json";
+};
 
 function pendingRoute(): PendingAcquisitionRouteV11 {
   return {
@@ -137,6 +158,74 @@ function paidInputAdmissionRoute(): PaidInputAdmissionAcquisitionRouteV12 {
   };
 }
 
+function nativeArtifactRef<const Kind extends string>(
+  seed: string,
+  kind: Kind,
+): NativeArtifactRefFixture<Kind> {
+  const digest = seed.repeat(64).slice(0, 64);
+  return {
+    artifact_id: `sha256:${digest}`,
+    kind,
+    media_type: "application/json",
+    manifest_profile_sha256: `sha256:${digest}`,
+  };
+}
+
+function nativeDerivationLeafRoute(): NativeDerivationLeafRouteProjection &
+  NativeDerivationLeafListItem {
+  return {
+    cell_id: "cell-1",
+    derivation_bundle_ref: nativeArtifactRef(
+      "a",
+      "runtime.quality.n7_derivation_bundle",
+    ),
+    planner_record_id: "planner-native-1",
+    reason_codes: ["native_leaf_supplier_not_established"],
+    requirement_gap_id: "gap-native-1",
+    route_id: `sha256:${"b".repeat(64)}`,
+    route_status: "inputs_pending",
+    run_id: "run-a",
+    schema_version: "NativeDerivationLeafRouteProjection@1.0",
+    selected_supplier_ref: null,
+    source_node_id: "source-node-1",
+    tenant_id: "tenant-1",
+  };
+}
+
+function nativeModelInputTarget(): NativeModelInputTargetProjection &
+  NativeModelInputTargetListItem {
+  return {
+    action_authority: "not_established",
+    cell_id: "cell-1",
+    configured_port_source_ref: nativeArtifactRef(
+      "c",
+      "runtime.quality.n7_configured_candidate_port_source",
+    ),
+    model_goal_status: "inputs_pending",
+    model_input_obligation_ref: nativeArtifactRef(
+      "d",
+      "runtime.quality.model_input_obligation",
+    ),
+    obligation_set_ref: nativeArtifactRef(
+      "e",
+      "runtime.quality.model_input_obligation_set",
+    ),
+    planner_record_id: "planner-native-2",
+    planner_report_ref: nativeArtifactRef(
+      "f",
+      "runtime.acquisition_planner_report",
+    ),
+    publication_authority: false,
+    reason_codes: ["native_derivation_plan_not_selected"],
+    requirement_gap_id: "gap-native-2",
+    route_id: `sha256:${"9".repeat(64)}`,
+    run_id: "run-a",
+    schema_version: "NativeModelInputTargetProjection@1.0",
+    source_currentness: "not_established",
+    tenant_id: "tenant-1",
+  };
+}
+
 function captured(packet: unknown) {
   return {
     packet,
@@ -145,6 +234,144 @@ function captured(packet: unknown) {
 }
 
 describe("current acquisition projection compatibility", () => {
+  it("preserves two ordinary routes in one run-bound collection", () => {
+    const routes = [
+      pendingRoute(),
+      {
+        ...activeRoute(),
+        route_id: "sha256:route-2",
+        route_projection_hash: "sha256:route-projection-2",
+      },
+    ];
+    const collection = captured({ routes, run_id: "run-a" });
+
+    const listed = narrowAcquisitionRouteCollection("run-a", collection);
+
+    expect(listed.packet.routes).toEqual(routes);
+    expect(listed.packet.routes.map(isAcquisitionOffer)).toEqual([true, true]);
+  });
+
+  it("preserves mixed ordinary and native read-only list forms", () => {
+    const routes: AcquisitionRouteListItem[] = [
+      pendingRoute(),
+      nativeDerivationLeafRoute(),
+      nativeModelInputTarget(),
+    ];
+    const listed = narrowAcquisitionRouteCollection(
+      "run-a",
+      captured({ routes, run_id: "run-a" }),
+    );
+
+    expect(listed.packet.routes).toEqual(routes);
+    expect(listed.packet.routes.map(isAcquisitionOffer)).toEqual([
+      true,
+      false,
+      false,
+    ]);
+    const leaf = listed.packet.routes[1];
+    const target = listed.packet.routes[2];
+    expect(leaf?.schema_version).toBe(
+      "NativeDerivationLeafRouteProjection@1.0",
+    );
+    expect(target).toMatchObject({
+      action_authority: "not_established",
+      model_goal_status: "inputs_pending",
+      publication_authority: false,
+      source_currentness: "not_established",
+    });
+    for (const route of [
+      nativeDerivationLeafRoute(),
+      nativeModelInputTarget(),
+    ]) {
+      expect(() =>
+        narrowAcquisitionRouteDetail("run-a", route.route_id, captured(route)),
+      ).toThrow();
+    }
+  });
+
+  it.each([
+    {
+      name: "unknown native leaf field",
+      route: { ...nativeDerivationLeafRoute(), action_authority: "ready" },
+    },
+    {
+      name: "unselected derivation bundle",
+      route: {
+        ...nativeDerivationLeafRoute(),
+        derivation_bundle_ref: {
+          ...nativeDerivationLeafRoute().derivation_bundle_ref,
+          manifest_profile_sha256: null,
+        },
+      },
+    },
+    {
+      name: "wrong model input reference kind",
+      route: {
+        ...nativeModelInputTarget(),
+        model_input_obligation_ref: nativeArtifactRef(
+          "d",
+          "runtime.quality.model_input_obligation_set",
+        ),
+      },
+    },
+    {
+      name: "native target promotion claim",
+      route: { ...nativeModelInputTarget(), publication_authority: true },
+    },
+  ])("rejects malformed $name projection", ({ route }) => {
+    expect(() =>
+      narrowAcquisitionRouteCollection(
+        "run-a",
+        captured({ routes: [route], run_id: "run-a" }),
+      ),
+    ).toThrow();
+  });
+
+  it("rejects wrong-run, mixed-scope, and duplicate cross-variant list bindings", () => {
+    const ordinary = pendingRoute();
+    const wrongRunLeaf = { ...nativeDerivationLeafRoute(), run_id: "run-b" };
+    expect(() =>
+      narrowAcquisitionRouteCollection(
+        "run-a",
+        captured({ routes: [ordinary, wrongRunLeaf], run_id: "run-a" }),
+      ),
+    ).toThrow();
+
+    const wrongCellTarget = { ...nativeModelInputTarget(), cell_id: "cell-2" };
+    expect(() =>
+      narrowAcquisitionRouteCollection(
+        "run-a",
+        captured({
+          routes: [ordinary, wrongCellTarget],
+          run_id: "run-a",
+        }),
+      ),
+    ).toThrow();
+
+    const duplicateId = `sha256:${"8".repeat(64)}`;
+    const duplicateOrdinary = { ...ordinary, route_id: duplicateId };
+    const duplicateLeaf = {
+      ...nativeDerivationLeafRoute(),
+      route_id: duplicateId,
+    };
+    expect(() =>
+      narrowAcquisitionRouteCollection(
+        "run-a",
+        captured({
+          routes: [duplicateOrdinary, duplicateLeaf],
+          run_id: "run-a",
+        }),
+      ),
+    ).toThrow();
+
+    expect(() =>
+      narrowAcquisitionRouteCollection(
+        "run-a",
+        captured({ routes: [], run_id: "run-b" }),
+      ),
+    ).toThrow();
+  });
+
   it.each([pendingRoute(), activeRoute(), noGrowthRoute()])(
     "preserves the whole actual route posture through list and detail: $qualification_status",
     (route) => {

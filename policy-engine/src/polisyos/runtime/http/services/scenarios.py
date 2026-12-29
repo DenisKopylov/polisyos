@@ -445,6 +445,13 @@ class ScenarioService:
         if parsed is None or parsed[0] != manifest.id:
             raise ValueError("lineage_id must identify the supplied scenario manifest")
         _scenario_id, lineage_kind = parsed
+        # A client may ask for any suffix. A trace can describe a declared input
+        # or the built-in sensitivity preview, never an inferred execution.
+        if lineage_kind in {"projection", "delta"}:
+            if not _supports_sensitivity_preview(manifest):
+                return _unresolved_scenario_lineage(lineage_id)
+        elif lineage_id not in _scenario_input_lineages(manifest):
+            return _unresolved_scenario_lineage(lineage_id)
         nodes = _scenario_lineage_nodes(
             manifest=manifest,
             lineage_id=lineage_id,
@@ -502,6 +509,8 @@ class ScenarioService:
     def export_lineage(self, lineage_id: str, *, format_name: str) -> dict[str, Any]:
         """Return deterministic OpenLineage/PROV exports for scenario lineage."""
         graph = self.build_lineage(lineage_id)
+        if graph.status == "untraced":
+            raise ValueError("Scenario result lineage has not been established")
         if format_name == "openlineage":
             return {
                 "eventType": "COMPLETE",
@@ -630,10 +639,12 @@ class ScenarioService:
         self,
         *,
         run: IndexedRunRecord,
+        manifest: ScenarioManifest,
         temporal_scope: TemporalScope | None,
         regime_shift_forecast_bundle_ref: str | None = None,
     ) -> list[ScenarioCapability]:
         """Describe supported and unsupported counterfactual surfaces for one run."""
+        preview = _supports_sensitivity_preview(manifest)
         quantities = self._decision_quantities(run, temporal_scope)
         if not quantities:
             return [
@@ -696,6 +707,13 @@ class ScenarioService:
                     limitations=[] if supported else ["Metric needs traced numeric lineage."],
                 )
             )
+        if not preview:
+            for item in capabilities:
+                if item.surface in {"run_metrics", "quantities", "charts"}:
+                    item.supported = False
+                    item.reason_code = "scenario_execution_not_established"
+                    item.supported_modes = []
+                    item.limitations = ["No model result is bound to this scenario revision."]
         return capabilities
 
     def build_metrics(
@@ -707,13 +725,29 @@ class ScenarioService:
         regime_shift_forecast_bundle_ref: str | None = None,
     ) -> tuple[ScenarioManifest, dict[str, CounterfactualMetric]]:
         """Return actual, scenario and delta quantities in one normalized payload."""
+        manifest = self._repository.get(scenario_id) or self._manifests.get(scenario_id)
+        if manifest is not None:
+            if manifest.baseline_run_id != run.run_id:
+                raise conflict(
+                    "Scenario baseline does not match requested run",
+                    code="scenario_baseline_mismatch",
+                )
+            # A saved intervention, even one shadowing the generated id, does not
+            # carry an executed model result. Preserve its exact inputs for review.
+            if not _supports_sensitivity_preview(manifest):
+                return manifest, {}
+        elif scenario_id != _default_scenario_id(run):
+            raise not_found(
+                f"Scenario {scenario_id} is not available",
+                code="scenario_not_found",
+            )
+
         quantities = self._decision_quantities(run, temporal_scope)
         if not quantities:
             raise conflict(
                 "Run has no decision-bearing quantities for counterfactual metrics",
                 code="scenario_metrics_unsupported",
             )
-        manifest = self._repository.get(scenario_id) or self._manifests.get(scenario_id)
         if manifest is None:
             manifest = self._default_manifest(
                 run=run,
@@ -723,11 +757,6 @@ class ScenarioService:
                 regime_shift_forecast_bundle_ref=regime_shift_forecast_bundle_ref,
             )
             self._manifests[scenario_id] = manifest
-        if manifest.baseline_run_id != run.run_id:
-            raise conflict(
-                "Scenario baseline does not match requested run",
-                code="scenario_baseline_mismatch",
-            )
 
         scenario_ref = _scenario_ref(manifest)
         metrics: dict[str, CounterfactualMetric] = {}
@@ -854,8 +883,41 @@ class ScenarioService:
         )
 
 
+def _scenario_input_lineages(manifest: ScenarioManifest) -> set[str]:
+    """Resolve only declared input references in their respective scenario roles."""
+    inputs = [
+        ("model", manifest.model_lineage),
+        ("baseline", manifest.baseline_lineage),
+        *(("assumption", item.lineage) for item in manifest.assumptions),
+        *(("intervention", item.value.lineage) for item in manifest.interventions),
+        *(
+            ("constraint", item.value.lineage)
+            for item in manifest.constraints
+            if item.value is not None
+        ),
+    ]
+    return {
+        ref.id
+        for role, ref in inputs
+        if ref is not None and ref.id == f"scenario:{manifest.id}:{role}"
+    }
+
+
+def _normalized_preview_id(run_id: str) -> str:
+    return _normalize_scenario_id(f"scn_{run_id}_bounded_shift")
+
+
+def _supports_sensitivity_preview(manifest: ScenarioManifest) -> bool:
+    """Limit the illustrative transform to the built-in, unsaved baseline scenario."""
+    return (
+        manifest.id == _normalized_preview_id(manifest.baseline_run_id)
+        and manifest.lifecycle_status == "generated"
+        and not manifest.manifest_hash
+    )
+
+
 def _default_scenario_id(run: IndexedRunRecord) -> str:
-    return _normalize_scenario_id(f"scn_{run.run_id}_bounded_shift")
+    return _normalized_preview_id(run.run_id)
 
 
 def _draft_scenario_id(run: IndexedRunRecord) -> str:

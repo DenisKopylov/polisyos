@@ -1,5 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
@@ -10,6 +17,12 @@ import {
   runPaperPacketFixture,
 } from "@/test/fixtures/runPaper";
 import { parseHumanDecisionPositionSetReadback } from "@/api/hooks/useHumanDecisionPositions";
+import { queryKeys } from "@/api/queryKeys";
+import type { HumanDecisionMutationRequest } from "@/features/runs/api/useHumanDecisions";
+import type {
+  AcquisitionRouteListItem,
+  MeasurementAcquisitionRouteV13,
+} from "@/features/runs/api/acquisitionRouteValidators";
 import { candidateCapacityPacketFixture } from "@/test/fixtures/candidateCapacity";
 import { evidenceArtifactRefKey } from "@/shared/lib/domain/evidence";
 import { server } from "@/test/msw/server";
@@ -50,31 +63,12 @@ vi.mock("@/features/runs/api/useCaseInspection", () => ({
   useCaseInspection: (...args: unknown[]) => useCaseInspectionMock(...args),
 }));
 
-vi.mock("@/features/runs/api/useAcquisitionRoutes", () => ({
+vi.mock("@/features/runs/api/useAcquisitionRoutes", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/features/runs/api/useAcquisitionRoutes")
+  >()),
   useAcquisitionRoutes: (...args: unknown[]) =>
     useAcquisitionRoutesMock(...args),
-}));
-
-vi.mock("@/features/runs/components/AcquisitionApprovalFlow", () => ({
-  AcquisitionApprovalFlow: ({
-    route,
-    createDecision,
-  }: {
-    route: { route_id: string };
-    createDecision: {
-      scope: { authorizationGeneration: number; authorized: boolean };
-    };
-  }) => (
-    <div
-      data-authorized={String(createDecision.scope.authorized)}
-      data-authorization-generation={
-        createDecision.scope.authorizationGeneration
-      }
-      data-testid="acquisition-approval-flow"
-    >
-      {route.route_id}
-    </div>
-  ),
 }));
 
 vi.mock("@/features/runs/components/runPaperExport", () => ({
@@ -123,6 +117,84 @@ function testAuthzContext(userId = "reviewer-1") {
   };
 }
 
+const routeSelectorLabel = "pages.cycleBoard.acquisition.route.chooseRoute";
+const requestReviewLabel = "pages.cycleBoard.acquisition.action.requestReview";
+
+function digest(character: string) {
+  return `sha256:${character.repeat(64)}`;
+}
+
+function acquisitionOffer(character: string): MeasurementAcquisitionRouteV13 {
+  const routeId = digest(character);
+  const costBasisHash = digest("c");
+  return {
+    admitted_observation_delta: null,
+    authority_badge: "behavioral_fixture_not_production",
+    authority_capability: "ready",
+    cell_id: "cell-a",
+    cost_basis: {
+      record_content_hash: costBasisHash,
+      schema_version: "AcquisitionCostBasisRecord@1.0",
+      total_amount: 1250,
+    },
+    execution_capability: "ready",
+    external_nonclosures: [],
+    measurement_action_readiness: "not_applicable",
+    measurement_request_reason: "no_measurement_handoff",
+    measurement_request_status: "not_applicable",
+    planner_record_id: "acquisition-plan-1",
+    planner_report_hash: digest("e"),
+    qualification_predicate: "not_established",
+    qualification_reason: "policy_admission_missing",
+    qualification_status: "pending_epoch_activation",
+    recommended_strategy: "targeted_primary_data_collection",
+    replay_pins: {
+      compiled_content_hash: digest("a"),
+      compiled_ref: digest("b"),
+      cost_basis_hash: costBasisHash,
+      design_problem_ref: digest("d"),
+      source_job_id: "source-job-1",
+      terminal_event_id: "terminal-event-1",
+    },
+    route_id: routeId,
+    route_projection_hash: routeId,
+    route_status: "costed_actionable",
+    run_id: "run-1",
+    schema_version: "AcquisitionRouteProjection@1.3",
+    tenant_id: "tenant-fixture",
+    world_growth: "not_established",
+  };
+}
+
+function servedAcquisitionRoutes(
+  routes: AcquisitionRouteListItem[],
+  runId = "run-1",
+) {
+  return {
+    data: { packet: { routes, run_id: runId } },
+    isFetchedAfterMount: true,
+  };
+}
+
+function mockAcquisitionCase() {
+  const packet = runPaperPacketFixture();
+  useCaseInspectionMock.mockReturnValue({
+    data: { packet, rawPacketBytes: new TextEncoder().encode("{}") },
+    isError: false,
+    isLoading: false,
+  });
+  useAuthzDecisionMock.mockReturnValue({
+    kind: "verified",
+    can: (permission: string) =>
+      ["runs.review", "runs.human_decisions.create"].includes(permission),
+  });
+  server.use(
+    http.get("*/api/v1/exports/governed-projections/acquisition-growth", () =>
+      HttpResponse.json({}, { status: 404 }),
+    ),
+  );
+}
+
 function renderCase(
   entry = "/runs/run-1/case?paper_projection_hash=pin",
   switchRuns = false,
@@ -132,7 +204,7 @@ function renderCase(
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  const rendered = render(
+  const caseTree = () => (
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[entry]}>
         <Routes>
@@ -152,9 +224,14 @@ function renderCase(
           />
         </Routes>
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
-  return { ...rendered, queryClient };
+  const rendered = render(caseTree());
+  return {
+    ...rendered,
+    queryClient,
+    rerenderCase: () => rendered.rerender(caseTree()),
+  };
 }
 
 describe("CaseWorkspacePage", () => {
@@ -169,10 +246,7 @@ describe("CaseWorkspacePage", () => {
       can: (permission: string) => permission === "runs.review",
       kind: "verified",
     });
-    useAcquisitionRoutesMock.mockReturnValue({
-      data: { packet: { routes: [], run_id: "run-1" } },
-      isLoading: false,
-    });
+    useAcquisitionRoutesMock.mockReturnValue(servedAcquisitionRoutes([]));
     server.use(
       http.get(
         "*/api/v1/runs/:runId/human-decisions/review-effectiveness",
@@ -1133,31 +1207,25 @@ describe("CaseWorkspacePage", () => {
     rendered.unmount();
   });
 
-  it("keeps one run-bound acquisition route in the same case workspace", () => {
-    useCaseInspectionMock.mockReturnValue({
-      data: {
-        packet: runPaperPacketFixture(),
-        rawPacketBytes: new TextEncoder().encode("{}"),
-      },
-      isError: false,
-      isLoading: false,
-    });
-    useAcquisitionRoutesMock.mockReturnValue({
-      data: {
-        packet: {
-          routes: [{ route_id: "sha256:route-current" }],
-          run_id: "run-1",
-        },
-      },
-      isLoading: false,
-    });
+  it("keeps one run-bound acquisition route in the same case workspace", async () => {
+    mockAcquisitionCase();
+    const route = acquisitionOffer("a");
+    useAcquisitionRoutesMock.mockReturnValue(servedAcquisitionRoutes([route]));
+    server.use(
+      http.get("*/api/v1/runs/run-1/acquisition-routes/:routeId", () =>
+        HttpResponse.json(route),
+      ),
+    );
 
     renderCase();
 
     expect(screen.getByTestId("case-workspace-document")).toBeInTheDocument();
-    expect(screen.getByTestId("acquisition-approval-flow")).toHaveTextContent(
-      "sha256:route-current",
-    );
+    expect(
+      screen.getByRole("combobox", { name: routeSelectorLabel }),
+    ).toHaveValue(route.route_id);
+    expect(
+      await screen.findByTestId("acquisition-approval-flow"),
+    ).toBeVisible();
     expect(
       screen.queryByTestId("human-decision-workspace"),
     ).not.toBeInTheDocument();
@@ -1169,29 +1237,17 @@ describe("CaseWorkspacePage", () => {
       "?paper_projection_hash=pin&source_kind=agent_action_authority&source_ref=" +
       encodeURIComponent(sourceRef);
     const entry = "/runs/run-1/case?paper_projection_hash=pin";
-    const packet = runPaperPacketFixture();
-    useCaseInspectionMock.mockReturnValue({
-      data: {
-        packet,
-        rawPacketBytes: new TextEncoder().encode(JSON.stringify(packet)),
-      },
-      isError: false,
-      isLoading: false,
-    });
-    useAcquisitionRoutesMock.mockReturnValue({
-      data: {
-        packet: {
-          routes: [{ route_id: "sha256:route-current" }],
-          run_id: "run-1",
-        },
-      },
-      isLoading: false,
-    });
-    useAuthzDecisionMock.mockReturnValue({
-      kind: "verified",
-      can: (permission: string) =>
-        ["runs.review", "runs.human_decisions.create"].includes(permission),
-    });
+    mockAcquisitionCase();
+    const route = acquisitionOffer("a");
+    useAcquisitionRoutesMock.mockReturnValue(servedAcquisitionRoutes([route]));
+    server.use(
+      http.get("*/api/v1/runs/run-1/acquisition-routes/:routeId", () =>
+        HttpResponse.json(route),
+      ),
+      http.get("*/api/v1/runs/run-1/human-decision-gate", () =>
+        HttpResponse.json(availableHumanDecisionGate()),
+      ),
+    );
 
     renderCase(
       entry,
@@ -1201,13 +1257,11 @@ describe("CaseWorkspacePage", () => {
     );
 
     const initialFlow = await screen.findByTestId("acquisition-approval-flow");
-    const initialGeneration = initialFlow.getAttribute(
-      "data-authorization-generation",
-    );
-    if (initialGeneration === null) {
-      throw new Error("The acquisition flow must receive the submission scope");
-    }
-    expect(initialFlow).toHaveAttribute("data-authorized", "true");
+    const scopeKey = useAcquisitionRoutesMock.mock.lastCall?.[2];
+    expect(scopeKey).toEqual(expect.any(String));
+    expect(
+      within(initialFlow).getByRole("button", { name: requestReviewLabel }),
+    ).toBeEnabled();
     await userEvent
       .setup()
       .click(screen.getByRole("button", { name: "Change decision selector" }));
@@ -1220,12 +1274,765 @@ describe("CaseWorkspacePage", () => {
     );
     const selectedFlow = screen.getByTestId("acquisition-approval-flow");
     expect(selectedFlow).toBe(initialFlow);
-    expect(selectedFlow).toHaveAttribute("data-authorized", "true");
-    expect(selectedFlow).toHaveAttribute(
-      "data-authorization-generation",
-      initialGeneration,
+    expect(
+      await within(selectedFlow).findByTestId("human-decision-gate"),
+    ).toBeVisible();
+    expect(useAcquisitionRoutesMock).toHaveBeenLastCalledWith(
+      "run-1",
+      undefined,
+      scopeKey,
     );
-    expect(useAcquisitionRoutesMock).toHaveBeenLastCalledWith("run-1");
+  });
+
+  it("requests and executes only the exact second offer after the list is reordered", async () => {
+    mockAcquisitionCase();
+    const first = acquisitionOffer("a");
+    const second = acquisitionOffer("b");
+    const decisions = vi.fn();
+    const executions = vi.fn();
+    let inFlight = false;
+    useAcquisitionRoutesMock.mockReturnValue(
+      servedAcquisitionRoutes([first, second]),
+    );
+    server.use(
+      http.get(
+        "*/api/v1/runs/run-1/acquisition-routes/:routeId",
+        ({ params }) => {
+          if (inFlight && params.routeId === second.route_id) {
+            return HttpResponse.json(
+              { detail: "acquisition_action_outcome_not_terminal" },
+              { status: 409 },
+            );
+          }
+          return HttpResponse.json(
+            params.routeId === second.route_id ? second : first,
+          );
+        },
+      ),
+      http.post(
+        "*/api/v1/runs/run-1/acquisition-routes/:routeId/decision-request",
+        async ({ params, request }) => {
+          decisions(params.routeId, await request.json());
+          return HttpResponse.json({
+            authority_decision_ref: humanDecisionSourceRef,
+            human_decision_request: null,
+            outcome: "decision_available",
+            route_id: params.routeId,
+            run_id: "run-1",
+            world_growth: "not_established",
+          });
+        },
+      ),
+      http.post(
+        "*/api/v1/runs/run-1/acquisition-routes/:routeId/execute",
+        async ({ params, request }) => {
+          executions(params.routeId, await request.json());
+          inFlight = true;
+          return HttpResponse.json(
+            {
+              authority_decision_ref: digest("9"),
+              job_id:
+                "acquisition-938faf3708ab03ada45cc1ce44676ff8e9453fe1d77588ffa99d82d20763d9b0",
+              receipt_phase: "requested",
+              route_id: params.routeId,
+              run_id: "run-1",
+              status: "accepted",
+              world_growth: "not_established",
+            },
+            { status: 202 },
+          );
+        },
+      ),
+      http.get(
+        "*/api/v1/control/jobs/acquisition-938faf3708ab03ada45cc1ce44676ff8e9453fe1d77588ffa99d82d20763d9b0",
+        () => HttpResponse.json({}, { status: 404 }),
+      ),
+    );
+    const { queryClient, rerenderCase } = renderCase();
+    const user = userEvent.setup();
+    const selector = screen.getByRole("combobox", { name: routeSelectorLabel });
+    expect(selector).toHaveValue("");
+    expect(
+      screen.queryByRole("button", { name: requestReviewLabel }),
+    ).not.toBeInTheDocument();
+    await user.selectOptions(selector, second.route_id);
+    const requestReview = await screen.findByRole("button", {
+      name: requestReviewLabel,
+    });
+
+    useAcquisitionRoutesMock.mockReturnValue(
+      servedAcquisitionRoutes([second, first]),
+    );
+    rerenderCase();
+    expect(selector).toHaveValue(second.route_id);
+    expect(selector).toHaveFocus();
+    expect(screen.getByRole("button", { name: requestReviewLabel })).toBe(
+      requestReview,
+    );
+    expect(decisions).not.toHaveBeenCalled();
+    expect(executions).not.toHaveBeenCalled();
+
+    await user.click(requestReview);
+    await waitFor(() => expect(executions).toHaveBeenCalledTimes(1));
+    const exactRequest = expect.objectContaining({
+      idempotency_key: second.route_projection_hash,
+      planner_report_hash: second.planner_report_hash,
+      replay_pins: second.replay_pins,
+      route_projection_hash: second.route_projection_hash,
+    });
+    expect(decisions).toHaveBeenCalledExactlyOnceWith(
+      second.route_id,
+      exactRequest,
+    );
+    expect(executions).toHaveBeenCalledExactlyOnceWith(
+      second.route_id,
+      exactRequest,
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("acquisition-execution-timeline"),
+      ).toHaveTextContent(
+        "acquisition-938faf3708ab03ada45cc1ce44676ff8e9453fe1d77588ffa99d82d20763d9b0",
+      ),
+    );
+
+    await act(() =>
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.runAcquisitionRoute("run-1", second.route_id),
+      }),
+    );
+    expect(
+      await screen.findByTestId("acquisition-accepted-receipt"),
+    ).toHaveTextContent(
+      "acquisition-938faf3708ab03ada45cc1ce44676ff8e9453fe1d77588ffa99d82d20763d9b0",
+    );
+    expect(
+      screen.queryByRole("button", { name: requestReviewLabel }),
+    ).not.toBeInTheDocument();
+
+    useAcquisitionRoutesMock.mockReturnValue({
+      ...servedAcquisitionRoutes([second, first]),
+      isError: true,
+    });
+    rerenderCase();
+    expect(
+      screen.getByTestId("acquisition-accepted-receipt"),
+    ).toHaveTextContent(
+      "acquisition-938faf3708ab03ada45cc1ce44676ff8e9453fe1d77588ffa99d82d20763d9b0",
+    );
+    expect(
+      screen.queryByRole("button", { name: requestReviewLabel }),
+    ).not.toBeInTheDocument();
+    expect(executions).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the first route selected until its pending execution receipt arrives", async () => {
+    mockAcquisitionCase();
+    const first = acquisitionOffer("a");
+    const second = acquisitionOffer("b");
+    const decisions = vi.fn();
+    const executions = vi.fn();
+    let respondToExecution: ((response: Response) => void) | undefined;
+    useAcquisitionRoutesMock.mockReturnValue(
+      servedAcquisitionRoutes([first, second]),
+    );
+    server.use(
+      http.get(
+        "*/api/v1/runs/run-1/acquisition-routes/:routeId",
+        ({ params }) =>
+          HttpResponse.json(params.routeId === first.route_id ? first : second),
+      ),
+      http.post(
+        "*/api/v1/runs/run-1/acquisition-routes/:routeId/decision-request",
+        ({ params }) => {
+          decisions(params.routeId);
+          return HttpResponse.json({
+            authority_decision_ref: humanDecisionSourceRef,
+            human_decision_request: null,
+            outcome: "decision_available",
+            route_id: params.routeId,
+            run_id: "run-1",
+            world_growth: "not_established",
+          });
+        },
+      ),
+      http.post(
+        "*/api/v1/runs/run-1/acquisition-routes/:routeId/execute",
+        async ({ params, request }) => {
+          executions(params.routeId, await request.json());
+          return await new Promise<Response>((resolve) => {
+            respondToExecution = resolve;
+          });
+        },
+      ),
+      http.get(
+        "*/api/v1/control/jobs/acquisition-9e6650b4a6642c6d632121e7fbd5703b97c5724266eef50f0eb6ce5f982a3164",
+        () => HttpResponse.json({}, { status: 404 }),
+      ),
+    );
+    renderCase();
+    const user = userEvent.setup();
+    const selector = screen.getByRole("combobox", { name: routeSelectorLabel });
+    const selectorTime = screen.getByTestId(
+      "case-acquisition-selector-time-semantics",
+    );
+    expect(within(selectorTime).getByTestId("time-semantics")).toHaveAttribute(
+      "data-epoch-status",
+      "not_established",
+    );
+
+    await user.selectOptions(selector, first.route_id);
+    await user.click(
+      await screen.findByRole("button", { name: requestReviewLabel }),
+    );
+    await waitFor(() => expect(executions).toHaveBeenCalledTimes(1));
+    expect(selector).toBeDisabled();
+
+    fireEvent.change(selector, { target: { value: second.route_id } });
+    expect(selector).toHaveValue(first.route_id);
+
+    const settleExecution = respondToExecution;
+    if (!settleExecution) throw new Error("Expected an in-flight execution");
+    settleExecution(
+      HttpResponse.json(
+        {
+          authority_decision_ref: humanDecisionSourceRef,
+          job_id:
+            "acquisition-9e6650b4a6642c6d632121e7fbd5703b97c5724266eef50f0eb6ce5f982a3164",
+          receipt_phase: "requested",
+          route_id: first.route_id,
+          run_id: "run-1",
+          status: "accepted",
+          world_growth: "not_established",
+        },
+        { status: 202 },
+      ),
+    );
+
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("acquisition-execution-timeline"),
+      ).toHaveTextContent(
+        "acquisition-9e6650b4a6642c6d632121e7fbd5703b97c5724266eef50f0eb6ce5f982a3164",
+      ),
+    );
+    expect(selector).toHaveValue(first.route_id);
+    expect(selector).toBeEnabled();
+    await user.selectOptions(selector, second.route_id);
+    expect(selector).toHaveValue(second.route_id);
+    expect(decisions).toHaveBeenCalledExactlyOnceWith(first.route_id);
+    expect(executions).toHaveBeenCalledExactlyOnceWith(
+      first.route_id,
+      expect.objectContaining({
+        route_projection_hash: first.route_projection_hash,
+      }),
+    );
+  });
+
+  it("shows both Native limitations read-only beside an ordinary refusal", async () => {
+    mockAcquisitionCase();
+    const ordinary = {
+      ...acquisitionOffer("a"),
+      authority_capability: "producer_missing",
+    } as const;
+    const ref = <Kind extends string>(kind: Kind) => ({
+      artifact_id: digest("f"),
+      kind,
+      manifest_profile_sha256: digest("e"),
+      media_type: "application/json" as const,
+    });
+    const common = {
+      cell_id: ordinary.cell_id,
+      planner_record_id: ordinary.planner_record_id,
+      requirement_gap_id: "missing-input",
+      run_id: ordinary.run_id,
+      tenant_id: ordinary.tenant_id,
+    };
+    const leaf = {
+      ...common,
+      derivation_bundle_ref: ref("runtime.quality.n7_derivation_bundle"),
+      reason_codes: ["native_leaf_supplier_not_established"],
+      route_id: digest("b"),
+      route_status: "inputs_pending",
+      schema_version: "NativeDerivationLeafRouteProjection@1.0",
+      source_node_id: "leaf-1",
+    } satisfies AcquisitionRouteListItem;
+    const target = {
+      ...common,
+      action_authority: "not_established",
+      configured_port_source_ref: ref(
+        "runtime.quality.n7_configured_candidate_port_source",
+      ),
+      model_goal_status: "inputs_pending",
+      model_input_obligation_ref: ref("runtime.quality.model_input_obligation"),
+      obligation_set_ref: ref("runtime.quality.model_input_obligation_set"),
+      planner_report_ref: ref("runtime.acquisition_planner_report"),
+      publication_authority: false,
+      reason_codes: ["native_derivation_plan_not_selected"],
+      route_id: digest("c"),
+      schema_version: "NativeModelInputTargetProjection@1.0",
+      source_currentness: "not_established",
+    } satisfies AcquisitionRouteListItem;
+    const readDetail = vi.fn();
+    const acquire = vi.fn();
+    useAcquisitionRoutesMock.mockReturnValue(
+      servedAcquisitionRoutes([leaf, ordinary, target]),
+    );
+    server.use(
+      http.get(
+        "*/api/v1/runs/run-1/acquisition-routes/:routeId",
+        ({ params }) => {
+          readDetail(params.routeId);
+          return HttpResponse.json(ordinary);
+        },
+      ),
+      http.post(
+        "*/api/v1/runs/run-1/acquisition-routes/:routeId/:action",
+        () => {
+          acquire();
+          return HttpResponse.json({}, { status: 400 });
+        },
+      ),
+    );
+    renderCase();
+    const user = userEvent.setup();
+    const selector = screen.getByRole("combobox", { name: routeSelectorLabel });
+    for (const [item, reason] of [
+      [leaf, "native_leaf_supplier_not_established"],
+      [target, "native_derivation_plan_not_selected"],
+    ] as const) {
+      await user.selectOptions(selector, item.route_id);
+      expect(screen.getByText(reason)).toBeVisible();
+      expect(
+        screen.queryByRole("button", { name: requestReviewLabel }),
+      ).not.toBeInTheDocument();
+    }
+    expect(readDetail).not.toHaveBeenCalled();
+
+    await user.selectOptions(selector, ordinary.route_id);
+    const detail = await screen.findByTestId("acquisition-route-detail");
+    expect(detail).toHaveAttribute("data-action-eligible", "false");
+    expect(
+      screen.queryByRole("button", { name: requestReviewLabel }),
+    ).not.toBeInTheDocument();
+    expect(readDetail).toHaveBeenCalledExactlyOnceWith(ordinary.route_id);
+    expect(acquire).not.toHaveBeenCalled();
+  });
+
+  it.each(["removed", "replaced", "unavailable"])(
+    "discards a draft when the selected route is %s",
+    async (change) => {
+      mockAcquisitionCase();
+      const first = acquisitionOffer("a");
+      const second = acquisitionOffer("b");
+      const decisions = vi.fn();
+      const mutations = vi.fn();
+      let secondDetail = second;
+      useAcquisitionRoutesMock.mockReturnValue(
+        servedAcquisitionRoutes([first, second]),
+      );
+      server.use(
+        http.get(
+          "*/api/v1/runs/run-1/acquisition-routes/:routeId",
+          ({ params }) =>
+            HttpResponse.json(
+              params.routeId === second.route_id ? secondDetail : first,
+            ),
+        ),
+        http.post(
+          "*/api/v1/runs/run-1/acquisition-routes/:routeId/decision-request",
+          ({ params }) => {
+            decisions(params.routeId);
+            return HttpResponse.json({
+              authority_decision_ref: humanDecisionSourceRef,
+              human_decision_request: { required_role: "data_steward" },
+              outcome: "decision_required",
+              route_id: params.routeId,
+              run_id: "run-1",
+              world_growth: "not_established",
+            });
+          },
+        ),
+        http.get("*/api/v1/runs/run-1/human-decision-gate", () =>
+          HttpResponse.json(availableHumanDecisionGate()),
+        ),
+        http.post("*/api/v1/runs/run-1/human-decisions", () => {
+          mutations("decision");
+          return HttpResponse.json({}, { status: 400 });
+        }),
+        http.post(
+          "*/api/v1/runs/run-1/acquisition-routes/:routeId/execute",
+          () => {
+            mutations("execute");
+            return HttpResponse.json({}, { status: 400 });
+          },
+        ),
+      );
+      const { rerenderCase } = renderCase();
+      const user = userEvent.setup();
+      const selector = screen.getByRole("combobox", {
+        name: routeSelectorLabel,
+      });
+      await user.selectOptions(selector, second.route_id);
+      await user.click(
+        await screen.findByRole("button", { name: requestReviewLabel }),
+      );
+      await user.type(
+        await screen.findByLabelText(
+          "pages.runs.report.humanDecision.gate.accountability",
+        ),
+        "I reviewed the second offer.",
+      );
+
+      const listUnavailable = change === "unavailable";
+      const unchangedList = servedAcquisitionRoutes([first, second]);
+      secondDetail =
+        change === "replaced"
+          ? { ...second, route_projection_hash: digest("d") }
+          : second;
+      useAcquisitionRoutesMock.mockReturnValue(
+        listUnavailable
+          ? { ...unchangedList, isError: true }
+          : servedAcquisitionRoutes(
+              change === "removed" ? [first] : [first, secondDetail],
+            ),
+      );
+      rerenderCase();
+      const statusKey = listUnavailable
+        ? "routeListUnavailable"
+        : "selectionChanged";
+      expect(
+        screen.getByText(`pages.cycleBoard.acquisition.route.${statusKey}`),
+      ).toBeVisible();
+      expect(
+        screen.queryByTestId("human-decision-gate"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: requestReviewLabel }),
+      ).not.toBeInTheDocument();
+
+      if (listUnavailable) {
+        useAcquisitionRoutesMock.mockReturnValue(unchangedList);
+        rerenderCase();
+      }
+      expect(
+        screen.getByRole("combobox", { name: routeSelectorLabel }),
+      ).toHaveValue(listUnavailable ? second.route_id : "");
+      await waitFor(() => {
+        const review = screen.queryByRole("button", {
+          name: requestReviewLabel,
+        });
+        expect(review instanceof HTMLButtonElement && !review.disabled).toBe(
+          listUnavailable,
+        );
+      });
+      expect(
+        screen.queryByTestId("human-decision-gate"),
+      ).not.toBeInTheDocument();
+
+      await user.selectOptions(
+        screen.getByRole("combobox", { name: routeSelectorLabel }),
+        first.route_id,
+      );
+      expect(
+        await screen.findByRole("button", { name: requestReviewLabel }),
+      ).toBeEnabled();
+      expect(
+        screen.queryByTestId("human-decision-gate"),
+      ).not.toBeInTheDocument();
+      expect(decisions).toHaveBeenCalledExactlyOnceWith(second.route_id);
+      expect(mutations).not.toHaveBeenCalled();
+    },
+  );
+
+  it("checks the original receipt after its offer is removed and another is selected", async () => {
+    mockAcquisitionCase();
+    const original = acquisitionOffer("a");
+    const other = acquisitionOffer("b");
+    useAcquisitionRoutesMock.mockReturnValue(
+      servedAcquisitionRoutes([original]),
+    );
+
+    const gate = availableHumanDecisionGate();
+    if (
+      gate.continuation?.source_kind !== "agent_action_authority" ||
+      !gate.submission ||
+      !gate.mandate
+    ) {
+      throw new Error("Expected an accountable review fixture");
+    }
+    const actionKind = "runtime.evidence.acquisition.execute";
+    const selector = { ...gate.continuation, action_kind: actionKind };
+    const submissionRequests: { body: string; exposure: string | null }[] = [];
+    const recoveryRequests: typeof submissionRequests = [];
+    const decisions = vi.fn();
+    const executions = vi.fn();
+    const selectedRecords = vi.fn();
+    const recoveryBinding = {
+      authority_purpose: "historical_human_decision_custody_only",
+      binding_rule: "policyos.runtime.human_decision_submission_binding.v2",
+      binding_sha256: digest("2"),
+      cell_id: "cell-a",
+      operational_authority: false,
+      reservation_id: "reservation-original",
+      reservation_version: 1,
+      run_id: "run-1",
+      schema_version: "policyos.runtime.human_decision_recovery.v1",
+      tenant_id: "tenant-fixture",
+    };
+    const recordRef = {
+      artifact_id: digest("9"),
+      kind: "runtime_quality.agent_action_human_decision",
+      manifest_profile_sha256: digest("7"),
+      media_type: "application/json",
+    };
+
+    server.use(
+      http.get(
+        "*/api/v1/runs/run-1/acquisition-routes/:routeId",
+        ({ params }) =>
+          HttpResponse.json(
+            params.routeId === original.route_id ? original : other,
+          ),
+      ),
+      http.post(
+        "*/api/v1/runs/run-1/acquisition-routes/:routeId/decision-request",
+        ({ params }) => {
+          decisions(params.routeId);
+          return HttpResponse.json({
+            authority_decision_ref: humanDecisionSourceRef,
+            human_decision_request: { required_role: "data_steward" },
+            outcome: "decision_required",
+            route_id: params.routeId,
+            run_id: "run-1",
+            world_growth: "not_established",
+          });
+        },
+      ),
+      http.get("*/api/v1/runs/run-1/human-decision-gate", () =>
+        HttpResponse.json({
+          ...gate,
+          continuation: selector,
+          mandate: { ...gate.mandate, action_kind: actionKind },
+          submission: { ...gate.submission, selector },
+        }),
+      ),
+      http.post("*/api/v1/runs/run-1/human-decisions", async ({ request }) => {
+        submissionRequests.push({
+          body: await request.text(),
+          exposure: request.headers.get("X-PolicyOS-Human-Decision-Exposure"),
+        });
+        return HttpResponse.error();
+      }),
+      http.post(
+        "*/api/v1/runs/run-1/human-decisions/recovery",
+        async ({ request }) => {
+          recoveryRequests.push({
+            body: await request.text(),
+            exposure: request.headers.get("X-PolicyOS-Human-Decision-Exposure"),
+          });
+          return recoveryRequests.length === 1
+            ? HttpResponse.json({ ...recoveryBinding, status: "pending" })
+            : HttpResponse.json({
+                ...recoveryBinding,
+                durable_event_id: "event-original",
+                record_digest: recordRef.artifact_id,
+                record_ref: recordRef,
+                record_valid_until: "2030-01-01T00:00:00Z",
+                reservation_state: "committed",
+                status: "committed",
+              });
+        },
+      ),
+      http.get("*/api/v1/runs/run-1/human-decisions", ({ request }) => {
+        const query = new URL(request.url).searchParams;
+        selectedRecords(
+          query.get("record_ref"),
+          query.get("manifest_profile_sha256"),
+        );
+        const submission = submissionRequests[0];
+        if (!submission) throw new Error("Expected the original submission");
+        const body = JSON.parse(
+          submission.body,
+        ) as HumanDecisionMutationRequest;
+        return HttpResponse.json({
+          ...body,
+          actor_ref: "actor-fixture",
+          binding_sha256: recoveryBinding.binding_sha256,
+          decision_action_exercised: body.action,
+          exposure_session_digest: submission.exposure,
+          exposure_session_ref: submission.exposure,
+          human_decision_request_ref: body.decision_request_ref,
+          presentation_contract_digest: body.presentation_contract_ref,
+          principal_binding_digest: body.principal_binding_ref,
+          reservation_id: recoveryBinding.reservation_id,
+          reservation_version: recoveryBinding.reservation_version,
+          reviewer_separation_digest: body.reviewer_separation_ref,
+          run_id: "run-1",
+          source_digest: body.source_ref,
+          tenant_id: recoveryBinding.tenant_id,
+        });
+      }),
+      http.post(
+        "*/api/v1/runs/run-1/acquisition-routes/:routeId/execute",
+        () => {
+          executions();
+          return HttpResponse.json({}, { status: 400 });
+        },
+      ),
+    );
+
+    const { rerenderCase } = renderCase();
+    const user = userEvent.setup();
+    const checkLabel = "pages.runs.report.humanDecision.submission.checkStatus";
+    await user.click(
+      await screen.findByRole("button", { name: requestReviewLabel }),
+    );
+    await user.type(
+      await screen.findByLabelText(
+        "pages.runs.report.humanDecision.gate.accountability",
+      ),
+      "I accept accountability.",
+    );
+    await user.type(
+      screen.getByLabelText("pages.runs.report.humanDecision.gate.dissent"),
+      "I considered dissenting evidence.",
+    );
+    await user.click(
+      screen.getByRole("button", {
+        name: "pages.runs.report.humanDecision.gate.action.approve",
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: checkLabel })).toBeEnabled(),
+    );
+    expect(recoveryRequests).toEqual(submissionRequests);
+
+    useAcquisitionRoutesMock.mockReturnValue(servedAcquisitionRoutes([other]));
+    rerenderCase();
+    expect(
+      screen.queryByRole("button", { name: requestReviewLabel }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: checkLabel })).toBeEnabled();
+
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: routeSelectorLabel }),
+      other.route_id,
+    );
+    const otherReview = await screen.findByRole("button", {
+      name: requestReviewLabel,
+    });
+    expect(otherReview).toBeDisabled();
+    expect(recoveryRequests).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: checkLabel }));
+
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("human-decision-submission-status"),
+      ).toHaveTextContent(
+        "pages.runs.report.humanDecision.submission.recoveredCommitted",
+      ),
+    );
+    expect(otherReview).toBeEnabled();
+    expect(submissionRequests).toHaveLength(1);
+    expect(recoveryRequests).toEqual([
+      submissionRequests[0],
+      submissionRequests[0],
+    ]);
+    expect(selectedRecords).toHaveBeenCalledExactlyOnceWith(
+      recordRef.artifact_id,
+      recordRef.manifest_profile_sha256,
+    );
+    expect(decisions).toHaveBeenCalledExactlyOnceWith(original.route_id);
+    expect(executions).not.toHaveBeenCalled();
+  });
+
+  it("withholds old and foreign offers when the reviewer changes", async () => {
+    mockAcquisitionCase();
+    const route = acquisitionOffer("a");
+    const capture = servedAcquisitionRoutes([route]);
+    const readDetail = vi.fn();
+    useAcquisitionRoutesMock.mockReturnValue(capture);
+    server.use(
+      http.get("*/api/v1/runs/run-1/acquisition-routes/:routeId", () => {
+        readDetail();
+        return HttpResponse.json(route);
+      }),
+    );
+    const { rerenderCase } = renderCase();
+    expect(
+      await screen.findByRole("button", { name: requestReviewLabel }),
+    ).toBeEnabled();
+    const originalScope = useAcquisitionRoutesMock.mock.lastCall?.[2];
+
+    useMaybeAuthzMock.mockReturnValue(testAuthzContext("reviewer-2"));
+    useAcquisitionRoutesMock.mockReturnValue({
+      ...capture,
+      isFetchedAfterMount: false,
+      isFetching: true,
+    });
+    rerenderCase();
+    expect(useAcquisitionRoutesMock).toHaveBeenLastCalledWith(
+      "run-1",
+      undefined,
+      expect.any(String),
+    );
+    expect(useAcquisitionRoutesMock.mock.lastCall?.[2]).not.toBe(originalScope);
+    expect(
+      screen.getByText("pages.cycleBoard.acquisition.route.routeListChecking"),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: requestReviewLabel }),
+    ).not.toBeInTheDocument();
+
+    useAcquisitionRoutesMock.mockReturnValue(
+      servedAcquisitionRoutes([route], "run-2"),
+    );
+    rerenderCase();
+    expect(
+      screen.getByText(
+        "pages.cycleBoard.acquisition.route.routeListUnavailable",
+      ),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: requestReviewLabel }),
+    ).not.toBeInTheDocument();
+    expect(readDetail).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens an orphaned acquisition review link without offering a decision", async () => {
+    mockAcquisitionCase();
+    const gate = availableHumanDecisionGate();
+    if (
+      gate.continuation?.source_kind !== "agent_action_authority" ||
+      !gate.submission ||
+      !gate.mandate
+    ) {
+      throw new Error("Expected an accountable review fixture");
+    }
+    const actionKind = "runtime.evidence.acquisition.execute";
+    const selector = { ...gate.continuation, action_kind: actionKind };
+    server.use(
+      http.get("*/api/v1/runs/run-1/human-decision-gate", () =>
+        HttpResponse.json({
+          ...gate,
+          continuation: selector,
+          mandate: { ...gate.mandate, action_kind: actionKind },
+          submission: { ...gate.submission, selector },
+        }),
+      ),
+    );
+
+    renderCase(
+      `/runs/run-1/case?source_kind=agent_action_authority&source_ref=${encodeURIComponent(humanDecisionSourceRef)}`,
+    );
+    const review = await screen.findByTestId("human-decision-gate");
+    expect(review).toHaveTextContent(actionKind);
+    expect(
+      within(review).queryByRole("button", {
+        name: "pages.runs.report.humanDecision.gate.action.approve",
+      }),
+    ).not.toBeInTheDocument();
   });
 
   it("keeps same-blob run-paper profiles separately identifiable in the case surface", () => {

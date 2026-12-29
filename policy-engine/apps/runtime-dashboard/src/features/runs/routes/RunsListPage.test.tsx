@@ -1,4 +1,10 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 
@@ -65,7 +71,15 @@ function createRunsListPageTree(initialEntry = "/runs") {
               </>
             }
           />
-          <Route path="/runs/:runId/overview" element={<div>Opened run</div>} />
+          <Route
+            path="/runs/:runId/overview"
+            element={
+              <>
+                <div>Opened run</div>
+                <LocationProbe />
+              </>
+            }
+          />
         </Routes>
       </NetworkStatusProvider>
     </MemoryRouter>
@@ -459,9 +473,107 @@ describe("RunsListPage", () => {
     });
   });
 
+  it("opens the focused run when the pointer has selected another row", async () => {
+    const user = userEvent.setup();
+    renderRunsListPage();
+
+    const focusedRow = await screen.findByRole("row", { name: /run-001/i });
+    const hoveredRow = screen.getByRole("row", { name: /run-002/i });
+    await user.click(focusedRow);
+    await user.hover(hoveredRow);
+
+    expect(hoveredRow).toHaveAttribute("tabindex", "0");
+    expect(focusedRow).toHaveFocus();
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => {
+      expect(screen.getByText("Opened run")).toBeInTheDocument();
+    });
+    expect(screen.getByTestId("location")).toHaveTextContent(
+      "/runs/run-001/overview",
+    );
+  });
+
+  it("moves from the focused row when hover already selected the next row", async () => {
+    const user = userEvent.setup();
+    renderRunsListPage();
+
+    const focusedRow = await screen.findByRole("row", { name: /run-001/i });
+    const hoveredRow = screen.getByRole("row", { name: /run-002/i });
+    await user.click(focusedRow);
+    await user.hover(hoveredRow);
+
+    await user.keyboard("{ArrowDown}");
+
+    await waitFor(() => expect(hoveredRow).toHaveFocus());
+    expect(hoveredRow).toHaveAttribute("tabindex", "0");
+  });
+
+  it("keeps focus on the source row when its pending destination is removed", async () => {
+    const user = userEvent.setup();
+    const baseQuery = useRunsMock.getMockImplementation()?.({}) as {
+      data: {
+        page: {
+          count: number;
+          cursor: string | null;
+          limit: number;
+          next_cursor: string | null;
+          total: number;
+        };
+        runs: Array<Record<string, unknown>>;
+      };
+      error: null;
+      isError: boolean;
+      isLoading: boolean;
+    };
+    const firstRun = baseQuery.data.runs[0];
+    const secondRun = baseQuery.data.runs[1];
+    expect(firstRun).toBeDefined();
+    expect(secondRun).toBeDefined();
+    const thirdRun = { ...secondRun, run_id: "run-003" };
+    const responseFor = (runs: Array<Record<string, unknown>>) => ({
+      ...baseQuery,
+      data: {
+        ...baseQuery.data,
+        page: {
+          ...baseQuery.data.page,
+          count: runs.length,
+          next_cursor: null,
+          total: runs.length,
+        },
+        runs,
+      },
+    });
+    useRunsMock.mockReturnValue(responseFor([firstRun!, secondRun!, thirdRun]));
+
+    const queuedFrames: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      queuedFrames.push(callback);
+      return 101;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(
+      () => undefined,
+    );
+
+    const view = renderRunsListPage();
+    const sourceRow = await screen.findByRole("row", { name: /run-001/i });
+    await user.click(sourceRow);
+    await user.keyboard("{ArrowDown}");
+    expect(sourceRow).toHaveFocus();
+
+    useRunsMock.mockReturnValue(responseFor([firstRun!, thirdRun]));
+    view.rerender(createRunsListPageTree());
+
+    const remainingRow = await screen.findByRole("row", { name: /run-003/i });
+    await waitFor(() => expect(sourceRow).toHaveFocus());
+    expect(queuedFrames.length).toBeGreaterThan(0);
+    for (const callback of queuedFrames.splice(0)) callback(0);
+    expect(remainingRow).not.toHaveFocus();
+  });
+
   it("keeps keyboard behavior consistent in the virtualized table path", async () => {
     const user = userEvent.setup();
-    useRunsMock.mockReturnValueOnce({
+    useRunsMock.mockReturnValue({
       data: {
         page: {
           count: 31,
@@ -493,19 +605,33 @@ describe("RunsListPage", () => {
       isLoading: false,
     });
 
+    // jsdom has no layout. Give the real virtualizer a four-row viewport.
+    const viewports = new Set<HTMLElement>();
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
+      function (this: HTMLElement) {
+        if (this.tagName === "DIV") viewports.add(this);
+        return this.tagName === "TR" ? 56 : 224;
+      },
+    );
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(1000);
+
     renderRunsListPage();
 
     const firstRow = await screen.findByRole("row", { name: /run-001/i });
-    await user.click(firstRow);
+    expect(viewports.size).toBe(1);
+    const [scroller] = viewports;
+    fireEvent.scroll(scroller!, { target: { scrollTop: 56 * 18 } });
 
+    await screen.findByRole("row", { name: /run-021/i });
+    expect(firstRow).not.toBeInTheDocument();
+
+    const focusedRow = screen.getByRole("row", { name: /run-021/i });
+    await user.click(focusedRow);
     await user.keyboard("{ArrowDown}");
 
-    await waitFor(() => {
-      expect(screen.getByRole("row", { name: /run-002/i })).toHaveAttribute(
-        "tabindex",
-        "0",
-      );
-    });
+    const expectedRow = await screen.findByRole("row", { name: /run-022/i });
+    await waitFor(() => expect(expectedRow).toHaveFocus());
+    expect(expectedRow).toHaveAttribute("tabindex", "0");
   });
 
   it("hydrates filters from search params and passes normalized API filters", async () => {

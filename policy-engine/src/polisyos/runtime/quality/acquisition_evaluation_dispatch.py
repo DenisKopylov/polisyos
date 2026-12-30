@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal
 
@@ -18,6 +18,8 @@ from polisyos.core import artifacts, contracts
 from polisyos.data_forge import read_api as data_forge_read_api
 from polisyos.runtime.http.services.control_plane_store import (
     AcquisitionActionHeadRecord,
+    AcquisitionEvaluationFrontierKey,
+    AcquisitionEvaluationFrontierRecord,
     ControlJobRecord,
 )
 from polisyos.runtime.quality.acquisition_evaluation import (
@@ -1135,6 +1137,30 @@ def _candidate_experiment_verified_prior_history(
         not in {"candidate_reentry_completed", "candidate_blocked"}
     ):
         raise ValueError("candidate_experiment_prior_candidate_context_not_established")
+
+    scope = _CANDIDATE_EXPERIMENT_REENTRY_SCOPE.get()
+    cache = (
+        scope.prior_history_proof_cache
+        if type(scope) is _CandidateExperimentReentryScope
+        and scope.owner.bridge is bridge
+        and scope.owner.origin is origin
+        else None
+    )
+    if cache is not None:
+        proof = cache.proof
+        if (
+            proof is not None
+            and proof.bridge is bridge
+            and proof.origin is origin
+            and proof.key == key
+            and proof.frontier == frontier
+            and proof.chain is chain
+            and proof.latest is latest
+        ):
+            if bridge.control_store.read_acquisition_evaluation_frontier(key) != frontier:
+                raise ValueError("candidate_experiment_prior_history_changed")
+            return proof.replay
+
     replay = verify_candidate_experiment_terminal_history(
         control_service=service,
         head=latest.head,
@@ -1146,6 +1172,16 @@ def _candidate_experiment_verified_prior_history(
         or bridge.control_store.read_acquisition_evaluation_frontier(key) != frontier
     ):
         raise ValueError("candidate_experiment_prior_history_changed")
+    if cache is not None:
+        cache.proof = _CandidateExperimentPriorHistoryProof(
+            bridge=bridge,
+            origin=origin,
+            key=key,
+            frontier=frontier,
+            chain=chain,
+            latest=latest,
+            replay=replay,
+        )
     return replay
 
 
@@ -3996,11 +4032,36 @@ class CandidateExperimentReentryOwner:
     budget_window: BudgetLedgerReentryBudgetWindow
 
 
+@dataclass(frozen=True, slots=True)
+class _CandidateExperimentPriorHistoryProof:
+    """One verified committed-prefix proof bound to an immutable owner cut."""
+
+    bridge: AcquisitionWorldGrowthBridge
+    origin: VerifiedCandidateExperimentOrigin
+    key: AcquisitionEvaluationFrontierKey
+    frontier: AcquisitionEvaluationFrontierRecord | None
+    chain: tuple[CandidateExperimentTerminalHistory, ...]
+    latest: CandidateExperimentTerminalHistory
+    replay: CandidateExperimentTerminalHistory
+
+
+@dataclass(slots=True)
+class _CandidateExperimentPriorHistoryProofCache:
+    """Disposable context-local storage; never crosses the precommit fence."""
+
+    proof: _CandidateExperimentPriorHistoryProof | None = None
+
+
 @dataclass(frozen=True)
 class _CandidateExperimentReentryScope:
     owner: CandidateExperimentReentryOwner
     terminal: AcquisitionCandidateExperimentTerminalReceipt
     predecessor_head: AcquisitionActionHeadRecord
+    prior_history_proof_cache: _CandidateExperimentPriorHistoryProofCache = field(
+        default_factory=_CandidateExperimentPriorHistoryProofCache,
+        compare=False,
+        repr=False,
+    )
 
 
 _CANDIDATE_EXPERIMENT_REENTRY_SCOPE: ContextVar[_CandidateExperimentReentryScope | None] = (
@@ -4485,9 +4546,7 @@ def prepare_candidate_experiment_terminal_custody(
     control_service: ControlPlaneService,
     head: AcquisitionActionHeadRecord,
     terminal_ref: ArtifactRef,
-) -> tuple[
-    AcquisitionEvaluationFrontierCAS, str, AcquisitionCandidateExperimentTerminalReceipt
-]:
+) -> tuple[AcquisitionEvaluationFrontierCAS, str, AcquisitionCandidateExperimentTerminalReceipt]:
     """Reopen a completed execution's orphan terminal and derive its exact CAS.
 
     The comparison with the prior evaluation can remain unknown. The new

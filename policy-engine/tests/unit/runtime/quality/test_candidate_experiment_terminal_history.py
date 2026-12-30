@@ -33,6 +33,8 @@ from polisyos.runtime.http.services.control_plane_store import (
     AcquisitionEvaluationFrontierValue,
     ControlPlaneStore,
 )
+from polisyos.runtime.quality import acquisition_evaluation_dispatch as experiment_dispatch
+from polisyos.runtime.quality.acquisition_evaluation import CandidateExperimentTerminalHistory
 from polisyos.runtime.quality.acquisition_evaluation_history import (
     _candidate_experiment_frontier_transition_for_history,
     verify_candidate_experiment_terminal_history,
@@ -265,9 +267,14 @@ def test_terminal_history_identity_join_uses_action_identity_owner(
         changed_phase_authority_profile: bool = False,
     ) -> None:
         phases = []
-        for index, (phase, coarse_phase, recovery_state, predecessor, owners, has_action) in enumerate(
-            phase_specs
-        ):
+        for index, (
+            phase,
+            coarse_phase,
+            recovery_state,
+            predecessor,
+            owners,
+            has_action,
+        ) in enumerate(phase_specs):
             receipt = AcquisitionCandidateExperimentPhaseReceipt.model_validate(
                 {
                     **base.model_dump(mode="python"),
@@ -339,7 +346,9 @@ def test_terminal_history_identity_join_uses_action_identity_owner(
             )
 
         rows = tuple(
-            verified_row(receipt, phase_ref, None if index == 0 else phases[index - 1].receipt_phase)
+            verified_row(
+                receipt, phase_ref, None if index == 0 else phases[index - 1].receipt_phase
+            )
             for index, (receipt, phase_ref) in enumerate(zip(phases, phase_refs, strict=True))
         )
         rows += (verified_row(terminal, str(terminal_ref.artifact_id), phases[-1].receipt_phase),)
@@ -700,9 +709,7 @@ def test_candidate_experiment_frontier_history_reopens_immutable_sql_versions(
                 selected_basis_ref=frontier2.basis_ref,
                 selected_basis_content_hash=frontier2.basis_content_hash,
                 decision_ref=frontier2.decision_ref,
-                selected_evaluation_witness_ref=(
-                    frontier2.selected_evaluation_witness_ref
-                ),
+                selected_evaluation_witness_ref=(frontier2.selected_evaluation_witness_ref),
                 selected_evaluation_content_hash=frontier2.selected_evaluation_content_hash,
             )
     finally:
@@ -777,3 +784,254 @@ def test_phase_chain_keeps_legacy_profileless_default_fallback(
         assert chain[0].receipt_ref == head.receipt_ref
     finally:
         database.close()
+
+
+@pytest.mark.parametrize("mutation", ["unchanged", "same_ref_bytes", "removed"])
+def test_terminal_cut_reuses_prior_history_proof_but_reopens_it_at_terminal_cas(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mutation: str,
+) -> None:
+    """Reuse one prior replay per cut, while terminal CAS reopens selected bytes."""
+    service = _build_control_service(tmp_path / "control")
+    base = _requested_phase()
+    action_ref = _ref("runtime_quality.acquisition_candidate_action_receipt", "7")
+    blocker_ref = _ref("runtime_quality.candidate_experiment_blocker", "6")
+
+    def content_ref(kind: str, value: bytes) -> ArtifactRef:
+        return ArtifactRef(
+            artifact_id="sha256:" + hashlib.sha256(value).hexdigest(),
+            kind=kind,
+            media_type="application/json",
+            manifest_profile_sha256=_hash("f"),
+        )
+
+    prior_bytes = b"prior committed terminal history"
+    current_bytes = b"current terminal selected for publication"
+    prior_ref = content_ref("runtime_quality.acquisition_route_loop_receipt", prior_bytes)
+    current_ref = content_ref("runtime_quality.acquisition_route_loop_receipt", current_bytes)
+    prior_head = AcquisitionActionHeadRecord(
+        tenant_id=base.tenant_id,
+        cell_id=base.cell_id,
+        run_id=base.run_id,
+        source_job_id=base.source_job_id,
+        route_id=base.route_id,
+        action_generation=1,
+        head_generation=1,
+        receipt_ref=str(prior_ref.artifact_id),
+        receipt_sha256=str(prior_ref.artifact_id),
+        durable_event_id="event-prior-terminal",
+        coarse_phase="terminal",
+        receipt_phase="terminal",
+        recovery_state="complete",
+        job_id="prior-action",
+        predecessor_receipt_ref=_hash("2"),
+        created_at=datetime(2026, 11, 4, tzinfo=UTC),
+        receipt_manifest_profile_sha256=prior_ref.manifest_profile_sha256,
+    )
+    predecessor_head = AcquisitionActionHeadRecord(
+        tenant_id=base.tenant_id,
+        cell_id=base.cell_id,
+        run_id=base.run_id,
+        source_job_id=base.source_job_id,
+        route_id=base.route_id,
+        action_generation=2,
+        head_generation=2,
+        receipt_ref=_hash("a"),
+        receipt_sha256=_hash("a"),
+        durable_event_id="event-pending",
+        coarse_phase="candidate_input_prepared",
+        receipt_phase="candidate_input_reentry_pending",
+        recovery_state="reentry_recovery_required",
+        job_id="action-current",
+        predecessor_receipt_ref=str(prior_ref.artifact_id),
+        created_at=datetime(2026, 11, 4, minute=1, tzinfo=UTC),
+        receipt_manifest_profile_sha256=_hash("f"),
+    )
+    terminal_values = {
+        name: value
+        for name, value in base.model_dump(mode="python").items()
+        if name in AcquisitionCandidateExperimentTerminalReceipt.model_fields
+    }
+    terminal_values.update(
+        {
+            "schema_version": "AcquisitionCandidateExperimentTerminalReceipt@1.0",
+            "receipt_id": "action-current.terminal",
+            "coarse_phase": "terminal",
+            "receipt_phase": "terminal",
+            "recovery_state": "complete",
+            "predecessor_receipt_ref": predecessor_head.receipt_ref,
+            "owner_receipt_refs": (
+                str(action_ref.artifact_id),
+                str(blocker_ref.artifact_id),
+            ),
+            "generated_at": datetime(2026, 11, 4, minute=2, tzinfo=UTC),
+            "terminal_outcome": "candidate_blocked",
+            "candidate_action_ref": action_ref,
+            "blocker_ref": blocker_ref,
+            "blocker_reason": "candidate experiment is blocked in this fixture",
+        }
+    )
+    terminal = AcquisitionCandidateExperimentTerminalReceipt.model_validate(terminal_values)
+    prior_origin = SimpleNamespace(candidate_terminal_history_chain=())
+    prior_history = CandidateExperimentTerminalHistory(
+        head=prior_head,
+        terminal_ref=prior_ref,
+        terminal=terminal,
+        origin=prior_origin,
+        phase_chain=(),
+        action=SimpleNamespace(action_phase_ref="prior-action-phase"),
+        source=SimpleNamespace(),
+        budget_window=None,
+        decision=None,
+        current_basis=None,
+        selected_basis=None,
+        evaluation=None,
+        reentry=None,
+        continuation=None,
+        frontier_before=None,
+        frontier_after=None,
+    )
+    origin = SimpleNamespace(
+        tenant_id=base.tenant_id,
+        cell_id=base.cell_id,
+        source_job_id=base.source_job_id,
+        policy_scope=base.policy_scope,
+        candidate_terminal_history_chain=(prior_history,),
+    )
+    control_store = SimpleNamespace(read_acquisition_evaluation_frontier=lambda _key: None)
+    artifact_store = object()
+    bridge = SimpleNamespace(
+        _source_control_service=service,
+        control_store=control_store,
+        artifact_store=artifact_store,
+    )
+    owner = experiment_dispatch.CandidateExperimentReentryOwner(
+        bridge=bridge,
+        origin=origin,
+        terminal=terminal,
+        predecessor_head=predecessor_head,
+        candidate_action_ref=action_ref,
+        action_phase_ref="current-action-phase",
+        evaluation_owner=SimpleNamespace(decision_ref=blocker_ref),
+        budget_state=object(),
+        reentry_budget_scope=object(),
+        budget_window=None,
+    )
+    evidence = {
+        str(prior_ref.artifact_id): prior_bytes,
+        str(current_ref.artifact_id): current_bytes,
+    }
+    reads: list[str] = []
+    current_history = SimpleNamespace(
+        head=predecessor_head,
+        terminal_ref=current_ref,
+        terminal=terminal,
+        action=SimpleNamespace(action_phase_ref=owner.action_phase_ref),
+        budget_window=None,
+        frontier_before=None,
+        frontier_after=None,
+        evaluation=None,
+        reentry=None,
+        decision=object(),
+    )
+
+    def reopen(ref: ArtifactRef) -> bytes:
+        selected = str(ref.artifact_id)
+        reads.append(selected)
+        value = evidence.get(selected)
+        if value is None:
+            raise ValueError("test_terminal_history_artifact_missing")
+        if "sha256:" + hashlib.sha256(value).hexdigest() != selected:
+            raise ValueError("test_terminal_history_artifact_digest_mismatch")
+        return value
+
+    def verify_history(
+        *,
+        control_service: object,
+        head: AcquisitionActionHeadRecord,
+        terminal_ref: ArtifactRef,
+    ) -> CandidateExperimentTerminalHistory | SimpleNamespace:
+        assert control_service is service
+        reopen(terminal_ref)
+        if terminal_ref == prior_ref:
+            return prior_history
+        assert head == predecessor_head
+        reopen(prior_ref)
+        return current_history
+
+    monkeypatch.setattr(
+        "polisyos.runtime.quality.acquisition_evaluation_history.verify_candidate_experiment_terminal_history",
+        verify_history,
+    )
+    revalidation_calls = 0
+
+    def revalidate(_owner: object) -> None:
+        nonlocal revalidation_calls
+        revalidation_calls += 1
+
+    monkeypatch.setattr(
+        experiment_dispatch, "_revalidate_candidate_experiment_reentry_owner", revalidate
+    )
+    scope = experiment_dispatch._CandidateExperimentReentryScope(
+        owner=owner,
+        terminal=terminal,
+        predecessor_head=predecessor_head,
+    )
+    token = experiment_dispatch._CANDIDATE_EXPERIMENT_REENTRY_SCOPE.set(scope)
+    try:
+        assert (
+            experiment_dispatch._candidate_experiment_verified_prior_history(
+                bridge=bridge, origin=origin
+            )
+            == prior_history
+        )
+        assert (
+            experiment_dispatch._candidate_experiment_verified_prior_history(
+                bridge=bridge, origin=origin
+            )
+            == prior_history
+        )
+        assert reads.count(str(prior_ref.artifact_id)) == 1
+
+        if mutation == "same_ref_bytes":
+            evidence[str(prior_ref.artifact_id)] = b"tampered bytes under the selected ref"
+        elif mutation == "removed":
+            evidence.pop(str(prior_ref.artifact_id))
+
+        if mutation == "unchanged":
+            cas = experiment_dispatch.candidate_experiment_terminal_frontier_cas(
+                terminal,
+                terminal_ref=current_ref,
+                artifact_store=artifact_store,
+                control_store=control_store,
+            )
+            assert cas.expected_revision == 0
+            assert cas.expected_frontier_ref is None
+            assert revalidation_calls == 2
+            assert reads == [
+                str(prior_ref.artifact_id),
+                str(current_ref.artifact_id),
+                str(prior_ref.artifact_id),
+            ]
+        else:
+            error = (
+                "test_terminal_history_artifact_digest_mismatch"
+                if mutation == "same_ref_bytes"
+                else "test_terminal_history_artifact_missing"
+            )
+            with pytest.raises(ValueError, match=error):
+                experiment_dispatch.candidate_experiment_terminal_frontier_cas(
+                    terminal,
+                    terminal_ref=current_ref,
+                    artifact_store=artifact_store,
+                    control_store=control_store,
+                )
+            assert revalidation_calls == 1
+            assert reads[-2:] == [
+                str(current_ref.artifact_id),
+                str(prior_ref.artifact_id),
+            ]
+    finally:
+        experiment_dispatch._CANDIDATE_EXPERIMENT_REENTRY_SCOPE.reset(token)
+        service.close()

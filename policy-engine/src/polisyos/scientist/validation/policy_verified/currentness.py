@@ -31,6 +31,7 @@ VERIFIED_POLICY_REPORT_SOURCE_READ_PATHS = (
     "policy_option_set_ref",
     "source_verification_report_ref",
     "verified_policy_report_ref",
+    "params.fairness_intersection_requirements",
 )
 
 

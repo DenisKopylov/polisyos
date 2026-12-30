@@ -179,3 +179,21 @@ def test_shared_resource_interval_refuses_missing_or_inverted_bounds() -> None:
     )
     with pytest.raises(ValueError, match="multi_region_resource_bounds_inverted"):
         _resource_interval_result(121, 120, 115)
+
+
+@pytest.mark.parametrize(
+    ("lower_bound", "upper_bound", "service_limit", "expected"),
+    [
+        (116, None, 115, ("exceeded", "whole_program_shared_operator_pool_exceeded")),
+        (None, 115, 115, ("within_limit", None)),
+        (114, None, 115, ("unavailable", "whole_program_shared_operator_pool_unverified")),
+        (None, 116, 115, ("unavailable", "whole_program_shared_operator_pool_unverified")),
+    ],
+)
+def test_one_sided_resource_bound_proves_only_decisive_outcomes(
+    lower_bound: int | None,
+    upper_bound: int | None,
+    service_limit: int,
+    expected: tuple[str, str | None],
+) -> None:
+    assert _resource_interval_result(lower_bound, upper_bound, service_limit) == expected

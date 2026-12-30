@@ -1061,6 +1061,7 @@ def test_engine_owned_positive_report_is_blocked_and_clean_hypothesis_remains_cu
             run_id=run_id,
             inputs={"registry_bundle_ref": registry_ref},
             params={
+                "fairness_intersection_requirements": [],
                 "phase5_judge_input_bundle": _phase5_judge_inputs(
                     store, run_id, tmp_path / run_id, monkeypatch
                 )
@@ -1131,6 +1132,58 @@ def test_engine_owned_positive_report_is_blocked_and_clean_hypothesis_remains_cu
         source_read_paths=VERIFIED_POLICY_REPORT_SOURCE_READ_PATHS,
     )
     assert producer.status == "current", producer.reason_code
+    assert tuple(node.spec.state_reads) == VERIFIED_POLICY_REPORT_SOURCE_READ_PATHS
+    assert node.spec.state_reads == [
+        "run_id",
+        "execution_profile",
+        "inputs",
+        "artifacts_index",
+        "reports_index",
+        "params",
+        "policy_request_ref",
+        "policy_option_set_ref",
+        "source_verification_report_ref",
+        "verified_policy_report_ref",
+        "params.fairness_intersection_requirements",
+    ]
+    missing_fairness_read = tuple(
+        path
+        for path in VERIFIED_POLICY_REPORT_SOURCE_READ_PATHS
+        if path != "params.fairness_intersection_requirements"
+    )
+    unbound_producer = resolve_engine_produced_artifact(
+        legacy_ctx,
+        legacy_result.state,
+        legacy_ref,
+        expected_component_id=component_id,
+        expected_node_spec=node.spec,
+        source_read_paths=missing_fairness_read,
+    )
+    assert unbound_producer.status == "not_established"
+    assert unbound_producer.reason_code == "producer_source_basis_contract_mismatch"
+    changed_requirements_state = legacy_result.state.model_copy(deep=True)
+    changed_requirements_state.params["fairness_intersection_requirements"] = [
+        {
+            "source": "population_requirement",
+            "requirement_id": "four-cell-population",
+            "source_ref": "population:case-4#four-cell-inclusion",
+            "attribute_names": ["gender", "region"],
+        }
+    ]
+    stale_producer = resolve_engine_produced_artifact(
+        legacy_ctx,
+        changed_requirements_state,
+        legacy_ref,
+        expected_component_id=component_id,
+        expected_node_spec=node.spec,
+        source_read_paths=VERIFIED_POLICY_REPORT_SOURCE_READ_PATHS,
+    )
+    assert stale_producer.status == "stale", stale_producer.reason_code
+    assert stale_producer.reason_code == "producer_source_projection_changed"
+    stale_admission = resolve_current_verified_policy_report(
+        legacy_ctx, changed_requirements_state, legacy_ref
+    )
+    assert stale_admission.status == "stale", stale_admission.reason_code
     admission = resolve_current_verified_policy_report(legacy_ctx, legacy_result.state, legacy_ref)
     assert admission.status == "not_established"
     assert admission.reason_code == "verified_policy_report_semantic_proof_not_established"

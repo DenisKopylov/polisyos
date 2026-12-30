@@ -315,9 +315,9 @@ def train_actor_critic_with_artifact(
     """
     from polisyos.foundry.agent_sim.jit_training import _require_exact_bool_selector
 
+    track_active_wealth = _require_exact_bool_selector(track_active_wealth, "track_active_wealth")
     _require_supported_training_fidelity(config.fidelity)
     _require_temporal_policy_executor(make_executor(actor_critic))
-    track_active_wealth = _require_exact_bool_selector(track_active_wealth, "track_active_wealth")
     log = get_logger(__name__)
 
     fingerprint = EnvironmentFingerprint.capture(tier, seed)

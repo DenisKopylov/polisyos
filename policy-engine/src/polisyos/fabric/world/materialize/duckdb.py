@@ -276,16 +276,18 @@ def ensure_world_materialized(
             stats.projections_updated += segment_stats.projections_updated
             stats.segments.append(segment_stats)
 
-        if getattr(resolved.metrics, "set_fabric_segment_count", None):
+        segment_count_gauge = getattr(resolved.metrics, "fabric_segment_count", None)
+        set_segment_count = getattr(resolved.metrics, "set_fabric_segment_count", None)
+        if segment_count_gauge is not None and callable(set_segment_count):
             tenant_groups = _group_manifests_by_tenant(manifests)
             if tenant_groups:
                 for tenant_id, tenant_manifests in sorted(tenant_groups.items()):
-                    resolved.metrics.set_fabric_segment_count(
+                    set_segment_count(
                         float(len(tenant_manifests)),
                         tenant_id=tenant_id,
                     )
             else:
-                resolved.metrics.set_fabric_segment_count(float(stats.segments_total))
+                set_segment_count(float(stats.segments_total))
         return stats
 
 

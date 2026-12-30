@@ -453,14 +453,14 @@ def _resource_interval_result(
         or (upper_bound is not None and upper_bound < 0)
     ):
         raise ValueError("multi_region_resource_bounds_must_be_nonnegative")
+    if lower_bound is not None and upper_bound is not None and lower_bound > upper_bound:
+        raise ValueError("multi_region_resource_bounds_inverted")
+    if lower_bound is not None and lower_bound > service_limit:
+        return "exceeded", "whole_program_shared_operator_pool_exceeded"
+    if upper_bound is not None and upper_bound <= service_limit:
+        return "within_limit", None
     if lower_bound is None or upper_bound is None:
         return "unavailable", "whole_program_shared_operator_pool_unverified"
-    if lower_bound > upper_bound:
-        raise ValueError("multi_region_resource_bounds_inverted")
-    if lower_bound > service_limit:
-        return "exceeded", "whole_program_shared_operator_pool_exceeded"
-    if upper_bound <= service_limit:
-        return "within_limit", None
     return "unavailable", "whole_program_shared_operator_pool_interval_crosses_limit"
 
 

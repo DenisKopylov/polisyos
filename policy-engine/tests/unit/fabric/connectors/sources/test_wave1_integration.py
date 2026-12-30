@@ -106,7 +106,7 @@ class TestProfileResolution:
         [
             ("worldbank_wdi", "https://api.worldbank.org"),
             ("eurostat_public", "https://ec.europa.eu/eurostat"),
-            ("ukons_public", "https://api.ons.gov.uk"),
+            ("ukons_public", "https://api.beta.ons.gov.uk/v1"),
             ("ecb_sdmx", "https://data-api.ecb.europa.eu"),
             ("oecd_sdmx", "https://sdmx.oecd.org"),
         ],

@@ -187,8 +187,49 @@ def test_materialization_age_metric_clears_unknown_and_replaced_scope_observatio
     measure([])
     assert _metric_points(reader, age_name) == []
     assert _metric_points(reader, complete_name) == [({"scope": "world"}, 0.0)]
+    assert ({"scope": "world"}, 0.0) in _metric_points(
+        reader,
+        "polisyos_fabric_segment_count",
+    )
 
     provider.shutdown()
+
+
+def test_disabled_segment_count_metric_is_not_reported_as_zero(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        registry_base,
+        "get_default_config",
+        lambda: OTelConfig(enabled=False, metrics_exporter=MetricsExporterType.NONE),
+    )
+    monkeypatch.setattr(MetricsRegistryBase, "_instance", None)
+    monkeypatch.setattr(MetricsRegistry, "_instance", None, raising=False)
+    monkeypatch.setattr(MetricsRegistryBase, "_initialized", False)
+
+    metrics = MetricsRegistry()
+    metrics._ensure_initialized()
+    assert metrics.fabric_segment_count is None
+    recorded_counts: list[float] = []
+    monkeypatch.setattr(
+        metrics,
+        "set_fabric_segment_count",
+        lambda count, **_kwargs: recorded_counts.append(count),
+    )
+    monkeypatch.setattr(materialize_duckdb, "ensure_world_schema", lambda _db: None)
+    monkeypatch.setattr(materialize_duckdb, "_load_applied_segments", lambda _db: {})
+    tracer = SimpleNamespace(start_as_current_span=lambda *_args, **_kwargs: nullcontext())
+
+    stats = materialize_duckdb.ensure_world_materialized(
+        SimpleNamespace(),
+        SimpleNamespace(),
+        [],
+        tracer=tracer,
+        metrics=metrics,
+    )
+
+    assert stats.segments_total == 0
+    assert recorded_counts == []
 
 
 def test_projection_backup_cleanup_warning_preserves_primary_restore_failure(

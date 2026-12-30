@@ -93,6 +93,112 @@ def _request_bound_fixture(
     )
 
 
+def _local_record_rest_registry(port: int) -> tuple[ConnectorRegistry, dict[str, Any]]:
+    """Build the same two REST sources for recording and independent replay."""
+    from polisyos.fabric.connectors.base import ConnectionConfig
+    from polisyos.fabric.connectors.reference.rest_json import GenericRESTConnector
+
+    class LeftREST(GenericRESTConnector):
+        connector_id: ClassVar[str] = "local_record_left"
+        metadata: ClassVar[ConnectorMetadataSpec] = GenericRESTConnector.metadata.model_copy(
+            update={"connector_id": "local_record_left", "namespace": "test"}
+        )
+
+    class RightREST(GenericRESTConnector):
+        connector_id: ClassVar[str] = "local_record_right"
+        metadata: ClassVar[ConnectorMetadataSpec] = GenericRESTConnector.metadata.model_copy(
+            update={"connector_id": "local_record_right", "namespace": "test"}
+        )
+
+    registry = ConnectorRegistry()
+    datasets = []
+    for name, connector_class in (("left", LeftREST), ("right", RightREST)):
+        connector_id = registry.register(
+            connector_class,
+            config=ConnectionConfig(
+                url=f"http://127.0.0.1:{port}/{name}",
+                timeout_seconds=1.0,
+                headers={"X-REST-PageSize": "2", "X-REST-PageSizeParam": "per_page"},
+            ),
+        )
+        datasets.append({"connector_id": connector_id, "dataset_id": "rows"})
+    return registry, {"datasets": datasets}
+
+
+def _run_recorded_rest_replay_in_fresh_process(
+    cas_root: str,
+    port: int,
+    selected_session_json: str,
+) -> dict[str, object]:
+    """Replay a persisted REST session in a fresh interpreter with native HTTP disabled."""
+    import asyncio
+    import os
+    from pathlib import Path
+    from unittest.mock import patch
+
+    import aiohttp
+
+    from polisyos.core.artifacts.manifest import ArtifactRef
+    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.core.canon import from_canonical_bytes
+    from polisyos.core.contracts.fabric import EvidenceBundle
+    from polisyos.fabric.data_plane.modes import run_replay_mode
+    from polisyos.fabric.ingestion import resolve_ingestion_dependencies
+
+    async def forbid_native_request(
+        self: aiohttp.ClientSession,
+        *args: object,
+        **kwargs: object,
+    ) -> None:
+        del self, args, kwargs
+        raise AssertionError("fresh-process REST replay attempted native egress")
+
+    selected_session = ArtifactRef.model_validate_json(selected_session_json)
+    registry, replay_manifest = _local_record_rest_registry(port)
+    try:
+        with patch.object(aiohttp.ClientSession, "_request", forbid_native_request):
+            result = run_replay_mode(
+                connector_manifest=replay_manifest,
+                source="agency",
+                license_name="MIT",
+                cas_root=Path(cas_root),
+                replay_ref=selected_session,
+                produce_snapshot=False,
+                ingestion_dependencies=resolve_ingestion_dependencies(registry=registry),
+            )
+        assert result.mode_effective == "replay" and result.datasets_fetched == 2
+        assert result.evidence_bundle_ref is not None
+        store = FileSystemCAS(Path(cas_root))
+        bundle = EvidenceBundle.model_validate(
+            from_canonical_bytes(store.get_bytes(result.evidence_bundle_ref.artifact_id))
+        )
+        assert bundle.execution_context is not None
+        assert bundle.execution_context.selected_record_session_ref == selected_session
+        payloads = [store.get_bytes(ref.artifact_id) for ref in bundle.sources]
+        assert len(payloads) == 2
+        raw_payload_markers = sorted(
+            marker
+            for marker in (b"actual-left", b"actual-right")
+            for payload in payloads
+            if marker in payload
+        )
+        assert raw_payload_markers == [b"actual-left", b"actual-right"]
+        selected_version = store.get_manifest(selected_session).artifact_schema.version
+        legacy_version = store.get_manifest(selected_session.artifact_id).artifact_schema.version
+        assert (selected_version, legacy_version) == ("2.0", "1.0")
+        return {
+            "pid": os.getpid(),
+            "mode": result.mode_effective,
+            "datasets": result.datasets_fetched,
+            "evidence_bundle_ref": result.evidence_bundle_ref.model_dump(mode="json"),
+            "raw_payload_markers": [marker.decode("ascii") for marker in raw_payload_markers],
+            "selected_version": selected_version,
+            "legacy_version": legacy_version,
+        }
+    finally:
+        asyncio.run(registry.shutdown_async())
+
+
 # ---------------------------------------------------------------------------
 # ReplayStore tests
 # ---------------------------------------------------------------------------
@@ -1195,26 +1301,17 @@ async def test_generic_rest_record_and_fresh_replay_scope_health_and_both_source
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Unmodified REST health and fetch methods cross actual record/session/replay owners."""
-    import aiohttp
+    """Record actual REST bytes, then reopen and replay them in an independent process."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
     from aiohttp import web
 
     from polisyos.fabric.connectors import pool as pool_module
     from polisyos.fabric.connectors.base import _get_fetch_source_namespace
-    from polisyos.fabric.connectors.reference.rest_json import GenericRESTConnector
     from polisyos.fabric.data_plane.modes import run_record_mode
-
-    class LeftREST(GenericRESTConnector):
-        connector_id: ClassVar[str] = "local_record_left"
-        metadata: ClassVar[ConnectorMetadataSpec] = GenericRESTConnector.metadata.model_copy(
-            update={"connector_id": "local_record_left", "namespace": "test"}
-        )
-
-    class RightREST(GenericRESTConnector):
-        connector_id: ClassVar[str] = "local_record_right"
-        metadata: ClassVar[ConnectorMetadataSpec] = GenericRESTConnector.metadata.model_copy(
-            update={"connector_id": "local_record_right", "namespace": "test"}
-        )
 
     observed: list[tuple[str, list[tuple[str, str]]]] = []
 
@@ -1242,20 +1339,9 @@ async def test_generic_rest_record_and_fresh_replay_scope_health_and_both_source
     registries: list[ConnectorRegistry] = []
 
     def registry_and_manifest() -> tuple[ConnectorRegistry, dict[str, Any]]:
-        registry = ConnectorRegistry()
+        registry, manifest = _local_record_rest_registry(port)
         registries.append(registry)
-        pairs = []
-        for name, connector_class in (("left", LeftREST), ("right", RightREST)):
-            connector_id = registry.register(
-                connector_class,
-                config=ConnectionConfig(
-                    url=f"http://127.0.0.1:{port}/{name}",
-                    timeout_seconds=1.0,
-                    headers={"X-REST-PageSize": "2", "X-REST-PageSizeParam": "per_page"},
-                ),
-            )
-            pairs.append({"connector_id": connector_id, "dataset_id": "rows"})
-        return registry, {"datasets": pairs}
+        return registry, manifest
 
     cas_root = tmp_path / "cas"
     original_save_session = ReplayStore.save_record_session
@@ -1314,36 +1400,66 @@ async def test_generic_rest_record_and_fresh_replay_scope_health_and_both_source
             ]
             assert len(own) == 2 and all(fixture["dataset_id"] == "rows" for fixture in own)
 
-        async def forbid_native(*args: object, **kwargs: object) -> None:
-            del args, kwargs
-            pytest.fail("fresh REST replay attempted native egress")
+        child_replay = """\
+import json
+import runpy
+import sys
 
-        monkeypatch.setattr(aiohttp.ClientSession, "_request", forbid_native)
-        replay_registry, replay_manifest = registry_and_manifest()
-        replayed = await asyncio.to_thread(
-            run_replay_mode,
-            connector_manifest=replay_manifest,
-            source="agency",
-            license_name="MIT",
-            cas_root=cas_root,
-            replay_ref=selected_session,
-            produce_snapshot=False,
-            ingestion_dependencies=resolve_ingestion_dependencies(registry=replay_registry),
+module = runpy.run_path(sys.argv[1], run_name="_policyos_fresh_rest_replay")
+result = module["_run_recorded_rest_replay_in_fresh_process"](
+    sys.argv[2], int(sys.argv[3]), sys.argv[4]
+)
+print(json.dumps(result))
+"""
+        replay_process = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                child_replay,
+                str(Path(__file__).resolve()),
+                str(cas_root),
+                str(port),
+                selected_session.model_dump_json(),
+            ],
+            cwd=Path(__file__).resolve().parents[4],
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=25,
         )
-        assert replayed.mode_effective == "replay" and replayed.datasets_fetched == 2
+        assert replay_process.returncode == 0, (
+            "fresh-process REST replay failed: "
+            f"stdout={replay_process.stdout[-4000:]!r}; "
+            f"stderr={replay_process.stderr[-4000:]!r}"
+        )
+        replay_result = json.loads(replay_process.stdout.strip().splitlines()[-1])
+        assert replay_result["pid"] != os.getpid()
+        assert replay_result["mode"] == "replay" and replay_result["datasets"] == 2
+        assert replay_result["raw_payload_markers"] == ["actual-left", "actual-right"]
+        assert (replay_result["selected_version"], replay_result["legacy_version"]) == (
+            "2.0",
+            "1.0",
+        )
         assert observed == expected_calls
-        assert replayed.evidence_bundle_ref is not None
         fresh = FileSystemCAS(cas_root)
-        bundle = EvidenceBundle.model_validate(
-            from_canonical_bytes(fresh.get_bytes(replayed.evidence_bundle_ref.artifact_id))
+        replay_ref = ArtifactRef.model_validate(replay_result["evidence_bundle_ref"])
+        replay_bundle = EvidenceBundle.model_validate(
+            from_canonical_bytes(fresh.get_bytes(replay_ref.artifact_id))
         )
-        payloads = [fresh.get_bytes(ref.artifact_id) for ref in bundle.sources]
-        assert sum(b"actual-left" in payload for payload in payloads) == 1
-        assert sum(b"actual-right" in payload for payload in payloads) == 1
+        assert replay_bundle.execution_context is not None
+        assert replay_bundle.execution_context.selected_record_session_ref == selected_session
+        replay_payloads = [fresh.get_bytes(ref.artifact_id) for ref in replay_bundle.sources]
+        assert len(replay_payloads) == 2
+        assert sorted(
+            marker
+            for marker in (b"actual-left", b"actual-right")
+            for payload in replay_payloads
+            if marker in payload
+        ) == [b"actual-left", b"actual-right"]
         assert fresh.get_manifest(selected_session).artifact_schema.version == "2.0"
         assert fresh.get_manifest(selected_session.artifact_id).artifact_schema.version == "1.0"
-        assert bundle.execution_context is not None
-        assert bundle.execution_context.selected_record_session_ref == selected_session
         recorded_bundle = EvidenceBundle.model_validate(
             from_canonical_bytes(fresh.get_bytes(recorded.evidence_bundle_ref))
         )

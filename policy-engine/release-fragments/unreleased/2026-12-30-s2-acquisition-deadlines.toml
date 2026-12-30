@@ -1,0 +1,29 @@
+id = "2026-12-30-s2-acquisition-deadlines"
+title = "Persist candidate acquisition deadlines and phase diagnostics"
+type = "changed"
+component = "runtime"
+owner = "team-polisyos"
+summary = "Candidate acquisition jobs pin operation and reentry deadlines at enqueue and retain phase-specific failure diagnostics across worker lease recovery."
+evidence = [
+  "src/polisyos/runtime/quality/acquisition_timing.py",
+  "src/polisyos/runtime/http/services/acquisition_action_service.py",
+  "docs/how-to/acquisition-source-reissue.md",
+  "tests/unit/runtime/quality/test_acquisition_timing.py",
+  "tests/unit/runtime/http/services/test_acquisition_action_service_timing.py",
+]
+surface_classification = "internal: candidate acquisition job payload and timing diagnostics"
+compatibility = "Deployment can set acquisition_world_growth.candidate_time_limits.operation_timeout_seconds and reentry_timeout_seconds; defaults are 3,600 and 1,200 seconds. New jobs retain the configured values across lease recovery. Older jobs without pinned values use defaults only when their exact candidate route remains configured. Expiry prevents late checkpoint selection and action-head advancement, but synchronous work or external providers may continue beyond the deadline; their stop time is not established."
+migration = "Set candidate_time_limits in the acquisition world-growth configuration when different operation or reentry budgets are required. Existing pending jobs without a timing record use the documented defaults on the matching configured route."
+limitations = "Deadlines gate selected results and owner transitions; they do not guarantee that every worker, dependency, or provider has stopped when the deadline expires."
+migration_docs = ["docs/how-to/acquisition-source-reissue.md"]
+
+[[compatibility_change]]
+id = "s2-candidate-acquisition-timing-state"
+change_class = "runtime-state-format"
+impact = "additive"
+surface = "runtime.control_job_payload.acquisition candidate_acquisition_time_limits and job timing diagnostics"
+owner = "team-polisyos"
+version_owner = "team-ops"
+deprecation_window = "1 major release"
+release_note = "Candidate acquisition job payloads may carry enqueue-pinned operation and reentry limits; old jobs use defaults on a matching configured route, and reads retain observed failure-phase timing data."
+migration_docs = ["docs/how-to/acquisition-source-reissue.md"]

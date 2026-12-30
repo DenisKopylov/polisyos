@@ -1,0 +1,49 @@
+id = "2026-12-30-s2-context-budget-comparison"
+title = "Expose a source-bound finite context budget comparison"
+type = "added"
+component = "runtime-api"
+owner = "team-polisyos"
+summary = "Context-candidate reads can return an optional finite comparison when the exact selected evidence table is reopened and recomputed for the requested case edition."
+evidence = [
+  "src/polisyos/runtime/http/services/control/context_budget_comparison.py",
+  "src/polisyos/runtime/http/services/control/model_context.py",
+  "src/polisyos/runtime/http/routes/context_candidates.py",
+  "src/polisyos/core/llm/context_schema.py",
+  "src/polisyos/core/llm/__init__.py",
+  "schemas/runtime_api_v1.openapi.json",
+  "packages/runtime-api-client/types.ts",
+  "packages/runtime-api-client/canonicalRuntimeApiClient.ts",
+  "apps/runtime-dashboard/src/api/types.ts",
+  "apps/runtime-dashboard/src/features/clerk/components/ClerkContextCandidate.tsx",
+  "tests/unit/runtime/http/services/control/test_context_budget_comparison.py",
+  "tests/unit/scientist/orchestration/llm/test_factory.py",
+  "tests/integration/runtime/http/test_context_candidate_v32.py",
+  "apps/runtime-dashboard/src/features/clerk/components/ClerkContextCandidate.test.tsx",
+]
+surface_classification = "public_stable: Runtime API v1 context-candidate read and polisyos.core.llm"
+public_surface_inventory_reviewed = true
+compatibility = "GET /api/v1/evidence/context-candidates/{case_id} adds the optional finite_comparison response field. It is returned only when the selected table, case edition, units, identifiers and recomputed choices agree; absence remains unestablished. The comparison is conditional on that selected finite menu and grants no causal or institutional authority."
+api = "The strict prompt response format adds context_budget_comparison_v1 and polisyos.core.llm exports ContextBudgetAnswer, ContextBudgetChoice, ContextBudgetDecision, ContextBudgetLimit, ContextBudgetOption, ContextDecisionUnit and read_context_budget_answer. Regenerate strict Runtime API v1 clients and dashboard types to consume finite_comparison."
+generated_client_compatibility = "requires_regeneration"
+
+[[compatibility_change]]
+id = "s2-context-budget-reader-python-api"
+change_class = "python-public-api"
+impact = "additive"
+surface = "public_stable: polisyos.core.llm context budget response models and strict reader"
+owner = "team-polisyos"
+version_owner = "team-architecture"
+deprecation_window = "2 minor releases"
+release_note = "polisyos.core.llm adds strict models and a reader for finite budget-comparison responses."
+public_surface_inventory_reviewed = true
+
+[[compatibility_change]]
+id = "s2-context-finite-comparison-v1"
+change_class = "schema-openapi-abi"
+impact = "additive"
+surface = "api: GET /api/v1/evidence/context-candidates/{case_id}"
+owner = "team-polisyos"
+version_owner = "team-runtime"
+deprecation_window = "2 minor releases"
+release_note = "Context-candidate responses add optional finite_comparison, bound to the exact selected evidence table and case edition; regenerate strict clients."
+generated_client_compatibility = "requires_regeneration"

@@ -1,0 +1,20 @@
+id = "2026-12-30-s2-sandbox-dependency"
+title = "Require RestrictedPython 9 for sandbox extras"
+type = "changed"
+component = "python-packaging"
+owner = "team-polisyos"
+summary = "The sandbox and agent-quality optional extras now require RestrictedPython 9.x."
+evidence = ["pyproject.toml", "uv.lock"]
+surface_classification = "internal: sandbox and agent-quality optional dependency configuration"
+compatibility = "Environments that install the sandbox or agent-quality extra with RestrictedPython 7.x must resolve the updated 9.x range before using those extras."
+migration = "Refresh the environment from the updated project dependency specification when installing either optional extra."
+
+[[compatibility_change]]
+id = "s2-restrictedpython-extra-range"
+change_class = "tooling"
+impact = "breaking"
+surface = "optional Python extras: sandbox and agent-quality RestrictedPython dependency range"
+owner = "team-polisyos"
+version_owner = "team-polisyos"
+deprecation_window = "not_applicable"
+release_note = "Installing the sandbox or agent-quality extra now resolves RestrictedPython 9.x instead of the previous 7.x range."

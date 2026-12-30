@@ -1,0 +1,27 @@
+id = "2026-12-30-s2-method-selection-receipts"
+title = "Align method selection receipt rankings with top-K recommendations"
+type = "changed"
+component = "foundry-method-selection"
+owner = "team-polisyos"
+summary = "MethodSelectionReceipt ranked_alternatives now lists the capped runnable recommendations, while member_dispositions retain the eligibility state of omitted candidates."
+evidence = [
+  "src/polisyos/foundry/methods/selection/advisor.py",
+  "src/polisyos/foundry/methods/selection/cache.py",
+  "tests/unit/foundry/methods/test_selection_advisor.py",
+  "tests/unit/foundry/methods/test_cache.py",
+]
+surface_classification = "public_stable: polisyos.foundry.methods.selection"
+public_surface_inventory_reviewed = true
+compatibility = "The method_selection_receipt.v4 ranked_alternatives list is no longer an exhaustive scored-candidate list: it matches the capped runnable recommendation list. Consumers needing the full candidate population must use denominator with member_dispositions; a candidate omitted by top-K remains eligible unless its disposition says excluded. The receipt schema version remains v4."
+migration = "Update receipt consumers that treated ranked_alternatives as the complete candidate census. Use denominator and member_dispositions for the full population and eligibility, and treat ranked_alternatives as the bounded recommendation order."
+
+[[compatibility_change]]
+id = "s2-method-selection-receipt-ranking-v4"
+change_class = "python-public-api"
+impact = "breaking"
+surface = "public_stable: polisyos.foundry.methods.selection MethodSelectionReceipt@v4 ranked_alternatives semantics"
+owner = "team-polisyos"
+version_owner = "team-architecture"
+deprecation_window = "not_applicable"
+release_note = "Consumers must treat v4 ranked_alternatives as the capped runnable recommendation list and read member_dispositions for the full eligibility state."
+public_surface_inventory_reviewed = true

@@ -167,6 +167,7 @@ N10A_SMOKE_PATH = (
 N10A_TRACE_PATH = "architecture/policy_design_case/layer3_gy_second_domain_cycle_entry_trace.json"
 N10A_GAPS_PATH = "architecture/policy_design_case/layer3_gy_second_domain_free_grow_gaps.json"
 COMPOSITION_PATH = "architecture/policy_design_case/layer3_gy_composition_certificates.json"
+_COMPOSITION_DEPTH_COMPARISON_RULE = "policyos.layer3.gy.n10.composition_depth_comparison.v1"
 WMR_REISSUE_REGISTRY_PATH = "architecture/production_quality/gy_n10_wmr_reissue_registry.toml"
 
 PROOF_MODEL_ID = "moonshotai/Kimi-K2.6"
@@ -8197,26 +8198,7 @@ def _check_canonical(
     report = validate_payload(payload, source_context=source_context)
     if payload.get("proof_status") != "complete":
         report["issues"].append({"code": "proof_runs_pending"})
-    try:
-        expected_depth = _composition_depth_evidence(_read_json(repo_root / COMPOSITION_PATH))
-    except (OSError, ValueError, UniversalityContractError) as exc:
-        report["issues"].append(
-            {
-                "code": "universality_composition_depth_evidence_unavailable",
-                "source_path": COMPOSITION_PATH,
-                "error": str(exc),
-            }
-        )
-    else:
-        recorded_source = _mapping(payload.get("source_refs")).get("composition_contract")
-        recorded_depth = _canonical_json(payload.get("depth_evidence"))
-        if recorded_source != COMPOSITION_PATH or recorded_depth != _canonical_json(expected_depth):
-            report["issues"].append(
-                {
-                    "code": "universality_composition_depth_evidence_drift",
-                    "source_path": COMPOSITION_PATH,
-                }
-            )
+    report["issues"].extend(composition_depth_binding_issues(repo_root, payload))
     if report["issues"]:
         report["status"] = "fail"
     return report
@@ -8483,8 +8465,133 @@ def _extend_owner_issues(
             target.append({"code": f"{owner}_owner_validation_failed", "owner_issue": issue})
 
 
+def composition_depth_binding_issues(
+    repo_root: Path, payload: Mapping[str, Any]
+) -> list[dict[str, Any]]:
+    """Compare recorded depth evidence with the selected composition owner output.
+
+    New records compare the checked candidate projection of the selected run
+    and receipts. Legacy records require the original exact run and receipts.
+    Neither equality grants simulation, deployment, or promotion authority.
+
+    Args:
+        repo_root: Root containing the selected composition output.
+        payload: Depth capstone whose recorded source and evidence are checked.
+
+    Returns:
+        Source-selection or evidence-drift issues, empty on a match.
+    """
+    from polisyos.runtime.quality.recursive_generation_cycle import (
+        _is_authenticated_legacy_v1,
+    )
+
+    depth = _mapping(payload.get("depth_evidence"))
+    legacy = "comparison_rule_version" not in depth
+    try:
+        composition = _read_json(repo_root / COMPOSITION_PATH)
+        expected = (
+            _legacy_composition_depth_evidence(composition)
+            if legacy
+            else _composition_depth_evidence(composition)
+        )
+        if (
+            _mapping(payload.get("source_refs")).get("composition_contract") != COMPOSITION_PATH
+            or _canonical_json(depth) != _canonical_json(expected)
+            or _canonical_json(payload.get("gy_g_strangle_receipt"))
+            != _canonical_json(composition.get("depth_n_strangle_receipt"))
+        ):
+            return [
+                {
+                    "code": "universality_composition_depth_evidence_drift",
+                    "source_path": COMPOSITION_PATH,
+                }
+            ]
+        if legacy:
+            (run,) = composition["recursive_runs"]
+            if _is_authenticated_legacy_v1(run):
+                # Exact historical run identity establishes the recorded history.
+                # Those runs precede the selected CAS inputs needed for replay.
+                return [
+                    {
+                        "code": "universality_historical_composition_replay_not_established",
+                        "source_path": COMPOSITION_PATH,
+                    }
+                ]
+            _checked_depth_composition_payload(composition)
+    except (OSError, KeyError, TypeError, ValueError, UniversalityContractError) as exc:
+        return [
+            {
+                "code": "universality_composition_depth_evidence_unavailable",
+                "source_path": COMPOSITION_PATH,
+                "error": str(exc),
+            }
+        ]
+    return []
+
+
+def _checked_depth_composition_payload(composition: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate the complete selected composition run before comparing it."""
+    from tools.quality.validation.check_layer3_gy_composition_artifacts import (
+        _checked_comparison_payload,
+    )
+
+    runs = composition.get("recursive_runs")
+    if not isinstance(runs, list) or len(runs) != 1 or not isinstance(runs[0], Mapping):
+        raise UniversalityContractError("composition_recursive_run_population_invalid")
+    # The owner checks the original typed run, its N5 receipt and the embedded
+    # result's exact CAS address before projecting emission-specific records.
+    source_issues: list[dict[str, str]] = []
+    comparison = _checked_comparison_payload(
+        dict(composition), source_issues, path=COMPOSITION_PATH
+    )
+    if comparison is None:
+        codes = ",".join(sorted({issue["code"] for issue in source_issues}))
+        raise UniversalityContractError(f"composition_depth_source_invalid:{codes}")
+    return comparison
+
+
 def _composition_depth_evidence(composition: Mapping[str, Any]) -> dict[str, Any]:
-    """Project the recursive run and receipts from the canonical composition artifact."""
+    """Derive stable diagnostic identities from the checked composition run."""
+    comparison = _checked_depth_composition_payload(composition)
+    (recorded_run,) = composition["recursive_runs"]
+    (run,) = comparison["recursive_runs"]
+    receipts = comparison["composition_receipts"]
+    diagnostics = []
+    for recorded, projected in zip(recorded_run["nodes"], run["nodes"], strict=True):
+        result = recorded["joint_simulation"]
+        if result is None:
+            continue
+        # The projection bytes are opaque here. The displayed facts come from
+        # the corresponding typed receipt validated by the composition owner.
+        result_digest = hashlib.sha256(projected["joint_simulation"].encode("utf-8"))
+        diagnostics.append(
+            {
+                "node_ref": recorded["node_ref"],
+                "result_comparison_content_hash": f"sha256:{result_digest.hexdigest()}",
+                "uncertainty_kind": result["receipt"]["uncertainty_kind"],
+                "interaction_term_count": len(result["interaction_terms"]),
+            }
+        )
+    return {
+        "comparison_rule_version": _COMPOSITION_DEPTH_COMPARISON_RULE,
+        "authority_scope": run["authority_scope"],
+        "controller_ref": run["controller_ref"],
+        "observed_max_depth": run["observed_max_depth"],
+        "recursive_graph_ref": run["recursive_graph_ref"],
+        "recursive_graph_content_hash": run["recursive_graph_content_hash"],
+        "comparison_content_hash": gy_recorded_content_hash(
+            {"recursive_run": run, "composition_receipts": receipts}
+        ),
+        "joint_simulation_diagnostics": diagnostics,
+        "composition_receipts": [
+            {"receipt_id": item["receipt_id"], "receipt_ref": item["receipt_ref"]}
+            for item in receipts
+        ],
+    }
+
+
+def _legacy_composition_depth_evidence(composition: Mapping[str, Any]) -> dict[str, Any]:
+    """Project the exact emission identities recorded by earlier capstones."""
     runs = composition.get("recursive_runs")
     if not isinstance(runs, list) or len(runs) != 1 or not isinstance(runs[0], Mapping):
         raise UniversalityContractError("composition_recursive_run_population_invalid")

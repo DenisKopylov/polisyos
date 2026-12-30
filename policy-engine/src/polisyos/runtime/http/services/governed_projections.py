@@ -2231,7 +2231,7 @@ class GovernedProjectionService:
             projection_id=definition.projection_id,
             availability=ProjectionAvailability.ARTIFACT_MISSING,
             intended_audience=definition.intended_audience,
-            authoritative_for=definition.authoritative_for,
+            authoritative_for=(),
             may_not_use_for=definition.may_not_use_for,
             as_of=observed_at,
             freshness=ProjectionFreshness(
@@ -2257,7 +2257,7 @@ class GovernedProjectionService:
             projection_id=definition.projection_id,
             availability=ProjectionAvailability.INVALID_SOURCE,
             intended_audience=definition.intended_audience,
-            authoritative_for=definition.authoritative_for,
+            authoritative_for=(),
             may_not_use_for=definition.may_not_use_for,
             source=ProjectionSourceIdentity(
                 relative_path=loaded.relative_path,
@@ -2403,8 +2403,14 @@ def _project_depth_n(source: dict[str, Any]) -> dict[str, Any]:
             "acquisition_route": route_reference,
             "acquisition_economics": acquisition_economics,
         }
+    depth_evidence = dict(_required_mapping(source, "depth_evidence"))
+    depth_evidence["composition_source_scope"] = (
+        "candidate_comparison"
+        if "comparison_rule_version" in depth_evidence
+        else "historical_exact"
+    )
     return {
-        "depth_evidence": _required_mapping(source, "depth_evidence"),
+        "depth_evidence": depth_evidence,
         "domain_runs": projected_runs,
         "terminal_distributions": _required_mapping(source, "terminal_distributions"),
     }

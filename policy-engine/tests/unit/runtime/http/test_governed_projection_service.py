@@ -143,6 +143,32 @@ def _copy_governed_source(root: Path, relative_path: str) -> Path:
     return destination
 
 
+def _hide_owner_worker_dependency(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make one optional worker dependency genuinely unavailable to subprocesses."""
+
+    (root / "sitecustomize.py").write_text(
+        "\n".join(
+            (
+                "import importlib.abc",
+                "import sys",
+                "",
+                "class _UnavailableOrtoolsFinder(importlib.abc.MetaPathFinder):",
+                "    def find_spec(self, fullname, path=None, target=None):",
+                '        if fullname == "ortools" or fullname.startswith("ortools."):',
+                "            raise ModuleNotFoundError(",
+                '                "fixture withholds OR-Tools", name="ortools"',
+                "            )",
+                "        return None",
+                "",
+                "sys.meta_path.insert(0, _UnavailableOrtoolsFinder())",
+                "",
+            )
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", str(root))
+
+
 def _committed_dependency_profile() -> Any:
     companion_path = (
         REPO_ROOT / "architecture/policy_design_case/layer3_gy_n8_dependency_discriminant.json"
@@ -1357,8 +1383,14 @@ def test_acquisition_contract_projection_preserves_owner_receipts(
 )
 def test_missing_owner_validator_dependency_fails_closed(
     projection_id: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    packet = GovernedProjectionService(REPO_ROOT).get(projection_id)
+    definition = MODULE._DEFINITION_BY_ID[projection_id]
+    _copy_governed_source(tmp_path, definition.source_path)
+    _hide_owner_worker_dependency(tmp_path, monkeypatch)
+
+    packet = GovernedProjectionService(tmp_path).get(projection_id)
 
     assert packet.availability is ProjectionAvailability.INVALID_SOURCE
     assert packet.payload is None

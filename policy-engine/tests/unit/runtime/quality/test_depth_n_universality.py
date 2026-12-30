@@ -6195,7 +6195,7 @@ def test_frozen_check_refuses_stale_composition_run_and_missing_receipt(
     legacy_path = REPO_ROOT / "tests/fixtures/layer3/gy/recursive_run_pre_cas_v1.json"
     legacy = json.loads(legacy_path.read_bytes())
 
-    depth = validator._composition_depth_evidence(composition)
+    depth = validator._legacy_composition_depth_evidence(composition)
     assert depth["recursive_run_content_hash"] == run["content_hash"] != legacy["content_hash"]
     (receipt,) = depth["joint_simulation_receipts"]
     assert receipt["payload_hash"] == simulation["receipt"]["payload_hash"]
@@ -6204,6 +6204,7 @@ def test_frozen_check_refuses_stale_composition_run_and_missing_receipt(
         "proof_status": "complete",
         "source_refs": {"composition_contract": validator.COMPOSITION_PATH},
         "depth_evidence": depth,
+        "gy_g_strangle_receipt": composition["depth_n_strangle_receipt"],
     }
 
     def check_frozen_identity(candidate: dict[str, Any], *, source_context: Any) -> dict[str, Any]:
@@ -6245,6 +6246,152 @@ def test_frozen_check_refuses_stale_composition_run_and_missing_receipt(
                 "source_path": validator.COMPOSITION_PATH,
             }
         ]
+
+    archived_composition = dict(composition, recursive_runs=[legacy])
+    composition_path.write_text(json.dumps(archived_composition), encoding="utf-8")
+    historic_capstone = dict(payload)
+    historic_capstone["depth_evidence"] = validator._legacy_composition_depth_evidence(
+        archived_composition
+    )
+    exit_code, report = check(historic_capstone)
+    assert exit_code == 1
+    assert report["issues"] == [
+        {
+            "code": "universality_historical_composition_replay_not_established",
+            "source_path": validator.COMPOSITION_PATH,
+        }
+    ]
+
+
+def test_depth_composition_replay_binds_real_producer_in_checker_and_worker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Changing an N5 request changes depth evidence even when the graph is identical."""
+    from polisyos.runtime.http.services import governed_projection_validation_worker as worker
+    from tools.quality.validation import (
+        check_layer3_gy_composition_artifacts as source_owner,
+    )
+    from tools.quality.validation import (
+        check_layer3_gy_joint_simulation_horizon_contract as n5,
+    )
+
+    validator = _universality_contract_validator()
+    composition_path = tmp_path / validator.COMPOSITION_PATH
+    composition_path.parent.mkdir(parents=True)
+    output = tmp_path / validator.OUTPUT_PATH
+    plan = validator.GyComparisonProjectionPlan(entries=())
+
+    def emit() -> dict[str, Any]:
+        return source_owner.build_live_composition_artifacts(REPO_ROOT)[
+            source_owner.CERTIFICATES_PATH
+        ]
+
+    original = emit()
+    fresh = emit()
+    depth = validator._composition_depth_evidence(original)
+    assert (
+        original["recursive_runs"][0]["content_hash"] != fresh["recursive_runs"][0]["content_hash"]
+    )
+    assert validator._composition_depth_evidence(fresh) == depth, validator._projection_diff_paths(
+        source_owner.comparison_payload(original),
+        source_owner.comparison_payload(fresh),
+    )
+    assert depth["authority_scope"] == "contract_testing"
+    assert depth["observed_max_depth"] == 3
+    assert depth["joint_simulation_diagnostics"][0]["interaction_term_count"] > 0
+
+    outside_selector = copy.deepcopy(fresh)
+    outside_selector["proof_source"] = "outside the depth projection"
+    assert validator._composition_depth_evidence(outside_selector) == depth
+
+    request = n5._coupled_request
+
+    def longer_request() -> Any:
+        default = request()
+        horizon = default.horizon.model_copy(update={"end": default.horizon.end + 1})
+        return default.model_copy(update={"horizon": horizon})
+
+    with monkeypatch.context() as m:
+        m.setattr(n5, "_coupled_request", longer_request)
+        changed = emit()
+    changed_depth = validator._composition_depth_evidence(changed)
+    assert changed_depth["recursive_graph_content_hash"] == depth["recursive_graph_content_hash"]
+    assert changed_depth["observed_max_depth"] == depth["observed_max_depth"]
+    assert changed_depth["joint_simulation_diagnostics"] != depth["joint_simulation_diagnostics"]
+    assert changed_depth["comparison_content_hash"] != depth["comparison_content_hash"]
+
+    payload = {
+        "schema_version": validator.SCHEMA_VERSION,
+        "rule_version": validator.RULE_VERSION,
+        "proof_status": "complete",
+        "source_refs": {"composition_contract": validator.COMPOSITION_PATH},
+        "depth_evidence": depth,
+        "gy_g_strangle_receipt": original["depth_n_strangle_receipt"],
+    }
+    validator._set_artifact_identities(payload, plan)
+    output.write_text(json.dumps(payload), encoding="utf-8")
+
+    def check_frozen_identity(candidate: dict[str, Any], **_kwargs: object) -> dict[str, Any]:
+        assert candidate["contract_content_hash"] == validator._contract_content_hash(candidate)
+        assert candidate["comparison_content_hash"] == validator._comparison_content_hash(
+            candidate, plan
+        )
+        return {"status": "pass", "issues": []}
+
+    # Exercise the actual source reader and worker. The rest of the
+    # capstone owner graph is outside this small replay's selection.
+    monkeypatch.setattr(validator, "validate_payload", check_frozen_identity)
+    monkeypatch.setattr(
+        validator, "check_provenance_stability", lambda *args, **kwargs: {"status": "stable"}
+    )
+
+    def verify(source: dict[str, Any], expected: str | None) -> None:
+        composition_path.write_text(json.dumps(source), encoding="utf-8")
+        capsys.readouterr()
+        exit_code = validator.main(["--check", "--repo-root", str(tmp_path)])
+        report = json.loads(capsys.readouterr().out)
+        result = worker._validate_request(
+            {
+                "projection_id": "depth-n-cycle-board",
+                "repository_root": str(tmp_path),
+                "component_bindings": {
+                    validator.OUTPUT_PATH: validator._file_sha256(output),
+                },
+                "projection_payload": {"depth_evidence": depth},
+            }
+        )
+        if expected is None:
+            assert exit_code == 0
+            assert report["status"] == "pass"
+            assert result["status"] == "passed", result["issue_codes"]
+            assert result["dependency_bindings"][validator.COMPOSITION_PATH] == (
+                "file:" + validator._file_sha256(composition_path)
+            )
+        else:
+            assert exit_code == 1
+            assert [issue["code"] for issue in report["issues"]] == [expected]
+            assert result["status"] == "failed"
+            assert result["issue_codes"] == [expected]
+
+    drift = "universality_composition_depth_evidence_drift"
+    verify(fresh, None)
+    verify(changed, drift)
+    wrong_owner = copy.deepcopy(fresh)
+    wrong_owner["depth_n_strangle_receipt"]["source_content_hash"] = "sha256:" + "0" * 64
+    verify(wrong_owner, drift)
+
+    forged = copy.deepcopy(fresh)
+    (run,) = forged["recursive_runs"]
+    branch = next(node for node in run["nodes"] if node["joint_simulation"] is not None)
+    branch["joint_simulation_ref"]["artifact_id"] = "sha256:" + "f" * 64
+    run["content_hash"] = validator.gy_content_hash(
+        {key: value for key, value in run.items() if key != "content_hash"}
+    )
+    unavailable = "universality_composition_depth_evidence_unavailable"
+    verify(forged, unavailable)
+    verify(dict(fresh, writer_role="llm_candidate"), unavailable)
 
 
 def test_corrupt_drift_uses_frozen_payload_without_live_rederive(

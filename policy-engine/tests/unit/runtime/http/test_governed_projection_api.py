@@ -553,6 +553,7 @@ def test_acquisition_growth_published_local_catalog_reports_bound_scores_and_v2_
         assert v2_packet["availability"] == "available", v2_packet["source"]["validation"][
             "issue_codes"
         ]
+        assert v2_packet["authoritative_for"]
         assert v2_packet["source"]["validation"]["status"] == "passed"
         assert v2_packet["source"]["validation"]["bound_dependency_count"] > 0
         assert v2_packet["payload"]["schema_version"] == (
@@ -561,6 +562,20 @@ def test_acquisition_growth_published_local_catalog_reports_bound_scores_and_v2_
         assert v1_packet["payload"]["schema_version"] == (
             "policyos.runtime.acquisition_growth_projection.v1"
         )
+
+        # The fresh API consumer must drop recomputed authority when the exact
+        # catalog bytes behind the N13a receipt are withdrawn.
+        catalog_path.unlink()
+        missing_catalog_response = client.get(path, params={"payload_schema_version": "v2"})
+        assert missing_catalog_response.status_code == 200, missing_catalog_response.text
+        missing_catalog_packet = missing_catalog_response.json()
+        assert missing_catalog_packet["availability"] == "invalid_source"
+        assert missing_catalog_packet["payload"] is None
+        assert missing_catalog_packet["authoritative_for"] == []
+        assert missing_catalog_packet["source"]["validation"]["issue_codes"] == [
+            "owner_validator_dependency_missing_catalog"
+        ]
+        catalog_path.symlink_to(fixture.database_path)
 
         v2_rows = {row["variable_id"]: row for row in v2_packet["payload"]["backlog"]}
         v1_rows = {row["variable_id"]: row for row in v1_packet["payload"]["backlog"]}
@@ -597,6 +612,7 @@ def test_acquisition_growth_published_local_catalog_reports_bound_scores_and_v2_
         assert refused.status_code == 200, refused.text
         invalid = refused.json()
         assert invalid["availability"] == "invalid_source"
+        assert invalid["authoritative_for"] == []
         assert invalid["source"]["validation"]["status"] == "failed"
         assert invalid["source"]["validation"]["issue_codes"] == ["census_artifact_invalid"]
         assert invalid.get("payload") is None

@@ -232,10 +232,13 @@ def _validate_depth(root: Path) -> list[str]:
     if issues:
         return issues
     from tools.quality.validation.check_layer3_gy_depth_n_universality_contract import (
+        composition_depth_binding_issues,
         validate_payload,
     )
 
     issues.extend(_extract_issue_codes(validate_payload(payload)))
+    if not issues:
+        issues.extend(_extract_issue_codes(composition_depth_binding_issues(root, payload)))
     return issues
 
 

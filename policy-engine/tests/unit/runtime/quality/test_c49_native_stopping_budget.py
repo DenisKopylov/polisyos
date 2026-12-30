@@ -107,7 +107,11 @@ async def test_configured_n4_profile_reaches_real_drafter_and_fresh_source_owner
         llm_client=VersionedN4Wire(),
         repo_root=REPO_ROOT,
     )
-    assert type(proposal) is n4.N4CandidateProposalSource
+    assert type(proposal) is n4.N4CandidateProposalSource, (
+        f"expected candidate proposal, got status="
+        f"{getattr(getattr(proposal, 'result', None), 'status', None)!r} and "
+        f"degraded organs={[(item.organ, item.reason) for item in getattr(getattr(proposal, 'result', None), 'degraded_artifacts', ())]}"
+    )
     state = proposal.draft.convergence_state
     assert state.should_stop and state.stop_kind == expected_kind
     assert not state.scientific_converged and state.profile is not None

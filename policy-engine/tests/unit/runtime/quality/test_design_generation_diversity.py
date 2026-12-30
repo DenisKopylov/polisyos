@@ -21,7 +21,8 @@ from tools.quality.validation import check_layer3_gy_design_generation_contract 
 
 def _proposal_copies(indices: tuple[int, int, int]) -> dict[str, Any]:
     """Use the same action bytes at every stage except for per-occurrence labels."""
-    recording = examples._scenario_input(examples._recordings()[0])
+    parent = examples._recordings()[0]
+    recording = examples._scenario_input(parent)
     for row in recording["responses"]:
         if row["role"] not in {"draft", "drafter_consolidation", "formalizer"}:
             continue
@@ -40,7 +41,8 @@ def _proposal_copies(indices: tuple[int, int, int]) -> dict[str, Any]:
             program["parameters"] = []
         _replace_controlled_formalizer_payload(row, payload)
     recording["response"] = copy.deepcopy(recording["responses"][0])
-    recording["derived_from_content_hash"] = recording["recording_content_hash"]
+    recording["derived_from_recording_id"] = parent["recording_id"]
+    recording["derived_from_content_hash"] = parent["recording_content_hash"]
     recording["recording_id"] = recording["fixture_id"] = (
         "copies_" + gy_content_hash(recording["responses"])[7:27]
     )
@@ -71,7 +73,7 @@ async def _run(
     return await dg.generate_design_candidate_bundle_under_a(
         contract._design_problem(recording),
         model_id=recording["model_id"],
-        llm_client=contract.RecordedGenerationReplayClient(recording),
+        llm_client=examples._scenario_replay_client(recording),
         repo_root=examples.REPO_ROOT,
         world_model_record_ref=examples._WORLD_MODEL_RECORD_REF,
         min_diverse_candidates=floor,

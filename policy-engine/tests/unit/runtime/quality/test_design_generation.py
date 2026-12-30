@@ -642,12 +642,24 @@ class ClosableCatalogClient:
 
 
 class RecordedClientWithCatalog(contract.RecordedGenerationReplayClient):
-    def __init__(self, recording: dict[str, Any], *, model_ids: list[str]) -> None:
+    def __init__(
+        self,
+        recording: dict[str, Any],
+        *,
+        model_ids: list[str],
+        replay_client: Any | None = None,
+    ) -> None:
         super().__init__(recording)
         self._model_ids = list(model_ids)
+        self._replay_client = replay_client
 
     async def list_model_ids(self, *, timeout: float | None = None) -> list[str]:
         return list(self._model_ids)
+
+    async def generate(self, **kwargs: Any) -> GatewayLLMResponse:
+        if self._replay_client is not None:
+            return await self._replay_client.generate(**kwargs)
+        return await super().generate(**kwargs)
 
 
 class OfflineTextReplayWithCatalog(RecordedClientWithCatalog):
@@ -666,9 +678,16 @@ class OfflineTextReplayWithCatalog(RecordedClientWithCatalog):
 
 
 class BadOrganReplayClient(contract.RecordedGenerationReplayClient):
-    def __init__(self, recording: dict[str, Any], *, bad_role: str) -> None:
+    def __init__(
+        self,
+        recording: dict[str, Any],
+        *,
+        bad_role: str,
+        replay_client: Any | None = None,
+    ) -> None:
         super().__init__(recording)
         self._bad_role = bad_role
+        self._replay_client = replay_client
 
     async def generate(self, **kwargs: Any) -> GatewayLLMResponse:
         user = str(kwargs.get("user") or "")
@@ -686,6 +705,8 @@ class BadOrganReplayClient(contract.RecordedGenerationReplayClient):
                 model=SUPPORTED_GENERATION_MODEL_IDS[0],
                 provider="recorded_gateway_replay",
             )
+        if self._replay_client is not None:
+            return await self._replay_client.generate(**kwargs)
         return await super().generate(**kwargs)
 
 
@@ -821,6 +842,15 @@ class TerminalCriticTransientClient:
             )
         if "Provide your critique as a JSON object" in user:
             self.critic_attempts += 1
+            problem_frame_text = user.split("PROBLEM FRAME:\n", 1)[1].split(
+                "\n\nTRINITY BUNDLE TO REVIEW (copy ir_ref exactly: ", 1
+            )[0]
+            problem_frame_ref = json.loads(problem_frame_text)["frame_id"]
+            ir_ref = user.split("TRINITY BUNDLE TO REVIEW (copy ir_ref exactly: ", 1)[1].split(
+                "):", 1
+            )[0]
+            if not isinstance(problem_frame_ref, str) or not isinstance(ir_ref, str):
+                raise AssertionError("critic request omitted its actual subject references")
             self.critic_prompt_hashes.append(
                 dg.gy_content_hash(
                     {
@@ -841,6 +871,8 @@ class TerminalCriticTransientClient:
             return self._response(
                 {
                     "report_id": "critique_terminal_salvage",
+                    "ir_ref": ir_ref,
+                    "problem_frame_ref": problem_frame_ref,
                     "verdict": "APPROVE",
                     "issues": [],
                     "alignment_score": 0.93,
@@ -3498,7 +3530,7 @@ def _scenario_input(recording: dict[str, Any]) -> dict[str, Any]:
     child["response"] = copy.deepcopy(draft_row)
     child["derived_from_recording_id"] = recording["recording_id"]
     child["derived_from_content_hash"] = recording["recording_content_hash"]
-    child["recording_source"] = "synthetic_scenario_from_draft_parameters"
+    child["recording_source"] = "synthetic_controlled_overlay_of_recorded_capture"
     child["fixture_id"] = child["recording_id"] = (
         "synthetic_" + contract.gy_content_hash(rows)[7:27]
     )
@@ -3507,6 +3539,126 @@ def _scenario_input(recording: dict[str, Any]) -> dict[str, Any]:
     )
     contract._validate_recording_fixture(child)
     return child
+
+
+class _ScenarioReplayClient:
+    """Replay a controlled scenario and bind its fresh critic to the live request."""
+
+    def __init__(
+        self,
+        recording: dict[str, Any],
+        parent: dict[str, Any],
+        *,
+        expected_problem_frame_id: str,
+        model_ids: list[str] | None,
+    ) -> None:
+        from polisyos.common.serialization import extract_llm_json_object
+
+        rows = recording.get("responses")
+        parent_rows = parent.get("responses")
+        if not isinstance(rows, list) or not isinstance(parent_rows, list):
+            raise ValueError("synthetic_scope_critic_response_set_missing")
+        if (
+            recording.get("recording_source") != "synthetic_controlled_overlay_of_recorded_capture"
+            or recording.get("derived_from_recording_id") != parent.get("recording_id")
+            or recording.get("derived_from_content_hash") != parent.get("recording_content_hash")
+        ):
+            raise ValueError("synthetic_scope_critic_parent_mismatch")
+        critic_rows = (
+            (index, row)
+            for index, row in enumerate(rows)
+            if isinstance(row, dict) and row.get("role") == "critic"
+        )
+        try:
+            critic_index, critic_row = next(critic_rows)
+        except StopIteration as exc:
+            raise ValueError("synthetic_scope_critic_response_missing") from exc
+        if next(critic_rows, None) is not None:
+            raise ValueError("synthetic_scope_critic_response_not_unique")
+        parent_critic_hashes = {
+            row.get("raw_response_hash")
+            for row in parent_rows
+            if isinstance(row, dict)
+            and row.get("role") == "critic"
+            and row.get("status") == "success"
+        }
+        if (
+            critic_row.get("status") != "success"
+            or critic_row.get("derived_from_response_hash") not in parent_critic_hashes
+            or critic_row.get("raw_response_hash") == critic_row.get("derived_from_response_hash")
+        ):
+            raise ValueError("synthetic_scope_critic_requires_fresh_overlay")
+        report = extract_llm_json_object(str(critic_row.get("raw_response") or ""))
+        if (
+            report.get("report_id") != "synthetic_population_scope_review"
+            or "ir_ref" in report
+            or "problem_frame_ref" in report
+        ):
+            raise ValueError("synthetic_scope_critic_response_not_new_unbound_review")
+        self._critic_call_index = critic_index
+        self._expected_problem_frame_id = expected_problem_frame_id
+        self._model_ids = None if model_ids is None else list(model_ids)
+        self._replay = contract.RecordedGenerationReplayClient(recording)
+
+    @property
+    def _cursor(self) -> int:
+        return self._replay._cursor
+
+    async def list_model_ids(self, *, timeout: float | None = None) -> list[str]:
+        if self._model_ids is not None:
+            return list(self._model_ids)
+        return await self._replay.list_model_ids(timeout=timeout)
+
+    async def generate(self, **kwargs: Any) -> GatewayLLMResponse:
+        from polisyos.common.serialization import extract_llm_json_object
+        from tests._helpers.controlled_candidate_profile import (
+            _bind_synthetic_scope_review_to_expected_frame,
+        )
+
+        replay_index = self._replay._cursor
+        response = await self._replay.generate(**kwargs)
+        if replay_index != self._critic_call_index:
+            return response
+        user_message = kwargs.get("user")
+        if not isinstance(user_message, str):
+            raise ValueError("synthetic_scope_critic_current_request_missing")
+        report = extract_llm_json_object(response.content)
+        content = _bind_synthetic_scope_review_to_expected_frame(
+            report,
+            user_message,
+            expected_problem_frame_id=self._expected_problem_frame_id,
+        )
+        if not isinstance(response.raw, dict):
+            raise ValueError("synthetic_scope_critic_raw_response_unavailable")
+        raw = dict(response.raw)
+        raw["content"] = content
+        return replace(response, content=content, raw=raw)
+
+
+def _scenario_replay_client(
+    recording: dict[str, Any],
+    *,
+    expected_problem_frame_id: str | None = None,
+    model_ids: list[str] | None = None,
+) -> _ScenarioReplayClient:
+    """Bind the synthetic critic only to the actual bundle and frame in its request."""
+    parent = next(
+        item
+        for item in _recordings()
+        if item.get("recording_id") == recording.get("derived_from_recording_id")
+        and item.get("recording_content_hash") == recording.get("derived_from_content_hash")
+    )
+    expected_frame_id = expected_problem_frame_id
+    if expected_frame_id is None:
+        expected_frame_id = (
+            contract._design_problem(recording).to_scientist_problem_frame().frame_id
+        )
+    return _ScenarioReplayClient(
+        recording,
+        parent,
+        expected_problem_frame_id=expected_frame_id,
+        model_ids=model_ids,
+    )
 
 
 @pytest.mark.asyncio
@@ -3563,7 +3715,7 @@ async def test_recorded_llm_organs_emit_diverse_cg3_dispositions_without_authori
     result = await generate_design_candidates_under_a(
         contract._design_problem(recording),
         model_id=str(recording["model_id"]),
-        llm_client=contract.RecordedGenerationReplayClient(recording),
+        llm_client=_scenario_replay_client(recording),
         repo_root=REPO_ROOT,
     )
 
@@ -3641,13 +3793,13 @@ async def test_problem_variation_recordings_produce_different_candidate_sets(
     first = await dg.generate_design_candidate_bundle_under_a(
         contract._design_problem(recordings[0]),
         model_id=str(recordings[0]["model_id"]),
-        llm_client=contract.RecordedGenerationReplayClient(recordings[0]),
+        llm_client=_scenario_replay_client(recordings[0]),
         repo_root=REPO_ROOT,
     )
     second = await dg.generate_design_candidate_bundle_under_a(
         contract._design_problem(recordings[1]),
         model_id=str(recordings[1]["model_id"]),
-        llm_client=contract.RecordedGenerationReplayClient(recordings[1]),
+        llm_client=_scenario_replay_client(recordings[1]),
         repo_root=REPO_ROOT,
     )
 
@@ -3879,7 +4031,7 @@ async def test_candidate_scenario_skips_unused_cg1_prewarm_but_grounded_lane_ref
         candidate = await dg.generate_design_candidate_scenario_proposal_under_a(
             problem,
             model_id=str(recording["model_id"]),
-            llm_client=contract.RecordedGenerationReplayClient(copy.deepcopy(recording)),
+            llm_client=_scenario_replay_client(recording),
             repo_root=REPO_ROOT,
         )
 
@@ -3895,7 +4047,7 @@ async def test_candidate_scenario_skips_unused_cg1_prewarm_but_grounded_lane_ref
         grounded = await dg.generate_design_candidate_bundle_under_a(
             problem,
             model_id=str(recording["model_id"]),
-            llm_client=contract.RecordedGenerationReplayClient(copy.deepcopy(recording)),
+            llm_client=_scenario_replay_client(recording),
             repo_root=REPO_ROOT,
         )
 
@@ -3924,7 +4076,7 @@ async def test_lane0_candidate_scenario_does_not_claim_registered_l2_vintage() -
         result = await dg.generate_design_candidate_scenario_proposal_under_a(
             problem,
             model_id=str(recording["model_id"]),
-            llm_client=contract.RecordedGenerationReplayClient(copy.deepcopy(recording)),
+            llm_client=_scenario_replay_client(recording),
             repo_root=REPO_ROOT,
             cycle_substrate_context=context,
         )
@@ -3957,7 +4109,10 @@ async def _record_candidate_scenario_proposal(
     recording: dict[str, Any],
 ) -> dg.N4CandidateProposalSource:
     """Produce one actual candidate-only N4 source from the checked recording."""
-    replay = contract.RecordedGenerationReplayClient(copy.deepcopy(recording))
+    replay = _scenario_replay_client(
+        recording,
+        expected_problem_frame_id=problem.to_scientist_problem_frame().frame_id,
+    )
     with contract._recorded_runtime_environment(recording):
         result = await dg.generate_design_candidate_scenario_proposal_under_a(
             problem,
@@ -4235,7 +4390,10 @@ async def test_selected_candidate_context_avoids_unused_reference_but_grounded_l
         candidate = await dg.generate_design_candidate_scenario_proposal_under_a(
             problem,
             model_id=str(recording["model_id"]),
-            llm_client=contract.RecordedGenerationReplayClient(copy.deepcopy(recording)),
+            llm_client=_scenario_replay_client(
+                recording,
+                expected_problem_frame_id=problem.to_scientist_problem_frame().frame_id,
+            ),
             repo_root=REPO_ROOT,
             cycle_substrate_context=context,
         )
@@ -4251,7 +4409,10 @@ async def test_selected_candidate_context_avoids_unused_reference_but_grounded_l
         grounded = await dg.generate_design_candidate_bundle_under_a(
             problem,
             model_id=str(recording["model_id"]),
-            llm_client=contract.RecordedGenerationReplayClient(copy.deepcopy(recording)),
+            llm_client=_scenario_replay_client(
+                recording,
+                expected_problem_frame_id=problem.to_scientist_problem_frame().frame_id,
+            ),
             repo_root=REPO_ROOT,
             cycle_substrate_context=context,
         )
@@ -4457,7 +4618,11 @@ async def test_gateway_catalog_only_model_reaches_candidate_proposal_lane() -> N
     result = await dg.generate_design_candidate_proposal_under_a(
         contract._design_problem(recording),
         model_id=gateway_only,
-        llm_client=RecordedClientWithCatalog(recording, model_ids=[gateway_only]),
+        llm_client=RecordedClientWithCatalog(
+            recording,
+            model_ids=[gateway_only],
+            replay_client=_scenario_replay_client(recording),
+        ),
         repo_root=REPO_ROOT,
     )
 
@@ -4493,6 +4658,7 @@ async def test_unknown_substrate_candidate_proposal_stops_before_atom_binding(
         llm_client=RecordedClientWithCatalog(
             recording,
             model_ids=[model_id],
+            replay_client=_scenario_replay_client(recording),
         ),
         repo_root=REPO_ROOT,
     )
@@ -4536,7 +4702,11 @@ async def test_degraded_organs_are_labeled_and_excluded(
     result = await generate_design_candidates_under_a(
         contract._design_problem(recording),
         model_id=str(recording["model_id"]),
-        llm_client=BadOrganReplayClient(recording, bad_role=bad_role),
+        llm_client=BadOrganReplayClient(
+            recording,
+            bad_role=bad_role,
+            replay_client=_scenario_replay_client(recording),
+        ),
         repo_root=REPO_ROOT,
     )
 
@@ -4657,7 +4827,7 @@ async def test_registered_default_credal_refusal_preempts_surrogate_owner(
     result = await generate_design_candidates_under_a(
         contract._design_problem(recording),
         model_id=str(recording["model_id"]),
-        llm_client=contract.RecordedGenerationReplayClient(recording),
+        llm_client=_scenario_replay_client(recording),
         repo_root=REPO_ROOT,
     )
 

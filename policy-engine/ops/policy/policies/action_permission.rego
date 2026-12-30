@@ -216,6 +216,7 @@ action_contracts := {
 		"runtime.run.predictive_calibration": {"ownership_verified"},
 		"runtime.run.human_decision_evidence": {"ownership_verified"},
 		"runtime.run.human_decision_gate": {"ownership_verified"},
+		"runtime.run.human_decision_positions": {"ownership_verified"},
 		"runtime.run.human_decision_record": {"ownership_verified"},
 		"runtime.run.human_decision_recovery": {"ownership_verified"},
 		"runtime.run.human_decision_review_effectiveness": {"ownership_verified"},
@@ -417,6 +418,21 @@ protected_resource_paths := {
 	"runtime.registered_sql.withdrawal": {
 		"method": "POST",
 		"patterns": {"^/api/v1/control/registered-sql/withdrawals$"},
+	},
+	"runtime.run.human_decision": {
+		"method": "POST",
+		"patterns": {
+			"^/api/v1/runs/[^/]+/human-decision-positions$",
+			"^/api/v1/runs/[^/]+/human-decisions$",
+		},
+	},
+	"runtime.run.human_decision_positions": {
+		"method": "GET",
+		"patterns": {"^/api/v1/runs/[^/]+/human-decision-positions$"},
+	},
+	"runtime.run.human_decision_record": {
+		"method": "GET",
+		"patterns": {"^/api/v1/runs/[^/]+/human-decisions$"},
 	},
 	"runtime.run.human_decision_recovery": {
 		"method": "POST",

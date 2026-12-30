@@ -11,11 +11,13 @@ from polisyos.runtime.http.permissions import (
     permissions_for_roles,
 )
 from polisyos.runtime.http.routes.auth import AuthMeResponse as HttpAuthMeResponse
+from polisyos.runtime.http.routes.auth import AuthOrganizationAuthority
 
 _EXPECTED_RUNTIME_PERMISSION_VALUES = (
     "analysis.execute",
     "artifacts.batch.read",
     "artifacts.render",
+    "artifacts.temporary_read",
     "control.support_status.view",
     "dashboard.view",
     "decisions.validity.publish",
@@ -37,8 +39,13 @@ _EXPECTED_RUNTIME_PERMISSION_VALUES = (
     "lineage.batch.read",
     "mobility.analyze",
     "mode.analyst",
+    "organization.emergency_revoke",
+    "organization.onboard",
+    "organization.operator_trial",
+    "organization.transfer",
     "platform.admin",
     "platform.view",
+    "public_counterexamples.participate",
     "runs.batch.read",
     "runs.feedback.evaluate",
     "runs.human_decisions.create",
@@ -57,8 +64,10 @@ _EXPECTED_RUNTIME_PERMISSION_VALUES = (
 _ALL_RUNTIME_PERMISSION_VALUES: frozenset[str] = frozenset(_EXPECTED_RUNTIME_PERMISSION_VALUES)
 _DEPLOYMENT_ONLY_PERMISSION_VALUES = frozenset(
     {
+        "artifacts.temporary_read",
         "control.support_status.view",
         "jobs.cancel",
+        "public_counterexamples.participate",
         "sources.registered_sql.admit",
         "sources.registered_sql.register",
         "sources.registered_sql.withdraw",
@@ -70,16 +79,20 @@ _ROLE_GRANTABLE_PERMISSION_VALUES = (
 _ADMIN_ONLY_PERMISSION_VALUES: frozenset[str] = frozenset(
     {
         "decisions.validity.publish",
+        "organization.emergency_revoke",
+        "organization.onboard",
+        "organization.operator_trial",
         "runs.production_approval.create",
         "runs.reissue",
     }
 )
 _HUMAN_DECISION_PERMISSION_VALUE = "runs.human_decisions.create"
+_ORGANIZATION_TRANSFER_PERMISSION_VALUE = "organization.transfer"
 _EXPECTED_ROLE_PERMISSION_VALUES: dict[PolicyOSRole, frozenset[str]] = {
     PolicyOSRole.ADMIN: _ROLE_GRANTABLE_PERMISSION_VALUES,
     PolicyOSRole.ANALYST: _ROLE_GRANTABLE_PERMISSION_VALUES
     - _ADMIN_ONLY_PERMISSION_VALUES
-    - {"platform.admin"},
+    - {"platform.admin", _ORGANIZATION_TRANSFER_PERMISSION_VALUE},
     PolicyOSRole.VIEWER: frozenset(
         {
             "artifacts.batch.read",
@@ -90,6 +103,9 @@ _EXPECTED_ROLE_PERMISSION_VALUES: dict[PolicyOSRole, frozenset[str]] = {
             "knowledge.search",
             "knowledge.view",
             "lineage.batch.read",
+            # The transport role admits the request. The handler still requires
+            # the exact appointed successor and the current ownership revision.
+            _ORGANIZATION_TRANSFER_PERMISSION_VALUE,
             "platform.view",
             "runs.batch.read",
             "runs.view",
@@ -97,10 +113,20 @@ _EXPECTED_ROLE_PERMISSION_VALUES: dict[PolicyOSRole, frozenset[str]] = {
     ),
     PolicyOSRole.SERVICE: _ROLE_GRANTABLE_PERMISSION_VALUES
     - _ADMIN_ONLY_PERMISSION_VALUES
-    - {"evidence.acquire", "scenarios.create", _HUMAN_DECISION_PERMISSION_VALUE},
+    - {
+        "evidence.acquire",
+        "scenarios.create",
+        _HUMAN_DECISION_PERMISSION_VALUE,
+        _ORGANIZATION_TRANSFER_PERMISSION_VALUE,
+    },
     PolicyOSRole.SYSTEM: _ROLE_GRANTABLE_PERMISSION_VALUES
     - _ADMIN_ONLY_PERMISSION_VALUES
-    - {"evidence.acquire", "scenarios.create", _HUMAN_DECISION_PERMISSION_VALUE},
+    - {
+        "evidence.acquire",
+        "scenarios.create",
+        _HUMAN_DECISION_PERMISSION_VALUE,
+        _ORGANIZATION_TRANSFER_PERMISSION_VALUE,
+    },
 }
 
 
@@ -126,12 +152,8 @@ def test_role_grants_only_contain_runtime_permission_members() -> None:
 
 def test_deployment_only_permissions_have_no_role_grant() -> None:
     assert all(
-        permission not in ROLE_PERMISSION_GRANTS[role]
-        for permission in (
-            RuntimePermission.REGISTERED_SQL_ADMIT,
-            RuntimePermission.REGISTERED_SQL_REGISTER,
-            RuntimePermission.REGISTERED_SQL_WITHDRAW,
-            RuntimePermission.CONTROL_SUPPORT_STATUS_VIEW,
+        _DEPLOYMENT_ONLY_PERMISSION_VALUES.isdisjoint(
+            permission.value for permission in ROLE_PERMISSION_GRANTS[role]
         )
         for role in PolicyOSRole
     )
@@ -178,12 +200,24 @@ def test_human_decision_create_is_only_granted_to_accountable_human_roles() -> N
     )
 
 
-def test_http_auth_me_response_preserves_core_shape_except_permission_type() -> None:
-    assert HttpAuthMeResponse.model_fields.keys() == CoreAuthMeResponse.model_fields.keys()
-    for field_name, http_field in HttpAuthMeResponse.model_fields.items():
+def test_http_auth_me_preserves_core_fields_and_adds_only_optional_projections() -> None:
+    core_fields = CoreAuthMeResponse.model_fields
+    http_fields = HttpAuthMeResponse.model_fields
+    optional_projections = {
+        "auth_session_revision": str | None,
+        "control_actor_ref": str | None,
+        "organization_authority": AuthOrganizationAuthority | None,
+    }
+
+    assert http_fields.keys() == core_fields.keys() | optional_projections.keys()
+    for name, annotation in optional_projections.items():
+        assert http_fields[name].annotation == annotation
+        assert not http_fields[name].is_required()
+        assert http_fields[name].default is None
+    for field_name, core_field in core_fields.items():
         if field_name == "permissions":
             continue
-        core_field = CoreAuthMeResponse.model_fields[field_name]
+        http_field = http_fields[field_name]
         assert http_field.annotation == core_field.annotation
         assert http_field.is_required() == core_field.is_required()
         assert http_field.default == core_field.default

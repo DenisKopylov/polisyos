@@ -25,6 +25,7 @@ from polisyos.core.security.authz import AuthzDecision, AuthzInput, AuthzResult
 from polisyos.core.security.identity import PIIAccessLevel
 from polisyos.runtime.http.authorization import (
     ActionPermissionVerification,
+    BoundActionPermissionVerification,
     ResourceBindingSource,
     ResourceBindingSpec,
     RouteAuthorizationRequirement,
@@ -274,9 +275,10 @@ def _route_segment_pattern(route: RuntimeAPIRoute, resource: str, segment: str) 
     return pattern[1:-1]
 
 
-def test_rego_action_resource_contracts_match_live_guarded_router(
-    runtime_api_env,
-) -> None:
+def test_rego_action_resource_contracts_match_live_guarded_router() -> None:
+    from polisyos.runtime.http.app import create_runtime_api_app
+    from polisyos.runtime.http.routes.public_decisions import local_counterexamples_router
+
     raw_contracts = _opa_eval("data.polisyos.authz.action_permission.action_contracts")
     rego_contracts = {
         permission: {
@@ -285,9 +287,7 @@ def test_rego_action_resource_contracts_match_live_guarded_router(
         for permission, resources in raw_contracts.items()
     }
 
-    from polisyos.runtime.http.routes.public_decisions import local_counterexamples_router
-
-    app = runtime_api_env["app"]
+    app = create_runtime_api_app()
     # The default app has no locally appointed counterexample owner. Check the
     # shipped optional router separately, without installing it into the app.
     live = _live_action_contracts(app)
@@ -686,6 +686,7 @@ class _DecisionInputMutation(StrEnum):
     UNKNOWN_AUTHORITY = "unknown_authority"
     UNKNOWN_SOURCE = "unknown_source"
     UNKNOWN_GRANT = "unknown_grant"
+    MISSING_GRANT = "missing_grant"
     CROSS_TENANT = "cross_tenant"
     FABRICATED_TENANT = "fabricated_tenant"
 
@@ -881,6 +882,8 @@ def _mutate_live_server_input(
     elif mutation is _DecisionInputMutation.UNKNOWN_GRANT:
         permission = str(candidate["action"]["permission"])
         candidate["identity"]["permissions"].append(f"{permission}.synonym")
+    elif mutation is _DecisionInputMutation.MISSING_GRANT:
+        candidate["identity"]["permissions"].remove(candidate["action"]["permission"])
     elif mutation is _DecisionInputMutation.CROSS_TENANT:
         candidate["resource"]["tenant_id"] = "tenant-b"
     elif mutation is _DecisionInputMutation.FABRICATED_TENANT:
@@ -929,22 +932,26 @@ class _HandlerProbeControlService:
     def __init__(self) -> None:
         self.effects: list[str] = []
 
-    def launch_workflow_run(
+    def launch_idempotent_workflow_run(
         self,
         body: WorkflowRunRequest,
         *,
+        idempotency_key: str,
         request_id: str,
         principal: object,
+        actor_principal_type: str | None,
         authorization_proof: object,
         authorization_request_body: bytes,
         authorization_query_bytes: bytes,
-    ) -> RunLaunchResponse:
+    ) -> tuple[RunLaunchResponse, bool]:
         del principal
-        assert authorization_proof is not None
+        assert idempotency_key == "rego-live-handler-none"
+        assert actor_principal_type == "user"
+        assert type(authorization_proof) is BoundActionPermissionVerification
         assert json.loads(authorization_request_body)["mode"] == body.mode
         assert authorization_query_bytes == b""
         self.effects.append(request_id)
-        return RunLaunchResponse(
+        result = RunLaunchResponse(
             meta=ApiMeta(request_id=request_id),
             status="accepted",
             run_id="R_rego_live_parity",
@@ -952,6 +959,7 @@ class _HandlerProbeControlService:
             effective_execution_profile="dev",
             message="Canonical Rego allowed the live handler invocation.",
         )
+        return result, False
 
 
 def _live_route_for_permission(app: object, permission: RuntimePermission) -> RuntimeAPIRoute:
@@ -979,7 +987,6 @@ def test_live_request_and_canonical_rego_agree_before_handler_side_effect(
         runtime_api_env,
         opa_client=opa,
         claims_by_token={},
-        raise_server_exceptions=False,
     )
     provider.put_claim(
         bearer,
@@ -988,6 +995,16 @@ def test_live_request_and_canonical_rego_agree_before_handler_side_effect(
             cell_id=cell.cell_id,
             jti="jwt-rego-live-handler-parity",
             roles=frozenset({PolicyOSRole.ADMIN}),
+        ),
+    )
+    viewer_bearer = _fixture_bearer("rego-live-handler-viewer")
+    provider.put_claim(
+        viewer_bearer,
+        _claims(
+            tenant_id=runtime_api_env["tenant_a"],
+            cell_id=cell.cell_id,
+            jti="jwt-rego-live-handler-viewer",
+            roles=frozenset({PolicyOSRole.VIEWER}),
         ),
     )
     route = _live_route_for_permission(client.app, RuntimePermission.RUNS_LAUNCH)
@@ -1004,9 +1021,31 @@ def test_live_request_and_canonical_rego_agree_before_handler_side_effect(
         (_DecisionInputMutation.UNKNOWN_AUTHORITY, 403, False),
         (_DecisionInputMutation.UNKNOWN_SOURCE, 403, False),
         (_DecisionInputMutation.UNKNOWN_GRANT, 403, False),
+        (_DecisionInputMutation.MISSING_GRANT, 403, False),
+        (_DecisionInputMutation.CROSS_TENANT, 403, False),
     )
+    body = {
+        "mode": "workflow",
+        "data_source": {"data_snapshot_ref": runtime_api_env["root_artifact_id"]},
+        "checkpoint_policy": "strict",
+        "params": {"seed": 42},
+    }
 
     with client:
+        viewer = client.post(
+            route.path,
+            headers={
+                "Authorization": f"Bearer {viewer_bearer}",
+                "X-Tenant-ID": runtime_api_env["tenant_a"],
+                "Idempotency-Key": "rego-live-handler-viewer",
+            },
+            json=body,
+        )
+        assert viewer.status_code == 403, viewer.text
+        assert viewer.json()["code"] == "action_permission_denied"
+        assert not opa.inputs
+        assert not probe_service.effects
+
         for mutation, expected_status, reaches_handler in cases:
             opa.mutation = mutation
             effects_before = len(probe_service.effects)
@@ -1015,15 +1054,9 @@ def test_live_request_and_canonical_rego_agree_before_handler_side_effect(
                 headers={
                     "Authorization": f"Bearer {bearer}",
                     "X-Tenant-ID": runtime_api_env["tenant_a"],
+                    "Idempotency-Key": f"rego-live-handler-{mutation.value}",
                 },
-                json={
-                    "mode": "workflow",
-                    "data_source": {
-                        "data_snapshot_ref": runtime_api_env["root_artifact_id"],
-                    },
-                    "checkpoint_policy": "strict",
-                    "params": {"seed": 42},
-                },
+                json=body,
             )
 
             assert response.status_code == expected_status, (mutation, response.text)
@@ -1126,6 +1159,83 @@ def test_composer_bootstrap_and_framing_use_scoped_rego_permissions(tmp_path: Pa
         "runtime.run_collection.nl_framing",
         "runtime.run_collection.nl_framing.read",
     }
+
+
+def test_live_positions_reader_reopens_the_owned_framing_under_canonical_rego(
+    tmp_path: Path, runtime_api_env
+) -> None:
+    from polisyos.runtime.http.dependencies import get_human_decision_service
+    from tests.unit.runtime.http.test_human_decision_positions import _framing_readback
+    from tests.unit.runtime.http.test_human_decision_service import _signed_current_gate_fixture
+
+    run_id = runtime_api_env["core_run_id"]
+    tenant_id = runtime_api_env["tenant_a"]
+    fixture = _signed_current_gate_fixture(
+        tmp_path / "positions",
+        run_id=run_id,
+        tenant_id=tenant_id,
+        cell_id=runtime_api_env["cell_a"],
+        cas_root=runtime_api_env["cas_root"],
+    )
+    framing = _framing_readback(fixture)
+    request = fixture.source_decision.human_decision_request
+    assert request is not None
+    frame_id = framing.revision.submission.frames[0].frame_id
+    params = {
+        "case_id": request.case_id,
+        "framing_revision_id": str(framing.revision_ref.artifact_id),
+        "manifest_profile_sha256": framing.revision_ref.manifest_profile_sha256,
+        "framing_frame_id": frame_id,
+        "framing_scope_ref": framing.frame_scope_refs[frame_id],
+    }
+    opa = _CanonicalRegoBoundaryOPA(_DecisionInputMutation.NONE)
+    client, cell, provider = _build_secure_client(
+        runtime_api_env, opa_client=opa, claims_by_token={}
+    )
+    client.app.dependency_overrides[get_human_decision_service] = lambda: fixture.service
+
+    def headers(label: str, tenant: str, role: PolicyOSRole) -> dict[str, str]:
+        bearer = _fixture_bearer(label)
+        claims = _claims(
+            tenant_id=tenant, cell_id=cell.cell_id, jti=label, roles=frozenset({role})
+        ).model_copy(update={"sub": "human-reviewer-1"})
+        provider.put_claim(bearer, claims)
+        return {"Authorization": f"Bearer {bearer}", "X-Tenant-ID": tenant}
+
+    owner = headers("positions-owner", tenant_id, PolicyOSRole.ANALYST)
+    downgraded = headers("positions-viewer", tenant_id, PolicyOSRole.VIEWER)
+    foreign = headers("positions-foreign", runtime_api_env["tenant_b"], PolicyOSRole.ANALYST)
+    path = f"/api/v1/runs/{run_id}/human-decision-positions"
+    with client:
+        response = client.get(path, headers=owner, params=params)
+        assert response.status_code == 200, response.text
+        readback = response.json()
+        assert readback["run_id"] == run_id
+        assert readback["framing_scope_ref"] == params["framing_scope_ref"]
+        assert readback["artifact_inventory_status"] == "complete"
+        assert readback["options"]
+        assert readback["operational_authority"] is False
+
+        refused = client.get(path, headers=downgraded, params=params)
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["code"] == "action_permission_denied"
+
+        refused = client.get(path, headers=foreign, params=params)
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["code"] == "authorization_binding_run_tenant_mismatch"
+
+        opa.mutation = _DecisionInputMutation.MISSING_GRANT
+        refused = client.get(path, headers=owner, params=params)
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["code"] == "authorization_denied"
+
+    authorized, removal = opa.evaluated_payloads
+    assert authorized["request"]["path"] == path
+    assert authorized["action"] == {"permission": "runs.review"}
+    assert authorized["resource"]["class"] == "runtime.run.human_decision_positions"
+    assert authorized["resource"]["binding_authority"] == "ownership_verified"
+    assert "runs.review" in authorized["identity"]["permissions"]
+    assert "runs.review" not in removal["identity"]["permissions"]
 
 
 @pytest.mark.parametrize("case", _DECISION_PARITY_CASES, ids=lambda case: case.name)

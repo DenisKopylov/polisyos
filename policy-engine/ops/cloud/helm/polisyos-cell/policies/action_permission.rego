@@ -208,6 +208,7 @@ action_contracts := {
 		"runtime.acquisition_route": {"tenant_collection"},
 		"runtime.case_inspection": {"tenant_collection"},
 		"runtime.evidence.context_candidate.read": {"tenant_collection"},
+		"runtime.evidence.policy_target.local_read": {"tenant_collection"},
 		"runtime.evidence.source_claim.read": {"tenant_collection"},
 		"runtime.governed_projection.confidence_ledger_risk_spend": {"tenant_collection"},
 		"runtime.governed_projection.depth_n_cycle_board": {"tenant_collection"},
@@ -215,6 +216,7 @@ action_contracts := {
 		"runtime.run.predictive_calibration": {"ownership_verified"},
 		"runtime.run.human_decision_evidence": {"ownership_verified"},
 		"runtime.run.human_decision_gate": {"ownership_verified"},
+		"runtime.run.human_decision_positions": {"ownership_verified"},
 		"runtime.run.human_decision_record": {"ownership_verified"},
 		"runtime.run.human_decision_recovery": {"ownership_verified"},
 		"runtime.run.human_decision_review_effectiveness": {"ownership_verified"},
@@ -358,6 +360,10 @@ protected_resource_paths := {
 			"^/api/v1/evidence/context-candidates/[^/]+/windows$",
 		},
 	},
+	"runtime.evidence.policy_target.local_read": {
+		"method": "GET",
+		"patterns": {"^/api/v1/evidence/context-candidates/[^/]+/policy-target$"},
+	},
 	"runtime.evidence.source_claim.read": {
 		"method": "GET",
 		"patterns": {
@@ -412,6 +418,21 @@ protected_resource_paths := {
 	"runtime.registered_sql.withdrawal": {
 		"method": "POST",
 		"patterns": {"^/api/v1/control/registered-sql/withdrawals$"},
+	},
+	"runtime.run.human_decision": {
+		"method": "POST",
+		"patterns": {
+			"^/api/v1/runs/[^/]+/human-decision-positions$",
+			"^/api/v1/runs/[^/]+/human-decisions$",
+		},
+	},
+	"runtime.run.human_decision_positions": {
+		"method": "GET",
+		"patterns": {"^/api/v1/runs/[^/]+/human-decision-positions$"},
+	},
+	"runtime.run.human_decision_record": {
+		"method": "GET",
+		"patterns": {"^/api/v1/runs/[^/]+/human-decisions$"},
 	},
 	"runtime.run.human_decision_recovery": {
 		"method": "POST",

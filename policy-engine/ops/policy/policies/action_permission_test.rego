@@ -194,6 +194,21 @@ protected_owned_action_examples := {
 		"path": "/api/v1/control/jobs/job-a",
 		"source": "canonical_role_permissions",
 	},
+	"runtime.run.human_decision": {
+		"method": "POST",
+		"path": "/api/v1/runs/run-a/human-decisions",
+		"source": "canonical_role_permissions",
+	},
+	"runtime.run.human_decision_positions": {
+		"method": "GET",
+		"path": "/api/v1/runs/run-a/human-decision-positions",
+		"source": "canonical_role_permissions",
+	},
+	"runtime.run.human_decision_record": {
+		"method": "GET",
+		"path": "/api/v1/runs/run-a/human-decisions",
+		"source": "canonical_role_permissions",
+	},
 	"runtime.run.human_decision_recovery": {
 		"method": "POST",
 		"path": "/api/v1/runs/run-a/human-decisions/recovery",
@@ -321,6 +336,37 @@ test_context_window_read_requires_review_and_exact_read_path if {
 	not decision.allow with input as runtime_action_input_at(reader, "POST", path, source)
 	not decision.allow with input as runtime_action_input_at(reader, "GET", concat("", [path, "/extra"]), source)
 	not decision.allow with input as runtime_action_input_at(reader, "GET", concat("", [path, "-extra"]), source)
+}
+
+test_human_decision_reads_and_writes_keep_their_exact_route_and_owned_run if {
+	positions := "/api/v1/runs/run-a/human-decision-positions"
+	record := "/api/v1/runs/run-a/human-decisions"
+	source := "canonical_role_permissions"
+	read := "runs.review"
+	write := "runs.human_decisions.create"
+	reader := runtime_action_input(read, "runtime.run.human_decision_positions", "ownership_verified", "tenant-a", [read])
+	record_reader := runtime_action_input(read, "runtime.run.human_decision_record", "ownership_verified", "tenant-a", [read])
+	writer := runtime_action_input(write, "runtime.run.human_decision", "ownership_verified", "tenant-a", [write])
+	viewer := runtime_action_input(read, "runtime.run.human_decision_positions", "ownership_verified", "tenant-a", ["runs.view"])
+	foreign := runtime_action_input(read, "runtime.run.human_decision_positions", "ownership_verified", "tenant-b", [read])
+	wrong_resource := runtime_action_input(read, "runtime.run.human_decision_gate", "ownership_verified", "tenant-a", [read])
+
+	decision.allow with input as runtime_action_input_at(reader, "GET", positions, source)
+	decision.allow with input as runtime_action_input_at(record_reader, "GET", record, source)
+	decision.allow with input as runtime_action_input_at(writer, "POST", positions, source)
+	decision.allow with input as runtime_action_input_at(writer, "POST", record, source)
+	not decision.allow with input as runtime_action_input_at(reader, "GET", record, source)
+	not decision.allow with input as runtime_action_input_at(record_reader, "GET", positions, source)
+	not decision.allow with input as runtime_action_input_at(writer, "GET", positions, source)
+	not decision.allow with input as runtime_action_input_at(reader, "POST", positions, source)
+	not decision.allow with input as runtime_action_input_at(viewer, "GET", positions, source)
+	not decision.allow with input as runtime_action_input_at(foreign, "GET", positions, source)
+	not decision.allow with input as runtime_action_input_at(wrong_resource, "GET", positions, source)
+	not decision.allow with input as runtime_action_input_at(reader, "GET", concat("/", [positions, "extra"]), source)
+
+	unbound := object.remove(runtime_action_input_at(reader, "GET", positions, source), ["action"])
+	decision.action_request with input as unbound
+	not decision.allow with input as unbound
 }
 
 test_local_policy_target_read_requires_review_and_exact_read_path if {

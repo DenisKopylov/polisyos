@@ -35,7 +35,11 @@ from polisyos.ir.model_layer.canon import (
 )
 
 if TYPE_CHECKING:
-    from polisyos.ir.migrations.base import ResolvedSchemaAdmission
+    from polisyos.ir.migrations.base import (
+        IRRegistrySnapshot,
+        IRRepresentationRegistration,
+        ResolvedSchemaAdmission,
+    )
 
 from ._lineage import InputRefLike  # noqa: TC001  # noqa: TC001
 from .contracts import (
@@ -865,6 +869,48 @@ class _OwnedArtifactProfileMismatchError(CanonViolation):
     """The frozen owner read has a different codec than the requested source."""
 
 
+def _preflight_owner_registrations[OwnerSourceT, OwnerConsumerT](
+    snapshot: IRRegistrySnapshot,
+    declaration: ArtifactOwnerDeclaration[OwnerSourceT, OwnerConsumerT],
+    profile: CanonInfo,
+    *,
+    schema_name: str,
+    schema_version: str,
+) -> tuple[IRRepresentationRegistration, ...]:
+    """Select permitted representations on the same snapshot before reading any payload."""
+    from polisyos.ir.migrations.base import find_owned_representation
+
+    try:
+        found = find_owned_representation(
+            snapshot,
+            declaration.registry_key,
+            owner_ref=declaration.contract_id,
+            schema_name=schema_name,
+            schema_version=schema_version,
+        )
+    except Exception as exc:
+        raise CanonViolation("ir_owned_artifact_registry_invalid") from exc
+    if found is None:
+        raise CanonViolation("ir_owned_artifact_representation_unregistered")
+    if found.snapshot_revision != snapshot.revision or not found.candidates:
+        raise CanonViolation("ir_owned_artifact_registry_invalid")
+    candidates = tuple(
+        registration
+        for registration in found.candidates
+        if _owner_registration_matches(declaration, registration)
+    )
+    if not candidates:
+        raise CanonViolation("ir_owned_artifact_owner_contract_mismatch")
+    accepted = tuple(
+        registration
+        for registration in candidates
+        if _checked_owner_profile(declaration, profile, registration)
+    )
+    if not accepted:
+        raise CanonViolation("ir_owned_artifact_profile_refused")
+    return accepted
+
+
 def _get_owned_json_artifact_with_bytes[OwnerSourceT, OwnerConsumerT](
     store: _ProfiledJSONReader,
     artifact_id: ArtifactSelector,
@@ -878,7 +924,6 @@ def _get_owned_json_artifact_with_bytes[OwnerSourceT, OwnerConsumerT](
         raise CanonViolation("ir_owned_artifact_media_type_unsupported")
 
     from polisyos.ir.migrations.base import (
-        find_owned_representation,
         get_ir_owner_registry_snapshot,
         resolve_owned_representation,
     )
@@ -898,34 +943,9 @@ def _get_owned_json_artifact_with_bytes[OwnerSourceT, OwnerConsumerT](
         kind, media_type, schema_name, schema_version = _manifest_owner_identity(raw_manifest)
         if kind != declaration.kind or media_type != declaration.media_type:
             raise CanonViolation("ir_owned_artifact_manifest_identity_mismatch")
-        try:
-            found = find_owned_representation(
-                snapshot,
-                declaration.registry_key,
-                owner_ref=declaration.contract_id,
-                schema_name=schema_name,
-                schema_version=schema_version,
-            )
-        except Exception as exc:
-            raise CanonViolation("ir_owned_artifact_registry_invalid") from exc
-        if found is None:
-            raise CanonViolation("ir_owned_artifact_representation_unregistered")
-        if found.snapshot_revision != snapshot.revision or not found.candidates:
-            raise CanonViolation("ir_owned_artifact_registry_invalid")
-        candidates = tuple(
-            registration
-            for registration in found.candidates
-            if _owner_registration_matches(declaration, registration)
+        accepted = _preflight_owner_registrations(
+            snapshot, declaration, profile, schema_name=schema_name, schema_version=schema_version
         )
-        if not candidates:
-            raise CanonViolation("ir_owned_artifact_owner_contract_mismatch")
-        accepted = tuple(
-            registration
-            for registration in candidates
-            if _checked_owner_profile(declaration, profile, registration)
-        )
-        if not accepted:
-            raise CanonViolation("ir_owned_artifact_profile_refused")
         if expected_profile is not None and profile != expected_profile:
             raise _OwnedArtifactProfileMismatchError("ir_owned_artifact_source_profile_mismatch")
         try:

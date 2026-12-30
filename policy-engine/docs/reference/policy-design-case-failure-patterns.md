@@ -1223,3 +1223,17 @@ the same branch selection on the original run and at resume. Exercise a
 valid unselected branch, a selected branch with all inputs and the same
 branch after removal of a required artifact. Resume after two real saves
 and verify the final result and the number of producer effects.
+
+### P05/P29/P37 · A current binding and an observed event answer different questions
+
+**Diagnostic.** Could an ordinary process see the exact current source, code and
+objects while lacking a record of their creation? Conversely, could a retained
+event survive replacement of a bound value? Test both cases at the consumer.
+
+**Repair.** Retain the current provider, importer and selected object in a
+source-only read. Reopen the source and compare mutable members when the read
+is used. Bind the evidence basis into the identity. An appointed execution must
+also reconcile its actual initializer event. Remove that event with all values
+unchanged and require refusal. In a plain process verify a clean current read
+and refusal of protected use. Change one importer, one nested value or the
+provider module, then check the same reader again.

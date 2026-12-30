@@ -414,6 +414,22 @@ def _extract_design_problem_request(prompt: str) -> tuple[str, dict[str, object]
 
 def _payload_for_prompt(prompt: str, *, system_prompt: str = "") -> dict[str, object]:
     """Prefer the declared agent to any example, earlier prompt or data context."""
+    multipass_review = re.findall(
+        r"^You are a \*\*(Policy Side-Effects Reviewer|Policy Constraint Auditor)\*\*\.$",
+        system_prompt,
+        flags=re.MULTILINE,
+    )
+    if (
+        len(multipass_review) == 1
+        and prompt.strip()
+        == "Review the draft and return strict JSON with findings. Do not include markdown."
+    ):
+        return {
+            "_simulated_response_kind": "drafter_multipass_review",
+            "findings": [],
+            "confidence_adjustment": 0.0,
+        }
+
     role = re.search(r"^You are the \*\*([^*\n]+)\*\*", system_prompt, flags=re.MULTILINE)
     agent = role[1] if role else None
     if agent == "Drafter Agent":
@@ -431,8 +447,12 @@ def _payload_for_prompt(prompt: str, *, system_prompt: str = "") -> dict[str, ob
     )
     if review or agent == "Critic Agent":
         payload = _critic_payload()
-        if review and review[1] is not None:
-            payload["ir_ref"] = review[1]
+        if review:
+            if review[1] is not None:
+                payload["ir_ref"] = review[1]
+            problem_frame_ref = _problem_frame_ref_before_review(prompt, review.start())
+            if problem_frame_ref is not None:
+                payload["problem_frame_ref"] = problem_frame_ref
         return payload
     if "DRAFT TO FORMALIZE:" in prompt:
         return _trinity_payload(prompt)
@@ -821,6 +841,28 @@ def _critic_payload() -> dict[str, object]:
 def _extract_json_field(text: str, field_name: str) -> str | None:
     match = re.search(rf'"{re.escape(field_name)}"\s*:\s*"([^"]+)"', text)
     return match.group(1) if match else None
+
+
+def _problem_frame_ref_before_review(prompt: str, review_start: int) -> str | None:
+    """Return a frame id only from the exact JSON block paired with this review."""
+    prefix = prompt[:review_start]
+    headers = tuple(re.finditer(r"^PROBLEM FRAME:[ \t]*$", prefix, flags=re.MULTILINE))
+    if len(headers) != 1:
+        return None
+
+    start = headers[0].end()
+    while start < review_start and prompt[start].isspace():
+        start += 1
+    try:
+        frame_payload, end = json.JSONDecoder().raw_decode(prompt, start)
+    except (json.JSONDecodeError, ValueError):
+        return None
+    if end > review_start or prompt[end:review_start].strip():
+        return None
+    if not isinstance(frame_payload, dict):
+        return None
+    frame_id = frame_payload.get("frame_id")
+    return frame_id if isinstance(frame_id, str) and frame_id.strip() else None
 
 
 __all__ = ["SimulatedGatewayLLMClient"]

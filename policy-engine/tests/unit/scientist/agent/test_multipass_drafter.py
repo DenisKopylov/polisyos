@@ -465,6 +465,69 @@ def test_all_four_passes_execute() -> None:
     assert "Updated narrative after consolidation" in result.narrative
 
 
+def test_simulated_gateway_emits_only_exact_multipass_review_payloads() -> None:
+    from polisyos.scientist.agent.prompts import get_self_critique_prompt
+    from polisyos.scientist.orchestration.llm.simulated_gateway import _payload_for_prompt
+
+    user_message = "Review the draft and return strict JSON with findings. Do not include markdown."
+    for pass_type, role in (
+        ("side_effects", "Policy Side-Effects Reviewer"),
+        ("constraint_verify", "Policy Constraint Auditor"),
+    ):
+        system_prompt = get_self_critique_prompt(
+            pass_type=pass_type,
+            problem_frame_summary="A bounded policy candidate.",
+            draft_so_far="One candidate action.",
+            constraints_list="A stated budget ceiling.",
+            previous_pass_findings="None.",
+        )
+        payload = _payload_for_prompt(user_message, system_prompt=system_prompt)
+
+        assert f"You are a **{role}**." in system_prompt
+        assert payload == {
+            "_simulated_response_kind": "drafter_multipass_review",
+            "findings": [],
+            "confidence_adjustment": 0.0,
+        }
+
+        changed_user = _payload_for_prompt(
+            user_message + " Check every issue.", system_prompt=system_prompt
+        )
+        changed_role = _payload_for_prompt(
+            user_message,
+            system_prompt=system_prompt.replace(f"You are a **{role}**.", f"You are **{role}**."),
+        )
+        assert changed_user["_simulated_response_kind"] == "generic"
+        assert changed_role["_simulated_response_kind"] == "generic"
+
+
+def test_simulated_multipass_reviews_reach_the_drafter_consumer() -> None:
+    from polisyos.scientist.orchestration.llm.simulated_gateway import SimulatedGatewayLLMClient
+
+    client = SimulatedGatewayLLMClient(model="simulated-multipass")
+    agent = MultiPassLLMDrafter(
+        MockDrafterAgent(),
+        config=MultiPassConfig(
+            max_passes=3,
+            early_exit_confidence=1.0,
+            max_extra_llm_calls=2,
+            constitution_enabled=False,
+            code_verification_enabled=False,
+            rag_enabled=False,
+            enable_memory_logging=False,
+        ),
+        llm_client=client,
+    )
+
+    draft = run(agent.draft_policy(_problem_frame()))
+
+    assert [call["response_kind"] for call in client.calls] == [
+        "drafter_multipass_review",
+        "drafter_multipass_review",
+    ]
+    assert draft.unresolved_checks == []
+
+
 def test_unmanaged_drafter_pass_keeps_timeout_retry() -> None:
     llm = SequenceLLM(['{"findings":[],"confidence_adjustment":0.0}'], fail_calls={1})
     agent = MultiPassLLMDrafter(

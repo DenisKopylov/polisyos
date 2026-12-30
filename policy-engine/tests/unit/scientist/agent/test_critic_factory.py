@@ -167,7 +167,7 @@ async def _bundle_with_declared_goal():
         ({"issues": [None]}, "NEEDS_REVISION"),
         ({"ir_ref": "sha256:" + "a" * 64}, "NEEDS_REVISION"),
         ({"problem_frame_ref": "foreign"}, "NEEDS_REVISION"),
-        ({}, "APPROVE"),
+        ({"ir_ref": None}, "NEEDS_REVISION"),
     ],
 )
 async def test_critic_cannot_upgrade_or_misbind_a_model_review(response, expected):
@@ -175,7 +175,16 @@ async def test_critic_cannot_upgrade_or_misbind_a_model_review(response, expecte
 
     bundle = await _bundle_with_declared_goal()
     frame = create_mock_problem_frame()
-    client = JSONLLM({"verdict": "APPROVE", "issues": [], "alignment_score": 0.97, **response})
+    client = JSONLLM(
+        {
+            "verdict": "APPROVE",
+            "issues": [],
+            "alignment_score": 0.97,
+            "ir_ref": content_hash(bundle.model_dump_json(indent=2)),
+            "problem_frame_ref": frame.frame_id,
+            **response,
+        }
+    )
     report = await LLMCriticAgent(client).critique(bundle, frame)
     assert report.verdict == expected
     assert report.report_id.strip()
@@ -183,6 +192,86 @@ async def test_critic_cannot_upgrade_or_misbind_a_model_review(response, expecte
         assert report.metadata["degraded_reason"] == "llm_parse_failed"
     assert report.problem_frame_ref == frame.frame_id
     assert report.ir_ref == content_hash(bundle.model_dump_json(indent=2))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("include_ir_ref", "include_problem_frame_ref", "expected_path"),
+    [
+        (True, True, "model_generated"),
+        (True, False, "degraded_mock_fallback"),
+        (False, True, "degraded_mock_fallback"),
+        (False, False, "degraded_mock_fallback"),
+    ],
+)
+async def test_critic_requires_both_explicit_subject_bindings(
+    include_ir_ref: bool,
+    include_problem_frame_ref: bool,
+    expected_path: str,
+) -> None:
+    from polisyos.core.canon import content_hash
+    from polisyos.scientist.agent.workers import (
+        _critique_to_payload,
+        critique_from_payload,
+    )
+
+    bundle = await _bundle_with_declared_goal()
+    frame = create_mock_problem_frame()
+    expected_ir_ref = content_hash(bundle.model_dump_json(indent=2))
+    payload: dict[str, object] = {
+        "verdict": "APPROVE",
+        "issues": [],
+        "alignment_score": 0.97,
+    }
+    if include_ir_ref:
+        payload["ir_ref"] = expected_ir_ref
+    if include_problem_frame_ref:
+        payload["problem_frame_ref"] = frame.frame_id
+
+    report = await LLMCriticAgent(JSONLLM(payload)).critique(bundle, frame)
+
+    assert report.metadata["generator_path"] == expected_path
+    assert report.ir_ref == expected_ir_ref
+    assert report.problem_frame_ref == frame.frame_id
+    if expected_path == "model_generated":
+        assert report.verdict == "APPROVE"
+        restored = critique_from_payload(_critique_to_payload(report))
+        assert restored.verdict == report.verdict
+        assert restored.ir_ref == expected_ir_ref
+        assert restored.problem_frame_ref == frame.frame_id
+    else:
+        assert report.verdict == "NEEDS_REVISION"
+        assert report.metadata["error"] == "critique_subject_mismatch"
+
+
+@pytest.mark.asyncio
+async def test_simulated_critic_binds_the_exact_review_subject() -> None:
+    from polisyos.core.canon import content_hash
+    from polisyos.scientist.orchestration.llm.simulated_gateway import (
+        SimulatedGatewayLLMClient,
+        _payload_for_prompt,
+    )
+
+    bundle = await _bundle_with_declared_goal()
+    frame = create_mock_problem_frame(frame_id="pf_simulated_exact_subject")
+    client = SimulatedGatewayLLMClient(
+        model="simulated-qwen", supported_model_ids=["simulated-qwen"]
+    )
+    report = await LLMCriticAgent(client, model_name="simulated-qwen").critique(bundle, frame)
+
+    assert client.calls[-1]["response_kind"] == "critic"
+    assert report.metadata["generator_path"] == "model_generated"
+    assert report.verdict == "APPROVE"
+    assert report.ir_ref == content_hash(bundle.model_dump_json(indent=2))
+    assert report.problem_frame_ref == frame.frame_id
+
+    unbound = _payload_for_prompt(
+        "TRINITY BUNDLE TO REVIEW (copy ir_ref exactly: sha256:"
+        + "a" * 64
+        + "):\n{}\n\nREVIEW DEPTH: standard"
+    )
+    assert unbound["ir_ref"] == "sha256:" + "a" * 64
+    assert "problem_frame_ref" not in unbound
 
 
 @pytest.mark.asyncio

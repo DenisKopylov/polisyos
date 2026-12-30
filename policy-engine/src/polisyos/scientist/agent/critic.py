@@ -500,8 +500,12 @@ Provide your critique as a JSON object.
         content = response.content if hasattr(response, "content") else str(response)
         try:
             data = extract_llm_json_object(content)
-            if data.get("ir_ref", ir_ref) != ir_ref or (
-                data.get("problem_frame_ref", problem_frame.frame_id) != problem_frame.frame_id
+            # A review must name both inputs it actually examined. Defaulting
+            # missing refs to this request would turn an unbound response into
+            # an apparently bound approval.
+            if (
+                data.get("ir_ref") != ir_ref
+                or data.get("problem_frame_ref") != problem_frame.frame_id
             ):
                 raise ValueError("critique_subject_mismatch")
             report_id = data.get("report_id", str(uuid.uuid4()))

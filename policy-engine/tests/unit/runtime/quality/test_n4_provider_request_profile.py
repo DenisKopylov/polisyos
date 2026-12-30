@@ -12,8 +12,10 @@ from pathlib import Path
 import pytest
 
 from polisyos.pdc import gy_content_hash
+from polisyos.runtime.quality import design_generation
 from polisyos.runtime.quality._n4_usage_capture import capture_call_usage
 from polisyos.runtime.quality.design_generation import (
+    DesignGenerationOrganRun,
     N4CandidateScenarioProposalRun,
     generate_design_candidate_scenario_proposal_under_a,
 )
@@ -83,10 +85,27 @@ async def _run(gateway, problem, model):
 
 
 def test_explicit_profile_uses_real_n4_call_owners_and_preserves_deciding_exchange_bytes(tmp_path):
-    recording, problem, profile = _inputs(tmp_path)
+    from tests._helpers.controlled_candidate_profile import (
+        _controlled_procurement_recording,
+        synthetic_controlled_candidate_provider_profile,
+    )
+
+    recording = load_served_wdi_generation_recording()
+    problem = _declared_fiscal_tax_problem(_current_compiler_problem(recording))
+    controlled = _controlled_procurement_recording(
+        recording,
+        outcome_variable=problem.outcome_of_interest.target_variable,
+        new_scope_review=True,
+    )
+    profile = synthetic_controlled_candidate_provider_profile(
+        recording,
+        controlled,
+        problem=problem,
+        evidence_root=tmp_path / "exchanges",
+    )
     original = copy.deepcopy(recording)
     with ControlledCandidateGateway() as gateway:
-        gateway.set_fixture(recording, problem=problem, provider_profile=profile)
+        gateway.set_fixture(controlled, problem=problem, provider_profile=profile)
         gateway.admit_compiled_problem(problem)
         with capture_call_usage() as captured:
             result = asyncio.run(_run(gateway, problem, profile.model_id))
@@ -101,12 +120,15 @@ def test_explicit_profile_uses_real_n4_call_owners_and_preserves_deciding_exchan
     proposal = result.proposal
     assert {"draft", "formalizer", "critic"} <= {call.role_hint for call in proposal.llm_calls}
     assert all(call.status == "success" for call in proposal.llm_calls)
+    assert tuple(call.call_index for call in proposal.llm_calls) == tuple(
+        range(len(proposal.llm_calls))
+    )
     assert len(captured.evidence) == len(proposal.llm_calls)
     assert all(row.observation.provider_usage_status == "known" for row in captured.evidence)
     assert proposal.formalizer_path == "model_generated"
+    assert problem.outcome_of_interest.target_variable == "government.balance"
     declared_levers = problem.candidate_lever_space.candidate_levers
     interventions = proposal.trinity_bundle.policy_spec.interventions
-    assert problem.outcome_of_interest.target_variable == "government.balance"
     assert len(declared_levers) == 1
     declared = declared_levers[0]
     assert declared.operator_kind == "tax_relief_rate"
@@ -135,10 +157,14 @@ def test_explicit_profile_uses_real_n4_call_owners_and_preserves_deciding_exchan
     assert tax_parameter.param_id == "tax_credit_rate"
     assert profile.source_recording_id == recording["recording_id"]
     assert profile.source_recording_content_hash == recording["recording_content_hash"]
+    assert controlled["derived_from_recording_id"] == recording["recording_id"]
+    assert controlled["derived_from_content_hash"] == recording["recording_content_hash"]
+    assert profile.controlled_recording_content_hash == controlled["recording_content_hash"]
     assert profile.controlled_recording_content_hash != recording["recording_content_hash"]
     assert recording == original
     receipts = sorted(profile.evidence_root.glob("*/receipt.json"))
     assert len(receipts) == len(proposal.llm_calls)
+    bound_reviews = []
     for path in receipts:
         receipt = json.loads(path.read_text())
         request = gzip.decompress(path.with_name("request.json.gz").read_bytes())
@@ -152,6 +178,154 @@ def test_explicit_profile_uses_real_n4_call_owners_and_preserves_deciding_exchan
             receipt["profile"]["cost_scope"]
             == "current_configured_model_estimate_not_historical_billing"
         )
+        if receipt["producer_context"]["stage"] == "critic":
+            request_payload = json.loads(request)
+            completion = json.loads(response)
+            critic_user = next(
+                message["content"]
+                for message in request_payload["messages"]
+                if message["role"] == "user"
+            )
+            frame_text, separator, bundle_text = critic_user.partition(
+                "\nTRINITY BUNDLE TO REVIEW (copy ir_ref exactly: "
+            )
+            declared_ref, bundle_start, bundle_text = bundle_text.partition("):\n")
+            bundle_text, bundle_end, _details = bundle_text.partition("\n\nREVIEW DEPTH: ")
+            assert separator and bundle_start and bundle_end
+            assert declared_ref == proposal.critique.ir_ref
+            frame_payload = json.loads(frame_text.removeprefix("\nPROBLEM FRAME:\n"))
+            critic_report = json.loads(completion["choices"][0]["message"]["content"])
+            assert critic_report["report_id"] == "synthetic_population_scope_review"
+            assert critic_report["ir_ref"] == declared_ref
+            assert critic_report["problem_frame_ref"] == frame_payload["frame_id"]
+            assert critic_report["problem_frame_ref"] == proposal.critique.problem_frame_ref
+            bound_reviews.append(critic_report)
+    assert bound_reviews
+
+    proposal_payload = proposal.model_dump(mode="json")
+    revalidated = design_generation.N4CandidateProposalSource.model_validate(proposal_payload)
+    assert tuple(call.call_index for call in revalidated.llm_calls) == tuple(
+        range(len(revalidated.llm_calls))
+    )
+    impossible_succession = copy.deepcopy(proposal_payload)
+    impossible_succession["llm_calls"][0]["role_hint"] = "critic"
+    with pytest.raises(ValueError, match="n4_candidate_proposal_role_manifest_incomplete"):
+        design_generation.N4CandidateProposalSource.model_validate(impossible_succession)
+    duplicate_call_index = copy.deepcopy(proposal_payload)
+    duplicate_call_index["llm_calls"][1]["call_index"] = duplicate_call_index["llm_calls"][0][
+        "call_index"
+    ]
+    with pytest.raises(ValueError, match="n4_candidate_proposal_role_manifest_incomplete"):
+        design_generation.N4CandidateProposalSource.model_validate(duplicate_call_index)
+
+
+@pytest.mark.parametrize("incomplete", ["missing_draft_role", "missing_formalizer_role"])
+def test_n4_freezes_complete_required_roles_before_critic(tmp_path, monkeypatch, incomplete):
+    from types import SimpleNamespace
+
+    original_factory = design_generation.create_drafter_agent
+    original_formalizer_factory = design_generation.LLMFormalizerAgent
+
+    def create_incomplete_drafter(*args, **kwargs):
+        recording_client = args[0]
+        drafter = original_factory(*args, **kwargs)
+        draft_policy = drafter.draft_policy
+
+        async def draft_with_incomplete_state(*draft_args, **draft_kwargs):
+            draft = await draft_policy(*draft_args, **draft_kwargs)
+            if incomplete == "missing_draft_role":
+                recording_client.calls[:] = [
+                    call.model_copy(update={"role_hint": "unclassified_draft"})
+                    if call.role_hint == "draft"
+                    else call
+                    for call in recording_client.calls
+                ]
+            return draft
+
+        return SimpleNamespace(draft_policy=draft_with_incomplete_state)
+
+    if incomplete == "missing_draft_role":
+        monkeypatch.setattr(design_generation, "create_drafter_agent", create_incomplete_drafter)
+    else:
+
+        def create_incomplete_formalizer(client, *args, **kwargs):
+            formalizer = original_formalizer_factory(client, *args, **kwargs)
+            formalize = formalizer.formalize
+
+            async def formalize_without_manifest_role(*formalizer_args, **formalizer_kwargs):
+                bundle = await formalize(*formalizer_args, **formalizer_kwargs)
+                client.calls[:] = [
+                    call.model_copy(update={"role_hint": "unclassified_formalizer"})
+                    if call.role_hint == "formalizer"
+                    else call
+                    for call in client.calls
+                ]
+                return bundle
+
+            formalizer.formalize = formalize_without_manifest_role
+            return formalizer
+
+        monkeypatch.setattr(design_generation, "LLMFormalizerAgent", create_incomplete_formalizer)
+    recording, problem, profile = _inputs(tmp_path)
+    with ControlledCandidateGateway() as gateway:
+        gateway.set_fixture(recording, problem=problem, provider_profile=profile)
+        gateway.admit_compiled_problem(problem)
+        result = asyncio.run(_run(gateway, problem, profile.model_id))
+
+    assert isinstance(result, DesignGenerationOrganRun)
+    assert result.result.status == "generation_unavailable"
+    assert result.result.degraded_artifacts[0].reason == "precritic_role_manifest_incomplete"
+    assert (
+        result.result.degraded_artifacts[0].details["missing_roles"]
+        == {
+            "missing_draft_role": ["draft"],
+            "missing_formalizer_role": ["formalizer"],
+        }[incomplete]
+    )
+    assert all(call.role_hint != "critic" for call in result.result.llm_calls)
+    assert any(call.role_hint == "formalizer" for call in result.result.llm_calls) is (
+        incomplete == "missing_draft_role"
+    )
+
+
+@pytest.mark.parametrize(
+    ("roles", "critic_started", "expected_key", "expected_value"),
+    [
+        (
+            ("draft", "formalizer", "critic"),
+            False,
+            "critic_calls_before_precritic_gate",
+            [2],
+        ),
+        (
+            ("draft", "formalizer", "critic", "drafter_multipass"),
+            True,
+            "roles_after_critic_started",
+            ["critic", "drafter_multipass"],
+        ),
+    ],
+)
+def test_n4_role_manifest_rejects_early_critic_and_noncritic_suffix(
+    roles, critic_started, expected_key, expected_value
+):
+    calls = tuple(
+        design_generation.LLMGenerationCall(
+            call_index=index,
+            role_hint=role,
+            status="success",
+            model_id="unit-model",
+            prompt_hash=f"sha256:{index:064x}",
+        )
+        for index, role in enumerate(roles)
+    )
+
+    failure = design_generation._n4_role_manifest_failure(
+        calls,
+        critic_started=critic_started,
+    )
+
+    assert failure is not None
+    assert failure[expected_key] == expected_value
 
 
 @pytest.mark.parametrize("retries", [0, 2])

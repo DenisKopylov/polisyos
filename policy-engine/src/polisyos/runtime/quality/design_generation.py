@@ -169,6 +169,7 @@ NOT_CERTIFICATE_KINDS: tuple[str, ...] = (
 )
 _REAL_GENERATOR_PATH = "model_generated"
 _DEGRADED_GENERATOR_PATH = "degraded_mock_fallback"
+_N4_REQUIRED_PRECRITIC_ROLE_HINTS = frozenset({"draft", "formalizer"})
 _SEARCH_SURROGATE_OWNERS = (
     "polisyos.foundry.methods.catalog.causal.ncm_engine.NCMEngineMethod",
     "polisyos.foundry.methods.catalog.causal.gcm_fit.HybridSCMFit",
@@ -290,6 +291,9 @@ class N4CandidateProposalSource(_StrictModel):
             raise ValueError("n4_candidate_proposal_model_preflight_not_supported")
         if len(self.llm_calls) < 3:
             raise ValueError("n4_candidate_proposal_organ_call_provenance_incomplete")
+        role_failure = _n4_role_manifest_failure(self.llm_calls, critic_started=True)
+        if role_failure is not None:
+            raise ValueError("n4_candidate_proposal_role_manifest_incomplete")
         if self.critique.metadata.get("generator_path") != self.critic_path:
             raise ValueError("n4_candidate_proposal_critic_path_mismatch")
         return self
@@ -3030,6 +3034,22 @@ async def _generate_design_candidate_bundle_under_a(
             )
         }
     )
+    role_failure = _n4_role_manifest_failure(recording_client.calls, critic_started=False)
+    if role_failure is not None:
+        return _terminal_result(
+            design_problem_ref=design_problem_ref,
+            model_id=model_id,
+            preflight=preflight,
+            status="generation_unavailable",
+            reason="precritic_role_manifest_incomplete",
+            organ="critic",
+            min_diverse_candidates=min_diverse_candidates,
+            llm_calls=tuple(recording_client.calls),
+            lever_space_prompt_slice=lever_space_prompt_slice,
+            effective_runtime_config=effective_runtime_config,
+            details=role_failure,
+        ).as_organ_run(draft=draft, trinity_bundle=bundle)
+
     if formalizer_path != _REAL_GENERATOR_PATH:
         return formalizer_unavailable(
             "formalizer_path_unrecorded"
@@ -6451,6 +6471,46 @@ def _draft_generator_path(
     if not getattr(draft, "interventions", None):
         return "degraded_mock_fallback"
     return "model_generated"
+
+
+def _n4_role_manifest_failure(
+    calls: Sequence[LLMGenerationCall],
+    *,
+    critic_started: bool,
+) -> dict[str, Any] | None:
+    """Require completed core roles before critique and keep the suffix critic-only."""
+    call_index_mismatches = [
+        {"recorded_position": position, "call_index": call.call_index}
+        for position, call in enumerate(calls)
+        if call.call_index != position
+    ]
+    if call_index_mismatches:
+        return {"call_index_positions_mismatch": call_index_mismatches}
+    first_critic_index = next(
+        (index for index, call in enumerate(calls) if call.role_hint == "critic"),
+        None,
+    )
+    if critic_started and first_critic_index is None:
+        return {"missing_roles": ["critic"]}
+    if not critic_started and first_critic_index is not None:
+        return {"critic_calls_before_precritic_gate": [calls[first_critic_index].call_index]}
+    boundary = first_critic_index if critic_started else len(calls)
+    precritic_calls = calls[:boundary]
+    successful_roles = {
+        call.role_hint for call in precritic_calls if call.status == "success" and call.role_hint
+    }
+    missing_roles = sorted(_N4_REQUIRED_PRECRITIC_ROLE_HINTS - successful_roles)
+    if missing_roles:
+        return {"missing_roles": missing_roles}
+    if critic_started:
+        critic_calls = calls[first_critic_index:]
+        if not any(
+            call.role_hint == "critic" and call.status == "success" for call in critic_calls
+        ):
+            return {"missing_roles": ["successful_critic"]}
+        if any(call.role_hint != "critic" for call in critic_calls):
+            return {"roles_after_critic_started": [call.role_hint for call in critic_calls]}
+    return None
 
 
 def _candidate_diversity_key(

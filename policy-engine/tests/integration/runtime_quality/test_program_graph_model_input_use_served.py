@@ -1982,12 +1982,24 @@ def _run_activated_held_out_stock_scenario(
                 )
             if expected_methodology_ref is not None:
                 assert checkpoint.result_ref is not None
-                result_content = reader.get(
+                result_url = (
                     "/api/v1/artifacts/"
                     f"{selected_result_ref.artifact_id}/content"
-                    f"?manifest_profile_sha256={selected_result_ref.manifest_profile_sha256}",
-                    headers={**read_headers(), "Accept": "application/octet-stream"},
+                    f"?manifest_profile_sha256={selected_result_ref.manifest_profile_sha256}"
                 )
+                raw_headers = {**read_headers(), "Accept": "application/octet-stream"}
+                # Structural capacity is evaluated before the owner can read the subject.
+                # Exercise both refusals on the same selected bytes. Each lexical element
+                # must consume at least one byte, so the manifest bounds the second probe.
+                result_size = fresh.get_manifest(selected_result_ref).byte_size
+                with monkeypatch.context() as capacity:
+                    capacity.setenv("POLISYOS_RUNTIME_RAW_JSON_MAX_ELEMENTS", "1")
+                    limited = reader.get(result_url, headers=raw_headers)
+                    assert limited.status_code == 413, limited.text
+                    assert limited.json()["code"] == "artifact_raw_structure_capacity_exceeded"
+                    assert limited.json()["extensions"]["observed_payload_bytes"] == result_size
+                    capacity.setenv("POLISYOS_RUNTIME_RAW_JSON_MAX_ELEMENTS", str(result_size))
+                    result_content = reader.get(result_url, headers=raw_headers)
                 assert result_content.status_code == 403, result_content.text
                 assert result_content.json()["code"] == "artifact_tenant_unscoped"
             reader_control = reader.app.state.runtime_container.control_service

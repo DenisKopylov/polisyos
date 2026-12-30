@@ -1251,7 +1251,7 @@ class RunHierarchicalPolicySearchNode:
                 f"artifacts_index.{ARTIFACT_POLICY_FRONTIER_REPORT_REF}",
             ),
         ).state
-        new_state.params["policy_candidate_schema"] = champion
+        new_state.params["policy_candidate_schema"] = _candidate_state_payload(champion)
         new_state.params["policy_search_result"] = {
             **_journal_search_result(
                 search_result,
@@ -1600,7 +1600,7 @@ def _evaluate_candidate_payload(
     if capture_stress_execution:
         candidate_state.inputs.pop(INPUT_PARAMETER_OVERRIDE_BUNDLE_REF, None)
         candidate_state.params.pop("lex_policy_bundle_input", None)
-    candidate_state.params["policy_candidate_schema"] = candidate
+    candidate_state.params["policy_candidate_schema"] = _candidate_state_payload(candidate)
     from polisyos.scientist.policy_design.schema import persist_policy_candidate_schema
 
     snapshot_ref = candidate_state.inputs.get(INPUT_DATA_SNAPSHOT_REF)
@@ -2173,6 +2173,15 @@ def _candidate_rank_basis(record: _CandidateEvaluationRecord) -> tuple[Any, ...]
         observation.verifier_revision,
         observation.verifier_code_digest,
     )
+
+
+def _candidate_state_payload(candidate: PolicyCandidateSchema) -> dict[str, Any]:
+    """Keep the same full Python-mode mapping that the executor canonicalizes.
+
+    The state journal owns a JSON-value slot. Retain nulls and original key
+    types here so selector replay can distinguish absence and refuse bad keys.
+    """
+    return candidate.model_dump(mode="python")
 
 
 def _coerce_policy_candidate(payload: Any) -> PolicyCandidateSchema | None:

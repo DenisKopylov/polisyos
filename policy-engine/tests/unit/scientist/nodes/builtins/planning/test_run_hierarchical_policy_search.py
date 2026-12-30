@@ -52,11 +52,11 @@ from polisyos.scientist.methods.search.contracts import (
     ParetoViewProjection,
 )
 from polisyos.scientist.methods.search.objective import (
+    GDPGrowthObjective,
     MethodMetricObservation,
     MethodMetricPredicateEvidence,
     ObjectiveScoreStatus,
     SelectedMethodMetricArtifactRef,
-    _assess_default_search_objective,
 )
 from polisyos.scientist.methods.search.strategies.transfer import (
     RunFingerprint,
@@ -1425,15 +1425,10 @@ def test_hierarchical_candidate_ranking_refuses_legacy_scalar_without_goal_obser
     unavailable = PolicyCandidateSchema.from_trinity_bundle(
         _bundle(), candidate_id="unavailable_candidate"
     )
-    source = {
-        "gdp_change": 0.0,
-        "budget_deficit": 0.0,
-        "budget_deficit_objective_usable": True,
-        "budget_deficit_objective_value": 0.0,
-        "metric_units": {"gdp_change": "usd", "budget_deficit": "usd"},
-    }
-    assessment_result = _assess_default_search_objective(source, expected_unit="usd")
+    source = {"gdp_change": 0.0, "metric_units": {"gdp_change": "percentage-points"}}
+    assessment_result = GDPGrowthObjective(expected_unit="percentage-points").evaluate(source)
     assert assessment_result.score_status is ObjectiveScoreStatus.AVAILABLE
+    assert assessment_result.score_assessment is not None
     assessment = assessment_result.score_assessment
     available_iteration = SimpleNamespace(
         score_status=ObjectiveScoreStatus.AVAILABLE,
@@ -1479,9 +1474,9 @@ def test_hierarchical_candidate_ranking_refuses_legacy_scalar_without_goal_obser
     ]
     assert records[0].objective_value == 0.0
     assert records[1].objective_value is None
-    # The available scalar is a default search score for fiscal metrics, while
-    # this candidate declares employment_rate. Without a source-bound observation
-    # for that actual goal, the original candidate must remain selected.
+    # The measured GDP scalar does not establish this candidate's declared
+    # employment objective. Without that source-bound observation, the original
+    # candidate must remain selected.
     assert _select_champion_candidate(search_result) is None
 
     # A correctly computed scalar cannot carry a policy that is missing the

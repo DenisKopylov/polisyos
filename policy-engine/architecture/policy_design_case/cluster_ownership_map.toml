@@ -350,6 +350,7 @@ paths = [
   "src/polisyos/core/observability",
   "src/polisyos/core/pipeline",
   "src/polisyos/core/registry",
+  "src/polisyos/core/resources",
   "src/polisyos/core/resilience",
   "src/polisyos/core/run",
   "src/polisyos/core/security",

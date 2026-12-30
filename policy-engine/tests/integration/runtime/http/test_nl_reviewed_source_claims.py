@@ -15,13 +15,16 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 
+from polisyos.core import registry, run
 from polisyos.core.artifacts import (
     ArtifactRef,
+    ArtifactWriteOptions,
     Ed25519Signer,
     Ed25519Verifier,
     FileSystemCAS,
     load_core_json_artifact,
 )
+from polisyos.core.canon import to_canonical_bytes
 from polisyos.core.contracts import DataSnapshotRef
 from polisyos.core.security import (
     AccessScope,
@@ -64,8 +67,16 @@ from polisyos.runtime.http.services.adapters.core_run import (
     load_completed_control_job_core_run_source,
 )
 from polisyos.runtime.http.services.control_plane_store import ControlJobRecord
-from polisyos.runtime.http.services.reviewed_source_claims import ReviewedFactualMeasureRunSelection
-from polisyos.runtime.http.services.source_retirement import SourceRetirementService
+from polisyos.runtime.http.services.reviewed_source_claims import (
+    ReviewedFactualMeasureRunSelection,
+    attach_reviewed_factual_measure,
+    require_current_reviewed_source_rights,
+    require_reviewed_factual_measure,
+)
+from polisyos.runtime.http.services.source_retirement import (
+    SourceDeliveryRefusedError,
+    SourceRetirementService,
+)
 from polisyos.runtime.quality.design_problem import DesignProblem
 from polisyos.runtime.quality.problem_framing import (
     ProblemFramingRepository,
@@ -116,19 +127,29 @@ _POPULATION = "registered households"
 
 
 def _library(
-    root: Path, scope: AccessScope
+    root: Path,
+    scope: AccessScope,
+    *,
+    revision: int = 1,
+    raw_bytes: bytes = _CSV,
+    previous: tuple[SourceClaimReadProfile, Ed25519PrivateKey] | None = None,
 ) -> tuple[SourceClaimReadProfile, SourceUseRevocation, Ed25519PrivateKey]:
     now = datetime.now(UTC)
     holder = SourceHolder(issuer_id="municipal-census", tenant_id="municipal", cell_id="census")
-    holder_key = Ed25519PrivateKey.generate()
-    review_key = Ed25519PrivateKey.generate()
-    verifier = Ed25519Verifier()
-    verifier.add_trusted_key(review_key.public_key(), identity=_REVIEWER)
-    rights = SourceRightsJournal(
-        root / "rights.sqlite", holder_keys={holder: holder_key.public_key().public_bytes_raw()}
-    )
     assert scope.cell_id is not None
-    library = FileSystemCAS(root / "claim-library").for_tenant(scope.tenant_id, scope.cell_id)
+    if previous is None:
+        holder_key = Ed25519PrivateKey.generate()
+        verifier = Ed25519Verifier()
+        rights = SourceRightsJournal(
+            root / "rights.sqlite", holder_keys={holder: holder_key.public_key().public_bytes_raw()}
+        )
+        library = FileSystemCAS(root / "claim-library").for_tenant(scope.tenant_id, scope.cell_id)
+    else:
+        prior, holder_key = previous
+        verifier, rights, library = prior.verifier, prior.rights, prior.store
+    review_key = Ed25519PrivateKey.generate()
+    verifier.add_trusted_key(review_key.public_key(), identity=_REVIEWER)
+    row = raw_bytes.decode().splitlines()[1]
     capture = persist_http_document(
         cas=library,
         fact_log_root=root / "capture",
@@ -140,7 +161,7 @@ def _library(
             publisher=holder.issuer_id,
         ),
         mime="text/csv",
-        raw_bytes=_CSV,
+        raw_bytes=raw_bytes,
         transport=DocumentTransport(
             requested_url=_SOURCE,
             final_url=_SOURCE,
@@ -148,17 +169,17 @@ def _library(
             status_code=200,
             content_type="text/csv",
             retrieved_at=now,
-            byte_size=len(_CSV),
+            byte_size=len(raw_bytes),
             max_bytes=1024,
         ),
-        attempt="fictional-census",
+        attempt=f"fictional-census-{revision}",
     )
     document = capture.representation
     assert document.normalized_ref is not None
     normalized = load_core_json_artifact(library, document.normalized_ref)["text"]
-    start = normalized.index(_ROW)
+    start = normalized.index(row)
     source_use = SourceUseRequest(
-        grant_id="census-revision-1",
+        grant_id=f"census-revision-{revision}",
         source_id=document.doc_source_id,
         source_sha256=document_representation_sha256(capture.representation_ref),
         purpose=_PURPOSE,
@@ -195,7 +216,7 @@ def _library(
         valid_until=now + timedelta(hours=1),
     )
     # The independent review reads the registered source's actual selected row.
-    _, numerator, denominator = _CSV.decode().splitlines()[1].split(",")
+    _, numerator, denominator = row.split(",")
     measure = FactualMeasure(
         measure="meter coverage",
         population=_POPULATION,
@@ -214,16 +235,16 @@ def _library(
         SourceClaimCandidate(
             claim_id="census-coverage",
             run_id="census-reading",
-            revision=1,
+            revision=revision,
             assertion=measure,
             representation_ref=capture.representation_ref,
             source_request=source_use,
             span=DocumentSpan(
-                quote=_ROW,
+                quote=row,
                 locator=FragmentLocator(
                     anchor_kind=AnchorKind.PARAGRAPH,
                     offset_start=start,
-                    offset_end=start + len(_ROW),
+                    offset_end=start + len(row),
                 ),
             ),
         ),
@@ -368,7 +389,11 @@ def _frames(
 
 
 def _headers(
-    signing_key: Ed25519PrivateKey, cell: str, *, subject: str = _SUBJECT
+    signing_key: Ed25519PrivateKey,
+    cell: str,
+    *,
+    subject: str = _SUBJECT,
+    role: str = "polisyos_analyst",
 ) -> dict[str, str]:
     now = datetime.now(UTC)
     bearer = jwt.encode(
@@ -378,7 +403,7 @@ def _headers(
             "sub": subject,
             "tenant_id": _TENANT,
             "cell_id": cell,
-            "realm_access": {"roles": ["polisyos_analyst"]},
+            "realm_access": {"roles": [role]},
             "amr": ["otp"],
             "iat": now - timedelta(seconds=1),
             "exp": now + timedelta(minutes=10),
@@ -451,7 +476,8 @@ def test_ordinary_framed_candidate_binds_only_its_current_reviewed_input(
     source_file = tmp_path / "source.csv"
     altered_file = tmp_path / "altered.csv"
     source_file.write_bytes(_CSV)
-    altered_file.write_bytes(_CSV.replace(b",38,200", b",39,200"))
+    updated_bytes = _CSV.replace(b",38,200", b",39,200")
+    altered_file.write_bytes(updated_bytes)
     cas = tmp_path / "cas"
     runtime_store = FileSystemCAS(cas).for_tenant(_TENANT, cell.cell_id)
     with tenant_scope(None, tenant_id=_TENANT, cell_id=cell.cell_id):
@@ -500,6 +526,7 @@ def test_ordinary_framed_candidate_binds_only_its_current_reviewed_input(
             expected_subject = owner["subject_ref"]
             provider_calls.append(request)
         assert _ROW.encode() not in raw_request
+        assert b"registered_households,39,200" not in raw_request
         assert str(ledger_ref.artifact_id).encode() not in raw_request
         assert str(selected_claim.candidate_ref.artifact_id).encode() not in raw_request
         return recorded_completion(
@@ -546,6 +573,7 @@ def test_ordinary_framed_candidate_binds_only_its_current_reviewed_input(
                 model_id=str(recording["model_id"]),
                 questions=(_QUESTION,),
                 preselected_frame=True,
+                include_consolidation=True,
             )
 
             def launch_request(
@@ -586,6 +614,7 @@ def test_ordinary_framed_candidate_binds_only_its_current_reviewed_input(
 
             def completed(job: ControlJobRecord) -> list[ArtifactRef]:
                 assert job.state == "completed", job.error_message or job.progress
+                assert job.progress.get("candidate_proposal_ref") is not None, job.progress
                 assert job.progress["n9_status"] == "not_run"
                 assert job.run_id is not None
                 with tenant_scope(None, tenant_id=_TENANT, cell_id=cell.cell_id):
@@ -601,8 +630,47 @@ def test_ordinary_framed_candidate_binds_only_its_current_reviewed_input(
                 assert any(
                     ref.kind == "runtime.quality.n4_candidate_proposal"
                     for ref in terminal.manifest.outputs
-                )
+                ), job.progress.get("limitation_code")
                 return terminal.manifest.inputs
+
+            def reviewed_inputs(inputs: list[ArtifactRef]) -> list[ArtifactRef]:
+                return [
+                    ref for ref in inputs if ref.kind == "runtime.reviewed_factual_measure_input"
+                ]
+
+            def read_claim_receipt(
+                job: ControlJobRecord, claim: SourceClaimReadSelection, snapshot: DataSnapshotRef
+            ) -> tuple[ArtifactRef, dict[str, Any]]:
+                inputs = completed(job)
+                assert claim.historical_ledger_ref not in inputs
+                (ref,) = reviewed_inputs(inputs)
+                assert ref.manifest_profile_sha256
+                with tenant_scope(None, tenant_id=_TENANT, cell_id=cell.cell_id):
+                    receipt = load_core_json_artifact(runtime_store, ref)
+                    binding = profile.rights.source_binding_for_ref(ref)
+                assert binding is not None
+                assert receipt["grant_event_sha256"] == binding.grant_event_sha256
+                assert receipt["authority_purpose"] == "candidate_research_input"
+                assert receipt["ledger_ref"] == claim.historical_ledger_ref.model_dump(mode="json")
+                assert receipt["review_ref"] == claim.review_ref.model_dump(mode="json")
+                assert receipt["data_snapshot_ref"] == snapshot.model_dump(mode="json")
+                assert receipt["tenant_id"] == _TENANT and receipt["cell_id"] == cell.cell_id
+                assert (
+                    receipt["actor_subject"] == _SUBJECT and receipt["as_of"] == _DATE.isoformat()
+                )
+                assert receipt["actor_issuer_sha256"] == exact_issuer
+                assert receipt["job_id"] == job.job_id and receipt["run_id"] == job.run_id
+                assert "numerator" not in receipt and "denominator" not in receipt
+                return ref, receipt
+
+            def read_receipt(
+                ref: ArtifactRef, subject: str = _SUBJECT, *, role: str = "polisyos_admin"
+            ) -> Any:
+                return client.get(
+                    f"/api/v1/artifacts/{ref.artifact_id}/content",
+                    headers=_headers(signing_key, cell.cell_id, subject=subject, role=role),
+                    params={"manifest_profile_sha256": ref.manifest_profile_sha256},
+                )
 
             def refused_without_input(job: ControlJobRecord) -> None:
                 assert job.state == "failed" and job.run_id is not None, job.progress
@@ -616,23 +684,57 @@ def test_ordinary_framed_candidate_binds_only_its_current_reviewed_input(
                         for line in trace.read_bytes().splitlines()
                     ]
                     assert all(ledger_ref not in record.refs.inputs for record in records)
+                    assert not reviewed_inputs(
+                        [ref for record in records for ref in record.refs.inputs]
+                    )
 
             positive = launch("covered", provided)
-            assert completed(positive).count(ledger_ref) == 1
+            local_ref, receipt = read_claim_receipt(positive, selected_claim, provided)
+            assert receipt["raw_sha256"] == "sha256:" + sha256(_CSV).hexdigest()
+            assert read_receipt(local_ref, role="polisyos_analyst").status_code == 403
+            preview = read_receipt(local_ref)
+            # The generic content route requires closeout authority. The
+            # scoped source reader below serves the current descriptive result.
+            assert preview.status_code == 409, preview.text
+            assert preview.json()["code"] == "authority_surface_admission_blocked"
+            assert _ROW not in preview.text
+            assert read_receipt(local_ref, "other-analyst").status_code in (403, 404)
+            with monkeypatch.context() as missing_owner:
+                missing_owner.setattr(app.state, "source_retirement", None)
+                assert read_receipt(local_ref).status_code == 403
+            with tenant_scope(None, tenant_id=_TENANT, cell_id=cell.cell_id):
+                manifest = runtime_store.get_manifest(local_ref)
+                unbound_ref = runtime_store.put_json(
+                    {**receipt, "measure_sha256": "sha256:" + "0" * 64},
+                    ArtifactWriteOptions(
+                        kind=manifest.kind,
+                        media_type=manifest.media_type,
+                        schema=manifest.artifact_schema,
+                        producer=manifest.producer,
+                        inputs=manifest.inputs,
+                        tenant_context=manifest.tenant_context,
+                        governance=manifest.governance,
+                    ),
+                    return_selected_profile=True,
+                )
+            assert read_receipt(unbound_ref).status_code == 403
             assert positive.run_id is not None
             assert_local_nl_fixture_run(
                 tmp_path,
                 str(positive.run_id),
                 positive.job_id,
                 preselected_frame=True,
+                include_consolidation=True,
             )
             assert len(provider_calls) == 1
             reader = f"/api/v1/evidence/source-claims/{selected_claim.claim_id}"
+            observed = client.get(reader, headers=_headers(signing_key, cell.cell_id)).json()[
+                "scoped_result"
+            ]
+            assert observed["numerator"] == 38
             assert (
-                client.get(reader, headers=_headers(signing_key, cell.cell_id)).json()[
-                    "scoped_result"
-                ]["numerator"]
-                == 38
+                receipt["measure_sha256"]
+                == "sha256:" + sha256(to_canonical_bytes(observed)).hexdigest()
             )
             denied = client.get(
                 reader, headers=_headers(signing_key, cell.cell_id, subject="other-analyst")
@@ -641,7 +743,9 @@ def test_ordinary_framed_candidate_binds_only_its_current_reviewed_input(
             for subject in (_SUBJECT, "other-analyst"):
                 generic = client.get(
                     f"/api/v1/artifacts/{ledger_ref.artifact_id}/content",
-                    headers=_headers(signing_key, cell.cell_id, subject=subject),
+                    headers=_headers(
+                        signing_key, cell.cell_id, subject=subject, role="polisyos_admin"
+                    ),
                     params={"manifest_profile_sha256": ledger_ref.manifest_profile_sha256},
                 )
                 assert generic.status_code in (403, 404)
@@ -663,9 +767,12 @@ def test_ordinary_framed_candidate_binds_only_its_current_reviewed_input(
             assert len(provider_calls) == 1
             raw_refusal = launch("different_bytes", same_profile_different_bytes)
             refused_without_input(raw_refusal)
-            assert "reviewed factual input is unavailable" in (raw_refusal.error_message or "")
+            assert "reviewed_factual_measure_source_identity_changed" in (
+                raw_refusal.error_message or ""
+            )
+            assert len(provider_calls) == 1
+            assert not reviewed_inputs(completed(launch("unselected", provided)))
             assert len(provider_calls) == 2
-            assert ledger_ref not in completed(launch("unselected", provided))
 
             profile.rights.revoke(
                 SignedSourceUseRevocation(
@@ -677,6 +784,52 @@ def test_ordinary_framed_candidate_binds_only_its_current_reviewed_input(
             refused_without_input(expired)
             response = client.get(reader, headers=_headers(signing_key, cell.cell_id))
             assert response.status_code == 200 and response.json()["scoped_result"] is None
+            assert read_receipt(local_ref).status_code == 403
+            assert len(provider_calls) == 2
+
+            with tenant_scope(None, tenant_id=_TENANT, cell_id=cell.cell_id):
+                updated, _, _ = _library(
+                    tmp_path,
+                    actor,
+                    revision=2,
+                    raw_bytes=updated_bytes,
+                    previous=(profile, holder_key),
+                )
+            current_claim = updated.selections[0]
+            updated = replace(
+                updated,
+                run_selections=(
+                    ReviewedFactualMeasureRunSelection(
+                        frames["covered"], same_profile_different_bytes, exact_issuer, current_claim
+                    ),
+                ),
+            )
+            # Model an explicit deployment selection of the independently reviewed revision.
+            service._reviewed_source_claims = updated
+            app.state.runtime_source_claim_read_profile = updated
+            prior_selection = launch("covered", provided)
+            refused_without_input(prior_selection)
+            assert len(provider_calls) == 2
+            current_ref, current_receipt = read_claim_receipt(
+                launch("covered", same_profile_different_bytes),
+                current_claim,
+                same_profile_different_bytes,
+            )
+            current = client.get(reader, headers=_headers(signing_key, cell.cell_id)).json()[
+                "scoped_result"
+            ]
+            assert current["numerator"] == 39
+            current_preview = read_receipt(current_ref)
+            assert current_preview.status_code == 409, current_preview.text
+            assert current_preview.json()["code"] == "authority_surface_admission_blocked"
+            assert current_receipt["raw_sha256"] == "sha256:" + sha256(updated_bytes).hexdigest()
+            assert (
+                current_receipt["measure_sha256"]
+                == "sha256:" + sha256(to_canonical_bytes(current)).hexdigest()
+            )
+            assert read_receipt(local_ref).status_code == 403
+            assert current_receipt["grant_event_sha256"] != receipt["grant_event_sha256"]
+            assert len(provider_calls) == 3
         assert gateway.compiler_request_bodies() == ()
 
 
@@ -722,3 +875,136 @@ def test_verified_factual_input_requires_current_review_and_exact_observation(
         ):
             with pytest.raises(SourceAccessRefusal), open_measure(target, appointments):
                 pytest.fail("An unverified factual scope entered the run.")
+
+
+def test_reviewed_fabric_input_reopens_from_scoped_core_manifest(tmp_path: Path) -> None:
+    """Verify the receipt and current grant independently of provider availability."""
+    cell = "reviewed-input-test"
+    actor = AccessScope(
+        tenant_id=_TENANT,
+        cell_id=cell,
+        principal_type="user",
+        user_sub=_SUBJECT,
+        roles=frozenset({PolicyOSRole.ANALYST}),
+        max_pii_tier=PIIAccessLevel.NONE,
+        mfa_verified=True,
+    )
+    source = tmp_path / "source.csv"
+    source.write_bytes(_CSV)
+    other_source = tmp_path / "changed.csv"
+    other_source.write_bytes(_CSV.replace(b",38,200", b",39,200"))
+    recording = next(
+        row
+        for row in n4_contract._load_recordings(REPO_ROOT)
+        if row.get("design_problem_id") == _RECORDING_ID
+    )
+    job_id = "reviewed-input-job"
+    run_id = "reviewed-input-run"
+    core_id = "reviewed-input-core"
+    core_path = tmp_path / "core"
+    cas = FileSystemCAS(tmp_path / "cas")
+    with tenant_scope(None, tenant_id=_TENANT, cell_id=cell):
+        profile, revocation, holder_key = _library(tmp_path, actor)
+        owner = SourceRetirementService(
+            cas=cas,
+            rights=profile.rights,
+            served_scopes=frozenset({(_TENANT, cell)}),
+            use_purpose=_PURPOSE,
+            use_audience=_AUDIENCE,
+        )
+        store = cas.for_tenant(_TENANT, cell)
+        snapshot = _snapshot(cas.root, source, store)
+        other_snapshot = _snapshot(cas.root, other_source, store)
+        frame = _frames(store, cell, _current_compiler_problem(recording))["covered"]
+        claim = profile.selections[0]
+        selected = ReviewedFactualMeasureRunSelection(
+            frame, snapshot, "sha256:" + sha256(_ISSUER.encode()).hexdigest(), claim
+        )
+        require_reviewed_factual_measure(
+            profile, selected, owner=owner, scope=actor, question=_QUESTION
+        )
+        with pytest.raises(SourceAccessRefusal, match="source_identity_changed"):
+            require_reviewed_factual_measure(
+                profile,
+                replace(selected, data_snapshot_ref=other_snapshot),
+                owner=owner,
+                scope=actor,
+                question=_QUESTION,
+            )
+        with pytest.raises(SourceAccessRefusal, match="run_scope_changed"):
+            require_current_reviewed_source_rights(
+                profile, selected, owner=owner, scope=replace(actor, user_sub="other")
+            )
+        problem = ProblemFramingRepository(store).resolve_for_n4(
+            frame,
+            question=_QUESTION,
+            tenant_id=_TENANT,
+            cell_id=cell,
+            actor_subject=_SUBJECT,
+            job_id=job_id,
+            run_id=run_id,
+        )
+        bundle = registry.build_default_registry_bundle(store, return_selected_profile=True)
+        core = run.RunContext.start(
+            store,
+            bundle.bundle_ref,
+            run_dir=core_path,
+            run_id=core_id,
+            tenant_id=_TENANT,
+            cell_id=cell,
+            access_scope=actor,
+        )
+        core.update_manifest(control_job_id=job_id, execution_profile="dev")
+        for _ in range(2):
+            attach_reviewed_factual_measure(
+                profile,
+                selected,
+                owner=owner,
+                scope=actor,
+                problem=problem,
+                control_run_id=run_id,
+                job_id=job_id,
+                core=core,
+            )
+        manifest_ref = core.finalize()
+        cold_store = FileSystemCAS(cas.root).for_tenant(_TENANT, cell)
+        terminal = run.read_terminal_run(cold_store, core_path, run_id=core_id, access_scope=actor)
+        assert terminal.run_ref == manifest_ref
+        assert claim.historical_ledger_ref not in terminal.run_manifest.inputs
+        (receipt_ref,) = terminal.run_manifest.inputs
+        with owner.hold_current_delivery(receipt_ref, scope=actor):
+            receipt = load_core_json_artifact(cold_store, receipt_ref)
+        assert receipt_ref.kind == "runtime.reviewed_factual_measure_input"
+        assert receipt["authority_purpose"] == "candidate_research_input"
+        assert receipt["data_snapshot_ref"] == snapshot.model_dump(mode="json")
+        assert receipt["raw_sha256"] == "sha256:" + sha256(_CSV).hexdigest()
+        binding = profile.rights.source_binding_for_ref(receipt_ref)
+        assert binding is not None and receipt["grant_event_sha256"] == binding.grant_event_sha256
+        assert claim.review_ref and claim.historical_ledger_ref and claim.target
+        with hold_reviewed_factual_measure_projection(
+            profile.store,
+            claim.candidate_ref,
+            review_ref=claim.review_ref,
+            ledger_ref=claim.historical_ledger_ref,
+            rights=profile.rights,
+            scope=actor,
+            verifier=profile.verifier,
+            appointments=profile.appointments,
+            target=claim.target,
+        ) as (_, measure):
+            assert (measure.numerator, measure.denominator) == (38, 200)
+            expected = to_canonical_bytes(measure.model_dump(mode="json"))
+            assert receipt["measure_sha256"] == "sha256:" + sha256(expected).hexdigest()
+        profile.rights.revoke(
+            SignedSourceUseRevocation(
+                revocation=revocation,
+                signature=holder_key.sign(revocation.signature_payload()).hex(),
+            )
+        )
+        with pytest.raises(SourceAccessRefusal):
+            require_current_reviewed_source_rights(profile, selected, owner=owner, scope=actor)
+        with (
+            pytest.raises(SourceDeliveryRefusedError),
+            owner.hold_current_deliveries((snapshot, receipt_ref), scope=actor, effect="derive"),
+        ):
+            pytest.fail("A revoked input remained available to the terminal publisher.")

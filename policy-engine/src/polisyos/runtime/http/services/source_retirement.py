@@ -40,12 +40,16 @@ if TYPE_CHECKING:
 
 
 _SOURCE_EGRESS_STATE = "source_delivery"
-_CONTRACTED_SOURCE_COMPONENTS = frozenset({"fabric.private_source", "fabric.holder_compute"})
+REVIEWED_SOURCE_BINDING_COMPONENT = "runtime.http.reviewed_source_claims"
+REVIEWED_SOURCE_BINDING_KIND = "runtime.reviewed_factual_measure_input"
+_CONTRACTED_SOURCE_COMPONENTS = frozenset(
+    {"fabric.private_source", "fabric.holder_compute", REVIEWED_SOURCE_BINDING_COMPONENT}
+)
 _RequiredEffect = Literal["read", "model", "derive", "release"]
 
 
 def _source_owned(manifest: ArtifactManifest) -> bool:
-    return (
+    return manifest.kind == REVIEWED_SOURCE_BINDING_KIND or (
         manifest.producer is not None
         and manifest.producer.component in _CONTRACTED_SOURCE_COMPONENTS
     )
@@ -550,8 +554,9 @@ def prepare_source_delivery(
 
     service = getattr(request.app.state, "source_retirement", None)
     scope = get_access_scope(request)
+    reviewed_binding = selected_ref.kind == REVIEWED_SOURCE_BINDING_KIND
     if scope is None:
-        if service is None and not recheck_recipient:
+        if service is None and not recheck_recipient and not reviewed_binding:
             return None
         scope = require_access_scope(request)
     if service is not None and type(service) is not SourceRetirementService:
@@ -560,6 +565,10 @@ def prepare_source_delivery(
         )
     if service is not None and not service.covers(scope):
         service = None
+    if reviewed_binding and service is None:
+        raise forbidden(
+            "The artifact's source policy is unavailable", code="artifact_source_delivery_refused"
+        )
     context = resolve_runtime_api_context(request)
     receipts: tuple[tuple[str, str], ...] = ()
     roots: tuple[ArtifactRef, ...] = ()

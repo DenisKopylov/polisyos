@@ -18,6 +18,7 @@ from polisyos.runtime.http.services.adapters.core_run import (
     load_completed_control_job_core_run_source,
 )
 from polisyos.scientist.evidence.source_quality import build_source_quality_report
+from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 from tests._helpers.control_worker import dispatch_one_control_job, stop_embedded_control_worker
 from tests._helpers.controlled_candidate_profile import (
     ControlledCandidateGateway,
@@ -78,7 +79,11 @@ def test_served_snapshot_reopens_collection_without_implying_new_retrieval(
     with ControlledCandidateGateway() as gateway:
         for name, value in gateway.environment().items():
             monkeypatch.setenv(name, value)
-        env = build_runtime_api_env(tmp_path, include_test_client=True)
+        env = build_runtime_api_env(
+            tmp_path,
+            include_test_client=True,
+            app_kwargs={"catalog_source_selection": build_isolated_candidate_catalog(tmp_path)},
+        )
         try:
             client = env["client"]
             app = env["app"]
@@ -168,6 +173,7 @@ def test_served_snapshot_reopens_collection_without_implying_new_retrieval(
                 tmp_path,
                 model_id=model_id,
                 questions=(question,),
+                include_consolidation=True,
             )
             from polisyos.runtime.http.services.control import generation_cycle
 
@@ -229,7 +235,13 @@ def test_served_snapshot_reopens_collection_without_implying_new_retrieval(
                     f"job_error={job.error_message!r}, errors={terminal_errors!r}"
                 )
             assert job.run_id is not None
-            assert_local_nl_fixture_run(tmp_path, str(job.run_id), job.job_id)
+            assert job.progress.get("candidate_proposal_ref") is not None, (
+                job.progress.get("n4_status"),
+                job.progress.get("limitation_code"),
+            )
+            assert_local_nl_fixture_run(
+                tmp_path, str(job.run_id), job.job_id, include_consolidation=True
+            )
 
             served_job = client.get(f"/api/v1/control/jobs/{job_id}")
             assert served_job.status_code == 200, served_job.text

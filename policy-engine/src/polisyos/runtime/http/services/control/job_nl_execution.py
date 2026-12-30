@@ -428,6 +428,9 @@ class ControlNLJobExecutionMixin:
             )
             if "execution_owner_binding" in current.job.progress:
                 raise ControlJobLeaseLostError("methodjob_provider_generation_owner_already_bound")
+            selected = self._selected_nl_reviewed_factual_measure(context)
+            if selected is not None:
+                self._verify_nl_reviewed_factual_measure(context, selected, dispatch_only=True)
 
         raw_source = context.payload.get("data_source")
         data_source = (
@@ -654,16 +657,22 @@ class ControlNLJobExecutionMixin:
             ) from exc
         return profile, selection
 
-    def _attach_nl_reviewed_factual_measure(
+    def _verify_nl_reviewed_factual_measure(
         self,
         context: _ControlNLJobContext,
         selected: tuple[SourceClaimReadProfile, ReviewedFactualMeasureRunSelection],
-        proposal: N4CandidateProposalExecution,
-    ) -> None:
-        """Recheck the selected input immediately before publishing the native candidate."""
+        proposal: N4CandidateProposalExecution | None = None,
+        *,
+        dispatch_only: bool = False,
+    ) -> ArtifactRef | None:
+        """Verify reviewed evidence for admission, dispatch or candidate attachment."""
+        from polisyos.core.artifacts import ArtifactOwnershipError
+        from polisyos.fabric import SourceAccessRefusal
         from polisyos.runtime.http.services.adapters.core_run import derive_control_job_core_run_id
         from polisyos.runtime.http.services.reviewed_source_claims import (
             attach_reviewed_factual_measure,
+            require_current_reviewed_source_rights,
+            require_reviewed_factual_measure,
         )
 
         from .nl_pipeline import NaturalLanguagePipelineRefusalError
@@ -685,22 +694,45 @@ class ControlNLJobExecutionMixin:
             )
         owner, scope = configured
         profile, selection = selected
-        self._control_store.verify_llm_producer_admission(expected=context.admission)
         try:
-            attach_reviewed_factual_measure(
-                profile,
-                selection,
-                owner=owner,
-                scope=scope,
-                problem=proposal.design_problem,
-                control_run_id=job.run_id,
-                job_id=job.job_id,
-                core=core,
-            )
+            if dispatch_only:
+                require_current_reviewed_source_rights(profile, selection, owner=owner, scope=scope)
+            elif proposal is None:
+                require_reviewed_factual_measure(
+                    profile,
+                    selection,
+                    owner=owner,
+                    scope=scope,
+                    question=str(context.payload.get("request") or ""),
+                )
+            else:
+                self._control_store.verify_llm_producer_admission(expected=context.admission)
+                if self._selected_nl_reviewed_factual_measure(context) != selected:
+                    raise SourceAccessRefusal("reviewed_factual_measure_selection_changed")
+                return attach_reviewed_factual_measure(
+                    profile,
+                    selection,
+                    owner=owner,
+                    scope=scope,
+                    problem=proposal.design_problem,
+                    control_run_id=job.run_id,
+                    job_id=job.job_id,
+                    core=core,
+                )
+        except ArtifactOwnershipError as exc:
+            raise NaturalLanguagePipelineRefusalError(
+                "nl_source_use_refused", "The reviewed factual input owner is unavailable."
+            ) from exc
+        except SourceAccessRefusal as exc:
+            raise NaturalLanguagePipelineRefusalError(
+                "nl_source_use_refused",
+                f"The reviewed factual input is unavailable ({exc.reason}).",
+            ) from exc
         except (OSError, ValueError) as exc:
             raise NaturalLanguagePipelineRefusalError(
                 "nl_source_use_refused", "The reviewed factual input is unavailable."
             ) from exc
+        return None
 
     def _reopen_capacity_source(
         self,
@@ -1235,6 +1267,8 @@ class ControlNLJobExecutionMixin:
         try:
             with self._guard_nl_source_use(context, for_model=True):
                 pass
+            if reviewed_factual_measure is not None:
+                self._verify_nl_reviewed_factual_measure(context, reviewed_factual_measure)
             if resume is None:
                 self._run_local_paid_methodjob_before_generation(context)
         finally:
@@ -1313,23 +1347,34 @@ class ControlNLJobExecutionMixin:
                         "Could not attach candidate failure diagnostic: %s", diagnostic_error
                     )
             raise
-        if reviewed_factual_measure is not None and isinstance(
-            compiled, N4CandidateProposalExecution
-        ):
+        reviewed_input_ref = None
+        if reviewed_factual_measure is not None:
             from polisyos.runtime.quality.design_generation import DesignGenerationOrganRun
 
-            # The ordinary source fence below uses the same journal. Acquire the
-            # reviewed input fence before that transaction, even for unbound public data.
+            from .nl_pipeline import NaturalLanguagePipelineRefusalError
+
+            if not isinstance(compiled, N4CandidateProposalExecution):
+                raise NaturalLanguagePipelineRefusalError(
+                    "nl_source_use_refused",
+                    "The reviewed factual input requires an owned framed candidate.",
+                )
+            # A terminal N4 refusal keeps its error manifest and has no proposal
+            # output to which a verified input can be attached.
             if not isinstance(compiled.proposal, DesignGenerationOrganRun):
-                self._attach_nl_reviewed_factual_measure(
+                # Finish the reviewed input effect before the ordinary source
+                # fence below acquires the same journal for publication.
+                reviewed_input_ref = self._verify_nl_reviewed_factual_measure(
                     context, reviewed_factual_measure, compiled
                 )
+        dependency_refs = (
+            capacity_candidate.dependency_refs if capacity_candidate is not None else ()
+        )
+        if reviewed_input_ref is not None:
+            dependency_refs = (*dependency_refs, reviewed_input_ref)
         with self._guard_nl_source_use(
             context,
             for_model=False,
-            selected_dependency_refs=capacity_candidate.dependency_refs
-            if capacity_candidate is not None
-            else (),
+            selected_dependency_refs=dependency_refs,
         ):
             if isinstance(compiled, ProgramCompositionReviewExecution):
                 self._complete_nl_program_review(context, compiled)
@@ -2131,6 +2176,9 @@ class ControlNLJobExecutionMixin:
             )
             with self._guard_nl_source_use(context, for_model=True):
                 pass
+            selected = self._selected_nl_reviewed_factual_measure(context)
+            if selected is not None:
+                self._verify_nl_reviewed_factual_measure(context, selected, dispatch_only=True)
 
         def persist_producer_intent(source: _ControlJobProducerIntent) -> ArtifactRef:
             actual_binding = source.begin_receipt.run_binding

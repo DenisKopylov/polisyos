@@ -24,6 +24,7 @@ from uuid import uuid4
 
 from polisyos.common.serialization import extract_llm_json_object
 from polisyos.core.artifacts import ensure_ir_artifact_store as _ensure_ir_artifact_store
+from polisyos.core.canon import content_hash
 from polisyos.core.llm.response import _recorded_usage_payload, _usage_quantity
 from polisyos.ir.artifacts import ArtifactStore
 from polisyos.pdc import gy_content_hash
@@ -69,6 +70,30 @@ SOURCE_COUNTER_USAGE_BASIS: ProviderUsageBasis = (
 FIXED_FIXTURE_USAGE_BASIS: ProviderUsageBasis = (
     "explicit_new_fixed_fixture_values_not_provider_measured"
 )
+_SYNTHETIC_SCOPE_REVIEW_ID = "synthetic_population_scope_review"
+
+
+def _synthetic_scope_review(report: dict[str, Any], request: dict[str, Any]) -> str:
+    """Issue a new synthetic scope objection to the exact requested frame and bundle."""
+    messages = request["messages"]
+    (message,) = tuple(item["content"] for item in messages if item["role"] == "user")
+    frame_text, separator, bundle_text = message.partition(
+        "\nTRINITY BUNDLE TO REVIEW (copy ir_ref exactly: "
+    )
+    declared_ref, bundle_start, bundle_text = bundle_text.partition("):\n")
+    bundle_text, bundle_end, _details = bundle_text.partition("\n\nREVIEW DEPTH: ")
+    if not (
+        separator
+        and bundle_start
+        and bundle_end
+        and frame_text.startswith("\nPROBLEM FRAME:\n")
+        and declared_ref == content_hash(bundle_text)
+    ):
+        raise ValueError("synthetic_scope_review_request_unbound")
+    frame_id = json.loads(frame_text.removeprefix("\nPROBLEM FRAME:\n"))["frame_id"]
+    if not isinstance(frame_id, str) or not frame_id:
+        raise ValueError("synthetic_scope_review_frame_unbound")
+    return json.dumps({**report, "ir_ref": declared_ref, "problem_frame_ref": frame_id})
 
 
 @dataclass(frozen=True)
@@ -186,6 +211,15 @@ class SyntheticCandidateProviderProfile:
         if encoded is None:
             raise ValueError("synthetic_provider_stage_unavailable")
         row = json.loads(encoded)
+        content = row["raw_response"]
+        if context["stage"] == "critic" and row["raw_response_hash"] != row["parent_response_hash"]:
+            report = extract_llm_json_object(content)
+            if (
+                report.get("report_id") == _SYNTHETIC_SCOPE_REVIEW_ID
+                and "ir_ref" not in report
+                and "problem_frame_ref" not in report
+            ):
+                content = _synthetic_scope_review(report, request)
         completion = {
             "id": "synthetic-n4-" + context["context_id"],
             "object": "chat.completion",
@@ -194,7 +228,7 @@ class SyntheticCandidateProviderProfile:
             "choices": [
                 {
                     "index": 0,
-                    "message": {"role": "assistant", "content": row["raw_response"]},
+                    "message": {"role": "assistant", "content": content},
                     "finish_reason": "stop",
                 }
             ],
@@ -1055,10 +1089,24 @@ def synthetic_controlled_candidate_provider_profile(
             "critic",
         ),
     )
+    from polisyos.scientist.agent.drafter_models import _ConsolidationPayload
+
     rows = []
     for stage, (_index, source, selected), parent_role in stage_rows:
         source_raw = source["raw_response"]
         selected_raw = selected["raw_response"]
+        selected_hash = selected["raw_response_hash"]
+        if stage == "drafter_consolidation":
+            # The retained draft identity belongs to the draft stage. A new
+            # consolidated reply carries only the native consolidation fields.
+            fields = _ConsolidationPayload.model_fields
+            consolidation = {
+                name: value
+                for name, value in extract_llm_json_object(selected_raw).items()
+                if name in fields
+            }
+            selected_raw = json.dumps(consolidation, sort_keys=True, separators=(",", ":"))
+            selected_hash = gy_content_hash(selected_raw)
         quantity = _usage_quantity(source.get("usage"))
         if quantity.status != "known":
             raise ValueError("synthetic_provider_explicit_usage_values_invalid")
@@ -1066,7 +1114,7 @@ def synthetic_controlled_candidate_provider_profile(
             "status": "success",
             "source_model_id": recording["model_id"],
             "raw_response": selected_raw,
-            "raw_response_hash": selected["raw_response_hash"],
+            "raw_response_hash": selected_hash,
             "usage": {
                 "prompt_tokens": quantity.prompt_tokens,
                 "completion_tokens": quantity.completion_tokens,
@@ -1321,7 +1369,7 @@ def _declare_synthetic_scope_objection(scenario_critic: dict[str, Any]) -> None:
     _replace_controlled_formalizer_payload(
         scenario_critic,
         {
-            "report_id": "synthetic_population_scope_review",
+            "report_id": _SYNTHETIC_SCOPE_REVIEW_ID,
             "verdict": "NEEDS_REVISION",
             "issues": [
                 {

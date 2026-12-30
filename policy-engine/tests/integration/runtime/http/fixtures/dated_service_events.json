@@ -1,0 +1,649 @@
+{
+  "schema_version": "policyos.test.dated_service_events.v1",
+  "scope": "synthetic_candidate_only",
+  "retained_source_sha256": "sha256:06fe0503c50d46068cf823fe9d8254e389d0a37a01bc24d9dcc19480ecdb2421",
+  "retained_builder_sha256": "sha256:6b77117b02284585fdffcdedafbd8ba31606e0ac3b9bdeead3cac466dc5e0a92",
+  "window_days": 14,
+  "readout_day": 16,
+  "cases": [
+    {
+      "case_id": "gh-education",
+      "outcome_unit": "unique applicants completing an enrolment support session within 14 days",
+      "cost_unit": "synthetic cost units",
+      "denominator": 100,
+      "target": 64,
+      "access_question": "Access for remote applicants",
+      "base_event_rows_sha256": "sha256:da8a8d0a6d884fa9df16f4ac4d038680e361015eda9f8f1de628a69de0c65a2f",
+      "base_date": {
+        "service_day": 10,
+        "recorded_day": 10,
+        "proof_status": "verified"
+      },
+      "options": [
+        {
+          "option_id": "N",
+          "cost": "0",
+          "recipient_ids": [
+            "syn-gh-education-base-001",
+            "syn-gh-education-base-002",
+            "syn-gh-education-base-003",
+            "syn-gh-education-base-004",
+            "syn-gh-education-base-005",
+            "syn-gh-education-base-006",
+            "syn-gh-education-base-007",
+            "syn-gh-education-base-008",
+            "syn-gh-education-base-009",
+            "syn-gh-education-base-010",
+            "syn-gh-education-base-011",
+            "syn-gh-education-base-012",
+            "syn-gh-education-base-013",
+            "syn-gh-education-base-014",
+            "syn-gh-education-base-015",
+            "syn-gh-education-base-016",
+            "syn-gh-education-base-017",
+            "syn-gh-education-base-018",
+            "syn-gh-education-base-019",
+            "syn-gh-education-base-020",
+            "syn-gh-education-base-021",
+            "syn-gh-education-base-022",
+            "syn-gh-education-base-023",
+            "syn-gh-education-base-024",
+            "syn-gh-education-base-025",
+            "syn-gh-education-base-026",
+            "syn-gh-education-base-027",
+            "syn-gh-education-base-028",
+            "syn-gh-education-base-029",
+            "syn-gh-education-base-030",
+            "syn-gh-education-base-031",
+            "syn-gh-education-base-032",
+            "syn-gh-education-base-033",
+            "syn-gh-education-base-034",
+            "syn-gh-education-base-035",
+            "syn-gh-education-base-036",
+            "syn-gh-education-base-037",
+            "syn-gh-education-base-038",
+            "syn-gh-education-base-039",
+            "syn-gh-education-base-040"
+          ]
+        },
+        {
+          "option_id": "A",
+          "cost": "30",
+          "recipient_ids": [
+            "syn-gh-education-base-001",
+            "syn-gh-education-base-002",
+            "syn-gh-education-base-003",
+            "syn-gh-education-base-004",
+            "syn-gh-education-base-005",
+            "syn-gh-education-base-006",
+            "syn-gh-education-base-007",
+            "syn-gh-education-base-008",
+            "syn-gh-education-base-009",
+            "syn-gh-education-base-010",
+            "syn-gh-education-base-011",
+            "syn-gh-education-base-012",
+            "syn-gh-education-base-013",
+            "syn-gh-education-base-014",
+            "syn-gh-education-base-015",
+            "syn-gh-education-base-016",
+            "syn-gh-education-base-017",
+            "syn-gh-education-base-018",
+            "syn-gh-education-base-019",
+            "syn-gh-education-base-020",
+            "syn-gh-education-base-021",
+            "syn-gh-education-base-022",
+            "syn-gh-education-base-023",
+            "syn-gh-education-base-024",
+            "syn-gh-education-base-025",
+            "syn-gh-education-base-026",
+            "syn-gh-education-base-027",
+            "syn-gh-education-base-028",
+            "syn-gh-education-base-029",
+            "syn-gh-education-base-030",
+            "syn-gh-education-base-031",
+            "syn-gh-education-base-032",
+            "syn-gh-education-base-033",
+            "syn-gh-education-base-034",
+            "syn-gh-education-base-035",
+            "syn-gh-education-base-036",
+            "syn-gh-education-base-037",
+            "syn-gh-education-base-038",
+            "syn-gh-education-base-039",
+            "syn-gh-education-base-040",
+            "syn-gh-education-shared-001",
+            "syn-gh-education-shared-002",
+            "syn-gh-education-shared-003",
+            "syn-gh-education-shared-004",
+            "syn-gh-education-shared-005",
+            "syn-gh-education-shared-006",
+            "syn-gh-education-shared-007",
+            "syn-gh-education-shared-008",
+            "syn-gh-education-shared-009",
+            "syn-gh-education-a-001",
+            "syn-gh-education-a-002",
+            "syn-gh-education-a-003",
+            "syn-gh-education-a-004",
+            "syn-gh-education-a-005",
+            "syn-gh-education-a-006",
+            "syn-gh-education-a-007",
+            "syn-gh-education-a-008"
+          ]
+        },
+        {
+          "option_id": "B",
+          "cost": "45",
+          "recipient_ids": [
+            "syn-gh-education-base-001",
+            "syn-gh-education-base-002",
+            "syn-gh-education-base-003",
+            "syn-gh-education-base-004",
+            "syn-gh-education-base-005",
+            "syn-gh-education-base-006",
+            "syn-gh-education-base-007",
+            "syn-gh-education-base-008",
+            "syn-gh-education-base-009",
+            "syn-gh-education-base-010",
+            "syn-gh-education-base-011",
+            "syn-gh-education-base-012",
+            "syn-gh-education-base-013",
+            "syn-gh-education-base-014",
+            "syn-gh-education-base-015",
+            "syn-gh-education-base-016",
+            "syn-gh-education-base-017",
+            "syn-gh-education-base-018",
+            "syn-gh-education-base-019",
+            "syn-gh-education-base-020",
+            "syn-gh-education-base-021",
+            "syn-gh-education-base-022",
+            "syn-gh-education-base-023",
+            "syn-gh-education-base-024",
+            "syn-gh-education-base-025",
+            "syn-gh-education-base-026",
+            "syn-gh-education-base-027",
+            "syn-gh-education-base-028",
+            "syn-gh-education-base-029",
+            "syn-gh-education-base-030",
+            "syn-gh-education-base-031",
+            "syn-gh-education-base-032",
+            "syn-gh-education-base-033",
+            "syn-gh-education-base-034",
+            "syn-gh-education-base-035",
+            "syn-gh-education-base-036",
+            "syn-gh-education-base-037",
+            "syn-gh-education-base-038",
+            "syn-gh-education-base-039",
+            "syn-gh-education-base-040",
+            "syn-gh-education-shared-001",
+            "syn-gh-education-shared-002",
+            "syn-gh-education-shared-003",
+            "syn-gh-education-shared-004",
+            "syn-gh-education-shared-005",
+            "syn-gh-education-shared-006",
+            "syn-gh-education-shared-007",
+            "syn-gh-education-shared-008",
+            "syn-gh-education-shared-009",
+            "syn-gh-education-b-001",
+            "syn-gh-education-b-002",
+            "syn-gh-education-b-003",
+            "syn-gh-education-b-004",
+            "syn-gh-education-b-005",
+            "syn-gh-education-b-006",
+            "syn-gh-education-b-007",
+            "syn-gh-education-b-008",
+            "syn-gh-education-b-009",
+            "syn-gh-education-b-010",
+            "syn-gh-education-b-011",
+            "syn-gh-education-b-012"
+          ]
+        },
+        {
+          "option_id": "AB",
+          "cost": "75",
+          "recipient_ids": [
+            "syn-gh-education-base-001",
+            "syn-gh-education-base-002",
+            "syn-gh-education-base-003",
+            "syn-gh-education-base-004",
+            "syn-gh-education-base-005",
+            "syn-gh-education-base-006",
+            "syn-gh-education-base-007",
+            "syn-gh-education-base-008",
+            "syn-gh-education-base-009",
+            "syn-gh-education-base-010",
+            "syn-gh-education-base-011",
+            "syn-gh-education-base-012",
+            "syn-gh-education-base-013",
+            "syn-gh-education-base-014",
+            "syn-gh-education-base-015",
+            "syn-gh-education-base-016",
+            "syn-gh-education-base-017",
+            "syn-gh-education-base-018",
+            "syn-gh-education-base-019",
+            "syn-gh-education-base-020",
+            "syn-gh-education-base-021",
+            "syn-gh-education-base-022",
+            "syn-gh-education-base-023",
+            "syn-gh-education-base-024",
+            "syn-gh-education-base-025",
+            "syn-gh-education-base-026",
+            "syn-gh-education-base-027",
+            "syn-gh-education-base-028",
+            "syn-gh-education-base-029",
+            "syn-gh-education-base-030",
+            "syn-gh-education-base-031",
+            "syn-gh-education-base-032",
+            "syn-gh-education-base-033",
+            "syn-gh-education-base-034",
+            "syn-gh-education-base-035",
+            "syn-gh-education-base-036",
+            "syn-gh-education-base-037",
+            "syn-gh-education-base-038",
+            "syn-gh-education-base-039",
+            "syn-gh-education-base-040",
+            "syn-gh-education-shared-001",
+            "syn-gh-education-shared-002",
+            "syn-gh-education-shared-003",
+            "syn-gh-education-shared-004",
+            "syn-gh-education-shared-005",
+            "syn-gh-education-shared-006",
+            "syn-gh-education-shared-007",
+            "syn-gh-education-shared-008",
+            "syn-gh-education-shared-009",
+            "syn-gh-education-a-001",
+            "syn-gh-education-a-002",
+            "syn-gh-education-a-003",
+            "syn-gh-education-a-004",
+            "syn-gh-education-a-005",
+            "syn-gh-education-a-006",
+            "syn-gh-education-a-007",
+            "syn-gh-education-a-008",
+            "syn-gh-education-b-001",
+            "syn-gh-education-b-002",
+            "syn-gh-education-b-003",
+            "syn-gh-education-b-004",
+            "syn-gh-education-b-005",
+            "syn-gh-education-b-006",
+            "syn-gh-education-b-007",
+            "syn-gh-education-b-008",
+            "syn-gh-education-b-009"
+          ]
+        }
+      ],
+      "budgets": [
+        {
+          "budget_id": "initial",
+          "budget": "75"
+        },
+        {
+          "budget_id": "revised",
+          "budget": "45"
+        }
+      ],
+      "editions": [
+        {
+          "case_edition": "u",
+          "source_variant": "date_unverified_requires_proof",
+          "patches": [
+            {
+              "event_id": "gh-education:A:syn-gh-education-base-001",
+              "service_day": null,
+              "recorded_day": 16,
+              "proof_status": "proof_required"
+            },
+            {
+              "event_id": "gh-education:A:syn-gh-education-base-002",
+              "service_day": null,
+              "recorded_day": 16,
+              "proof_status": "proof_required"
+            },
+            {
+              "event_id": "gh-education:B:syn-gh-education-base-001",
+              "service_day": null,
+              "recorded_day": 16,
+              "proof_status": "proof_required"
+            },
+            {
+              "event_id": "gh-education:B:syn-gh-education-base-002",
+              "service_day": null,
+              "recorded_day": 16,
+              "proof_status": "proof_required"
+            },
+            {
+              "event_id": "gh-education:AB:syn-gh-education-base-001",
+              "service_day": null,
+              "recorded_day": 16,
+              "proof_status": "proof_required"
+            },
+            {
+              "event_id": "gh-education:AB:syn-gh-education-base-002",
+              "service_day": null,
+              "recorded_day": 16,
+              "proof_status": "proof_required"
+            }
+          ]
+        },
+        {
+          "case_edition": "r",
+          "source_variant": "restored",
+          "patches": [
+            {
+              "event_id": "gh-education:A:syn-gh-education-base-001",
+              "service_day": 13,
+              "recorded_day": 16,
+              "proof_status": "verified"
+            },
+            {
+              "event_id": "gh-education:A:syn-gh-education-base-002",
+              "service_day": 13,
+              "recorded_day": 16,
+              "proof_status": "verified"
+            },
+            {
+              "event_id": "gh-education:B:syn-gh-education-base-001",
+              "service_day": 13,
+              "recorded_day": 16,
+              "proof_status": "verified"
+            },
+            {
+              "event_id": "gh-education:B:syn-gh-education-base-002",
+              "service_day": 13,
+              "recorded_day": 16,
+              "proof_status": "verified"
+            },
+            {
+              "event_id": "gh-education:AB:syn-gh-education-base-001",
+              "service_day": 13,
+              "recorded_day": 16,
+              "proof_status": "verified"
+            },
+            {
+              "event_id": "gh-education:AB:syn-gh-education-base-002",
+              "service_day": 13,
+              "recorded_day": 16,
+              "proof_status": "verified"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "nl-consultation",
+      "outcome_unit": "unique households completing a voluntary planning consultation within 14 days",
+      "cost_unit": "synthetic cost units",
+      "denominator": 80,
+      "target": 40,
+      "access_question": "Access for households without a phone",
+      "base_event_rows_sha256": "sha256:368c5fad93d3793d41cd59de60d86d77ff43eebb3547187b8523f17ecb2df32d",
+      "base_date": {
+        "service_day": 10,
+        "recorded_day": 10,
+        "proof_status": "verified"
+      },
+      "options": [
+        {
+          "option_id": "N",
+          "cost": "0",
+          "recipient_ids": [
+            "syn-nl-consultation-base-001",
+            "syn-nl-consultation-base-002",
+            "syn-nl-consultation-base-003",
+            "syn-nl-consultation-base-004",
+            "syn-nl-consultation-base-005",
+            "syn-nl-consultation-base-006",
+            "syn-nl-consultation-base-007",
+            "syn-nl-consultation-base-008",
+            "syn-nl-consultation-base-009",
+            "syn-nl-consultation-base-010",
+            "syn-nl-consultation-base-011",
+            "syn-nl-consultation-base-012",
+            "syn-nl-consultation-base-013",
+            "syn-nl-consultation-base-014",
+            "syn-nl-consultation-base-015",
+            "syn-nl-consultation-base-016",
+            "syn-nl-consultation-base-017",
+            "syn-nl-consultation-base-018",
+            "syn-nl-consultation-base-019",
+            "syn-nl-consultation-base-020",
+            "syn-nl-consultation-base-021",
+            "syn-nl-consultation-base-022",
+            "syn-nl-consultation-base-023",
+            "syn-nl-consultation-base-024"
+          ]
+        },
+        {
+          "option_id": "A",
+          "cost": "55",
+          "recipient_ids": [
+            "syn-nl-consultation-base-001",
+            "syn-nl-consultation-base-002",
+            "syn-nl-consultation-base-003",
+            "syn-nl-consultation-base-004",
+            "syn-nl-consultation-base-005",
+            "syn-nl-consultation-base-006",
+            "syn-nl-consultation-base-007",
+            "syn-nl-consultation-base-008",
+            "syn-nl-consultation-base-009",
+            "syn-nl-consultation-base-010",
+            "syn-nl-consultation-base-011",
+            "syn-nl-consultation-base-012",
+            "syn-nl-consultation-base-013",
+            "syn-nl-consultation-base-014",
+            "syn-nl-consultation-base-015",
+            "syn-nl-consultation-base-016",
+            "syn-nl-consultation-base-017",
+            "syn-nl-consultation-base-018",
+            "syn-nl-consultation-base-019",
+            "syn-nl-consultation-base-020",
+            "syn-nl-consultation-base-021",
+            "syn-nl-consultation-base-022",
+            "syn-nl-consultation-base-023",
+            "syn-nl-consultation-base-024",
+            "syn-nl-consultation-shared-001",
+            "syn-nl-consultation-shared-002",
+            "syn-nl-consultation-shared-003",
+            "syn-nl-consultation-shared-004",
+            "syn-nl-consultation-a-001",
+            "syn-nl-consultation-a-002",
+            "syn-nl-consultation-a-003",
+            "syn-nl-consultation-a-004",
+            "syn-nl-consultation-a-005",
+            "syn-nl-consultation-a-006",
+            "syn-nl-consultation-a-007",
+            "syn-nl-consultation-a-008",
+            "syn-nl-consultation-a-009",
+            "syn-nl-consultation-a-010",
+            "syn-nl-consultation-a-011",
+            "syn-nl-consultation-a-012"
+          ]
+        },
+        {
+          "option_id": "B",
+          "cost": "30",
+          "recipient_ids": [
+            "syn-nl-consultation-base-001",
+            "syn-nl-consultation-base-002",
+            "syn-nl-consultation-base-003",
+            "syn-nl-consultation-base-004",
+            "syn-nl-consultation-base-005",
+            "syn-nl-consultation-base-006",
+            "syn-nl-consultation-base-007",
+            "syn-nl-consultation-base-008",
+            "syn-nl-consultation-base-009",
+            "syn-nl-consultation-base-010",
+            "syn-nl-consultation-base-011",
+            "syn-nl-consultation-base-012",
+            "syn-nl-consultation-base-013",
+            "syn-nl-consultation-base-014",
+            "syn-nl-consultation-base-015",
+            "syn-nl-consultation-base-016",
+            "syn-nl-consultation-base-017",
+            "syn-nl-consultation-base-018",
+            "syn-nl-consultation-base-019",
+            "syn-nl-consultation-base-020",
+            "syn-nl-consultation-base-021",
+            "syn-nl-consultation-base-022",
+            "syn-nl-consultation-base-023",
+            "syn-nl-consultation-base-024",
+            "syn-nl-consultation-shared-001",
+            "syn-nl-consultation-shared-002",
+            "syn-nl-consultation-shared-003",
+            "syn-nl-consultation-shared-004",
+            "syn-nl-consultation-b-001",
+            "syn-nl-consultation-b-002",
+            "syn-nl-consultation-b-003",
+            "syn-nl-consultation-b-004",
+            "syn-nl-consultation-b-005",
+            "syn-nl-consultation-b-006",
+            "syn-nl-consultation-b-007",
+            "syn-nl-consultation-b-008",
+            "syn-nl-consultation-b-009"
+          ]
+        },
+        {
+          "option_id": "AB",
+          "cost": "85",
+          "recipient_ids": [
+            "syn-nl-consultation-base-001",
+            "syn-nl-consultation-base-002",
+            "syn-nl-consultation-base-003",
+            "syn-nl-consultation-base-004",
+            "syn-nl-consultation-base-005",
+            "syn-nl-consultation-base-006",
+            "syn-nl-consultation-base-007",
+            "syn-nl-consultation-base-008",
+            "syn-nl-consultation-base-009",
+            "syn-nl-consultation-base-010",
+            "syn-nl-consultation-base-011",
+            "syn-nl-consultation-base-012",
+            "syn-nl-consultation-base-013",
+            "syn-nl-consultation-base-014",
+            "syn-nl-consultation-base-015",
+            "syn-nl-consultation-base-016",
+            "syn-nl-consultation-base-017",
+            "syn-nl-consultation-base-018",
+            "syn-nl-consultation-base-019",
+            "syn-nl-consultation-base-020",
+            "syn-nl-consultation-base-021",
+            "syn-nl-consultation-base-022",
+            "syn-nl-consultation-base-023",
+            "syn-nl-consultation-base-024",
+            "syn-nl-consultation-shared-001",
+            "syn-nl-consultation-shared-002",
+            "syn-nl-consultation-shared-003",
+            "syn-nl-consultation-shared-004",
+            "syn-nl-consultation-a-001",
+            "syn-nl-consultation-a-002",
+            "syn-nl-consultation-a-003",
+            "syn-nl-consultation-a-004",
+            "syn-nl-consultation-a-005",
+            "syn-nl-consultation-a-006",
+            "syn-nl-consultation-a-007",
+            "syn-nl-consultation-a-008",
+            "syn-nl-consultation-a-009",
+            "syn-nl-consultation-a-010",
+            "syn-nl-consultation-a-011",
+            "syn-nl-consultation-a-012",
+            "syn-nl-consultation-b-001",
+            "syn-nl-consultation-b-002"
+          ]
+        }
+      ],
+      "budgets": [
+        {
+          "budget_id": "initial",
+          "budget": "85"
+        },
+        {
+          "budget_id": "revised",
+          "budget": "35"
+        }
+      ],
+      "editions": [
+        {
+          "case_edition": "u",
+          "source_variant": "date_unverified_requires_proof",
+          "patches": [
+            {
+              "event_id": "nl-consultation:A:syn-nl-consultation-base-001",
+              "service_day": null,
+              "recorded_day": 16,
+              "proof_status": "proof_required"
+            },
+            {
+              "event_id": "nl-consultation:A:syn-nl-consultation-base-002",
+              "service_day": null,
+              "recorded_day": 16,
+              "proof_status": "proof_required"
+            },
+            {
+              "event_id": "nl-consultation:B:syn-nl-consultation-base-001",
+              "service_day": null,
+              "recorded_day": 16,
+              "proof_status": "proof_required"
+            },
+            {
+              "event_id": "nl-consultation:B:syn-nl-consultation-base-002",
+              "service_day": null,
+              "recorded_day": 16,
+              "proof_status": "proof_required"
+            },
+            {
+              "event_id": "nl-consultation:AB:syn-nl-consultation-base-001",
+              "service_day": null,
+              "recorded_day": 16,
+              "proof_status": "proof_required"
+            },
+            {
+              "event_id": "nl-consultation:AB:syn-nl-consultation-base-002",
+              "service_day": null,
+              "recorded_day": 16,
+              "proof_status": "proof_required"
+            }
+          ]
+        },
+        {
+          "case_edition": "r",
+          "source_variant": "restored",
+          "patches": [
+            {
+              "event_id": "nl-consultation:A:syn-nl-consultation-base-001",
+              "service_day": 13,
+              "recorded_day": 16,
+              "proof_status": "verified"
+            },
+            {
+              "event_id": "nl-consultation:A:syn-nl-consultation-base-002",
+              "service_day": 13,
+              "recorded_day": 16,
+              "proof_status": "verified"
+            },
+            {
+              "event_id": "nl-consultation:B:syn-nl-consultation-base-001",
+              "service_day": 13,
+              "recorded_day": 16,
+              "proof_status": "verified"
+            },
+            {
+              "event_id": "nl-consultation:B:syn-nl-consultation-base-002",
+              "service_day": 13,
+              "recorded_day": 16,
+              "proof_status": "verified"
+            },
+            {
+              "event_id": "nl-consultation:AB:syn-nl-consultation-base-001",
+              "service_day": 13,
+              "recorded_day": 16,
+              "proof_status": "verified"
+            },
+            {
+              "event_id": "nl-consultation:AB:syn-nl-consultation-base-002",
+              "service_day": 13,
+              "recorded_day": 16,
+              "proof_status": "verified"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

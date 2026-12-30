@@ -20,6 +20,7 @@ import aiohttp
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from polisyos.core.artifacts import (
     ArtifactGovernanceInfo,
@@ -112,6 +113,7 @@ from polisyos.scientist.orchestration.llm.dispatch_budget import (
 )
 from polisyos.scientist.orchestration.llm.profiles.models import ModelProfile
 from polisyos.scientist.orchestration.llm.profiles.registry import ModelProfileRegistry
+from polisyos.scientist.orchestration.llm.token_estimator import estimate_scoped_prompt_tokens
 from tests._helpers.candidate_cycle_source_profile import build_isolated_candidate_catalog
 from tests._helpers.context_candidate import (
     bound_context_case as _bound_case,
@@ -119,6 +121,7 @@ from tests._helpers.context_candidate import (
 from tests._helpers.context_candidate import (
     measure_context_profile as _measure_context_profile,
 )
+from tests.integration.runtime.http import _dated_service_evidence as dated_service
 from tests.unit.runtime.http import test_evidence_context_routes
 from tests.unit.runtime.http.services.control.test_context_policy_target import (
     _case as _policy_target_case,
@@ -658,6 +661,110 @@ def test_context_operation_binding_prepares_scoped_refs_without_provider_call(
     assert not received
 
 
+_DATED_SERVICE_COUNTS = {
+    ("gh-education", "u"): {"N": 40, "A": 55, "B": 59, "AB": 64},
+    ("gh-education", "r"): {"N": 40, "A": 57, "B": 61, "AB": 66},
+    ("nl-consultation", "u"): {"N": 24, "A": 38, "B": 35, "AB": 40},
+    ("nl-consultation", "r"): {"N": 24, "A": 40, "B": 37, "AB": 42},
+}
+_DATED_SERVICE_CHOICES = {
+    ("gh-education", "u"): (("75", "AB", 64, "75", 0), ("45", "B", 59, "45", 5)),
+    ("gh-education", "r"): (("75", "AB", 66, "75", 0), ("45", "B", 61, "45", 3)),
+    ("nl-consultation", "u"): (("85", "AB", 40, "85", 0), ("35", "B", 35, "30", 5)),
+    ("nl-consultation", "r"): (("85", "A", 40, "55", 0), ("35", "B", 37, "30", 3)),
+}
+
+
+def test_dated_service_evidence_emits_all_retained_arms_with_edition_provenance() -> None:
+    """Rebuild all retained events and account for the complete menu in each edition."""
+    fixture = dated_service._read_fixture()
+    assert {case.case_id: len(dated_service._base_events(case)) for case in fixture.cases} == {
+        "gh-education": 224,
+        "nl-consultation": 143,
+    }
+    for case in fixture.cases:
+        notes = {}
+        for edition in case.editions:
+            data = dated_service.produce_dated_service_evidence(case.case_id, edition.case_edition)
+            table, note = json.loads(data.table), json.loads(data.note)
+            assert {row["option_id"]: row["reach"] for row in table["options"]} == (
+                _DATED_SERVICE_COUNTS[(case.case_id, edition.case_edition)]
+            )
+            assert note["base_event_rows_sha256"] == case.base_event_rows_sha256
+            assert note["table_quote_sha256"] == "sha256:" + sha256(data.table.encode()).hexdigest()
+            assert note["source_variant"] == edition.source_variant
+            assert note["scope"] == "synthetic_candidate_only"
+            assert note["denominator_basis"] == "declared_synthetic_population"
+            assert note["access"] == {"status": "not_established", "question": case.access_question}
+            assert note["institutional_approval"] == "not_established"
+            notes[edition.case_edition] = note
+        assert notes["u"]["edition_event_rows_sha256"] != notes["r"]["edition_event_rows_sha256"]
+        for option_id, count in _DATED_SERVICE_COUNTS[(case.case_id, "u")].items():
+            u_counts = notes["u"]["completion_disposition_by_option"][option_id]
+            r_counts = notes["r"]["completion_disposition_by_option"][option_id]
+            assert r_counts == {"verified_within_window": count + u_counts.get("proof_required", 0)}
+
+
+def test_dated_service_evidence_distinguishes_service_record_and_proof() -> None:
+    """Choose service time only among proofs visible at the selected readout."""
+    fixture = dated_service._read_fixture()
+    case = fixture.cases[0]
+    edition = next(row for row in case.editions if row.case_edition == "r")
+    restored = dated_service._apply_edition(dated_service._base_events(case), edition)
+    patch = edition.patches[0]
+    marked = next(event for event in restored if event.event_id == patch.event_id)
+    assert (marked.service_day, marked.recorded_day, marked.proof_status) == (13, 16, "verified")
+    before, _ = dated_service._measure(
+        case, restored, window_day=fixture.window_days, readout_day=fixture.readout_day - 1
+    )
+    after, _ = dated_service._measure(
+        case, restored, window_day=fixture.window_days, readout_day=fixture.readout_day
+    )
+    assert before[marked.arm]["recorded_after_readout"] == 2
+    assert (
+        after[marked.arm]["verified_within_window"]
+        == before[marked.arm]["verified_within_window"] + 2
+    )
+    for updates, reason in (
+        ({"service_day": 15}, "verified_after_window"),
+        ({"proof_status": "proof_required"}, "proof_required"),
+    ):
+        changed = type(marked).model_validate(marked.model_dump() | updates)
+        events = tuple(changed if row.event_id == changed.event_id else row for row in restored)
+        counts, _ = dated_service._measure(
+            case, events, window_day=fixture.window_days, readout_day=fixture.readout_day
+        )
+        assert counts[marked.arm][reason] == 1
+        assert (
+            counts[marked.arm]["verified_within_window"]
+            == after[marked.arm]["verified_within_window"] - 1
+        )
+    with pytest.raises(ValidationError, match="service_event_recorded_before_service"):
+        type(marked).model_validate(marked.model_dump() | {"recorded_day": 12})
+
+
+def test_dated_service_evidence_rejects_duplicate_and_wrong_basis_events() -> None:
+    """Refuse a repeated recipient and a patch outside the exact case ledger."""
+    fixture = dated_service._read_fixture()
+    gh, nl = fixture.cases
+    base = dated_service._base_events(gh)
+    duplicate = base[0].model_copy(update={"event_id": "another-completion-id"})
+    wrong_arm = base[0].model_copy(update={"arm": "A"})
+    for events, error in (
+        ((*base, duplicate), "service_event_duplicate_completion"),
+        ((wrong_arm, *base[1:]), "service_event_identity_mismatch"),
+        ((*base, dated_service._base_events(nl)[0]), "service_event_case_or_arm_mismatch"),
+    ):
+        with pytest.raises(ValueError, match=error):
+            dated_service._measure(
+                gh, events, window_day=fixture.window_days, readout_day=fixture.readout_day
+            )
+    with pytest.raises(ValueError, match="service_event_edition_patch_scope_mismatch"):
+        dated_service._apply_edition(base, nl.editions[0])
+    with pytest.raises(ValueError, match="service_event_edition_missing_or_duplicated"):
+        dated_service.produce_dated_service_evidence(gh.case_id, "unretained-edition")
+
+
 @pytest.mark.parametrize(
     ("case_id", "edition", "failure"),
     [
@@ -668,6 +775,7 @@ def test_context_operation_binding_prepares_scoped_refs_without_provider_call(
         pytest.param("gh-education", "u", "decision", id="ghana-numerical-conflict"),
         pytest.param("gh-education", "u", "length", id="ghana-completion-length"),
         pytest.param("gh-education", "u", "queue", id="ghana-provider-queue"),
+        pytest.param("gh-education", "u", "unmeasured", id="ghana-insufficient-measured-context"),
     ],
 )
 def test_structured_budget_choices_roundtrip_through_current_scope(
@@ -683,47 +791,15 @@ def test_structured_budget_choices_roundtrip_through_current_scope(
     local = authenticated_runtime
     origin, received = context_origin
     model_url = origin + "/v1"
-    option_ids = ("N", "A", "B", "AB")
-    budget_ids = ("initial", "revised")
-    if case_id == "gh-education":
-        reach = (40, 55, 59, 64) if edition == "u" else (40, 57, 61, 66)
-        cost, target, denominator = (0, 30, 45, 75), 64, 100
-        limits, chosen, outcome_unit = (75, 45), ("AB", "B"), "completed enrolment sessions"
-    else:
-        cost, target, denominator = (0, 55, 30, 85), 40, 80
-        limits, outcome_unit = (85, 35), "consulted households"
-        if edition == "u":
-            reach, chosen = (24, 38, 35, 40), ("AB", "B")
-        else:
-            reach, chosen = (24, 40, 37, 42), ("A", "B")
-    cost_unit = "simulation credits"
-    quote = json.dumps(
-        {
-            "schema_version": "policyos.context_budget_evidence.v1",
-            "case_id": case_id,
-            "case_edition": edition,
-            "outcome_unit": outcome_unit,
-            "cost_unit": cost_unit,
-            "target": target,
-            "denominator": denominator,
-            "options": [
-                {"option_id": label, "reach": count, "cost": str(amount)}
-                for label, count, amount in zip(option_ids, reach, cost, strict=True)
-            ],
-            "budgets": [
-                {"budget_id": label, "budget": str(amount)}
-                for label, amount in zip(budget_ids, limits, strict=True)
-            ],
-        },
-        separators=(",", ":"),
-    )
+    evidence = dated_service.produce_dated_service_evidence(case_id, edition)
+    option_ids = tuple(row.option_id for row in evidence.case.options)
+    budget_ids = tuple(row.budget_id for row in evidence.case.budgets)
+    outcome_unit, cost_unit = evidence.case.outcome_unit, evidence.case.cost_unit
     documents = {
-        "/option-table": ("secondary_commentary", quote),
-        "/measurement-note": (
-            "secondary_commentary",
-            "Synthetic service counts within fourteen days. Institutional approval remains open.",
-        ),
+        "/option-table": ("secondary_commentary", evidence.table),
+        "/measurement-note": ("secondary_commentary", evidence.note),
     }
+    context_chars = len(evidence.table) + len(evidence.note)
     received.extra_documents.update(documents)
     root = tmp_path / "comparison-cas"
     cas = FileSystemCAS(root)
@@ -742,7 +818,7 @@ def test_structured_budget_choices_roundtrip_through_current_scope(
         task_role="case-explanation",
         audience="research-desk",
         question="Compare choices at both limits using the supplied table.",
-        max_context_chars=1600,
+        max_context_chars=context_chars,
         sources=tuple(
             selections[subject][path].model_copy(update={"required_for_decision": True})
             for path in documents
@@ -810,16 +886,17 @@ def test_structured_budget_choices_roundtrip_through_current_scope(
         ) == (None, "model_candidate_output_too_long")
 
     expected = {}
-    for scenario, option_id, budget in zip(budget_ids, chosen, limits, strict=True):
-        index = option_ids.index(option_id)
+    for scenario, (budget, option_id, reach, cost, shortfall) in zip(
+        budget_ids, _DATED_SERVICE_CHOICES[(case_id, edition)], strict=True
+    ):
         expected[scenario] = {
             "budget_id": scenario,
-            "budget": str(budget),
+            "budget": budget,
             "choice": {
                 "option_id": option_id,
-                "reach": reach[index],
-                "cost": str(cost[index]),
-                "shortfall": max(0, target - reach[index]),
+                "reach": reach,
+                "cost": cost,
+                "shortfall": shortfall,
             },
         }
     # The test provider supplies its own answer and can contradict the table.
@@ -845,6 +922,32 @@ def test_structured_budget_choices_roundtrip_through_current_scope(
         finish_reason="length" if failure == "length" else "stop",
         http_status=429 if failure == "queue" else 200,
     )
+    completion_ceiling = 384
+    selected_request = _completion_request(
+        selection, context, max_completion_tokens=completion_ceiling
+    )
+    selected_wire = config._completion_bytes(_BOUND_MODEL, selected_request)
+    context_tokens = estimate_scoped_prompt_tokens(json.loads(selected_wire)) + completion_ceiling
+    probe_wire_floor = max(len(selected_wire), context_tokens)
+    probe_profile = ContextProbeProfile(
+        max_completion_tokens=completion_ceiling,
+        padding_bytes=0,
+        concise=False,
+        response_kind="budget_comparison",
+    )
+    if failure != "unmeasured":
+        closed_probe = config.synthetic_context_probe(
+            tuple(citation.citation_id for citation in context.citations),
+            profile="parametric",
+            spec=probe_profile,
+            max_request_bytes=probe_wire_floor,
+        )
+        # The local meter reports one prompt token per delivered byte. Cover the
+        # exact selected wire and completion reservation with closed padding.
+        unpadded = config._completion_bytes(_BOUND_MODEL, closed_probe)
+        probe_profile = probe_profile.model_copy(
+            update={"padding_bytes": max(0, probe_wire_floor - len(unpadded))}
+        )
     case = _bound_case(
         local,
         tmp_path,
@@ -855,13 +958,9 @@ def test_structured_budget_choices_roundtrip_through_current_scope(
         _BOUND_MODEL,
         subject,
         selection,
+        ceiling=completion_ceiling,
         verification_profile="parametric",
-        verification_spec=ContextProbeProfile(
-            max_completion_tokens=384,
-            padding_bytes=2_500,
-            concise=False,
-            response_kind="budget_comparison",
-        ),
+        verification_spec=probe_profile,
     )
     catalog = build_isolated_candidate_catalog(tmp_path)
 
@@ -881,12 +980,6 @@ def test_structured_budget_choices_roundtrip_through_current_scope(
         terms = _confirm(client, headers, route)
         produced = client.post(route + "/confirm", headers=headers, json=terms)
         assert produced.status_code == 200, produced.text
-    assert len(received) == 1
-    recorded = received[0]
-    assert recorded["prompt"]["budget_comparison"]["basis_sha256"] == context.digest
-    assert recorded["response_format"]["json_schema"]["name"] == "context_budget_comparison_v1"
-    assert len(received.probes) == 1
-    assert json.loads(received.probes[0])["response_format"] == recorded["response_format"]
 
     reopened_rights = SourceRightsJournal(
         tmp_path / "rights.sqlite", holder_keys={holder: signer.public_key().public_bytes_raw()}
@@ -917,6 +1010,31 @@ def test_structured_budget_choices_roundtrip_through_current_scope(
             assert "finite_comparison" not in refused.json()
     reading = response.json()
     assert reading["authoritative_for"] == []
+    (probe_wire,) = received.probes
+    assert json.loads(probe_wire)["response_format"] == selected_request["response_format"]
+    if failure == "unmeasured":
+        assert len(probe_wire) < len(selected_wire)
+        assert not received and not received.request_bodies
+        assert reading["status"] == "blocked" and "finite_comparison" not in reading
+        return
+    assert len(probe_wire) >= probe_wire_floor
+    assert len(received) == 1, reading
+    (recorded,) = received
+    assert recorded["prompt"]["budget_comparison"]["basis_sha256"] == context.digest
+    assert {row["id"]: row["quote"] for row in recorded["prompt"]["sources"]} == {
+        "span-1": evidence.table,
+        "span-2": evidence.note,
+    }
+    (model_payload,) = received.request_bodies
+    assert model_payload == selected_wire
+    assert b"synthetic_recipient_id" not in model_payload
+    assert all(
+        recipient_id.encode() not in model_payload
+        for option in evidence.case.options
+        for recipient_id in option.recipient_ids
+    )
+    assert recorded["response_format"]["json_schema"]["name"] == "context_budget_comparison_v1"
+    assert recorded["response_format"] == selected_request["response_format"]
     if failure is not None:
         assert reading["status"] == "blocked"
         assert (
@@ -935,15 +1053,19 @@ def test_structured_budget_choices_roundtrip_through_current_scope(
         assert reading["explanation"] is None and "finite_comparison" not in reading
     else:
         assert reading["status"] == "candidate_unverified"
-        assert {citation["citation_id"] for citation in reading["citations"]} == {
-            "span-1",
-            "span-2",
+        assert {
+            citation["citation_id"]: citation["quote"] for citation in reading["citations"]
+        } == {
+            "span-1": evidence.table,
+            "span-2": evidence.note,
         }
         comparison = reading["finite_comparison"]
         assert comparison["scope"] == "selected_finite_menu"
         assert (comparison["case_id"], comparison["case_edition"]) == (case_id, edition)
         assert comparison["basis_sha256"] == context.digest
         assert comparison["rows"] == list(expected.values())
+        assert comparison["target"] == evidence.case.target
+        assert comparison["denominator"] == evidence.case.denominator
         assert comparison["outcome_unit"] == outcome_unit and comparison["cost_unit"] == cost_unit
 
 

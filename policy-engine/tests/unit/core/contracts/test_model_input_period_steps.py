@@ -19,11 +19,13 @@ from polisyos.core.contracts.model_input_period_steps import (
 )
 from polisyos.core.contracts.model_input_requirements import (
     ModelInputContext,
+    ModelInputObligation,
     ModelInputObligationSet,
     ModelInputPhysicalEncoding,
     ModelInputPort,
     ModelInputPortDeclaration,
     ProgramGraphInputDependency,
+    ProgramGraphInputInterface,
     ProgramGraphInputInvocation,
 )
 from polisyos.core.contracts.variable_binding import (
@@ -271,6 +273,86 @@ def test_state_path_vector_remains_legacy_compatible_without_new_axis_ref() -> N
     assert legacy.ports[0].entity_axis_ref is None
     assert legacy.ports[0].physical_encoding is not None
     assert legacy.ports[0].physical_encoding.shape == (2,)
+
+
+def _state_path_vector(*, axis: bool = True) -> ModelInputPort:
+    return ModelInputPort.model_validate(
+        _port(shape=(3,), axis=True).model_dump(mode="python")
+        | {
+            "carrier": "state_path",
+            "state_path": "agents.income",
+            "purpose": "initial_state",
+            "entity_axis_ref": _ref("foundry.selected_entity_axis", 4) if axis else None,
+        }
+    )
+
+
+def test_state_path_entity_vector_is_versioned_and_rejects_ungrounded_declarations() -> None:
+    port = _state_path_vector()
+    declaration = ModelInputPortDeclaration(schema_version="1.3", ports=(port,))
+    assert declaration.schema_version == "1.3"
+    assert declaration.ports[0].entity_axis_ref is not None
+
+    with pytest.raises(ValidationError, match="model_input_declaration_version_mismatch"):
+        ModelInputPortDeclaration(schema_version="1.2", ports=(port,))
+
+    with pytest.raises(ValidationError, match="model_input_declaration_state_vector_axis_missing"):
+        ModelInputPortDeclaration(schema_version="1.3", ports=(_state_path_vector(axis=False),))
+
+
+def test_state_path_entity_vector_interface_and_obligation_require_v1_3() -> None:
+    port = _state_path_vector()
+    refs = {
+        "program_graph_ref": _typed_ref(ProgramGraphRef, "runtime.program_graph", 31),
+        "exec_plan_ref": _typed_ref(ExecPlanRef, "runtime.exec_plan", 32),
+        "registry_bundle_ref": _ref("core.registry_bundle", 33),
+        "declaration_ref": _ref("ir.model_input_port_declaration", 34),
+        "trinity_bundle_ref": _ref("ir.trinity_bundle", 35),
+    }
+    interface = ProgramGraphInputInterface(
+        schema_version="1.3",
+        ports=(port,),
+        **refs,
+    )
+    assert interface.schema_version == "1.3"
+    with pytest.raises(ValidationError, match="model_input_interface_version_mismatch"):
+        ProgramGraphInputInterface(
+            schema_version="1.2",
+            ports=(port,),
+            **{
+                key: value
+                for key, value in refs.items()
+                if key not in {"declaration_ref", "trinity_bundle_ref"}
+            },
+        )
+
+    obligation_values = {
+        "context": ModelInputContext(
+            run_id="run-1",
+            candidate_id="candidate-1",
+            candidate_content_hash="sha256:" + "a" * 64,
+            design_problem_ref="sha256:" + "b" * 64,
+        ),
+        "interface_ref": _ref(ProgramGraphInputInterface.ARTIFACT_KIND, 36),
+        "program_graph_ref": refs["program_graph_ref"],
+        "exec_plan_ref": refs["exec_plan_ref"],
+        "registry_bundle_ref": refs["registry_bundle_ref"],
+        "input_bindings_ref": _typed_ref(FoundryInputBindingsRef, "foundry.input_bindings", 37),
+        "prestate_ref": _typed_ref(StateSnapshotRef, "foundry.state_snapshot", 38),
+        "port": port,
+        "dependencies": (
+            ProgramGraphInputDependency(
+                node_id="reader",
+                kind="method_read",
+                first_required_step=0,
+                method_abi_digest="d" * 64,
+            ),
+        ),
+    }
+    obligation = ModelInputObligation(schema_version="1.3", **obligation_values)
+    assert obligation.port.entity_axis_ref is not None
+    with pytest.raises(ValidationError, match="model_input_obligation_version_mismatch"):
+        ModelInputObligation(schema_version="1.2", **obligation_values)
 
 
 def test_required_steps_are_versioned_and_allow_exact_missing_subsets() -> None:

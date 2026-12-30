@@ -113,15 +113,28 @@ def derive_program_graph_input_interface(
         and (port.period_step_profile is not None or port.entity_axis_ref is not None)
         for port in selected.declaration.ports
     )
+    state_path_vector_profile = any(
+        port.carrier == "state_path"
+        and port.purpose == "initial_state"
+        and port.entity_axis_ref is not None
+        for port in selected.declaration.ports
+    )
     method_input_profile = any(
         port.carrier == "method_input" for port in selected.declaration.ports
+    )
+    interface_schema_version = (
+        "1.3"
+        if state_path_vector_profile
+        else "1.2"
+        if advanced_method_input_profile
+        else "1.1"
+        if method_input_profile
+        else "1.0"
     )
     return persist_program_graph_input_interface(
         store,
         ProgramGraphInputInterface(
-            schema_version=("1.2" if advanced_method_input_profile else "1.1")
-            if method_input_profile
-            else "1.0",
+            schema_version=interface_schema_version,
             program_graph_ref=program_graph_ref,
             exec_plan_ref=exec_plan_ref,
             registry_bundle_ref=registry_bundle_ref,
@@ -172,7 +185,8 @@ def preflight_program_graph_inputs(
     interface = validate_core_model_json_artifact(ProgramGraphInputInterface, store, interface_ref)
     method_profile = any(node.node_kind == "method" for node in graph.nodes)
     method_obligation_profile = any(
-        obligation.schema_version in {"1.1", "1.2"} for obligation in recomputed.missing_obligations
+        obligation.schema_version in {"1.1", "1.2", "1.3"}
+        for obligation in recomputed.missing_obligations
     )
     advanced_execution_profile = any(
         port.purpose in {"initial_state", "simulation_input"}

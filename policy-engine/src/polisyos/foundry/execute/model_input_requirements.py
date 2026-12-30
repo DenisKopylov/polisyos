@@ -100,6 +100,27 @@ class SelectedProgramGraphInputDeclaration:
     declaration: ModelInputPortDeclaration
 
 
+def _state_path_vector_physical_profile(port: ModelInputPort, slot: object) -> bool:
+    """Check the fixed physical profile for an initial per-agent state vector."""
+    encoding = port.physical_encoding
+    return bool(
+        encoding is not None
+        and len(encoding.shape) == 1
+        and port.carrier == "state_path"
+        and port.purpose == "initial_state"
+        and port.entity_axis_ref is not None
+        and getattr(slot, "scope", None) == SlotScope.PER_AGENT
+        and getattr(slot, "state_path", None) is not None
+        and port.state_path == slot.state_path
+        and getattr(slot, "shape", None) is not None
+        and len(slot.shape) == 1
+        and bool(slot.shape[0])
+        and slot.shape[0] == slot.shape[0].strip()
+        and getattr(slot, "dtype", None) == encoding.dtype
+        and getattr(slot, "value_type", None) == SlotValueType.DECIMAL
+    )
+
+
 def program_graph_declares_model_input_ports(
     store: CoreJSONArtifactStore, program_graph_ref: ArtifactRef | ArtifactID | str
 ) -> bool:
@@ -584,9 +605,15 @@ def _recompute_program_graph_inputs(
                 and slot.shape[0] == slot.shape[0].strip()
                 and slot.dtype == encoding.dtype
             )
+            state_path_vector_profile = _state_path_vector_physical_profile(port, slot)
             if (
                 encoding is None
-                or not (scalar_profile or singleton_flow_profile or vector_profile)
+                or not (
+                    scalar_profile
+                    or singleton_flow_profile
+                    or vector_profile
+                    or state_path_vector_profile
+                )
                 or slot.value_type != SlotValueType.DECIMAL
                 or (slot.dtype is not None and slot.dtype != encoding.dtype)
             ):
@@ -681,7 +708,9 @@ def _recompute_program_graph_inputs(
                 for dependency in dependencies[slot_id]
             ),
             schema_version=(
-                "1.2"
+                "1.3"
+                if port.carrier == "state_path" and port.entity_axis_ref is not None
+                else "1.2"
                 if port.period_step_profile is not None or port.entity_axis_ref is not None
                 else "1.1"
                 if port.carrier == "method_input"

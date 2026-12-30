@@ -12,6 +12,7 @@ import pytest
 from polisyos.core.artifacts import (
     ArtifactRef,
     CoreJSONArtifactStore,
+    CoreJsonReadLimits,
     WarningRecord,
     input_ref_from_artifact_ref,
     validate_core_model_json_artifact,
@@ -59,7 +60,9 @@ from polisyos.data_requirement.compiler import (
 from polisyos.foundry.execute import load_state_snapshot
 from polisyos.foundry.execute.model_input_requirements import (
     _selected_model_input_bundle,
+    _state_path_vector_physical_profile,
     program_graph_declares_model_input_ports,
+    verify_model_input_port_semantics,
     verify_program_graph_input_preflight,
 )
 from polisyos.ir.trinity import TrinityBundle
@@ -369,6 +372,80 @@ def _opening_stock_port(store: CoreJSONArtifactStore) -> ModelInputPort:
             time_role="observation_time",
         ),
     )
+
+
+def test_state_path_entity_vector_requires_declared_integer_model_axis(tmp_path: Path) -> None:
+    from polisyos.core.contracts.entity_axis import EntityAxisMemberId
+    from polisyos.foundry.data_plane.entity_axis import build_caller_declared_entity_axis
+    from polisyos.ir.kernel import DEFAULT_SLOT_REGISTRY, SlotScope
+
+    store = FileSystemCAS(tmp_path / "cas")
+    axis = build_caller_declared_entity_axis(
+        store=store,
+        namespace="population:treasury",
+        revision="model-revision-1",
+        member_ids=tuple(EntityAxisMemberId(kind="integer", value=value) for value in (10, 30, 70)),
+        limits=CoreJsonReadLimits(
+            max_manifest_bytes=100_000,
+            max_bytes=1_000_000,
+            max_depth=32,
+            max_elements=10_000,
+        ),
+    )
+    scalar = _opening_stock_port(store)
+    port = ModelInputPort.model_validate(
+        scalar.model_dump(mode="python")
+        | {
+            "physical_encoding": {
+                "shape": (3,),
+                "dtype": "float64",
+                "max_absolute_error": Decimal("0"),
+            },
+            "entity_axis_ref": axis.ref,
+        }
+    )
+    assert verify_model_input_port_semantics(store, port) is not None
+
+    slot = DEFAULT_SLOT_REGISTRY.slots["government.balance"].model_copy(
+        update={"scope": SlotScope.PER_AGENT, "dtype": "float64", "shape": ["n_agents"]}
+    )
+    assert _state_path_vector_physical_profile(port, slot)
+    assert not _state_path_vector_physical_profile(
+        port, slot.model_copy(update={"scope": SlotScope.GLOBAL})
+    )
+    assert not _state_path_vector_physical_profile(
+        port, slot.model_copy(update={"dtype": "float32"})
+    )
+    assert not _state_path_vector_physical_profile(
+        port, slot.model_copy(update={"shape": ["n_agents", "n_periods"]})
+    )
+
+    unkeyed = ModelInputPort.model_validate(
+        port.model_dump(mode="python") | {"entity_axis_ref": None}
+    )
+    assert not _state_path_vector_physical_profile(unkeyed, slot)
+
+    wrong_axis = build_caller_declared_entity_axis(
+        store=store,
+        namespace="population:treasury",
+        revision="model-revision-1",
+        member_ids=tuple(
+            EntityAxisMemberId(kind="string", value=value) for value in ("10", "30", "70")
+        ),
+        limits=CoreJsonReadLimits(
+            max_manifest_bytes=100_000,
+            max_bytes=1_000_000,
+            max_depth=32,
+            max_elements=10_000,
+        ),
+    )
+    with pytest.raises(ValueError, match="model_input_port_state_axis_identity_not_established"):
+        verify_model_input_port_semantics(
+            store,
+            ModelInputPort.model_validate(
+                port.model_dump(mode="python") | {"entity_axis_ref": wrong_axis.ref}
+            ),
+        )
 
 
 def _stock_declaration(

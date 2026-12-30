@@ -124,7 +124,10 @@ class ModelInputPort(_ModelInputContract):
         if self.carrier == "method_input" and self.purpose != "simulation_input":
             raise ValueError("model_input_port_method_purpose_invalid")
         if self.entity_axis_ref is not None and (
-            self.carrier != "method_input"
+            not (
+                self.carrier == "method_input"
+                or (self.carrier == "state_path" and self.purpose == "initial_state")
+            )
             or self.entity_axis_ref.kind != SelectedEntityAxis.ARTIFACT_KIND
             or self.entity_axis_ref.media_type != "application/json"
             or self.entity_axis_ref.manifest_profile_sha256 is None
@@ -162,10 +165,10 @@ class ModelInputPortDeclaration(_ModelInputContract):
     ARTIFACT_KIND: ClassVar[str] = "ir.model_input_port_declaration"
     ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
     ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.ir.ModelInputPortDeclaration"
-    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.2"
-    ARTIFACT_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.0", "1.1", "1.2")
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.3"
+    ARTIFACT_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.0", "1.1", "1.2", "1.3")
 
-    schema_version: Literal["1.0", "1.1", "1.2"] = "1.0"
+    schema_version: Literal["1.0", "1.1", "1.2", "1.3"] = "1.0"
     ports: tuple[ModelInputPort, ...] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -173,11 +176,32 @@ class ModelInputPortDeclaration(_ModelInputContract):
         _verify_unique_ports(self.ports)
         if self.schema_version == "1.0" and any(p.carrier == "method_input" for p in self.ports):
             raise ValueError("model_input_declaration_version_mismatch")
-        if self.schema_version != "1.2" and any(
+        if self.schema_version not in {"1.2", "1.3"} and any(
             p.period_step_profile is not None or p.entity_axis_ref is not None for p in self.ports
         ):
             raise ValueError("model_input_declaration_version_mismatch")
+        if self.schema_version in {"1.2", "1.3"} and any(
+            p.carrier == "method_input"
+            and p.physical_encoding is not None
+            and p.physical_encoding.shape != ()
+            and p.entity_axis_ref is None
+            for p in self.ports
+        ):
+            raise ValueError("model_input_declaration_method_vector_axis_missing")
         if self.schema_version == "1.2" and any(
+            p.carrier == "state_path" and p.entity_axis_ref is not None for p in self.ports
+        ):
+            raise ValueError("model_input_declaration_version_mismatch")
+        if self.schema_version == "1.3" and any(
+            p.carrier == "state_path"
+            and p.purpose == "initial_state"
+            and p.physical_encoding is not None
+            and len(p.physical_encoding.shape) == 1
+            and p.entity_axis_ref is None
+            for p in self.ports
+        ):
+            raise ValueError("model_input_declaration_state_vector_axis_missing")
+        if self.schema_version == "1.3" and any(
             p.carrier == "method_input"
             and p.physical_encoding is not None
             and p.physical_encoding.shape != ()
@@ -194,10 +218,10 @@ class ProgramGraphInputInterface(_ModelInputContract):
     ARTIFACT_KIND: ClassVar[str] = "runtime.quality.program_graph_input_interface"
     ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
     ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.runtime.quality.ProgramGraphInputInterface"
-    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.2"
-    ARTIFACT_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.0", "1.1", "1.2")
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.3"
+    ARTIFACT_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.0", "1.1", "1.2", "1.3")
 
-    schema_version: Literal["1.0", "1.1", "1.2"] = "1.0"
+    schema_version: Literal["1.0", "1.1", "1.2", "1.3"] = "1.0"
     program_graph_ref: ProgramGraphRef
     exec_plan_ref: ExecPlanRef
     registry_bundle_ref: ArtifactRef
@@ -215,11 +239,32 @@ class ProgramGraphInputInterface(_ModelInputContract):
         _verify_unique_ports(self.ports)
         if self.schema_version == "1.0" and any(p.carrier == "method_input" for p in self.ports):
             raise ValueError("model_input_interface_version_mismatch")
-        if self.schema_version != "1.2" and any(
+        if self.schema_version not in {"1.2", "1.3"} and any(
             p.period_step_profile is not None or p.entity_axis_ref is not None for p in self.ports
         ):
             raise ValueError("model_input_interface_version_mismatch")
         if self.schema_version == "1.2" and any(
+            p.carrier == "method_input"
+            and p.physical_encoding is not None
+            and p.physical_encoding.shape != ()
+            and p.entity_axis_ref is None
+            for p in self.ports
+        ):
+            raise ValueError("model_input_interface_method_vector_axis_missing")
+        if self.schema_version == "1.2" and any(
+            p.carrier == "state_path" and p.entity_axis_ref is not None for p in self.ports
+        ):
+            raise ValueError("model_input_interface_version_mismatch")
+        if self.schema_version == "1.3" and any(
+            p.carrier == "state_path"
+            and p.purpose == "initial_state"
+            and p.physical_encoding is not None
+            and len(p.physical_encoding.shape) == 1
+            and p.entity_axis_ref is None
+            for p in self.ports
+        ):
+            raise ValueError("model_input_interface_state_vector_axis_missing")
+        if self.schema_version == "1.3" and any(
             p.carrier == "method_input"
             and p.physical_encoding is not None
             and p.physical_encoding.shape != ()
@@ -284,10 +329,10 @@ class ModelInputObligation(_ModelInputContract):
     ARTIFACT_KIND: ClassVar[str] = "runtime.quality.model_input_obligation"
     ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
     ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.runtime.quality.ModelInputObligation"
-    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.2"
-    ARTIFACT_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.0", "1.1", "1.2")
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.3"
+    ARTIFACT_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.0", "1.1", "1.2", "1.3")
 
-    schema_version: Literal["1.0", "1.1", "1.2"] = "1.0"
+    schema_version: Literal["1.0", "1.1", "1.2", "1.3"] = "1.0"
     authority_purpose: Literal["candidate_acquisition_routing_only"] = (
         "candidate_acquisition_routing_only"
     )
@@ -313,19 +358,25 @@ class ModelInputObligation(_ModelInputContract):
         has_new_port_semantics = (
             self.port.period_step_profile is not None or self.port.entity_axis_ref is not None
         )
-        if self.schema_version != "1.2" and (
+        if self.schema_version not in {"1.2", "1.3"} and (
             has_new_port_semantics
             or any(dependency.required_steps is not None for dependency in self.dependencies)
         ):
             raise ValueError("model_input_obligation_version_mismatch")
         if self.port.period_step_profile is not None and (
-            self.schema_version != "1.2"
+            self.schema_version not in {"1.2", "1.3"}
             or any(
                 dependency.kind != "method_read" or dependency.required_steps is None
                 for dependency in self.dependencies
             )
         ):
             raise ValueError("model_input_obligation_step_profile_mismatch")
+        if (
+            self.port.carrier == "state_path"
+            and self.port.entity_axis_ref is not None
+            and self.schema_version != "1.3"
+        ):
+            raise ValueError("model_input_obligation_version_mismatch")
         if self.port.period_step_profile is None and any(
             dependency.required_steps is not None for dependency in self.dependencies
         ):
@@ -592,9 +643,12 @@ def load_program_graph_input_interface(
 ) -> ProgramGraphInputInterface:
     """Reopen the selected model owner's interface and check its lineage."""
     interface = _load(store, ref, ProgramGraphInputInterface)
-    if interface.schema_version == "1.2" and interface.declaration_ref is not None:
+    if interface.schema_version in {"1.2", "1.3"} and interface.declaration_ref is not None:
         declaration = load_model_input_port_declaration(store, interface.declaration_ref)
-        if declaration.schema_version != "1.2" or interface.ports != declaration.ports:
+        if (
+            declaration.schema_version != interface.schema_version
+            or interface.ports != declaration.ports
+        ):
             raise ValueError("model_input_interface_declaration_mismatch")
     return interface
 
@@ -696,11 +750,18 @@ def _verify_required_step_scope_denominator(
         if port.carrier == "method_input"
         and any(node.node_kind == "method" and port.slot_id in node.inputs for node in graph.nodes)
     )
+    state_path_vector_ports = tuple(
+        port
+        for port in interface.ports
+        if port.carrier == "state_path"
+        and port.purpose == "initial_state"
+        and port.entity_axis_ref is not None
+    )
     temporal_ports = tuple(port for port in method_ports if port.period_step_profile is not None)
     advanced_port_semantics = any(
         port.period_step_profile is not None or port.entity_axis_ref is not None
         for port in method_ports
-    )
+    ) or bool(state_path_vector_ports)
     bindings = validate_core_model_json_artifact(
         FoundryInputBindings, store, obligation_set.invocation.input_bindings_ref
     )
@@ -734,14 +795,14 @@ def _verify_required_step_scope_denominator(
     ):
         raise ValueError("model_input_method_temporal_profile_missing")
     if temporal_ports and (
-        interface.schema_version != "1.2"
+        interface.schema_version not in {"1.2", "1.3"}
         or obligation_set.schema_version != "1.2"
         or interface.trinity_bundle_ref is None
         or interface.declaration_ref is None
     ):
         raise ValueError("model_input_temporal_profile_version_mismatch")
     if advanced_port_semantics and (
-        interface.schema_version != "1.2" or obligation_set.schema_version != "1.2"
+        interface.schema_version not in {"1.2", "1.3"} or obligation_set.schema_version != "1.2"
     ):
         raise ValueError("model_input_port_12_semantics_version_mismatch")
     if not (advanced_port_semantics or versioned_step_bindings):
@@ -921,6 +982,13 @@ def verify_model_input_port_semantics(
             or axis.cardinality != port.physical_encoding.shape[0]
         ):
             raise ValueError("model_input_port_entity_axis_cardinality_mismatch")
+        if port.carrier == "state_path" and (
+            axis.identity_basis != "caller_declared_model_axis"
+            or axis.membership_provenance != "consumer_asserted"
+            or axis.model_revision is None
+            or any(member.kind != "integer" for member in axis.members)
+        ):
+            raise ValueError("model_input_port_state_axis_identity_not_established")
     if (
         artifact_ref_identity_key(representation.semantic_definition_ref)
         != artifact_ref_identity_key(port.semantic_definition_ref)

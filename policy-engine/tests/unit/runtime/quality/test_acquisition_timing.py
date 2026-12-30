@@ -164,3 +164,35 @@ def test_lost_lease_and_dependency_timeout_keep_their_own_cause() -> None:
         event.set()
         with pytest.raises(JobExecutionInterrupted):
             timing.require_candidate_acquisition_time()
+
+
+def test_annual_source_timing_profile_is_scoped_and_reports_expiry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A longer integration window cannot replenish an expired worker or alter production."""
+    from pydantic import ValidationError
+
+    from tests._helpers.candidate_experiment_served_execution import (
+        _candidate_experiment_dispatch_failure,
+        annual_source_time_limits,
+    )
+
+    key = "POLISYOS_TEST_ANNUAL_SOURCE_TIME_LIMITS"
+    baseline = timing.CandidateAcquisitionTimeLimits()
+    monkeypatch.delenv(key, raising=False)
+    selected = annual_source_time_limits()
+    assert selected.operation_timeout_seconds > selected.reentry_timeout_seconds
+    assert selected.reentry_timeout_seconds > baseline.reentry_timeout_seconds
+    monkeypatch.setenv(key, '{"operation_timeout_seconds":1,"reentry_timeout_seconds":0.5}')
+    limits = annual_source_time_limits()
+    assert limits.reentry_timeout_seconds == 0.5
+    expired = _attempt(limits.operation_timeout_seconds, limits.reentry_timeout_seconds, age=2.0)
+    with pytest.raises(timing.AcquisitionDeadlineExceededError) as caught:
+        expired.enter("reentry")
+    (failure,) = _candidate_experiment_dispatch_failure(caught.value).chain
+    assert failure.code == "candidate_acquisition_deadline_exceeded"
+    assert dict(failure.deadline_phase_seconds).keys() == {"admission"}
+    assert timing.CandidateAcquisitionTimeLimits() == baseline
+    monkeypatch.setenv(key, '{"operation_timeout_seconds":0}')
+    with pytest.raises(ValidationError):
+        annual_source_time_limits()

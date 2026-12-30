@@ -1677,6 +1677,7 @@ def test_annual_gdp_candidate_experiment_reaches_distinct_fresh_api_n5_reader(
         build_candidate_cycle_substrate_route_inputs,
     )
     from tests._helpers.candidate_experiment_served_execution import (
+        annual_source_time_limits,
         bind_candidate_test_execution_port_factory,
         run_candidate_experiment_served_execution,
     )
@@ -1923,6 +1924,7 @@ def test_annual_gdp_candidate_experiment_reaches_distinct_fresh_api_n5_reader(
                         == gap.requirement_schema_version
                     )
                     execution = run_candidate_experiment_served_execution(
+                        time_limits=annual_source_time_limits(),
                         values=execution_values["values"],
                         origin=execution_values["origin"],
                         request=execution_values["request"],

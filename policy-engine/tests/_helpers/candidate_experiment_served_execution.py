@@ -48,6 +48,7 @@ if TYPE_CHECKING:
     from polisyos.runtime.quality.acquisition_route_loop import (
         VerifiedCandidateExperimentOrigin,
     )
+    from polisyos.runtime.quality.acquisition_timing import CandidateAcquisitionTimeLimits
     from polisyos.runtime.quality.acquisition_world_growth import (
         AcquisitionCandidateSourceRoute,
         AcquisitionWorldGrowthBridge,
@@ -186,6 +187,7 @@ class CandidateExperimentDispatchFailureNode:
     code: str | None
     message: str
     traceback_tail: tuple[CandidateExperimentDispatchFrame, ...]
+    deadline_phase_seconds: tuple[tuple[str, float], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -219,6 +221,8 @@ def _candidate_experiment_dispatch_failure(
     exc: BaseException,
 ) -> CandidateExperimentDispatchFailure:
     """Capture bounded error identity without retaining frames, locals, or artifact contents."""
+    from polisyos.runtime.quality.acquisition_timing import AcquisitionDeadlineExceededError
+
     chain: list[CandidateExperimentDispatchFailureNode] = []
     seen: set[int] = set()
     current: BaseException | None = exc
@@ -239,8 +243,18 @@ def _candidate_experiment_dispatch_failure(
             if type(candidate_code) is str:
                 code = candidate_code[:128]
                 break
+        phase_seconds: tuple[tuple[str, float], ...] = ()
+        if type(current) is AcquisitionDeadlineExceededError:
+            elapsed = current.diagnostic.get("worker_phase_elapsed_seconds")
+            if type(elapsed) is dict:
+                phase_seconds = tuple(
+                    (name[:40], seconds)
+                    for name, seconds in tuple(elapsed.items())[:8]
+                    if type(name) is str and type(seconds) is float
+                )
         chain.append(
             CandidateExperimentDispatchFailureNode(
+                deadline_phase_seconds=phase_seconds,
                 exception_type=f"{current_type.__module__}.{current_type.__qualname__}"[:256],
                 code=code,
                 message=message,
@@ -1484,6 +1498,23 @@ def _read_candidate_experiment_with_reopened_owner(
             return restored_action
 
 
+def annual_source_time_limits() -> CandidateAcquisitionTimeLimits:
+    """Choose bounded worker limits for the full annual-source evidence replay.
+
+    The default re-entry window expired while reopening the candidate context
+    after a successful dispatch. Keep shorter production limits and expiry
+    controls separate from this explicit, configurable integration profile.
+    """
+    from polisyos.runtime.quality.acquisition_timing import CandidateAcquisitionTimeLimits
+
+    configured = os.environ.get("POLISYOS_TEST_ANNUAL_SOURCE_TIME_LIMITS")
+    if configured is not None:
+        return CandidateAcquisitionTimeLimits.model_validate_json(configured)
+    return CandidateAcquisitionTimeLimits(
+        operation_timeout_seconds=7200.0, reentry_timeout_seconds=4800.0
+    )
+
+
 def run_candidate_experiment_served_execution(
     *,
     values: Mapping[str, object],
@@ -1503,6 +1534,7 @@ def run_candidate_experiment_served_execution(
     current_action_profile_path: Path | None = None,
     expected_admission_phase: Literal["requested", "authorization_refreshed"] = "requested",
     require_new_result: bool = False,
+    time_limits: CandidateAcquisitionTimeLimits | None = None,
 ) -> CandidateExperimentServedExecutionResult:
     """Execute a replayed candidate action through HTTP, the real worker and fresh GET.
 
@@ -1581,6 +1613,7 @@ def run_candidate_experiment_served_execution(
         wdi_response_value=wdi_response_value,
         source_profile=source_profile,
         wdi_response_bytes=wdi_response_bytes,
+        time_limits=time_limits,
     ) as execution_owner:
         response, response_digest = trust.post(
             client,
@@ -2051,6 +2084,15 @@ def run_candidate_experiment_served_execution(
                     else ""
                 )
             )
+        if time_limits is not None:
+            timing = final_job.progress.get("candidate_acquisition_timing")
+            if (
+                not isinstance(timing, dict)
+                or timing.get("job_id") != job_id
+                or timing.get("attempt") != final_job.attempt
+                or any(timing.get(k) != v for k, v in time_limits.model_dump().items())
+            ):
+                raise AssertionError("candidate experiment did not preserve its timing profile")
         if recover_worker_crash and final_job.attempt != 2:
             raise AssertionError("candidate experiment retry did not advance the worker attempt")
         final_outcomes = _experiment_outcomes(control=control, origin=origin)
@@ -2155,6 +2197,7 @@ def candidate_experiment_served_execution_owner(
     wdi_response_value: float | None = None,
     source_profile: CandidateWDIProfile | None = None,
     wdi_response_bytes: bytes | None = None,
+    time_limits: CandidateAcquisitionTimeLimits | None = None,
 ) -> Iterator[CandidateExperimentServedExecutionOwner]:
     """Install a real WDI port and exact source route for one served experiment.
 
@@ -2271,7 +2314,9 @@ def candidate_experiment_served_execution_owner(
                 or selection.candidate_digest != origin.policy_scope.candidate_digest
             ):
                 raise ValueError("candidate_experiment_test_selection_scope_mismatch")
-            bridge.config = AcquisitionWorldGrowthConfig(candidate_source_routes=(selection,))
+            bridge.config = AcquisitionWorldGrowthConfig(
+                candidate_source_routes=(selection,), candidate_time_limits=time_limits
+            )
             yield CandidateExperimentServedExecutionOwner(
                 bridge=bridge,
                 port=port,

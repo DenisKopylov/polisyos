@@ -327,10 +327,11 @@ class NumpyRunner(MethodRunner):
         )
         if restricted_invocation is not None:
             from polisyos.foundry.methods.catalog.policy.restricted_executable_profile import (
-                TRUSTED_EXANTE_NUMPY_PROFILE,
+                profile_for_method_fqn,
             )
 
-            if TRUSTED_EXANTE_NUMPY_PROFILE.matches_numpy_version(versions.get("numpy")):
+            profile = profile_for_method_fqn(signature.fqn)
+            if profile is not None and profile.matches_numpy_version(versions.get("numpy")):
                 restricted_invocation = replace(
                     restricted_invocation, backend_runtime_fingerprint=posture.compute_hash()
                 )

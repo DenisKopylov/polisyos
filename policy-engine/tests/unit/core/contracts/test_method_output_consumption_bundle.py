@@ -495,18 +495,30 @@ def test_v13_rejects_grafted_output_reference_and_abi_identity() -> None:
         )
 
 
-def test_v13_keeps_ex_ante_call_witness_requirement() -> None:
+@pytest.mark.parametrize("version", ["1.2", "1.3", "1.4"])
+@pytest.mark.parametrize(
+    "method_fqn",
+    [
+        "policy.evaluation.ex_ante_simulation@1.0.0",
+        "policy.evaluation.ex_ante_simulation_usd@1.0.0",
+    ],
+)
+def test_ex_ante_call_witness_requirement_survives_bundle_extensions(
+    version: str, method_fqn: str
+) -> None:
+    """Schedules and consumption rows cannot mask a missing execution witness."""
     occurrences = _occurrences()
-    producer = occurrences[0].model_copy(
-        update={"method_fqn": "policy.evaluation.ex_ante_simulation@1.0.0"}
-    )
-    row = _consumption(producer_method_fqn="policy.evaluation.ex_ante_simulation@1.0.0")
-
+    producer = occurrences[0].model_copy(update={"method_fqn": method_fqn})
+    row = _consumption(producer_method_fqn=method_fqn)
     with pytest.raises(
         ValidationError,
         match="succeeded_exante_occurrence_requires_call_witness_or_refusal",
     ):
-        _bundle(schema_version="1.3", consumptions=(row,), occurrences=[producer, occurrences[1]])
+        _bundle(
+            schema_version=version,
+            consumptions=() if version == "1.2" else (row,),
+            occurrences=[producer, occurrences[1]],
+        )
 
 
 _LEGACY_BUNDLE_WIRE: dict[str, bytes] = {

@@ -191,6 +191,7 @@ from polisyos.ir.kernel import (
     SlotRegistry,
     SlotScope,
     UnitsRegistry,
+    registered_ex_ante_quantity_kind,
     registered_method_metric_semantics_match,
 )
 
@@ -2356,7 +2357,9 @@ def _capture_method_metric_dispatch_inputs(
         binding is not None
         and binding.availability == "available"
         and binding.law_id == METHOD_METRIC_EX_ANTE_MEAN_CHANGE_LAW_ID
-        and registered_method_metric_semantics_match(binding.law_id, binding.semantics)
+        and registered_method_metric_semantics_match(
+            binding.law_id, binding.semantics, method_fqn=binding.method_fqn
+        )
     )
     if not is_registered_ex_ante or binding is None or binding.semantics is None:
         return (
@@ -4602,7 +4605,9 @@ def execute_program_graph(
                 or (
                     binding.availability == "available"
                     and binding.law_id == METHOD_METRIC_EX_ANTE_MEAN_CHANGE_LAW_ID
-                    and registered_method_metric_semantics_match(binding.law_id, binding.semantics)
+                    and registered_method_metric_semantics_match(
+                        binding.law_id, binding.semantics, method_fqn=binding.method_fqn
+                    )
                 )
             )
         selected_slots: dict[str, set[str]] = {}
@@ -5323,6 +5328,7 @@ def execute_program_graph(
                     and registered_method_metric_semantics_match(
                         binding.law_id,
                         binding.semantics,
+                        method_fqn=binding.method_fqn,
                     )
                 ]
                 if len(input_law_bindings) > 1:
@@ -5564,7 +5570,7 @@ def execute_program_graph(
                             method_class=method_class,
                             patch_target_operations=patch_target_operations,
                         )
-                    if signature.fqn == "policy.evaluation.ex_ante_simulation@1.0.0":
+                    if registered_ex_ante_quantity_kind(signature.fqn) is not None:
                         from polisyos.foundry.methods.catalog.policy.restricted_executable_profile import (
                             bind_occurrence_call_witness,
                         )

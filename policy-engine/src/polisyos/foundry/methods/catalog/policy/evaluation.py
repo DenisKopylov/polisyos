@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any, ClassVar
 
 import numpy as np
@@ -207,6 +208,50 @@ class PolicyScorecardEstimator:
 # ---------------------------------------------------------------------------
 
 
+def _ex_ante_simulation_pure_step(
+    state: Mapping[str, Any], params: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Project the paired baseline and scenario arrays into one result."""
+    baseline = np.asarray(state["baseline"], dtype=float)
+    scenario = np.asarray(state["scenario"], dtype=float)
+    if baseline.shape != scenario.shape or baseline.ndim != 1:
+        raise ValueError("baseline and scenario must be 1D with same length")
+
+    diff = scenario - baseline
+    n = len(baseline)
+
+    result: dict[str, Any] = {
+        "mean_baseline": float(np.mean(baseline)),
+        "mean_scenario": float(np.mean(scenario)),
+        "mean_change": float(np.mean(diff)),
+        "median_change": float(np.median(diff)),
+        "pct_gainers": float(np.mean(diff > 0)),
+        "pct_losers": float(np.mean(diff < 0)),
+        "total_change": float(np.sum(diff)),
+        "n_agents": n,
+    }
+
+    # Distributional impact by quintile
+    baseline_quintiles = np.percentile(baseline, [20, 40, 60, 80])
+    quintile_labels = np.digitize(baseline, baseline_quintiles)
+    quintile_means = []
+    for q in range(5):
+        mask = quintile_labels == q
+        if np.any(mask):
+            quintile_means.append(float(np.mean(diff[mask])))
+        else:
+            quintile_means.append(0.0)
+    result["quintile_mean_change"] = quintile_means
+
+    poverty_line = params.get("poverty_line")
+    if poverty_line is not None:
+        pl = float(poverty_line)
+        result["baseline_poverty_rate"] = float(np.mean(baseline < pl))
+        result["scenario_poverty_rate"] = float(np.mean(scenario < pl))
+
+    return {"result": result}
+
+
 @foundry_method(
     namespace="policy.evaluation",
     version="1.0.0",
@@ -247,53 +292,47 @@ class ExAnteSimulationEstimator:
         determinism_tier=DeterminismTier.LIBRARY_DETERMINISTIC,
         required_deps=("numpy",),
         when_to_use="Pre-implementation distributional impact assessment; comparing policy scenarios before rollout using microsimulation data",
-        output_interpretation="Mean/median changes and quintile breakdowns show who gains and loses. Positive mean_change = average improvement under scenario.",
+        output_interpretation=(
+            "Change is scenario minus baseline. A positive mean_change indicates a higher "
+            "average amount. pct_gainers and pct_losers count the shares of increases and "
+            "decreases. Welfare interpretation requires a separate objective."
+        ),
     )
 
-    @staticmethod
-    def pure_step(state: Mapping[str, Any], params: Mapping[str, Any]) -> dict[str, Any]:
-        baseline = np.asarray(state["baseline"], dtype=float)
-        scenario = np.asarray(state["scenario"], dtype=float)
-        if baseline.shape != scenario.shape or baseline.ndim != 1:
-            raise ValueError("baseline and scenario must be 1D with same length")
+    pure_step = staticmethod(_ex_ante_simulation_pure_step)
 
-        diff = scenario - baseline
-        n = len(baseline)
 
-        result: dict[str, Any] = {
-            "mean_baseline": float(np.mean(baseline)),
-            "mean_scenario": float(np.mean(scenario)),
-            "mean_change": float(np.mean(diff)),
-            "median_change": float(np.median(diff)),
-            "pct_gainers": float(np.mean(diff > 0)),
-            "pct_losers": float(np.mean(diff < 0)),
-            "total_change": float(np.sum(diff)),
-            "n_agents": n,
-        }
+@foundry_method(
+    namespace="policy.evaluation",
+    version="1.0.0",
+    tags={"policy", "evaluation", "ex-ante", "counterfactual", "structural"},
+)
+class ExAnteUsdSimulationEstimator:
+    """Project candidate outcomes from paired USD-denominated state inputs."""
 
-        # Distributional impact by quintile
-        baseline_quintiles = np.percentile(baseline, [20, 40, 60, 80])
-        quintile_labels = np.digitize(baseline, baseline_quintiles)
-        quintile_means = []
-        for q in range(5):
-            mask = quintile_labels == q
-            if np.any(mask):
-                quintile_means.append(float(np.mean(diff[mask])))
-            else:
-                quintile_means.append(0.0)
-        result["quintile_mean_change"] = quintile_means
-
-        poverty_line = params.get("poverty_line")
-        if poverty_line is not None:
-            pl = float(poverty_line)
-            result["baseline_poverty_rate"] = float(np.mean(baseline < pl))
-            result["scenario_poverty_rate"] = float(np.mean(scenario < pl))
-
-        return {"result": result}
+    determinism_tier: ClassVar[DeterminismTier] = DeterminismTier.LIBRARY_DETERMINISTIC
+    runtime_stack: ClassVar[tuple[str, ...]] = ("numpy",)
+    signature: ClassVar[MethodSignature] = replace(
+        ExAnteSimulationEstimator.signature,
+        name="ex_ante_simulation_usd",
+        namespace="",
+        version="0.0.0",
+        family="",
+        variant="",
+        data_modalities=frozenset(),
+        fidelity_tier=None,
+        input_slots=frozenset(
+            replace(slot, unit=Unit("currency", "USD"))
+            for slot in ExAnteSimulationEstimator.signature.input_slots
+        ),
+    )
+    metadata: ClassVar[MethodMetadata] = ExAnteSimulationEstimator.metadata
+    pure_step = staticmethod(_ex_ante_simulation_pure_step)
 
 
 __all__ = [
     "BudgetImpactEstimator",
     "ExAnteSimulationEstimator",
+    "ExAnteUsdSimulationEstimator",
     "PolicyScorecardEstimator",
 ]

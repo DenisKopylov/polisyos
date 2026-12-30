@@ -1415,9 +1415,9 @@ def _exercise_public_execute_method_metric_source(
     from polisyos.foundry.data_plane import build_input_bindings
     from polisyos.foundry.data_plane.bindings import InputBindingsBuildResult
     from polisyos.foundry.execute.api import execute as execute_foundry
-    from polisyos.foundry.methods.base import Unit as FoundryUnit
     from polisyos.foundry.methods.catalog.policy.evaluation import (
         ExAnteSimulationEstimator,
+        ExAnteUsdSimulationEstimator,
     )
     from polisyos.foundry.methods.registry import MethodRegistry
     from polisyos.ir.governance.policy_spec import PolicySpec
@@ -1491,16 +1491,12 @@ def _exercise_public_execute_method_metric_source(
 
     store = artifact_store if artifact_store is not None else FileSystemCAS(tmp_path / "cas")
     method_registry = MethodRegistry.get_instance()
-    if registered_sql_state_path_source:
-        method_signature = replace(
-            ExAnteSimulationEstimator.signature,
-            input_slots=frozenset(
-                replace(slot, unit=FoundryUnit("currency", "USD"))
-                for slot in ExAnteSimulationEstimator.signature.input_slots
-            ),
-        )
-        monkeypatch.setattr(ExAnteSimulationEstimator, "signature", method_signature)
-    method_registry.register(ExAnteSimulationEstimator, override=True)
+    selected_method = (
+        ExAnteUsdSimulationEstimator
+        if registered_sql_state_path_source
+        else ExAnteSimulationEstimator
+    )
+    method_registry.register(selected_method, override=True)
 
     def _put_selected(
         payload: object,
@@ -1532,7 +1528,7 @@ def _exercise_public_execute_method_metric_source(
     )
 
     semantics = MethodMetricSemanticContract(
-        quantity_kind="value",
+        quantity_kind="money" if registered_sql_state_path_source else "value",
         quantity_role="scenario_delta",
         population_id="captured_model_input_rows",
         axes=("n_agents",),
@@ -1546,7 +1542,7 @@ def _exercise_public_execute_method_metric_source(
         output_value_path=("mean_change",),
         unit_conversion_context=registered_conversion_context,
     )
-    method_signature = ExAnteSimulationEstimator.signature
+    method_signature = selected_method.signature
     method_execution_outputs: list[dict[str, Any]] = []
     law_identity = registered_method_metric_law_metadata_for(
         method_signature.fqn,
@@ -1649,6 +1645,8 @@ def _exercise_public_execute_method_metric_source(
         target_unit_id=target_unit_id,
         conversion_context=registered_conversion_context,
     )
+    if registered_sql_state_path_source:
+        assert adapter.operation == "identity", adapter.limitation
     adapter_identity = registered_method_metric_unit_adapter_metadata()
     metric_id = "metric_ex_ante_mean_change"
     objective_id = "objective_ex_ante_mean_change"

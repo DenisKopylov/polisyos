@@ -9,7 +9,10 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from pydantic import ValidationError
 
-from polisyos.foundry.methods.catalog.policy.evaluation import ExAnteSimulationEstimator
+from polisyos.foundry.methods.catalog.policy.evaluation import (
+    ExAnteSimulationEstimator,
+    ExAnteUsdSimulationEstimator,
+)
 from polisyos.ir import kernel as kernel_facade
 from polisyos.ir.kernel.method_metrics import (
     METHOD_METRIC_DIRECT_OUTPUT_LAW_ID,
@@ -774,9 +777,10 @@ def _input_digest(values: tuple[int | float, ...], *, dtype: str = "<f8") -> str
     return digest.hexdigest()
 
 
-def _ex_ante_method_identity() -> dict[str, str]:
-    signature = ExAnteSimulationEstimator.signature
-    source = inspect.getsource(ExAnteSimulationEstimator).encode("utf-8")
+def _ex_ante_method_identity(*, usd: bool = False) -> dict[str, str]:
+    method = ExAnteUsdSimulationEstimator if usd else ExAnteSimulationEstimator
+    signature = method.signature
+    source = inspect.getsource(method).encode("utf-8")
     return {
         "method_fqn": signature.fqn,
         "method_version": signature.version,
@@ -789,6 +793,7 @@ def _ex_ante_method_identity() -> dict[str, str]:
 
 def _ex_ante_execution_context(
     *,
+    usd: bool = False,
     baseline: tuple[int | float, ...] = (1.0, 2.0, 5.0),
     scenario: tuple[int | float, ...] = (2.0, 1.0, 8.0),
     prestate_sha256: str = "b" * 64,
@@ -797,9 +802,10 @@ def _ex_ante_execution_context(
     started_at = datetime(2026, 10, 20, tzinfo=UTC)
     baseline_digest = _input_digest(baseline, dtype=dtype)
     scenario_digest = _input_digest(scenario, dtype=dtype)
-    signature = ExAnteSimulationEstimator.signature
+    method = ExAnteUsdSimulationEstimator if usd else ExAnteSimulationEstimator
+    signature = method.signature
     template = _execution_context().model_dump(mode="python")
-    template.update(_ex_ante_method_identity())
+    template.update(_ex_ante_method_identity(usd=usd))
     template.update(
         {
             "output_slot_id": "result",
@@ -870,7 +876,11 @@ def _ex_ante_execution_context(
         }
     )
     context = MethodMetricExecutionContext.model_validate(template)
-    source_unit = MethodMetricSourceUnit(dimension="value", symbol="amount", scale=1)
+    slot = signature.get_input_slot("baseline")
+    assert slot is not None
+    source_unit = MethodMetricSourceUnit(
+        dimension=slot.unit.dimension, symbol=slot.unit.symbol, scale=slot.unit.scale
+    )
     inputs = (
         MethodMetricCapturedInputArray(
             slot_id="baseline",
@@ -895,6 +905,7 @@ def _ex_ante_execution_context(
 def _ex_ante_law(
     value: float,
     *,
+    usd: bool = False,
     context: MethodMetricExecutionContext | None = None,
     inputs: tuple[MethodMetricCapturedInputArray, ...] | None = None,
     prestate_sha256: str = "b" * 64,
@@ -902,8 +913,8 @@ def _ex_ante_law(
     output_path: tuple[str, ...] = ("mean_change",),
     target_unit: GenericUnit | MoneyUnit | None = None,
 ):
-    default_context, default_inputs = _ex_ante_execution_context()
-    identity = _ex_ante_method_identity()
+    default_context, default_inputs = _ex_ante_execution_context(usd=usd)
+    identity = _ex_ante_method_identity(usd=usd)
     return apply_registered_ex_ante_mean_change_law(
         value,
         semantics or _ex_ante_semantics(),
@@ -946,8 +957,29 @@ def test_ex_ante_usd_profile_binds_both_inputs_and_keeps_identity_only() -> None
     money_semantics = _ex_ante_semantics(quantity_kind="money")
     generic_semantics = _ex_ante_semantics()
     expected_usd = MethodMetricSourceUnit(dimension="currency", symbol="USD", scale=1)
+    law_id = METHOD_METRIC_EX_ANTE_MEAN_CHANGE_LAW_ID
+    usd_method = "policy.evaluation.ex_ante_simulation_usd@1.0.0"
+    assert not registered_method_metric_semantics_match(law_id, money_semantics)
+    assert registered_method_metric_input_unit_contract(law_id, money_semantics) is None
+    for producer in (None, "other.method", "policy.evaluation.ex_ante_simulation@1.0.0"):
+        assert not registered_method_metric_semantics_match(
+            law_id, money_semantics, method_fqn=producer
+        )
+        assert (
+            registered_method_metric_input_unit_contract(
+                law_id, money_semantics, method_fqn=producer
+            )
+            is None
+        )
+    assert registered_method_metric_semantics_match(law_id, money_semantics, method_fqn=usd_method)
+    assert (
+        registered_method_metric_input_unit_contract(
+            law_id, generic_semantics, method_fqn=usd_method
+        )
+        is None
+    )
     contract = registered_method_metric_input_unit_contract(
-        METHOD_METRIC_EX_ANTE_MEAN_CHANGE_LAW_ID, money_semantics
+        law_id, money_semantics, method_fqn=usd_method
     )
     assert contract == (
         ("baseline", "baseline", expected_usd),
@@ -996,6 +1028,24 @@ def test_ex_ante_usd_profile_binds_both_inputs_and_keeps_identity_only() -> None
         assert refused.operation == "unsupported"
 
 
+@pytest.mark.parametrize("usd_method", [True, False])
+def test_captured_units_cannot_relabel_another_installed_ex_ante_abi(usd_method: bool) -> None:
+    """Even a matching pair of rows cannot change the registered quantity."""
+    context, _ = _ex_ante_execution_context(usd=usd_method)
+    _, foreign_inputs = _ex_ante_execution_context(usd=not usd_method)
+    result = _ex_ante_law(
+        1.0,
+        usd=usd_method,
+        context=context,
+        inputs=foreign_inputs,
+        semantics=_ex_ante_semantics(quantity_kind="value" if usd_method else "money"),
+        target_unit=GenericUnit(label="value") if usd_method else MoneyUnit(currency="USD"),
+    )
+    assert result.status == "unavailable"
+    assert result.value is None
+    assert result.limitation == "method_execution_binding_identity_mismatch"
+
+
 @pytest.mark.parametrize(
     ("scenario_currency", "target_unit", "expected_status"),
     [
@@ -1010,8 +1060,9 @@ def test_ex_ante_usd_law_reconciles_captured_units_and_target(
     target_unit: GenericUnit | MoneyUnit,
     expected_status: str,
 ) -> None:
-    context, inputs = _ex_ante_execution_context()
+    context, inputs = _ex_ante_execution_context(usd=True)
     usd = MethodMetricSourceUnit(dimension="currency", symbol="USD", scale=1)
+    assert all(item.unit == usd for item in inputs)
     scenario = MethodMetricSourceUnit(dimension="currency", symbol=scenario_currency, scale=1)
     currency_inputs = (
         inputs[0].model_copy(update={"unit": usd}),
@@ -1019,6 +1070,7 @@ def test_ex_ante_usd_law_reconciles_captured_units_and_target(
     )
     result = _ex_ante_law(
         1.0,
+        usd=True,
         context=context,
         inputs=currency_inputs,
         semantics=_ex_ante_semantics(quantity_kind="money"),

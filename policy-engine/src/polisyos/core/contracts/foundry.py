@@ -20,7 +20,12 @@ from pydantic import (
 )
 
 from polisyos.core.artifacts.registry import RegistryBundlePayload
-from polisyos.ir.kernel import MethodMetricSemanticContract, MethodMetricSourceUnit, UnitSpecType
+from polisyos.ir.kernel import (
+    MethodMetricSemanticContract,
+    MethodMetricSourceUnit,
+    UnitSpecType,
+    registered_ex_ante_quantity_kind,
+)
 from polisyos.ir.registry.refs import WelfareBundleRef
 
 from ..artifacts.environment import EnvironmentManifestRef as EnvironmentManifestRef
@@ -1382,9 +1387,9 @@ class MethodExecutionBundle(BaseModel):
             item.restricted_call_witness is not None for item in self.occurrences
         ):
             raise ValueError("legacy_method_execution_bundle_cannot_claim_call_witness")
-        if self.schema_version in {"1.2", "1.3"} and any(
+        if self.schema_version in {"1.2", "1.3", "1.4"} and any(
             item.status == "succeeded"
-            and item.method_fqn == "policy.evaluation.ex_ante_simulation@1.0.0"
+            and registered_ex_ante_quantity_kind(item.method_fqn) is not None
             and item.restricted_call_witness is None
             for item in self.occurrences
         ):

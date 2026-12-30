@@ -4157,6 +4157,7 @@ def _admit_method_metric_observations(
     read_budget: _ProjectionReadBudget,
     comparison_collector: list[dict[str, Any]] | None = None,
     comparison_candidate: Any | None = None,
+    registered_sql_source: ArtifactRef | None = None,
     require_restricted_exante_call_witness: bool = False,
     restricted_exante_call_collector: list[_VerifiedRestrictedExAnteCall] | None = None,
 ) -> tuple[MethodMetricObservation, ...]:
@@ -4471,6 +4472,13 @@ def _admit_method_metric_observations(
             registry_bundle_ref=registry_bundle_ref,
             registry_bundle_manifest=registry_bundle_manifest,
             read_budget=read_budget,
+            restricted_sql_invocation=(
+                source_tuple
+                if registered_sql_source is not None
+                and require_restricted_exante_call_witness
+                and restricted_exante_call_collector is not None
+                else None
+            ),
         )
 
     if len(binding_set.bindings) > MAX_METHOD_METRIC_BINDINGS:
@@ -4618,7 +4626,9 @@ def _admit_method_metric_observations(
         )
         registered_semantics_match = (
             registered_law_identity is not None
-            and registered_method_metric_semantics_match(binding.law_id, binding.semantics)
+            and registered_method_metric_semantics_match(
+                binding.law_id, binding.semantics, method_fqn=binding.method_fqn
+            )
         )
         registered_adapter_identity = registered_method_metric_unit_adapter_metadata()
         positive_contract = _RegisteredMethodMetricBindingContract(
@@ -4695,6 +4705,7 @@ def _admit_method_metric_observations(
         input_unit_contract = registered_method_metric_input_unit_contract(
             binding.law_id,
             binding.semantics,
+            method_fqn=binding.method_fqn,
         )
         output_slot_contract_matches = _registered_method_metric_output_slot_contract_matches(
             binding=binding,
@@ -4892,24 +4903,49 @@ def _comparison_method_input_scope(
     *,
     policy: TrinityBundle,
     read_budget: _ProjectionReadBudget,
+    restricted_sql_invocation: _MethodMetricSourceTuple | None = None,
 ) -> dict[str, Any]:
-    """Bind port meanings and ordered membership independently of scenario values."""
+    """Keep a caller-declared state axis local to its verified SQL invocation."""
     from polisyos.core.contracts import ModelInputPortDeclaration, SelectedEntityAxis
 
     declaration_ref = policy.model_spec.model_input_port_declaration_ref
     if declaration_ref is None:
         raise _UnestablishedProjectionError("comparison_method_port_declaration_missing")
-    _, declaration = _load_method_metric_model(
+    manifest, declaration = _load_method_metric_model(
         store,
         ref=_selected_ref(declaration_ref, kind=ModelInputPortDeclaration.ARTIFACT_KIND),
         model=ModelInputPortDeclaration,
         expected_kind=ModelInputPortDeclaration.ARTIFACT_KIND,
         expected_schema_name=ModelInputPortDeclaration.ARTIFACT_SCHEMA_NAME,
-        expected_schema_versions={"1.2"},
+        expected_schema_versions={"1.2", "1.3"},
         max_bytes=MAX_METHOD_METRIC_SOURCE_BYTES,
         read_budget=read_budget,
     )
-    selected_ports = [port for port in declaration.ports if port.carrier == "method_input"]
+    if (
+        manifest.artifact_schema is None
+        or manifest.artifact_schema.version != declaration.schema_version
+    ):
+        raise _InvalidProjectionError("comparison_method_declaration_version_mismatch")
+    state_replay = declaration.schema_version == "1.3" and any(
+        port.carrier == "state_path" and port.entity_axis_ref is not None
+        for port in declaration.ports
+    )
+    if state_replay and restricted_sql_invocation is None:
+        raise _UnestablishedProjectionError("comparison_method_membership_unverified")
+    if state_replay and (
+        len(declaration.ports) != 2
+        or any(
+            port.carrier != "state_path"
+            or port.purpose != "initial_state"
+            or port.physical_encoding is None
+            or len(port.physical_encoding.shape) != 1
+            for port in declaration.ports
+        )
+    ):
+        raise _UnestablishedProjectionError("restricted_sql_method_pair_not_established")
+    selected_ports = [
+        port for port in declaration.ports if state_replay or port.carrier == "method_input"
+    ]
     if len(selected_ports) != 2 or {port.slot_id for port in selected_ports} != {
         "baseline",
         "scenario",
@@ -4932,6 +4968,30 @@ def _comparison_method_input_scope(
         max_bytes=MAX_METHOD_METRIC_SOURCE_BYTES,
         read_budget=read_budget,
     )
+    if state_replay:
+        if (
+            restricted_sql_invocation is None
+            or axis.identity_basis != "caller_declared_model_axis"
+            or axis.membership_provenance != "consumer_asserted"
+            or axis.model_selection_status != "not_established"
+            or any(member.kind != "integer" for member in axis.members)
+            or any(
+                port.physical_encoding is None
+                or port.physical_encoding.shape != (axis.cardinality,)
+                for port in selected_ports
+            )
+        ):
+            raise _UnestablishedProjectionError("restricted_sql_state_axis_not_established")
+        # The debug reader reopens the SQL rows, aligns by key, and compares
+        # actual captured inputs. This declared membership cannot make distinct
+        # jobs comparable, even when the caller reuses the same axis and values.
+        return {
+            "scope": "single_registered_sql_invocation",
+            "source_tuple_sha256": _source_tuple_sha256(restricted_sql_invocation),
+            "declaration": _ref_key(declaration_ref),
+            "axis": _ref_key(axis_ref),
+            "membership_provenance": axis.membership_provenance,
+        }
     if axis.membership_provenance != "recomputed_from_selected_view":
         raise _UnestablishedProjectionError("comparison_method_membership_unverified")
     # The shared source view also contains the varying scenario bytes. Core
@@ -4960,6 +5020,7 @@ def _compiled_method_comparison_graph(
     registry_bundle_ref: SelectedMethodMetricArtifactRef,
     registry_bundle_manifest: ArtifactManifest,
     read_budget: _ProjectionReadBudget,
+    restricted_sql_invocation: _MethodMetricSourceTuple | None = None,
 ) -> dict[str, Any] | None:
     """Reconcile the complete canonical compiler closure before source ref projection."""
     from polisyos.core.contracts.execution_plan import ExecutionPlan
@@ -5058,7 +5119,12 @@ def _compiled_method_comparison_graph(
         raise _InvalidProjectionError("comparison_exec_plan_lowering_posture_mismatch")
     return {
         "input_scope": (
-            _comparison_method_input_scope(store, policy=policy, read_budget=read_budget)
+            _comparison_method_input_scope(
+                store,
+                policy=policy,
+                read_budget=read_budget,
+                restricted_sql_invocation=restricted_sql_invocation,
+            )
             if graph.schema_version == "0.3"
             else None
         ),
@@ -5801,9 +5867,11 @@ def _observe_binding_occurrence(
         raise _InvalidProjectionError("successful_method_occurrence_dispatch_mismatch")
     restricted_witness = None
     if require_restricted_exante_call_witness:
+        from polisyos.ir.kernel import registered_ex_ante_quantity_kind
+
         if (
             bundle_schema_version not in _METRIC_WITNESS_BUNDLE_VERSIONS
-            or binding.method_fqn != "policy.evaluation.ex_ante_simulation@1.0.0"
+            or registered_ex_ante_quantity_kind(binding.method_fqn) != semantics.quantity_kind
             or occurrence.method_fqn != binding.method_fqn
             or occurrence.restricted_call_witness is None
             or occurrence.restricted_call_witness.status != "verified"
@@ -6165,7 +6233,9 @@ def _observe_binding_occurrence(
         if type(dispatch.method_seed) is not int:
             raise _UnestablishedProjectionError("restricted_exante_runtime_seed_not_established")
         runtime_fingerprint = current_restricted_backend_fingerprint(
-            seed=dispatch.method_seed, manifest_numpy_version=manifest_numpy_version
+            seed=dispatch.method_seed,
+            manifest_numpy_version=manifest_numpy_version,
+            method_fqn=binding.method_fqn,
         )
         if runtime_fingerprint is None:
             raise _UnestablishedProjectionError("restricted_exante_numpy_version_not_established")
@@ -6548,11 +6618,12 @@ def _ex_ante_rank_comparison_contract(
     """
     from polisyos.ir.kernel.method_metrics import (
         METHOD_METRIC_EX_ANTE_MEAN_CHANGE_LAW_ID,
+        registered_ex_ante_quantity_kind,
     )
 
     if (
         observation.source_status != "observed"
-        or observation.method_fqn != "policy.evaluation.ex_ante_simulation@1.0.0"
+        or registered_ex_ante_quantity_kind(observation.method_fqn) is None
         or observation.method_version != "1.0.0"
         or observation.law_id != METHOD_METRIC_EX_ANTE_MEAN_CHANGE_LAW_ID
         or observation.configured_objective_count != 1
@@ -6762,6 +6833,12 @@ def recompute_completed_ex_ante_rank_projection(
             read_budget=budget,
             comparison_collector=contracts,
             comparison_candidate=candidate,
+            registered_sql_source=(
+                source.registered_sql_admission_ref
+                if require_restricted_exante_call_witness
+                and restricted_exante_call_collector is not None
+                else None
+            ),
             require_restricted_exante_call_witness=(require_restricted_exante_call_witness),
             restricted_exante_call_collector=(restricted_exante_call_collector),
         )

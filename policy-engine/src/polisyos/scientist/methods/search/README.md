@@ -162,8 +162,10 @@ feasible-policy ranked view. Nonempty old snapshots lack an independently bound
 evaluation-to-subject relation and are refused without rewriting; re-evaluate
 or provide a separately verified migration.
 
-A separate bounded comparison supports one candidate-grade objective from the
-registered `policy.evaluation.ex_ante_simulation@1.0.0` method. Runtime resolves
+A bounded comparison supports one candidate-grade objective within one registered
+method, either `policy.evaluation.ex_ante_simulation@1.0.0` for generic amounts or
+`policy.evaluation.ex_ante_simulation_usd@1.0.0` for USD. The two profiles cannot
+be mixed or converted into one another during comparison. Runtime resolves
 each completed source in the authorized tenant/cell, replays the selected
 Foundry/AD01 inputs and whole-objective rule, and compares only sources with the
 same complete method, input layout, baseline, environment, registry, execution

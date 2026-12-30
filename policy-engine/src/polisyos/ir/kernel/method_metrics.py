@@ -521,12 +521,26 @@ def registered_method_metric_law_metadata() -> tuple[str, str, str]:
     )
 
 
+_EX_ANTE_VALUE_METHOD = "policy.evaluation.ex_ante_simulation@1.0.0"
+
+
+def registered_ex_ante_quantity_kind(method_fqn: str | None) -> Literal["value", "money"] | None:
+    """Resolve the quantity owned by an exact versioned paired-change method."""
+    if type(method_fqn) is not str:
+        return None
+    if method_fqn == _EX_ANTE_VALUE_METHOD:
+        return "value"
+    if method_fqn == "policy.evaluation.ex_ante_simulation_usd@1.0.0":
+        return "money"
+    return None
+
+
 def registered_method_metric_law_metadata_for(
     method_fqn: str,
     method_version: str,
 ) -> tuple[str, str, str] | None:
     """Resolve a law only for an exact registered producer identity."""
-    if method_fqn == "policy.evaluation.ex_ante_simulation@1.0.0" and method_version == "1.0.0":
+    if registered_ex_ante_quantity_kind(method_fqn) is not None and method_version == "1.0.0":
         return (
             METHOD_METRIC_EX_ANTE_MEAN_CHANGE_LAW_ID,
             METHOD_METRIC_EX_ANTE_MEAN_CHANGE_LAW_VERSION,
@@ -558,6 +572,8 @@ def _is_exact_ex_ante_mean_change_semantics(
 def registered_method_metric_input_unit_contract(
     law_id: str,
     semantics: MethodMetricSemanticContract | None,
+    *,
+    method_fqn: str | None = _EX_ANTE_VALUE_METHOD,
 ) -> tuple[tuple[str, str, MethodMetricSourceUnit], ...] | None:
     """Return the exact registered input units required by a method metric law.
 
@@ -565,10 +581,8 @@ def registered_method_metric_input_unit_contract(
     registered Ex-Ante producer exactly. A successful result covers every
     semantic role and preserves both role and ABI slot identity.
     """
-    if (
-        law_id != METHOD_METRIC_EX_ANTE_MEAN_CHANGE_LAW_ID
-        or semantics is None
-        or not _is_exact_ex_ante_mean_change_semantics(semantics)
+    if semantics is None or not registered_method_metric_semantics_match(
+        law_id, semantics, method_fqn=method_fqn
     ):
         return None
     expected_unit = {
@@ -592,12 +606,15 @@ def registered_method_metric_input_unit_contract(
 def registered_method_metric_semantics_match(
     law_id: str,
     semantics: MethodMetricSemanticContract | None,
+    *,
+    method_fqn: str | None = _EX_ANTE_VALUE_METHOD,
 ) -> bool:
-    """Check semantics against the exact owner-registered law definition."""
+    """Bind law and quantity to one method. Legacy calls select only generic value."""
     return (
         law_id == METHOD_METRIC_EX_ANTE_MEAN_CHANGE_LAW_ID
         and semantics is not None
         and _is_exact_ex_ante_mean_change_semantics(semantics)
+        and registered_ex_ante_quantity_kind(method_fqn) == semantics.quantity_kind
     )
 
 
@@ -925,7 +942,8 @@ def apply_registered_ex_ante_mean_change_law(
     digest = _code_digest()
     predicates = list(_ex_ante_external_predicates())
     if (
-        expected_method_fqn != "policy.evaluation.ex_ante_simulation@1.0.0"
+        registered_ex_ante_quantity_kind(expected_method_fqn) is None
+        or registered_ex_ante_quantity_kind(expected_method_fqn) != semantics.quantity_kind
         or expected_method_version != "1.0.0"
         or expected_method_abi_digest_algorithm != "blake2b"
         or expected_output_slot_id != "result"
@@ -1077,6 +1095,7 @@ def apply_registered_ex_ante_mean_change_law(
     input_unit_contract = registered_method_metric_input_unit_contract(
         METHOD_METRIC_EX_ANTE_MEAN_CHANGE_LAW_ID,
         semantics,
+        method_fqn=expected_method_fqn,
     )
     expected_input_units = (
         {slot_id: expected_unit for _, slot_id, expected_unit in input_unit_contract}

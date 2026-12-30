@@ -10,6 +10,7 @@ from .accounting import PeriodFlowToStock
 from .evaluation import (
     BudgetImpactEstimator,
     ExAnteSimulationEstimator,
+    ExAnteUsdSimulationEstimator,
     PolicyScorecardEstimator,
 )
 from .frontier import (
@@ -60,6 +61,7 @@ __all__ = [
     "CostEffectivenessEstimator",
     "ELECTREEstimator",
     "ExAnteSimulationEstimator",
+    "ExAnteUsdSimulationEstimator",
     "FiscalMultiplierEstimator",
     "FoundationModelPolicyAnalysisEstimator",
     "KrusellSmithLiteEstimator",

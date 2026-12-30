@@ -1,12 +1,12 @@
-"""One immutable built-in invocation profile for the bounded Ex-Ante reader.
+"""Immutable invocation profiles for the bounded Ex-Ante reader.
 
-The profile is frozen while the built-in policy registry imports this module.
-It is intentionally limited to the actual ExAnteSimulationEstimator NumPy
-implementation. It is not a tracer for arbitrary methods or process behavior.
+The built-in registry freezes two exact signatures for the shared NumPy step.
+Each invocation must carry the selected method's own units and executable identity.
 """
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import json
 import marshal
@@ -14,7 +14,14 @@ import struct
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
-from types import CodeType, FunctionType, GetSetDescriptorType, MethodType, ModuleType
+from types import (
+    CodeType,
+    FunctionType,
+    GetSetDescriptorType,
+    MappingProxyType,
+    MethodType,
+    ModuleType,
+)
 from typing import Any
 
 from polisyos.foundry.methods._internal.executable_identity import (
@@ -22,11 +29,17 @@ from polisyos.foundry.methods._internal.executable_identity import (
     _signature_binding,
 )
 from polisyos.foundry.methods.backends.numpy_runner import NumpyRunner
-from polisyos.foundry.methods.base import MethodContracts, MethodSignature, foundry_method
-from polisyos.foundry.methods.catalog.policy.evaluation import ExAnteSimulationEstimator
+from polisyos.foundry.methods.base import MethodContracts, MethodSignature, Unit, foundry_method
+from polisyos.foundry.methods.catalog.policy.evaluation import (
+    ExAnteSimulationEstimator,
+    ExAnteUsdSimulationEstimator,
+    _ex_ante_simulation_pure_step,
+)
 
 _EXANTE_FQN = "policy.evaluation.ex_ante_simulation@1.0.0"
+_EXANTE_USD_FQN = "policy.evaluation.ex_ante_simulation_usd@1.0.0"
 _PROFILE_ID = "builtin.exante.numpy.v1"
+_USD_PROFILE_ID = "builtin.exante.usd.numpy.v1"
 _RUNNER_BINDING = ("polisyos.foundry.numpy_runner.execute", "1")
 _STATE_READS = ("baseline", "scenario")
 _PARAMETER_READS = ("poverty_line",)
@@ -585,10 +598,22 @@ class _ReadSetMapping(Mapping[str, Any]):
         return tuple(self._reads)
 
 
-def _make_trusted_profile() -> RestrictedExAnteNumpyProfile:
-    method_class = ExAnteSimulationEstimator
-    signature = method_class.signature
-    method_operation = method_class.pure_step
+def _make_trusted_profile(
+    method_class: type[Any],
+    *,
+    expected_fqn: str,
+    profile_id: str,
+    expected_input_unit: tuple[str, str, float],
+) -> RestrictedExAnteNumpyProfile:
+    """Freeze one exact installed ABI and its shared calculation kernel."""
+    if type(method_class) is not type:
+        raise RuntimeError("restricted_exante_method_class_not_exact")
+    namespace = type.__getattribute__(method_class, "__dict__")
+    signature = namespace.get("signature")
+    operation_descriptor = namespace.get("pure_step")
+    if type(signature) is not MethodSignature or type(operation_descriptor) is not staticmethod:
+        raise RuntimeError("restricted_exante_method_declaration_invalid")
+    method_operation = operation_descriptor.__func__
     runner_class = NumpyRunner
     runner_operation = runner_class.execute
     method_implementation = _strict_wrapper_leaf(
@@ -598,13 +623,24 @@ def _make_trusted_profile() -> RestrictedExAnteNumpyProfile:
     runner_code = _function_sha256(runner_operation)
     if method_code is None or runner_code is None:
         raise RuntimeError("restricted_exante_builtin_executable_identity_unavailable")
+    input_slots = tuple(signature.input_slots)
+    input_slots_by_name = {slot.name: slot for slot in input_slots}
+    if len(input_slots) != len(_STATE_READS) or set(input_slots_by_name) != set(_STATE_READS):
+        raise RuntimeError("restricted_exante_input_slot_set_mismatch")
+    if any(
+        type(slot.unit) is not Unit
+        or (slot.unit.dimension, slot.unit.symbol, slot.unit.scale) != expected_input_unit
+        for slot in input_slots
+    ):
+        raise RuntimeError("restricted_exante_input_unit_set_mismatch")
     if (
-        signature.fqn != _EXANTE_FQN
+        signature.fqn != expected_fqn
         or tuple(sorted(slot.name for slot in signature.input_slots)) != _STATE_READS
         or tuple(parameter.name for parameter in signature.parameters) != _PARAMETER_READS
+        or len(signature.parameters) != 1
         or signature.parameters[0].default is not None
         or signature.backend.value != "numpy"
-        or method_implementation is None
+        or method_implementation is not _ex_ante_simulation_pure_step
         or method_implementation.__closure__ is not None
     ):
         raise RuntimeError("restricted_exante_builtin_abi_or_literal_profile_mismatch")
@@ -630,9 +666,17 @@ def _make_trusted_profile() -> RestrictedExAnteNumpyProfile:
     )
     numpy_version = getattr(numpy_module, "__version__", None)
     profile_payload = {
-        "id": _PROFILE_ID,
+        "id": profile_id,
         "method": signature.fqn,
         "abi": signature.abi_digest(),
+        "input_units": {
+            name: [
+                input_slots_by_name[name].unit.dimension,
+                input_slots_by_name[name].unit.symbol,
+                input_slots_by_name[name].unit.scale,
+            ]
+            for name in _STATE_READS
+        },
         "method_code": method_code,
         "runner_code": runner_code,
         "strict_wrapper_validation_reads": method_implementation is not method_operation,
@@ -649,7 +693,7 @@ def _make_trusted_profile() -> RestrictedExAnteNumpyProfile:
         json.dumps(profile_payload, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
     return RestrictedExAnteNumpyProfile(
-        profile_id=_PROFILE_ID,
+        profile_id=profile_id,
         revision_sha256=revision,
         method_class=method_class,
         signature=signature,
@@ -672,13 +716,54 @@ def _make_trusted_profile() -> RestrictedExAnteNumpyProfile:
 
 
 # This module is imported by policy._registry_boot after evaluation.py is loaded.
-# The references are frozen before run-time execution or test monkeypatches.
-TRUSTED_EXANTE_NUMPY_PROFILE = _make_trusted_profile()
+# Each entry freezes one installed class and ABI before runtime/test patching.
+TRUSTED_EXANTE_NUMPY_PROFILES = MappingProxyType(
+    {
+        _EXANTE_FQN: _make_trusted_profile(
+            ExAnteSimulationEstimator,
+            expected_fqn=_EXANTE_FQN,
+            profile_id=_PROFILE_ID,
+            expected_input_unit=("value", "amount", 1.0),
+        ),
+        _EXANTE_USD_FQN: _make_trusted_profile(
+            ExAnteUsdSimulationEstimator,
+            expected_fqn=_EXANTE_USD_FQN,
+            profile_id=_USD_PROFILE_ID,
+            expected_input_unit=("currency", "USD", 1.0),
+        ),
+    }
+)
+# Preserve the existing generic-profile import for callers and tests.
+TRUSTED_EXANTE_NUMPY_PROFILE = TRUSTED_EXANTE_NUMPY_PROFILES[_EXANTE_FQN]
 
 
 def profile_for_method_fqn(method_fqn: str) -> RestrictedExAnteNumpyProfile | None:
     """Resolve only the installed registered built-in profile, never a caller profile."""
-    return TRUSTED_EXANTE_NUMPY_PROFILE if method_fqn == _EXANTE_FQN else None
+    if type(method_fqn) is not str:
+        return None
+    return TRUSTED_EXANTE_NUMPY_PROFILES.get(method_fqn)
+
+
+def _plain_method_state(state: Mapping[str, Any], allowed: tuple[str, ...]) -> bool:
+    """Admit an exact dict or the graph's read-only view of its declared slots.
+
+    MappingProxyType can also forward reads to arbitrary mapping implementations.
+    Inspect the backing type before touching the view. Keep the original mapping
+    for recorded reads and decline evidence if the backing cannot be established.
+    """
+    if type(state) is dict:
+        return True
+    if type(state) is not MappingProxyType:
+        return False
+    referents = gc.get_referents(state)
+    if len(referents) != 1 or type(referents[0]) is not dict:
+        return False
+    slots = referents[0]
+    return (
+        len(slots) == len(allowed)
+        and all(type(key) is str for key in slots)
+        and all(key in slots for key in allowed)
+    )
 
 
 def run_restricted_exante_if_selected(
@@ -703,7 +788,7 @@ def run_restricted_exante_if_selected(
     if profile is None:
         return False, None, None
     if (
-        type(state) is dict
+        _plain_method_state(state, profile.state_reads)
         and type(resolved_params) is dict
         and type(original_params) is dict
         and profile.method_matches(
@@ -906,7 +991,10 @@ def bind_occurrence_call_witness(
 
 
 def current_restricted_backend_fingerprint(
-    *, seed: int, manifest_numpy_version: str | None
+    *,
+    seed: int,
+    manifest_numpy_version: str | None,
+    method_fqn: str = _EXANTE_FQN,
 ) -> str | None:
     """Recompute the selected NumPy runner's observed posture, not authority."""
     from polisyos.foundry.methods.backends.runtime_fingerprint import (
@@ -916,13 +1004,16 @@ def current_restricted_backend_fingerprint(
     )
     from polisyos.foundry.methods.base import ComputeBackend
 
-    method_class = TRUSTED_EXANTE_NUMPY_PROFILE.method_class
+    profile = profile_for_method_fqn(method_fqn)
+    if profile is None:
+        return None
+    method_class = profile.method_class
     versions = capture_versions(
         base_packages=("numpy", "scipy", "statsmodels", "pandas"),
         runtime_stack=runtime_stack_for(method_class),
     )
     if (
-        not TRUSTED_EXANTE_NUMPY_PROFILE.matches_numpy_version(manifest_numpy_version)
+        not profile.matches_numpy_version(manifest_numpy_version)
         or versions.get("numpy") != manifest_numpy_version
     ):
         return None
@@ -991,6 +1082,7 @@ def verify_persisted_restricted_call_witness(
 
 __all__ = [
     "TRUSTED_EXANTE_NUMPY_PROFILE",
+    "TRUSTED_EXANTE_NUMPY_PROFILES",
     "RestrictedExAnteNumpyProfile",
     "bind_occurrence_call_witness",
     "bind_dispatch_runner_identity",

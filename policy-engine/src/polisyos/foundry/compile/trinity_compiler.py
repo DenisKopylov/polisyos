@@ -1031,8 +1031,12 @@ def _compile_method_metric_binding_set(
             )
         else:
             law_id, law_version, law_digest = law_metadata
-        ex_ante_semantics = registered_method_metric_semantics_match(law_id, semantics)
-        registered_input_units = registered_method_metric_input_unit_contract(law_id, semantics)
+        ex_ante_semantics = registered_method_metric_semantics_match(
+            law_id, semantics, method_fqn=signature.fqn
+        )
+        registered_input_units = registered_method_metric_input_unit_contract(
+            law_id, semantics, method_fqn=signature.fqn
+        )
         source_slot = slot
         if ex_ante_semantics:
             source_slot = next(

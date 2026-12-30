@@ -8,6 +8,7 @@ from .accounting import PeriodFlowToStock
 from .evaluation import (
     BudgetImpactEstimator,
     ExAnteSimulationEstimator,
+    ExAnteUsdSimulationEstimator,
     PolicyScorecardEstimator,
 )
 from .frontier import (
@@ -28,8 +29,8 @@ from .mcda import (
     TOPSISEstimator,
 )
 
-# Load the immutable restricted profile only after the registered built-in is loaded.
-from .restricted_executable_profile import TRUSTED_EXANTE_NUMPY_PROFILE as _EXANTE_PROFILE
+# Freeze both profiles only after the built-in methods have loaded.
+from .restricted_executable_profile import TRUSTED_EXANTE_NUMPY_PROFILES as _EXANTE_PROFILES
 from .welfare import (
     AtkinsonSWFEstimator,
     CostBenefitAnalysisEstimator,
@@ -55,6 +56,7 @@ def register_policy_methods() -> Sequence[type]:
         BudgetImpactEstimator,
         PolicyScorecardEstimator,
         ExAnteSimulationEstimator,
+        ExAnteUsdSimulationEstimator,
         FoundationModelPolicyAnalysisEstimator,
         FiscalMultiplierEstimator,
         KrusellSmithLiteEstimator,

@@ -123,9 +123,12 @@ The Scientist runtime candidate can consume a completed, Runtime-owner-selected
 graph-method execution as bounded metric observations. It rechecks the selected
 SimulationResult, execution bundle, binding set, current sparse pre-dispatch
 input snapshot, output, and compiled objective/unit contract through selected
-Core artifact profiles. The registered Ex-Ante mean-change path is specific to
-`policy.evaluation.ex_ante_simulation@1.0.0`; it recomputes the paired
-scenario-minus-baseline quantity from the captured current inputs. Direct HTE
+Core artifact profiles. The registered Ex-Ante methods accept paired amounts
+(`policy.evaluation.ex_ante_simulation@1.0.0`) or paired USD inputs
+(`policy.evaluation.ex_ante_simulation_usd@1.0.0`). Each recomputes the mean of
+scenario minus baseline from the captured current inputs under its own signature.
+A positive change denotes a higher amount. An objective determines whether this
+is desirable. Method units alone cannot establish the units of source columns. Direct HTE
 method results, unverified or stale projections, legacy vector schemas, missing
 owner selection, and incomplete bindings do not become graph observations by
 label or shape alone.

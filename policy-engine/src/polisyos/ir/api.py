@@ -1404,6 +1404,10 @@ KERNEL_FACADE_EXPORTS: dict[str, tuple[str, str]] = {
         "polisyos.ir.kernel.method_metrics",
         "apply_registered_method_metric_unit_adapter",
     ),
+    "registered_ex_ante_quantity_kind": (
+        "polisyos.ir.kernel.method_metrics",
+        "registered_ex_ante_quantity_kind",
+    ),
     "registered_method_metric_input_unit_contract": (
         "polisyos.ir.kernel.method_metrics",
         "registered_method_metric_input_unit_contract",

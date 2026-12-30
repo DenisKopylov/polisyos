@@ -53,6 +53,15 @@ from tests._helpers.acquisition_served_history import CELL, TENANT, _ExternalTru
 
 @pytest.fixture
 def source_grant_env(tmp_path, monkeypatch):
+    yield from _source_grant_env(tmp_path, monkeypatch, keyed=False)
+
+
+@pytest.fixture
+def keyed_source_grant_env(tmp_path, monkeypatch):
+    yield from _source_grant_env(tmp_path, monkeypatch, keyed=True)
+
+
+def _source_grant_env(tmp_path, monkeypatch, *, keyed):
     """Create actual JWT/JWKS/OPA deployment; no fabricated bound proof."""
     from unit.runtime.quality.test_catalog_source_identity import _selected_fixture
 
@@ -71,14 +80,26 @@ def source_grant_env(tmp_path, monkeypatch):
     cas_root = tmp_path / "cas"
     database = tmp_path / "policy.sqlite"
     with sqlite3.connect(database) as connection:
-        connection.execute(
-            "CREATE TABLE policy_inputs(baseline REAL NOT NULL, scenario REAL NOT NULL, note TEXT)"
-        )
-        connection.executemany(
-            "INSERT INTO policy_inputs VALUES (?, ?, NULL)",
-            [(10.0, 11.0), (20.0, 18.0), (40.0, 44.0)],
-        )
-    config = ConnectionConfig(url=f"sqlite:///{database}", headers={"X-SQL-Table": "policy_inputs"})
+        if keyed:
+            connection.execute(
+                "CREATE TABLE policy_inputs(agent_id INTEGER NOT NULL UNIQUE, baseline REAL NOT NULL, scenario REAL NOT NULL, note TEXT)"
+            )
+            connection.executemany(
+                "INSERT INTO policy_inputs VALUES (?, ?, ?, NULL)",
+                [(70, 40.0, 44.0), (10, 10.0, 11.0), (30, 20.0, 18.0)],
+            )
+        else:
+            connection.execute(
+                "CREATE TABLE policy_inputs(baseline REAL NOT NULL, scenario REAL NOT NULL, note TEXT)"
+            )
+            connection.executemany(
+                "INSERT INTO policy_inputs VALUES (?, ?, NULL)",
+                [(10.0, 11.0), (20.0, 18.0), (40.0, 44.0)],
+            )
+    config = ConnectionConfig(
+        url=f"sqlite:///{database}",
+        headers={"X-SQL-Table": "policy_inputs"},
+    )
     registry = ConnectorRegistry()
     registry.register(SQLQueryConnector, config)
     monkeypatch.setattr(control_registry_providers, "_default_connectors", lambda: registry)
@@ -1126,13 +1147,16 @@ def test_selected_sql_graph_input_uses_actual_compiled_candidate_and_worker_leas
         },
     ).model_dump(mode="json", exclude_none=True)
 
-    def launch(payload):
+    def launch(payload, *, intent_suffix=None):
         intent = hashlib.sha256(
             json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
         ).hexdigest()
+        idempotency_key = f"registered-sql-{intent}"
+        if intent_suffix is not None:
+            idempotency_key = f"{idempotency_key}-{intent_suffix}"
         return client.post(
             "/api/v1/control/runs",
-            headers={**analyst_headers, "Idempotency-Key": f"registered-sql-{intent}"},
+            headers={**analyst_headers, "Idempotency-Key": idempotency_key},
             json=payload,
         )
 
@@ -1283,7 +1307,7 @@ def test_selected_sql_graph_input_uses_actual_compiled_candidate_and_worker_leas
             ]
         )
 
-        # Open the same stored request under a genuine replacement lease.
+        # Submit the same payload under a new launch intent to create a fresh lease.
         monkeypatch.setattr(
             service,
             "_workflow_continuation_access_scope",
@@ -1292,7 +1316,7 @@ def test_selected_sql_graph_input_uses_actual_compiled_candidate_and_worker_leas
             ),
         )
         monkeypatch.setattr(service, "_workflow_continuation_profile", "reconciled_local_v1")
-        accepted = launch(request)
+        accepted = launch(request, intent_suffix="replacement-lease")
         assert accepted.status_code == 200, accepted.text
         reopened = accepted.json()
         lease = service._control_store.lease_next_job(worker_id="sql-original", lease_seconds=1)
@@ -1394,24 +1418,69 @@ def test_selected_sql_graph_input_uses_actual_compiled_candidate_and_worker_leas
 
 
 def test_real_sql_workflows_recheck_current_use_on_every_debug_get(
-    source_grant_env, tmp_path, monkeypatch
+    keyed_source_grant_env, tmp_path, monkeypatch
 ):
-    """A and independent I retain their bytes; withdrawing A affects fresh A only."""
+    """Keyed SQL rows feed both vectors; withdrawal affects fresh use only."""
+    import numpy as np
     from unit.scientist.nodes.builtins.decide.test_policy_runtime_method_metrics import (
         _exercise_public_execute_method_metric_source,
     )
 
-    from polisyos.core.artifacts import validate_core_model_json_artifact
+    from polisyos.core.artifacts import (
+        artifact_ref_identity_key,
+        load_core_json_artifact,
+        validate_core_model_json_artifact,
+    )
     from polisyos.core.contracts.control import WorkflowRunRequest
     from polisyos.core.contracts.decision_validity import RegisteredSQLAdmissionBinding
+    from polisyos.core.contracts.entity_axis import SelectedEntityAxis
     from polisyos.core.contracts.execution_plan import ExecutionPlan, MethodDagNode
+    from polisyos.core.contracts.fabric import DataSnapshot
+    from polisyos.core.contracts.foundry import (
+        FoundryExecutionInputBasis,
+        FoundryInputBindingRule,
+        SimulationResult,
+    )
+    from polisyos.core.contracts.model_input_requirements import (
+        load_model_input_obligation_set,
+        load_model_input_port_declaration,
+    )
     from polisyos.core.contracts.runtime import GraphMethodExecutionSelection
+    from polisyos.core.contracts.semantic_input_binding import load_resolved_input_binding_manifest
+    from polisyos.foundry.data_plane.bindings import load_input_bindings
+    from polisyos.foundry.data_plane.sql_state_vectors import (
+        align_registered_sql_state_vector_rows,
+        align_registered_sql_state_vector_rows_to_axis,
+    )
+    from polisyos.foundry.execute.executor import load_state_snapshot
+    from polisyos.runtime.http.services import debug_registered_sql
+    from polisyos.scientist.nodes.builtins.decide import (
+        policy_runtime_method_metrics as metrics,
+    )
+    from polisyos.scientist.orchestration.engine import ExperimentState
+    from polisyos.scientist.orchestration.engine.executor import WorkflowReport
     from tests._helpers.control_worker import (
         dispatch_one_control_job,
         stop_embedded_control_worker,
     )
+    from tests._helpers.registered_sql_state_vectors import (
+        prepare_registered_sql_state_vector_candidate,
+    )
 
-    external, _, client, source_token, body, _ = source_grant_env
+    external, _, client, source_token, body, _ = keyed_source_grant_env
+    from polisyos.scientist.adapters.registered_sql_admission import RegisteredSQLProducer
+
+    producer_errors = []
+    original_acquire_and_admit = RegisteredSQLProducer.acquire_and_admit
+
+    def capture_producer_error(self, **kwargs):
+        try:
+            return original_acquire_and_admit(self, **kwargs)
+        except ValueError as exc:
+            producer_errors.append(str(exc))
+            raise
+
+    monkeypatch.setattr(RegisteredSQLProducer, "acquire_and_admit", capture_producer_error)
     source_headers = {"Authorization": f"Bearer {source_token}", "X-Tenant-ID": TENANT}
     analyst_headers = {
         "Authorization": f"Bearer {external.tokens['acquisition-operator']}",
@@ -1433,13 +1502,16 @@ def test_real_sql_workflows_recheck_current_use_on_every_debug_get(
         "expected_predecessor": genesis.json()["registration"]["event_ref"],
     }
     admitted_a = _post(client, source_token, selected_a)
-    assert admitted_a.status_code == 200, admitted_a.text
+    assert admitted_a.status_code == 200, {
+        "response": admitted_a.text,
+        "producer_errors": producer_errors,
+    }
     a = admitted_a.json()
     with sqlite3.connect(tmp_path / "policy.sqlite") as database:
         database.execute("DELETE FROM policy_inputs")
         database.executemany(
-            "INSERT INTO policy_inputs VALUES (?, ?, NULL)",
-            [(100.0, 101.0), (200.0, 198.0), (400.0, 404.0)],
+            "INSERT INTO policy_inputs VALUES (?, ?, ?, NULL)",
+            [(30, 200.0, 198.0), (70, 400.0, 404.0), (10, 100.0, 101.0)],
         )
     selected_i = {
         **body,
@@ -1454,22 +1526,57 @@ def test_real_sql_workflows_recheck_current_use_on_every_debug_get(
         independent["receipt"]["carrier"]["snapshot_ref"] != a["receipt"]["carrier"]["snapshot_ref"]
     )
 
-    def run_source(result, name, *, merge_registry_schema_override=None):
+    expected_a_rows = {10: (10.0, 11.0), 30: (20.0, 18.0), 70: (40.0, 44.0)}
+    expected_i_rows = {10: (100.0, 101.0), 30: (200.0, 198.0), 70: (400.0, 404.0)}
+
+    def run_source(
+        result,
+        name,
+        *,
+        expected_rows=None,
+        expected_source_ids=None,
+        merge_registry_schema_override=None,
+    ):
         source_ref = ArtifactRef.model_validate(result["binding_ref"])
         with tenant_scope(None, tenant_id=TENANT, cell_id=CELL):
             binding = validate_core_model_json_artifact(
                 RegisteredSQLAdmissionBinding, store, source_ref
             )
+            # Prepare the candidate using the SQL snapshot and USD-compatible
+            # physical state aliases. The served request below retains that
+            # admission and its nonempty, replayable SQL rules.
             prepared = _exercise_public_execute_method_metric_source(
                 tmp_path / name,
                 monkeypatch,
                 artifact_store=store,
                 prepare_only=True,
+                registered_sql_state_path_source=True,
                 execution_data_snapshot_ref=binding.materialization.snapshot_ref,
                 registered_sql_admission_ref=source_ref,
                 merge_registry_schema_override=merge_registry_schema_override,
             )
+            data_snapshot_ref = binding.materialization.snapshot_ref
+            _candidate_ref, trinity_ref, declaration_ref, axis_ref = (
+                prepare_registered_sql_state_vector_candidate(
+                    store,
+                    prepared["candidate"],
+                    registry_bundle_ref=prepared["registry_ref"],
+                    data_snapshot_ref=data_snapshot_ref,
+                    member_ids=(10, 30, 70),
+                )
+            )
+            snapshot = validate_core_model_json_artifact(DataSnapshot, store, data_snapshot_ref)
+            sql_rows = load_core_json_artifact(store, snapshot.data_ref)
+            assert isinstance(sql_rows, list)
+            if expected_source_ids is not None:
+                assert [row["agent_id"] for row in sql_rows] == list(expected_source_ids)
+            assert {row["agent_id"] for row in sql_rows} == {10, 30, 70}
+            if expected_rows is not None:
+                assert {
+                    row["agent_id"]: (row["baseline"], row["scenario"]) for row in sql_rows
+                } == expected_rows
         plan = ExecutionPlan(
+            schema_version="1.2",
             plan_id=f"{name}-plan",
             run_id="pending",
             method_dag=[
@@ -1481,26 +1588,43 @@ def test_real_sql_workflows_recheck_current_use_on_every_debug_get(
                     params={"poverty_line": None},
                     reads_slots=["baseline", "scenario"],
                     writes_slots=["result"],
+                    input_ports={
+                        "baseline": {
+                            "source_kind": "registry_slot",
+                            "slot_id": "baseline",
+                        },
+                        "scenario": {
+                            "source_kind": "registry_slot",
+                            "slot_id": "scenario",
+                        },
+                    },
                 )
             ],
         )
         request = WorkflowRunRequest(
             data_source={"registered_sql_admission_ref": source_ref.model_dump(mode="json")},
-            trinity_bundle_ref=prepared["trinity_ref"],
+            trinity_bundle_ref=trinity_ref,
             registry_bundle_ref=prepared["registry_ref"],
             params={
+                "workflow_id": "scientist_policy_design",
                 "control_plane_transition": "legacy_shadow",
                 "capture_method_metric_environment": True,
+                "registered_sql_state_vectors": {
+                    "schema_version": "1.0",
+                    "ports": {"baseline": "baseline", "scenario": "scenario"},
+                },
                 "foundry_input_binding_rules": [
                     {
                         "binding_id": "baseline",
                         "source_path": "baseline",
                         "target_slot_id": "baseline",
+                        "entity_id_source_path": "agent_id",
                     },
                     {
                         "binding_id": "scenario",
                         "source_path": "scenario",
                         "target_slot_id": "scenario",
+                        "entity_id_source_path": "agent_id",
                     },
                 ],
                 "method_metric_bindings": [
@@ -1534,17 +1658,253 @@ def test_real_sql_workflows_recheck_current_use_on_every_debug_get(
         )
         job = service._control_store.get_job(launched["job_id"])
         assert job is not None and job.state == "completed", job
+        assert job.progress.get("authority_result") == "candidate_only"
         with tenant_scope(None, tenant_id=TENANT, cell_id=CELL):
+            queued_payload = service._load_payload_ref(
+                job.payload_ref, kind="runtime.control_job_payload.workflow_run"
+            )
+            final_state_ref = service._legacy_scientist_final_state_ref(job=job)
+            final_state = (
+                validate_core_model_json_artifact(ExperimentState, store, final_state_ref)
+                if final_state_ref is not None
+                else None
+            )
+            workflow_report_ref = (
+                final_state.reports_index.get("workflow_report")
+                if final_state is not None
+                else None
+            )
+            workflow_report_summary = None
+            if workflow_report_ref is not None:
+                workflow_report = validate_core_model_json_artifact(
+                    WorkflowReport,
+                    store,
+                    ArtifactRef.model_validate(workflow_report_ref),
+                )
+                workflow_report_summary = {
+                    "workflow_id": workflow_report.workflow_id,
+                    "status": workflow_report.status,
+                    "non_ok_nodes": [
+                        {
+                            "alias": node.alias,
+                            "status": node.status,
+                            "skip_reason": node.skip_reason,
+                            "error_code": node.error.code if node.error is not None else None,
+                            "error_message": (
+                                node.error.message[:240] if node.error is not None else None
+                            ),
+                            "error_diagnostics": [
+                                {
+                                    "code": item.get("code"),
+                                    "severity": item.get("severity"),
+                                    "message": str(item.get("message", ""))[:240],
+                                    "path": item.get("path", [])[:8],
+                                }
+                                for item in (
+                                    node.error.details.get("diagnostics", [])
+                                    if node.error is not None
+                                    else []
+                                )[:8]
+                                if isinstance(item, dict)
+                            ],
+                        }
+                        for node in workflow_report.nodes
+                        if node.status != "ok"
+                    ],
+                }
+            candidate_input_mismatch_nodes = [
+                node
+                for node in (workflow_report_summary or {}).get("non_ok_nodes", [])
+                if node["error_code"] == "runtime_candidate_input_state_basis_mismatch"
+                or any(
+                    diagnostic["code"] == "runtime_candidate_input_state_basis_mismatch"
+                    for diagnostic in node["error_diagnostics"]
+                )
+            ]
+            assert not candidate_input_mismatch_nodes, {
+                "run_id": launched["run_id"],
+                "phase": job.progress.get("phase"),
+                "candidate_input_mismatch_nodes": candidate_input_mismatch_nodes,
+                "workflow_report": workflow_report_summary,
+            }
             selection = service.get_method_execution_selection(
                 run_id=launched["run_id"], tenant_id=TENANT, cell_id=CELL
             )
-        assert isinstance(selection, GraphMethodExecutionSelection), selection
+            assert isinstance(selection, GraphMethodExecutionSelection)
+            simulation_result = validate_core_model_json_artifact(
+                SimulationResult, store, selection.simulation_result_ref
+            )
+            assert simulation_result.execution_input_basis_ref is not None
+            execution_basis = validate_core_model_json_artifact(
+                FoundryExecutionInputBasis,
+                store,
+                simulation_result.execution_input_basis_ref,
+            )
+            input_bindings = load_input_bindings(store, execution_basis.input_bindings_ref)
+            assert input_bindings.schema_version == "1.3"
+            assert input_bindings.registered_sql_admission_ref == source_ref
+            assert (
+                input_bindings.bound_state_snapshot_ref == execution_basis.bound_state_snapshot_ref
+            )
+            assert input_bindings.rules == [
+                FoundryInputBindingRule(
+                    binding_id="baseline",
+                    source_path="baseline",
+                    target_slot_id="baseline",
+                    entity_id_source_path="agent_id",
+                ),
+                FoundryInputBindingRule(
+                    binding_id="scenario",
+                    source_path="scenario",
+                    target_slot_id="scenario",
+                    entity_id_source_path="agent_id",
+                ),
+            ]
+            assert {
+                "registered_sql_state_vector_candidate_only",
+                "registered_sql_source_column_units_unverified",
+                "registered_sql_population_coverage_unverified",
+            } <= set(input_bindings.notes)
+            manifest_ref = input_bindings.resolved_binding_manifest_ref
+            assert manifest_ref is not None and manifest_ref.manifest_profile_sha256 is not None
+            manifest = load_resolved_input_binding_manifest(store, manifest_ref)
+            assert manifest.schema_version == "5.0"
+            assert artifact_ref_identity_key(
+                manifest.data_snapshot_ref
+            ) == artifact_ref_identity_key(data_snapshot_ref)
+            assert tuple(store.get_manifest(manifest_ref).inputs) == tuple(
+                manifest.lineage_inputs()
+            )
+            obligation_set, obligations = load_model_input_obligation_set(
+                store, manifest.model_input_obligation_set_ref
+            )
+            selected_obligation_ids = {
+                (str(ref.artifact_id), ref.manifest_profile_sha256)
+                for ref in obligation_set.obligation_refs
+            }
+            manifest_obligation_ids = {
+                (
+                    str(row.model_input_obligation_ref.artifact_id),
+                    row.model_input_obligation_ref.manifest_profile_sha256,
+                )
+                for row in manifest.sql_state_vectors
+            }
+            assert manifest_obligation_ids == selected_obligation_ids
+            assert {row.port_id for row in manifest.sql_state_vectors} == {
+                "baseline",
+                "scenario",
+            }
+            declaration = load_model_input_port_declaration(store, declaration_ref)
+            assert declaration.schema_version == "1.3"
+            assert all(
+                port.entity_axis_ref is not None
+                and artifact_ref_identity_key(port.entity_axis_ref)
+                == artifact_ref_identity_key(axis_ref)
+                for port in declaration.ports
+            )
+            selected_axis = validate_core_model_json_artifact(SelectedEntityAxis, store, axis_ref)
+            assert tuple(member.value for member in selected_axis.members) == (10, 30, 70)
+            assert selected_axis.identity_basis == "caller_declared_model_axis"
+            assert selected_axis.membership_provenance == "consumer_asserted"
+            assert selected_axis.model_revision is not None
+            assert selected_axis.model_selection_status == "not_established"
+            assert selected_axis.cardinality == 3
+            obligations_by_id = {
+                (str(ref.artifact_id), ref.manifest_profile_sha256): obligation
+                for ref, obligation in zip(obligation_set.obligation_refs, obligations, strict=True)
+            }
+            for row in manifest.sql_state_vectors:
+                obligation = obligations_by_id[
+                    (
+                        str(row.model_input_obligation_ref.artifact_id),
+                        row.model_input_obligation_ref.manifest_profile_sha256,
+                    )
+                ]
+                assert obligation.port.port_id == row.port_id
+                assert obligation.port.entity_axis_ref is not None
+                assert artifact_ref_identity_key(
+                    obligation.port.entity_axis_ref
+                ) == artifact_ref_identity_key(axis_ref)
+                assert row.entity_id_source_path == "agent_id"
+            bound_state = load_state_snapshot(
+                store, snapshot_ref=execution_basis.bound_state_snapshot_ref
+            )
+            expected_ids = (
+                tuple(sorted(expected_rows)) if expected_rows is not None else (10, 30, 70)
+            )
+            assert tuple(np.asarray(bound_state.agents.agent_id).tolist()) == expected_ids
+            if expected_rows is not None:
+                assert np.asarray(bound_state.agents.income).tolist() == [
+                    expected_rows[agent_id][0] for agent_id in expected_ids
+                ]
+                assert np.asarray(bound_state.agents.reported_income).tolist() == [
+                    expected_rows[agent_id][1] for agent_id in expected_ids
+                ]
+            if name == "sql-a":
+                rules = input_bindings.rules
+                aligned = align_registered_sql_state_vector_rows(sql_rows, rules)
+                reversed_rows = align_registered_sql_state_vector_rows(
+                    list(reversed(sql_rows)), rules
+                )
+                assert reversed_rows.agent_ids == aligned.agent_ids
+                assert reversed_rows.values_by_binding_id == aligned.values_by_binding_id
+                duplicate_rows = [dict(row) for row in sql_rows]
+                duplicate_rows[1]["agent_id"] = duplicate_rows[0]["agent_id"]
+                with pytest.raises(
+                    ValueError,
+                    match="registered_sql_state_vector_entity_id_duplicate",
+                ):
+                    align_registered_sql_state_vector_rows(duplicate_rows, rules)
+                missing_key_rows = [dict(row) for row in sql_rows]
+                del missing_key_rows[1]["agent_id"]
+                with pytest.raises(
+                    ValueError,
+                    match="registered_sql_state_vector_entity_id_invalid",
+                ):
+                    align_registered_sql_state_vector_rows(missing_key_rows, rules)
+                foreign_key_rows = [dict(row) for row in sql_rows]
+                foreign_key_rows[1]["agent_id"] = 31
+                with pytest.raises(
+                    ValueError,
+                    match="registered_sql_state_vector_axis_membership_mismatch",
+                ):
+                    align_registered_sql_state_vector_rows_to_axis(
+                        foreign_key_rows, rules, (10, 30, 70)
+                    )
+        assert isinstance(selection, GraphMethodExecutionSelection), {
+            "selection": selection,
+            "phase": job.progress.get("phase"),
+            "authority_result": job.progress.get("authority_result"),
+            "producer_diagnostic": job.progress.get("method_execution_producer_diagnostic"),
+            "request_workflow_id": request.params.get("workflow_id"),
+            "queued_workflow_id": queued_payload.get("state_payload", {})
+            .get("params", {})
+            .get("workflow_id"),
+            "final_workflow_id": final_state.params.get("workflow_id")
+            if final_state is not None
+            else None,
+            "workflow_report": workflow_report_summary,
+        }
         return launched, selection, source_ref
 
-    run_a, selection_a, ref_a = run_source(a, "sql-a")
-    run_i, selection_i, ref_i = run_source(independent, "sql-i")
+    run_a, selection_a, ref_a = run_source(
+        a,
+        "sql-a",
+        expected_rows=expected_a_rows,
+        expected_source_ids=(70, 10, 30),
+    )
+    run_i, selection_i, ref_i = run_source(
+        independent,
+        "sql-i",
+        expected_rows=expected_i_rows,
+        expected_source_ids=(30, 70, 10),
+    )
     run_bad, selection_bad, _ = run_source(
-        a, "sql-a-unknown-merge-schema", merge_registry_schema_override="99.0"
+        a,
+        "sql-a-unknown-merge-schema",
+        expected_rows=expected_a_rows,
+        expected_source_ids=(70, 10, 30),
+        merge_registry_schema_override="99.0",
     )
     assert run_a["run_id"] != run_i["run_id"]
     context = client.app.state.runtime_container.runtime_api_context
@@ -1649,6 +2009,7 @@ def test_real_sql_workflows_recheck_current_use_on_every_debug_get(
         assert response.headers["cache-control"] == "no-store"
         return response.json()["debug"]
 
+    assert context.debug._source_use_control_service is not None
     first_a = get_result(run_a, selection_a)
     exact_a = get_result(run_a, selection_a, exact=True)
     first_i = get_result(run_i, selection_i)
@@ -1659,6 +2020,27 @@ def test_real_sql_workflows_recheck_current_use_on_every_debug_get(
         == "current"
     )
     assert first_i["exante_source_use"]["status"] == "current"
+    # A caller-declared axis can explain this invocation after keyed replay.
+    # It does not establish population membership for ordinary ranking.
+    with tenant_scope(None, tenant_id=TENANT, cell_id=CELL):
+        ranking = service.read_current_completed_ex_ante_candidate_score(
+            run_id=run_a["run_id"], tenant_id=TENANT, cell_id=CELL
+        )
+        assert ranking.status == "verification_missing"
+        assert ranking.limitations == ("completed_ex_ante_profile_not_established",)
+        assert ranking.comparison_contract_sha256 is None
+    for projection in (first_a, exact_a, first_i):
+        assert projection["projection_class"] == "candidate_reference_only"
+        assert projection["authority_status"] == "non_authority"
+        assert {
+            "registered_sql_state_vector_candidate_only",
+            "registered_sql_source_column_units_unverified",
+            "registered_sql_population_coverage_unverified",
+        } <= set(projection["notes"])
+        source_use = projection["exante_source_use"]
+        assert source_use["method_replay_status"] == "verified"
+        assert source_use["projection_class"] == "candidate_reference_only"
+        assert source_use["authority_status"] == "non_authority"
     assert len(captured_identities) == 3
     closure_a, _ = captured_identities[0]
     closure_a_fresh, _ = captured_identities[1]
@@ -1693,19 +2075,24 @@ def test_real_sql_workflows_recheck_current_use_on_every_debug_get(
         "treasury_plan",
         "method_metric_bindings",
     ]
+    from polisyos.foundry.methods.catalog.policy.evaluation import (
+        ExAnteSimulationEstimator,
+        ExAnteUsdSimulationEstimator,
+    )
+
     actual = next(item for item in closure_a.members if item.name == "restricted_execution")
+    usd_abi = ExAnteUsdSimulationEstimator.signature.abi_digest()
+    assert actual.value["method_abi_digest"] == usd_abi
+    assert usd_abi != ExAnteSimulationEstimator.signature.abi_digest()
     # A separate byte oracle computes the captured identities from known fixture
     # rows, not from the producer's claimed digest or input-count markers.
-    import hashlib
-
-    import numpy as np
-
-    # The SQL bindings target `agents.income` and `agents.savings`; the shared
-    # model input state declares both as float32, and binding materialization
-    # converts source decimals to that target tensor dtype. Keep the oracle
-    # derived from the fixture values and that declared model boundary, rather
-    # than from the captured output's claimed dtype or digest.
-    model_input_dtype = np.dtype(np.float32)
+    # SQL baseline values represent current income; scenario values represent
+    # policy-case reported income. The fixture's baseline/scenario aliases use
+    # those per-agent physical paths and a USD method ABI. Binding materializes
+    # the source decimals into the declared float64 model state. Keep the
+    # oracle derived from fixture values and that boundary, not the captured
+    # output's claimed dtype or digest.
+    model_input_dtype = np.dtype(np.float64)
 
     def expected_input(slot, values):
         array = np.asarray(values, dtype=model_input_dtype)
@@ -1725,6 +2112,7 @@ def test_real_sql_workflows_recheck_current_use_on_every_debug_get(
         expected_input("scenario", [11.0, 18.0, 44.0]),
     ]
     actual_i = next(item for item in closure_i.members if item.name == "restricted_execution")
+    assert actual_i.value["method_abi_digest"] == usd_abi
     # Both executions report mean change 1.0, but their consumed arrays differ.
     # Compare the independent array oracle directly so differing run/job scope
     # cannot masquerade as proof that different input values were captured.
@@ -1743,11 +2131,7 @@ def test_real_sql_workflows_recheck_current_use_on_every_debug_get(
     # from the budget under test. A removed charge must change the comparison.
     import os
 
-    from polisyos.runtime.http.services import debug_registered_sql
     from polisyos.runtime.http.services.adapters import core_run
-    from polisyos.scientist.nodes.builtins.decide import (
-        policy_runtime_method_metrics as metrics,
-    )
 
     observed = {
         "active": False,
@@ -2011,6 +2395,18 @@ def test_real_sql_workflows_recheck_current_use_on_every_debug_get(
     assert "recomputed_mean_change" not in after_a["exante_source_use"]
     assert after_i["exante_source_use"]["status"] == "current"
     assert after_i["exante_source_use"]["recomputed_mean_change"] == 1.0
+    for projection, expected_status in (
+        (after_a, "withdrawn"),
+        (after_exact, "withdrawn"),
+        (after_i, "current"),
+    ):
+        assert projection["projection_class"] == "candidate_reference_only"
+        assert projection["authority_status"] == "non_authority"
+        source_use = projection["exante_source_use"]
+        assert source_use["status"] == expected_status
+        assert source_use["method_replay_status"] == "verified"
+        assert source_use["projection_class"] == "candidate_reference_only"
+        assert source_use["authority_status"] == "non_authority"
     assert after_a["simulation_result"] == first_a["simulation_result"]
     assert after_i["simulation_result"] == first_i["simulation_result"]
     with tenant_scope(None, tenant_id=TENANT, cell_id=CELL):

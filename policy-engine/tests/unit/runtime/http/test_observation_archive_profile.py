@@ -287,8 +287,11 @@ def test_local_observation_archive_profile_is_persisted_selected_and_fail_closed
             memento_ref.artifact_id,
             manifest=manifest_read.manifest,
             manifest_read=manifest_read,
-            can_read_causal_report=lambda source_id: tenant_a
-            in context.run_index.get_artifact_tenants(str(source_id)),
+            can_read_causal_report=lambda source: (
+                source.artifact_id == report_ref.artifact_id
+                and source.manifest_profile_sha256 == report_ref.manifest_profile_sha256
+                and tenant_a in context.run_index.get_artifact_tenants(str(source.artifact_id))
+            ),
         )
     assert native_view.decision_packet_preview is not None
     assert native_view.decision_packet_preview.causal_projection_status == "reconciled"

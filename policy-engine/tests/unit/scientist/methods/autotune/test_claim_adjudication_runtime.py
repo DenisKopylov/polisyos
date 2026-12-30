@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -107,16 +108,38 @@ def _article(*, source_basis: SourceBasis = SourceBasis.FULLTEXT) -> ArticleExtr
     )
 
 
+def _active_w1_status_rows() -> tuple[dict[str, object], ...]:
+    return (
+        {
+            "id": "W1",
+            "publication_status_events": [
+                {
+                    "event_id": "W1-status-1",
+                    "event_type": "active",
+                    "effective_at": "2026-08-27T00:00:00+00:00",
+                    "source_ref": "https://doi.org/10.5555/W1-status-1",
+                }
+            ],
+        },
+    )
+
+
 def _input_ref(
     tmp_path,
     store: FileSystemCAS,
     *,
+    status_rows: tuple[dict[str, object], ...],
     source_basis: SourceBasis = SourceBasis.FULLTEXT,
 ):
     config = AcademicBatchConfig(snapshot_root=tmp_path / "snapshot")
     config.article_extraction_results_path.parent.mkdir(parents=True, exist_ok=True)
     config.article_extraction_results_path.write_text(
         _article(source_basis=source_basis).model_dump_json() + "\n",
+        encoding="utf-8",
+    )
+    config.merged_records_path.parent.mkdir(parents=True, exist_ok=True)
+    config.merged_records_path.write_text(
+        "".join(json.dumps(row, sort_keys=True) + "\n" for row in status_rows),
         encoding="utf-8",
     )
     return config, produce_claim_adjudication_input(config, store=store)
@@ -182,11 +205,66 @@ def _positive_candidate() -> dict[str, object]:
     }
 
 
+def test_missing_publication_status_blocks_input_production(tmp_path) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    config = AcademicBatchConfig(snapshot_root=tmp_path / "snapshot")
+    config.article_extraction_results_path.parent.mkdir(parents=True, exist_ok=True)
+    config.article_extraction_results_path.write_text(
+        _article().model_dump_json() + "\n", encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError, match="claim-adjudication publication status unavailable"):
+        produce_claim_adjudication_input(config, store=store)
+
+    assert not config.claim_adjudication_input_ref_path.exists()
+
+
+def test_missing_status_for_extracted_work_blocks_input_production(tmp_path) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    config = AcademicBatchConfig(snapshot_root=tmp_path / "snapshot")
+    config.article_extraction_results_path.parent.mkdir(parents=True, exist_ok=True)
+    config.article_extraction_results_path.write_text(
+        _article().model_dump_json() + "\n", encoding="utf-8"
+    )
+    config.merged_records_path.parent.mkdir(parents=True, exist_ok=True)
+    config.merged_records_path.write_text(
+        '{"id":"W2","publication_status":"active"}\n', encoding="utf-8"
+    )
+
+    with pytest.raises(
+        ValueError, match="claim-adjudication publication status missing for extracted works"
+    ):
+        produce_claim_adjudication_input(config, store=store)
+
+    assert not config.claim_adjudication_input_ref_path.exists()
+
+
+@pytest.mark.parametrize(
+    "status_rows",
+    [
+        ({"id": "W1", "publication_status": "retracted"},),
+        ({"id": "W1", "publication_status": "active", "is_retracted": True},),
+    ],
+    ids=("withdrawn", "contradictory"),
+)
+def test_withdrawn_or_conflicting_status_excludes_claims_from_input(tmp_path, status_rows) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    _, raw_ref = _input_ref(tmp_path, store, status_rows=status_rows)
+    batch = validate_claim_adjudication_input_batch(store, raw_ref)
+
+    assert batch.items == []
+    manifest = store.get_manifest(raw_ref)
+    assert {item.role for item in manifest.inputs} == {
+        "extraction_source",
+        "retraction_source",
+    }
+
+
 def test_raw_input_excludes_producer_publish_authority_and_freezes_bytes(
     tmp_path,
 ) -> None:
     store = FileSystemCAS(tmp_path / "cas")
-    config, raw_ref = _input_ref(tmp_path, store)
+    config, raw_ref = _input_ref(tmp_path, store, status_rows=_active_w1_status_rows())
     config.article_extraction_results_path.write_text("", encoding="utf-8")
 
     payload = store.get_bytes(raw_ref.artifact_id).decode("utf-8")
@@ -201,7 +279,7 @@ def test_raw_input_excludes_producer_publish_authority_and_freezes_bytes(
 async def test_missing_champion_blocks_without_emitting_result(tmp_path) -> None:
     store = FileSystemCAS(tmp_path / "cas")
     registry = ChampionRegistry(root=tmp_path / "registry", store=store)
-    _, raw_ref = _input_ref(tmp_path, store)
+    _, raw_ref = _input_ref(tmp_path, store, status_rows=_active_w1_status_rows())
 
     outcome = await ClaimAdjudicationRuntime(store=store, registry=registry).adjudicate(
         raw_ref,
@@ -220,7 +298,7 @@ async def test_promoted_champion_executes_and_publishes_strong_fulltext(
 ) -> None:
     store = FileSystemCAS(tmp_path / "cas")
     registry = ChampionRegistry(root=tmp_path / "registry", store=store)
-    _, raw_ref = _input_ref(tmp_path, store)
+    _, raw_ref = _input_ref(tmp_path, store, status_rows=_active_w1_status_rows())
     evidence = evidence_fixture(store, registry, tmp_path / "registry", raw_ref)
     pointer = registry.get("claim_adjudication")
     assert pointer is not None
@@ -253,7 +331,12 @@ async def test_promoted_champion_executes_and_publishes_strong_fulltext(
 async def test_model_positive_cannot_publish_abstract_only_claim(tmp_path) -> None:
     store = FileSystemCAS(tmp_path / "cas")
     registry = ChampionRegistry(root=tmp_path / "registry", store=store)
-    _, raw_ref = _input_ref(tmp_path, store, source_basis=SourceBasis.ABSTRACT_ONLY)
+    _, raw_ref = _input_ref(
+        tmp_path,
+        store,
+        status_rows=_active_w1_status_rows(),
+        source_basis=SourceBasis.ABSTRACT_ONLY,
+    )
     evidence = evidence_fixture(store, registry, tmp_path / "registry", raw_ref)
 
     outcome = await ClaimAdjudicationRuntime(
@@ -280,7 +363,7 @@ async def test_model_positive_cannot_publish_abstract_only_claim(tmp_path) -> No
 async def test_evaluation_candidate_mismatch_blocks_admission(tmp_path) -> None:
     store = FileSystemCAS(tmp_path / "cas")
     registry = ChampionRegistry(root=tmp_path / "registry", store=store)
-    _, raw_ref = _input_ref(tmp_path, store)
+    _, raw_ref = _input_ref(tmp_path, store, status_rows=_active_w1_status_rows())
     evidence = evidence_fixture(store, registry, tmp_path / "registry", raw_ref)
     pointer = registry.get("claim_adjudication")
     assert pointer is not None
@@ -314,7 +397,7 @@ async def test_evaluation_candidate_mismatch_blocks_admission(tmp_path) -> None:
 async def test_unbound_false_guardrail_pointer_is_refused(tmp_path) -> None:
     store = FileSystemCAS(tmp_path / "cas")
     registry = ChampionRegistry(root=tmp_path / "registry", store=store)
-    _, raw_ref = _input_ref(tmp_path, store)
+    _, raw_ref = _input_ref(tmp_path, store, status_rows=_active_w1_status_rows())
     evidence = evidence_fixture(store, registry, tmp_path / "registry", raw_ref)
     evaluation_ref = evidence.evaluation_ref
     pointer = registry.get("claim_adjudication")
@@ -360,7 +443,7 @@ async def test_unbound_false_guardrail_pointer_is_refused(tmp_path) -> None:
 async def test_tampered_raw_blob_is_rejected_before_execution(tmp_path) -> None:
     store = FileSystemCAS(tmp_path / "cas")
     registry = ChampionRegistry(root=tmp_path / "registry", store=store)
-    _, raw_ref = _input_ref(tmp_path, store)
+    _, raw_ref = _input_ref(tmp_path, store, status_rows=_active_w1_status_rows())
     evidence = evidence_fixture(store, registry, tmp_path / "registry", raw_ref)
     blob_path, _ = store._paths(raw_ref.artifact_id)
     blob_path.write_bytes(b"{}")
@@ -389,7 +472,7 @@ async def test_execution_result_cannot_be_presented_as_validity_evidence(
 ) -> None:
     store = FileSystemCAS(tmp_path / "cas")
     registry = ChampionRegistry(root=tmp_path / "registry", store=store)
-    _, raw_ref = _input_ref(tmp_path, store)
+    _, raw_ref = _input_ref(tmp_path, store, status_rows=_active_w1_status_rows())
     evidence = evidence_fixture(store, registry, tmp_path / "registry", raw_ref)
     outcome = await ClaimAdjudicationRuntime(
         store=store,
@@ -420,7 +503,7 @@ async def test_scientist_cli_route_executes_real_transport_and_materializes_rece
 ) -> None:
     store = FileSystemCAS(tmp_path / "cas")
     registry = ChampionRegistry(root=tmp_path / "registry", store=store)
-    config, raw_ref = _input_ref(tmp_path, store)
+    config, raw_ref = _input_ref(tmp_path, store, status_rows=_active_w1_status_rows())
     evidence = evidence_fixture(store, registry, tmp_path / "registry", raw_ref)
 
     metrics = await run_claim_adjudication_command(
@@ -441,7 +524,7 @@ async def test_scientist_cli_route_executes_real_transport_and_materializes_rece
 @pytest.mark.asyncio
 async def test_runtime_result_manifest_preserves_all_selected_claim_refs(tmp_path):
     store = FileSystemCAS(tmp_path / "cas")
-    config, raw_ref = _input_ref(tmp_path, store)
+    config, raw_ref = _input_ref(tmp_path, store, status_rows=_active_w1_status_rows())
     registry = ChampionRegistry(root=config.claim_adjudication_registry_root, store=store)
     fixture = evidence_fixture(store, registry, config.claim_adjudication_registry_root, raw_ref)
     outcome = await ClaimAdjudicationRuntime(
@@ -491,7 +574,10 @@ def test_raw_batch_binds_complete_extraction_and_retraction_source_profiles(
         _article().model_dump_json() + "\n", encoding="utf-8"
     )
     config.merged_records_path.parent.mkdir(parents=True, exist_ok=True)
-    config.merged_records_path.write_text('{"id":"W2","is_retracted":true}\n', encoding="utf-8")
+    config.merged_records_path.write_text(
+        '{"id":"W1","publication_status":"active"}\n{"id":"W2","is_retracted":true}\n',
+        encoding="utf-8",
+    )
 
     raw_ref = produce_claim_adjudication_input(config, store=store)
     fresh_reader = FileSystemCAS(tmp_path / "cas")

@@ -585,6 +585,134 @@ class TestFallbackRouter:
         ) == {"limit": 2, "active": 0, "queued": 0}
 
     @pytest.mark.asyncio
+    async def test_cold_and_warm_adaptive_capacity_respects_provider_ceiling_and_429(self):
+        endpoint = EndpointConfig(url="http://primary.test", model="fixture-model")
+        controller = AdaptiveRecipientController(
+            min_concurrency=1,
+            max_concurrency=3,
+            max_queue=8,
+            queue_timeout_s=1,
+            success_window=2,
+            stabilization_s=0,
+        )
+        router = FallbackRouter(
+            [endpoint],
+            profile_id="fixture-profile",
+            recipient_controller=controller,
+        )
+        fingerprint = _recipient_endpoint_fingerprint(endpoint, endpoint.model)
+        mode = "cold"
+        active = 0
+        peaks = {"cold": 0, "warm": 0, "after_429": 0}
+        warm_ceiling_reached = asyncio.Event()
+        post_429_slot_reached = asyncio.Event()
+        release_warm_burst = asyncio.Event()
+        release_post_429 = asyncio.Event()
+
+        async def _measured_post(**kwargs):
+            nonlocal active
+            active += 1
+            peaks[mode] = max(peaks.get(mode, 0), active)
+            if mode == "warm" and active == 3:
+                warm_ceiling_reached.set()
+            if mode == "after_429" and active == 1:
+                post_429_slot_reached.set()
+            try:
+                if mode == "warm":
+                    await release_warm_burst.wait()
+                elif mode == "after_429":
+                    await release_post_429.wait()
+                return _ok_response()
+            finally:
+                active -= 1
+
+        with patch(
+            "polisyos.scientist.orchestration.llm.fallback_router.GatewayLLMClient._post_json",
+            side_effect=_measured_post,
+        ):
+            await router.generate(user="cold-start")
+            assert peaks["cold"] == 1
+            assert controller.snapshot(
+                profile_id="fixture-profile",
+                endpoint_fingerprint=fingerprint,
+            ) == {"limit": 1, "active": 0, "queued": 0}
+
+            mode = "warming"
+            for index in range(3):
+                await router.generate(user=f"warmup-{index}")
+            assert (
+                controller.snapshot(
+                    profile_id="fixture-profile",
+                    endpoint_fingerprint=fingerprint,
+                )["limit"]
+                == 3
+            )
+
+            mode = "warm"
+            warm_tasks = [
+                asyncio.create_task(router.generate(user=f"warm-burst-{index}"))
+                for index in range(6)
+            ]
+            await asyncio.wait_for(warm_ceiling_reached.wait(), timeout=1)
+            for _ in range(20):
+                if (
+                    controller.snapshot(
+                        profile_id="fixture-profile",
+                        endpoint_fingerprint=fingerprint,
+                    )["queued"]
+                    == 3
+                ):
+                    break
+                await asyncio.sleep(0)
+            assert controller.snapshot(
+                profile_id="fixture-profile",
+                endpoint_fingerprint=fingerprint,
+            ) == {"limit": 3, "active": 3, "queued": 3}
+            assert peaks["warm"] == 3
+            release_warm_burst.set()
+            await asyncio.gather(*warm_tasks)
+
+            async def _rate_limited(**kwargs):
+                raise _HTTPFailure(429, retry_after_s=0)
+
+            mode = "throttled"
+            with (
+                patch(
+                    "polisyos.scientist.orchestration.llm.fallback_router.GatewayLLMClient._post_json",
+                    side_effect=_rate_limited,
+                ),
+                pytest.raises(RuntimeError, match="All LLM endpoints exhausted"),
+            ):
+                await router.generate(user="rate-limited")
+            assert controller.snapshot(
+                profile_id="fixture-profile",
+                endpoint_fingerprint=fingerprint,
+            ) == {"limit": 1, "active": 0, "queued": 0}
+
+            mode = "after_429"
+            post_429_tasks = [
+                asyncio.create_task(router.generate(user=f"post-429-{index}")) for index in range(3)
+            ]
+            await asyncio.wait_for(post_429_slot_reached.wait(), timeout=1)
+            for _ in range(20):
+                if (
+                    controller.snapshot(
+                        profile_id="fixture-profile",
+                        endpoint_fingerprint=fingerprint,
+                    )["queued"]
+                    == 2
+                ):
+                    break
+                await asyncio.sleep(0)
+            assert controller.snapshot(
+                profile_id="fixture-profile",
+                endpoint_fingerprint=fingerprint,
+            ) == {"limit": 1, "active": 1, "queued": 2}
+            assert peaks["after_429"] == 1
+            release_post_429.set()
+            await asyncio.gather(*post_429_tasks)
+
+    @pytest.mark.asyncio
     async def test_operation_budget_spans_fallback_and_refuses_extra_post(self, two_endpoints):
         router = FallbackRouter(two_endpoints)
         budget = LLMOperationRetryBudget(

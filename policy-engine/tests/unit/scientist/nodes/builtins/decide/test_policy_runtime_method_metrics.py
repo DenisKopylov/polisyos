@@ -1343,6 +1343,8 @@ def _exercise_public_execute_method_metric_source(
     attempt: int = 1,
     capture_only: bool = False,
     prepare_only: bool = False,
+    state_vector_source: bool = False,
+    registered_sql_state_path_source: bool = False,
     canonical_compile: bool = False,
     registered_unit_conversion: bool = False,
     registered_conversion_path_length: int = 1,
@@ -1354,7 +1356,15 @@ def _exercise_public_execute_method_metric_source(
     population_ref: str = "population:captured_model_input_rows",
     member_prefix: str = "member",
 ) -> dict[str, Any]:
-    """Exercise compiler-backed capture or explicit scalar projection through Foundry."""
+    """Exercise compiler-backed capture or explicit scalar projection through Foundry.
+
+    ``state_vector_source`` selects candidate-bound entity vectors and excludes
+    physical state-path inputs from that fixture. When a separate execution
+    snapshot is supplied, it is also the selected candidate's declared data
+    snapshot so vector provenance stays bound to the same source.
+    ``registered_sql_state_path_source`` binds the SQL baseline/scenario values
+    through registered physical state paths with the method ABI's USD unit.
+    """
     import hashlib
     import inspect
     import logging
@@ -1405,6 +1415,7 @@ def _exercise_public_execute_method_metric_source(
     from polisyos.foundry.data_plane import build_input_bindings
     from polisyos.foundry.data_plane.bindings import InputBindingsBuildResult
     from polisyos.foundry.execute.api import execute as execute_foundry
+    from polisyos.foundry.methods.base import Unit as FoundryUnit
     from polisyos.foundry.methods.catalog.policy.evaluation import (
         ExAnteSimulationEstimator,
     )
@@ -1480,6 +1491,15 @@ def _exercise_public_execute_method_metric_source(
 
     store = artifact_store if artifact_store is not None else FileSystemCAS(tmp_path / "cas")
     method_registry = MethodRegistry.get_instance()
+    if registered_sql_state_path_source:
+        method_signature = replace(
+            ExAnteSimulationEstimator.signature,
+            input_slots=frozenset(
+                replace(slot, unit=FoundryUnit("currency", "USD"))
+                for slot in ExAnteSimulationEstimator.signature.input_slots
+            ),
+        )
+        monkeypatch.setattr(ExAnteSimulationEstimator, "signature", method_signature)
     method_registry.register(ExAnteSimulationEstimator, override=True)
 
     def _put_selected(
@@ -1541,12 +1561,15 @@ def _exercise_public_execute_method_metric_source(
         symbol=source_slot.unit.symbol,
         scale=float(source_slot.unit.scale),
     )
-    target_unit_id = "scaled_value" if registered_unit_conversion else "value"
-    target_unit = (
-        GenericUnit(label="scaled_value", dimension_id="value")
-        if registered_unit_conversion
-        else GenericUnit(label="value")
-    )
+    if registered_sql_state_path_source:
+        target_unit_id = "usd"
+        target_unit = DEFAULT_UNITS_REGISTRY.units["usd"]
+    elif registered_unit_conversion:
+        target_unit_id = "scaled_value"
+        target_unit = GenericUnit(label="scaled_value", dimension_id="value")
+    else:
+        target_unit_id = "value"
+        target_unit = GenericUnit(label="value")
     if registered_conversion_context is not None and not isinstance(
         registered_conversion_context, UnitConversionContext
     ):
@@ -1642,7 +1665,7 @@ def _exercise_public_execute_method_metric_source(
         },
     )
     slots = dict(DEFAULT_SLOT_REGISTRY.slots)
-    selected_inputs_required = canonical_compile or capture_only
+    selected_inputs_required = canonical_compile or capture_only or state_vector_source
     if selected_inputs_required:
         for slot_id in ("baseline", "scenario"):
             slots[slot_id] = SlotSpec(
@@ -1658,25 +1681,48 @@ def _exercise_public_execute_method_metric_source(
             )
     else:
         slots["baseline"] = slots["agents.income"].model_copy(
-            update={"slot_id": "baseline", "state_path": "agents.income"},
+            update={
+                "slot_id": "baseline",
+                "state_path": "agents.income",
+                "dtype": "float64",
+                "shape": ["n_agents"],
+            },
         )
-        slots["scenario"] = SlotSpec(
-            slot_id="scenario",
-            scope=SlotScope.PER_AGENT,
-            value_type=SlotValueType.DECIMAL,
-            unit=DEFAULT_SLOT_REGISTRY.slots["agents.income"].unit,
-            kind=SlotKind.STOCK,
-            merge_rule=DEFAULT_SLOT_REGISTRY.slots["agents.income"].merge_rule,
-            state_path="agents.savings",
-            description="Agent savings stock used as the selected scenario input.",
-            reset_rule="carry",
-        )
+        if registered_sql_state_path_source:
+            scenario_source_slot = "agents.reported_income"
+            slots["scenario"] = slots[scenario_source_slot].model_copy(
+                update={
+                    "slot_id": "scenario",
+                    "state_path": scenario_source_slot,
+                    "dtype": "float64",
+                    "shape": ["n_agents"],
+                },
+            )
+        else:
+            scenario_source_slot = "agents.savings"
+            slots["scenario"] = SlotSpec(
+                slot_id="scenario",
+                scope=SlotScope.PER_AGENT,
+                value_type=SlotValueType.DECIMAL,
+                unit=DEFAULT_SLOT_REGISTRY.slots["agents.income"].unit,
+                kind=SlotKind.STOCK,
+                merge_rule=DEFAULT_SLOT_REGISTRY.slots["agents.income"].merge_rule,
+                state_path=scenario_source_slot,
+                description="Agent savings stock used as the selected scenario input.",
+                reset_rule="carry",
+                dtype="float64",
+                shape=["n_agents"],
+            )
         assert slots["scenario"].scope is SlotScope.PER_AGENT
         assert slots["scenario"].value_type is SlotValueType.DECIMAL
         assert slots["scenario"].unit is not None
         assert slots["scenario"].unit.unit_id == "usd"
-        assert slots["scenario"].kind is SlotKind.STOCK
-        assert slots["scenario"].state_path == "agents.savings"
+        assert slots["scenario"].state_path == scenario_source_slot
+        if not registered_sql_state_path_source:
+            assert slots["scenario"].kind is SlotKind.STOCK
+            assert slots["scenario"].reset_rule == "carry"
+        assert slots["baseline"].dtype == slots["scenario"].dtype == "float64"
+        assert slots["baseline"].shape == slots["scenario"].shape == ["n_agents"]
     registry = build_registry_bundle(
         store,
         slot_registry=SlotRegistry(slots=slots),
@@ -1818,6 +1864,11 @@ def _exercise_public_execute_method_metric_source(
             member_count=len(baseline),
             population_ref=population_ref,
         )
+    candidate_data_snapshot_ref = (
+        execution_data_snapshot_ref
+        if state_vector_source and execution_data_snapshot_ref is not None
+        else data_snapshot_ref
+    )
     problem_frame = ProblemFrame(
         problem_id="method_metric_execute_problem",
         domain=ProblemDomain.SOCIAL,
@@ -1835,7 +1886,7 @@ def _exercise_public_execute_method_metric_source(
         policy_spec=policy_spec,
         model_spec=ModelSpec(
             model_id="method_metric_execute_model",
-            data_snapshot_ref=str(data_snapshot_ref.artifact_id),
+            data_snapshot_ref=str(candidate_data_snapshot_ref.artifact_id),
             registry_bundle_ref=str(registry.bundle_ref.artifact_id),
             **(
                 {
@@ -1865,7 +1916,7 @@ def _exercise_public_execute_method_metric_source(
         candidate,
         inputs=[
             input_ref_from_artifact_ref(
-                candidate_data_snapshot_edge_ref or data_snapshot_ref,
+                candidate_data_snapshot_edge_ref or candidate_data_snapshot_ref,
                 role="world_model_data_snapshot",
             ),
             input_ref_from_artifact_ref(registry.bundle_ref, role="world_model_registry"),
@@ -4188,19 +4239,11 @@ def test_only_true_selector_absence_keeps_l3_legacy_default_route(
             del initial_state
             return {"simulation_results": {}, "feedback": {"verdict": "UNKNOWN"}}
 
+    legacy_default = level3_medium._assess_default_search_objective
+
     def _legacy_default_probe(*args: Any, **kwargs: Any) -> Any:
-        del args, kwargs
         observed.append(True)
-        return type(
-            "_DefaultAssessment",
-            (),
-            {
-                "score_assessment": None,
-                "score_status": ObjectiveScoreStatus.NOT_ESTABLISHED,
-                "objective_value": None,
-                "limitations": ("legacy_default_probe",),
-            },
-        )()
+        return legacy_default(*args, **kwargs)
 
     monkeypatch.setattr(level3_medium, "_assess_default_search_objective", _legacy_default_probe)
     result = level3_medium.Level3MediumFidelity(_Workflow()).evaluate(
@@ -4215,8 +4258,9 @@ def test_only_true_selector_absence_keeps_l3_legacy_default_route(
 
     assert observed == [True, True]
     assert result.score_admission is None
-    assert result.score_status is ObjectiveScoreStatus.NOT_ESTABLISHED
+    assert result.score_status is ObjectiveScoreStatus.UNAVAILABLE
     assert legacy_result.score_admission is None
+    assert legacy_result.score_status is result.score_status
 
 
 def test_requested_selector_without_completed_owner_never_reaches_l3_default(
@@ -5241,8 +5285,10 @@ def test_two_ex_ante_sources_require_same_complete_comparison_basis(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Real paired-array law; its completed-owner doubles establish only this unit seam."""
-    from polisyos.scientist.nodes.builtins.decide.policy_runtime_method_metrics import (
-        recompute_completed_ex_ante_rank_projection,
+    from polisyos.scientist.nodes.builtins.decide import policy_runtime_method_metrics
+
+    recompute_completed_ex_ante_rank_projection = (
+        policy_runtime_method_metrics.recompute_completed_ex_ante_rank_projection
     )
 
     sources = [
@@ -5259,6 +5305,22 @@ def test_two_ex_ante_sources_require_same_complete_comparison_basis(
             ("b", (12.0, 20.0, 44.0)),
         )
     ]
+    hash_inputs: list[dict[str, Any]] = []
+    original_sha256 = policy_runtime_method_metrics._canonical_sha256
+
+    def _capture_comparison_contract(value: object) -> str:
+        if isinstance(value, dict) and {
+            "method",
+            "registry",
+            "request",
+            "effective_execution",
+        }.issubset(value):
+            hash_inputs.append(value)
+        return original_sha256(value)
+
+    monkeypatch.setattr(
+        policy_runtime_method_metrics, "_canonical_sha256", _capture_comparison_contract
+    )
     projections = [
         recompute_completed_ex_ante_rank_projection(
             source["store"],
@@ -5268,6 +5330,30 @@ def test_two_ex_ante_sources_require_same_complete_comparison_basis(
         for source in sources
     ]
     assert all(item.status == "selected" for item in projections)
+    assert len(hash_inputs) == 2
+
+    def _different_paths(left: object, right: object, path: str = "$") -> list[str]:
+        if isinstance(left, dict) and isinstance(right, dict):
+            differences = []
+            for key in sorted(left.keys() | right.keys(), key=str):
+                child = f"{path}.{key}"
+                if key not in left or key not in right:
+                    differences.append(child)
+                else:
+                    differences.extend(_different_paths(left[key], right[key], child))
+            return differences
+        if isinstance(left, list) and isinstance(right, list) and len(left) == len(right):
+            return [
+                mismatch
+                for index, (left_item, right_item) in enumerate(zip(left, right, strict=True))
+                for mismatch in _different_paths(left_item, right_item, f"{path}[{index}]")
+            ]
+        return [] if left == right else [path]
+
+    differing_paths = _different_paths(hash_inputs[0], hash_inputs[1])
+    assert not differing_paths, (
+        "same comparison basis produced different hashed fields: " + ", ".join(differing_paths[:30])
+    )
     assert projections[0].comparison_contract_sha256 == projections[1].comparison_contract_sha256
     assert [item.maximizing_coordinate for item in projections] == pytest.approx([1.0, 2.0])
 

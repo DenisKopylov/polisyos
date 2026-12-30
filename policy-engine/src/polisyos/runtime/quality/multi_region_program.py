@@ -693,8 +693,13 @@ def _compute(
         raw_count - unique_count if raw_count is not None and unique_count is not None else None
     )
     shared_limit = selected_pool_minutes // selected_operator_minutes
+    # Known regional samples establish a lower bound even when another region
+    # is unavailable; they do not establish a complete count or upper bound.
+    known_unique_member_lower_bound = len(all_members)
     resource_state, resource_reason = _resource_interval_result(
-        unique_count, raw_count, shared_limit
+        known_unique_member_lower_bound,
+        raw_count if counts_available else None,
+        shared_limit,
     )
     reasons = []
     if not counts_available:

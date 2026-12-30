@@ -307,6 +307,24 @@ def _active_integrity_analysis() -> _IntegrityAnalysisContext | None:
     return _ACTIVE_INTEGRITY_ANALYSIS.get()
 
 
+_ORDINARY_SOURCE_READ: contextvars.ContextVar[_IntegrityAnalysisContext | None] = (
+    contextvars.ContextVar("polisyos_ledger_current_source_read", default=None)
+)
+
+
+def _ordinary_source_read_active() -> bool:
+    """Limit current-object proofs to an ordinary read retaining its live bindings."""
+    owner = _ORDINARY_SOURCE_READ.get()
+    return (
+        owner is not None
+        and owner is _active_integrity_analysis()
+        and _LOADED_EXECUTION_OBSERVATION_SEAL is None
+        and "_polisyos_loaded_host_v1" not in sys.__dict__
+        and _OBSERVED_LEDGER_EXECUTION is None
+        and not _IMPORT_TIME_HOST_CAPTURE_DEFERRED
+    )
+
+
 type ExecutionStatus = Literal["prepared", "started", "executed", "refused", "unexecuted"]
 type CompletionOutcome = Literal[
     "prepared",
@@ -423,6 +441,17 @@ class ConfidenceRiskBudgetScope(_StrictModel):
                 "epoch_ref": self.epoch_ref,
             },
         )
+
+
+# Pin the two concrete metadata providers used by our own declared schema.
+# Pydantic builds its pattern class dynamically. A name cannot identify it.
+def _scope_constraint_type(field: str) -> type | None:
+    metadata = ConfidenceRiskBudgetScope.model_fields[field].metadata
+    return type(metadata[0]) if len(metadata) == 1 else None
+
+
+_SCOPE_MIN_LENGTH_TYPE = _scope_constraint_type("scope_owner_ref")
+_SCOPE_PATTERN_TYPE = _scope_constraint_type("owner_projection_hash")
 
 
 class PredictableClaimSpec(_StrictModel):
@@ -2474,9 +2503,9 @@ class ConfidenceLedgerSession:
         expected_scope_id: str | None = None,
     ) -> tuple[dict[str, Any], str | None]:
         """Resolve one source-owned CAS contract and recompute its domain semantics."""
-        try:
-            from polisyos.core.artifacts import load_core_json_artifact
+        from polisyos.core.artifacts import load_core_json_artifact
 
+        try:
             contract = _ledger_artifact_contract(contract_id)
             manifest = self._artifact_store.get_manifest(artifact_ref) if require_cas else None
             if require_cas:
@@ -7076,7 +7105,7 @@ def _source_import_aliases_for_event(
 def _observed_source_bindings(
     repo_root: Path,
     capture: Any,  # noqa: ANN401
-    graph: Any,  # noqa: ANN401
+    reached: frozenset[str],
     *,
     retained_bindings: list[tuple[object, ...]] | None = None,
     retained_importer_name: str | None = None,
@@ -7092,7 +7121,6 @@ def _observed_source_bindings(
     derived readset and the existing recorder guard for every required binding.
     """
 
-    reached = frozenset(graph.reached_sources)
     parsed_sources: dict[str, ast.Module] = {}
     imports_by_line: dict[str, dict[int, list[ast.ImportFrom]]] = {}
     namespaces: dict[str, Mapping[str, object]] = {}
@@ -7627,6 +7655,116 @@ class _SourceLockedOptionalArm:
     statement: ast.Try
     flag: str
     imports: dict[str, tuple[ast.ImportFrom, ast.alias]]
+
+
+def _current_numpy_alias(
+    module: types.ModuleType,
+    tree: ast.Module,
+    local: str,
+    importer_name: str,
+    analysis: _IntegrityAnalysisContext,
+) -> tuple[str, ...]:
+    """Bind the current NumPy array and scalar classes to its installed native provider.
+
+    This proves the selected runtime classes and their package boundary. It does
+    not attest wheel contents, distribution metadata, or import history.
+    """
+    if not _ordinary_source_read_active() or analysis is not _active_integrity_analysis():
+        raise ValueError("ordinary_current_context_required")
+    if (
+        importer_name != "polisyos.ir.artifacts.io"
+        or type(local) is not str
+        or type(tree) is not ast.Module
+        or type(module) is not types.ModuleType
+        or module is not _passive_capture_lookup(sys.modules, "numpy")
+    ):
+        raise ValueError("ordinary_numpy_provider_not_established")
+    reads = _source_explicit_module_alias_reads(tree, local, importer_name, provider_name="numpy")
+    if reads is None or reads[1] or tuple(sorted(reads[0])) != ("generic", "ndarray"):
+        raise ValueError("ordinary_numpy_members_unmodeled")
+
+    origins = _source_loaded_module_origin_fields(module, expected_name="numpy")
+    spec = _source_native_module_spec_namespace(module)
+    if origins is None or spec is None:
+        raise ValueError("ordinary_numpy_origin_not_established")
+    namespace = vars(module)
+    try:
+        source_path, spec_origin, loader_path = (
+            analysis.bind_source_path(Path(value)) for value in origins
+        )
+        # Use this interpreter's install boundary, not a provider callback.
+        prefix = _passive_capture_lookup(vars(sys), "prefix")
+        libdir = _passive_capture_lookup(vars(sys), "platlibdir")
+        if (
+            sys is not _passive_capture_lookup(sys.modules, "sys")
+            or type(prefix) is not str
+            or not Path(prefix).is_absolute()
+            or type(libdir) is not str
+            or Path(libdir).name != libdir
+            or libdir in {"", ".", ".."}
+        ):
+            raise ValueError("ordinary_numpy_install_boundary_unavailable")
+        version = f"python{sys.version_info.major}.{sys.version_info.minor}"
+        install_roots = (
+            {analysis.bind_source_path(Path(prefix) / "Lib" / "site-packages")}
+            if sys.platform == "win32"
+            else {
+                analysis.bind_source_path(Path(prefix) / directory / version / "site-packages")
+                for directory in {"lib", libdir}
+            }
+        )
+        package_root = source_path.parent
+        package_path = _passive_capture_lookup(namespace, "__path__")
+        locations = _passive_capture_lookup(spec, "submodule_search_locations")
+        if (
+            source_path != spec_origin
+            or source_path != loader_path
+            or source_path.name != "__init__.py"
+            or package_root.name != "numpy"
+            or package_root.parent not in install_roots
+            or type(package_path) is not list
+            or len(package_path) != 1
+            or type(package_path[0]) is not str
+            or analysis.bind_source_path(Path(package_path[0])) != package_root
+            or type(locations) is not list
+            or len(locations) != 1
+            or type(locations[0]) is not str
+            or analysis.bind_source_path(Path(locations[0])) != package_root
+        ):
+            raise ValueError("ordinary_numpy_install_boundary_not_established")
+    except (KeyError, OSError, RuntimeError, TypeError) as exc:
+        raise ValueError("ordinary_numpy_install_boundary_unavailable") from exc
+
+    native_name = "numpy._core._multiarray_umath"
+    native = _passive_capture_lookup(sys.modules, native_name)
+    if type(native) is not types.ModuleType:
+        raise ValueError("ordinary_numpy_native_provider_not_established")
+    native_file = _passive_capture_lookup(vars(native), "__file__")
+    if type(native_file) is not str:
+        raise ValueError("ordinary_numpy_native_origin_not_established")
+    native_path = analysis.bind_source_path(Path(native_file))
+    if (
+        native_path.parent != package_root / "_core"
+        or native_path.suffix not in {".pyd", ".so"}
+        or not native_path.name.startswith("_multiarray_umath.")
+        or not _current_extension_origin_matches(native, native_name, native_path, analysis)
+    ):
+        raise ValueError("ordinary_numpy_native_origin_not_established")
+
+    native_namespace = vars(native)
+    for member in reads[0]:
+        selected = _passive_capture_lookup(namespace, member)
+        provided = _passive_capture_lookup(native_namespace, member)
+        if (
+            selected is _NO_EXECUTION_BINDING
+            or selected is not provided
+            or type(selected) is not type
+            or type.__getattribute__(selected, "__module__") != "numpy"
+            or type.__getattribute__(selected, "__name__") != member
+            or type.__getattribute__(selected, "__qualname__") != member
+        ):
+            raise ValueError("ordinary_numpy_member_identity_not_established")
+    return tuple(sorted(reads[0]))
 
 
 def _source_optional_flag(statement: ast.stmt, value: bool) -> str | None:
@@ -8598,6 +8736,230 @@ def _source_native_builtin_alias_member_matches(
     )
 
 
+def _current_external_members(
+    provider: types.ModuleType,
+    provider_name: str,
+    importer: types.ModuleType,
+    tree: ast.Module,
+    local: str,
+    source_path: Path,
+    analysis: _IntegrityAnalysisContext,
+) -> tuple[tuple[str, ...], str | None]:
+    """Bind only the exact selected external reads under an ordinary current snapshot."""
+    if not _ordinary_source_read_active() or analysis is not _active_integrity_analysis():
+        raise ValueError("ordinary_current_context_required")
+    name = importer.__name__
+    if provider_name == "numpy":
+        return _current_numpy_alias(provider, tree, local, name, analysis), None
+    reads = _source_explicit_module_alias_reads(tree, local, name, provider_name=provider_name)
+    if reads is None or reads == ((), False):
+        raise ValueError("ordinary_alias_source_reads_unmodeled")
+    members, _ = reads
+    if provider_name == "builtins":
+        spec = _source_native_module_spec_namespace(provider)
+        if (
+            provider is not _builtins
+            or _passive_capture_lookup(spec, "loader") is not BuiltinImporter
+            or not _exact_literal_equal(_passive_capture_lookup(spec, "origin"), "built-in")
+            or not _exact_literal_equal(_passive_capture_lookup(spec, "name"), provider_name)
+        ):
+            raise ValueError("ordinary_builtin_provider_not_established")
+        for member in members:
+            selected = _passive_capture_lookup(vars(provider), member)
+            if member == "__import__":
+                if (
+                    type(selected) is not types.BuiltinFunctionType
+                    or selected.__self__ is not provider
+                    or selected.__name__ != "__import__"
+                    or selected.__module__ != provider_name
+                ):
+                    raise ValueError("ordinary_import_provider_not_established")
+            elif not _source_native_builtin_alias_member_matches(
+                provider, member, selected, None, provider_name=provider_name
+            ):
+                raise ValueError("ordinary_native_member_not_established")
+        return members, None
+    if provider_name not in _STDLIB_SOURCE_MODULE_ALIASES:
+        raise ValueError("ordinary_provider_not_established")
+    owner = _StdlibAliasSourceOwner(provider_name, provider, analysis)
+    if provider_name == "inspect":
+        _source_stdlib_inspect_alias(owner, members)
+    elif provider_name == "dataclasses":
+        _source_stdlib_dataclasses_alias(owner, members)
+        if "dataclass" in members and not _source_ordinary_import_from_matches(
+            importer, tree, "dataclass", "dataclasses", "dataclass", sys.maxsize
+        ):
+            raise ValueError("ordinary_dataclass_transform_not_established")
+    elif provider_name == "traceback":
+        _source_stdlib_traceback_alias(owner, members)
+        entry = "format_traceback"
+        sites = _module_scope_direct_binding_sites(tree, entry)
+        wrapper = _passive_capture_lookup(vars(importer), entry)
+        _, hashes = analysis.compiled_source_index(source_path, optimize=sys.flags.optimize)
+        if (
+            len(sites) != 1
+            or not isinstance(sites[0][1], ast.FunctionDef)
+            or sites[0][1] not in tree.body
+            or type(wrapper) is not types.FunctionType
+            or wrapper.__closure__ is not None
+            or wrapper.__globals__ is not vars(importer)
+            or wrapper.__qualname__ != entry
+            or wrapper.__code__.co_firstlineno != sites[0][1].lineno
+            or _content_hash(_normalize_code_object(wrapper.__code__)) not in hashes.get(entry, ())
+            or not _source_function_defaults_match(wrapper, sites[0][1])
+        ):
+            raise ValueError("ordinary_traceback_diagnostic_not_established")
+    else:
+        raise ValueError("ordinary_stdlib_alias_unmodeled")
+    return members, owner.source_sha256
+
+
+def _current_external_alias_row(
+    repo_root: Path,
+    importer_name: str,
+    relative: Path,
+    local: str,
+    alias: ast.alias,
+    analysis: _IntegrityAnalysisContext,
+    references: list[_FacadeRuntimeBindingReference],
+) -> dict[str, object]:
+    """Retain importer, module and selected members separately from N5 event evidence."""
+    provider_name = alias.name
+    importer = _passive_capture_lookup(sys.modules, importer_name)
+    provider = _passive_capture_lookup(sys.modules, provider_name)
+    if (
+        not _ordinary_source_read_active()
+        or type(importer) is not types.ModuleType
+        or type(provider) is not types.ModuleType
+        or alias.asname != local
+        or _passive_capture_lookup(vars(importer), local) is not provider
+        or not _source_optional_repository_origin_matches(
+            repo_root, importer, importer_name, relative, analysis
+        )
+    ):
+        raise ValueError("ordinary_external_alias_not_established")
+    path = repo_root / relative
+    members, source_hash = _current_external_members(
+        provider, provider_name, importer, analysis.source_tree(path), local, path, analysis
+    )
+    for member in ("<module>", *sorted(members)):
+        value = (
+            provider if member == "<module>" else _passive_capture_lookup(vars(provider), member)
+        )
+        if value is _NO_EXECUTION_BINDING:
+            raise ValueError("ordinary_alias_member_missing")
+        references.append(
+            (
+                provider_name,
+                member,
+                provider,
+                provider_name,
+                provider,
+                member,
+                value,
+                importer_name,
+                local,
+                importer,
+                "module",
+                "<module>",
+                importer,
+                None,
+                None,
+                importer,
+            )
+        )
+    return {
+        "consumer": importer_name,
+        "alias": local,
+        "provider": provider_name,
+        "source_hash": source_hash,
+        "members": tuple(sorted(members)),
+        "initializer_history": "not_established",
+    }
+
+
+def _repository_import_try_group(
+    tree: ast.Module, node: ast.ImportFrom, alias: ast.alias
+) -> tuple[ast.Try, tuple[ast.ImportFrom, ...]] | None:
+    """Select a unique relative import group with one import-error fallback."""
+    local = alias.asname or alias.name
+    sites = _module_scope_direct_binding_sites(tree, local)
+    if len(sites) != 1 or sites[0][0] != "unsupported":
+        return None
+    statement = sites[0][1]
+    if (
+        not isinstance(statement, ast.Try)
+        or statement.orelse
+        or statement.finalbody
+        or len(statement.handlers) != 1
+        or not isinstance(statement.handlers[0].type, ast.Name)
+        or statement.handlers[0].type.id not in {"ImportError", "ModuleNotFoundError"}
+        or node not in statement.body
+        or alias not in node.names
+        or not all(
+            isinstance(item, ast.ImportFrom)
+            and item.level
+            and item.module
+            and all(binding.name != "*" for binding in item.names)
+            for item in statement.body
+        )
+    ):
+        return None
+    imports = tuple(item for item in statement.body if isinstance(item, ast.ImportFrom))
+    return statement, imports
+
+
+def _current_repository_import_group_matches(
+    importer: str,
+    package: str,
+    tree: ast.Module,
+    node: ast.ImportFrom,
+    alias: ast.alias,
+    closure: Mapping[str, str],
+    repo_root: Path,
+    analysis: _IntegrityAnalysisContext,
+) -> bool:
+    """Check the entire live group without inferring whether the try arm ran."""
+    if not _ordinary_source_read_active() or _active_integrity_analysis() is not analysis:
+        return False
+    group = _repository_import_try_group(tree, node, alias)
+    if group is None:
+        return False
+    statement, imports = group
+    module = _passive_capture_lookup(sys.modules, importer)
+    if (
+        type(module) is not types.ModuleType
+        or importer not in closure
+        or not _source_optional_repository_origin_matches(
+            repo_root, module, importer, Path(closure[importer]), analysis
+        )
+    ):
+        return False
+    seen: set[str] = set()
+    for item in imports:
+        base = _resolve_import_from_base(item, package)
+        if base is None or base == importer or base not in closure:
+            return False
+        provider = _passive_capture_lookup(sys.modules, base)
+        if type(provider) is not types.ModuleType or not _source_optional_repository_origin_matches(
+            repo_root, provider, base, Path(closure[base]), analysis
+        ):
+            return False
+        for binding in item.names:
+            name = binding.asname or binding.name
+            value = _passive_capture_lookup(vars(provider), binding.name)
+            if (
+                name in seen
+                or _module_scope_direct_binding_sites(tree, name)
+                != (("unsupported", statement, None),)
+                or value is _NO_EXECUTION_BINDING
+                or _passive_capture_lookup(vars(module), name) is not value
+            ):
+                return False
+            seen.add(name)
+    return True
+
+
 class _N5LockedOptionalImports:
     """Reconcile selected Python imports from one live N5 capture."""
 
@@ -9209,29 +9571,10 @@ class _N5LockedOptionalImports:
             if node not in imports or alias not in node.names:
                 return False
         else:
-            sites = _module_scope_direct_binding_sites(tree, local)
-            if len(sites) != 1 or sites[0][0] != "unsupported":
+            group = _repository_import_try_group(tree, node, alias)
+            if group is None:
                 return False
-            statement = sites[0][1]
-            if (
-                not isinstance(statement, ast.Try)
-                or statement.orelse
-                or statement.finalbody
-                or len(statement.handlers) != 1
-                or not isinstance(statement.handlers[0].type, ast.Name)
-                or statement.handlers[0].type.id not in {"ImportError", "ModuleNotFoundError"}
-                or node not in statement.body
-                or alias not in node.names
-                or not all(
-                    isinstance(item, ast.ImportFrom)
-                    and item.level
-                    and item.module
-                    and all(binding.name != "*" for binding in item.names)
-                    for item in statement.body
-                )
-            ):
-                return False
-            imports = tuple(item for item in statement.body if isinstance(item, ast.ImportFrom))
+            statement, imports = group
         package = importer if relative.name == "__init__.py" else importer.rpartition(".")[0]
         if _resolve_import_from_base(node, package) != provider:
             return False
@@ -10056,7 +10399,7 @@ def _observe_unsealed_host_capture(
         matched, disagreements = _observed_source_bindings(
             root,
             capture,
-            graph,
+            frozenset(graph.reached_sources),
             retained_bindings=_retained_bindings,
             retained_importer_name=__name__,
         )
@@ -10515,7 +10858,7 @@ def _observed_source_execution_projection(
         bindings, disagreements = _observed_source_bindings(
             repo_root,
             capture,
-            _dataclasses.replace(graph, reached_sources=tuple(sorted(names))),
+            names,
             retained_bindings=retained_bindings,
             initializer_only=initializer_only,
         )
@@ -14928,6 +15271,108 @@ def _literal_module_getattr_direct_providers(
     return providers or None
 
 
+def _literal_module_getattr_direct_import_providers(
+    tree: ast.Module,
+    function: ast.FunctionDef | ast.AsyncFunctionDef,
+    parameter_name: str,
+    *,
+    package_module_name: str | None,
+    import_node_ids: set[int] | None = None,
+) -> dict[str, tuple[str, str]] | None:
+    """Resolve finite branches that import and immediately return one symbol."""
+
+    if (
+        isinstance(function, ast.AsyncFunctionDef)
+        or function.decorator_list
+        or package_module_name is None
+    ):
+        return None
+    positional = (*function.args.posonlyargs, *function.args.args)
+    if (
+        len(positional) != 1
+        or positional[0].arg != parameter_name
+        or function.args.kwonlyargs
+        or function.args.vararg is not None
+        or function.args.kwarg is not None
+        or function.args.defaults
+        or function.args.kw_defaults
+        or not _literal_builtin_name_unshadowed(tree, function, "AttributeError")
+        or any(
+            isinstance(node, ast.Name)
+            and node.id == parameter_name
+            and isinstance(node.ctx, (ast.Store, ast.Del))
+            for node in _source_scope_nodes(function.body)
+        )
+    ):
+        return None
+
+    statements = list(function.body)
+    if (
+        statements
+        and isinstance(statements[0], ast.Expr)
+        and isinstance(statements[0].value, ast.Constant)
+        and type(statements[0].value.value) is str
+    ):
+        statements.pop(0)
+
+    providers: dict[str, tuple[str, str]] = {}
+    saw_fallback = False
+    for position, statement in enumerate(statements):
+        if isinstance(statement, ast.Raise):
+            exception = statement.exc
+            if (
+                saw_fallback
+                or position != len(statements) - 1
+                or statement.cause is not None
+                or not isinstance(exception, ast.Call)
+                or not isinstance(exception.func, ast.Name)
+                or exception.func.id != "AttributeError"
+                or len(exception.args) != 1
+                or exception.keywords
+                or not isinstance(exception.args[0], ast.Name)
+                or exception.args[0].id != parameter_name
+            ):
+                return None
+            saw_fallback = True
+            continue
+        if not isinstance(statement, ast.If) or statement.orelse or saw_fallback:
+            return None
+        names = _literal_getattr_dispatch_names(statement.test, parameter_name)
+        if len(names) != 1 or names & providers.keys() or len(statement.body) != 2:
+            return None
+        import_statement, returned = statement.body
+        if (
+            not isinstance(import_statement, ast.ImportFrom)
+            or len(import_statement.names) != 1
+            or import_statement.names[0].name == "*"
+            or not isinstance(returned, ast.Return)
+            or not isinstance(returned.value, ast.Name)
+        ):
+            return None
+        alias = import_statement.names[0]
+        local_name = alias.asname or alias.name
+        if (
+            type(alias.name) is not str
+            or not alias.name.isidentifier()
+            or not local_name.isidentifier()
+            or local_name == parameter_name
+            or returned.value.id != local_name
+        ):
+            return None
+        try:
+            provider_module = _resolve_import_from_base(import_statement, package_module_name)
+        except ConfidenceLedgerError:
+            return None
+        if type(provider_module) is not str or not provider_module:
+            return None
+        export_name = next(iter(names))
+        providers[export_name] = (provider_module, alias.name)
+        if import_node_ids is not None:
+            import_node_ids.add(id(import_statement))
+
+    return providers if providers and saw_fallback else None
+
+
 def _literal_module_getattr_local_object_providers(
     tree: ast.Module,
     function: ast.FunctionDef | ast.AsyncFunctionDef,
@@ -15120,6 +15565,17 @@ def _literal_module_getattr_provider_index(
                 if _dynamic_getattr_name(node, parameter)
             )
             continue
+        direct_import_providers = _literal_module_getattr_direct_import_providers(
+            tree,
+            function,
+            parameter,
+            package_module_name=package_module_name,
+        )
+        if direct_import_providers is not None:
+            for export_name, (provider_module, provider_symbol) in direct_import_providers.items():
+                providers.setdefault(export_name, set()).add(provider_module)
+                provider_symbols.setdefault(export_name, set()).add(provider_symbol)
+            continue
         mapped_providers, mapped_symbols, mapped_modules, mapped_invalid, mapped_getattrs = (
             _literal_module_getattr_mapping_providers(
                 tree,
@@ -15252,6 +15708,11 @@ def _source_facade_runtime_projection(
     if analysis is None:
         analysis = _IntegrityAnalysisContext()
         token = _ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    read_token = _ORDINARY_SOURCE_READ.set(
+        analysis
+        if runtime_binding_references is not None and n5_recorded_optional_imports is None
+        else None
+    )
     try:
         if n5_recorded_optional_imports is not None:
             retained_host = _retained_n5_host_capture()
@@ -15330,7 +15791,7 @@ def _source_facade_runtime_projection(
             alias: ast.alias,
         ) -> bool:
             recorded = n5_recorded_optional_imports
-            if recorded is None or importer == package_name or node not in importer_tree.body:
+            if importer == package_name or node not in importer_tree.body:
                 return False
             local_name = alias.asname or alias.name
             if _module_scope_direct_binding_sites(importer_tree, local_name) != (
@@ -15345,6 +15806,88 @@ def _source_facade_runtime_projection(
                 or declarations[0][1] not in package_tree.body
             ):
                 return False
+
+            if recorded is None:
+                # Ordinary startup can retain the *current* direct function and
+                # its source owners. It cannot establish initialization history
+                # or replace a missing event in a controlled execution.
+                definition = declarations[0][1]
+                if (
+                    runtime_binding_references is None
+                    or not _ordinary_source_read_active()
+                    or not isinstance(definition, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    or definition.decorator_list
+                ):
+                    return False
+                provider = _passive_capture_lookup(sys.modules, package_name)
+                consumer = _passive_capture_lookup(sys.modules, importer)
+                if type(provider) is not types.ModuleType or type(consumer) is not types.ModuleType:
+                    return False
+                selected = _passive_capture_lookup(vars(provider), alias.name)
+                if (
+                    type(selected) is not types.FunctionType
+                    or selected is not _passive_capture_lookup(vars(consumer), local_name)
+                    or not _source_optional_repository_origin_matches(
+                        repo_root,
+                        provider,
+                        package_name,
+                        Path(closure_by_name[package_name]),
+                        analysis,
+                    )
+                    or not _source_optional_repository_origin_matches(
+                        repo_root, consumer, importer, Path(closure_by_name[importer]), analysis
+                    )
+                    or selected.__closure__ is not None
+                    or not _source_function_defaults_match(selected, definition)
+                ):
+                    return False
+                parameters = selected.__type_params__
+                if type(parameters) is not tuple or len(parameters) != len(definition.type_params):
+                    return False
+                if parameters:
+                    generics = _source_dataclass_native_generic_provider()
+                    if generics is None:
+                        return False
+                    native_typing, _, typevar, _, _ = generics
+                    if not all(
+                        isinstance(node, ast.TypeVar)
+                        and node.bound is None
+                        and node.default_value is None
+                        and _source_dataclass_typevar_matches(
+                            item, typevar, node.name, None, native_typing
+                        )
+                        for node, item in zip(definition.type_params, parameters, strict=True)
+                    ):
+                        return False
+                source_path = (repo_root / closure_by_name[package_name]).resolve()
+                slots = tuple(
+                    slot
+                    for slot in _loader_owned_callable_slots(source_path)
+                    if not slot.owner_path and slot.binding_name == alias.name
+                )
+                if len(slots) != 1:
+                    return False
+                slot = slots[0]
+                _, hashes = analysis.compiled_source_index(source_path, optimize=sys.flags.optimize)
+                _, matches = _loader_owned_slot_binding(
+                    provider, package_name, source_path, slot, hashes.get(slot.qualname, ()), hashes
+                )
+                if not matches or not _source_function_annotations_match(
+                    selected, definition, source_code_hashes=hashes
+                ):
+                    return False
+                _append_source_identity_reference(
+                    runtime_binding_references,
+                    binding_module_name=package_name,
+                    symbol=alias.name,
+                    binding_module=provider,
+                    provider_module_name=package_name,
+                    provider_module=provider,
+                    provider_value=selected,
+                    importer_module_name=importer,
+                    importer_module=consumer,
+                )
+                return True
 
             # The recorded edge holds the original object and checks its current
             # binding in both modules, including an importer alias with no later reader.
@@ -15378,6 +15921,12 @@ def _source_facade_runtime_projection(
                 ) from exc
             recorded.first_party_direct_rows[(importer, local_name)] = (edge,)
             return True
+
+        # Module transfer reuses the same, already qualified lexical site, never
+        # a name-only result from another importer or an earlier analysis.
+        ordinary_routes: dict[
+            tuple[str, str, ast.ImportFrom, ast.alias], tuple[str, str, str | None] | None
+        ] = {}
 
         def qualified_projection_route(
             importer: str,
@@ -15838,7 +16387,7 @@ def _source_facade_runtime_projection(
                 else module_name.rpartition(".")[0]
             )
             scope_index, function_nodes, function_codes = _runtime_import_scope_index(
-                tree, filename=relative
+                tree, filename=relative, module_name=module_name
             )
             for node in _runtime_ast_nodes(tree):
                 if not isinstance(node, (ast.Import, ast.ImportFrom)):
@@ -15898,13 +16447,17 @@ def _source_facade_runtime_projection(
                         "canonical_loaded_runtime_mismatch",
                         f"wildcard lazy facade import is not source-selected: {base}",
                     )
+                lexical_scope = scope_kind
                 for alias in node.names:
                     if alias.name == "*":
                         continue
+                    scope_kind = lexical_scope
                     local_name = alias.asname or alias.name
                     route = qualified_projection_route(
                         module_name, tree, base, node, alias, (scope_kind, scope_owner)
                     )
+                    if scope_kind == "module" and _ordinary_source_read_active():
+                        ordinary_routes[module_name, base, node, alias] = route
                     if route is None:
                         continue
                     route_kind, target_module, target_symbol = route
@@ -15993,6 +16546,25 @@ def _source_facade_runtime_projection(
                             "canonical_loaded_runtime_mismatch",
                             f"source facade map differs from binding: {base}.{alias.name}",
                         )
+                    ordinary_group = (
+                        scope_kind == "module_controlled"
+                        and scope_owner == "<module>"
+                        and n5_recorded_optional_imports is None
+                        and _current_repository_import_group_matches(
+                            module_name,
+                            package,
+                            tree,
+                            node,
+                            alias,
+                            closure_by_name,
+                            repo_root,
+                            analysis,
+                        )
+                    )
+                    if ordinary_group:
+                        # This selects every importer for exact object comparison.
+                        # It does not create initializer events or execution rights.
+                        scope_kind = "module"
                     if (
                         scope_kind == "module_controlled"
                         and scope_owner == "<module>"
@@ -16019,10 +16591,11 @@ def _source_facade_runtime_projection(
                     bindings_to_check[(base, alias.name)] = (
                         target_module,
                         target_symbol,
-                        scope_kind == "function_local"
+                        ordinary_group
+                        or scope_kind == "function_local"
                         or (prior_binding[2] if prior_binding is not None else False),
                     )
-                    if scope_kind == "function_local":
+                    if ordinary_group or scope_kind == "function_local":
                         selected_importers.setdefault((base, alias.name), set()).add(
                             (
                                 module_name,
@@ -16132,9 +16705,13 @@ def _source_facade_runtime_projection(
                         if alias.name == "*":
                             continue
                         local_name = alias.asname or alias.name
-                        route = qualified_projection_route(
-                            module_name, tree, base, statement, alias, ("module", "<module>")
-                        )
+                        site = (module_name, base, statement, alias)
+                        if site in ordinary_routes and _ordinary_source_read_active():
+                            route = ordinary_routes.pop(site)
+                        else:
+                            route = qualified_projection_route(
+                                module_name, tree, base, statement, alias, ("module", "<module>")
+                            )
                         if route is None:
                             state_owners.pop(local_name, None)
                             if local_name in state:
@@ -16293,6 +16870,39 @@ def _source_facade_runtime_projection(
                         ):
                             raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
                     continue
+                if isinstance(statement, ast.TypeAlias) and _ordinary_source_read_active():
+                    # A PEP 695 alias retains a deferred expression. Bind its evaluator
+                    # without invoking it and keep its imported globals live.
+                    reads = {
+                        child.id
+                        for child in ast.walk(statement.value)
+                        if isinstance(child, ast.Name)
+                        and isinstance(child.ctx, ast.Load)
+                        and child.id in state
+                    }
+                    destination = statement.name.id
+                    if reads or destination in state:
+                        relative = Path(closure_by_name[module_name])
+                        if (
+                            destination in state
+                            or destination in invalid_state
+                            or len(_module_scope_direct_binding_sites(tree, destination)) != 1
+                            or not _source_type_alias_evaluator_binding_supported(
+                                repo_root,
+                                module_name,
+                                destination,
+                                relative,
+                                statement,
+                                analysis.source_bytes(repo_root / relative),
+                            )
+                        ):
+                            raise ConfidenceLedgerError(
+                                "canonical_loaded_runtime_mismatch",
+                                f"unsupported deferred alias: {module_name}.{destination}",
+                            )
+                        deferred_global_reads.update(reads)
+                        callable_state.pop(destination, None)
+                        continue
                 if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                     for child in ast.walk(statement):
                         if (
@@ -16325,7 +16935,7 @@ def _source_facade_runtime_projection(
                         "canonical_loaded_runtime_mismatch",
                         f"unsupported module alias use: {module_name}",
                     )
-            if n5_recorded_optional_imports is not None:
+            if n5_recorded_optional_imports is not None or _ordinary_source_read_active():
                 for local_name in sorted(invalid_state):
                     sites = _module_scope_direct_binding_sites(tree, local_name)
                     if len(sites) != 1:
@@ -16339,7 +16949,7 @@ def _source_facade_runtime_projection(
                         and alias.asname == local_name
                         and _repository_module_root(alias.name) not in {"polisyos", "tools"}
                     ):
-                        # The finite source site still needs worker evidence before emission.
+                        # Require the proof appropriate to this read before emission.
                         external_module_alias_sites[(module_name, local_name)] = (statement, alias)
                         invalid_state.remove(local_name)
             if invalid_state & deferred_global_reads:
@@ -16903,6 +17513,40 @@ def _source_facade_runtime_projection(
             "bindings": checked_bindings,
             "read_api_surfaces": read_api_surface_projection,
         }
+        if _ordinary_source_read_active():
+            manifest["binding_basis"] = "current_source_only_without_execution_history"
+            if external_module_alias_sites:
+                if runtime_binding_references is None:
+                    raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
+                aliases = []
+                for (module_name, local_name), (_, alias) in sorted(
+                    external_module_alias_sites.items()
+                ):
+                    try:
+                        aliases.append(
+                            _current_external_alias_row(
+                                repo_root,
+                                module_name,
+                                Path(closure_by_name[module_name]),
+                                local_name,
+                                alias,
+                                analysis,
+                                runtime_binding_references,
+                            )
+                        )
+                    except (
+                        AttributeError,
+                        ImportError,
+                        OSError,
+                        RuntimeError,
+                        TypeError,
+                        ValueError,
+                    ) as exc:
+                        raise ConfidenceLedgerError(
+                            "canonical_loaded_runtime_mismatch",
+                            f"current alias unverified: {module_name}.{local_name}: {exc}",
+                        ) from exc
+                manifest["current_external_aliases"] = aliases
         if n5_recorded_optional_imports is not None and external_module_alias_sites:
             locked_rows = []
             builtin_rows = []
@@ -16951,6 +17595,7 @@ def _source_facade_runtime_projection(
             raise
         raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch", str(exc)) from exc
     finally:
+        _ORDINARY_SOURCE_READ.reset(read_token)
         if token is not None:
             _ACTIVE_INTEGRITY_ANALYSIS.reset(token)
 
@@ -16979,29 +17624,90 @@ def _source_live_scope_owner(
     if len(owner_parts) == 1:
         raw_callable = module_namespace.get(owner_parts[0])
         if source_node.decorator_list:
-            # A function-local import belongs to the generator, not contextlib's
-            # wrapper. Require the retained decorator edge and both code objects.
+            # The local imports belong to the generator, not contextlib's wrapper.
+            # Controlled startup also binds the exact initializer event. An
+            # ordinary read can prove only the current source and live objects.
             if (
                 not isinstance(source_node, ast.FunctionDef)
                 or len(source_node.decorator_list) != 1
                 or not isinstance(decorator := source_node.decorator_list[0], ast.Name)
                 or decorator.id != "contextmanager"
                 or type(raw_callable) is not types.FunctionType
-                or recorded is None
-                or not source_path.is_relative_to(recorded.root)
             ):
                 return None
-            tree = recorded.analysis.source_tree(source_path)
-            if not _source_retained_contextmanager_import(
-                recorded.root,
-                module,
-                module_name,
-                source_path.relative_to(recorded.root),
-                tree,
-                source_node,
-                recorded=recorded,
-            ):
-                return None
+            ordinary_source = recorded is None
+            if recorded is not None:
+                if not source_path.is_relative_to(recorded.root):
+                    return None
+                tree = recorded.analysis.source_tree(source_path)
+                if not _source_retained_contextmanager_import(
+                    recorded.root,
+                    module,
+                    module_name,
+                    source_path.relative_to(recorded.root),
+                    tree,
+                    source_node,
+                    recorded=recorded,
+                ):
+                    return None
+            else:
+                analysis = _active_integrity_analysis()
+                if not _ordinary_source_read_active() or analysis is None:
+                    return None
+                try:
+                    source_path = analysis.bind_source_path(source_path)
+                    root = _loaded_policy_engine_root()
+                    tree = analysis.source_tree(source_path)
+                    # The facade index and integrity analysis parse independently.
+                    # Compare the full declaration, including source positions.
+                    if (
+                        not source_path.is_relative_to(root)
+                        or not _source_optional_repository_origin_matches(
+                            root, module, module_name, source_path.relative_to(root), analysis
+                        )
+                        or not any(
+                            isinstance(node, ast.FunctionDef)
+                            and node.name == scope_owner
+                            and ast.compare(node, source_node, compare_attributes=True)
+                            for node in tree.body
+                        )
+                    ):
+                        return None
+                    sites = _module_scope_direct_binding_sites(tree, "contextmanager")
+                    if len(sites) != 1:
+                        return None
+                    kind, import_node, alias = sites[0]
+                    if not (
+                        kind == "import_from"
+                        and isinstance(import_node, ast.ImportFrom)
+                        and import_node in tree.body
+                        and import_node.lineno < source_node.lineno
+                        and import_node.level == 0
+                        and import_node.module == "contextlib"
+                        and alias is not None
+                        and alias.name == "contextmanager"
+                        and (alias.asname is None or alias.asname == "contextmanager")
+                        and _source_import_binding(
+                            "contextmanager",
+                            tree=tree,
+                            module=module,
+                            module_name=module_name,
+                            repo_root=root,
+                        )
+                        is contextmanager
+                    ):
+                        return None
+                    _context_manager_provider_projection()
+                except (
+                    AttributeError,
+                    ConfidenceLedgerError,
+                    ImportError,
+                    OSError,
+                    RuntimeError,
+                    TypeError,
+                    ValueError,
+                ):
+                    return None
             slots = [
                 slot
                 for slot in _loader_owned_callable_slots(source_path)
@@ -17022,6 +17728,11 @@ def _source_live_scope_owner(
             if not matches or module_namespace.get(scope_owner) is not raw_callable:
                 return None
             raw_callable, _ = _unwrapped_function_chain(raw_callable)
+            if ordinary_source and (
+                raw_callable.__closure__ is not None
+                or not _source_function_defaults_match(raw_callable, source_node)
+            ):
+                return None
     elif len(owner_parts) == 2:
         class_name, member_name = owner_parts
         owner_container = module_namespace.get(class_name)
@@ -17102,6 +17813,7 @@ def _runtime_import_scope_index(
     tree: ast.Module,
     *,
     filename: str = "<pinned-source>",
+    module_name: str | None = None,
 ) -> tuple[
     dict[int, tuple[str, str]],
     dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
@@ -17109,15 +17821,41 @@ def _runtime_import_scope_index(
 ]:
     """Index runtime imports by lexical owner and compiler-derived closure scope.
 
-    Only module imports and direct function or method locals have a binding
-    model here. Conditional imports, class-body imports, and nested callable
-    imports remain explicit unsupported scopes. The code-object index comes
-    from compiling the pinned AST; source is never executed.
+    Module imports and direct function or method locals have a binding model.
+    The exact imports accepted by a literal module ``__getattr__`` dispatcher
+    are also treated as local bindings; other conditional imports, class-body
+    imports, and nested callable imports remain explicit unsupported scopes.
+    The code-object index comes from compiling the pinned AST; source is never
+    executed.
     """
 
     import_scopes: dict[int, tuple[str, str]] = {}
     functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
     function_codes: dict[str, types.CodeType | None] = {}
+    literal_getattr_import_node_ids: frozenset[int] = frozenset()
+    if module_name is not None:
+        getters = tuple(
+            statement
+            for statement in tree.body
+            if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and statement.name == "__getattr__"
+        )
+        if len(getters) == 1:
+            getter = getters[0]
+            getter_parameters = (*getter.args.posonlyargs, *getter.args.args)
+            if getter_parameters:
+                recognized_imports: set[int] = set()
+                if (
+                    _literal_module_getattr_direct_import_providers(
+                        tree,
+                        getter,
+                        getter_parameters[0].arg,
+                        package_module_name=module_name,
+                        import_node_ids=recognized_imports,
+                    )
+                    is not None
+                ):
+                    literal_getattr_import_node_ids = frozenset(recognized_imports)
 
     module_code = compile(tree, filename, "exec", dont_inherit=True)
 
@@ -17178,6 +17916,12 @@ def _runtime_import_scope_index(
                 if controlled and scope_kind in {"module", "function_local"}
                 else scope_kind
             )
+            if (
+                indexed_scope == "function_local_controlled"
+                and owner == ("__getattr__",)
+                and id(node) in literal_getattr_import_node_ids
+            ):
+                indexed_scope = "function_local"
             import_scopes[id(node)] = (indexed_scope, ".".join(owner) if owner else "<module>")
             return
         controls = (
@@ -19046,14 +19790,25 @@ def _python_dataclass_transform_source_projection() -> dict[str, object]:
             if analysis is not None
             else provider_path.read_bytes()
         )
-        provider_tree = ast.parse(source_bytes, filename=relative_provider_path.as_posix())
-        provider_code = compile(
-            source_bytes,
-            str(provider_path),
-            "exec",
-            dont_inherit=True,
-            optimize=sys.flags.optimize,
-        )
+        if analysis is None:
+            provider_tree = ast.parse(source_bytes, filename=relative_provider_path.as_posix())
+            provider_code = compile(
+                source_bytes,
+                str(provider_path),
+                "exec",
+                dont_inherit=True,
+                optimize=sys.flags.optimize,
+            )
+            source_code_hashes = _loader_code_hashes_by_qualname(provider_code)
+        else:
+            # Reuse only immutable source derivations. Always compare the live
+            # namespace and its consumed helpers against a fresh isolated module.
+            provider_tree = analysis.tree_for_bytes(
+                source_bytes, filename=relative_provider_path.as_posix()
+            )
+            provider_code, source_code_hashes = analysis.compiled_source_index(
+                provider_path, optimize=sys.flags.optimize
+            )
     except (OSError, SyntaxError, TypeError, ValueError) as exc:
         raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch") from exc
     if not isinstance(provider_code, types.CodeType):
@@ -19125,7 +19880,6 @@ def _python_dataclass_transform_source_projection() -> dict[str, object]:
             raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
         isolated_namespace["re"] = live_regex
 
-    source_code_hashes = _loader_code_hashes_by_qualname(provider_code)
     source_function_names = {
         statement.name
         for statement in provider_tree.body
@@ -20956,7 +21710,7 @@ def _source_retained_plain_frozen_dataclass(
     *,
     repo_root: Path,
     analysis: _IntegrityAnalysisContext,
-    recorded: _N5LockedOptionalImports,
+    recorded: _N5LockedOptionalImports | None,
 ) -> bool:
     """Verify a field-only frozen dataclass and its optional plain base."""
     linearization = type.__getattribute__(constructor, "__mro__")
@@ -21135,6 +21889,129 @@ def _source_literal_dataclass_value_matches(
     )
 
 
+def _source_ordinary_literal_dataclass_value_matches(
+    node: ast.expr,
+    actual: object,
+    *,
+    repo_root: Path,
+    tree: ast.Module,
+    module: types.ModuleType,
+    module_name: str,
+    relative: Path,
+    depth: int = 0,
+) -> bool:
+    """Match a recursively literal frozen dataclass value without calling it."""
+    if depth > 12:
+        return False
+    if isinstance(node, ast.Constant):
+        expected = _source_immutable_constant_expression(node)
+        return expected is not _SOURCE_DERIVATION_FAILED and _source_dataclass_values_equal(
+            actual, expected
+        )
+    if isinstance(node, ast.Tuple):
+        return (
+            type(actual) is tuple
+            and len(actual) == len(node.elts)
+            and all(
+                _source_ordinary_literal_dataclass_value_matches(
+                    member,
+                    value,
+                    repo_root=repo_root,
+                    tree=tree,
+                    module=module,
+                    module_name=module_name,
+                    relative=relative,
+                    depth=depth + 1,
+                )
+                for member, value in zip(node.elts, actual, strict=True)
+            )
+        )
+    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
+        return False
+    if node.func.id == "frozenset":
+        if type(actual) is not frozenset or len(node.args) != 1 or node.keywords:
+            return False
+        if (
+            _source_import_binding(node.func.id, tree=tree, module=module, module_name=module_name)
+            is not _builtins.frozenset
+        ):
+            return False
+        argument = node.args[0]
+        if not isinstance(argument, (ast.Set, ast.Tuple)):
+            return False
+        try:
+            members = ast.literal_eval(argument)
+        except (MemoryError, SyntaxError, TypeError, ValueError):
+            return False
+        if (
+            type(members) not in {set, tuple}
+            or _source_immutable_member_projection(tuple(members)) is _SOURCE_DERIVATION_FAILED
+        ):
+            return False
+        return _source_dataclass_values_equal(actual, frozenset(members))
+    if node.args or len(node.keywords) > 40:
+        return False
+    constructor_name = node.func.id
+    constructor = _passive_capture_lookup(vars(module), constructor_name)
+    if type(constructor) is not type or type(actual) is not constructor:
+        return False
+    if (
+        type.__getattribute__(constructor, "__module__") != module_name
+        or type.__getattribute__(constructor, "__qualname__") != constructor_name
+    ):
+        return False
+    sites = _module_scope_direct_binding_sites(tree, constructor_name)
+    if len(sites) != 1 or sites[0][0] != "local":
+        return False
+    declaration = sites[0][1]
+    if (
+        not isinstance(declaration, ast.ClassDef)
+        or declaration not in tree.body
+        or (declaration.lineno, declaration.col_offset) >= (node.lineno, node.col_offset)
+        or not _source_python_dataclass_binding_supported(
+            repo_root,
+            module_name,
+            constructor_name,
+            relative,
+            tree,
+            declaration,
+            recorded_imports=None,
+        )
+    ):
+        return False
+    fields = _passive_capture_lookup(vars(constructor), "__dataclass_fields__")
+    storage = _source_native_instance_namespace(actual, constructor)
+    if (
+        type(fields) is not dict
+        or not 0 < len(fields) <= 40
+        or storage is None
+        or len(storage) != len(fields)
+        or any(type(name) is not str for name in fields)
+        or any(type(name) is not str for name in storage)
+        or set(storage) != set(fields)
+        or len(node.keywords) != len(fields)
+    ):
+        return False
+    named: dict[str, ast.expr] = {}
+    for keyword in node.keywords:
+        if keyword.arg is None or keyword.arg in named or keyword.arg not in fields:
+            return False
+        named[keyword.arg] = keyword.value
+    return set(named) == set(fields) and all(
+        _source_ordinary_literal_dataclass_value_matches(
+            named[name],
+            storage[name],
+            repo_root=repo_root,
+            tree=tree,
+            module=module,
+            module_name=module_name,
+            relative=relative,
+            depth=depth + 1,
+        )
+        for name in fields
+    )
+
+
 def _source_retained_literal_dataclass_matches(
     node: ast.expr,
     *,
@@ -21147,15 +22024,11 @@ def _source_retained_literal_dataclass_matches(
     recorded: _N5LockedOptionalImports | None,
 ) -> bool:
     """Verify a held keyword-literal dataclass assignment without calling it."""
-    if recorded is None or not (
+    if not (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
         and not node.args
         and len(node.keywords) <= 40
-        and all(
-            item.arg is not None and isinstance(item.value, (ast.Constant, ast.Tuple))
-            for item in node.keywords
-        )
     ):
         return False
     actual = _passive_capture_lookup(vars(module), export_name)
@@ -21168,6 +22041,36 @@ def _source_retained_literal_dataclass_matches(
     ):
         return False
     analysis = _active_integrity_analysis()
+    if recorded is None:
+        if (
+            analysis is None
+            or not _ordinary_source_read_active()
+            or _passive_capture_lookup(sys.modules, module_name) is not module
+        ):
+            return False
+        origins = _source_loaded_module_origin_fields(module, expected_name=module_name)
+        if origins is None:
+            return False
+        try:
+            source_path = analysis.bind_source_path(repo_root / relative)
+            if any(analysis.bind_source_path(Path(origin)) != source_path for origin in origins):
+                return False
+        except (ConfidenceLedgerError, OSError, TypeError, ValueError):
+            return False
+        return _source_ordinary_literal_dataclass_value_matches(
+            node,
+            actual,
+            repo_root=repo_root,
+            tree=tree,
+            module=module,
+            module_name=module_name,
+            relative=relative,
+        )
+    if not all(
+        item.arg is not None and isinstance(item.value, (ast.Constant, ast.Tuple))
+        for item in node.keywords
+    ):
+        return False
     if (
         analysis is None
         or type(recorded) is not _N5LockedOptionalImports
@@ -21613,6 +22516,71 @@ def _source_retained_qualified_threading_factory(
         value
         if _source_threading_factory_matches(node.attr, value, recorded.analysis)
         else _SOURCE_DERIVATION_FAILED
+    )
+
+
+def _source_ordinary_import_from_matches(
+    module: types.ModuleType,
+    tree: ast.Module,
+    local: str,
+    provider_name: str,
+    export: str,
+    before: int,
+) -> bool:
+    """Prove one current top-level import directly from its source-selected provider."""
+    if not _ordinary_source_read_active():
+        return False
+    match _module_scope_direct_binding_sites(tree, local):
+        case (
+            (
+                "import_from",
+                ast.ImportFrom(module=imported_module, level=0) as site,
+                ast.alias(name=imported_name),
+            ),
+        ) if (
+            imported_module == provider_name
+            and imported_name == export
+            and site in tree.body
+            and site.lineno < before
+        ):
+            pass
+        case _:
+            return False
+    provider = _passive_capture_lookup(sys.modules, provider_name)
+    if type(provider) is not types.ModuleType:
+        return False
+    expected = _passive_capture_lookup(vars(provider), export)
+    return (
+        expected is not _SOURCE_DERIVATION_FAILED
+        and expected is not _NO_EXECUTION_BINDING
+        and _source_import_binding(
+            local,
+            tree=tree,
+            module=module,
+            module_name=module.__name__,
+        )
+        is expected
+    )
+
+
+def _source_ordinary_dataclass_call_import_matches(
+    call: ast.Call,
+    *,
+    tree: ast.Module,
+    module_name: str,
+    export: Literal["dataclass", "field"],
+) -> bool:
+    """Bind one ordinary generic dataclass call to its direct stdlib import."""
+    module = _passive_capture_lookup(sys.modules, module_name)
+    if type(module) is not types.ModuleType or not isinstance(call.func, ast.Name):
+        return False
+    expected = dataclass if export == "dataclass" else _dataclasses.field
+    return (
+        _source_ordinary_import_from_matches(
+            module, tree, call.func.id, "dataclasses", export, call.lineno
+        )
+        and _source_import_binding(call.func.id, tree=tree, module=module, module_name=module_name)
+        is expected
     )
 
 
@@ -23215,17 +24183,14 @@ def _source_python_dataclass_binding_supported(
         if expected_source_bytes is not None and current_bytes != expected_source_bytes:
             return False
         current_tree = analysis.source_tree(source_path)
-        if ast.dump(current_tree, include_attributes=True) != ast.dump(
-            tree, include_attributes=True
-        ):
+        if not ast.compare(current_tree, tree, compare_attributes=True):
             return False
         declarations = _module_scope_direct_binding_sites(current_tree, export_name)
         if not (
             len(declarations) == 1
             and declarations[0][0] == "local"
             and isinstance(declarations[0][1], ast.ClassDef)
-            and ast.dump(declarations[0][1], include_attributes=True)
-            == ast.dump(statement, include_attributes=True)
+            and ast.compare(declarations[0][1], statement, compare_attributes=True)
         ):
             return False
         matches = _source_python_dataclass_binding_supported_body(
@@ -23354,7 +24319,7 @@ def _source_python_dataclass_binding_supported_body(
 ) -> bool:
     """Admit a dataclass only when its complete safe source projection matches runtime output."""
 
-    if statement.keywords:
+    if statement.name != export_name or statement.keywords:
         return False
     resolved = _source_dataclass_transform_options(tree, statement)
     if resolved is None:
@@ -23423,9 +24388,8 @@ def _source_python_dataclass_binding_supported_body(
     generic_outputs: frozenset[str] = frozenset()
     if statement.type_params:
         if (
-            recorded_imports is None
+            (recorded_imports is None and not _ordinary_source_read_active())
             or ordering_name is not None
-            or slots_enabled
             or not _source_dataclass_inline_type_parameters_match(
                 source_module,
                 transformed,
@@ -23438,6 +24402,32 @@ def _source_python_dataclass_binding_supported_body(
         ):
             return False
         generic_outputs = frozenset({"__orig_bases__", "__parameters__", "__type_params__"})
+        configured_generic = bool(options)
+        if configured_generic:
+            decorator = statement.decorator_list[-1]
+            if (
+                not isinstance(decorator, ast.Call)
+                or (
+                    recorded_imports is not None
+                    and not _source_retained_dataclass_call_import_matches(
+                        decorator,
+                        tree=tree,
+                        module_name=module_name,
+                        recorded_imports=recorded_imports,
+                        export="dataclass",
+                    )
+                )
+                or not _source_plain_dataclass_params_match(
+                    transformed_namespace.get("__dataclass_params__"),
+                    frozen=options.get("frozen", False),
+                    slots_enabled=slots_enabled,
+                )
+                or not _source_plain_literal_dataclass_fields_match(
+                    transformed_namespace.get("__dataclass_fields__"),
+                    allowed_factories=(type([]),) if slots_enabled else (),
+                )
+            ):
+                return False
     elif statement.bases:
         first_base = statement.bases[0]
         if (
@@ -23490,7 +24480,7 @@ def _source_python_dataclass_binding_supported_body(
                     {"frozen": True, "slots": True},
                 )
                 or ordering_name is not None
-                or recorded_imports is None
+                or not (recorded_imports is not None or _ordinary_source_read_active())
                 or not _source_dataclass_generic_base_matches(
                     repo_root,
                     source_module,
@@ -23509,12 +24499,26 @@ def _source_python_dataclass_binding_supported_body(
                 decorator = statement.decorator_list[-1]
                 if (
                     not isinstance(decorator, ast.Call)
-                    or not _source_retained_dataclass_call_import_matches(
-                        decorator,
-                        tree=tree,
-                        module_name=module_name,
-                        recorded_imports=recorded_imports,
-                        export="dataclass",
+                    or not (
+                        (
+                            recorded_imports is not None
+                            and _source_retained_dataclass_call_import_matches(
+                                decorator,
+                                tree=tree,
+                                module_name=module_name,
+                                recorded_imports=recorded_imports,
+                                export="dataclass",
+                            )
+                        )
+                        or (
+                            recorded_imports is None
+                            and _source_ordinary_dataclass_call_import_matches(
+                                decorator,
+                                tree=tree,
+                                module_name=module_name,
+                                export="dataclass",
+                            )
+                        )
                     )
                     or not _source_plain_dataclass_params_match(
                         transformed_namespace.get("__dataclass_params__"),
@@ -23647,13 +24651,26 @@ def _source_python_dataclass_binding_supported_body(
                     and isinstance(value, _dataclasses.Field)
                     and (
                         not isinstance(expression, ast.Call)
-                        or recorded_imports is None
-                        or not _source_retained_dataclass_call_import_matches(
-                            expression,
-                            tree=tree,
-                            module_name=module_name,
-                            recorded_imports=recorded_imports,
-                            export="field",
+                        or not (
+                            (
+                                recorded_imports is not None
+                                and _source_retained_dataclass_call_import_matches(
+                                    expression,
+                                    tree=tree,
+                                    module_name=module_name,
+                                    recorded_imports=recorded_imports,
+                                    export="field",
+                                )
+                            )
+                            or (
+                                recorded_imports is None
+                                and _source_ordinary_dataclass_call_import_matches(
+                                    expression,
+                                    tree=tree,
+                                    module_name=module_name,
+                                    export="field",
+                                )
+                            )
                         )
                     )
                 ):
@@ -23991,6 +25008,24 @@ def _source_python_dataclass_binding_supported_body(
         generic_outputs=generic_outputs,
     ):
         return False
+    if generic_outputs and recorded_imports is None and _ordinary_source_read_active():
+        for member in source_methods:
+            actual_method = _passive_capture_lookup(transformed_namespace, member.name)
+            expected_method = _passive_capture_lookup(expected_namespace, member.name)
+            if not (
+                type(actual_method) is types.FunctionType
+                and type(expected_method) is types.FunctionType
+                and id(actual_method) in source_method_function_ids
+            ):
+                return False
+            annotation_thunk = actual_method.__annotate__
+            if annotation_thunk is not None:
+                if type(annotation_thunk) is not types.FunctionType:
+                    return False
+                # The original method thunk was source/hash checked above. Reuse
+                # that exact thunk because this generic-free replay has no PEP
+                # 695 annotation scope from which to produce an equivalent one.
+                expected_method.__annotate__ = annotation_thunk
     if tuple(expected_namespace.get("__annotations__", {})) != field_names:
         return False
     if tuple(expected_namespace.get("__dataclass_fields__", {})) != all_field_names:
@@ -24066,8 +25101,17 @@ def _source_native_typevar_bound(
     *,
     has_bound: bool,
     variance: Literal["covariant", "contravariant"] | None = None,
+    constraint_default: object = _NO_EXECUTION_BINDING,
 ) -> object:
-    """Validate the native TypeVar layout and read its eager bound without evaluation."""
+    """Read an eager bound or explicit constraint tuple from the native TypeVar layout."""
+    if constraint_default is not _NO_EXECUTION_BINDING and (
+        not _ordinary_source_read_active()
+        or module_name is None
+        or not has_bound
+        or type(constraint_default) is not type(Enum)
+        or variance is not None
+    ):
+        return _SOURCE_DERIVATION_FAILED
     if not (
         type(parameter) is owner
         and type.__getattribute__(owner, "__flags__") & (1 << 8)  # Py_TPFLAGS_IMMUTABLETYPE
@@ -24113,7 +25157,8 @@ def _source_native_typevar_bound(
             and _passive_capture_lookup(vars(typing), "NoDefault") is no_default
         ):
             return _SOURCE_DERIVATION_FAILED
-        expected = (owner, typed_name, no_default, module)
+        default = no_default if constraint_default is _NO_EXECUTION_BINDING else constraint_default
+        expected = (owner, typed_name, default, module)
     referents = gc.get_referents
     if not (
         type(referents) is types.BuiltinFunctionType
@@ -24121,8 +25166,8 @@ def _source_native_typevar_bound(
         and referents.__name__ == "get_referents"
     ):
         return _SOURCE_DERIVATION_FAILED
-    # The eager bound, when present, is the third native referent. Any
-    # constraint, default or evaluator changes the complete expected layout.
+    # The third native referent holds the eager bound or constraint tuple.
+    # Additional evaluators cannot match the explicit native layout.
     observed = referents(parameter)
     if type(observed) is not list or len(observed) != len(expected) + (1 if has_bound else 0):
         return _SOURCE_DERIVATION_FAILED
@@ -24294,7 +25339,7 @@ def _source_retained_abc_typevar_origin(
     declaration: ast.Assign | ast.Name,
     local: str,
     export: Literal["Hashable", "Mapping", "Iterable"],
-    recorded: _N5LockedOptionalImports,
+    recorded: _N5LockedOptionalImports | None,
     *,
     metadata: _NativeTypeMetadataProvider | None = None,
 ) -> object:
@@ -24312,6 +25357,24 @@ def _source_retained_abc_typevar_origin(
         ):
             pass
         case _:
+            return _NO_EXECUTION_BINDING
+    if recorded is None:
+        if not _source_ordinary_import_from_matches(
+            module, tree, local, provider_name, export, declaration.lineno
+        ):
+            return _NO_EXECUTION_BINDING
+        analysis = _active_integrity_analysis()
+        if analysis is None or not _ordinary_source_read_active():
+            return _NO_EXECUTION_BINDING
+    else:
+        analysis = recorded.analysis
+        if (
+            analysis is not _active_integrity_analysis()
+            or recorded.root != _loaded_policy_engine_root()
+            or not recorded.retains_repository_source(
+                module, module.__name__, Path(module.__file__)
+            )
+        ):
             return _NO_EXECUTION_BINDING
     if metadata is None:
         metadata = _native_type_metadata_provider()
@@ -24384,8 +25447,8 @@ def _source_retained_abc_typevar_origin(
             ("Mapping.__contains__", _passive_capture_lookup(klass, "__contains__")),
         )
     source_path = Path(sysconfig.get_path("stdlib")) / "_collections_abc.py"
-    path = recorded.analysis.bind_source_path(source_path)
-    source = recorded.analysis.source_bytes(source_path)
+    path = analysis.bind_source_path(source_path)
+    source = analysis.source_bytes(source_path)
     spec = _source_native_module_spec_namespace(provider)
     origin = _passive_capture_lookup(spec, "origin")
     filename = (
@@ -24407,9 +25470,10 @@ def _source_retained_abc_typevar_origin(
             and _content_hash(_normalize_code_object(function.__code__)) in hashes[qualname]
         ):
             return _NO_EXECUTION_BINDING
-    recorded._initializer_edge(
-        module.__name__, provider_name, site, alias, expected_export=bound, exact_fromlist=True
-    )
+    if recorded is not None:
+        recorded._initializer_edge(
+            module.__name__, provider_name, site, alias, expected_export=bound, exact_fromlist=True
+        )
     return bound
 
 
@@ -24442,7 +25506,7 @@ def _source_typevar_bound_matches(
     declaration: ast.Assign,
     expression: ast.expr,
     actual: object,
-    recorded: _N5LockedOptionalImports,
+    recorded: _N5LockedOptionalImports | None,
 ) -> bool:
     """Compare a held eager TypeVar bound against the finite source forms."""
     if isinstance(expression, ast.Name):
@@ -24450,6 +25514,8 @@ def _source_typevar_bound_matches(
             module, tree, declaration, expression.id, "Hashable", recorded
         )
         return expected is not _NO_EXECUTION_BINDING and actual is expected
+    if recorded is None:
+        return False
     match expression:
         case ast.Subscript(
             value=ast.Name(id=mapping_name),
@@ -24499,12 +25565,26 @@ def _source_retained_legacy_typevar(
     declaration: ast.stmt,
     recorded: _N5LockedOptionalImports | None,
 ) -> object:
-    """Read a held source TypeVar with only an eager Hashable bound or explicit variance."""
-    if (
-        recorded is None
+    """Read a source TypeVar with only exact native providers and finite bounds."""
+    analysis = _active_integrity_analysis()
+    module_name = module.__name__
+    ordinary = recorded is None
+    if declaration not in tree.body or analysis is None:
+        return _NO_EXECUTION_BINDING
+    if ordinary:
+        if not (
+            _ordinary_source_read_active()
+            and _source_optional_repository_origin_matches(
+                repo_root, module, module_name, relative, analysis
+            )
+        ):
+            return _NO_EXECUTION_BINDING
+    elif (
+        type(recorded) is not _N5LockedOptionalImports
         or recorded.root != repo_root
-        or recorded.analysis is not _active_integrity_analysis()
-        or declaration not in tree.body
+        or recorded.analysis is not analysis
+        or "retains_repository_source" in vars(recorded)
+        or "_initializer_edge" in vars(recorded)
     ):
         return _NO_EXECUTION_BINDING
     match declaration:
@@ -24521,22 +25601,32 @@ def _source_retained_legacy_typevar(
             return _NO_EXECUTION_BINDING
     if len(options) > 2:
         return _NO_EXECUTION_BINDING
-    module_name = module.__name__
     try:
-        if _source_import_binding(
-            constructor, tree=tree, module=module, module_name=module_name
-        ) is not _passive_capture_lookup(vars(typing), "TypeVar"):
-            return _NO_EXECUTION_BINDING
         provider = _source_dataclass_native_generic_provider()
-        if provider is None or not _N5LockedOptionalImports.retains_repository_source(
-            recorded, module, module_name, relative
-        ):
+        if provider is None:
             return _NO_EXECUTION_BINDING
         native_typing, _generic, typevar, _alias_type, _dictionary = provider
-        if not _source_retained_typing_import_matches(
-            module_name, tree, constructor, "TypeVar", declaration.lineno, typevar, recorded
-        ):
-            return _NO_EXECUTION_BINDING
+        if ordinary:
+            if not _source_ordinary_import_from_matches(
+                module, tree, constructor, "typing", "TypeVar", declaration.lineno
+            ):
+                return _NO_EXECUTION_BINDING
+            actual = _passive_capture_lookup(vars(module), name)
+        else:
+            if (
+                _source_import_binding(
+                    constructor, tree=tree, module=module, module_name=module_name
+                )
+                is not _passive_capture_lookup(vars(typing), "TypeVar")
+                or not _N5LockedOptionalImports.retains_repository_source(
+                    recorded, module, module_name, relative
+                )
+                or not _source_retained_typing_import_matches(
+                    module_name, tree, constructor, "TypeVar", declaration.lineno, typevar, recorded
+                )
+            ):
+                return _NO_EXECUTION_BINDING
+            actual = recorded.capture.completed_binding(module_name, name)
         bound_expression: ast.expr | None = None
         variance: Literal["covariant", "contravariant"] | None = None
         for option in options:
@@ -24551,7 +25641,6 @@ def _source_retained_legacy_typevar(
                     variance = direction
                 case _:
                     return _NO_EXECUTION_BINDING
-        actual = recorded.capture.completed_binding(module_name, name)
         bound = _source_native_typevar_bound(
             actual,
             typevar,
@@ -24561,12 +25650,23 @@ def _source_retained_legacy_typevar(
             has_bound=bound_expression is not None,
             variance=variance,
         )
-        if bound is not _SOURCE_DERIVATION_FAILED and (
-            bound_expression is None
-            or _source_typevar_bound_matches(
+        if bound is _SOURCE_DERIVATION_FAILED:
+            return _NO_EXECUTION_BINDING
+        if bound_expression is None:
+            bound_matches = True
+        elif ordinary:
+            bound_matches = bool(
+                isinstance(bound_expression, ast.Name)
+                and _source_retained_abc_typevar_origin(
+                    module, tree, declaration, bound_expression.id, "Hashable", None
+                )
+                is bound
+            )
+        else:
+            bound_matches = _source_typevar_bound_matches(
                 module, tree, declaration, bound_expression, bound, recorded
             )
-        ):
+        if bound_matches:
             return actual
     except (
         AttributeError,
@@ -24588,12 +25688,12 @@ def _source_dataclass_generic_base_matches(
     relative: Path,
     tree: ast.Module,
     statement: ast.ClassDef,
-    recorded: _N5LockedOptionalImports,
+    recorded: _N5LockedOptionalImports | None,
     *,
     exception_base: type | None = None,
     require_current_host: bool = False,
 ) -> bool:
-    """Read the retained Generic base and ordered TypeVars without running typing."""
+    """Read a source-selected Generic base and ordered TypeVars without running typing."""
     generic_bases = statement.bases if exception_base is None else statement.bases[1:]
     match generic_bases:
         case [ast.Subscript(value=ast.Name(id=origin), slice=arguments)]:
@@ -24604,19 +25704,30 @@ def _source_dataclass_generic_base_matches(
         return False
     nodes = arguments.elts if isinstance(arguments, ast.Tuple) else [arguments]
     analysis = _active_integrity_analysis()
-    if (
-        not 1 <= len(nodes) <= 16
-        or analysis is None
-        or type(recorded) is not _N5LockedOptionalImports
+    if not 1 <= len(nodes) <= 16 or analysis is None:
+        return False
+    module_name = module.__name__
+    ordinary = recorded is None
+    if ordinary:
+        if not (
+            _ordinary_source_read_active()
+            and exception_base is None
+            and statement in tree.body
+            and _module_scope_direct_binding_sites(tree, statement.name)
+            == (("local", statement, None),)
+            and _passive_capture_lookup(vars(module), statement.name) is actual
+        ):
+            return False
+    elif (
+        type(recorded) is not _N5LockedOptionalImports
         or recorded.root != repo_root
         or recorded.analysis is not analysis
         or "retains_repository_source" in vars(recorded)
         or "_initializer_edge" in vars(recorded)
     ):
         return False
-    module_name = module.__name__
     try:
-        if require_current_host or isinstance(arguments, ast.Tuple):
+        if require_current_host or isinstance(arguments, ast.Tuple) or ordinary:
             retained_source = _source_optional_repository_origin_matches(
                 repo_root,
                 module,
@@ -24624,21 +25735,27 @@ def _source_dataclass_generic_base_matches(
                 relative,
                 analysis,
                 recorded_imports=recorded,
-                require_current_host=True,
+                require_current_host=require_current_host or isinstance(arguments, ast.Tuple),
             )
         else:
             retained_source = _N5LockedOptionalImports.retains_repository_source(
                 recorded, module, module_name, relative
             )
         provider = _source_dataclass_native_generic_provider()
+        if provider is None or not retained_source:
+            return False
         if (
-            provider is None
-            or not retained_source
-            or recorded.capture.completed_binding(module_name, statement.name) is not actual
+            not ordinary
+            and recorded.capture.completed_binding(module_name, statement.name) is not actual
         ):
             return False
         _, generic, _, alias_type, dictionary = provider
-        if not _source_retained_typing_import_matches(
+        if ordinary:
+            if not _source_ordinary_import_from_matches(
+                module, tree, origin, "typing", "Generic", statement.lineno
+            ):
+                return False
+        elif not _source_retained_typing_import_matches(
             module_name, tree, origin, "Generic", statement.lineno, generic, recorded
         ):
             return False
@@ -24691,15 +25808,18 @@ def _source_dataclass_inline_type_parameters_match(
     tree: ast.Module,
     statement: ast.ClassDef,
     decorator_name: str,
-    recorded: _N5LockedOptionalImports,
+    recorded: _N5LockedOptionalImports | None = None,
 ) -> bool:
-    """Verify a retained field-only class with compiler-created plain TypeVars."""
+    """Verify a simple generic dataclass and its compiler-created plain TypeVars."""
+    if recorded is None and not _ordinary_source_read_active():
+        return False
     if statement.bases or not all(
         (
             isinstance(item, ast.AnnAssign)
             and item.value is None
             and isinstance(item.target, ast.Name)
         )
+        or (isinstance(item, ast.FunctionDef) and not item.decorator_list and not item.type_params)
         or (
             isinstance(item, ast.Expr)
             and isinstance(item.value, ast.Constant)
@@ -24721,24 +25841,40 @@ def _source_dataclass_inline_type_parameters_match(
     module_name = module.__name__
     try:
         provider = _source_dataclass_native_generic_provider()
-        if (
-            provider is None
-            or not recorded.retains_repository_source(module, module_name, relative)
-            or recorded.capture.completed_binding(module_name, statement.name) is not actual
+        if provider is None:
+            return False
+        ((_kind, decorator, alias),) = _module_scope_direct_binding_sites(tree, decorator_name)
+        if not (
+            isinstance(decorator, ast.ImportFrom)
+            and decorator in tree.body
+            and decorator.lineno < statement.lineno
+            and decorator.level == 0
+            and decorator.module == "dataclasses"
+            and alias is not None
+            and alias.name == "dataclass"
+            and (alias.asname or alias.name) == decorator_name
+            and _passive_capture_lookup(vars(module), decorator_name) is _dataclasses.dataclass
+            and _passive_capture_lookup(vars(module), statement.name) is actual
         ):
             return False
+        if recorded is None:
+            if not _ordinary_source_read_active():
+                return False
+        else:
+            if (
+                not recorded.retains_repository_source(module, module_name, relative)
+                or recorded.capture.completed_binding(module_name, statement.name) is not actual
+            ):
+                return False
+            recorded._initializer_edge(
+                module_name,
+                "dataclasses",
+                decorator,
+                alias,
+                expected_export=_dataclasses.dataclass,
+                exact_fromlist=True,
+            )
         native_typing, generic, typevar, alias_type, dictionary = provider
-        ((_kind, decorator, alias),) = _module_scope_direct_binding_sites(tree, decorator_name)
-        if not isinstance(decorator, ast.ImportFrom) or alias is None:
-            return False
-        recorded._initializer_edge(
-            module_name,
-            "dataclasses",
-            decorator,
-            alias,
-            expected_export=_dataclasses.dataclass,
-            exact_fromlist=True,
-        )
         parameters = _passive_capture_lookup(vars(actual), "__type_params__")
         return (
             type(parameters) is tuple
@@ -26414,9 +27550,17 @@ def _context_manager_provider_details() -> dict[str, object]:
         "AbstractAsyncContextManager.__aenter__",
         "AbstractAsyncContextManager.__aexit__",
         "AbstractAsyncContextManager.__subclasshook__",
+        "AsyncContextDecorator._recreate_cm",
+        "AsyncContextDecorator.__call__",
+        "_AsyncGeneratorContextManager.__aenter__",
+        "_AsyncGeneratorContextManager.__aexit__",
     )
     bindings: dict[str, object] = {}
     for owner_name in {name.partition(".")[0] for name in names}:
+        if owner_name in {"AsyncContextDecorator", "_AsyncGeneratorContextManager"}:
+            # Their multiple-base source layouts are proved together with the
+            # matching async decorator factory below.
+            continue
         if not _source_python_provider_class_binding_supported(
             module,
             path,
@@ -26445,13 +27589,21 @@ def _context_manager_provider_details() -> dict[str, object]:
             and _content_hash(_normalize_code_object(function.__code__)) in hashes
         ):
             raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch", "contextlib source")
-        getitem = vars(owner).get("__class_getitem__")
-        if type(getitem) is not classmethod or getitem.__func__ is not types.GenericAlias:
-            raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch", "contextlib base ABI")
+        if owner_name in {"AbstractContextManager", "AbstractAsyncContextManager"}:
+            getitem = vars(owner).get("__class_getitem__")
+            if type(getitem) is not classmethod or getitem.__func__ is not types.GenericAlias:
+                raise ConfidenceLedgerError(
+                    "canonical_loaded_runtime_mismatch", "contextlib base ABI"
+                )
+        abstract_members = vars(owner).get("__abstractmethods__", frozenset())
+        if type(abstract_members) is not frozenset:
+            raise ConfidenceLedgerError(
+                "canonical_loaded_runtime_mismatch", "contextlib abstract members"
+            )
         bindings[name] = {
             "function": _normalize_function_binding(function),
             "metadata": _normalize_runtime_binding_value(function.__dict__, seen=set()),
-            "abstract_members": sorted(owner.__abstractmethods__),
+            "abstract_members": sorted(abstract_members),
         }
     decorator_provider = _contextmanager_decorator_provider_details(
         module, path, source, abstractmethod=abstractmethod
@@ -26480,14 +27632,20 @@ def _contextmanager_decorator_provider_details(
 
     namespace = vars(module)
     factory = namespace.get("contextmanager")
+    async_factory = namespace.get("asynccontextmanager")
     codes = dict(
         _typing_protocol_source_codes(
             source,
             str(source_path),
-            ("contextmanager", "contextmanager.<locals>.helper"),
+            (
+                "contextmanager",
+                "contextmanager.<locals>.helper",
+                "asynccontextmanager",
+                "asynccontextmanager.<locals>.helper",
+            ),
         )
     )
-    if not (
+    factory_shape_matches = bool(
         factory is contextmanager
         and type(factory) is types.FunctionType
         and factory.__globals__ is namespace
@@ -26500,19 +27658,48 @@ def _contextmanager_decorator_provider_details(
         and factory.__defaults__ is None
         and factory.__kwdefaults__ is None
         and not factory.__dict__
-    ):
+    )
+    async_factory_shape_matches = bool(
+        type(async_factory) is types.FunctionType
+        and async_factory.__globals__ is namespace
+        and async_factory.__builtins__ is vars(_builtins)
+        and async_factory.__module__ == "contextlib"
+        and async_factory.__qualname__ == "asynccontextmanager"
+        and Path(async_factory.__code__.co_filename).resolve() == source_path
+        and _content_hash(_normalize_code_object(async_factory.__code__))
+        in codes["asynccontextmanager"]
+        and async_factory.__closure__ is None
+        and async_factory.__defaults__ is None
+        and async_factory.__kwdefaults__ is None
+        and not async_factory.__dict__
+    )
+    if not factory_shape_matches or not async_factory_shape_matches:
         raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch", "contextmanager factory")
-    proven = {"AbstractContextManager": namespace["AbstractContextManager"]}
-    for name in ("ContextDecorator", "_GeneratorContextManagerBase", "_GeneratorContextManager"):
-        bases = (
-            (
+    proven = {
+        "AbstractContextManager": namespace["AbstractContextManager"],
+        "AbstractAsyncContextManager": namespace["AbstractAsyncContextManager"],
+    }
+    for name in (
+        "ContextDecorator",
+        "_GeneratorContextManagerBase",
+        "_GeneratorContextManager",
+        "AsyncContextDecorator",
+        "_AsyncGeneratorContextManager",
+    ):
+        if name == "_GeneratorContextManager":
+            bases = (
                 proven["_GeneratorContextManagerBase"],
                 proven["AbstractContextManager"],
                 proven["ContextDecorator"],
             )
-            if name == "_GeneratorContextManager"
-            else (object,)
-        )
+        elif name == "_AsyncGeneratorContextManager":
+            bases = (
+                proven["_GeneratorContextManagerBase"],
+                proven["AbstractAsyncContextManager"],
+                proven["AsyncContextDecorator"],
+            )
+        else:
+            bases = (object,)
         metaclass = type(proven["AbstractContextManager"]) if len(bases) > 1 else type
         if not _source_python_provider_class_binding_supported(
             module,
@@ -26552,9 +27739,11 @@ def _contextmanager_decorator_provider_details(
                 )
     metadata_provider = _contextmanager_metadata_provider_details(module, source_path, source)
     return {
-        "rule_version": "python314_contextmanager_source_dispatch_v1",
+        "rule_version": "python314_context_manager_source_dispatch_v2",
         "factory_code_sha256": _content_hash(_normalize_code_object(factory.__code__)),
         "wrapper_code_sha256": list(codes["contextmanager.<locals>.helper"]),
+        "async_factory_code_sha256": _content_hash(_normalize_code_object(async_factory.__code__)),
+        "async_wrapper_code_sha256": list(codes["asynccontextmanager.<locals>.helper"]),
         "source_class_names": list(proven),
         "metadata_provider": metadata_provider,
         "independent_transform_verification": False,
@@ -27347,8 +28536,43 @@ def _source_python_protocol_binding_supported_body(
     source_path = analysis.bind_source_path(repo_root / relative)
     source = analysis.source_bytes(repo_root / relative)
     current_tree = analysis.tree_for_bytes(source, filename=str(source_path))
-    if ast.dump(tree, include_attributes=True) != ast.dump(current_tree, include_attributes=True):
+    if not ast.compare(tree, current_tree, compare_attributes=True):
         return False
+
+    def ordinary_import_matches(
+        local_name: str, provider_name: str, export_name: str, before: int
+    ) -> bool:
+        """Bind one current top-level import without claiming its execution history."""
+        if not _ordinary_source_read_active():
+            return False
+        match _module_scope_direct_binding_sites(tree, local_name):
+            case (("import_from", ast.ImportFrom() as site, alias),) if (
+                site in tree.body
+                and site.level == 0
+                and site.module == provider_name
+                and site.lineno < before
+                and alias is not None
+                and alias.name == export_name
+            ):
+                provider = _passive_capture_lookup(sys.modules, provider_name)
+                if type(provider) is not types.ModuleType:
+                    return False
+                expected = _passive_capture_lookup(vars(provider), export_name)
+                return (
+                    expected is not _NO_EXECUTION_BINDING
+                    and _passive_capture_lookup(namespace, local_name) is expected
+                    and _source_import_binding(
+                        local_name,
+                        tree=tree,
+                        module=module,
+                        module_name=module_name,
+                        repo_root=repo_root,
+                    )
+                    is expected
+                )
+            case _:
+                return False
+
     _typing_protocol_provider_projection()
     typing_ns = vars(typing)
     protocol = _passive_capture_lookup(typing_ns, "Protocol")
@@ -27410,36 +28634,51 @@ def _source_python_protocol_binding_supported_body(
             base.value.id, tree=tree, module=module, module_name=module_name
         )
         if origin is protocol:
+            if recorded is None:
+                protocol_import_bound = ordinary_import_matches(
+                    base.value.id, "typing", "Protocol", statement.lineno
+                )
+            else:
+                protocol_import_bound = bool(
+                    recorded.root == repo_root
+                    and recorded.analysis is analysis
+                    and recorded.retains_repository_source(module, module_name, relative)
+                    and recorded.capture.completed_binding(module_name, export_name) is actual
+                    and _source_retained_typing_import_matches(
+                        module_name,
+                        tree,
+                        base.value.id,
+                        "Protocol",
+                        statement.lineno,
+                        protocol,
+                        recorded,
+                    )
+                )
             if (
                 len(statement.bases) != 1
                 or type(aliases) is not tuple
                 or len(aliases) != 1
-                or recorded is None
-                or recorded.root != repo_root
-                or recorded.analysis is not analysis
-                or not recorded.retains_repository_source(module, module_name, relative)
-                or recorded.capture.completed_binding(module_name, export_name) is not actual
-                or not _source_retained_typing_import_matches(
-                    module_name,
-                    tree,
-                    base.value.id,
-                    "Protocol",
-                    statement.lineno,
-                    protocol,
-                    recorded,
+                or not protocol_import_bound
+            ):
+                return False
+            if runtime_decorator is not None:
+                decorator_import_bound = (
+                    _source_retained_typing_import_matches(
+                        module_name,
+                        tree,
+                        runtime_decorator,
+                        "runtime_checkable",
+                        statement.lineno,
+                        runtime_checkable,
+                        recorded,
+                    )
+                    if recorded is not None
+                    else ordinary_import_matches(
+                        runtime_decorator, "typing", "runtime_checkable", statement.lineno
+                    )
                 )
-            ):
-                return False
-            if runtime_decorator is not None and not _source_retained_typing_import_matches(
-                module_name,
-                tree,
-                runtime_decorator,
-                "runtime_checkable",
-                statement.lineno,
-                runtime_checkable,
-                recorded,
-            ):
-                return False
+                if not decorator_import_bound:
+                    return False
             parameters = _source_protocol_type_parameters(
                 repo_root, module, relative, tree, base.slice, statement.lineno, recorded
             )
@@ -27607,14 +28846,26 @@ def _source_python_protocol_binding_supported_body(
                 return False
             function = raw.__func__
         elif decorator_type is contextmanager:
+            if recorded is None and _ordinary_source_read_active():
+                _context_manager_provider_projection()
+                contextmanager_import_bound = ordinary_import_matches(
+                    decorator.id, "contextlib", "contextmanager", member.lineno
+                )
+            else:
+                contextmanager_import_bound = _source_retained_contextmanager_import(
+                    repo_root,
+                    module,
+                    module_name,
+                    relative,
+                    tree,
+                    statement,
+                    recorded=recorded,
+                )
             if (
                 overload_final
-                or recorded is None
                 or not isinstance(member, ast.FunctionDef)
                 or type(raw) is not types.FunctionType
-                or not _source_retained_contextmanager_import(
-                    repo_root, module, module_name, relative, tree, statement, recorded=recorded
-                )
+                or not contextmanager_import_bound
             ):
                 return False
             slots = tuple(
@@ -27631,7 +28882,7 @@ def _source_python_protocol_binding_supported_body(
             if not matches:
                 return False
             function, _chain = _unwrapped_function_chain(raw)
-            if not recorded.capture._code_belongs_to(
+            if recorded is not None and not recorded.capture._code_belongs_to(
                 recorded.capture.completed(module_name).code, function.__code__
             ):
                 return False
@@ -27885,7 +29136,21 @@ def _source_decorated_callable_binding_supported(
                 )
                 if type(imported) is types.ModuleType:
                     provider = vars(imported).get(target.attr, _SOURCE_DERIVATION_FAILED)
-            if provider is contextmanager:
+            contextlib_module = sys.modules.get("contextlib")
+            decorator_name = (
+                target.id
+                if isinstance(target, ast.Name)
+                else target.attr
+                if isinstance(target, ast.Attribute)
+                else None
+            )
+            if decorator_name == "contextmanager" and provider is contextmanager:
+                continue
+            if (
+                decorator_name == "asynccontextmanager"
+                and type(contextlib_module) is types.ModuleType
+                and provider is vars(contextlib_module).get("asynccontextmanager")
+            ):
                 continue
             # A symbolic discovery edge is not authority. The legacy manifest's
             # writable cache_parameters accessor cannot establish a C wrapper's
@@ -29070,6 +30335,533 @@ def _source_retained_literal_path_matches(
         return False
 
 
+def _current_model_annotation_matches(
+    node: ast.expr,
+    actual: object,
+    module: types.ModuleType,
+    tree: ast.Module,
+    analysis: _IntegrityAnalysisContext,
+) -> bool:
+    """Read a scalar, enum, nullable scalar or simple list without evaluating annotations."""
+    nullable = isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr)
+    if isinstance(node, ast.BinOp) and nullable:
+        if not isinstance(node.right, ast.Constant) or node.right.value is not None:
+            return False
+        node = node.left
+    if isinstance(node, ast.Subscript):
+        if (
+            nullable
+            or not _source_ast_name_is(node.value, "list")
+            or _module_scope_direct_binding_sites(tree, "list")
+            or "list" in vars(module)
+            or type(actual) is not types.GenericAlias
+            or actual.__origin__ is not list
+            or len(actual.__args__) != 1
+            or not isinstance(node.slice, ast.Name)
+        ):
+            return False
+        node, actual = node.slice, actual.__args__[0]
+    if not isinstance(node, ast.Name):
+        return False
+    owner = {"str": str, "bool": bool, "int": int}.get(node.id)
+    if owner is None:
+        owner = _passive_capture_lookup(vars(module), node.id)
+        if type(owner) is not type(Enum) or not _current_enum_default_matches(
+            module.__name__, node.id, owner, analysis
+        ):
+            return False
+    elif node.id in vars(module) or _module_scope_direct_binding_sites(tree, node.id):
+        return False
+    return _source_resolved_annotation_matches(
+        actual, _SourceResolvedAnnotation((owner, type(None)) if nullable else (owner,))
+    )
+
+
+def _current_field_metadata_matches(metadata: object, constraints: dict[str, object]) -> bool:
+    """Reconcile only literal length and pattern constraints, refusing unknown metadata."""
+    if type(metadata) is not list or len(metadata) != len(constraints):
+        return False
+    for entry, (key, value) in zip(metadata, constraints.items(), strict=True):
+        cls = type(entry)
+        if key == "min_length":
+            package = _passive_capture_lookup(sys.modules, "annotated_types")
+            if (
+                cls is not _SCOPE_MIN_LENGTH_TYPE
+                or type(package) is not types.ModuleType
+                or cls is not _passive_capture_lookup(vars(package), "MinLen")
+            ):
+                return False
+            slot = _passive_capture_lookup(type.__getattribute__(cls, "__dict__"), key)
+            if (
+                type(slot) is not types.MemberDescriptorType
+                or slot.__objclass__ is not cls
+                or slot.__name__ != key
+                or not _exact_literal_equal(slot.__get__(entry, cls), value)
+            ):
+                return False
+        elif key == "pattern":
+            if (
+                cls is not _SCOPE_PATTERN_TYPE
+                or type(cls) is not type
+                or cls.__module__ != "pydantic._internal._fields"
+                or cls.__qualname__ != "_general_metadata_cls.<locals>._PydanticGeneralMetadata"
+            ):
+                return False
+            state = _source_native_instance_namespace(entry, cls)
+            if (
+                type(state) is not dict
+                or len(state) != 1
+                or not _exact_literal_equal(_passive_capture_lookup(state, key), value)
+            ):
+                return False
+        else:
+            return False
+    return True
+
+
+def _current_field_options(
+    field: ast.AnnAssign,
+    module: types.ModuleType,
+    tree: ast.Module,
+    provider: _SourceFieldInfoProvider,
+) -> tuple[dict[str, object], dict[str, object]] | None:
+    """Resolve a finite Field declaration from source without calling a factory."""
+    attrs: dict[str, object] = {}
+    constraints: dict[str, object] = {}
+    call = field.value
+    if call is None:
+        return attrs, constraints
+    if isinstance(call, ast.Constant):
+        return {"default": call.value}, constraints
+    if (
+        not isinstance(call, ast.Call)
+        or not isinstance(call.func, ast.Name)
+        or len(call.args) > 1
+        or _source_import_binding(
+            call.func.id, tree=tree, module=module, module_name=module.__name__
+        )
+        is not provider.field
+    ):
+        return None
+    if call.args:
+        if not isinstance(call.args[0], ast.Constant):
+            return None
+        attrs["default"] = call.args[0].value
+    for keyword in call.keywords:
+        key, node = keyword.arg, keyword.value
+        if key is None or key in attrs or key in constraints:
+            return None
+        if key == "default" and isinstance(node, ast.Constant):
+            attrs[key] = node.value
+        elif (
+            key == "default_factory"
+            and _source_ast_name_is(node, "list")
+            and "list" not in vars(module)
+            and not _module_scope_direct_binding_sites(tree, "list")
+        ):
+            attrs[key] = list
+        elif key == "min_length" and isinstance(node, ast.Constant) and type(node.value) is int:
+            constraints[key] = node.value
+        elif key == "pattern":
+            if isinstance(node, ast.Name):
+                match _module_scope_direct_binding_sites(tree, node.id):
+                    case (
+                        (
+                            "assignment",
+                            ast.Assign(value=ast.Constant(value=str() as text)) as site,
+                            _,
+                        ),
+                    ) if (
+                        site in tree.body
+                        and site.lineno < field.lineno
+                        and _exact_literal_equal(
+                            _passive_capture_lookup(vars(module), node.id), text
+                        )
+                    ):
+                        constraints[key] = text
+                    case _:
+                        return None
+            elif isinstance(node, ast.Constant) and type(node.value) is str:
+                constraints[key] = node.value
+            else:
+                return None
+        else:
+            return None
+    if "default" in attrs and "default_factory" in attrs:
+        return None
+    return attrs, constraints
+
+
+def _current_model_field_matches(
+    field: ast.AnnAssign,
+    info: object,
+    provider: _SourceFieldInfoProvider,
+    module: types.ModuleType,
+    tree: ast.Module,
+    analysis: _IntegrityAnalysisContext,
+) -> bool:
+    """Check public FieldInfo slots, source constraints and retained reconstruction state."""
+    options = _current_field_options(field, module, tree, provider)
+    if options is None:
+        return False
+    attrs, constraints = options
+    class_ns = type.__getattribute__(provider.field_type, "__dict__")
+    for final in (True, False):
+        if type(info) is not provider.field_type:
+            return False
+        state: dict[str, object] = {}
+        for name in provider.slots:
+            member = _passive_capture_lookup(class_ns, name)
+            if (
+                type(member) is not types.MemberDescriptorType
+                or member.__objclass__ is not provider.field_type
+                or member.__name__ != name
+            ):
+                return False
+            state[name] = member.__get__(info, provider.field_type)
+        annotation = state.pop("annotation", _NO_EXECUTION_BINDING)
+        if final:
+            if not _current_model_annotation_matches(
+                field.annotation, annotation, module, tree, analysis
+            ):
+                return False
+        elif annotation is not None:
+            return False
+        expected = {**attrs, **({"annotation": annotation} if final else {})}
+        seen = state.pop("_attributes_set", None)
+        qualifiers = state.pop("_qualifiers", None)
+        if (
+            type(seen) is not dict
+            or len(seen) != len(expected)
+            or not all(
+                _passive_capture_lookup(seen, key) is value
+                or _exact_literal_equal(_passive_capture_lookup(seen, key), value)
+                for key, value in expected.items()
+            )
+            or type(qualifiers) is not set
+            or qualifiers
+            or not _current_field_metadata_matches(state.pop("metadata", None), constraints)
+        ):
+            return False
+        original = state.pop("_original_assignment", _NO_EXECUTION_BINDING)
+        slots = {
+            **provider.attributes,
+            "default": provider.undefined,
+            **attrs,
+            "_original_annotation": provider.undefined,
+            "_complete": True,
+            "_final": final,
+        }
+        if slots.keys() != state.keys() or not all(
+            state[key] is value or _exact_literal_equal(state[key], value)
+            for key, value in slots.items()
+        ):
+            return False
+        if final and isinstance(field.value, ast.Call):
+            info = original
+            continue
+        return (
+            original is provider.undefined
+            if not final or field.value is None
+            else (_exact_literal_equal(original, attrs["default"]))
+        )
+    return False
+
+
+def _current_model_field_body(item: ast.stmt, module: types.ModuleType, tree: ast.Module) -> bool:
+    """Allow field data and rejection-only after checks in a frozen record."""
+    match item:
+        case ast.AnnAssign(target=ast.Name(id=name)):
+            return not name.startswith("_")
+        case ast.Expr(value=ast.Constant(value=str())):
+            return True
+        case ast.Assign(
+            targets=[ast.Name(id="model_config")],
+            value=ast.Call(func=ast.Name(id=builder), args=[], keywords=keywords),
+        ):
+            return (
+                len(keywords) == 2
+                and _source_ordinary_import_from_matches(
+                    module, tree, builder, "pydantic", "ConfigDict", item.lineno
+                )
+                and vars(module)[builder] is ConfigDict
+                and all(isinstance(kw.value, ast.Constant) for kw in keywords)
+                and {kw.arg: _source_literal(kw.value) for kw in keywords}
+                == {"extra": "forbid", "frozen": True}
+            )
+        case ast.FunctionDef(
+            name=name,
+            decorator_list=[
+                ast.Call(
+                    func=ast.Name(id=validator),
+                    args=[],
+                    keywords=[ast.keyword(arg="mode", value=ast.Constant(value="after"))],
+                )
+            ],
+            body=[*checks, ast.Return(value=ast.Name(id="self"))],
+        ) if not name.startswith("_") and checks:
+            if (
+                not _source_ordinary_import_from_matches(
+                    module, tree, validator, "pydantic", "model_validator", item.lineno
+                )
+                or vars(module)[validator] is not model_validator
+                or len(item.args.args) != 1
+                or item.args.args[0].arg != "self"
+                or item.args.vararg is not None
+                or item.args.kwarg is not None
+                or item.args.kwonlyargs
+                or item.args.posonlyargs
+                or item.args.defaults
+                or item.type_params
+            ):
+                return False
+            for check in checks:
+                match check:
+                    case ast.If(
+                        test=test,
+                        body=[
+                            ast.Raise(
+                                exc=ast.Call(
+                                    func=ast.Name(id="ValueError"),
+                                    args=[ast.Constant(value=str())],
+                                    keywords=[],
+                                ),
+                                cause=None,
+                            )
+                        ],
+                        orelse=[],
+                    ):
+                        if not all(
+                            isinstance(
+                                child,
+                                (
+                                    ast.BoolOp,
+                                    ast.And,
+                                    ast.Or,
+                                    ast.Compare,
+                                    ast.Is,
+                                    ast.IsNot,
+                                    ast.Attribute,
+                                    ast.Name,
+                                    ast.Constant,
+                                    ast.Load,
+                                ),
+                            )
+                            for child in ast.walk(test)
+                        ):
+                            return False
+                    case _:
+                        return False
+            return True
+        case _:
+            return False
+
+
+def _current_frozen_model_matches(
+    call: ast.expr,
+    *,
+    module: types.ModuleType,
+    module_name: str,
+    export: str,
+    tree: ast.Module,
+    analysis: _IntegrityAnalysisContext,
+) -> bool:
+    """Check a local, frozen model's current data without invoking its constructor.
+
+    This covers stored fields only, never initializer or validator history.
+    """
+    if (
+        not _ordinary_source_read_active()
+        or not isinstance(call, ast.Call)
+        or not isinstance(call.func, ast.Name)
+        or call.args
+    ):
+        return False
+    match _module_scope_direct_binding_sites(tree, call.func.id):
+        case (("local", ast.ClassDef() as declaration, _),) if (
+            declaration in tree.body
+            and declaration.lineno < call.lineno
+            and not declaration.decorator_list
+            and not declaration.keywords
+            and len(declaration.bases) == 1
+            and isinstance(declaration.bases[0], ast.Name)
+        ):
+            pass
+        case _:
+            return False
+    model = _passive_capture_lookup(vars(module), call.func.id)
+    actual = _passive_capture_lookup(vars(module), export)
+    if (
+        type(model) is not type(BaseModel)
+        or type(actual) is not model
+        or type.__getattribute__(model, "__bases__") != (BaseModel,)
+        or _source_native_class_field(model, "__module__") != module_name
+        or _source_native_class_field(model, "__qualname__") != declaration.name
+        or _source_import_binding(
+            declaration.bases[0].id, tree=tree, module=module, module_name=module_name
+        )
+        is not BaseModel
+        or not _source_pydantic_model_provider_matches(BaseModel, analysis)
+    ):
+        return False
+    namespace = type.__getattribute__(model, "__dict__")
+    config = _passive_capture_lookup(namespace, "model_config")
+    if (
+        type(config) is not dict
+        or _passive_capture_lookup(config, "frozen") is not True
+        or _passive_capture_lookup(config, "extra") != "forbid"
+    ):
+        return False
+    assigned = {item.arg: item.value for item in call.keywords if item.arg is not None}
+    if len(assigned) != len(call.keywords):
+        return False
+    fields_set = object.__getattribute__(actual, "__pydantic_fields_set__")
+    declared = _passive_capture_lookup(namespace, "__pydantic_fields__")
+    if (
+        type(declared) is not dict
+        or any(type(name) is not str for name in declared)
+        or type(fields_set) is not set
+        or any(type(name) is not str for name in fields_set)
+        or fields_set != assigned.keys()
+        or object.__getattribute__(actual, "__pydantic_private__") is not None
+        or object.__getattribute__(actual, "__pydantic_extra__") is not None
+        or _passive_capture_lookup(namespace, "__pydantic_post_init__") is not None
+        or _passive_capture_lookup(namespace, "__private_attributes__")
+        or _passive_capture_lookup(namespace, "__pydantic_computed_fields__")
+        or len(config) != 2
+        or not all(_current_model_field_body(item, module, tree) for item in declaration.body)
+    ):
+        return False
+    values = object.__getattribute__(actual, "__dict__")
+    if type(values) is not dict or any(type(key) is not str for key in values):
+        return False
+    provider = _source_pydantic_fieldinfo_provider(analysis)
+    if provider is None or provider.field is not Field:
+        return False
+    fields: set[str] = set()
+    for field in declaration.body:
+        if not isinstance(field, ast.AnnAssign):
+            continue
+        if not isinstance(field.target, ast.Name) or field.target.id in fields:
+            return False
+        name = field.target.id
+        fields.add(name)
+        if not _current_model_field_matches(
+            field, _passive_capture_lookup(declared, name), provider, module, tree, analysis
+        ):
+            return False
+        value = _passive_capture_lookup(values, name)
+        expression = assigned.get(name, field.value)
+        if name not in assigned and isinstance(expression, ast.Call):
+            if (
+                not isinstance(expression.func, ast.Name)
+                or _source_import_binding(
+                    expression.func.id, tree=tree, module=module, module_name=module_name
+                )
+                is not Field
+                or any(kw.arg in {None, "default_factory"} for kw in expression.keywords)
+            ):
+                return False
+            defaults = [
+                *expression.args,
+                *(kw.value for kw in expression.keywords if kw.arg == "default"),
+            ]
+            if len(defaults) != 1:
+                return False
+            expression = defaults[0]
+        match expression:
+            case ast.Attribute(value=ast.Name(id=owner_name), attr=member):
+                owner = _passive_capture_lookup(vars(module), owner_name)
+                if (
+                    type(owner) is not type(Enum)
+                    or not _current_enum_default_matches(module_name, owner_name, owner, analysis)
+                    or type(value) is not owner
+                    or value is not _passive_capture_lookup(vars(owner), member)
+                ):
+                    return False
+            case ast.List(elts=items):
+                if (
+                    type(value) is not list
+                    or len(items) != len(value)
+                    or not all(
+                        isinstance(item, ast.Constant)
+                        and _exact_literal_equal(actual_item, item.value)
+                        for actual_item, item in zip(value, items, strict=True)
+                    )
+                ):
+                    return False
+            case ast.Constant(value=literal):
+                if not _exact_literal_equal(value, literal):
+                    return False
+            case _:
+                return False
+    return fields == values.keys() == declared.keys() and assigned.keys() <= fields
+
+
+def _current_enum_default_matches(
+    provider: str, symbol: str, owner: type, analysis: _IntegrityAnalysisContext
+) -> bool:
+    """Bind a directly defined, literal Enum used by a current function default."""
+    module = _passive_capture_lookup(sys.modules, provider)
+    if (
+        type(module) is not types.ModuleType
+        or type(owner) is not type(Enum)
+        or owner.__module__ != provider
+        or owner.__qualname__ != symbol
+        or owner.__bases__ not in ((Enum,), (str, Enum))
+        or _passive_capture_lookup(vars(module), symbol) is not owner
+    ):
+        return False
+    origins = _source_loaded_module_origin_fields(module, expected_name=provider)
+    if origins is None or len({Path(path).resolve() for path in origins}) != 1:
+        return False
+    tree = analysis.source_tree(Path(origins[0]))
+    match _module_scope_direct_binding_sites(tree, symbol):
+        case (("local", ast.ClassDef() as definition, _),) if (
+            definition in tree.body
+            and not definition.decorator_list
+            and not definition.keywords
+            and len(definition.bases) == len(owner.__bases__)
+            and (
+                len(definition.bases) == 1
+                or (
+                    _source_ast_name_is(definition.bases[0], "str")
+                    and not _module_scope_direct_binding_sites(tree, "str")
+                )
+            )
+            and isinstance(definition.bases[-1], ast.Name)
+            and _source_import_binding(
+                definition.bases[-1].id, tree=tree, module=module, module_name=provider
+            )
+            is Enum
+        ):
+            pass
+        case _:
+            return False
+    members = type.__getattribute__(owner, "__dict__").get("_member_map_")
+    if type(members) is not dict:
+        return False
+    names: list[str] = []
+    for node in definition.body:
+        match node:
+            case ast.Expr(value=ast.Constant(value=str())):
+                continue
+            case ast.Assign(targets=[ast.Name(id=name)], value=ast.Constant(value=expected)) if (
+                type(expected) in (str, int) and name not in names
+            ):
+                member = _passive_capture_lookup(members, name)
+                if (
+                    type(member) is not owner
+                    or member.name != name
+                    or not _exact_literal_equal(member.value, expected)
+                ):
+                    return False
+                names.append(name)
+            case _:
+                return False
+    return tuple(names) == tuple(members)
+
+
 def _source_retained_overload_implementation(
     repo_root: Path,
     module_name: str,
@@ -29079,25 +30871,28 @@ def _source_retained_overload_implementation(
     source_index: _AuthorityImportClosureSourceIndex,
     directory_entries: dict[Path, frozenset[str]],
 ) -> bool:
-    """Bind a final implementation after PEP 484 heads to its recorded execution.
-
-    Cold discovery only nominates the group. The actual implementation must
-    still be the undecorated function produced by that exact initializer.
-    """
+    """Check the final PEP 484 implementation and, on a host, its recorded execution."""
     recorded = source_index.n5_recorded_optional_imports
-    if (
-        type(recorded) is not _N5LockedOptionalImports
-        or recorded.root != repo_root
-        or recorded.analysis is not _active_integrity_analysis()
-    ):
+    analysis = _active_integrity_analysis()
+    if analysis is None:
         return False
-    host = _retained_n5_host_capture()
-    if (
-        host is None
-        or host[0].capture is not recorded.capture
-        or host[0].locked_python_member is not recorded.member
-    ):
-        return False
+    if recorded is None:
+        if not _ordinary_source_read_active():
+            return False
+    else:
+        if (
+            type(recorded) is not _N5LockedOptionalImports
+            or recorded.root != repo_root
+            or recorded.analysis is not analysis
+        ):
+            return False
+        host = _retained_n5_host_capture()
+        if (
+            host is None
+            or host[0].capture is not recorded.capture
+            or host[0].locked_python_member is not recorded.member
+        ):
+            return False
     if not _source_direct_expression_candidate(
         repo_root,
         module_name,
@@ -29122,9 +30917,19 @@ def _source_retained_overload_implementation(
     if type(module) is not types.ModuleType:
         return False
     try:
-        if not recorded.retains_repository_source(module, module_name, relative):
-            return False
-        actual = recorded.capture.completed_binding(module_name, export_name)
+        _, hashes = analysis.compiled_source_index(
+            repo_root / relative, optimize=sys.flags.optimize
+        )
+        if recorded is not None:
+            if not recorded.retains_repository_source(module, module_name, relative):
+                return False
+            actual = recorded.capture.completed_binding(module_name, export_name)
+        else:
+            if not _source_optional_repository_origin_matches(
+                repo_root, module, module_name, relative, analysis
+            ):
+                return False
+            actual = _passive_capture_lookup(vars(module), export_name)
         if not (
             type(actual) is types.FunctionType
             and _passive_capture_lookup(vars(module), export_name) is actual
@@ -29139,23 +30944,41 @@ def _source_retained_overload_implementation(
             and actual.__module__ == module_name
             and actual.__code__.co_qualname == export_name
             and actual.__code__.co_firstlineno == final.lineno
-            and _code_tree_contains(recorded.capture.completed(module_name).code, actual.__code__)
+            and (
+                _code_tree_contains(recorded.capture.completed(module_name).code, actual.__code__)
+                if recorded is not None
+                else (
+                    Path(actual.__code__.co_filename).resolve() == (repo_root / relative).resolve()
+                    and _content_hash(_normalize_code_object(actual.__code__))
+                    in hashes.get(export_name, ())
+                )
+            )
         ):
             return False
         overload = _passive_capture_lookup(vars(typing), "overload")
-        _StdlibAliasSourceOwner("typing", typing, recorded.analysis).function("overload")
+        _StdlibAliasSourceOwner("typing", typing, analysis).function("overload")
         for _, head, _ in sites[:-1]:
             if not (
                 isinstance(head, (ast.FunctionDef, ast.AsyncFunctionDef))
                 and isinstance(head.decorator_list[0], ast.Name)
-                and _source_retained_typing_import_matches(
-                    module_name,
-                    tree,
-                    head.decorator_list[0].id,
-                    "overload",
-                    head.lineno,
-                    overload,
-                    recorded,
+                and (
+                    _source_retained_typing_import_matches(
+                        module_name,
+                        tree,
+                        head.decorator_list[0].id,
+                        "overload",
+                        head.lineno,
+                        overload,
+                        recorded,
+                    )
+                    if recorded is not None
+                    else _source_import_binding(
+                        head.decorator_list[0].id,
+                        tree=tree,
+                        module=module,
+                        module_name=module_name,
+                    )
+                    is overload
                 )
             ):
                 return False
@@ -29176,14 +30999,19 @@ def _source_retained_overload_implementation(
                     owner = _passive_capture_lookup(vars(module), owner_name)
                     if type(owner) is not type(Enum):
                         return False
-                    recorded._initializer_edge(
-                        module_name,
-                        site.module,
-                        site,
-                        alias,
-                        expected_export=owner,
-                        exact_fromlist=True,
-                    )
+                    if recorded is not None:
+                        recorded._initializer_edge(
+                            module_name,
+                            site.module,
+                            site,
+                            alias,
+                            expected_export=owner,
+                            exact_fromlist=True,
+                        )
+                    elif not _current_enum_default_matches(
+                        site.module, alias.name, owner, analysis
+                    ):
+                        return False
                 case _:
                     return False
             namespace = type.__getattribute__(owner, "__dict__")
@@ -29196,9 +31024,6 @@ def _source_retained_overload_implementation(
             ):
                 return False
             defaults[(owner_name, expression.attr)] = value
-        _, hashes = recorded.analysis.compiled_source_index(
-            repo_root / relative, optimize=sys.flags.optimize
-        )
         return _source_function_defaults_match(
             actual, final, enum_defaults=defaults
         ) and _source_function_annotations_match(actual, final, source_code_hashes=hashes)
@@ -29597,6 +31422,23 @@ def _source_module_direct_binding_route(
                     export_name=export_name,
                     relative=relative,
                     recorded=source_index.n5_recorded_optional_imports,
+                )
+            ):
+                return "symbol", module_name, export_name
+            if (
+                simple_target
+                and statement in tree.body
+                and isinstance(value, ast.Call)
+                and type(module) is types.ModuleType
+                and analysis is not None
+                and source_index.n5_recorded_optional_imports is None
+                and _current_frozen_model_matches(
+                    value,
+                    module=module,
+                    module_name=module_name,
+                    export=export_name,
+                    tree=tree,
+                    analysis=analysis,
                 )
             ):
                 return "symbol", module_name, export_name
@@ -30627,6 +32469,15 @@ class _SourceAnnotatedField:
 
 
 @dataclass(frozen=True)
+class _SourceAnnotatedMetadata:
+    """One source-declared metadata value with passive, identity-bound fields."""
+
+    kind: str
+    metadata_type: type
+    values: tuple[tuple[str, object], ...]
+
+
+@dataclass(frozen=True)
 class _SourceTypeState:
     """A finite source type expression; class references carry identity only."""
 
@@ -31015,7 +32866,13 @@ def _source_type_states_equal(left: _SourceTypeState, right: _SourceTypeState) -
     if left.kind == "annotated" and right.kind == "annotated":
         left_field = left.reference
         right_field = right.reference
-        if not (
+        if type(left_field) is tuple and type(right_field) is tuple:
+            if len(left_field) != len(right_field) or not all(
+                _source_annotated_metadata_states_equal(a, b)
+                for a, b in zip(left_field, right_field, strict=True)
+            ):
+                return False
+        elif not (
             type(left_field) is _SourceAnnotatedField
             and type(right_field) is _SourceAnnotatedField
             and left_field.field_type is right_field.field_type
@@ -31047,6 +32904,32 @@ def _source_type_states_equal(left: _SourceTypeState, right: _SourceTypeState) -
         _source_type_states_equal(a, b)
         for a, b in zip(left.arguments, right.arguments, strict=True)
     )
+
+
+def _source_annotated_metadata_states_equal(left: object, right: object) -> bool:
+    """Compare metadata profiles by exact provider and passive source values."""
+
+    if type(left) is not _SourceAnnotatedMetadata or type(right) is not _SourceAnnotatedMetadata:
+        return False
+    if (
+        left.kind != right.kind
+        or left.metadata_type is not right.metadata_type
+        or len(left.values) != len(right.values)
+    ):
+        return False
+    for (left_name, left_value), (right_name, right_value) in zip(
+        left.values, right.values, strict=True
+    ):
+        if left_name != right_name:
+            return False
+        if left_value is right_value:
+            continue
+        if type(left_value) in {str, int, bool, type(None)} and _exact_literal_equal(
+            left_value, right_value
+        ):
+            continue
+        return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -31138,6 +33021,22 @@ def _source_pydantic_native_origin_matches(
             and analysis.bind_source_path(recorded.root / observed[1][1]) == native_path
         )
 
+    return _current_extension_origin_matches(module, name, native_path, analysis)
+
+
+def _current_extension_origin_matches(
+    module: types.ModuleType,
+    name: str,
+    native_path: Path,
+    analysis: _IntegrityAnalysisContext,
+) -> bool:
+    """Match a loaded extension to the caller's independently bounded file."""
+    if (
+        type(module) is not types.ModuleType
+        or _passive_capture_lookup(sys.modules, name) is not module
+        or not _exact_literal_equal(_passive_capture_lookup(vars(module), "__name__"), name)
+    ):
+        return False
     native_spec = _source_native_module_spec_namespace(module)
     native_file = _passive_capture_lookup(vars(module), "__file__")
     if native_spec is None or type(native_file) is not str:
@@ -31633,6 +33532,346 @@ def _source_pydantic_discriminator_field_matches(
     return True
 
 
+def _source_ordinary_pydantic_class_binding(
+    module_name: str,
+    export: str,
+    analysis: _IntegrityAnalysisContext,
+) -> type | None:
+    """Bind a Pydantic metadata class to one direct current-source definition."""
+    if not _ordinary_source_read_active():
+        return None
+    module = _passive_capture_lookup(sys.modules, module_name)
+    if type(module) is not types.ModuleType:
+        return None
+    origins = _source_pydantic_python_origins(module, module_name, None)
+    if origins is None:
+        return None
+    path = analysis.bind_source_path(Path(origins[0]))
+    if any(analysis.bind_source_path(Path(origin)) != path for origin in origins):
+        return None
+    try:
+        tree = analysis.source_tree(path)
+    except (ConfidenceLedgerError, OSError, SyntaxError):
+        return None
+    declarations = [
+        node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == export
+    ]
+    sites = _module_scope_direct_binding_sites(tree, export)
+    candidate = _passive_capture_lookup(vars(module), export)
+    if not (
+        len(declarations) == 1
+        and len(sites) == 1
+        and sites[0][0] == "local"
+        and sites[0][1] is declarations[0]
+        and type(type(candidate)) is type
+        and _source_native_class_field(candidate, "__module__") == module_name
+        and _source_native_class_field(candidate, "__qualname__") == export
+    ):
+        return None
+    return candidate
+
+
+def _source_annotated_constraint_matches(
+    actual: object,
+    analysis: _IntegrityAnalysisContext,
+    *,
+    pattern: str | None,
+    recorded_imports: _N5LockedOptionalImports | None,
+) -> bool:
+    """Match all FieldInfo slots plus the declared numeric or pattern constraint."""
+    provider = _source_pydantic_fieldinfo_provider(analysis, recorded_imports=recorded_imports)
+    if provider is None or type(actual) is not provider.field_type:
+        return False
+    class_ns = _source_native_class_field(provider.field_type, "__dict__")
+    lookup = _passive_capture_lookup(class_ns, "metadata_lookup")
+    ge_type = _passive_capture_lookup(lookup, "ge") if type(lookup) is dict else None
+    if type(ge_type) is not type:
+        return False
+    for name in provider.slots:
+        descriptor = _passive_capture_lookup(class_ns, name)
+        if not (
+            _native_immutable_type_identity(type(descriptor), "builtins", "member_descriptor")
+            and descriptor.__objclass__ is provider.field_type
+            and descriptor.__name__ == name
+        ):
+            return False
+        value = descriptor.__get__(actual, provider.field_type)
+        if name in {"default", "_original_annotation", "_original_assignment"}:
+            if value is not provider.undefined:
+                return False
+        elif name == "_attributes_set":
+            if type(value) is not dict or value:
+                return False
+        elif name == "metadata":
+            if pattern is not None:
+                if not _current_field_metadata_matches(value, {"pattern": pattern}):
+                    return False
+                continue
+            if type(value) is not list or len(value) != 1 or type(value[0]) is not ge_type:
+                return False
+            ge_ns = _source_native_class_field(ge_type, "__dict__")
+            ge_slots = _passive_capture_lookup(ge_ns, "__slots__")
+            descriptor = _passive_capture_lookup(ge_ns, "ge")
+            if not (
+                type(ge_slots) is tuple
+                and ge_slots == ("ge",)
+                and _native_immutable_type_identity(
+                    type(descriptor), "builtins", "member_descriptor"
+                )
+                and descriptor.__objclass__ is ge_type
+                and descriptor.__name__ == "ge"
+                and type(descriptor.__get__(value[0], ge_type)) is int
+                and descriptor.__get__(value[0], ge_type) == 0
+            ):
+                return False
+        elif name == "_qualifiers":
+            if type(value) is not set or value:
+                return False
+        elif name == "_complete":
+            if value is not True:
+                return False
+        elif name == "_final":
+            if value is not False:
+                return False
+        elif name == "annotation":
+            if value is not None:
+                return False
+        elif name not in provider.attributes or not _exact_literal_equal(
+            value, provider.attributes[name]
+        ):
+            return False
+    return True
+
+
+def _source_annotated_metadata_matches(
+    actual: object,
+    expected: _SourceAnnotatedMetadata,
+    analysis: _IntegrityAnalysisContext,
+    *,
+    recorded_imports: _N5LockedOptionalImports | None,
+) -> bool:
+    """Match only the finite metadata forms emitted by the direct source aliases."""
+    if expected.kind == "field_discriminator":
+        value = _passive_capture_lookup(dict(expected.values), "discriminator")
+        return type(value) is str and _source_pydantic_discriminator_field_matches(
+            actual, value, analysis, recorded_imports=recorded_imports
+        )
+    if expected.kind in {"field_ge_zero", "field_pattern"}:
+        pattern = None
+        if expected.kind == "field_pattern":
+            pattern = _passive_capture_lookup(dict(expected.values), "pattern")
+            if (
+                type(pattern) is not str
+                or recorded_imports is not None
+                or not _ordinary_source_read_active()
+            ):
+                return False
+        return _source_annotated_constraint_matches(
+            actual, analysis, pattern=pattern, recorded_imports=recorded_imports
+        )
+    if recorded_imports is not None or not _ordinary_source_read_active():
+        return False
+    if type(actual) is not expected.metadata_type:
+        return False
+    if expected.kind == "before_validator":
+        slots = ("func", "json_schema_input_type")
+        class_ns = _source_native_class_field(expected.metadata_type, "__dict__")
+        if _passive_capture_lookup(class_ns, "__slots__") != slots:
+            return False
+        values = dict(expected.values)
+        for name in slots:
+            descriptor = _passive_capture_lookup(class_ns, name)
+            if not (
+                _native_immutable_type_identity(type(descriptor), "builtins", "member_descriptor")
+                and descriptor.__objclass__ is expected.metadata_type
+                and descriptor.__name__ == name
+            ):
+                return False
+            if descriptor.__get__(actual, expected.metadata_type) is not values.get(name):
+                return False
+        return set(values) == set(slots)
+    if expected.kind == "string_constraints":
+        values = _source_passive_instance_dictionary(actual, expected.metadata_type)
+        wanted = dict(expected.values)
+        return bool(
+            values is not None
+            and set(values) == set(wanted)
+            and all(_exact_literal_equal(values[name], value) for name, value in wanted.items())
+        )
+    return False
+
+
+def _source_passive_instance_dictionary(value: object, owner: type) -> dict[str, object] | None:
+    """Read one native instance dictionary while bypassing custom instance getters."""
+    if type(value) is not owner or type(type(owner)) is not type:
+        return None
+    mro = type.__getattribute__(owner, "__mro__")
+    if type(mro) is not tuple or len(mro) > 40:
+        return None
+    descriptor_type = type(type.__dict__["__dict__"])
+    for base in mro:
+        if type(type(base)) is not type:
+            return None
+        class_ns = type.__getattribute__(base, "__dict__")
+        descriptor = _passive_capture_lookup(class_ns, "__dict__")
+        if descriptor is _NO_EXECUTION_BINDING:
+            continue
+        if not (type(descriptor) is descriptor_type and descriptor.__objclass__ is base):
+            return None
+        namespace = descriptor.__get__(value, owner)
+        return (
+            namespace
+            if type(namespace) is dict
+            and len(namespace) <= 10000
+            and all(type(name) is str for name in namespace)
+            else None
+        )
+    return None
+
+
+def _source_ordinary_annotated_metadata_profile(
+    call: ast.Call,
+    *,
+    repo_root: Path,
+    tree: ast.Module,
+    module: types.ModuleType,
+    module_name: str,
+    analysis: _IntegrityAnalysisContext,
+    field_provider: _SourceFieldInfoProvider,
+    recorded_imports: _N5LockedOptionalImports | None,
+) -> _SourceAnnotatedMetadata | None:
+    """Project only exact source call shapes into passive Pydantic metadata profiles."""
+    if recorded_imports is not None or not _ordinary_source_read_active():
+        return None
+    if not isinstance(call.func, ast.Name):
+        return None
+    resolved = _source_import_binding(
+        call.func.id,
+        tree=tree,
+        module=module,
+        module_name=module_name,
+        repo_root=repo_root,
+    )
+    if resolved is _SOURCE_DERIVATION_FAILED:
+        return None
+    if resolved is field_provider.field and not call.args and len(call.keywords) == 1:
+        keyword = call.keywords[0]
+        if keyword.arg == "discriminator" and isinstance(keyword.value, ast.Constant):
+            value = keyword.value.value
+            if type(value) is str and 0 < len(value) <= 256:
+                return _SourceAnnotatedMetadata(
+                    "field_discriminator",
+                    field_provider.field_type,
+                    (("discriminator", value),),
+                )
+        if keyword.arg == "pattern" and isinstance(keyword.value, ast.Name):
+            name = keyword.value.id
+            match _module_scope_direct_binding_sites(tree, name):
+                case (("import_from", ast.ImportFrom() as site, alias),) if (
+                    site in tree.body
+                    and site.level == 0
+                    and site.module is not None
+                    and site.lineno < call.lineno
+                    and alias is not None
+                ):
+                    pass
+                case _:
+                    return None
+            live = _source_import_binding(
+                name, tree=tree, module=module, module_name=module_name, repo_root=repo_root
+            )
+            if type(live) is not str:
+                return None
+            # A lazy facade is a routing declaration. Read the literal at the
+            # actual source owner and reconcile the retained value on both sides.
+            candidate = _source_module_import_route_candidate(
+                repo_root,
+                site.module,
+                alias.name,
+                directory_entries={},
+                source_index=_AuthorityImportClosureSourceIndex({}, {}),
+            )
+            if candidate.binding_basis != "literal_getattr" or candidate.route is None:
+                return None
+            kind, target, export = candidate.route
+            provider = _passive_capture_lookup(sys.modules, target)
+            relative = _repository_module_source(repo_root, target)
+            if (
+                kind != "symbol"
+                or export is None
+                or relative is None
+                or type(provider) is not types.ModuleType
+                or not _source_optional_repository_origin_matches(
+                    repo_root, provider, target, relative, analysis
+                )
+                or _passive_capture_lookup(vars(provider), export) is not live
+            ):
+                return None
+            literal = _source_dataclass_named_constant(
+                export,
+                repo_root=repo_root,
+                tree=analysis.source_tree(repo_root / relative),
+                module=provider,
+                module_name=target,
+                canonical_imports_only=True,
+            )
+            if type(literal) is str and _exact_literal_equal(live, literal):
+                return _SourceAnnotatedMetadata(
+                    "field_pattern", field_provider.field_type, (("pattern", literal),)
+                )
+            return None
+        if (
+            keyword.arg == "ge"
+            and isinstance(keyword.value, ast.Constant)
+            and type(keyword.value.value) is int
+            and keyword.value.value == 0
+        ):
+            return _SourceAnnotatedMetadata(
+                "field_ge_zero", field_provider.field_type, (("ge", 0),)
+            )
+        return None
+    before_type = _source_ordinary_pydantic_class_binding(
+        "pydantic.functional_validators", "BeforeValidator", analysis
+    )
+    if resolved is before_type and before_type is not None:
+        if len(call.args) != 1 or call.keywords or not isinstance(call.args[0], ast.Name):
+            return None
+        validator = _source_import_binding(
+            call.args[0].id,
+            tree=tree,
+            module=module,
+            module_name=module_name,
+            repo_root=repo_root,
+        )
+        if type(validator) is not types.FunctionType:
+            return None
+        return _SourceAnnotatedMetadata(
+            "before_validator",
+            before_type,
+            (("func", validator), ("json_schema_input_type", field_provider.undefined)),
+        )
+    constraints_type = _source_ordinary_pydantic_class_binding(
+        "pydantic.types", "StringConstraints", analysis
+    )
+    if resolved is constraints_type and constraints_type is not None:
+        if call.args or len(call.keywords) != 1 or call.keywords[0].arg != "pattern":
+            return None
+        pattern = call.keywords[0].value
+        if not isinstance(pattern, ast.Constant) or type(pattern.value) is not str:
+            return None
+        values = (
+            ("strip_whitespace", None),
+            ("to_upper", None),
+            ("to_lower", None),
+            ("strict", None),
+            ("min_length", None),
+            ("max_length", None),
+            ("pattern", pattern.value),
+        )
+        return _SourceAnnotatedMetadata("string_constraints", constraints_type, values)
+    return None
+
+
 @dataclass(frozen=True)
 class _SourceAnnotatedProvider:
     """Bound metadata-only access to the installed typing Annotated alias."""
@@ -31772,8 +34011,8 @@ def _source_annotated_state_matches(
     recorded_imports: _N5LockedOptionalImports | None,
 ) -> bool:
     """Read exact alias storage and every FieldInfo slot with no provider calls."""
-    field = expected.reference
-    if type(field) is not _SourceAnnotatedField or len(expected.arguments) != 1:
+    profiles = expected.reference
+    if type(profiles) is not tuple or not profiles or len(expected.arguments) != 1:
         return False
     analysis = _active_integrity_analysis()
     token = None
@@ -31812,12 +34051,18 @@ def _source_annotated_state_matches(
             and len(arguments) == 1
             and arguments[0] is origin
             and type(metadata) is tuple
-            and len(metadata) == 1
-            and type(metadata[0]) is field.field_type
+            and len(metadata) == len(profiles)
         ):
             return False
-        if not _source_pydantic_discriminator_field_matches(
-            metadata[0], field.discriminator, analysis, recorded_imports=recorded_imports
+        if not all(
+            type(profile) is _SourceAnnotatedMetadata
+            and _source_annotated_metadata_matches(
+                actual_metadata,
+                profile,
+                analysis,
+                recorded_imports=recorded_imports,
+            )
+            for actual_metadata, profile in zip(metadata, profiles, strict=True)
         ):
             return False
         if not _source_type_state_matches(
@@ -32021,6 +34266,273 @@ def _source_retained_type_import_matches(
         )
     except (AttributeError, ImportError, OSError, RuntimeError, TypeError, ValueError):
         return False
+
+
+def _current_literal_parameter_matches(
+    parameter: object,
+    name: str,
+    before: int,
+    *,
+    tree: ast.Module,
+    module: types.ModuleType,
+    analysis: _IntegrityAnalysisContext,
+    provider: tuple[types.ModuleType, type, type, type, types.GetSetDescriptorType],
+    selected: object,
+) -> bool:
+    """Read a native constrained TypeVar whose default is its source enum."""
+    match _module_scope_direct_binding_sites(tree, name):
+        case (
+            (
+                "assignment",
+                ast.Assign(
+                    targets=[ast.Name(id=target)],
+                    value=ast.Call(
+                        func=ast.Name(id=constructor),
+                        args=[
+                            ast.Constant(value=str() as literal),
+                            ast.Name(id=enum_name),
+                            *options,
+                        ],
+                        keywords=[ast.keyword(arg="default", value=ast.Name(id=default))],
+                    ),
+                ) as declaration,
+                _,
+            ),
+        ) if (
+            declaration in tree.body
+            and declaration.lineno < before
+            and target == name == literal
+            and enum_name == default
+            and options
+        ):
+            pass
+        case _:
+            return False
+    native_typing, _, typevar, _, _ = provider
+    enum = _passive_capture_lookup(vars(module), enum_name)
+    if (
+        not _source_ordinary_import_from_matches(
+            module, tree, constructor, "typing", "TypeVar", declaration.lineno
+        )
+        or _passive_capture_lookup(vars(module), constructor) is not typevar
+        or type(enum) is not type(Enum)
+        or not _current_enum_default_matches(module.__name__, enum_name, enum, analysis)
+        or not _ordinary_source_read_active()
+    ):
+        return False
+    constraints = _source_native_typevar_bound(
+        parameter,
+        typevar,
+        name,
+        module.__name__,
+        native_typing,
+        has_bound=True,
+        constraint_default=enum,
+    )
+    return (
+        type(constraints) is tuple
+        and len(constraints) == len(options) + 1
+        and constraints[0] is enum
+        and any(_source_typing_literal_value_matches(item, selected) for item in constraints[1:])
+        and all(
+            _source_typing_literal_value_matches(
+                value,
+                _source_typing_literal_expression(
+                    option, tree=tree, module=module, module_name=module.__name__
+                ),
+            )
+            for value, option in zip(constraints[1:], options, strict=True)
+        )
+    )
+
+
+def _current_literal_model_base_matches(
+    expression: ast.Subscript,
+    actual: object,
+    *,
+    repo_root: Path,
+    module: types.ModuleType,
+    tree: ast.Module,
+    analysis: _IntegrityAnalysisContext,
+    before: int,
+) -> bool:
+    """Bind a Pydantic specialization to its local Generic and exact Literal argument."""
+    if (
+        not _ordinary_source_read_active()
+        or type(actual) is not type(BaseModel)
+        or not isinstance(expression.value, ast.Name)
+    ):
+        return False
+    origin_name = expression.value.id
+    match _module_scope_direct_binding_sites(tree, origin_name):
+        case (
+            (
+                "local",
+                ast.ClassDef(
+                    bases=[
+                        ast.Name(id=parent),
+                        ast.Subscript(
+                            value=ast.Name(id=generic_name), slice=ast.Name(id=parameter_name)
+                        ),
+                    ],
+                    decorator_list=[],
+                    keywords=[],
+                    type_params=[],
+                ) as declaration,
+                _,
+            ),
+        ) if declaration in tree.body and declaration.lineno < before:
+            pass
+        case _:
+            return False
+    model = _passive_capture_lookup(vars(module), origin_name)
+    parameter = _passive_capture_lookup(vars(module), parameter_name)
+    provider = _source_dataclass_native_generic_provider()
+    if provider is None or type(model) is not type(BaseModel):
+        return False
+    _, generic, _, alias_type, dictionary = provider
+    parent_class = _source_import_binding(
+        parent, tree=tree, module=module, module_name=module.__name__, repo_root=repo_root
+    )
+    if (
+        type(parent_class) is not type(BaseModel)
+        or not _source_ordinary_import_from_matches(
+            module, tree, generic_name, "typing", "Generic", declaration.lineno
+        )
+        or _passive_capture_lookup(vars(module), generic_name) is not generic
+        or _source_native_class_field(model, "__module__") != module.__name__
+        or _source_native_class_field(model, "__qualname__") != origin_name
+        or not _source_native_class_bases_match(model, parent_class, generic)
+        or not _source_native_class_bases_match(actual, model)
+    ):
+        return False
+    source_ns = _source_native_class_field(model, "__dict__")
+    original_bases = _passive_capture_lookup(source_ns, "__orig_bases__")
+    if (
+        type(original_bases) is not tuple
+        or len(original_bases) != 2
+        or original_bases[0] is not parent_class
+        or not _source_native_typing_alias_matches(
+            original_bases[1], generic, alias_type, dictionary, (parameter,)
+        )
+    ):
+        return False
+    selected = _source_typing_literal_expression(
+        expression.slice, tree=tree, module=module, module_name=module.__name__
+    )
+    if selected is _SOURCE_DERIVATION_FAILED or not _current_literal_parameter_matches(
+        parameter,
+        parameter_name,
+        declaration.lineno,
+        tree=tree,
+        module=module,
+        analysis=analysis,
+        provider=provider,
+        selected=selected,
+    ):
+        return False
+    for cls, expected_origin, parameters in ((actual, model, ()), (model, None, (parameter,))):
+        namespace = _source_native_class_field(cls, "__dict__")
+        metadata = _passive_capture_lookup(namespace, "__pydantic_generic_metadata__")
+        if (
+            type(metadata) is not dict
+            or len(metadata) != 3
+            or _passive_capture_lookup(metadata, "origin") is not expected_origin
+            or not _source_parameter_tuple_matches(
+                _passive_capture_lookup(metadata, "parameters"), parameters
+            )
+            or not _source_parameter_tuple_matches(
+                _passive_capture_lookup(namespace, "__parameters__"), parameters
+            )
+        ):
+            return False
+        args = _passive_capture_lookup(metadata, "args")
+        if type(args) is not tuple:
+            return False
+        if cls is model:
+            if args:
+                return False
+        elif len(args) != 1 or not _source_typing_literal_value_matches(args[0], selected):
+            return False
+    return True
+
+
+def _source_ordinary_pydantic_model_reference_supported(
+    *,
+    repo_root: Path,
+    module: types.ModuleType,
+    module_name: str,
+    relative: Path,
+    tree: ast.Module,
+    declaration: ast.ClassDef,
+    actual: object,
+    analysis: _IntegrityAnalysisContext,
+) -> bool:
+    """Bind a model annotation class identity in a plain current-source read."""
+    if not _ordinary_source_read_active() or declaration.decorator_list:
+        return False
+    origin = _source_loaded_module_origin_fields(module, expected_name=module_name)
+    expected_path = analysis.bind_source_path(repo_root / relative)
+    if origin is None or any(
+        analysis.bind_source_path(Path(item)) != expected_path for item in origin
+    ):
+        return False
+    sites = _module_scope_direct_binding_sites(tree, declaration.name)
+    if not (
+        len(sites) == 1
+        and sites[0][0] == "local"
+        and sites[0][1] is declaration
+        and _source_native_class_field(actual, "__module__") == module_name
+        and _source_native_class_field(actual, "__qualname__") == declaration.name
+    ):
+        return False
+    package = _passive_capture_lookup(sys.modules, "pydantic")
+    base_model = (
+        _passive_capture_lookup(vars(package), "BaseModel")
+        if type(package) is types.ModuleType
+        else None
+    )
+    if base_model is not BaseModel or not _source_pydantic_model_provider_matches(
+        base_model, analysis
+    ):
+        return False
+    if (
+        type(actual) is not type(base_model)
+        or _passive_capture_lookup(vars(module), declaration.name) is not actual
+    ):
+        return False
+    mro = _source_native_class_field(actual, "__mro__")
+    if type(mro) is not tuple or not any(item is base_model for item in mro):
+        return False
+    runtime_bases = _source_native_class_field(actual, "__bases__")
+    if type(runtime_bases) is not tuple or len(runtime_bases) != len(declaration.bases):
+        return False
+    for expression, runtime_base in zip(declaration.bases, runtime_bases, strict=True):
+        if isinstance(expression, ast.Subscript):
+            if not _current_literal_model_base_matches(
+                expression,
+                runtime_base,
+                repo_root=repo_root,
+                module=module,
+                tree=tree,
+                analysis=analysis,
+                before=declaration.lineno,
+            ):
+                return False
+            continue
+        if not isinstance(expression, ast.Name):
+            return False
+        base_name = expression.id
+        source_base = _source_import_binding(
+            base_name,
+            tree=tree,
+            module=module,
+            module_name=module_name,
+            repo_root=repo_root,
+        )
+        if source_base is not runtime_base:
+            return False
+    return True
 
 
 def _source_pydantic_model_reference_supported(
@@ -32387,6 +34899,59 @@ def _source_typing_any_matches(value: object, analysis: _IntegrityAnalysisContex
     return True
 
 
+def _current_decimal_provider_matches(
+    imported: object, analysis: _IntegrityAnalysisContext
+) -> bool:
+    """Require the stdlib facade and its native Decimal owner in the same interpreter."""
+    module = _passive_capture_lookup(sys.modules, "decimal")
+    native = _passive_capture_lookup(sys.modules, "_decimal")
+    stdlib = _passive_capture_lookup(vars(sys), "_stdlib_dir")
+    if (
+        not _ordinary_source_read_active()
+        or _active_integrity_analysis() is not analysis
+        or sys is not _passive_capture_lookup(sys.modules, "sys")
+        or type(stdlib) is not str
+        or not Path(stdlib).is_absolute()
+        or type(module) is not types.ModuleType
+        or type(native) is not types.ModuleType
+        or type(imported) is not type
+        or _passive_capture_lookup(vars(module), "Decimal") is not imported
+        or _passive_capture_lookup(vars(native), "Decimal") is not imported
+        or _source_native_class_field(imported, "__module__") != "decimal"
+        or _source_native_class_field(imported, "__qualname__") != "Decimal"
+        or not type.__getattribute__(imported, "__flags__") & (1 << 8)
+    ):
+        return False
+    origins = _source_loaded_module_origin_fields(module, expected_name="decimal")
+    stdlib_path = analysis.bind_source_path(Path(stdlib))
+    source = stdlib_path / "decimal.py"
+    if origins is None or any(analysis.bind_source_path(Path(p)) != source for p in origins):
+        return False
+    analysis.source_bytes(source)
+    spec = _source_native_module_spec_namespace(native)
+    if spec is None or not _exact_literal_equal(_passive_capture_lookup(spec, "name"), "_decimal"):
+        return False
+    if "_decimal" in sys.builtin_module_names:
+        return (
+            _passive_capture_lookup(spec, "loader") is BuiltinImporter
+            and _exact_literal_equal(_passive_capture_lookup(spec, "origin"), "built-in")
+            and _exact_literal_equal(_passive_capture_lookup(vars(native), "__name__"), "_decimal")
+        )
+    origin = _passive_capture_lookup(spec, "origin")
+    if type(origin) is not str:
+        return False
+    path = analysis.bind_source_path(Path(origin))
+    directory = (
+        stdlib_path.parent / "DLLs" if sys.platform == "win32" else stdlib_path / "lib-dynload"
+    )
+    return (
+        path.parent == directory
+        and path.name.startswith("_decimal.")
+        and path.suffix in {".so", ".pyd"}
+        and _current_extension_origin_matches(native, "_decimal", path, analysis)
+    )
+
+
 def _source_type_expression_projection(
     node: ast.expr,
     *,
@@ -32412,7 +34977,7 @@ def _source_type_expression_projection(
     )
 
     retained_callable = (
-        recorded_imports is not None
+        (recorded_imports is not None or _ordinary_source_read_active())
         and isinstance(node, ast.Subscript)
         and isinstance(node.value, ast.Name)
         and isinstance(node.slice, ast.Tuple)
@@ -32492,18 +35057,20 @@ def _source_type_expression_projection(
                 return _SourceTypeState("class", imported)
             if base == "typing" and alias.name == "Any":
                 try:
-                    if recorded_imports is None or not _source_typing_any_matches(
-                        imported, analysis
-                    ):
+                    if not _source_typing_any_matches(imported, analysis):
                         return _SOURCE_DERIVATION_FAILED
-                    recorded_imports._initializer_edge(
-                        owner_name,
-                        base,
-                        declaration,
-                        alias,
-                        expected_export=imported,
-                        exact_fromlist=True,
-                    )
+                    if recorded_imports is None:
+                        if not _ordinary_source_read_active():
+                            return _SOURCE_DERIVATION_FAILED
+                    else:
+                        recorded_imports._initializer_edge(
+                            owner_name,
+                            base,
+                            declaration,
+                            alias,
+                            expected_export=imported,
+                            exact_fromlist=True,
+                        )
                 except (
                     ConfidenceLedgerError,
                     ImportError,
@@ -32516,6 +35083,10 @@ def _source_type_expression_projection(
                 ):
                     return _SOURCE_DERIVATION_FAILED
                 return _SourceTypeState("class", imported)
+            if base == "decimal" and alias.name == "Decimal" and _ordinary_source_read_active():
+                if _current_decimal_provider_matches(imported, analysis):
+                    return _SourceTypeState("class", imported)
+                return _SOURCE_DERIVATION_FAILED
             if (
                 base in {"collections.abc", "_collections_abc"}
                 and imported is provider.callable_type
@@ -32529,6 +35100,17 @@ def _source_type_expression_projection(
         if kind == "local" and isinstance(declaration, ast.ClassDef):
             # Class behavior is not interpreted here. Reuse the existing strong
             # source-owned transform before using a decorated class identity.
+            if recorded_imports is None and _source_ordinary_pydantic_model_reference_supported(
+                repo_root=repo_root,
+                module=owner,
+                module_name=owner_name,
+                relative=relative,
+                tree=owner_tree,
+                declaration=declaration,
+                actual=value,
+                analysis=analysis,
+            ):
+                return _SourceTypeState("class", value)
             if type(value) is type and _source_python_dataclass_binding_supported(
                 repo_root, owner_name, name, relative, owner_tree, declaration
             ):
@@ -32613,6 +35195,46 @@ def _source_type_expression_projection(
             )
         if isinstance(expression, ast.Subscript) and isinstance(expression.value, ast.Name):
             parts = expression.slice.elts if isinstance(expression.slice, ast.Tuple) else ()
+            if parts and recorded_imports is None and _ordinary_source_read_active():
+                owner_context = context(owner_name)
+                if owner_context is None:
+                    return _SOURCE_DERIVATION_FAILED
+                owner, _, owner_tree = owner_context
+                annotation_provider = _source_typing_annotated_provider(analysis)
+                annotated = _source_import_binding(
+                    expression.value.id,
+                    tree=owner_tree,
+                    module=owner,
+                    module_name=owner_name,
+                    repo_root=repo_root,
+                )
+                if annotation_provider is not None and annotated is annotation_provider.constructor:
+                    if len(parts) < 2:
+                        return _SOURCE_DERIVATION_FAILED
+                    field_provider = _source_pydantic_fieldinfo_provider(analysis)
+                    if field_provider is None:
+                        return _SOURCE_DERIVATION_FAILED
+                    profiles: list[_SourceAnnotatedMetadata] = []
+                    for metadata_node in parts[1:]:
+                        if not isinstance(metadata_node, ast.Call):
+                            return _SOURCE_DERIVATION_FAILED
+                        profile = _source_ordinary_annotated_metadata_profile(
+                            metadata_node,
+                            repo_root=repo_root,
+                            tree=owner_tree,
+                            module=owner,
+                            module_name=owner_name,
+                            analysis=analysis,
+                            field_provider=field_provider,
+                            recorded_imports=recorded_imports,
+                        )
+                        if profile is None:
+                            return _SOURCE_DERIVATION_FAILED
+                        profiles.append(profile)
+                    inner = read(parts[0], owner_name, seen, depth + 1)
+                    if type(inner) is not _SourceTypeState:
+                        return _SOURCE_DERIVATION_FAILED
+                    return _SourceTypeState("annotated", tuple(profiles), (inner,))
             if len(parts) == 2 and isinstance(parts[1], ast.Call):
                 call = parts[1]
                 if not (
@@ -32695,7 +35317,7 @@ def _source_type_expression_projection(
                 )
             if (
                 retained_callable
-                and recorded_imports is not None
+                and (recorded_imports is not None or _ordinary_source_read_active())
                 and isinstance(expression.slice, ast.Name)
                 and (source := context(owner_name)) is not None
             ):
@@ -32721,7 +35343,11 @@ def _source_type_expression_projection(
                 if isinstance(expression.slice, ast.Tuple)
                 else (expression.slice,)
             )
-            if origin.reference is tuple or (origin.reference is dict and len(arguments) == 2):
+            if (
+                origin.reference is tuple
+                or (origin.reference is list and len(arguments) == 1)
+                or (origin.reference is dict and len(arguments) == 2)
+            ):
                 states = tuple(read(item, owner_name, seen, depth + 1) for item in arguments)
                 if not states or any(type(item) is not _SourceTypeState for item in states):
                     return _SOURCE_DERIVATION_FAILED
@@ -32807,7 +35433,9 @@ def _source_type_state_matches(
         return False
     remaining[0] -= 1
     if expected.kind == "typevar":
-        return recorded_imports is not None and actual is expected.reference
+        return actual is expected.reference and (
+            recorded_imports is not None or _ordinary_source_read_active()
+        )
     if expected.kind == "class":
         return actual is expected.reference
     if expected.kind == "annotated":
@@ -33862,13 +36490,23 @@ def _loader_owned_slot_function_matches(
         decorator == "contextmanager" or decorator.endswith(".contextmanager")
         for decorator in slot.decorators
     )
+    expects_asynccontextmanager = any(
+        decorator == "asynccontextmanager" or decorator.endswith(".asynccontextmanager")
+        for decorator in slot.decorators
+    )
     local_decorator_names = _source_local_decorator_names(slot, module, module_name)
-    wrapper_matches = len(chain) == 1 and not expects_contextmanager and not local_decorator_names
-    if len(chain) > 1 and expects_contextmanager:
+    expects_stdlib_contextmanager = expects_contextmanager != expects_asynccontextmanager
+    wrapper_matches = (
+        len(chain) == 1 and not expects_stdlib_contextmanager and not local_decorator_names
+    )
+    if len(chain) > 1 and expects_stdlib_contextmanager:
         provider = _context_manager_provider_projection()
         namespace = vars(sys.modules["contextlib"])
         decorator_provider = cast("dict[str, object]", provider["decorator_provider"])
-        wrapper_hashes = cast("list[str]", decorator_provider["wrapper_code_sha256"])
+        wrapper_hash_key = (
+            "async_wrapper_code_sha256" if expects_asynccontextmanager else "wrapper_code_sha256"
+        )
+        wrapper_hashes = cast("list[str]", decorator_provider[wrapper_hash_key])
         closure = function.__closure__ or ()
         try:
             closure_matches = len(closure) == 1 and closure[0].cell_contents is terminal

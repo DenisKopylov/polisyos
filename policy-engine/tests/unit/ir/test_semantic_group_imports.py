@@ -74,7 +74,18 @@ def test_ir_model_layer_group_preserves_canonical_query_and_unit_semantics() -> 
         metrics=["gdp"],
         filters=[DataFilter(column="country", op="==", value="ua")],
     )
+    from typing import get_type_hints
+
+    from pydantic import ValidationError
+
     label = TranslatableString(en="GDP", ua="ВВП")
+    assert TranslatableString.model_validate({"En": "GDP", "Ua": "ВВП"}) == label
+    assert get_type_hints(TranslatableString) == {"en": str, "ua": str, "ru": str | None}
+    assert label.model_dump() == {"en": "GDP", "ua": "ВВП", "ru": None}
+    with pytest.raises(ValidationError):
+        TranslatableString.model_validate({"en": "GDP", "ua": "a" * 201})
+    with pytest.raises(ValidationError):
+        TranslatableString.model_validate({"en": "GDP", "ua": "ВВП", "other": "unused"})
 
     assert from_canonical_bytes(to_canonical_bytes(payload)) == payload
     assert request.filters[0].value == "ua"

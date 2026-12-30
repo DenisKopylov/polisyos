@@ -1,5 +1,7 @@
 """Public ir types module API."""
 
+from __future__ import annotations
+
 from enum import Enum
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field

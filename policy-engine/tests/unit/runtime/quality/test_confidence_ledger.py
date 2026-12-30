@@ -2774,11 +2774,24 @@ def test_source_direct_and_lazy_exports_refuse_unknown_and_rebound_bindings(
     closure = dict(ledger_module._resolve_authority_import_closure(repo_root, "polisyos.entry"))
     assert closure["polisyos.facade.provider"] == "src/polisyos/facade/provider.py"
 
+    facade_source = (facade / "__init__.py").read_text(encoding="utf-8")
+    rebound_lazy = facade_source.replace(
+        "        from .provider import Lazy as _lazy\n        return _lazy\n",
+        "        from .provider import Lazy as _lazy\n"
+        "        _lazy = object()\n"
+        "        return _lazy\n",
+        1,
+    )
+    assert rebound_lazy != facade_source
+    (facade / "__init__.py").write_text(rebound_lazy, encoding="utf-8")
+    with pytest.raises(ConfidenceLedgerError, match="non-literal repository re-export"):
+        ledger_module._resolve_authority_import_closure(repo_root, "polisyos.entry")
+
+    (facade / "__init__.py").write_text(facade_source, encoding="utf-8")
     entry.write_text(
         "from polisyos.facade import Direct, Unknown\n",
         encoding="utf-8",
     )
-    facade_source = (facade / "__init__.py").read_text(encoding="utf-8")
     dynamic_fallback = facade_source.replace(
         "    raise AttributeError(name)\n",
         "    return getattr(resolve_provider(name), name)\n",
@@ -3083,7 +3096,12 @@ def test_source_import_routes_prefer_bound_attributes_before_child_modules(
                 assert candidate.route == ("symbol", f"{prefix}.{name}", "X")
                 assert candidate.binding_basis == "direct"
                 assert candidate.package_initializer_effect_unknown is True
-            with pytest.raises(ConfidenceLedgerError, match="package initializer namespace effect"):
+            expected_error = (
+                "side-effecting direct source assignment is unresolved"
+                if name == "export_initializer_facade"
+                else "package initializer namespace effect"
+            )
+            with pytest.raises(ConfidenceLedgerError, match=expected_error):
                 ledger_module._source_module_import_route(
                     repo_root,
                     f"{prefix}.{name}",
@@ -3171,12 +3189,12 @@ def test_source_import_routes_prefer_bound_attributes_before_child_modules(
             repo_root,
             f"{prefix}.opaque_entry",
         )
-    with pytest.raises(ConfidenceLedgerError, match="package initializer namespace effect"):
+    with pytest.raises(ConfidenceLedgerError, match="unqualified package initializer route"):
         ledger_module._resolve_authority_import_closure(
             repo_root,
             f"{prefix}.opaque_initializer_entry",
         )
-    with pytest.raises(ConfidenceLedgerError, match="package initializer namespace effect"):
+    with pytest.raises(ConfidenceLedgerError, match="unreconciled package initializer effect"):
         ledger_module._source_facade_runtime_projection(
             repo_root,
             (
@@ -3194,12 +3212,12 @@ def test_source_import_routes_prefer_bound_attributes_before_child_modules(
                 ),
             ),
         )
-    with pytest.raises(ConfidenceLedgerError, match="package initializer namespace effect"):
+    with pytest.raises(ConfidenceLedgerError, match="unqualified package initializer route"):
         ledger_module._resolve_authority_import_closure(
             repo_root,
             f"{prefix}.imported_getattr_entry",
         )
-    with pytest.raises(ConfidenceLedgerError, match="package initializer namespace effect"):
+    with pytest.raises(ConfidenceLedgerError, match="unreconciled package initializer effect"):
         ledger_module._source_facade_runtime_projection(
             repo_root,
             (
@@ -9563,10 +9581,10 @@ previous_index = None
 compiled_paths = []
 original_index = ledger._runtime_import_scope_index
 
-def observe_index(tree, *, filename):
+def observe_index(tree, *, filename, module_name=None):
     global previous_index
     assert previous_index is None or previous_index() is None, "previous module scope survived"
-    scopes, functions, codes = original_index(tree, filename=filename)
+    scopes, functions, codes = original_index(tree, filename=filename, module_name=module_name)
     tracked_scopes = ScopeIndex(scopes)
     previous_index = weakref.ref(tracked_scopes)
     compiled_paths.append(filename)

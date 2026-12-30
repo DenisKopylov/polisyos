@@ -2064,6 +2064,30 @@ def _missing_completed_state_paths(
         node = registry.get(invocation.node_id)
         completed_writes.extend(getattr(node.spec, "state_writes", ()))
 
+    remaining_by_alias = {invocation.alias: invocation for invocation in resumed_workflow.nodes}
+
+    def has_unconditional_remaining_ancestor_writer(consumer_alias: str, read_path: str) -> bool:
+        """Check whether a missing read has a scheduled, ordered residual producer."""
+        consumer = remaining_by_alias[consumer_alias]
+        pending = list(consumer.depends_on)
+        visited: set[str] = set()
+        while pending:
+            producer_alias = pending.pop()
+            if producer_alias in visited:
+                continue
+            visited.add(producer_alias)
+            producer = remaining_by_alias.get(producer_alias)
+            if producer is None:
+                continue
+            producer_spec = registry.get(producer.node_id).spec
+            if producer.condition is None and any(
+                _state_paths_overlap(read_path, write_path)
+                for write_path in getattr(producer_spec, "state_writes", ())
+            ):
+                return True
+            pending.extend(producer.depends_on)
+        return False
+
     missing: set[str] = set()
     for invocation in resumed_workflow.nodes:
         node = registry.get(invocation.node_id)
@@ -2072,10 +2096,14 @@ def _missing_completed_state_paths(
             for rule in spec.input_rules:
                 value = _get_path(state, tuple(rule.path.split(".")))
                 if value is _MISSING:
-                    if rule.availability == "required":
+                    if rule.availability == "required" and not (
+                        has_unconditional_remaining_ancestor_writer(invocation.alias, rule.path)
+                    ):
                         missing.add(rule.path)
                 elif value is None:
-                    if not rule.allow_null:
+                    if not rule.allow_null and not (
+                        has_unconditional_remaining_ancestor_writer(invocation.alias, rule.path)
+                    ):
                         missing.add(rule.path)
                 elif not _state_value_artifacts_available(value, store):
                     missing.add(rule.path)
@@ -4586,6 +4614,15 @@ def resume_from_checkpoint(
         )
         if registry_bundle_ref is None:
             raise CheckpointCorruptedError("checkpoint resume registry bundle ref not established")
+
+        # Publication may reach the durable head before the interrupted
+        # executor can copy that exact ref into its in-memory state. A
+        # reconciled resume has already verified the persisted predecessor
+        # pointer against this run's history, so bind the continuation to the
+        # exact selected head for the next attempt. Unreconciled resumes retain
+        # their stored value and cannot replace a mismatched pointer here.
+        if require_reconciled_attempts:
+            restored_state.last_checkpoint_ref = head.checkpoint_ref
 
         ctx = build_execution_context(
             store,

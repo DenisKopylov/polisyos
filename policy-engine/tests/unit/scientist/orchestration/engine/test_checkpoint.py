@@ -16,6 +16,7 @@ from polisyos.core.artifacts.manifest import CanonInfo, SchemaInfo, input_ref_fr
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.canon import CanonSpec
+from polisyos.core.components import Capability, ComponentId, ComponentKind, ComponentMetadata
 from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.scientist.orchestration.engine.checkpoint import (
     CHECKPOINT_KIND,
@@ -48,8 +49,16 @@ from polisyos.scientist.orchestration.engine.checkpoint import (
     update_checkpoint_head,
     write_checkpoint_history,
 )
+from polisyos.scientist.orchestration.engine.protocol import (
+    InputAwareNodeSpec,
+    NodeInputRule,
+)
 from polisyos.scientist.orchestration.engine.state import ExperimentState
-from polisyos.scientist.orchestration.engine.workflow_spec import NodeInvocation, WorkflowSpec
+from polisyos.scientist.orchestration.engine.workflow_spec import (
+    NodeCondition,
+    NodeInvocation,
+    WorkflowSpec,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -61,6 +70,88 @@ def _workflow(node_id: str = "scientist.node_noop@1.0.0") -> WorkflowSpec:
         required_binds=["run_id"],
         nodes=[NodeInvocation(alias="start", node_id=node_id)],
     )
+
+
+@pytest.mark.parametrize(
+    ("producer_is_residual", "producer_is_conditional", "consumer_depends", "expected"),
+    [
+        (True, False, True, ()),
+        (True, True, True, ("params.source",)),
+        (True, False, False, ("params.source",)),
+        (False, False, True, ("params.source",)),
+    ],
+    ids=["unconditional-ancestor", "conditional-ancestor", "unrelated-writer", "removed-output"],
+)
+def test_resume_input_preflight_requires_a_real_residual_ancestor_writer(
+    tmp_path: Path,
+    producer_is_residual: bool,
+    producer_is_conditional: bool,
+    consumer_depends: bool,
+    expected: tuple[str, ...],
+) -> None:
+    """A declared residual ancestor may supply a future input, but no other writer can."""
+    producer_id = ComponentId.parse("scientist.checkpoint_input_producer@1.0.0")
+    consumer_id = ComponentId.parse("scientist.checkpoint_input_consumer@1.0.0")
+
+    def metadata(component_id: ComponentId, name: str) -> ComponentMetadata:
+        return ComponentMetadata(
+            component_id=component_id,
+            kind=ComponentKind.SCIENTIST_NODE,
+            abi_targets={"world_abi": "1.x"},
+            display_name=name,
+            description=f"{name} checkpoint input test",
+            tags=["test"],
+            capabilities=Capability.SCIENTIST_NODE,
+        )
+
+    producer_spec = InputAwareNodeSpec(
+        metadata=metadata(producer_id, "Input producer"),
+        state_writes=["params.source"],
+        input_rules=(),
+    )
+    consumer_spec = InputAwareNodeSpec(
+        metadata=metadata(consumer_id, "Input consumer"),
+        state_reads=["params.source"],
+        input_rules=(NodeInputRule(path="params.source"),),
+    )
+    producer = NodeInvocation(
+        alias="produce",
+        node_id=producer_id,
+        condition=(
+            NodeCondition(expr="params.emit == true") if producer_is_conditional else None
+        ),
+    )
+    consumer = NodeInvocation(
+        alias="consume",
+        node_id=consumer_id,
+        depends_on=["produce"] if consumer_depends else [],
+    )
+    workflow = WorkflowSpec(
+        workflow_id="wf_checkpoint_input_contract",
+        required_binds=["run_id"],
+        nodes=[producer, consumer],
+    )
+    remaining = (
+        [producer, consumer] if producer_is_residual else [consumer]
+    )
+
+    class Registry:
+        def get(self, node_id: ComponentId) -> Any:
+            from types import SimpleNamespace
+
+            specs = {str(producer_id): producer_spec, str(consumer_id): consumer_spec}
+            return SimpleNamespace(spec=specs[str(node_id)])
+
+    missing = checkpoint_module._missing_completed_state_paths(
+        workflow,
+        workflow.model_copy(update={"nodes": remaining}),
+        completed_nodes=[] if producer_is_residual else ["produce"],
+        state=ExperimentState(run_id="R_checkpoint_input_contract"),
+        registry=Registry(),  # type: ignore[arg-type]
+        store=FileSystemCAS(tmp_path),
+        strict=True,
+    )
+    assert missing == expected
 
 
 def test_required_model_value_verifies_nested_selected_artifact(tmp_path: Path) -> None:

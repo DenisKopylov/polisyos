@@ -72,7 +72,9 @@ from polisyos.scientist.orchestration.engine.idempotency import (
     compute_idempotency_key,
 )
 from polisyos.scientist.orchestration.engine.protocol import (
+    InputAwareNodeSpec,
     NodeError,
+    NodeInputRule,
     NodeOutcome,
     NodeSpec,
     decode_node_outcome,
@@ -275,22 +277,50 @@ def _workflow() -> WorkflowSpec:
 class _OnceAuditNode:
     """Observe a real node invocation across fresh process boundaries."""
 
-    def __init__(self, node: Any, log_path: str) -> None:
-        self.node = node
-        self.spec = node.spec.model_copy(
-            update={"state_writes": [*node.spec.state_writes, "artifacts_index"]}
+    def __init__(self, node_spec: NodeSpec, log_path: str) -> None:
+        self.node_id = str(node_spec.metadata.component_id)
+        self.spec = InputAwareNodeSpec(
+            metadata=node_spec.metadata,
+            state_reads=node_spec.state_reads,
+            state_writes=[*node_spec.state_writes, "artifacts_index"],
+            produces=node_spec.produces,
+            input_rules=tuple(NodeInputRule(path=path) for path in node_spec.state_reads),
         )
         self.log_path = log_path
 
     def execute(self, ctx: ExecutionContext, state: ExperimentState) -> NodeOutcome:
         with open(self.log_path, "a", encoding="utf-8") as handle:
-            handle.write(f"{self.spec.metadata.component_id}\n")
+            handle.write(f"{self.node_id}\n")
             handle.flush()
             os.fsync(handle.fileno())
-        outcome = self.node.execute(ctx, state)
+        if self.node_id == "scientist.node_step_one@1.0.0":
+            StepOneNode.calls += 1
+            new_state = state.model_copy(deep=True)
+            new_state.params["step1"] = 1
+            outcome = NodeOutcome(status="ok", state=new_state)
+        elif self.node_id == "scientist.node_step_two@1.0.0":
+            StepTwoNode.calls += 1
+            new_state = state.model_copy(deep=True)
+            new_state.params["step2"] = int(new_state.params.get("step1", 0)) + 1
+            outcome = NodeOutcome(status="ok", state=new_state)
+        elif self.node_id == "scientist.node_flaky_final@1.0.0":
+            FlakyFinalNode.calls += 1
+            if FlakyFinalNode.fail_once:
+                FlakyFinalNode.fail_once = False
+                outcome = NodeOutcome(
+                    status="fail",
+                    state=state,
+                    error=NodeError(code="node.flaky", message="simulated crash"),
+                )
+            else:
+                new_state = state.model_copy(deep=True)
+                new_state.params["final"] = True
+                outcome = NodeOutcome(status="ok", state=new_state)
+        else:
+            raise AssertionError(f"unsupported checkpoint test node: {self.node_id}")
         if outcome.status != "ok":
             return outcome
-        key = str(self.spec.metadata.component_id)
+        key = self.node_id
         ref = ctx.store.put_json(
             {"node": key},
             PutOptions(
@@ -308,12 +338,16 @@ class _OnceAuditNode:
 def _once_registry(log_path: str) -> NodeRegistry:
     registry = NodeRegistry()
     for node in (StepOneNode(), StepTwoNode(), FlakyFinalNode()):
-        registry.register(_OnceAuditNode(node, log_path))
+        registry.register(_OnceAuditNode(node.spec, log_path))
     return registry
 
 
 def _double_resume_worker(
-    root: str, stage: int, queue: Any, resource_deadline_ns: int | None = None
+    root: str,
+    stage: int,
+    queue: Any,
+    resource_deadline_ns: int | None = None,
+    reconcile_budget: bool | None = None,
 ) -> None:
     """Stop after an actual accepted checkpoint or finish the real resume."""
     os.environ["POLISYOS_RUNNER_BACKEND"] = "local"
@@ -342,29 +376,58 @@ def _double_resume_worker(
     if stage == 0:
         ctx, bundle = _context(store, run_id)
 
-        class FirstStop(CASCheckpointHook):
-            def on_node_complete(self, **kwargs: Any) -> Any:
-                result = super().on_node_complete(**kwargs)
-                if kwargs["alias"] == "step1":
-                    os._exit(71)
-                return result
-
         lock = acquire_run_lock(Path(root) / "runs" / run_id, run_id=run_id, mode="execute")
         try:
-            WorkflowExecutor(
-                ctx,
-                registry,
-                checkpoint_hook=FirstStop(
+            initial_state = ExperimentState(
+                run_id=run_id, inputs={"registry_bundle_ref": bundle}, params={"seed": 7}
+            )
+            if resource_kwargs:
+                from polisyos.common import async_tools
+
+                original = CASCheckpointHook.on_node_complete_async
+
+                async def stop_after_first(self: Any, **kwargs: Any) -> Any:
+                    result = await original(self, **kwargs)
+                    if kwargs["alias"] == "step1":
+                        os._exit(71)
+                    return result
+
+                CASCheckpointHook.on_node_complete_async = stop_after_first  # type: ignore[method-assign]
+                executor = AsyncWorkflowExecutor(
+                    ctx,
+                    registry,
+                    checkpoint_hook=CASCheckpointHook(
+                        store=store,
+                        run_dir=Path(root) / "runs" / run_id,
+                        run_lock_generation=lock.generation,
+                        unbounded_io=True,
+                    ),
+                    resource_profile=resource_kwargs["resource_profile"],
+                    reservation_dir=resource_kwargs["reservation_dir"],
+                    operation_timeout_s=resource_kwargs["resource_execution_timeout_s"],
+                    resource_deadline_ns=resource_kwargs["resource_deadline_ns"],
+                    capture_workflow_execution_admission=True,
+                )
+                async_tools.run_coro_sync(
+                    executor.execute(workflow, initial_state),
+                    timeout_seconds=resource_kwargs["resource_execution_timeout_s"],
+                )
+            else:
+                class FirstStop(CASCheckpointHook):
+                    def on_node_complete(self, **kwargs: Any) -> Any:
+                        result = super().on_node_complete(**kwargs)
+                        if kwargs["alias"] == "step1":
+                            os._exit(71)
+                        return result
+
+                checkpoint_hook = FirstStop(
                     store=store,
                     run_dir=Path(root) / "runs" / run_id,
                     run_lock_generation=lock.generation,
-                ),
-            ).execute(
-                workflow,
-                ExperimentState(
-                    run_id=run_id, inputs={"registry_bundle_ref": bundle}, params={"seed": 7}
-                ),
-            )
+                )
+                WorkflowExecutor(ctx, registry, checkpoint_hook=checkpoint_hook).execute(
+                    workflow, initial_state
+                )
         finally:
             lock.release()
     elif stage == 1:
@@ -377,12 +440,30 @@ def _double_resume_worker(
             return result
 
         CASCheckpointHook.on_node_complete_async = stop_after_second  # type: ignore[method-assign]
+        resume_budget_kwargs = (
+            {"require_reconciled_attempts": reconcile_budget is not False}
+            if resource_kwargs
+            else {}
+        )
         resume_from_checkpoint(
-            store, run_id, workflow=workflow, registry=registry, **resource_kwargs
+            store,
+            run_id,
+            workflow=workflow,
+            registry=registry,
+            **resume_budget_kwargs,
+            **resource_kwargs,
         )
     elif stage == 2:
+        resume_budget_kwargs = (
+            {"require_reconciled_attempts": True} if resource_kwargs else {}
+        )
         result = resume_from_checkpoint(
-            store, run_id, workflow=workflow, registry=registry, **resource_kwargs
+            store,
+            run_id,
+            workflow=workflow,
+            registry=registry,
+            **resume_budget_kwargs,
+            **resource_kwargs,
         )
         queue.put(
             {
@@ -532,10 +613,14 @@ def test_checkpoint_resume_reattaches_waiting_node_without_replaying_completed_w
     tmp_path: Path,
 ) -> None:
     """The real checkpoint resume keeps a waiting node's ticket across process death."""
+    from polisyos.core import run as core_run
+    from polisyos.core.artifacts import load_core_json_artifact
     from polisyos.core.resources import WorkResourceProfile, inspect_work_request, reserve_work
 
     root = tmp_path / "cas"
     reservation_dir = tmp_path / "resource-registry"
+    store = FileSystemCAS(root)
+    run_trace_path = root / "runs" / "R_res01_two_stops" / "trace.jsonl"
     deadline_ns = time.time_ns() + 300_000_000_000
     profile = WorkResourceProfile(
         owner="test.checkpoint.resume",
@@ -565,10 +650,10 @@ def test_checkpoint_resume_reattaches_waiting_node_without_replaying_completed_w
     children: list[Any] = []
     held = None
 
-    def start(stage: int):
+    def start(stage: int, reconcile_budget: bool | None = None):
         child = process_context.Process(
             target=_double_resume_worker,
-            args=(str(root), stage, result_queue, deadline_ns),
+            args=(str(root), stage, result_queue, deadline_ns, reconcile_budget),
         )
         child.start()
         children.append(child)
@@ -578,17 +663,46 @@ def test_checkpoint_resume_reattaches_waiting_node_without_replaying_completed_w
         end = time.monotonic() + 60
         while time.monotonic() < end:
             if not child.is_alive():
-                raise AssertionError(f"resume process exited early: {child.exitcode}")
+                raise AssertionError(
+                    f"resume process exited early: exitcode={child.exitcode}; "
+                    f"invocations={invocation_trace()}; run_trace_tail={run_trace_tail()}"
+                )
             status = inspect_work_request(request_id=request_id, reservation_dir=reservation_dir)
             if status is not None and predicate(status):
                 return status
             time.sleep(0.05)
-        raise AssertionError("checkpoint resume did not reach the expected resource state")
+        raise AssertionError(
+            "checkpoint resume did not reach the expected resource state; "
+            f"invocations={invocation_trace()}; run_trace_tail={run_trace_tail()}"
+        )
+
+    def invocation_trace() -> list[str]:
+        path = root / "invocations.txt"
+        if not path.exists():
+            return []
+        return path.read_text(encoding="utf-8").splitlines()
+
+    def run_trace_tail() -> list[str]:
+        if not run_trace_path.exists():
+            return []
+        return run_trace_path.read_text(encoding="utf-8").splitlines()[-8:]
 
     try:
         first = start(0)
         first.join(timeout=60)
-        assert first.exitcode == 71
+        assert first.exitcode == 71, (invocation_trace(), run_trace_tail())
+        first_checkpoint = resolve_latest_checkpoint(store, "R_res01_two_stops")
+        assert first_checkpoint is not None, run_trace_tail()
+        first_checkpoint_ref = first_checkpoint[0].checkpoint_ref
+        invocations_after_first_checkpoint = invocation_trace()
+        trace_before_unreconciled_resume = run_trace_path.read_bytes()
+        unreconciled = start(1, reconcile_budget=False)
+        unreconciled.join(timeout=60)
+        assert unreconciled.exitcode == 1, (invocation_trace(), run_trace_tail())
+        assert invocation_trace() == invocations_after_first_checkpoint, run_trace_tail()
+        assert run_trace_path.read_bytes() == trace_before_unreconciled_resume, run_trace_tail()
+        assert inspect_work_request(request_id=request_id, reservation_dir=reservation_dir) is None
+
         held = reserve_work(profile=profile, requested_units=1, reservation_dir=reservation_dir)
         waiter = start(1)
         before = wait_for_status(
@@ -607,10 +721,36 @@ def test_checkpoint_resume_reattaches_waiting_node_without_replaying_completed_w
         assert reattached.sequence == before.sequence
         held.release()
         resumed.join(timeout=60)
-        assert resumed.exitcode == 72
+        assert resumed.exitcode == 72, (invocation_trace(), run_trace_tail())
+        resumed_attempts = core_run.read_runtime_invocation_attempts(
+            store, run_trace_path, run_id="R_res01_two_stops"
+        )
+        step_two_attempt = next(
+            attempt
+            for attempt in resumed_attempts
+            if attempt.basis.node_alias == "step2" and attempt.outcome is not None
+        )
+        step_two_input_state = ExperimentState.model_validate(
+            load_core_json_artifact(store, step_two_attempt.basis.input_state_ref)
+        )
+        assert step_two_input_state.last_checkpoint_ref == first_checkpoint_ref
+        step_two_checkpoint = resolve_latest_checkpoint(store, "R_res01_two_stops")
+        assert step_two_checkpoint is not None, run_trace_tail()
+        step_two_checkpoint_ref = step_two_checkpoint[0].checkpoint_ref
         final = start(2)
         final.join(timeout=60)
-        assert final.exitcode == 0
+        assert final.exitcode == 0, (invocation_trace(), run_trace_tail())
+        final_attempt = next(
+            attempt
+            for attempt in core_run.read_runtime_invocation_attempts(
+                store, run_trace_path, run_id="R_res01_two_stops"
+            )
+            if attempt.basis.node_alias == "final" and attempt.outcome is not None
+        )
+        final_input_state = ExperimentState.model_validate(
+            load_core_json_artifact(store, final_attempt.basis.input_state_ref)
+        )
+        assert final_input_state.last_checkpoint_ref == step_two_checkpoint_ref
         observed = result_queue.get(timeout=5)
         assert observed["status"] == "ok"
         assert observed["state"] == {"seed": 7, "step1": 1, "step2": 2, "final": True}

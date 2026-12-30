@@ -43,7 +43,7 @@ from polisyos.data_forge.domains.catalog.batch.pipeline import (
 )
 from polisyos.data_forge.domains.catalog.batch.source_registry import SourceRegistry, SourceSpec
 from polisyos.data_forge.kernel.embeddings import build_embedding_generation
-from polisyos.data_forge.kernel.pipeline.manifests import write_raw_manifest
+from polisyos.data_forge.kernel.pipeline.manifests import write_raw_manifest, write_stage_manifest
 
 
 def _restore_stat(path: Path, stat_result: os.stat_result) -> None:
@@ -1019,7 +1019,18 @@ def test_core_sources_run_signature_changes_with_registry_content(tmp_path) -> N
     assert config.run_signature != original_signature
 
 
+def _write_benchmark_outputs(config: DatasetBatchConfig) -> None:
+    catalog_pipeline.write_json(config.benchmark_report_path, {"metrics": {}})
+    write_stage_manifest(
+        manifest_path=config.manifests_dir / "benchmark.json",
+        stage="benchmark",
+        status="ok",
+        artifacts=[config.benchmark_report_path],
+    )
+
+
 def test_benchmark_resume_requires_current_core_ingest_receipt(monkeypatch, tmp_path) -> None:
+    _install_non_private_profile_registry(monkeypatch)
     monkeypatch.setattr(
         DatasetBatchConfig,
         "load_registry",
@@ -1030,8 +1041,10 @@ def test_benchmark_resume_requires_current_core_ingest_receipt(monkeypatch, tmp_
         stages=frozenset({"benchmark"}),
         resume=True,
     )
-    config.benchmark_report_path.parent.mkdir(parents=True, exist_ok=True)
-    config.benchmark_report_path.write_text("{}", encoding="utf-8")
+    _write_benchmark_outputs(config)
+    _record_stage_completion(config, "benchmark")
+    assert _should_skip_stage(config, "benchmark")
+
     catalog_pipeline.write_json(
         config.stage_state_path,
         {
@@ -1073,11 +1086,18 @@ def test_benchmark_resume_rejects_bulk_equivalence_manifest_change(monkeypatch, 
         stages=frozenset({"benchmark"}),
         resume=True,
     )
-    config.benchmark_report_path.parent.mkdir(parents=True, exist_ok=True)
-    config.benchmark_report_path.write_text("{}", encoding="utf-8")
+    _write_benchmark_outputs(config)
     manifest = config.manifests_dir / "observations" / "bulk_equivalence" / "fixture.json"
     catalog_pipeline.write_json(manifest, {"source": "fixture", "mismatches": 0})
     _record_stage_completion(config, "benchmark")
+    assert _should_skip_stage(config, "benchmark")
+
+    stage_manifest = config.manifests_dir / "benchmark.json"
+    saved_manifest = stage_manifest.read_bytes()
+    stage_manifest.unlink()
+    assert not _should_skip_stage(config, "benchmark")
+    assert current_content_stage_receipt(config, "benchmark") is None
+    stage_manifest.write_bytes(saved_manifest)
     assert _should_skip_stage(config, "benchmark")
 
     catalog_pipeline.write_json(manifest, {"source": "fixture", "mismatches": 1})
@@ -1107,8 +1127,7 @@ def test_benchmark_resume_rejects_unselected_raw_source_change(monkeypatch, tmp_
         stages=frozenset({"benchmark"}),
         resume=True,
     )
-    config.benchmark_report_path.parent.mkdir(parents=True, exist_ok=True)
-    config.benchmark_report_path.write_text("{}", encoding="utf-8")
+    _write_benchmark_outputs(config)
     payload = config.raw_dir / "blocking_source" / "snapshot" / "payload.jsonl"
     manifest = payload.with_name("manifest.json")
     payload.parent.mkdir(parents=True, exist_ok=True)
@@ -1318,6 +1337,12 @@ def test_publish_receipt_binds_full_registry_bytes_and_selected_source_contract(
     ):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("fixture\n", encoding="utf-8")
+    write_stage_manifest(
+        manifest_path=config.manifests_dir / "publish.json",
+        stage="publish",
+        status="ok",
+        artifacts=[config.publish_manifest_path],
+    )
     _record_stage_completion(config, "publish")
     receipt = current_content_stage_receipt(config, "publish")
     assert receipt is not None

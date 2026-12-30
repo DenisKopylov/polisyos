@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -33,8 +34,10 @@ from polisyos.runtime.quality.generation_source import (
 )
 from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
 from tests._helpers.controlled_candidate_profile import (
+    _bind_synthetic_scope_review_to_expected_frame,
     _configured_procurement_profile,
     _controlled_procurement_recording,
+    _controlled_synthetic_scope_critic_replay_client,
     _current_compiler_problem,
 )
 from tests.unit.runtime.quality.test_cycle_substrate import (
@@ -45,6 +48,74 @@ from tools.quality.validation import check_layer3_gy_design_generation_contract 
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 _RECORDING_ID = "gy_n4_cgf_decisive_capture_1_20260704_092222_049411"
+
+
+def test_synthetic_scope_replay_refuses_historical_and_wrong_frame_binding() -> None:
+    """Only a child-issued critique may bind, and only to the requested frame."""
+    from polisyos.common.serialization import extract_llm_json_object
+    from polisyos.core.canon import content_hash
+
+    recording = next(
+        item
+        for item in n4_contract._load_recordings(REPO_ROOT)
+        if item.get("design_problem_id") == _RECORDING_ID
+    )
+    problem = _current_compiler_problem(recording)
+    source_before = json.dumps(recording, sort_keys=True)
+    with pytest.raises(ValueError, match="synthetic_scope_critic_parent_mismatch"):
+        _controlled_synthetic_scope_critic_replay_client(
+            recording,
+            recording,
+            expected_problem_frame_id=problem.design_problem_id,
+        )
+
+    controlled = _controlled_procurement_recording(
+        recording,
+        outcome_variable=problem.outcome_of_interest.target_variable,
+        new_scope_review=True,
+    )
+    replay_client = _controlled_synthetic_scope_critic_replay_client(
+        recording,
+        controlled,
+        expected_problem_frame_id=problem.design_problem_id,
+    )
+    assert replay_client.critic_call_index == 9
+
+    bundle_text = json.dumps({"bundle_id": "candidate-scope-review"}, indent=2)
+    declared_ir_ref = content_hash(bundle_text)
+
+    def request(frame_id: str) -> str:
+        return (
+            "\nPROBLEM FRAME:\n"
+            + json.dumps({"frame_id": frame_id}, indent=2)
+            + "\nTRINITY BUNDLE TO REVIEW (copy ir_ref exactly: "
+            + declared_ir_ref
+            + "):\n"
+            + bundle_text
+            + "\n\nREVIEW DEPTH: standard\n\nProvide your critique as a JSON object."
+        )
+
+    synthetic_report = {
+        "report_id": "synthetic_population_scope_review",
+        "verdict": "NEEDS_REVISION",
+        "issues": [{"issue_id": "unverified_eligibility"}],
+    }
+    with pytest.raises(ValueError, match="synthetic_scope_critic_wrong_problem_frame"):
+        _bind_synthetic_scope_review_to_expected_frame(
+            synthetic_report,
+            request("wrong-problem-frame"),
+            expected_problem_frame_id=problem.design_problem_id,
+        )
+    bound = extract_llm_json_object(
+        _bind_synthetic_scope_review_to_expected_frame(
+            synthetic_report,
+            request(problem.design_problem_id),
+            expected_problem_frame_id=problem.design_problem_id,
+        )
+    )
+    assert bound["ir_ref"] == declared_ir_ref
+    assert bound["problem_frame_ref"] == problem.design_problem_id
+    assert json.dumps(recording, sort_keys=True) == source_before
 
 
 @pytest.mark.asyncio
@@ -62,6 +133,7 @@ async def test_zero_budget_n6_retains_real_selected_n4_source_without_n5(
     controlled_recording = _controlled_procurement_recording(
         recording,
         outcome_variable=original_problem.outcome_of_interest.target_variable,
+        new_scope_review=True,
     )
     problem = _current_compiler_problem(controlled_recording)
     tenant_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
@@ -121,7 +193,11 @@ async def test_zero_budget_n6_retains_real_selected_n4_source_without_n5(
         model_declaration_ref=offer.model_declaration_ref,
         ncm_ref=offer.ncm_ref,
     )
-    replay_client = n4_contract.RecordedGenerationReplayClient(controlled_recording)
+    replay_client = _controlled_synthetic_scope_critic_replay_client(
+        recording,
+        controlled_recording,
+        expected_problem_frame_id=problem.design_problem_id,
+    )
     n4_port = N4GenerationPort(
         model_id=str(recording["model_id"]),
         llm_client=replay_client,
@@ -170,6 +246,19 @@ async def test_zero_budget_n6_retains_real_selected_n4_source_without_n5(
             if isinstance(response, dict)
         )
         assert len(expected_n4_calls) == len(recorded_responses) == 10
+        assert type(proposal_run).__name__ == "N4CandidateScenarioProposalRun", (
+            type(proposal_run).__name__,
+            tuple(
+                (
+                    item.organ,
+                    item.reason,
+                    item.details,
+                )
+                for item in getattr(
+                    getattr(proposal_run, "result", None), "degraded_artifacts", ()
+                )
+            ),
+        )
         assert (
             tuple((call.call_index, call.role_hint) for call in proposal_run.proposal.llm_calls)
             == expected_n4_calls

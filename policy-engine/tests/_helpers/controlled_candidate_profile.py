@@ -979,6 +979,126 @@ def _source_role_shape_pair(
     return candidates[0]
 
 
+def _bind_synthetic_scope_review_to_expected_frame(
+    report: dict[str, Any],
+    user_message: str,
+    *,
+    expected_problem_frame_id: str,
+) -> str:
+    """Bind one new synthetic scope review to its caller's exact problem frame."""
+    if (
+        report.get("report_id") != _SYNTHETIC_SCOPE_REVIEW_ID
+        or "ir_ref" in report
+        or "problem_frame_ref" in report
+    ):
+        raise ValueError("synthetic_scope_critic_response_not_new_unbound_review")
+    content = _synthetic_scope_review(
+        report,
+        {"messages": [{"role": "user", "content": user_message}]},
+    )
+    bound_report = extract_llm_json_object(content)
+    if bound_report.get("problem_frame_ref") != expected_problem_frame_id:
+        raise ValueError("synthetic_scope_critic_wrong_problem_frame")
+    return content
+
+
+class _ControlledSyntheticScopeCriticReplayClient:
+    """Replay a controlled fixture while binding only its newly authored critic row."""
+
+    def __init__(
+        self,
+        recording: dict[str, Any],
+        controlled: dict[str, Any],
+        *,
+        expected_problem_frame_id: str,
+    ) -> None:
+        n4_contract._validate_recording_fixture(recording)
+        n4_contract._validate_recording_fixture(controlled)
+        if (
+            controlled.get("recording_source")
+            != "synthetic_controlled_overlay_of_recorded_capture"
+            or controlled.get("derived_from_recording_id") != recording.get("recording_id")
+            or controlled.get("derived_from_content_hash")
+            != recording.get("recording_content_hash")
+            or controlled.get("recording_id") == recording.get("recording_id")
+        ):
+            raise ValueError("synthetic_scope_critic_parent_mismatch")
+        if not isinstance(expected_problem_frame_id, str) or not expected_problem_frame_id:
+            raise ValueError("synthetic_scope_critic_expected_problem_frame_missing")
+
+        critic_index, source, selected = _source_role_shape_pair(
+            recording,
+            controlled,
+            role="critic",
+            payload_key="issues",
+            payload_type=list,
+        )
+        if (
+            source is selected
+            or selected.get("derived_from_response_hash") != source.get("raw_response_hash")
+            or selected.get("raw_response_hash") == source.get("raw_response_hash")
+            or selected.get("call_index") != source.get("call_index")
+        ):
+            raise ValueError("synthetic_scope_critic_requires_fresh_overlay")
+        report = extract_llm_json_object(str(selected.get("raw_response") or ""))
+        if (
+            report.get("report_id") != _SYNTHETIC_SCOPE_REVIEW_ID
+            or "ir_ref" in report
+            or "problem_frame_ref" in report
+        ):
+            raise ValueError("synthetic_scope_critic_response_not_new_unbound_review")
+
+        self._critic_call_index = critic_index
+        self._expected_problem_frame_id = expected_problem_frame_id
+        self._replay = n4_contract.RecordedGenerationReplayClient(controlled)
+
+    @property
+    def _cursor(self) -> int:
+        return self._replay._cursor
+
+    @property
+    def critic_call_index(self) -> int:
+        """Return the sole replay position eligible for synthetic rebinding."""
+        return self._critic_call_index
+
+    async def list_model_ids(self, *, timeout: float | None = None) -> list[str]:
+        return await self._replay.list_model_ids(timeout=timeout)
+
+    async def generate(self, **kwargs: Any) -> Any:
+        replay_index = self._replay._cursor
+        response = await self._replay.generate(**kwargs)
+        if replay_index != self._critic_call_index:
+            return response
+        user_message = kwargs.get("user")
+        if not isinstance(user_message, str):
+            raise ValueError("synthetic_scope_critic_current_request_missing")
+        report = extract_llm_json_object(response.content)
+        content = _bind_synthetic_scope_review_to_expected_frame(
+            report,
+            user_message,
+            expected_problem_frame_id=self._expected_problem_frame_id,
+        )
+        if not isinstance(response.raw, dict):
+            raise ValueError("synthetic_scope_critic_raw_response_unavailable")
+        raw = dict(response.raw)
+        raw["content"] = content
+        return replace(response, content=content, raw=raw)
+
+
+def _controlled_synthetic_scope_critic_replay_client(
+    recording: dict[str, Any],
+    controlled: dict[str, Any],
+    *,
+    expected_problem_frame_id: str,
+) -> _ControlledSyntheticScopeCriticReplayClient:
+    """Create the guarded replay client for a validated synthetic child review."""
+    return _ControlledSyntheticScopeCriticReplayClient(
+        recording,
+        controlled,
+        expected_problem_frame_id=expected_problem_frame_id,
+    )
+
+
 def _expected_compiled_profile_selection_ref(
     problem: DesignProblem,
     *,

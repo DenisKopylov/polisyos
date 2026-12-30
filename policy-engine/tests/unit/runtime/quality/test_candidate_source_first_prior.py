@@ -35,6 +35,7 @@ from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetSt
 from tests._helpers.controlled_candidate_profile import (
     _configured_procurement_profile,
     _controlled_procurement_recording,
+    _controlled_synthetic_scope_critic_replay_client,
     _current_compiler_problem,
 )
 from tests.unit.runtime.quality.test_cycle_substrate import (
@@ -91,6 +92,7 @@ async def test_first_n5_prior_requires_real_selected_v3_and_exact_scheduler_defe
     controlled_recording = _controlled_procurement_recording(
         recording,
         outcome_variable=original_problem.outcome_of_interest.target_variable,
+        new_scope_review=True,
     )
     problem = _current_compiler_problem(controlled_recording)
     tenant_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
@@ -162,7 +164,11 @@ async def test_first_n5_prior_requires_real_selected_v3_and_exact_scheduler_defe
     )
     n4_port = N4GenerationPort(
         model_id=str(recording["model_id"]),
-        llm_client=n4_contract.RecordedGenerationReplayClient(controlled_recording),
+        llm_client=_controlled_synthetic_scope_critic_replay_client(
+            recording,
+            controlled_recording,
+            expected_problem_frame_id=problem.design_problem_id,
+        ),
         repo_root=REPO_ROOT,
         cycle_substrate_context=offer.context,
         candidate_simulation_handoff=handoff,
@@ -196,6 +202,15 @@ async def test_first_n5_prior_requires_real_selected_v3_and_exact_scheduler_defe
         controller._begin_source_run(run_id)
         with n4_contract._recorded_runtime_environment(controlled_recording):
             proposal_run = await n4_port(problem, cycle_index=0)
+        assert type(proposal_run).__name__ == "N4CandidateScenarioProposalRun", (
+            type(proposal_run).__name__,
+            tuple(
+                (item.organ, item.reason, item.details)
+                for item in getattr(
+                    getattr(proposal_run, "result", None), "degraded_artifacts", ()
+                )
+            ),
+        )
         # This recorded gateway capture includes three drafter-multipass calls
         # and five formalizer calls, including their recorded retry errors.
         expected_call_trace = (

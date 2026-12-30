@@ -345,13 +345,13 @@ class RegisteredSQLStateVectorGraphInput(_CompiledGraphInput):
         derived_tenant_context: ArtifactTenantContextInfo | None,
     ) -> ExecuteRequest:
         """Derive the exact keyed state-vector manifest from a live SQL selection."""
-        from polisyos.core.contracts.entity_axis import SelectedEntityAxis
-        from polisyos.core.contracts.model_input_requirements import (
+        from polisyos.core.contracts import (
+            ResolvedSQLStateVectorInput,
+            SelectedEntityAxis,
             load_program_graph_input_interface,
         )
-        from polisyos.core.contracts.semantic_input_binding import ResolvedSQLStateVectorInput
         from polisyos.core.registry import load_registry_bundle_content
-        from polisyos.ir.kernel.slots import SlotScope, SlotValueType
+        from polisyos.ir.kernel import SlotScope, SlotValueType
 
         graph_ref, graph, registry_ref = self._open_compiled(
             store, request, derived_tenant_context=derived_tenant_context

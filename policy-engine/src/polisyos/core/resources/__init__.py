@@ -1,5 +1,6 @@
 """Shared work reservations, exact counts and bounded subset selection."""
 
+from polisyos.core.contracts.resource_policy import ModelStateResourceLimits, ResolvedLimit
 from polisyos.core.resources.counts import decode_exact_count, encode_exact_count
 from polisyos.core.resources.reservation import (
     ReservedOutputFile,
@@ -16,7 +17,9 @@ from polisyos.core.resources.reservation import (
 from polisyos.core.resources.subset_counts import subset_count, subset_positions
 
 __all__ = [
+    "ModelStateResourceLimits",
     "ReservedOutputFile",
+    "ResolvedLimit",
     "ResourceReservationError",
     "WorkRequestStatus",
     "WorkReservation",

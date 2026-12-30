@@ -61,6 +61,11 @@ selected manifest. Both SQL profiles require the same snapshot, one step and
   alignment. Matching the snapshot to the declared axis does not establish
   population coverage.
 
+Cross-package readers use `polisyos.foundry.data_plane` to call
+`align_registered_sql_state_vector_rows_to_axis` and inspect the returned
+`AlignedRegisteredSQLStateVectors`. They call
+`verify_registered_sql_state_vector_axis` to reconcile the selected axis.
+
 Neither path establishes current permission, external source rights or
 publication authority. Existing bindings retain their schema and bytes.
 Separate profiles 1.4 and 1.5 carry method inputs and step-qualified inputs.

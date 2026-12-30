@@ -56,8 +56,8 @@ from polisyos.core.contracts import (
     resolve_model_state_resource_limits,
 )
 from polisyos.core.contracts.foundry import StateSnapshot, StateSnapshotRef
-from polisyos.core.contracts.resource_policy import ModelStateResourceLimits
 from polisyos.core.contracts.value_outer_set import ValueOuterSet
+from polisyos.core.resources import ModelStateResourceLimits
 from polisyos.foundry.contracts.state import GlobalState
 from polisyos.foundry.execute._internal.models import artifact_input_ref, load_model
 from polisyos.foundry.methods.artifacts._path_io import ArtifactPath, PathInput, path_text
@@ -1558,7 +1558,7 @@ class StateSnapshotValueLeaf:
         return hashlib.sha256(self.value_bytes).hexdigest()
 
 
-def state_snapshot_value_projection(state: GlobalState) -> tuple[StateSnapshotValueLeaf, ...]:
+def state_snapshot_value_projection(state: object) -> tuple[StateSnapshotValueLeaf, ...]:
     """Project every state-codec leaf's path, dtype, shape and exact value bytes.
 
     The codec's own complete flattener supplies the denominator; no slot list or

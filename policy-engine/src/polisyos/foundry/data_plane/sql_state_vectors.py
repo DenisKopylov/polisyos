@@ -8,12 +8,11 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from polisyos.core.artifacts.manifest import ArtifactRef
-from polisyos.core.contracts.entity_axis import SelectedEntityAxis
+from polisyos.core.artifacts import ArtifactRef
+from polisyos.core.contracts import SelectedEntityAxis
 
 if TYPE_CHECKING:
-    from polisyos.core.contracts.foundry import FoundryInputBindingRule
-    from polisyos.core.contracts.model_input_requirements import ModelInputPort
+    from polisyos.core.contracts import FoundryInputBindingRule, ModelInputPort
 
 _INT32_MIN = -(2**31)
 _INT32_MAX = 2**31 - 1

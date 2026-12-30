@@ -37,6 +37,11 @@ from .bindings import (
     verify_registered_derived_graph_input,
 )
 from .method_output_values import read_selected_method_output_value
+from .sql_state_vectors import (
+    AlignedRegisteredSQLStateVectors,
+    align_registered_sql_state_vector_rows_to_axis,
+    verify_registered_sql_state_vector_axis,
+)
 
 __all__ = [
     "HTE_PHYSICAL_SOURCE_BINDING_KIND",
@@ -45,6 +50,7 @@ __all__ = [
     "HTEInputPreparationRefusal",
     "HTEPhysicalArraySlotBinding",
     "HTEPhysicalSourceMaterializationBinding",
+    "AlignedRegisteredSQLStateVectors",
     "InputBindingValuesPreparation",
     "InputBindingsBuildResult",
     "InputBindingsPreparation",
@@ -53,6 +59,7 @@ __all__ = [
     "SelectedMethodInputFacts",
     "SelectedMethodInputResolution",
     "UkraineFoundryIntakeResult",
+    "align_registered_sql_state_vector_rows_to_axis",
     "build_input_bindings",
     "extract_feedback_diagnostics",
     "extract_feedback_state",
@@ -72,6 +79,7 @@ __all__ = [
     "replay_selected_method_input_facts",
     "resolve_bound_state_snapshot_ref",
     "verify_registered_derived_graph_input",
+    "verify_registered_sql_state_vector_axis",
     "selected_tensor_value_sha256",
 ]
 

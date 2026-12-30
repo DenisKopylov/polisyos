@@ -3270,7 +3270,7 @@ def _prepare_registered_sql_state_vector_bindings(
     effective_step: int | None,
 ) -> InputBindingsPreparation:
     """Recompute key-aligned SQL vectors against selected model obligations."""
-    from polisyos.core.contracts.entity_axis import SelectedEntityAxis
+    from polisyos.core.contracts import SelectedEntityAxis
     from polisyos.foundry.data_plane.sql_state_vectors import (
         align_registered_sql_state_vector_rows,
         verify_registered_sql_state_vector_axis,
@@ -4501,7 +4501,7 @@ if TYPE_CHECKING:
         TransformFamilyRegistry,
         _CertifiedDerivationReader,
     )
-    from polisyos.core.registry.loader import RegistryBundleContent
+    from polisyos.core.registry import RegistryBundleContent
 
 
 @dataclass(frozen=True)

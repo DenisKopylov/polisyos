@@ -399,7 +399,7 @@ def recompute_single_actuation_rows(
     from polisyos.core.registry import load_registry_bundle_payload
     from polisyos.foundry.execute._internal.ops import evaluate_selector
     from polisyos.foundry.execute._internal.snapshots import load_state_snapshot
-    from polisyos.ir.governance.selector_expr import SelectorExpr
+    from polisyos.ir.governance import SelectorExpr
     from polisyos.ir.kernel import SelectorFieldRegistry, SlotScope
 
     if type(basis) is not FoundryExecutionInputBasis:

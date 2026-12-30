@@ -46,8 +46,8 @@ from polisyos.runtime.http.resilience import _require_runtime_ambient_ownership
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts.protocol import ArtifactStore
+    from polisyos.core.contracts import ResolvedInputBindingManifest
     from polisyos.core.contracts.foundry import FoundryExecutionInputBasis
-    from polisyos.core.contracts.semantic_input_binding import ResolvedInputBindingManifest
     from polisyos.runtime.http.services.control import ControlPlaneService
     from polisyos.runtime.http.services.run_index import IndexedRunRecord
     from polisyos.scientist.nodes.builtins.decide.policy_runtime_method_metrics import (
@@ -435,7 +435,7 @@ def _reconcile_selected_sql_inputs(
         raise ValueError("registered_sql_replay_state_mismatch")
     _require_bound_blob(store, state_ref=state.state_ref, expected=encoded, budget=budget)
     if bindings.schema_version == "1.3" and bindings.resolved_binding_manifest_ref is not None:
-        from polisyos.core.contracts.semantic_input_binding import ResolvedInputBindingManifest
+        from polisyos.core.contracts import ResolvedInputBindingManifest
 
         _, resolved, _, _ = reader.read_typed_model(
             ResolvedInputBindingManifest, bindings.resolved_binding_manifest_ref
@@ -501,14 +501,16 @@ def _reconcile_selected_sql_state_vectors(
 
     import numpy as np
 
-    from polisyos.core.contracts.entity_axis import SelectedEntityAxis
-    from polisyos.core.contracts.model_input_requirements import load_model_input_obligation_set
-    from polisyos.core.contracts.semantic_input_binding import ResolvedInputBindingManifest
-    from polisyos.foundry.data_plane.bindings import require_resolved_input_binding_manifest_edge
-    from polisyos.foundry.data_plane.sql_state_vectors import (
+    from polisyos.core.contracts import (
+        ResolvedInputBindingManifest,
+        SelectedEntityAxis,
+        load_model_input_obligation_set,
+    )
+    from polisyos.foundry.data_plane import (
         align_registered_sql_state_vector_rows_to_axis,
         verify_registered_sql_state_vector_axis,
     )
+    from polisyos.foundry.data_plane.bindings import require_resolved_input_binding_manifest_edge
     from polisyos.ir.kernel.slots import SlotScope, SlotValueType
 
     if (
@@ -1049,7 +1051,7 @@ def _selected_sql_state_vector_profile(
     budget: _ProjectionReadBudget,
 ) -> bool:
     """Select the v5 keyed-vector consumer from actual persisted lineage."""
-    from polisyos.core.contracts.semantic_input_binding import ResolvedInputBindingManifest
+    from polisyos.core.contracts import ResolvedInputBindingManifest
     from polisyos.foundry.data_plane.bindings import require_resolved_input_binding_manifest_edge
     from polisyos.foundry.execute import admit_execution_source_bounded
     from polisyos.scientist.nodes.builtins.decide.policy_runtime_method_metrics import (

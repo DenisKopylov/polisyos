@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from itertools import pairwise
-from typing import TYPE_CHECKING, Annotated, ClassVar, Literal, cast
+from typing import TYPE_CHECKING, Annotated, ClassVar, Literal
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -61,7 +61,6 @@ from polisyos.runtime.quality.design_axes.coupling_composition import (
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts import FileSystemCAS, InputRef
-    from polisyos.foundry.contracts.state import GlobalState
     from polisyos.foundry.execute import ExecutionSourceAdmission
 
 _RULE = "policyos.layer2.s5.native_step_composition.v1"
@@ -299,7 +298,7 @@ class _SingleActuationObserver(_InvocationObserver):
                     plan_index,
                     node_id,
                     selected_rows,
-                    state_snapshot_value_projection(cast("GlobalState", state)),
+                    state_snapshot_value_projection(state),
                 )
             )
         super().mechanism_started(

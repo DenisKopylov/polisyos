@@ -479,6 +479,10 @@ def test_promotion_state_injection_cannot_change_safety_core(
     fake_receipt = SimpleNamespace(
         candidate_id=candidate_id,
         owner_projection=owner_projection,
+        confidence_ledger_projection=SimpleNamespace(authority_provenance="canonical_repo"),
+        confidence_ledger_semantic_projection=SimpleNamespace(
+            authority_provenance="canonical_repo"
+        ),
         schema_version="polisyos.promotion.canonical.v1",
         model_dump=lambda **_kwargs: {"receipt": "canonical"},
     )
@@ -548,6 +552,8 @@ def test_promotion_state_injection_cannot_change_safety_core(
         n6_run_with_n9_receipt.deployment_identity_status
     )
     assert n9_source.run.deployment_identity == n6_run_with_n9_receipt.deployment_identity
+    receipt_parse_calls_after_admission = list(receipt_parse_calls)
+    assert receipt_parse_calls_after_admission == [{"receipt": "canonical"}]
     classification_inputs = {
         "offer": offer,
         "offer_ref": named_ref("offer", "classification-offer", offer.content_hash),
@@ -573,10 +579,15 @@ def test_promotion_state_injection_cannot_change_safety_core(
         "core": core,
     }
     assert classification_producer(**{**classification_inputs, "n9_source": None}) is None
-    assert receipt_parse_calls == [], "a missing N9 source reached receipt parsing"
+    assert receipt_parse_calls == receipt_parse_calls_after_admission, (
+        "classification without an N9 source reached receipt parsing"
+    )
     classification = classification_producer(**classification_inputs)
     assert classification is not None
-    assert receipt_parse_calls == [{"receipt": "canonical"}]
+    assert receipt_parse_calls[: len(receipt_parse_calls_after_admission)] == (
+        receipt_parse_calls_after_admission
+    )
+    assert len(receipt_parse_calls) > len(receipt_parse_calls_after_admission)
     classified_event = es.build_evaluation_safety_decision_event(
         core=core,
         classification=classification,

@@ -50,6 +50,8 @@ def diagnostic_service(tmp_path: Path):
     service._tracer = None
     service._metrics = None
     service._worker = None
+    # This focused fixture bypasses __init__; mirror the optional default used by enqueue.
+    service._organization_authority = None
     try:
         yield service, database
     finally:

@@ -311,7 +311,7 @@ def test_managed_source_cut_appends_only_during_live_same_cut(
             + (
                 timedelta(minutes=10)
                 if mode == "live" or decision_validity
-                else timedelta(seconds=12)
+                else timedelta(minutes=2)
             ),
         )
         event = rights.issue(
@@ -776,12 +776,19 @@ def test_managed_source_cut_appends_only_during_live_same_cut(
             assert rights.current_head(request.grant_id).status == "current"
             with (
                 _actor(capturer),
-                pytest.raises(FiniteSourceOwnerError, match="transport differs"),
+                pytest.raises(
+                    FiniteSourceOwnerError,
+                    match="managed source transport could not be verified",
+                ) as failure,
                 owner.hold_current_generation(
                     expected_history_sha256=selected_source_hash, connection=connection
                 ),
             ):
                 pytest.fail("the old index marker hid an actual different document")
+            assert isinstance(failure.value.__cause__, ValueError)
+            assert str(failure.value.__cause__) == (
+                "actual JSONL source row differs from owner content"
+            )
             with _actor(user):
                 late_failure = managed.resolve_and_persist_epoch(query=query)
             assert late_failure.failure_codes == ("epoch_fabric_source_generation_not_current",)

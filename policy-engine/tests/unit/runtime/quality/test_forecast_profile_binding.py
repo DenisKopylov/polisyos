@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace as dataclass_replace
+from typing import Any
 
 import pytest
 
@@ -546,6 +548,7 @@ async def _stock_annual_gdp_candidate(store, tmp_path, monkeypatch, port):
         _build_configured_procurement_profile,
         _controlled_procurement_recording,
         _current_compiler_problem,
+        _synthetic_scope_review,
     )
     from tests.unit.runtime.quality.test_cycle_substrate import (
         _authenticated_tenant_scope,
@@ -645,9 +648,44 @@ async def _stock_annual_gdp_candidate(store, tmp_path, monkeypatch, port):
             model_declaration_ref=offer.model_declaration_ref,
             ncm_ref=offer.ncm_ref,
         )
+
+        class BoundCriticReplayClient:
+            """Bind only the synthetic critic response to the current N4 request."""
+
+            def __init__(self, source_recording: dict[str, Any]) -> None:
+                self._replay = n4_contract.RecordedGenerationReplayClient(source_recording)
+
+            @property
+            def _cursor(self) -> int:
+                return self._replay._cursor
+
+            async def list_model_ids(self, *, timeout: float | None = None) -> list[str]:
+                return await self._replay.list_model_ids(timeout=timeout)
+
+            async def generate(self, **kwargs: Any) -> Any:
+                response = await self._replay.generate(**kwargs)
+                user_message = kwargs.get("user")
+                if not isinstance(user_message, str):
+                    return response
+                report = json.loads(response.content)
+                if (
+                    report.get("report_id") != "synthetic_population_scope_review"
+                    or "ir_ref" in report
+                    or "problem_frame_ref" in report
+                ):
+                    return response
+                content = _synthetic_scope_review(
+                    report,
+                    {"messages": [{"role": "user", "content": user_message}]},
+                )
+                raw = dict(response.raw) if isinstance(response.raw, dict) else {}
+                raw["content"] = content
+                return dataclass_replace(response, content=content, raw=raw)
+
+        replay_client = BoundCriticReplayClient(controlled)
         n4 = N4GenerationPort(
             model_id=recording["model_id"],
-            llm_client=n4_contract.RecordedGenerationReplayClient(controlled),
+            llm_client=replay_client,
             repo_root=repo_root,
             cycle_substrate_context=offer.context,
             candidate_simulation_handoff=handoff,
@@ -666,6 +704,14 @@ async def _stock_annual_gdp_candidate(store, tmp_path, monkeypatch, port):
             controller._begin_source_run(run_id)
         with n4_contract._recorded_runtime_environment(controlled):
             proposal = await n4(problem, cycle_index=0)
+        assert type(proposal).__name__ == "N4CandidateScenarioProposalRun", (
+            type(proposal).__name__,
+            getattr(getattr(proposal, "result", None), "status", None),
+            tuple(
+                (artifact.organ, artifact.reason)
+                for artifact in getattr(getattr(proposal, "result", None), "degraded_artifacts", ())
+            ),
+        )
         generated = controller._candidate_scenario_proposal_result(
             proposal,
             problem=problem,

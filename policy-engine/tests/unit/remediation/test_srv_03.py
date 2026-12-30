@@ -38,11 +38,11 @@ from polisyos.scientist.methods.search.contracts import (
 from polisyos.scientist.methods.search.controller import SearchConfig, SearchController
 from polisyos.scientist.methods.search.lifecycle import _SearchLifecycleOwner
 from polisyos.scientist.methods.search.objective import (
-    BudgetDeficitObjective,
     CompositeObjective,
     ObjectiveScoreStatus,
     ObjectiveValue,
     OptimizationDirection,
+    RawMetricObjective,
 )
 from polisyos.scientist.methods.search.sentinels import (
     SentinelCandidate,
@@ -128,8 +128,8 @@ def test_current_controller_trace_preserves_warm_sentinel_empty_error_resume(
         candidate_id = str(candidate["candidate_id"])
         evaluated.append(candidate_id)
         simulation_results = {
-            "budget_deficit": candidate["cost"],
-            "metric_units": {"budget_deficit": "EUR"},
+            "candidate_cost_eur": candidate["cost"],
+            "metric_units": {"candidate_cost_eur": "EUR"},
         }
         if candidate_id == "evaluator-error":
             return {
@@ -144,7 +144,15 @@ def test_current_controller_trace_preserves_warm_sentinel_empty_error_resume(
     controller = owner_type(
         config=SearchConfig(
             stopping=MaxIterations(2),
-            objective=CompositeObjective([BudgetDeficitObjective(expected_unit="EUR")]),
+            objective=CompositeObjective(
+                [
+                    RawMetricObjective(
+                        "candidate_cost_eur",
+                        direction=OptimizationDirection.MINIMIZE,
+                        expected_unit="EUR",
+                    )
+                ]
+            ),
             batch_size=2,
             initial_evaluations=[
                 {
@@ -217,8 +225,8 @@ def test_lifecycle_owner_propagates_evaluator_exception_with_failed_partial(
             raise error
         return {
             "simulation_results": {
-                "budget_deficit": candidate["cost"],
-                "metric_units": {"budget_deficit": "EUR"},
+                "candidate_cost_eur": candidate["cost"],
+                "metric_units": {"candidate_cost_eur": "EUR"},
             },
             "feedback": {"verdict": "APPROVE"} if candidate["cost"] == 2.0 else None,
         }
@@ -226,7 +234,15 @@ def test_lifecycle_owner_propagates_evaluator_exception_with_failed_partial(
     owner = _SearchLifecycleOwner(
         config=SearchConfig(
             stopping=_BudgetCriterion(max_cost_usd=1.0),
-            objective=CompositeObjective([BudgetDeficitObjective(expected_unit="EUR")]),
+            objective=CompositeObjective(
+                [
+                    RawMetricObjective(
+                        "candidate_cost_eur",
+                        direction=OptimizationDirection.MINIMIZE,
+                        expected_unit="EUR",
+                    )
+                ]
+            ),
         ),
         candidate_generator=_OneCandidate(),
         stage_a_evaluator=lambda candidate, context: (0.0, True),

@@ -30,29 +30,60 @@ from polisyos.scientist.methods.search.frontier import materialize_candidate_pro
 from polisyos.scientist.methods.search.objective import (
     BudgetDeficitObjective,
     CompositeObjective,
+    ObjectiveScoreStatus,
     ObjectiveValue,
+    OptimizationDirection,
+    RawMetricObjective,
 )
 from polisyos.scientist.methods.search.pareto_registry import ParetoRegistry
 from polisyos.scientist.methods.search.stopping import MaxIterations
 from polisyos.scientist.policy_design.objectives import PolicyEvaluationVector
 
 
-def _budget_deficit_source(value: float) -> dict[str, Any]:
+def _candidate_cost_source(value: float) -> dict[str, Any]:
     return {
-        "budget_deficit": value,
-        "metric_units": {"budget_deficit": "EUR"},
+        "candidate_cost_eur": value,
+        "metric_units": {"candidate_cost_eur": "EUR"},
     }
 
 
-def _budget_deficit_evaluation(value: float, *, policy_evaluation: Any = None) -> EvaluationBundle:
+def _candidate_cost_evaluation(value: float, *, policy_evaluation: Any = None) -> EvaluationBundle:
     typed_fields = {}
     if policy_evaluation is not None:
         typed_fields["policy_evaluation"] = policy_evaluation
     return EvaluationBundle(
         objective_value=value,
         is_promising=True,
-        stage_b_result={"simulation_results": _budget_deficit_source(value)},
+        stage_b_result={"simulation_results": _candidate_cost_source(value)},
         **typed_fields,
+    )
+
+
+def _candidate_cost_objective() -> CompositeObjective:
+    return CompositeObjective(
+        [
+            RawMetricObjective(
+                "candidate_cost_eur",
+                direction=OptimizationDirection.MINIMIZE,
+                expected_unit="EUR",
+            )
+        ]
+    )
+
+
+def test_unbound_budget_deficit_alias_remains_not_established() -> None:
+    """A generic lifecycle cost fixture cannot stand in for a period-flow fiscal source."""
+    assessed = BudgetDeficitObjective(expected_unit="EUR").evaluate(
+        {
+            "budget_deficit": 2.0,
+            "metric_units": {"budget_deficit": "EUR"},
+        }
+    )
+
+    assert assessed.score_status is ObjectiveScoreStatus.NOT_ESTABLISHED
+    assert assessed.score_assessment is not None
+    assert assessed.score_assessment.limitation == (
+        "budget_deficit_period_flow_source_not_established"
     )
 
 
@@ -82,14 +113,14 @@ def _build_adapter(
     controller = SearchController(
         config=SearchConfig(
             stopping=MaxIterations(max_iterations),
-            objective=CompositeObjective([BudgetDeficitObjective(expected_unit="EUR")]),
+            objective=_candidate_cost_objective(),
             enable_stage_a=enable_stage_a,
             pareto_registry=pareto_registry,
         ),
         candidate_generator=generator,
         stage_a_evaluator=lambda candidate, context: (0.0, True),
         stage_b_evaluator=lambda candidate, context: {
-            "simulation_results": _budget_deficit_source(float(candidate.get("x", 1.0))),
+            "simulation_results": _candidate_cost_source(float(candidate.get("x", 1.0))),
             "feedback": {"verdict": "APPROVE"},
         },
     )
@@ -238,7 +269,7 @@ def test_ask_tell_uses_owner_transition_and_resumes_frontier() -> None:
     assert isinstance(first[0], CandidateProposal)
     first_result = adapter.tell(
         first[0].candidate_id,
-        _budget_deficit_evaluation(2.0),
+        _candidate_cost_evaluation(2.0),
     )
 
     assert first_result.history_length == 1
@@ -249,7 +280,7 @@ def test_ask_tell_uses_owner_transition_and_resumes_frontier() -> None:
     second = adapter.ask(goal=None, search_space=None, context={})
     second_result = adapter.tell(
         second[0].candidate_id,
-        _budget_deficit_evaluation(1.0),
+        _candidate_cost_evaluation(1.0),
     )
 
     assert second_result.history_length == 2
@@ -274,7 +305,7 @@ def test_explicit_ask_goal_and_space_reach_the_traced_producer_and_selected_reco
     client = PromptClient()
     controller = SearchController(
         SearchConfig(
-            MaxIterations(4), CompositeObjective([BudgetDeficitObjective(expected_unit="EUR")])
+            MaxIterations(4), _candidate_cost_objective()
         ),
         candidate_generator=TracedLLMCandidateGenerator(
             client=client,  # type: ignore[arg-type]
@@ -304,7 +335,7 @@ def test_explicit_ask_goal_and_space_reach_the_traced_producer_and_selected_reco
     first.service_request.goal["choose"] = "outside"
     first_goal["choose"] = "outside"
     first_space["x"]["minimum"] = 99
-    first_result = adapter.tell(first.candidate_id, _budget_deficit_evaluation(2))
+    first_result = adapter.tell(first.candidate_id, _candidate_cost_evaluation(2))
     assert first_result.best_candidate == {"x": 2}
     first_record = controller._history[-1].candidate_proposal
     assert first_record is not None and first_record.service_request is not None
@@ -320,7 +351,7 @@ def test_explicit_ask_goal_and_space_reach_the_traced_producer_and_selected_reco
 
     second = adapter.ask(second_goal, second_space, context)[0]
     assert materialize_candidate_proposal(second) == {"x": 9}
-    second_result = adapter.tell(second.candidate_id, _budget_deficit_evaluation(9))
+    second_result = adapter.tell(second.candidate_id, _candidate_cost_evaluation(9))
     assert second_result.history_length == 2 and second_result.best_candidate == {"x": 2}
     assert client.contexts[0]["goal"] == {"choose": "minimum"}
     assert client.contexts[0]["search_space"] == {"x": {"minimum": 2, "maximum": 3}}
@@ -407,7 +438,7 @@ def test_split_search_reserves_only_remaining_evaluation_capacity() -> None:
     assert blocked.stopping_reason == "search_evaluation_capacity_reserved"
     assert blocked.telemetry["work_attempts"]["evaluation"]["started"] == 0
 
-    result = adapter.tell(candidate.candidate_id, _budget_deficit_evaluation(1))
+    result = adapter.tell(candidate.candidate_id, _candidate_cost_evaluation(1))
     assert result.history_length == 1 and result.best_candidate == candidate.payload
     assert adapter.ask(None, None, {}) == [] and source.calls == 1
     completed = adapter.snapshot()
@@ -455,7 +486,7 @@ def test_malformed_typed_feedback_cannot_fall_back_to_scalar_best() -> None:
 
     result = adapter.tell(
         proposal.candidate_id,
-        _budget_deficit_evaluation(100.0, policy_evaluation={"unexpected": "typed payload"}),
+        _candidate_cost_evaluation(100.0, policy_evaluation={"unexpected": "typed payload"}),
     )
 
     assert result.best_candidate is None
@@ -472,7 +503,7 @@ def test_conflicting_policy_vector_transport_leaves_proposal_pending() -> None:
         objective_value=1.0,
         is_promising=True,
         stage_b_result={
-            "simulation_results": _budget_deficit_source(1.0),
+            "simulation_results": _candidate_cost_source(1.0),
             "policy_evaluation": vector,
         },
         policy_evaluation=None,
@@ -484,7 +515,7 @@ def test_conflicting_policy_vector_transport_leaves_proposal_pending() -> None:
     observation = adapter.snapshot()
     assert observation.history == []
     assert observation.telemetry["pending_evaluations"] == 1
-    recovered = adapter.tell(proposal.candidate_id, _budget_deficit_evaluation(1.0))
+    recovered = adapter.tell(proposal.candidate_id, _candidate_cost_evaluation(1.0))
     assert recovered.best_candidate == proposal.payload
     assert recovered.best_objective == 1.0
     assert adapter.snapshot().telemetry["pending_evaluations"] == 0
@@ -501,7 +532,7 @@ def test_equivalent_policy_vector_carriers_preserve_the_stage_result() -> None:
             objective_value=1.0,
             is_promising=True,
             stage_b_result={
-                "simulation_results": _budget_deficit_source(1.0),
+                "simulation_results": _candidate_cost_source(1.0),
                 "policy_evaluation": wire,
             },
             policy_evaluation=vector,
@@ -606,12 +637,12 @@ def test_same_candidate_overlapping_tell_is_refused_before_owner_update(
 ) -> None:
     adapter, _ = _build_adapter()
     candidate = adapter.ask(goal=None, search_space=None, context={})[0]
-    evaluation = _budget_deficit_evaluation(2.0)
+    evaluation = _candidate_cost_evaluation(2.0)
     entered = Event()
     release = Event()
-    evaluate = BudgetDeficitObjective.evaluate
+    evaluate = RawMetricObjective.evaluate
 
-    def pause_first(self: BudgetDeficitObjective, results: dict[str, Any]) -> ObjectiveValue:
+    def pause_first(self: RawMetricObjective, results: dict[str, Any]) -> ObjectiveValue:
         if not entered.is_set():
             lock = adapter.controller._lifecycle_owner._run_lock
             assert lock.acquire(blocking=False)
@@ -620,7 +651,7 @@ def test_same_candidate_overlapping_tell_is_refused_before_owner_update(
             assert release.wait(5)
         return evaluate(self, results)
 
-    monkeypatch.setattr(BudgetDeficitObjective, "evaluate", pause_first)
+    monkeypatch.setattr(RawMetricObjective, "evaluate", pause_first)
     with ThreadPoolExecutor(max_workers=1) as executor:
         first = executor.submit(adapter.tell, candidate.candidate_id, evaluation)
         try:
@@ -645,11 +676,11 @@ def test_reentrant_tell_from_objective_is_refused_before_mutation(
 ) -> None:
     adapter, _ = _build_adapter()
     candidate = adapter.ask(goal=None, search_space=None, context={})[0]
-    evaluation = _budget_deficit_evaluation(2.0)
-    evaluate = BudgetDeficitObjective.evaluate
+    evaluation = _candidate_cost_evaluation(2.0)
+    evaluate = RawMetricObjective.evaluate
     attempted = False
 
-    def reenter_once(self: BudgetDeficitObjective, results: dict[str, Any]) -> ObjectiveValue:
+    def reenter_once(self: RawMetricObjective, results: dict[str, Any]) -> ObjectiveValue:
         nonlocal attempted
         if not attempted:
             attempted = True
@@ -658,7 +689,7 @@ def test_reentrant_tell_from_objective_is_refused_before_mutation(
             assert adapter.owner._run_state.history == []
         return evaluate(self, results)
 
-    monkeypatch.setattr(BudgetDeficitObjective, "evaluate", reenter_once)
+    monkeypatch.setattr(RawMetricObjective, "evaluate", reenter_once)
 
     accepted = adapter.tell(candidate.candidate_id, evaluation)
     assert attempted
@@ -670,7 +701,7 @@ def test_precommit_failure_can_retry_after_later_candidate_completes() -> None:
     adapter, _ = _build_adapter()
     first = adapter.ask(goal=None, search_space=None, context={})[0]
     second = adapter.ask(goal=None, search_space=None, context={})[0]
-    evaluation = _budget_deficit_evaluation(2.0)
+    evaluation = _candidate_cost_evaluation(2.0)
 
     with pytest.raises(TypeError, match="simulation_results must be a mapping"):
         adapter.tell(
@@ -723,9 +754,9 @@ def test_same_adapter_rolls_over_generated_ids_without_changing_subject(
     assert new.payload == old.payload == {"x": 1.0}
     assert new.service_iteration == old.service_iteration == 0
     with pytest.raises(ValueError, match="stale search generation"):
-        adapter.tell(old.candidate_id, _budget_deficit_evaluation(1.0))
+        adapter.tell(old.candidate_id, _candidate_cost_evaluation(1.0))
 
-    accepted = adapter.tell(new.candidate_id, _budget_deficit_evaluation(1.0))
+    accepted = adapter.tell(new.candidate_id, _candidate_cost_evaluation(1.0))
     assert accepted.registry_update["search_id"] == result.search_id
     assert accepted.history_length == 2
     assert accepted.best_candidate == new.payload
@@ -740,7 +771,7 @@ def test_failed_prepublication_resolution_leaves_service_evaluation_retryable(
     adapter, _ = _build_adapter(pareto_registry=registry)
     owner = adapter.controller._lifecycle_owner
     proposal = adapter.ask(goal=None, search_space=None, context={})[0]
-    evaluation = _budget_deficit_evaluation(
+    evaluation = _candidate_cost_evaluation(
         2.0, policy_evaluation=PolicyEvaluationVector(candidate_id=proposal.candidate_id)
     )
 
@@ -772,7 +803,7 @@ def test_partial_registry_publication_cannot_replay_the_claim(
     adapter, _ = _build_adapter(pareto_registry=registry)
     owner = adapter.controller._lifecycle_owner
     proposal = adapter.ask(goal=None, search_space=None, context={})[0]
-    evaluation = _budget_deficit_evaluation(
+    evaluation = _candidate_cost_evaluation(
         2.0, policy_evaluation=PolicyEvaluationVector(candidate_id=proposal.candidate_id)
     )
     publish_attempts: list[str] = []
@@ -808,7 +839,7 @@ def test_reply_failure_after_commit_cannot_replay_the_evaluation(
     adapter, _ = _build_adapter()
     owner = adapter.controller._lifecycle_owner
     proposal = adapter.ask(goal=None, search_space=None, context={})[0]
-    evaluation = _budget_deficit_evaluation(2.0)
+    evaluation = _candidate_cost_evaluation(2.0)
 
     def fail_reply() -> None:
         raise RuntimeError("reply snapshot unavailable")

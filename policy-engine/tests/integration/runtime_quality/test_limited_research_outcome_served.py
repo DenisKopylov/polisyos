@@ -76,6 +76,8 @@ async def test_served_limited_research_stop_and_fresh_history(
     controlled_candidate_gateway: ControlledCandidateGateway,  # noqa: F811
 ) -> None:
     """Reopen one completed research result and reject its altered history."""
+    from contextlib import nullcontext
+
     from fastapi.testclient import TestClient
 
     from polisyos.core.artifacts import (
@@ -123,7 +125,15 @@ async def test_served_limited_research_stop_and_fresh_history(
     from tests._helpers.candidate_cycle_source_profile import (
         build_candidate_cycle_substrate_route_inputs,
     )
-    from tests._helpers.control_worker import dispatch_one_control_job
+    from tests._helpers.control_worker import (
+        dispatch_one_control_job,
+        stop_embedded_control_worker,
+    )
+    from tests._helpers.local_nl_fixture import install_local_nl_fixture
+    from tests._helpers.runtime_http import (
+        _build_runtime_api_env_for_fixture_data,
+        close_runtime_api_env,
+    )
     from tests.unit.runtime.http.test_nl_pipeline_materialization import (
         _DeterministicSpanSupportClient,
     )
@@ -188,16 +198,19 @@ async def test_served_limited_research_stop_and_fresh_history(
         item for item in prepared.children if first.atom.content_hash in item.source_atom_refs
     )
     target_baseline, coefficient = _MODEL_AXES[target]
+    rule_operator_kind, rule_target_world_slot, component_rule_spec = (
+        fixture._source_component_rule_spec(prepared.organ_run, child)
+    )
     template = fixture._generic_profile_for_selection(
-        tmp_path=tmp_path,
+        tmp_path=tmp_path / "cyc05-root-limited-research-profile",
         source_root=source.root,
         base_profile=prepared.base_profile,
         base_declaration=prepared.base_declaration,
         profile_id="cyc05-root-limited-research",
         profile_selection_ref=prepared.root_profile.profile_selection_ref,
         profile_selection_kind="problem",
-        target_world_slot=target,
-        operator_kind=first.atom.operator_kind.trinity_kind,
+        target_world_slot=rule_target_world_slot,
+        operator_kind=rule_operator_kind,
         store=prepared.runtime_api_context.store,
         substrate_registry_ref=prepared.root_profile.substrate_registry_ref,
         selected_skg_source=prepared.selected_skg_source,
@@ -208,7 +221,7 @@ async def test_served_limited_research_stop_and_fresh_history(
             "outcome_per_target_unit": coefficient,
             "outcome_noise_stddev": 0.0,
         },
-        component_rule_spec=fixture._source_component_rule_spec(prepared.organ_run, child),
+        component_rule_spec=component_rule_spec,
     )
     n5 = template.n5
     assert type(n5) is GenericCycleN5RequestProfileV3
@@ -370,10 +383,24 @@ async def test_served_limited_research_stop_and_fresh_history(
     monkeypatch.setattr(JointSimulationHorizonController, "run", observe_n5)
     app = create_runtime_api_app(**app_kwargs)
     with TestClient(app) as client:
+        service = app.state._control_service
+        stop_embedded_control_worker(service)
+        profile_id = install_local_nl_fixture(
+            service,
+            controlled_candidate_gateway,
+            tmp_path,
+            model_id=prepared.model_id,
+            questions=(prepared.request_json["request"],),
+            include_consolidation=True,
+        )
         accepted = client.post(
             "/api/v1/control/runs/nl",
             headers={"Idempotency-Key": "cyc05-stock-limited-research"},
-            json={**prepared.request_json, "max_iterations": 2},
+            json={
+                **prepared.request_json,
+                "llm_profile_ids": [profile_id],
+                "max_iterations": 2,
+            },
         )
         assert accepted.status_code == 200, accepted.text
         job_id = accepted.json()["job_id"]
@@ -449,18 +476,41 @@ async def test_served_limited_research_stop_and_fresh_history(
         pytest.fail("historical replay attempted physical N5")
 
     monkeypatch.setattr(JointSimulationHorizonController, "run", refuse_physical_n5)
+    # Match the existing cold-reader contract: no embedded worker and no TestClient lifespan.
+    monkeypatch.setenv("POLISYOS_CONTROL_WORKER_BACKEND", "external")
     cold_context = dependencies.build_runtime_api_context(
         cas_root=prepared.cas_root, core_runs_root=prepared.cas_root / "runs"
     )
-    cold = create_runtime_api_app(
-        **{
-            **app_kwargs,
-            "container_overrides": RuntimeContainerOverrides(runtime_api_context=cold_context),
+    cold_app_kwargs = {
+        key: value
+        for key, value in app_kwargs.items()
+        if key
+        not in {
+            "allow_fixture_identity",
+            "cas_root",
+            "core_runs_root",
+            "enable_security_middlewares",
         }
+    }
+    cold_app_kwargs["container_overrides"] = RuntimeContainerOverrides(
+        runtime_api_context=cold_context
     )
+    cold_env = _build_runtime_api_env_for_fixture_data(
+        {"core_run_id": run_id, "tenant_a": tenant_id, "cell_a": cell_id},
+        cas_root=prepared.cas_root,
+        core_run_id=run_id,
+        tenant_a=tenant_id,
+        cell_a=cell_id,
+        include_test_client=False,
+        app_kwargs=cold_app_kwargs,
+        seed_ledger_cost_events=False,
+    )
+    cold = cold_env["app"]
     assert cold_context.store is not prepared.runtime_api_context.store
     path = f"/api/v1/runs/{run_id}"
-    with TestClient(cold, raise_server_exceptions=False) as reader:
+    reader = TestClient(cold, raise_server_exceptions=False)
+    cold_env["client"] = reader
+    with nullcontext(reader):
         assert cold.state._control_service._worker is None
         http_statuses: dict[str, int] = {}
 
@@ -507,6 +557,7 @@ async def test_served_limited_research_stop_and_fresh_history(
         finally:
             temporarily_removed.rename(blob)
         restored = read_details("fresh-run-details-restored")
+    close_runtime_api_env(cold_env)
 
     assert positive.status_code == 200, positive.text
     projection = positive.json()["run"]["generic_cycle_simulation"]

@@ -376,3 +376,83 @@ def test_child_formalizer_keeps_typed_source_domain_for_open_problem_domain() ->
     bundle = TrinityBundle.model_validate(normalized)
     assert bundle.problem_frame.domain == "fiscal"
     assert bundle.problem_frame.problem_id == child_problem.design_problem_id
+
+
+def test_three_child_overlay_marks_only_fresh_synthetic_critic_subjects() -> None:
+    """Synthetic reviews lose historical refs; ordinary overlays keep their stale binding."""
+    import copy
+
+    from tests._helpers.controlled_candidate_profile import _SYNTHETIC_SCOPE_REVIEW_ID
+    from tests._helpers.generic_n4_served_replay import (
+        _RECORDING_ID,
+        REPO_ROOT,
+        _recording_response_payload,
+        _three_child_recording,
+    )
+    from tools.quality.validation import check_layer3_gy_design_generation_contract as n4_contract
+
+    (source,) = tuple(
+        row
+        for row in n4_contract._load_recordings(REPO_ROOT)
+        if row.get("design_problem_id") == _RECORDING_ID
+    )
+    original = copy.deepcopy(source)
+    def critic_payload(recording: dict[str, Any]) -> dict[str, Any]:
+        (index,) = tuple(
+            index for index, row in enumerate(recording["responses"]) if row.get("role") == "critic"
+        )
+        _, payload = _recording_response_payload(
+            recording["responses"], index, expected_role="critic"
+        )
+        return payload
+
+    source_critic = critic_payload(source)
+
+    historical = _three_child_recording(source, outcome_variable="cells.output")
+    historical_critic = critic_payload(historical)
+    assert historical_critic.get("ir_ref") == source_critic.get("ir_ref")
+    assert historical_critic.get("problem_frame_ref") == source_critic.get("problem_frame_ref")
+    assert historical.get("critic_provenance") == source.get("critic_provenance")
+
+    synthetic = _three_child_recording(
+        source,
+        outcome_variable="cells.output",
+        new_synthetic_critic_review=True,
+    )
+    synthetic_critic = critic_payload(synthetic)
+    assert synthetic_critic["report_id"] == _SYNTHETIC_SCOPE_REVIEW_ID
+    assert "ir_ref" not in synthetic_critic
+    assert "problem_frame_ref" not in synthetic_critic
+    assert synthetic["fixture_authority"] == "candidate_only_not_external_evidence"
+    assert synthetic["critic_provenance"] == "new_synthetic_review_not_historical_critique"
+    assert source == original
+
+
+@pytest.mark.asyncio
+async def test_recorded_preflight_preserves_source_gateway_error() -> None:
+    """Recorded-only replay raises its captured error instead of substituting a synthetic stage."""
+    from tests._helpers.generic_n4_served_replay import (
+        _ORIGINAL_SECOND_CAPTURE_RECORDING_ID,
+        REPO_ROOT,
+    )
+    from tools.quality.validation import check_layer3_gy_design_generation_contract as n4_contract
+
+    recording = next(
+        row
+        for row in n4_contract._load_recordings(REPO_ROOT)
+        if row.get("recording_id") == _ORIGINAL_SECOND_CAPTURE_RECORDING_ID
+    )
+    responses = recording["responses"]
+    error_index = next(
+        index for index, response in enumerate(responses) if response.get("status") == "error"
+    )
+    error_payload = responses[error_index]["error"]
+    client = n4_contract.RecordedGenerationReplayClient(recording)
+    for _ in range(error_index):
+        await client.generate(system="captured request", user="captured stage")
+
+    with pytest.raises(n4_contract.RecordedGatewayError) as raised:
+        await client.generate(system="captured request", user="captured stage")
+
+    assert raised.value.error_code == error_payload.get("code")
+    assert raised.value.status == error_payload.get("status")

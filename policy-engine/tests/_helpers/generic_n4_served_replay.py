@@ -23,6 +23,7 @@ from polisyos.runtime.quality.substrate_registry import (
     CatalogServingSourceSelection,
 )
 from tests._helpers.controlled_candidate_profile import (
+    _SYNTHETIC_SCOPE_REVIEW_ID,
     ControlledSKGSourceSelection,
     _configured_procurement_profile,
     _controlled_direct_ncm_outcome_state_paths,
@@ -1197,8 +1198,13 @@ def _scoped_second_capture_recording(recording: dict[str, Any]) -> dict[str, Any
     return scoped
 
 
-def _three_child_recording(recording: dict[str, Any], *, outcome_variable: str) -> dict[str, Any]:
-    """Derive source-aligned three-action stages from the immutable recorded source."""
+def _three_child_recording(
+    recording: dict[str, Any],
+    *,
+    outcome_variable: str,
+    new_synthetic_critic_review: bool = False,
+) -> dict[str, Any]:
+    """Derive a three-action overlay and optionally issue a fresh synthetic critic receipt."""
     from polisyos.pdc import gy_content_hash
 
     source_recording_id = str(recording["recording_id"])
@@ -1533,6 +1539,14 @@ def _three_child_recording(recording: dict[str, Any], *, outcome_variable: str) 
         for issue in critic_issues
         if not isinstance(issue, dict) or issue.get("issue_id") not in removed_issue_ids
     ]
+    if new_synthetic_critic_review:
+        # The controlled response body was changed for this candidate. The
+        # synthetic provider will bind a new review to the exact prompt it
+        # receives; retaining the old subject refs would replay historical
+        # approval across a different bundle.
+        critic_payload["report_id"] = _SYNTHETIC_SCOPE_REVIEW_ID
+        critic_payload.pop("ir_ref", None)
+        critic_payload.pop("problem_frame_ref", None)
     _replace_recording_response_payload(
         controlled, response_index=critic_response_index, payload=critic_payload
     )
@@ -1554,6 +1568,9 @@ def _three_child_recording(recording: dict[str, Any], *, outcome_variable: str) 
     controlled["recording_source"] = "synthetic_three_child_overlay_of_recorded_capture"
     controlled["derived_from_recording_id"] = source_recording_id
     controlled["derived_from_content_hash"] = source_recording_content_hash
+    if new_synthetic_critic_review:
+        controlled["fixture_authority"] = "candidate_only_not_external_evidence"
+        controlled["critic_provenance"] = "new_synthetic_review_not_historical_critique"
     controlled["recording_content_hash"] = gy_content_hash(
         {key: value for key, value in controlled.items() if key != "recording_content_hash"}
     )
@@ -3491,6 +3508,7 @@ async def prepare_generic_n4_served_replay(
             recording = _three_child_recording(
                 source_recording,
                 outcome_variable=source_problem.outcome_of_interest.target_variable,
+                new_synthetic_critic_review=synthetic_settled_provider,
             )
         else:
             raise ValueError("controlled_n4_child_count_unsupported")
@@ -3865,6 +3883,40 @@ async def prepare_generic_n4_served_replay(
             compiler_owner, "build_design_problem_from_nl_request", compile_and_bind_actual_profile
         )
     model_id = str(recording["model_id"])
+    request_json = {
+        "request": recorded_problem.nl_provenance.raw_request,
+        "llm_model": model_id,
+        "context": {
+            "evaluation_safety_attempt": _valid_intake_for_mode("simulate_only").model_dump(
+                mode="json"
+            )
+        },
+    }
+    if preapprove_compiler_scope_before_request:
+        if not synthetic_settled_provider:
+            raise ValueError("controlled_n4_compiler_scope_preapproval_requires_provider_profile")
+        # Admit the exact served compiler scope before the synthetic preflight
+        # emits its first provider request. The preflight remains bound to the
+        # already validated fixture problem below.
+        expected_selection_ref = controlled_candidate_gateway.preapprove_compiler_scope(
+            problem=recorded_problem,
+            compiler_context=request_json["context"],
+            trusted_source_context={},
+        )
+        if provider_profile is None:
+            raise AssertionError("controlled_n4_preapproved_provider_profile_missing")
+        provider_profile = dataclasses.replace(
+            provider_profile,
+            expected_compiled_profile_selection_ref=expected_selection_ref,
+        )
+        controlled_candidate_gateway.set_fixture(
+            copy.deepcopy(recording)
+            if recording_mode == "original_second_capture"
+            else recording,
+            problem=recorded_problem,
+            provider_profile=provider_profile,
+            compiler_reply_factory=compiler_reply_factory,
+        )
     cas_root = tmp_path / ".polisyos"
     if runtime_api_context is None:
         runtime_api_context = build_runtime_api_context(
@@ -3970,15 +4022,47 @@ async def prepare_generic_n4_served_replay(
         substrate_input_content_hash=base_inputs.substrate_input_content_hash,
     )
     _emit_served_phase(phase_callback, "fixture.n4_port.start")
-    n4_port = N4GenerationPort(
-        model_id=model_id,
-        llm_client=n4_contract.RecordedGenerationReplayClient(
+    if provider_profile is not None:
+        from polisyos.scientist.orchestration.llm.factory import (
+            GatewayLLMConfig,
+            create_traced_gateway_client,
+        )
+
+        # The prerequisite N4 pass uses the same typed synthetic stage contract
+        # as the served worker. It is bound to the exact prepared problem and
+        # uses explicitly synthetic usage; historical error rows stay on the
+        # recorded-only path below.
+        controlled_candidate_gateway.admit_compiled_problem(recorded_problem)
+        n4_preflight_client = create_traced_gateway_client(
+            model_name=model_id,
+            provider_hint="controlled_local_gateway",
+            run_id=f"generic-n4-preflight:{source_recording_id}",
+            config=GatewayLLMConfig(
+                base_url=controlled_candidate_gateway.base_url,
+                api_key="sk-synthetic-local-fixture-key",
+                timeout_s=30.0,
+                max_retries=0,
+                default_provider="controlled_local_gateway",
+                capture_prompt=False,
+                cache_ttl_s=0.0,
+                cache_maxsize=0,
+                enable_prompt_sanitizer=False,
+            ),
+            allow_simulation=False,
+        )
+        if n4_preflight_client is None:
+            raise AssertionError("controlled_n4_synthetic_preflight_client_unavailable")
+    else:
+        n4_preflight_client = n4_contract.RecordedGenerationReplayClient(
             copy.deepcopy(recording)
             if recording_mode == "original_second_capture"
             else projected_source_recording
             if projected_source_recording is not None
             else recording
-        ),
+        )
+    n4_port = N4GenerationPort(
+        model_id=model_id,
+        llm_client=n4_preflight_client,
         repo_root=selected_source_root or REPO_ROOT,
         cycle_substrate_context=preflight_context,
     )
@@ -4093,11 +4177,20 @@ async def prepare_generic_n4_served_replay(
         )
 
     n4_awaitable = n4_port(recorded_problem, cycle_index=0)
-    organ_run = (
-        await run_catalog_source_awaitable(effective_catalog_source, n4_awaitable)
-        if effective_catalog_source is not None
-        else await n4_awaitable
-    )
+    try:
+        organ_run = (
+            await run_catalog_source_awaitable(effective_catalog_source, n4_awaitable)
+            if effective_catalog_source is not None
+            else await n4_awaitable
+        )
+    finally:
+        if provider_profile is not None:
+            # TracedLLMClient does not expose a close method; its exact locally
+            # configured GatewayLLMClient owns the loopback HTTP session.
+            local_gateway_client = getattr(n4_preflight_client, "_client", None)
+            close = getattr(local_gateway_client, "aclose", None)
+            if callable(close):
+                await close()
     _emit_served_phase(phase_callback, "fixture.n4_port.complete")
     selected_reference = organ_run.credal_reference
     if selected_reference is None:
@@ -4607,25 +4700,6 @@ async def prepare_generic_n4_served_replay(
             GenericCycleSimulationAdmissionOwner,
             "reissue_handoff_for_problem",
             reissue_and_bind_exact_child,
-        )
-    request_json = {
-        "request": recorded_problem.nl_provenance.raw_request,
-        "llm_model": model_id,
-        "context": {
-            "evaluation_safety_attempt": _valid_intake_for_mode("simulate_only").model_dump(
-                mode="json"
-            )
-        },
-    }
-    if preapprove_compiler_scope_before_request:
-        if not synthetic_settled_provider:
-            raise ValueError("controlled_n4_compiler_scope_preapproval_requires_provider_profile")
-        # Execution IDs added by the served owner are stripped from profile selection; the
-        # request context below remains the exact candidate context supplied by this fixture.
-        controlled_candidate_gateway.preapprove_compiler_scope(
-            problem=recorded_problem,
-            compiler_context=request_json["context"],
-            trusted_source_context={},
         )
     app_kwargs = {
         "cas_root": cas_root,

@@ -208,6 +208,7 @@ def test_retained_port_refuses_changed_ledger_before_capture_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A zero-cost event changes the actual ledger without changing USD spend."""
+    from polisyos.runtime.quality import acquisition_evaluation as evaluation
     from polisyos.runtime.quality import acquisition_planner, substrate_registry
     from polisyos.runtime.quality.acquisition_evaluation import (
         CandidateAcquisitionEvaluationDecision,
@@ -220,10 +221,12 @@ def test_retained_port_refuses_changed_ledger_before_capture_write(
         case.binding.tenant_id, cell_id=case.binding.cell_id
     )
 
-    def parent(kind: str, label: str) -> ArtifactRef:
+    def parent(
+        kind: str, label: str, *, schema: SchemaInfo | None = None
+    ) -> ArtifactRef:
         return store.put_json(
             {"component_parent": label},
-            ArtifactWriteOptions(kind=kind, media_type="application/json"),
+            ArtifactWriteOptions(kind=kind, media_type="application/json", schema=schema),
             return_selected_profile=True,
         )
 
@@ -330,7 +333,14 @@ def test_retained_port_refuses_changed_ledger_before_capture_write(
             "runtime_quality.acquisition_candidate_world_intent", "intent"
         ),
         current_basis_ref=parent("runtime_quality.acquisition_evaluation_basis", "current-basis"),
-        decision_ref=parent("runtime_quality.acquisition_evaluation_decision", "decision"),
+        decision_ref=parent(
+            CandidateAcquisitionEvaluationDecision.ARTIFACT_KIND,
+            "decision",
+            schema=SchemaInfo(
+                name=CandidateAcquisitionEvaluationDecision.ARTIFACT_SCHEMA_NAME,
+                version="1.0",
+            ),
+        ),
         prior=cast("ResolvedAcquisitionEvaluation", SimpleNamespace(selected=selected)),
         prepared_n5_configuration=cast("PreparedJointSimulationConfiguration", None),
     )
@@ -358,7 +368,7 @@ def test_retained_port_refuses_changed_ledger_before_capture_write(
         "current_budget_snapshot",
         lambda self, *, budget_state=None: self._budget_snapshot(window, budget_state=budget_state),
     )
-    monkeypatch.setattr(dispatch, "read_acquisition_evaluation_artifact", lambda **_: decision)
+    monkeypatch.setattr(evaluation, "read_acquisition_evaluation_artifact", lambda **_: decision)
     monkeypatch.setattr(substrate_registry, "current_catalog_serving_source", lambda: catalog)
     monkeypatch.setattr(
         substrate_registry,

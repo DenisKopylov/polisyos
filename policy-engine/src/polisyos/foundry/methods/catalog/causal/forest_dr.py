@@ -229,12 +229,18 @@ class ForestDRLearnerEstimator:
             econml_params["n_jobs"] = n_jobs
 
         hte_result = HTEResult(
+            schema_version="2.0",
             method=CausalMethod.FOREST_DR,
             ate=extracted["ate"],
             ate_ci_lower=extracted["ate_ci_lower"],
             ate_ci_upper=extracted["ate_ci_upper"],
             ate_p_value=extracted["ate_p_value"],
-            confidence_level=float(params.get("confidence_level", 0.95)),
+            confidence_level=(
+                extracted["ate_interval_evidence"]["requested_confidence_level"]
+                if extracted["ate_confidence_interval"] is not None
+                or extracted["cate_ci_lower_values"]
+                else None
+            ),
             cate_values=extracted["cate_values"],
             cate_std_values=extracted["cate_std_values"],
             cate_ci_lower_values=extracted["cate_ci_lower_values"],
@@ -252,6 +258,7 @@ class ForestDRLearnerEstimator:
             econml_params=econml_params,
             feature_display_map={name: name for name in data.feature_names},
             metadata={
+                "ate_interval_evidence": extracted["ate_interval_evidence"],
                 "warnings": list(extracted["warnings"]),
                 "confounder_names": list(data.confounder_names),
             },
@@ -265,11 +272,17 @@ class ForestDRLearnerEstimator:
             method_params["n_jobs"] = n_jobs
 
         report = build_success_report(
+            schema_version="2.0",
             method=CausalMethod.FOREST_DR,
             estimand="ATE_from_CATE",
             point_estimate=extracted["ate"],
-            confidence_interval=(extracted["ate_ci_lower"], extracted["ate_ci_upper"]),
-            confidence_level=float(params.get("confidence_level", 0.95)),
+            confidence_interval=extracted["ate_confidence_interval"],
+            confidence_level=(
+                extracted["ate_interval_evidence"]["requested_confidence_level"]
+                if extracted["ate_confidence_interval"] is not None
+                else None
+            ),
+            standard_error=extracted["ate_standard_error"],
             p_value=extracted["ate_p_value"],
             inference_method="forest_dr",
             sample_size=int(data.y.shape[0]),
@@ -280,6 +293,7 @@ class ForestDRLearnerEstimator:
             assumptions=dict(ForestDRLearnerEstimator.metadata.assumptions),
             method_params=method_params,
             metadata={
+                "ate_interval_evidence": extracted["ate_interval_evidence"],
                 "hte_result_present": True,
                 "n_features": int(data.x.shape[1]),
             },

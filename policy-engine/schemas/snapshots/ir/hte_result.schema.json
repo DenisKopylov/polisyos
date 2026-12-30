@@ -87,12 +87,28 @@
       "description": "Estimated conditional treatment effect for one labeled subgroup.",
       "properties": {
         "cate_ci_lower": {
-          "title": "Cate Ci Lower",
-          "type": "number"
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cate Ci Lower"
         },
         "cate_ci_upper": {
-          "title": "Cate Ci Upper",
-          "type": "number"
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cate Ci Upper"
         },
         "cate_mean": {
           "title": "Cate Mean",
@@ -104,11 +120,18 @@
           "type": "number"
         },
         "confidence_level": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 1.0,
+              "exclusiveMinimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
           "default": 0.95,
-          "exclusiveMaximum": 1.0,
-          "exclusiveMinimum": 0.0,
-          "title": "Confidence Level",
-          "type": "number"
+          "title": "Confidence Level"
         },
         "is_significant": {
           "default": false,
@@ -173,9 +196,7 @@
         "subgroup_query",
         "n_units",
         "cate_mean",
-        "cate_std",
-        "cate_ci_lower",
-        "cate_ci_upper"
+        "cate_std"
       ],
       "title": "SubgroupEffect",
       "type": "object"
@@ -183,18 +204,80 @@
   },
   "additionalProperties": false,
   "description": "Canonical artifact for heterogeneous treatment effect estimation.\n\nThe contract keeps list/dict containers for ABI compatibility, but derived\nfields are normalized before instantiation rather than by mutating the\nvalidated model.",
+  "else": {
+    "properties": {
+      "ate_ci_lower": {
+        "type": "number"
+      },
+      "ate_ci_upper": {
+        "type": "number"
+      },
+      "confidence_level": {
+        "type": "number"
+      },
+      "subgroup_effects": {
+        "items": {
+          "properties": {
+            "cate_ci_lower": {
+              "type": "number"
+            },
+            "cate_ci_upper": {
+              "type": "number"
+            },
+            "confidence_level": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "cate_ci_lower",
+            "cate_ci_upper"
+          ]
+        }
+      }
+    },
+    "required": [
+      "ate_ci_lower",
+      "ate_ci_upper"
+    ]
+  },
+  "if": {
+    "properties": {
+      "schema_version": {
+        "const": "2.0"
+      }
+    },
+    "required": [
+      "schema_version"
+    ]
+  },
   "properties": {
     "ate": {
       "title": "Ate",
       "type": "number"
     },
     "ate_ci_lower": {
-      "title": "Ate Ci Lower",
-      "type": "number"
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Ate Ci Lower"
     },
     "ate_ci_upper": {
-      "title": "Ate Ci Upper",
-      "type": "number"
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Ate Ci Upper"
     },
     "ate_p_value": {
       "anyOf": [
@@ -263,11 +346,18 @@
       "title": "Causal Effect Report Ref"
     },
     "confidence_level": {
+      "anyOf": [
+        {
+          "exclusiveMaximum": 1.0,
+          "exclusiveMinimum": 0.0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
       "default": 0.95,
-      "exclusiveMaximum": 1.0,
-      "exclusiveMinimum": 0.0,
-      "title": "Confidence Level",
-      "type": "number"
+      "title": "Confidence Level"
     },
     "econml_estimator_class": {
       "default": "",
@@ -348,7 +438,10 @@
     },
     "schema_version": {
       "default": "1.0",
-      "pattern": "^\\d+\\.\\d+$",
+      "enum": [
+        "1.0",
+        "2.0"
+      ],
       "title": "Schema Version",
       "type": "string"
     },
@@ -362,10 +455,20 @@
   },
   "required": [
     "method",
-    "ate",
-    "ate_ci_lower",
-    "ate_ci_upper"
+    "ate"
   ],
+  "then": {
+    "properties": {
+      "metadata": {
+        "required": [
+          "ate_interval_evidence"
+        ]
+      }
+    },
+    "required": [
+      "metadata"
+    ]
+  },
   "title": "HTEResult",
   "type": "object"
 }

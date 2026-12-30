@@ -246,15 +246,14 @@ def _apply_uncertainty_metrics(
 ) -> None:
     """Project interval and source-component details onto the metric result."""
     ci_width = None
-    if causal_effect_report is not None and getattr(
-        causal_effect_report, "confidence_interval", None
-    ):
-        low, high = causal_effect_report.confidence_interval
-        try:
-            ci_width = abs(float(high) - float(low))
-        except (TypeError, ValueError):
-            ci_width = None
-    if ci_width is None and isinstance(uncertainty, UncertaintyEnvelope):
+    if causal_effect_report is not None:
+        interval = causal_effect_report.reported_confidence_interval
+        if interval is None:
+            metrics.pop("ci_width", None)
+        else:
+            low, high = interval
+            ci_width = high - low
+    elif isinstance(uncertainty, UncertaintyEnvelope):
         ci_width = max(
             0.08,
             float(uncertainty.uncertainties[UncertaintyType.STATISTICAL].level) * 0.25,

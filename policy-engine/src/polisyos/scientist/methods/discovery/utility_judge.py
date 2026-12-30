@@ -880,10 +880,14 @@ def _score_estimation_quality(
     report: CausalEffectReport,
 ) -> tuple[float, list[str]]:
     reasons: list[str] = []
-    if report.status is not EstimationStatus.SUCCESS or report.confidence_interval is None:
+    if report.status is not EstimationStatus.SUCCESS:
         reasons.append(f"estimation_quality:failed:{report.status.value}")
         return 0.0, reasons
-    low, high = report.confidence_interval
+    interval = report.reported_confidence_interval
+    if interval is None:
+        reasons.append("estimation_quality:confidence_interval_unavailable")
+        return 0.0, reasons
+    low, high = interval
     ci_width = max(0.0, float(high - low))
     ci_score = 1.0 / (1.0 + ci_width)
     refutation_rate = report.refutation_score

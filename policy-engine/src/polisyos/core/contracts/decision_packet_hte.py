@@ -59,8 +59,8 @@ class _LegacyHTEAvailableSource(BaseModel):
     result_ref: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
     method: str = Field(min_length=1, max_length=128)
     ate: float
-    ate_ci_lower: float
-    ate_ci_upper: float
+    ate_ci_lower: float | None
+    ate_ci_upper: float | None
     n_samples: int = Field(ge=0)
     n_features: int = Field(ge=0)
     n_subgroups: int = Field(ge=0)
@@ -69,14 +69,17 @@ class _LegacyHTEAvailableSource(BaseModel):
 
     @field_validator("ate", "ate_ci_lower", "ate_ci_upper")
     @classmethod
-    def _finite_legacy_quantity(cls, value: float) -> float:
-        if not math.isfinite(value):
+    def _finite_legacy_quantity(cls, value: float | None) -> float | None:
+        if value is not None and not math.isfinite(value):
             raise ValueError("legacy_hte_quantity_non_finite")
         return value
 
     @model_validator(mode="after")
     def _ordered_bounds(self) -> _LegacyHTEAvailableSource:
-        if self.ate_ci_lower > self.ate_ci_upper:
+        lower, upper = self.ate_ci_lower, self.ate_ci_upper
+        if (lower is None) != (upper is None):
+            raise ValueError("legacy_hte_bounds_pair_incomplete")
+        if lower is not None and upper is not None and lower > upper:
             raise ValueError("legacy_hte_bounds_order_invalid")
         if any(len(warning) > 512 for warning in self.warnings):
             raise ValueError("legacy_hte_warning_too_long")
@@ -154,8 +157,6 @@ class DecisionPacketLegacyHTEPreview(BaseModel):
         present = (
             self.method,
             self.ate,
-            self.ate_ci_lower,
-            self.ate_ci_upper,
             self.n_samples,
             self.n_features,
             self.n_subgroups,
@@ -163,14 +164,13 @@ class DecisionPacketLegacyHTEPreview(BaseModel):
         if self.availability == "available":
             if any(value is None for value in present) or self.parse_warning is not None:
                 raise ValueError("legacy_hte_preview_available_fields_missing")
-            if (
-                self.ate_ci_lower is not None
-                and self.ate_ci_upper is not None
-                and self.ate_ci_lower > self.ate_ci_upper
-            ):
+            lower, upper = self.ate_ci_lower, self.ate_ci_upper
+            if (lower is None) != (upper is None):
+                raise ValueError("legacy_hte_preview_bounds_pair_incomplete")
+            if lower is not None and upper is not None and lower > upper:
                 raise ValueError("legacy_hte_preview_bounds_order_invalid")
         elif (
-            any(value is not None for value in present)
+            any(value is not None for value in (*present, self.ate_ci_lower, self.ate_ci_upper))
             or self.parse_warning != "hte_result_parse_failed"
             or self.top_features
             or self.warnings

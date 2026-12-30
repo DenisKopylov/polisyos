@@ -9,10 +9,12 @@ import pytest
 
 from polisyos.foundry.methods.catalog.causal._econml_adapter import (
     _extract_ate_standard_error,
+    build_cate_quantile_subgroups,
     build_hte_data,
     extract_cate_from_estimator,
 )
 from polisyos.foundry.methods.catalog.causal.protocols import HTEObservationalData
+from polisyos.ir.analytics.hte import SubgroupEffect
 
 
 class _DummyEffectInference:
@@ -79,7 +81,7 @@ def test_build_hte_data_keeps_w_none_when_confounders_are_absent() -> None:
     assert built.confounder_names == []
 
 
-def test_extract_cate_from_estimator_uses_wald_fallback_for_ate_ci() -> None:
+def test_extract_cate_preserves_row_inference_when_aggregate_interval_is_missing() -> None:
     x = np.ones((50, 2), dtype=float)
     cate = np.linspace(0.2, 0.8, 50)
     std = np.full(50, 0.1, dtype=float)
@@ -93,10 +95,10 @@ def test_extract_cate_from_estimator_uses_wald_fallback_for_ate_ci() -> None:
         rng=np.random.default_rng(7),
     )
 
-    assert np.isfinite(extracted["ate_ci_lower"])
-    assert np.isfinite(extracted["ate_ci_upper"])
-    assert extracted["ate_ci_lower"] < extracted["ate"] < extracted["ate_ci_upper"]
-    assert any("normal-Wald fallback" in warning for warning in extracted["warnings"])
+    assert extracted["ate"] == pytest.approx(np.mean(cate))
+    assert extracted["ate_confidence_interval"] is None
+    assert extracted["ate_ci_lower"] is extracted["ate_ci_upper"] is None
+    assert extracted["ate_interval_evidence"]["status"] == "interval_unavailable"
     expected_row_half_width = NormalDist().inv_cdf(1.0 - 0.05 / 2.0) * std
     row_stderr = np.asarray(extracted["cate_std_values"], dtype=float)
     row_ci_lower = np.asarray(extracted["cate_ci_lower_values"], dtype=float)
@@ -405,15 +407,13 @@ def test_optional_ate_summary_member_failures_are_scoped_and_warned(
     )
     assert any(expected_warning in warning for warning in extracted["warnings"])
     assert all("private detail" not in warning for warning in extracted["warnings"])
-    assert np.isfinite(extracted["ate_ci_lower"])
-    assert np.isfinite(extracted["ate_ci_upper"])
     if member_name == "conf_int_mean":
         assert extracted["ate_ci_lower"] == 0.24
         assert extracted["ate_ci_upper"] == 0.76
     elif member_name == "conf_int":
-        assert extracted["ate_ci_lower"] == pytest.approx(0.5 - 1.96 * 0.08)
-        assert extracted["ate_ci_upper"] == pytest.approx(0.5 + 1.96 * 0.08)
-        assert any("normal-Wald fallback" in warning for warning in extracted["warnings"])
+        assert extracted["ate_ci_lower"] is extracted["ate_ci_upper"] is None
+        assert extracted["ate_standard_error"] is None
+        assert extracted["ate_interval_evidence"]["status"] == "interval_unavailable"
     else:
         assert extracted["ate_ci_lower"] == 0.25
         assert extracted["ate_ci_upper"] == 0.75
@@ -466,8 +466,8 @@ def test_missing_optional_ate_summary_members_remain_silent_and_limited() -> Non
         rng=np.random.default_rng(41),
     )
 
-    assert np.isfinite(extracted["ate_ci_lower"])
-    assert np.isfinite(extracted["ate_ci_upper"])
+    assert extracted["ate_ci_lower"] is extracted["ate_ci_upper"] is None
+    assert extracted["ate_interval_evidence"]["status"] == "interval_unavailable"
     assert extracted["ate_p_value"] is None
     assert not any(
         "ATE_OPTIONAL_SUMMARY_MEMBER_UNAVAILABLE" in warning for warning in extracted["warnings"]
@@ -569,8 +569,8 @@ def test_malformed_returned_ate_interval_still_fails_closed(
         )
 
 
-@pytest.mark.parametrize("alpha", [0.01, 0.05, 0.10])
-def test_legacy_normal_wald_fallback_remains_fixed_and_unqualified(alpha: float) -> None:
+@pytest.mark.parametrize("alpha", [0.01, 0.05, 0.20])
+def test_missing_aggregate_inference_cannot_claim_any_requested_level(alpha: float) -> None:
     x = np.ones((50, 2), dtype=float)
     cate = np.linspace(0.2, 0.8, 50)
     std = np.full(50, 0.1, dtype=float)
@@ -582,11 +582,12 @@ def test_legacy_normal_wald_fallback_remains_fixed_and_unqualified(alpha: float)
         feature_importance_method="tree_based",
         rng=np.random.default_rng(23),
     )
-    expected_se = np.sqrt((np.var(cate, ddof=1) + np.mean(std**2)) / cate.size)
-    half_width = extracted["ate_ci_upper"] - extracted["ate"]
-    assert half_width == pytest.approx(1.96 * expected_se)
-    assert any("fixed 1.96" in warning for warning in extracted["warnings"])
-    assert any("remains unqualified" in warning for warning in extracted["warnings"])
+    assert extracted["ate"] == pytest.approx(np.mean(cate))
+    assert extracted["ate_confidence_interval"] is None
+    evidence = extracted["ate_interval_evidence"]
+    assert evidence["requested_confidence_level"] == 1 - alpha
+    assert evidence["status"] == "interval_unavailable"
+    assert evidence["native_interval"] is None
 
 
 class _NarrowPopulationSummary:
@@ -597,7 +598,9 @@ class _NarrowPopulationSummary:
 
     def conf_int_mean(self, *, alpha: float | None = None) -> tuple[float, float]:
         self.alpha_seen = alpha
-        return self.ate - 0.001, self.ate + 0.001
+        assert alpha is not None
+        half_width = NormalDist().inv_cdf(1.0 - alpha / 2.0) * self.stderr_mean
+        return self.ate - half_width, self.ate + half_width
 
 
 class _NarrowNativeIntervalEstimator(_DummyEstimator):
@@ -606,8 +609,8 @@ class _NarrowNativeIntervalEstimator(_DummyEstimator):
         return self.summary
 
 
-@pytest.mark.parametrize("alpha", [0.01, 0.05, 0.10])
-def test_legacy_guarded_widening_remains_fixed_1_96_but_native_ci_receives_alpha(
+@pytest.mark.parametrize("alpha", [0.01, 0.05, 0.20])
+def test_native_aggregate_interval_at_requested_alpha_is_preserved(
     alpha: float,
 ) -> None:
     x = np.ones((50, 2), dtype=float)
@@ -624,12 +627,38 @@ def test_legacy_guarded_widening_remains_fixed_1_96_but_native_ci_receives_alpha
         rng=np.random.default_rng(47),
     )
 
-    expected_se = np.sqrt((np.var(cate, ddof=1) + np.mean(std**2)) / cate.size)
-    half_width = extracted["ate_ci_upper"] - extracted["ate"]
     assert estimator.summary.alpha_seen == alpha
-    assert half_width == pytest.approx(1.96 * expected_se)
-    assert any("fixed 1.96" in warning for warning in extracted["warnings"])
-    assert any("remains unqualified" in warning for warning in extracted["warnings"])
+    native_half_width = NormalDist().inv_cdf(1.0 - alpha / 2.0) * 0.001
+    assert extracted["ate_ci_upper"] - extracted["ate"] == pytest.approx(native_half_width)
+    assert extracted["ate"] - extracted["ate_ci_lower"] == pytest.approx(native_half_width)
+    evidence = extracted["ate_interval_evidence"]
+    assert evidence["status"] == "native_interval"
+    assert evidence["native_route"] == "conf_int_mean"
+    assert evidence["native_interval"] == list(extracted["ate_confidence_interval"])
+    assert evidence["requested_confidence_level"] == 1 - alpha
+
+
+def test_native_interval_outside_point_is_recorded_without_changing_either() -> None:
+    fitted = _GenericATEOptionalSummaryEstimator(_DummyPopulationSummary(0.6, 0.8, 0.08))
+    extracted = extract_cate_from_estimator(
+        fitted,
+        np.ones((40, 2)),
+        alpha=0.20,
+        feature_names=["x0", "x1"],
+        feature_importance_method="tree_based",
+        rng=np.random.default_rng(53),
+    )
+    assert extracted["ate"] == 0.5
+    assert extracted["ate_confidence_interval"] is None
+    assert extracted["ate_p_value"] is extracted["ate_standard_error"] is None
+    assert extracted["ate_interval_evidence"] == {
+        "schema_version": "1.0",
+        "source": "econml",
+        "status": "point_outside_native_interval",
+        "requested_confidence_level": 0.8,
+        "native_route": "conf_int_mean",
+        "native_interval": [0.6, 0.8],
+    }
 
 
 def test_extract_preserves_unknown_optional_vectors_without_std_point_substitution() -> None:
@@ -849,3 +878,30 @@ def test_missing_native_shap_is_labeled_as_tree_based_fallback() -> None:
 
     assert {item["method"] for item in extracted["feature_importances"]} == {"tree_based"}
     assert any("does not expose native shap_values" in warning for warning in extracted["warnings"])
+
+
+def test_fitted_subgroup_percentiles_are_not_intervals_for_the_mean() -> None:
+    payloads = build_cate_quantile_subgroups(
+        cate_values=[-10.0, -9.0, -1.0, 0.0, *[1.0] * 14, 101.0],
+        n_quantiles=2,
+        alpha=0.2,
+    )
+    subgroup = SubgroupEffect.model_validate(payloads[-1])
+    quantiles = subgroup.fitted_cate_quantiles
+    assert quantiles is not None
+    # A rare extreme value moves the mean outside these descriptive percentiles.
+    assert quantiles.lower_value == quantiles.upper_value == 1.0
+    assert subgroup.cate_mean > quantiles.upper_value
+    assert subgroup.reported_confidence_interval is None
+    assert subgroup.confidence_level is None
+
+    forged = subgroup.model_dump(mode="json")
+    forged.update(cate_ci_lower=0.0, cate_ci_upper=12.0, confidence_level=0.8)
+    with pytest.raises(ValueError, match="fitted_cate_quantiles_cannot_carry_inference_claims"):
+        SubgroupEffect.model_validate(forged)
+
+    # Exact historical JSON still loads, but its old percentile convention is recognizable.
+    forged["metadata"].pop("fitted_cate_quantiles")
+    historical = SubgroupEffect.model_validate(forged)
+    assert historical.cate_ci_upper == 12.0
+    assert historical.reported_confidence_interval is None

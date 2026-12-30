@@ -5,12 +5,12 @@ from __future__ import annotations
 import inspect
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
-from polisyos.foundry.methods.catalog.causal.ci_backends import robust_standard_error
 from polisyos.foundry.methods.catalog.causal.protocols import HTEObservationalData
+from polisyos.ir import ATEIntervalEvidence, FittedCATEQuantiles
 
 ECONML_IMPORT_ERROR: Exception | None = None
 ECONML_AVAILABLE = False
@@ -25,7 +25,6 @@ except Exception as exc:  # pragma: no cover - optional dependency
 
 SHAP_MAX_BACKGROUND = 300
 SHAP_MAX_ROWS = 1200
-_LEGACY_NORMAL_WALD_MULTIPLIER = 1.96
 
 
 @dataclass(frozen=True)
@@ -224,8 +223,9 @@ def _extract_ate_confidence_interval(
     *,
     alpha: float,
     warnings: list[str],
-) -> tuple[float, float] | None:
-    for method_name in ("conf_int_mean", "conf_int"):
+) -> tuple[Literal["conf_int_mean", "conf_int"], tuple[float, float]] | None:
+    methods: tuple[Literal["conf_int_mean", "conf_int"], ...] = ("conf_int_mean", "conf_int")
+    for method_name in methods:
         interval = _read_optional_ate_summary_member(
             inference,
             member_name=method_name,
@@ -241,7 +241,7 @@ def _extract_ate_confidence_interval(
         upper = _single_finite_scalar(interval[1], field_name=f"{method_name}.upper")
         if lower > upper:
             raise ValueError(f"{method_name} returned a reversed confidence interval")
-        return lower, upper
+        return method_name, (lower, upper)
     return None
 
 
@@ -288,20 +288,6 @@ def _read_pointwise_standard_error(inference: Any) -> Any | None:
         if value is not None:
             return value
     return None
-
-
-def _guarded_ate_standard_error(cate: np.ndarray, cate_std: np.ndarray) -> float | None:
-    cate_arr = np.asarray(cate, dtype=float).reshape(-1)
-    cate_arr = cate_arr[np.isfinite(cate_arr)]
-    if cate_arr.size <= 1:
-        return None
-    between_var = float(np.var(cate_arr, ddof=1))
-    cate_std_arr = np.asarray(cate_std, dtype=float).reshape(-1)
-    cate_std_arr = cate_std_arr[np.isfinite(cate_std_arr)]
-    within_var = float(np.mean(cate_std_arr**2)) if cate_std_arr.size else 0.0
-    total_var = max(0.0, between_var + within_var)
-    ate_se = float(np.sqrt(total_var / cate_arr.size))
-    return ate_se if np.isfinite(ate_se) else None
 
 
 def _extract_tree_importances(
@@ -454,7 +440,10 @@ def extract_cate_from_estimator(
     feature_importance_method: str,
     rng: np.random.Generator,
 ) -> dict[str, Any]:
-    """Extract CATE and optional estimator diagnostics without inventing missing values."""
+    """Extract CATE and any native aggregate inference at the requested level."""
+    confidence_level = 1.0 - alpha
+    if not (0.0 < alpha < 1.0 and 0.0 < confidence_level < 1.0):
+        raise ValueError("alpha and its confidence level must lie in (0, 1)")
     warnings: list[str] = []
     n_samples = int(x.shape[0])
     cate = _sanitize_effect(estimator.effect(x))
@@ -462,6 +451,8 @@ def extract_cate_from_estimator(
         raise ValueError(
             f"effect must contain one value per observation ({n_samples}); got {cate.shape}"
         )
+    if not n_samples or not np.isfinite(cate).all():
+        raise ValueError("effect must contain one finite value per observation")
 
     ci_lower = np.empty(0, dtype=float)
     ci_upper = np.empty(0, dtype=float)
@@ -483,6 +474,11 @@ def extract_cate_from_estimator(
         ci_upper = _optional_metric_vector(
             interval[1], n_samples=n_samples, field_name="effect_interval.upper"
         )
+        if ci_lower.size != ci_upper.size or np.any(ci_lower > ci_upper):
+            raise ValueError("effect_interval must provide ordered bounds in pairs")
+        if ci_lower.size and (np.any(cate < ci_lower) or np.any(cate > ci_upper)):
+            warnings.append("Native row intervals exclude fitted points; row bounds withheld")
+            ci_lower = ci_upper = np.empty(0, dtype=float)
 
     cate_std = np.empty(0, dtype=float)
     inference_method = getattr(estimator, "effect_inference", None)
@@ -504,63 +500,55 @@ def extract_cate_from_estimator(
         )
 
     ate = float(np.mean(cate))
-    ate_ci_lower = float("nan")
-    ate_ci_upper = float("nan")
-    ate_p_value = None
-    native_ate_inference = None
-    ate_inference_method = getattr(estimator, "ate_inference", None)
-    if callable(ate_inference_method):
+    summary = None
+    ate_inference = getattr(estimator, "ate_inference", None)
+    if callable(ate_inference):
         try:
-            native_ate_inference = ate_inference_method(x)
+            summary = ate_inference(x)
         except (AttributeError, NotImplementedError):
-            native_ate_inference = None
-    if native_ate_inference is not None:
-        conf = _extract_ate_confidence_interval(
-            native_ate_inference,
-            alpha=alpha,
-            warnings=warnings,
-        )
-        if conf is not None:
-            ate_ci_lower, ate_ci_upper = conf
-        ate_p_value = _extract_ate_p_value(native_ate_inference, warnings=warnings)
-
-    ate_se = (
-        _extract_ate_standard_error(native_ate_inference, warnings=warnings)
-        if native_ate_inference is not None
-        else None
+            pass
+    native = (
+        None
+        if summary is None
+        else _extract_ate_confidence_interval(summary, alpha=alpha, warnings=warnings)
     )
-    guarded_se = _guarded_ate_standard_error(cate, cate_std)
-    if guarded_se is None and np.isfinite(cate).sum() > 1:
-        guarded_se = robust_standard_error(cate)
-    if ate_se is None and guarded_se is not None:
-        ate_se = guarded_se
-
-    # CI availability is independent of whether the native summary exposed a mean SE.
-    if not (np.isfinite(ate_ci_lower) and np.isfinite(ate_ci_upper)):
-        if ate_se is not None:
-            # Retain the legacy fallback multiplier pending a separate basis decision.
-            half_width = _LEGACY_NORMAL_WALD_MULTIPLIER * max(ate_se, 1e-12)
-            ate_ci_lower = float(ate - half_width)
-            ate_ci_upper = float(ate + half_width)
-            warnings.append(
-                "Native ATE interval unavailable; retained the existing fixed 1.96 "
-                "normal-Wald fallback, whose inferential basis remains unqualified"
-            )
+    evidence_status: Literal[
+        "native_interval", "interval_unavailable", "point_outside_native_interval"
+    ]
+    interval = None
+    route = None
+    native_interval = None
+    ate_p_value = None
+    ate_standard_error = None
+    if native is None:
+        evidence_status = "interval_unavailable"
+        warnings.append("Native ATE interval unavailable; point estimate retained")
+    else:
+        route, native_interval = native
+        lower, upper = native_interval
+        if lower <= ate <= upper:
+            evidence_status = "native_interval"
+            interval = native_interval
         else:
-            warnings.append("Estimator does not provide usable ate_inference; ATE CI omitted")
-
-    guarded_se = _guarded_ate_standard_error(cate, cate_std)
-    if guarded_se is not None and np.isfinite(ate_ci_lower) and np.isfinite(ate_ci_upper):
-        native_half_width = max(abs(ate - ate_ci_lower), abs(ate_ci_upper - ate))
-        # This legacy widening also remains unqualified; alpha does not change its multiplier.
-        guarded_half_width = _LEGACY_NORMAL_WALD_MULTIPLIER * max(guarded_se, 1e-12)
-        if guarded_half_width > native_half_width + 1e-12:
-            ate_ci_lower = float(ate - guarded_half_width)
-            ate_ci_upper = float(ate + guarded_half_width)
+            evidence_status = "point_outside_native_interval"
             warnings.append(
-                "ATE CI widened by the existing guarded variance floor with the fixed 1.96 "
-                "multiplier; its inferential basis remains unqualified"
+                "Native ATE interval excludes the reported mean; point estimate retained"
             )
+    if summary is not None:
+        # A present malformed summary is still invalid. Optional access failures
+        # remain local to that member and leave independently returned bounds intact.
+        p_value = _extract_ate_p_value(summary, warnings=warnings)
+        standard_error = _extract_ate_standard_error(summary, warnings=warnings)
+        if interval is not None:
+            ate_p_value = p_value
+            ate_standard_error = standard_error
+    evidence = ATEIntervalEvidence(
+        source="econml",
+        status=evidence_status,
+        requested_confidence_level=confidence_level,
+        native_route=route,
+        native_interval=native_interval,
+    )
 
     importances, importance_warnings = extract_feature_importances(
         estimator,
@@ -577,9 +565,12 @@ def extract_cate_from_estimator(
         "cate_ci_lower_values": ci_lower.tolist(),
         "cate_ci_upper_values": ci_upper.tolist(),
         "ate": ate,
-        "ate_ci_lower": ate_ci_lower,
-        "ate_ci_upper": ate_ci_upper,
+        "ate_ci_lower": interval[0] if interval is not None else None,
+        "ate_ci_upper": interval[1] if interval is not None else None,
+        "ate_confidence_interval": interval,
         "ate_p_value": ate_p_value,
+        "ate_standard_error": ate_standard_error,
+        "ate_interval_evidence": evidence.model_dump(mode="json"),
         "feature_importances": importances,
         "warnings": warnings,
     }
@@ -591,7 +582,9 @@ def build_cate_quantile_subgroups(
     n_quantiles: int,
     alpha: float,
 ) -> list[dict[str, Any]]:
-    """Build cate quantile subgroups."""
+    """Describe per-unit fitted effects grouped by their order in this sample."""
+    if not 0.0 < alpha < 1.0:
+        raise ValueError("alpha must lie in (0, 1)")
     values = np.asarray(cate_values, dtype=float)
     if values.size == 0:
         return []
@@ -608,21 +601,32 @@ def build_cate_quantile_subgroups(
         if not mask.any():
             continue
         bucket = values[mask]
+        lower_probability, upper_probability = alpha / 2.0, 1.0 - alpha / 2.0
+        quantiles = FittedCATEQuantiles(
+            lower_probability=lower_probability,
+            upper_probability=upper_probability,
+            lower_value=float(np.quantile(bucket, lower_probability)),
+            upper_value=float(np.quantile(bucket, upper_probability)),
+        )
+        upper_operator = "<=" if idx == q - 1 else "<"
         output.append(
             {
                 "subgroup_id": f"cate_q{idx + 1}",
                 "subgroup_label": f"CATE quantile {idx + 1}",
-                "subgroup_label_human": f"Population segment {idx + 1} by estimated uplift",
-                "subgroup_query": f"cate >= {lo:.6g} AND cate <= {hi:.6g}",
+                "subgroup_label_human": f"Fitted sample segment {idx + 1} by estimated uplift",
+                "subgroup_query": f"cate >= {float(lo)!r} AND cate {upper_operator} {float(hi)!r}",
                 "n_units": int(mask.sum()),
                 "cate_mean": float(np.mean(bucket)),
                 "cate_std": float(np.std(bucket)),
-                "cate_ci_lower": float(np.percentile(bucket, 100.0 * alpha / 2.0)),
-                "cate_ci_upper": float(np.percentile(bucket, 100.0 * (1.0 - alpha / 2.0))),
-                "confidence_level": float(1.0 - alpha),
+                "cate_ci_lower": None,
+                "cate_ci_upper": None,
+                "confidence_level": None,
                 "is_significant": False,
                 "p_value": None,
-                "metadata": {"quantile_index": idx + 1},
+                "metadata": {
+                    "quantile_index": idx + 1,
+                    "fitted_cate_quantiles": quantiles.model_dump(mode="json"),
+                },
             }
         )
     return output

@@ -70,7 +70,7 @@ def build_success_report(
     method: CausalMethod,
     estimand: str,
     point_estimate: float,
-    confidence_interval: tuple[float, float],
+    confidence_interval: tuple[float, float] | None,
     inference_method: str,
     sample_size: int,
     n_treated: int,
@@ -85,21 +85,17 @@ def build_success_report(
     payload = dict(kwargs)
     payload.setdefault("diagnostics", diagnostics or [])
     point = float(point_estimate)
-    lower = float(confidence_interval[0])
-    upper = float(confidence_interval[1])
-    if lower > upper:
-        lower, upper = upper, lower
-    if point < lower:
-        lower = point
-    elif point > upper:
-        upper = point
+    bounds = None
+    if confidence_interval is not None:
+        lower, upper = sorted(map(float, confidence_interval))
+        bounds = min(lower, point), max(upper, point)
 
     return CausalEffectReport(
         method=method,
         status=EstimationStatus.SUCCESS,
         estimand=estimand,
         point_estimate=point,
-        confidence_interval=(lower, upper),
+        confidence_interval=bounds,
         inference_method=inference_method,
         sample_size=sample_size,
         n_treated=n_treated,

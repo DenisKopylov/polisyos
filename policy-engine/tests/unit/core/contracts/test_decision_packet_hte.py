@@ -75,3 +75,18 @@ def test_limited_preview_schema_refuses_promoted_authority_or_bound_meaning() ->
 
     with pytest.raises(ValidationError):
         DecisionPacketLegacyHTEPreview.model_validate(source)
+
+
+def test_legacy_builder_projects_point_without_inventing_confidence() -> None:
+    source = _legacy_wire("legacy-builder-wire.json")
+    source["ate_ci_lower"] = source["ate_ci_upper"] = None
+
+    preview = build_decision_packet_legacy_hte_preview(source)
+    assert preview.availability == "available"
+    assert preview.ate == source["ate"]
+    assert preview.ate_ci_lower is preview.ate_ci_upper is None
+    assert preview.authority_status == "limited_display_only"
+
+    source["ate_ci_lower"] = -1.0
+    with pytest.raises(ValueError, match="legacy_hte_bounds_pair_incomplete"):
+        build_decision_packet_legacy_hte_preview(source)

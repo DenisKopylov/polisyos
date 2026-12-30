@@ -17,7 +17,12 @@ from polisyos.foundry.methods.catalog.causal._permutation_importance import (
     permutation_feature_importances,
 )
 from polisyos.foundry.methods.catalog.causal.protocols import HTEObservationalData
-from polisyos.ir.analytics.causal import CausalMethod
+from polisyos.ir.analytics.causal import (
+    CausalEffectReport,
+    CausalMethod,
+    load_causal_effect_report,
+    persist_causal_effect_report,
+)
 from polisyos.ir.analytics.hte import HTEResult, load_hte_result, persist_hte_result
 
 
@@ -33,22 +38,6 @@ class _EffectModel:
         return x[:, 0] - 0.5 * x[:, 1]
 
 
-def _extract(model: Any, x: np.ndarray, **kwargs: Any) -> dict[str, Any]:
-    effects = model.effect(x)
-    return {
-        "cate_values": effects.tolist(),
-        "cate_std_values": [],
-        "cate_ci_lower_values": [],
-        "cate_ci_upper_values": [],
-        "ate": float(np.mean(effects)),
-        "ate_ci_lower": float(np.mean(effects) - 1),
-        "ate_ci_upper": float(np.mean(effects) + 1),
-        "ate_p_value": None,
-        "feature_importances": [],
-        "warnings": [],
-    }
-
-
 @pytest.mark.parametrize("owner", ["forest", "meta"])
 def test_sample_scope_reaches_report_and_hte_reader(
     monkeypatch: pytest.MonkeyPatch, owner: str, tmp_path: Path
@@ -56,7 +45,6 @@ def test_sample_scope_reaches_report_and_hte_reader(
     model = _EffectModel()
     module = cate if owner == "forest" else meta_learners
     monkeypatch.setattr(module, "require_econml", lambda: None)
-    monkeypatch.setattr(module, "extract_cate_from_estimator", _extract)
     if owner == "forest":
         fake_econml = ModuleType("econml")
         fake_dml = ModuleType("econml.dml")
@@ -95,7 +83,26 @@ def test_sample_scope_reaches_report_and_hte_reader(
     cas_path = tmp_path / "hte-cas"
     writer = ensure_ir_artifact_store(FileSystemCAS(cas_path))
     ref = persist_hte_result(writer, reread)
-    reread = load_hte_result(ensure_ir_artifact_store(FileSystemCAS(cas_path)), ref)
+    report_ref = persist_causal_effect_report(writer, result["report"])
+    reader = ensure_ir_artifact_store(FileSystemCAS(cas_path))
+    reread = load_hte_result(reader, ref)
+    report = load_causal_effect_report(reader, report_ref)
+    assert reread.ate_ci_lower is reread.ate_ci_upper is reread.confidence_level is None
+    assert reread.schema_version == report.schema_version == "2.0"
+    assert report.to_uncertainty_envelope() is None
+    assert report.point_estimate == reread.ate
+    assert report.ate_interval_evidence is not None
+    assert report.ate_interval_evidence == reread.ate_interval_evidence
+    assert report.ate_interval_evidence.status == "interval_unavailable"
+
+    forged_report = report.model_dump(mode="json")
+    forged_report["confidence_interval"] = [reread.ate - 1, reread.ate + 1]
+    with pytest.raises(ValueError, match="point_only_ate_projection_carries_confidence"):
+        CausalEffectReport.model_validate(forged_report)
+    omitted = reread.model_dump(mode="json")
+    omitted["metadata"].pop("ate_interval_evidence")
+    with pytest.raises(ValueError, match="ate_interval_evidence_requires_hte_result_schema_2_0"):
+        HTEResult.model_validate(omitted)
     scope = reread.metadata["feature_importance_evaluation"]
     assert scope["input_rows"] == 48
     assert scope["evaluated_rows"] == 7
@@ -179,7 +186,7 @@ def test_bcf_exposes_actual_importance_method_and_sample(
         return (
             np.zeros(len(x)),
             x[:, 0],
-            np.full(len(x), 0.1),
+            np.stack((x[:, 0] - 0.1, x[:, 0] + 0.1)),
             np.array([0.0, 1.0, 0.5]),
             [],
             model.effect if predictor_available else None,

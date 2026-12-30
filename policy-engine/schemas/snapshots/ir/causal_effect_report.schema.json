@@ -2656,6 +2656,16 @@
   },
   "additionalProperties": false,
   "description": "Canonical causal effect artifact emitted by Foundry methods.\n\nCombines the estimand, point estimate, uncertainty, diagnostics, placebo\nchecks, and transportability context needed by Scientist governance and\ndownstream reporting. ``SUCCESS`` describes numerical estimation, not\nindependently verified causal identification. Its uncertainty projection\nremains a non-gating candidate until an accepted identification owner can\nverify the current source, graph, estimand, and target binding.",
+  "if": {
+    "properties": {
+      "schema_version": {
+        "const": "2.0"
+      }
+    },
+    "required": [
+      "schema_version"
+    ]
+  },
   "properties": {
     "assumptions": {
       "additionalProperties": {
@@ -2877,7 +2887,11 @@
     },
     "schema_version": {
       "default": "1.1",
-      "pattern": "^\\d+\\.\\d+$",
+      "enum": [
+        "1.0",
+        "1.1",
+        "2.0"
+      ],
       "title": "Schema Version",
       "type": "string"
     },
@@ -2964,6 +2978,18 @@
     "pre_periods",
     "post_periods"
   ],
+  "then": {
+    "properties": {
+      "metadata": {
+        "required": [
+          "ate_interval_evidence"
+        ]
+      }
+    },
+    "required": [
+      "metadata"
+    ]
+  },
   "title": "CausalEffectReport",
   "type": "object"
 }

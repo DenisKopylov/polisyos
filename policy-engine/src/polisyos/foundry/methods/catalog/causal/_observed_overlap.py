@@ -7,7 +7,7 @@ from typing import Literal
 import numpy as np
 
 from polisyos.foundry.methods.base import ParameterEffectOnTarget, ParameterSpec
-from polisyos.ir.analytics.observed_treatment_support import (
+from polisyos.ir import (
     ObservedTreatmentStratum,
     ObservedTreatmentSupport,
 )

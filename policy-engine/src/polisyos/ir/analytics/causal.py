@@ -655,6 +655,89 @@ def proof_bundle_from_transportability_result(
     return ProofBundle.model_validate(existing)
 
 
+_ECONML_HTE_METHODS = frozenset(
+    {
+        CausalMethod.CAUSAL_FOREST,
+        CausalMethod.FOREST_DR,
+        CausalMethod.DOUBLE_ML,
+        CausalMethod.S_LEARNER,
+        CausalMethod.T_LEARNER,
+        CausalMethod.X_LEARNER,
+    }
+)
+_ATE_INTERVAL_SOURCES = {
+    **dict.fromkeys(_ECONML_HTE_METHODS, "econml"),
+    CausalMethod.CAUSAL_BCF: "bcf",
+}
+_ATE_INTERVAL_EVIDENCE_KEY = "ate_interval_evidence"
+
+
+class ATEIntervalEvidence(BaseModel):
+    """Record backend aggregate inference for a numerical candidate."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
+
+    schema_version: Literal["1.0"] = "1.0"
+    source: Literal["econml", "bcf"]
+    status: Literal["native_interval", "interval_unavailable", "point_outside_native_interval"]
+    requested_confidence_level: float = Field(gt=0.0, lt=1.0)
+    native_route: (
+        Literal["conf_int_mean", "conf_int", "posterior_draws", "refit_bootstrap"] | None
+    ) = None
+    native_interval: tuple[float, float] | None = None
+
+    @model_validator(mode="after")
+    def _validate_native_result(self) -> ATEIntervalEvidence:
+        if self.status == "interval_unavailable":
+            if self.native_route is not None or self.native_interval is not None:
+                raise ValueError("unavailable_ate_interval_has_native_evidence")
+        elif self.native_route is None or self.native_interval is None:
+            raise ValueError("native_ate_interval_evidence_incomplete")
+        else:
+            admissible = (
+                {"conf_int_mean", "conf_int"}
+                if self.source == "econml"
+                else {"posterior_draws", "refit_bootstrap"}
+            )
+            if self.native_route not in admissible:
+                raise ValueError("ate_interval_route_does_not_match_source")
+            ensure_confidence_interval(self.native_interval, label="native_ate_interval")
+        return self
+
+    def matches_method(self, method: CausalMethod) -> bool:
+        """Check that the inference route belongs to this method family."""
+        return _ATE_INTERVAL_SOURCES.get(method) == self.source
+
+    @classmethod
+    def from_metadata(cls, metadata: dict[str, Any]) -> ATEIntervalEvidence | None:
+        """Validate the versioned observation embedded in a report or HTE result."""
+        if _ATE_INTERVAL_EVIDENCE_KEY not in metadata:
+            return None
+        raw = metadata[_ATE_INTERVAL_EVIDENCE_KEY]
+        if not isinstance(raw, dict) or raw.get("schema_version") != "1.0":
+            raise ValueError("invalid_ate_interval_evidence")
+        values = dict(raw)
+        # JSON representations use arrays; do not coerce numeric values or member names.
+        if isinstance(values.get("native_interval"), list):
+            values["native_interval"] = tuple(values["native_interval"])
+        return cls.model_validate(values)
+
+    def validate_projection(
+        self, *, point: float, interval: tuple[float, float] | None, level: float | None
+    ) -> None:
+        """Bind the exposed interval and its level or enforce the point-only branch."""
+        if self.status == "native_interval":
+            if (interval, level) != (self.native_interval, self.requested_confidence_level):
+                raise ValueError("ate_interval_projection_does_not_match_native_evidence")
+        elif interval is not None or level is not None:
+            raise ValueError("point_only_ate_projection_carries_confidence")
+        elif (
+            self.native_interval is not None
+            and self.native_interval[0] <= point <= self.native_interval[1]
+        ):
+            raise ValueError("ate_point_inside_rejected_native_interval")
+
+
 class CausalEffectReport(BaseModel):
     """Canonical causal effect artifact emitted by Foundry methods.
 
@@ -673,9 +756,21 @@ class CausalEffectReport(BaseModel):
             projection_kind=ValueUncertaintyProjectionKind.CAUSAL,
         )
     )
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "if": {
+                "required": ["schema_version"],
+                "properties": {"schema_version": {"const": "2.0"}},
+            },
+            "then": {
+                "required": ["metadata"],
+                "properties": {"metadata": {"required": ["ate_interval_evidence"]}},
+            },
+        },
+    )
 
-    schema_version: str = Field("1.1", pattern=r"^\d+\.\d+$")
+    schema_version: Literal["1.0", "1.1", "2.0"] = "1.1"
 
     method: CausalMethod
     status: EstimationStatus = EstimationStatus.SUCCESS
@@ -748,24 +843,64 @@ class CausalEffectReport(BaseModel):
             return 0.5
         return len(self.verified_refutations) / len(self.refutation_results)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _read_candidate_confidence_level(cls, payload: object) -> object:
+        if (
+            isinstance(payload, dict)
+            and payload.get("schema_version") == "2.0"
+            and "confidence_level" not in payload
+        ):
+            # A missing level in current CAS bytes may represent only absence.
+            return {**payload, "confidence_level": None}
+        return payload
+
     @model_validator(mode="after")
     def _validate_numbers(self) -> CausalEffectReport:
         if (
             self.transport_result is not None
             and self.transport_result.schema_version == "2.2"
-            and self.schema_version != "1.1"
+            and self.schema_version not in {"1.1", "2.0"}
         ):
             raise ValueError("transportability_result_2_2_requires_causal_report_schema_1_1")
         if (
             self.transport_result is not None
             and self.transport_result.candidate_diagnostics is not None
-            and self.schema_version != "1.1"
+            and self.schema_version not in {"1.1", "2.0"}
         ):
             raise ValueError("candidate_diagnostic_requires_causal_report_schema_1_1")
+        evidence = self.ate_interval_evidence
+        if (evidence is not None) != (self.schema_version == "2.0"):
+            raise ValueError("ate_interval_evidence_requires_causal_report_schema_2_0")
+        if evidence is not None:
+            if (
+                self.status is not EstimationStatus.SUCCESS
+                or not evidence.matches_method(self.method)
+                or self.estimand != "ATE_from_CATE"
+                or self.point_estimate is None
+            ):
+                raise ValueError("ate_interval_evidence_requires_successful_matching_method_point")
+            if evidence.source == "bcf" and evidence.status == "native_interval":
+                inference = (
+                    "bayesian_posterior"
+                    if evidence.native_route == "posterior_draws"
+                    else "bootstrap"
+                )
+                if self.inference_method != inference:
+                    raise ValueError("bcf_report_inference_method_does_not_match_draws")
+            if evidence.status != "native_interval" and (
+                self.p_value is not None or self.standard_error is not None
+            ):
+                raise ValueError("point_only_ate_projection_carries_inference_statistics")
+            evidence.validate_projection(
+                point=self.point_estimate,
+                interval=self.confidence_interval,
+                level=self.confidence_level,
+            )
         if self.status is EstimationStatus.SUCCESS:
             if self.point_estimate is None:
                 raise ValueError("point_estimate is required for successful estimates")
-            if self.confidence_interval is None:
+            if self.confidence_interval is None and evidence is None:
                 raise ValueError("confidence_interval is required for successful estimates")
 
         if self.confidence_interval is not None:
@@ -782,6 +917,22 @@ class CausalEffectReport(BaseModel):
         if self.effect_size_cohen_d is not None:
             ensure_finite_numeric(self.effect_size_cohen_d, field_name="effect_size_cohen_d")
         return self
+
+    @property
+    def ate_interval_evidence(self) -> ATEIntervalEvidence | None:
+        """Read the producer observation when the report carries one."""
+        return ATEIntervalEvidence.from_metadata(self.metadata)
+
+    @property
+    def reported_confidence_interval(self) -> tuple[float, float] | None:
+        """Read current confidence bounds, omitting unqualified legacy HTE ranges."""
+        if (
+            self.method in _ATE_INTERVAL_SOURCES
+            and self.estimand == "ATE_from_CATE"
+            and self.ate_interval_evidence is None
+        ):
+            return None
+        return self.confidence_interval
 
     @staticmethod
     def is_successful_signed_contrast(*, method: object, estimand: object, status: object) -> bool:
@@ -844,7 +995,8 @@ class CausalEffectReport(BaseModel):
                     "assumptions": dict(self.assumptions),
                 },
             )
-        if self.point_estimate is None or self.confidence_interval is None:
+        interval = self.reported_confidence_interval
+        if self.point_estimate is None or interval is None:
             return None
 
         family_map = {
@@ -867,7 +1019,7 @@ class CausalEffectReport(BaseModel):
         # Reuse the existing exact policy only when ordinary rounding changes
         # an emitted value; persisted envelopes retain their recorded policy.
         numeric_policy = NumericPolicySpec()
-        native_values = [self.point_estimate, *self.confidence_interval]
+        native_values = [self.point_estimate, *interval]
         if self.confidence_level is not None:
             native_values.append(self.confidence_level)
         if any(numeric_policy.canonicalize(value) != value for value in native_values):
@@ -880,7 +1032,7 @@ class CausalEffectReport(BaseModel):
         return UncertaintyEnvelope(
             numeric_policy=numeric_policy,
             point_estimate=self.point_estimate,
-            confidence_interval=self.confidence_interval,
+            confidence_interval=interval,
             confidence_level=self.confidence_level,
             distribution_family=family,
             source=UncertaintySource.CAUSAL,
@@ -993,12 +1145,30 @@ _CAUSAL_EFFECT_REPORT_OWNER = _declare_model_owner(
             wire_policy_revision="1",
             profile_ref=None,
             compatibility=_CompatibilityMode.NONE,
-            notes=("Current causal-effect report tuple; candidate transport diagnostics use 1.1.",),
+            notes=("Causal-effect report tuple including candidate transport diagnostics.",),
+            readable=True,
+            writable=True,
+            current=False,
+            default_write=False,
+            readable_from=(),
+        ),
+        _OwnedJSONRepresentation(
+            schema_name="ir.causal_effect_report",
+            schema_version="2.0",
+            payload_version="2.0",
+            wire_policy_ref="ir.analytics.causal_effect_report.wire-law",
+            wire_policy_revision="1",
+            profile_ref=None,
+            compatibility=_CompatibilityMode.NONE,
+            notes=("Causal-effect candidate with explicitly observed or absent ATE inference.",),
             readable=True,
             writable=True,
             current=True,
             default_write=True,
-            readable_from=(_IRRepresentationKey("ir.causal_effect_report", "1.0", "1.0"),),
+            readable_from=(
+                _IRRepresentationKey("ir.causal_effect_report", "1.0", "1.0"),
+                _IRRepresentationKey("ir.causal_effect_report", "1.1", "1.1"),
+            ),
         ),
     ),
 )
@@ -1051,7 +1221,7 @@ def persist_causal_effect_report(
     *,
     inputs: list[InputRef] | None = None,
     schema_name: str = "ir.causal_effect_report",
-    schema_version: str = "1.1",
+    schema_version: str | None = None,
     return_selected_profile: bool = False,
 ) -> CausalEffectReportRef:
     """Persist a causal report, optionally returning the profile selected by this write.
@@ -1061,7 +1231,7 @@ def persist_causal_effect_report(
         report: Typed causal report to persist.
         inputs: Optional upstream lineage references.
         schema_name: Artifact schema name.
-        schema_version: Artifact schema version.
+        schema_version: Explicit artifact schema version, or the report's version by default.
         return_selected_profile: Whether to return the profile selected by this exact write.
 
     Returns:
@@ -1073,7 +1243,7 @@ def persist_causal_effect_report(
         report.model_dump(mode="json"),
         owner=_CAUSAL_EFFECT_REPORT_OWNER,
         schema_name=schema_name,
-        schema_version=schema_version,
+        schema_version=report.schema_version if schema_version is None else schema_version,
         inputs=inputs,
         canon_spec=CanonSpec(forbid_floats=False),
     )

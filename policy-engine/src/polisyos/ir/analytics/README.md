@@ -387,8 +387,17 @@ represented by that contract, the producer keeps the valid point and persists
 the raw rejected bounds in its inference basis instead of clamping or
 recentering them. Native extraction is available only for the registered
 EconML 0.17 CausalForestDML and ForestDR profiles. DML and MetaLearner remain
-point-only. The legacy HTEResult model and method identities keep their prior
-validation and payload contracts.
+point-only in these governed profiles.
+
+The older estimator entry points persist candidate observations as
+`ir.hte_result@2.0` and `ir.causal_effect_report@2.0`. Their ATE inference
+record binds the observed backend, requested level, and exact returned bounds.
+When aggregate inference is unavailable or the returned bounds exclude the
+point, the point remains available and the report has no confidence interval.
+Subgroup percentiles describe the fitted units and carry no confidence level
+for the subgroup mean. Earlier artifacts read in their original versions.
+The selected native HTE outcome still requires `ir.hte_result@1.0` and its
+independently validated inference basis.
 
 These artifacts preserve requested scope and guarantee separately from the
 selected-row computation. An interval is conditional on the selected backend

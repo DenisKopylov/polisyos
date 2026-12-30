@@ -37,12 +37,12 @@ from polisyos.foundry.methods.catalog.causal.tmle_core import (
     fit_tmle_ate,
     result_payload,
 )
+from polisyos.ir import ObservedTreatmentSupport
 from polisyos.ir.analytics import (
     CausalEffectReport,
     CausalMethod,
     EstimationStatus,
 )
-from polisyos.ir.analytics.observed_treatment_support import ObservedTreatmentSupport
 
 
 def _result_slot() -> frozenset[SlotSpec]:

@@ -12,15 +12,15 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 
 ## Summary
 
-- Total IR types: `1739`.
-- Public/root-or-package facade types: `726`.
+- Total IR types: `1743`.
+- Public/root-or-package facade types: `730`.
 - ABI snapshot-backed types: `104`.
 - Export enumeration covers these public packages:
 
 | Package | Export count |
 | ------- | ------------ |
-| `polisyos.ir` | 559 |
-| `polisyos.ir.analytics` | 354 |
+| `polisyos.ir` | 563 |
+| `polisyos.ir.analytics` | 357 |
 | `polisyos.ir.kernel` | 84 |
 | `polisyos.ir.loading` | 28 |
 | `polisyos.ir.model_layer` | 6 |
@@ -31,7 +31,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 
 | Section | Type count | Public types | Snapshot-backed |
 | ------- | ---------- | ------------ | ---------------- |
-| `analytics` | 1048 | 363 | 46 |
+| `analytics` | 1052 | 367 | 46 |
 | `artifacts` | 30 | 3 | 0 |
 | `governance` | 117 | 31 | 8 |
 | `kernel` | 63 | 57 | 0 |
@@ -2374,6 +2374,26 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `statistic` | `float \| NoneType` | `no` | `—` | — |
 | `test_id` | `str` | `yes` | `—` | — |
 
+### `polisyos.ir.analytics.causal.ATEIntervalEvidence` { #polisyos-ir-analytics-causal-ateintervalevidence }
+
+- Kind: `pydantic_model`
+- Public status: `root_facade`
+- Current version: `1.0`
+- Exported from: `polisyos.ir:ATEIntervalEvidence`
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: —
+- Summary: Record backend aggregate inference for a numerical candidate.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `native_interval` | `tuple[float, float] \| NoneType` | `no` | `—` | — |
+| `native_route` | `Literal[conf_int_mean, conf_int, posterior_draws, refit_bootstrap] \| NoneType` | `no` | `—` | — |
+| `requested_confidence_level` | `float` | `yes` | `—` | — |
+| `schema_version` | `Literal[1.0]` | `no` | `'1.0'` | — |
+| `source` | `Literal[econml, bcf]` | `yes` | `—` | — |
+| `status` | `Literal[native_interval, interval_unavailable, point_outside_native_interval]` | `yes` | `—` | — |
+
 ### `polisyos.ir.analytics.causal.CausalEffectReport` { #polisyos-ir-analytics-causal-causaleffectreport }
 
 - Kind: `pydantic_model`
@@ -2412,7 +2432,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `pre_treatment_fit` | `dict[str, float]` | `no` | `—` | — |
 | `refutation_results` | `list[polisyos.ir.analytics.causal.RefutationResult]` | `no` | `—` | `polisyos.ir.analytics.causal.RefutationResult` |
 | `sample_size` | `int` | `yes` | `—` | — |
-| `schema_version` | `str` | `no` | `'1.1'` | — |
+| `schema_version` | `Literal[1.0, 1.1, 2.0]` | `no` | `'1.1'` | — |
 | `standard_error` | `float \| NoneType` | `no` | `—` | — |
 | `status` | `polisyos.ir.analytics.causal.EstimationStatus` | `no` | `<EstimationStatus.SUCCESS: 'success'>` | `polisyos.ir.analytics.causal.EstimationStatus` |
 | `status_reason` | `str \| NoneType` | `no` | `—` | — |
@@ -2573,7 +2593,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 - Exported from: —
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
-- References: `polisyos.ir.analytics.estimand.SideConditionKind`
+- References: `polisyos.ir.analytics.estimand.SideConditionKind`, `polisyos.ir.analytics.observed_treatment_support.ObservedTreatmentSupport`
 - Summary: Positivity / overlap diagnostic result for causal identification governance.
 
 | Field | Type | Required | Default | IR refs |
@@ -2588,13 +2608,15 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `n_obs` | `int` | `yes` | `—` | — |
 | `n_trimmed` | `int` | `no` | `0` | — |
 | `n_weak_positive_propensities` | `int \| NoneType` | `no` | `—` | — |
+| `observed_treatment_support` | `polisyos.ir.analytics.observed_treatment_support.ObservedTreatmentSupport \| NoneType` | `no` | `—` | `polisyos.ir.analytics.observed_treatment_support.ObservedTreatmentSupport` |
 | `overlap_score` | `float` | `yes` | `—` | — |
 | `passes_positivity` | `bool` | `yes` | `—` | — |
 | `point_estimate_allowed` | `bool \| NoneType` | `no` | `—` | — |
+| `raw_propensity_support_status` | `Literal[supported, weak_positive, estimated_zero, unknown] \| NoneType` | `no` | `—` | — |
 | `recommendations` | `list[str]` | `no` | `—` | — |
 | `side_conditions_violated` | `list[polisyos.ir.analytics.estimand.SideConditionKind]` | `no` | `—` | `polisyos.ir.analytics.estimand.SideConditionKind` |
-| `support_status` | `Literal[supported, weak_positive, estimated_zero, unknown] \| NoneType` | `no` | `—` | — |
-| `support_status_basis` | `Literal[raw_unclipped_propensity, not_established] \| NoneType` | `no` | `—` | — |
+| `support_status` | `Literal[supported, weak_positive, estimated_zero, unknown, missing_observed_contrast] \| NoneType` | `no` | `—` | — |
+| `support_status_basis` | `Literal[raw_unclipped_propensity, not_established, observed_treatment_counts] \| NoneType` | `no` | `—` | — |
 
 ### `polisyos.ir.analytics.causal.ProofBundle` { #polisyos-ir-analytics-causal-proofbundle }
 
@@ -9413,7 +9435,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
 - References: —
-- Summary: Minimum-cost experimental design plan.
+- Summary: Experimental proposal with costs and an explanation of its scope.
 
 | Field | Type | Required | Default | IR refs |
 | ----- | ---- | -------- | ------- | ------- |
@@ -10197,6 +10219,24 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `metadata` | `dict[str, Any]` | `no` | `—` | — |
 | `method` | `str` | `no` | `'tree_based'` | — |
 
+### `polisyos.ir.analytics.hte.FittedCATEQuantiles` { #polisyos-ir-analytics-hte-fittedcatequantiles }
+
+- Kind: `pydantic_model`
+- Public status: `root_facade`
+- Current version: `—`
+- Exported from: `polisyos.ir:FittedCATEQuantiles`
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: —
+- Summary: Describe the distribution of fitted unit effects within a subgroup.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `lower_probability` | `float` | `yes` | `—` | — |
+| `lower_value` | `float` | `yes` | `—` | — |
+| `upper_probability` | `float` | `yes` | `—` | — |
+| `upper_value` | `float` | `yes` | `—` | — |
+
 ### `polisyos.ir.analytics.hte.HTEFinalizedArtifactRefs` { #polisyos-ir-analytics-hte-htefinalizedartifactrefs }
 
 - Kind: `pydantic_model`
@@ -10583,8 +10623,8 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | Field | Type | Required | Default | IR refs |
 | ----- | ---- | -------- | ------- | ------- |
 | `ate` | `float` | `yes` | `—` | — |
-| `ate_ci_lower` | `float` | `yes` | `—` | — |
-| `ate_ci_upper` | `float` | `yes` | `—` | — |
+| `ate_ci_lower` | `float \| NoneType` | `no` | `—` | — |
+| `ate_ci_upper` | `float \| NoneType` | `no` | `—` | — |
 | `ate_p_value` | `float \| NoneType` | `no` | `—` | — |
 | `cas_artifact_id` | `str \| NoneType` | `no` | `—` | — |
 | `cate_ci_lower_values` | `list[float]` | `no` | `—` | — |
@@ -10592,7 +10632,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `cate_std_values` | `list[float]` | `no` | `—` | — |
 | `cate_values` | `list[float]` | `no` | `—` | — |
 | `causal_effect_report_ref` | `str \| NoneType` | `no` | `—` | — |
-| `confidence_level` | `float` | `no` | `0.95` | — |
+| `confidence_level` | `float \| NoneType` | `no` | `0.95` | — |
 | `econml_estimator_class` | `str` | `no` | `''` | — |
 | `econml_params` | `dict[str, Any]` | `no` | `—` | — |
 | `feature_display_map` | `dict[str, str]` | `no` | `—` | — |
@@ -10606,7 +10646,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `n_features` | `int` | `no` | `0` | — |
 | `n_samples` | `int` | `no` | `0` | — |
 | `n_treated` | `int` | `no` | `0` | — |
-| `schema_version` | `str` | `no` | `'1.0'` | — |
+| `schema_version` | `Literal[1.0, 2.0]` | `no` | `'1.0'` | — |
 | `subgroup_effects` | `list[polisyos.ir.analytics.hte.SubgroupEffect]` | `no` | `—` | `polisyos.ir.analytics.hte.SubgroupEffect` |
 
 ### `polisyos.ir.analytics.hte.HTETargetRelationV1` { #polisyos-ir-analytics-hte-htetargetrelationv1 }
@@ -10682,11 +10722,11 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 
 | Field | Type | Required | Default | IR refs |
 | ----- | ---- | -------- | ------- | ------- |
-| `cate_ci_lower` | `float` | `yes` | `—` | — |
-| `cate_ci_upper` | `float` | `yes` | `—` | — |
+| `cate_ci_lower` | `float \| NoneType` | `no` | `—` | — |
+| `cate_ci_upper` | `float \| NoneType` | `no` | `—` | — |
 | `cate_mean` | `float` | `yes` | `—` | — |
 | `cate_std` | `float` | `yes` | `—` | — |
-| `confidence_level` | `float` | `no` | `0.95` | — |
+| `confidence_level` | `float \| NoneType` | `no` | `0.95` | — |
 | `is_significant` | `bool` | `no` | `False` | — |
 | `metadata` | `dict[str, Any]` | `no` | `—` | — |
 | `n_units` | `int` | `yes` | `—` | — |
@@ -15693,6 +15733,43 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `selected_option` | `polisyos.ir.analytics.normative_arbitration.ArbitrationOption` | `yes` | `—` | `polisyos.ir.analytics.normative_arbitration.ArbitrationOption` |
 | `selected_policy` | `polisyos.ir.governance.problem_frame.NormativeArbitrationPolicy` | `yes` | `—` | `polisyos.ir.governance.problem_frame.NormativeArbitrationPolicy` |
 | `winners` | `list[str]` | `no` | `—` | — |
+
+### `polisyos.ir.analytics.observed_treatment_support.ObservedTreatmentStratum` { #polisyos-ir-analytics-observed-treatment-support-observedtreatmentstratum }
+
+- Kind: `pydantic_model`
+- Public status: `root_facade`
+- Current version: `—`
+- Exported from: `polisyos.ir:ObservedTreatmentStratum`
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: —
+- Summary: Assignment counts for an observed level of a covariate partition.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `columns` | `tuple[int]` | `yes` | `—` | — |
+| `level` | `tuple[float]` | `yes` | `—` | — |
+| `n_control` | `int` | `yes` | `—` | — |
+| `n_treated` | `int` | `yes` | `—` | — |
+
+### `polisyos.ir.analytics.observed_treatment_support.ObservedTreatmentSupport` { #polisyos-ir-analytics-observed-treatment-support-observedtreatmentsupport }
+
+- Kind: `pydantic_model`
+- Public status: `root_facade`
+- Current version: `1.0`
+- Exported from: `polisyos.ir:ObservedTreatmentSupport`
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: `polisyos.ir.analytics.observed_treatment_support.ObservedTreatmentStratum`
+- Summary: Sample comparison coverage at the reported resolution.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `n_control` | `int` | `yes` | `—` | — |
+| `n_treated` | `int` | `yes` | `—` | — |
+| `resolution` | `Literal[sample, observed_binary_margins, declared_joint]` | `yes` | `—` | — |
+| `schema_version` | `Literal[1.0]` | `no` | `'1.0'` | — |
+| `strata` | `tuple[polisyos.ir.analytics.observed_treatment_support.ObservedTreatmentStratum]` | `no` | `()` | `polisyos.ir.analytics.observed_treatment_support.ObservedTreatmentStratum` |
 
 ### `polisyos.ir.analytics.parameters.ContextAdaptiveParameterBundle` { #polisyos-ir-analytics-parameters-contextadaptiveparameterbundle }
 

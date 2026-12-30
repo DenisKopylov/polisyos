@@ -11,6 +11,25 @@ import pytest
     ("facade_name", "export_name", "owner_name", "owner_export"),
     [
         (
+            "polisyos.ir",
+            "ObservedTreatmentSupport",
+            "polisyos.ir.analytics.observed_treatment_support",
+            "ObservedTreatmentSupport",
+        ),
+        (
+            "polisyos.ir",
+            "ObservedTreatmentStratum",
+            "polisyos.ir.analytics.observed_treatment_support",
+            "ObservedTreatmentStratum",
+        ),
+        ("polisyos.ir", "FittedCATEQuantiles", "polisyos.ir.analytics.hte", "FittedCATEQuantiles"),
+        (
+            "polisyos.ir",
+            "ATEIntervalEvidence",
+            "polisyos.ir.analytics.causal",
+            "ATEIntervalEvidence",
+        ),
+        (
             "polisyos.ir.loading",
             "MAX_PORTFOLIO_POLICIES",
             "polisyos.ir.loading.portfolio",

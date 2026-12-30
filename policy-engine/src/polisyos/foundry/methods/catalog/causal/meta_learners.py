@@ -595,12 +595,18 @@ class MetaLearnerEstimator:
         )
 
         hte_result = HTEResult(
+            schema_version="2.0",
             method=method_enum,
             ate=extracted["ate"],
             ate_ci_lower=extracted["ate_ci_lower"],
             ate_ci_upper=extracted["ate_ci_upper"],
             ate_p_value=extracted["ate_p_value"],
-            confidence_level=float(params.get("confidence_level", 0.95)),
+            confidence_level=(
+                extracted["ate_interval_evidence"]["requested_confidence_level"]
+                if extracted["ate_confidence_interval"] is not None
+                or extracted["cate_ci_lower_values"]
+                else None
+            ),
             cate_values=extracted["cate_values"],
             cate_std_values=extracted["cate_std_values"],
             cate_ci_lower_values=extracted["cate_ci_lower_values"],
@@ -624,6 +630,7 @@ class MetaLearnerEstimator:
             },
             feature_display_map={name: name for name in data.feature_names},
             metadata={
+                "ate_interval_evidence": extracted["ate_interval_evidence"],
                 "warnings": importance_warnings,
                 "feature_importance_method": feature_importance_method,
                 "feature_importance_evaluation": importance_evaluation,
@@ -642,11 +649,17 @@ class MetaLearnerEstimator:
         )
 
         report = build_success_report(
+            schema_version="2.0",
             method=method_enum,
             estimand="ATE_from_CATE",
             point_estimate=extracted["ate"],
-            confidence_interval=(extracted["ate_ci_lower"], extracted["ate_ci_upper"]),
-            confidence_level=float(params.get("confidence_level", 0.95)),
+            confidence_interval=extracted["ate_confidence_interval"],
+            confidence_level=(
+                extracted["ate_interval_evidence"]["requested_confidence_level"]
+                if extracted["ate_confidence_interval"] is not None
+                else None
+            ),
+            standard_error=extracted["ate_standard_error"],
             p_value=extracted["ate_p_value"],
             inference_method=f"meta_learner_{learner_type}",
             sample_size=int(data.y.shape[0]),
@@ -668,6 +681,7 @@ class MetaLearnerEstimator:
                 ),
             },
             metadata={
+                "ate_interval_evidence": extracted["ate_interval_evidence"],
                 "hte_result_present": True,
                 "n_features": int(data.x.shape[1]),
                 "feature_importance_evaluation": importance_evaluation,

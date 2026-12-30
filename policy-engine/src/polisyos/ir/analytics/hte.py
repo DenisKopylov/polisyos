@@ -7,7 +7,7 @@ import json
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Annotated, Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -42,6 +42,10 @@ from polisyos.ir.analytics._owner_admission import (
 from polisyos.ir.analytics._owner_admission import (
     validate_owner_payload as _validate_owner_payload,
 )
+from polisyos.ir.analytics.causal import (
+    ATEIntervalEvidence,
+    CausalMethod,
+)
 from polisyos.ir.artifacts import ArtifactStore, InputRef  # noqa: TC001
 from polisyos.ir.artifacts.contracts import (
     ArtifactOwnerDeclaration,
@@ -49,6 +53,7 @@ from polisyos.ir.artifacts.contracts import (
 )
 from polisyos.ir.artifacts.io import _get_owned_json_artifact, _put_owned_json_artifact
 from polisyos.ir.migrations.base import CompatibilityMode as _CompatibilityMode
+from polisyos.ir.migrations.base import IRRepresentationKey as _IRRepresentationKey
 from polisyos.ir.model_layer.canon import CanonSpec, CanonViolation
 from polisyos.ir.registry.refs import (
     ArtifactRefModel,
@@ -69,10 +74,22 @@ from polisyos.ir.registry.refs import (
     _ProfiledArtifactRef,
 )
 
-if TYPE_CHECKING:
-    from polisyos.ir.analytics.causal import CausalMethod
-else:
-    from polisyos.ir.analytics.causal import CausalMethod
+
+class FittedCATEQuantiles(BaseModel):
+    """Describe the distribution of fitted unit effects within a subgroup."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
+
+    lower_probability: float = Field(ge=0.0, le=1.0)
+    upper_probability: float = Field(ge=0.0, le=1.0)
+    lower_value: float
+    upper_value: float
+
+    @model_validator(mode="after")
+    def _ordered(self) -> FittedCATEQuantiles:
+        if self.lower_probability >= self.upper_probability or self.lower_value > self.upper_value:
+            raise ValueError("fitted_cate_quantile_order_invalid")
+        return self
 
 
 class SubgroupEffect(BaseModel):
@@ -87,23 +104,63 @@ class SubgroupEffect(BaseModel):
     n_units: int = Field(ge=0)
     cate_mean: float
     cate_std: float = Field(ge=0.0)
-    cate_ci_lower: float
-    cate_ci_upper: float
-    confidence_level: float = Field(default=0.95, gt=0.0, lt=1.0)
+    cate_ci_lower: float | None = None
+    cate_ci_upper: float | None = None
+    confidence_level: float | None = Field(default=0.95, gt=0.0, lt=1.0)
     is_significant: bool = False
     p_value: float | None = Field(default=None, ge=0.0, le=1.0)
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _read_descriptive_level(cls, payload: object) -> object:
+        if isinstance(payload, dict) and "confidence_level" not in payload:
+            metadata = payload.get("metadata")
+            if isinstance(metadata, dict) and "fitted_cate_quantiles" in metadata:
+                return {**payload, "confidence_level": None}
+        return payload
+
+    @property
+    def fitted_cate_quantiles(self) -> FittedCATEQuantiles | None:
+        """Read the distribution of fitted effects when separately recorded."""
+        key = "fitted_cate_quantiles"
+        if key not in self.metadata:
+            return None
+        return FittedCATEQuantiles.model_validate(self.metadata[key])
+
+    @property
+    def reported_confidence_interval(self) -> tuple[float, float] | None:
+        """Expose inferential bounds, excluding the historical quantile convention."""
+        if (
+            self.cate_ci_lower is None
+            or self.cate_ci_upper is None
+            or "quantile_index" in self.metadata
+        ):
+            return None
+        return self.cate_ci_lower, self.cate_ci_upper
 
     @model_validator(mode="after")
     def _validate_ci(self) -> SubgroupEffect:
         ensure_finite_numeric(self.cate_mean, field_name="cate_mean")
         ensure_finite_numeric(self.cate_std, field_name="cate_std")
-        ensure_confidence_interval(
-            (self.cate_ci_lower, self.cate_ci_upper),
-            label="cate_ci",
-            point_estimate=self.cate_mean,
-            point_label="cate_mean",
-        )
+        if self.fitted_cate_quantiles is not None:
+            if (
+                self.cate_ci_lower is not None
+                or self.cate_ci_upper is not None
+                or self.confidence_level is not None
+                or self.is_significant
+                or self.p_value is not None
+            ):
+                raise ValueError("fitted_cate_quantiles_cannot_carry_inference_claims")
+        else:
+            if self.confidence_level is None:
+                raise ValueError("subgroup_inference_requires_confidence_level")
+            ensure_confidence_interval(
+                (self.cate_ci_lower, self.cate_ci_upper),
+                label="cate_ci",
+                point_estimate=self.cate_mean,
+                point_label="cate_mean",
+            )
         return self
 
 
@@ -132,16 +189,47 @@ class HTEResult(BaseModel):
     validated model.
     """
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        json_schema_extra={
+            "if": {
+                "required": ["schema_version"],
+                "properties": {"schema_version": {"const": "2.0"}},
+            },
+            "then": {
+                "required": ["metadata"],
+                "properties": {"metadata": {"required": ["ate_interval_evidence"]}},
+            },
+            "else": {
+                "required": ["ate_ci_lower", "ate_ci_upper"],
+                "properties": {
+                    "ate_ci_lower": {"type": "number"},
+                    "ate_ci_upper": {"type": "number"},
+                    "confidence_level": {"type": "number"},
+                    "subgroup_effects": {
+                        "items": {
+                            "required": ["cate_ci_lower", "cate_ci_upper"],
+                            "properties": {
+                                "cate_ci_lower": {"type": "number"},
+                                "cate_ci_upper": {"type": "number"},
+                                "confidence_level": {"type": "number"},
+                            },
+                        },
+                    },
+                },
+            },
+        },
+    )
 
-    schema_version: str = Field("1.0", pattern=r"^\d+\.\d+$")
+    schema_version: Literal["1.0", "2.0"] = "1.0"
 
     method: CausalMethod
     ate: float
-    ate_ci_lower: float
-    ate_ci_upper: float
+    ate_ci_lower: float | None = None
+    ate_ci_upper: float | None = None
     ate_p_value: float | None = Field(default=None, ge=0.0, le=1.0)
-    confidence_level: float = Field(default=0.95, gt=0.0, lt=1.0)
+    confidence_level: float | None = Field(default=0.95, gt=0.0, lt=1.0)
 
     cate_values: list[float] = Field(default_factory=list)
     cate_std_values: list[float] = Field(default_factory=list)
@@ -185,6 +273,9 @@ class HTEResult(BaseModel):
         if not isinstance(payload, dict):
             return payload
         normalized = dict(payload)
+        if normalized.get("schema_version") == "2.0":
+            # The established CAS profile drops null members. Recover only absence.
+            normalized.setdefault("confidence_level", None)
         cate_values = normalized.get("cate_values")
         if (
             isinstance(cate_values, Sequence)
@@ -200,17 +291,59 @@ class HTEResult(BaseModel):
 
         return cls.model_validate(cls.normalize_payload(payload))
 
+    @property
+    def ate_interval_evidence(self) -> ATEIntervalEvidence | None:
+        """Read the recorded aggregate inference observation, when available."""
+        return ATEIntervalEvidence.from_metadata(self.metadata)
+
     @model_validator(mode="after")
     def _validate_shapes(self) -> HTEResult:
         if self.n_samples != len(self.cate_values):
             raise ValueError("n_samples must match cate_values length")
         ensure_finite_numeric(self.ate, field_name="ate")
-        ensure_confidence_interval(
-            (self.ate_ci_lower, self.ate_ci_upper),
-            label="ate_ci",
-            point_estimate=self.ate,
-            point_label="ate",
+        if (self.ate_ci_lower is None) != (self.ate_ci_upper is None):
+            raise ValueError("ate_ci_lower and ate_ci_upper must be provided together")
+        interval = (
+            (self.ate_ci_lower, self.ate_ci_upper)
+            if self.ate_ci_lower is not None and self.ate_ci_upper is not None
+            else None
         )
+        evidence = self.ate_interval_evidence
+        if (self.schema_version == "2.0") != (evidence is not None):
+            raise ValueError("ate_interval_evidence_requires_hte_result_schema_2_0")
+        if self.schema_version != "2.0" and any(
+            subgroup.fitted_cate_quantiles is not None for subgroup in self.subgroup_effects
+        ):
+            raise ValueError("fitted_cate_quantiles_require_hte_result_schema_2_0")
+        if evidence is not None:
+            has_intervals = interval is not None or bool(self.cate_ci_lower_values)
+            expected_level = evidence.requested_confidence_level if has_intervals else None
+            if not evidence.matches_method(self.method) or self.confidence_level != expected_level:
+                raise ValueError("ate_interval_evidence_does_not_match_hte_result")
+            evidence.validate_projection(
+                point=self.ate,
+                interval=interval,
+                level=self.confidence_level if interval is not None else None,
+            )
+            if evidence.source == "bcf":
+                source = self.metadata.get("cate_interval_source")
+                if not isinstance(source, str) or source not in {
+                    "posterior_draws",
+                    "refit_bootstrap",
+                    "interval_unavailable",
+                }:
+                    raise ValueError("bcf_cate_interval_source_required")
+                reported = bool(self.cate_ci_lower_values)
+                if reported != (source != "interval_unavailable") or (
+                    reported and source != evidence.native_route
+                ):
+                    raise ValueError("bcf_cate_interval_source_does_not_match_bounds")
+        elif interval is None or self.confidence_level is None:
+            raise ValueError("legacy_hte_result_requires_interval_and_level")
+        if interval is not None:
+            ensure_confidence_interval(
+                interval, label="ate_ci", point_estimate=self.ate, point_label="ate"
+            )
         for index, cate in enumerate(self.cate_values):
             ensure_finite_numeric(cate, field_name=f"cate_values[{index}]")
         if self.cate_std_values and len(self.cate_std_values) != self.n_samples:
@@ -1877,6 +2010,7 @@ def _declare_hte_json_owner(
     kind: str,
     schema_name: str,
     schema_versions: tuple[str, ...] = ("1.0",),
+    writable_predecessors: tuple[str, ...] = (),
 ) -> object:
     """Register exact HTE DTO/schema tuples with versioned JSON semantics."""
     if not schema_versions or len(set(schema_versions)) != len(schema_versions):
@@ -1884,6 +2018,8 @@ def _declare_hte_json_owner(
     contract_id = f"ir.analytics.{kind}.owner.v1"
     wire_policy_ref = f"ir.analytics.{family}.wire-law"
     current_version = schema_versions[-1]
+    if not set(writable_predecessors) <= set(schema_versions[:-1]):
+        raise ValueError("HTE predecessor writers must name declared older representations")
     representations = tuple(
         _OwnedJSONRepresentation(
             schema_name=schema_name,
@@ -1895,10 +2031,14 @@ def _declare_hte_json_owner(
             compatibility=_CompatibilityMode.NONE,
             notes=("Exact owner-bound analytics tuple; unknown history remains opaque.",),
             readable=True,
-            writable=version == current_version,
+            writable=version == current_version or version in writable_predecessors,
             current=version == current_version,
             default_write=version == current_version,
-            readable_from=(),
+            readable_from=(
+                tuple(_IRRepresentationKey(schema_name, old, old) for old in schema_versions[:-1])
+                if version == current_version and writable_predecessors
+                else ()
+            ),
         )
         for version in schema_versions
     )
@@ -1986,6 +2126,8 @@ _HTE_RESULT_OWNER = _declare_hte_json_owner(
     family="hte_result",
     kind="ir.hte_result",
     schema_name=HTEResultEvidenceRef.ARTIFACT_SCHEMA_NAME,
+    schema_versions=("1.0", "2.0"),
+    writable_predecessors=("1.0",),
 )
 
 
@@ -2187,6 +2329,13 @@ def persist_hte_result_v2(
     inputs: list[InputRef] | None = None,
 ) -> HTEResultEvidenceRef:
     """Persist the HTE result used by the native inference basis chain."""
+    if (
+        result.schema_version != HTEResultEvidenceRef.ARTIFACT_SCHEMA_VERSION
+        or result.ate_ci_lower is None
+        or result.ate_ci_upper is None
+        or result.confidence_level is None
+    ):
+        raise ValueError("hte_native_interval_result_requires_bounds")
     ref = _put_owned_json_artifact(
         store,
         result.model_dump(mode="json"),
@@ -2208,7 +2357,15 @@ def load_hte_result_v2(store: ArtifactStore, ref: HTEResultEvidenceRef) -> HTERe
         schema_name=HTEResultEvidenceRef.ARTIFACT_SCHEMA_NAME,
         schema_version=HTEResultEvidenceRef.ARTIFACT_SCHEMA_VERSION,
     )
-    return _get_hte_owned_json_artifact(store, normalized, owner=_HTE_RESULT_OWNER)
+    result = _get_hte_owned_json_artifact(store, normalized, owner=_HTE_RESULT_OWNER)
+    if (
+        result.schema_version != HTEResultEvidenceRef.ARTIFACT_SCHEMA_VERSION
+        or result.ate_ci_lower is None
+        or result.ate_ci_upper is None
+        or result.confidence_level is None
+    ):
+        raise ValueError("hte_native_interval_result_requires_bounds")
+    return result
 
 
 class TargetingRule(BaseModel):
@@ -2341,7 +2498,7 @@ def persist_hte_result(
     *,
     inputs: list[InputRef] | None = None,
     schema_name: str = "ir.hte_result",
-    schema_version: str = "1.0",
+    schema_version: str | None = None,
 ) -> HTEResultRef:
     """Persist a heterogeneous-treatment-effect result through owner admission."""
     ref = _put_owned_json_artifact(
@@ -2349,7 +2506,7 @@ def persist_hte_result(
         result.model_dump(mode="json"),
         owner=_HTE_RESULT_OWNER,
         schema_name=schema_name,
-        schema_version=schema_version,
+        schema_version=result.schema_version if schema_version is None else schema_version,
         inputs=inputs,
         canon_spec=CanonSpec(forbid_floats=False),
     )

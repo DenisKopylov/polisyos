@@ -7,6 +7,7 @@ from types import ModuleType, SimpleNamespace
 import numpy as np
 import pytest
 
+from polisyos.core.contracts.runtime import MethodExecutionCandidateOutcome
 from polisyos.foundry.methods.catalog.causal.forest_dr import (
     ForestDRLearnerEstimator,
     ForestDRLearnerEstimatorV11,
@@ -141,6 +142,8 @@ def _install_forest_dr_pipeline_fakes(monkeypatch, *, fail_at: str | None = None
 
         def ate_inference(self, x):
             record("ate_inference")
+            if fail_at == "interval_unavailable":
+                raise NotImplementedError("aggregate inference unavailable")
             return SimpleNamespace(
                 conf_int=lambda alpha: (0.1, 0.9),
                 pvalue=0.05,
@@ -260,3 +263,35 @@ def test_forest_dr_v10_preserves_unbounded_legacy_execution_contract(monkeypatch
     assert "n_jobs" not in result["hte_result"].econml_params
     assert "n_jobs" not in result["report"].method_params
     assert not any(active for _name, active in events)
+
+
+def test_candidate_wire_reopens_point_when_forest_inference_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_forest_dr_pipeline_fakes(monkeypatch, fail_at="interval_unavailable")
+    output = ForestDRLearnerEstimatorV11.pure_step(_make_hte_data(n=40), {})
+    report = output["report"]
+    assert report.ate_interval_evidence.status == "interval_unavailable"
+    assert output["envelope"] is None
+    hte = output["hte_result"]
+    assert hte.ate_ci_lower is hte.ate_ci_upper is None
+    assert hte.confidence_level == 0.95 and len(hte.cate_ci_lower_values) == 40
+
+    summary = MethodExecutionCandidateOutcome(
+        status=report.status.value,
+        estimand=report.estimand,
+        point_estimate=report.point_estimate,
+        confidence_interval=report.confidence_interval,
+        confidence_level=report.confidence_level,
+        sample_size=report.sample_size,
+        n_treated=report.n_treated,
+        n_control=report.n_control,
+    )
+    wire = summary.model_dump(mode="json")
+    reopened = MethodExecutionCandidateOutcome.from_json_payload(wire)
+    assert reopened.point_estimate == pytest.approx(0.5)
+    assert reopened.confidence_interval is reopened.confidence_level is None
+    assert reopened.candidate_only
+    wire["confidence_level"] = 0.8
+    with pytest.raises(ValueError, match="method_execution_candidate_point_only_has_confidence"):
+        MethodExecutionCandidateOutcome.from_json_payload(wire)

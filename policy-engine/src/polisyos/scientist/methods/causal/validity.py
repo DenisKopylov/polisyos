@@ -265,9 +265,9 @@ def _build_confidence_surface(
 ) -> dict[str, Any]:
     confidence_interval = None
     interval_valid = False
-    if report.confidence_interval is not None:
-        lower = float(report.confidence_interval[0])
-        upper = float(report.confidence_interval[1])
+    reported_interval = report.reported_confidence_interval
+    if reported_interval is not None:
+        lower, upper = reported_interval
         confidence_interval = [lower, upper]
         if report.point_estimate is not None:
             interval_valid = lower <= report.point_estimate <= upper
@@ -276,7 +276,7 @@ def _build_confidence_surface(
     if report.method in {CausalMethod.CAUSAL_FOREST, CausalMethod.FOREST_DR}:
         honest_hte = {
             "enabled": bool(method_params.get("honest", True)),
-            "confidence_level": float(method_params.get("confidence_level", 0.95)),
+            "confidence_level": report.confidence_level if reported_interval is not None else None,
             "bootstrap_inference_samples": int(
                 method_params.get("bootstrap_inference_samples", 0) or 0
             ),

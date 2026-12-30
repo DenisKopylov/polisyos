@@ -12,6 +12,8 @@ import shlex
 import stat
 import sys
 from collections import Counter
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from types import ModuleType
 from typing import Any
@@ -40,6 +42,7 @@ _LEGACY_RECEIPT_ENVS = (
 _SECRET_ARGUMENT = re.compile(
     r"(?:token|password|secret|credential|authorization|api[-_]?key)", re.I
 )
+_SHA256_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 
 
 class RuntimeWorkloadError(ValueError):
@@ -50,12 +53,255 @@ class RuntimeWorkloadError(ValueError):
         self.code = code
 
 
+@dataclass(frozen=True, slots=True)
+class VerifiedRuntimeWorkloadReceipt:
+    """A canonical pytest collection receipt whose digests and selection reconcile."""
+
+    receipt_digest: str
+    workload_digest: str
+    identity: Mapping[str, object]
+    selected_node_ids: tuple[str, ...]
+    source_hashes: tuple[tuple[str, str], ...]
+
+
+def canonical_json_bytes(value: object) -> bytes:
+    """Encode workload artifacts with the producer's canonical JSON rules."""
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode(
+        "utf-8"
+    )
+
+
+def workload_sha256(payload: bytes) -> str:
+    """Return the versioned SHA-256 spelling used by runtime workload receipts."""
+    return "sha256:" + hashlib.sha256(payload).hexdigest()
+
+
+def parse_canonical_json(
+    payload: bytes,
+    *,
+    label: str,
+    trailing_newline: bool | None = None,
+) -> object:
+    """Parse duplicate-free JSON and require the exact workload canonical encoding."""
+    try:
+        value = json.loads(
+            payload.decode("utf-8"), object_pairs_hook=_duplicate_rejecting_object
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError, RuntimeWorkloadError) as exc:
+        raise RuntimeWorkloadError("invalid_workload_json", f"{label} JSON is invalid") from exc
+    canonical = canonical_json_bytes(value)
+    expected = canonical + b"\n" if trailing_newline else canonical
+    if trailing_newline is None:
+        matches = payload in {canonical, canonical + b"\n"}
+    else:
+        matches = payload == expected
+    if not matches:
+        raise RuntimeWorkloadError("noncanonical_workload_json", f"{label} JSON is not canonical")
+    return value
+
+
+def verify_runtime_workload_receipt(payload: bytes) -> VerifiedRuntimeWorkloadReceipt:
+    """Parse and recompute one canonical collect-only receipt.
+
+    The verifier shares the producer's digest functions and reconciles selected node IDs against
+    the per-file map and execution observations. It accepts only the complete no-execution state
+    emitted by pytest's runtime workload collector.
+    """
+    try:
+        receipt = parse_canonical_json(
+            payload, label="receipt", trailing_newline=True
+        )
+    except RuntimeWorkloadError as exc:
+        raise RuntimeWorkloadError("invalid_receipt_json", "receipt JSON is invalid") from exc
+    if not isinstance(receipt, dict):
+        raise RuntimeWorkloadError("invalid_receipt_shape", "receipt must be a JSON object")
+    expected_fields = {
+        "schema_version",
+        "collection_status",
+        "execution_status",
+        "pytest_exit_status",
+        "identity",
+        "workload_digest",
+        "execution_items",
+        "phase_reports",
+        "errors",
+        "receipt_digest",
+    }
+    if set(receipt) != expected_fields or receipt.get("schema_version") != _RECEIPT_SCHEMA:
+        raise RuntimeWorkloadError("invalid_receipt_shape", "receipt schema or fields do not match")
+    if (
+        receipt.get("collection_status") != "complete"
+        or receipt.get("execution_status") != "collect_only_no_execution"
+        or type(receipt.get("pytest_exit_status")) is not int
+        or receipt.get("pytest_exit_status") != 0
+        or receipt.get("errors") != []
+        or receipt.get("phase_reports") != []
+    ):
+        raise RuntimeWorkloadError("incomplete_receipt", "receipt is not a clean collect-only result")
+
+    identity = receipt.get("identity")
+    if (
+        not isinstance(identity, dict)
+        or identity.get("schema_version") != _IDENTITY_SCHEMA
+        or identity.get("errors") != []
+    ):
+        raise RuntimeWorkloadError("invalid_receipt_identity", "receipt identity is invalid")
+    workload_digest = _sha256(_canonical_json(identity).encode("utf-8"))
+    if receipt.get("workload_digest") != workload_digest:
+        raise RuntimeWorkloadError("workload_digest_mismatch", "receipt workload digest does not match")
+    unsigned = {key: value for key, value in receipt.items() if key != "receipt_digest"}
+    receipt_digest = _sha256(_canonical_json(unsigned).encode("utf-8"))
+    if receipt.get("receipt_digest") != receipt_digest:
+        raise RuntimeWorkloadError("receipt_digest_mismatch", "receipt digest does not match")
+
+    raw_files = identity.get("files")
+    raw_selected = identity.get("selected_node_ids")
+    raw_post = identity.get("post_selection_node_ids")
+    raw_deselected = identity.get("deselected_node_ids")
+    raw_items = identity.get("items")
+    raw_pre = identity.get("pre_selection_node_ids")
+    if (
+        not isinstance(raw_files, dict)
+        or not raw_files
+        or not isinstance(raw_selected, list)
+        or not isinstance(raw_post, list)
+        or not isinstance(raw_deselected, list)
+        or not isinstance(raw_items, list)
+        or not isinstance(raw_pre, list)
+        or raw_selected != raw_post
+        or any(not isinstance(node_id, str) for node_id in raw_selected)
+        or any(not isinstance(node_id, str) for node_id in raw_deselected)
+        or any(not isinstance(node_id, str) for node_id in raw_pre)
+        or len(raw_selected) != len(set(raw_selected))
+        or len(raw_deselected) != len(set(raw_deselected))
+        or len(raw_pre) != len(set(raw_pre))
+    ):
+        raise RuntimeWorkloadError("invalid_receipt_selection", "receipt selection is incomplete")
+
+    selected = tuple(raw_selected)
+    source_hashes: list[tuple[str, str]] = []
+    selected_by_file: dict[str, list[str]] = {path: [] for path in raw_files}
+    all_by_file: dict[str, list[str]] = {path: [] for path in raw_files}
+    for node_id in selected:
+        source_path, separator, suffix = node_id.partition("::")
+        if not separator or not suffix or source_path not in selected_by_file:
+            raise RuntimeWorkloadError(
+                "invalid_receipt_selection", "selected pytest node is outside the file map"
+            )
+        selected_by_file[source_path].append(node_id)
+    for row in raw_items:
+        if (
+            not isinstance(row, dict)
+            or not isinstance(row.get("node_id"), str)
+            or not isinstance(row.get("disposition"), str)
+            or row.get("disposition") not in {"selected", "deselected"}
+        ):
+            raise RuntimeWorkloadError("invalid_receipt_execution", "receipt item row is invalid")
+        source_path = row["node_id"].partition("::")[0]
+        if source_path not in all_by_file:
+            raise RuntimeWorkloadError(
+                "invalid_receipt_selection", "collected pytest item is outside the file map"
+            )
+        all_by_file[source_path].append(row["node_id"])
+    for path, raw_file in raw_files.items():
+        safe_path = _safe_relative_source(path)
+        if not isinstance(raw_file, dict):
+            raise RuntimeWorkloadError("invalid_receipt_file", "receipt file record is invalid")
+        digest = raw_file.get("source_sha256")
+        file_nodes = raw_file.get("node_ids")
+        file_selected = raw_file.get("selected_node_ids")
+        file_deselected = raw_file.get("deselected_node_ids")
+        if not isinstance(digest, str) or _SHA256_DIGEST.fullmatch(digest) is None:
+            raise RuntimeWorkloadError("invalid_receipt_file", "receipt source hash is invalid")
+        selected_for_path = selected_by_file[path]
+        deselected_for_path = [
+            node_id
+            for node_id in raw_deselected
+            if node_id.partition("::")[0] == path
+        ]
+        if (
+            not isinstance(file_nodes, list)
+            or any(not isinstance(node_id, str) for node_id in file_nodes)
+            or not isinstance(file_selected, list)
+            or not isinstance(file_deselected, list)
+            or any(not isinstance(node_id, str) for node_id in file_selected)
+            or any(not isinstance(node_id, str) for node_id in file_deselected)
+            or file_nodes != all_by_file[path]
+            or file_selected != selected_for_path
+            or file_deselected != deselected_for_path
+            or set(file_nodes) != set(file_selected) | set(file_deselected)
+        ):
+            raise RuntimeWorkloadError("invalid_receipt_file", "receipt file selection does not reconcile")
+        source_hashes.append((safe_path, digest))
+
+    raw_execution = receipt.get("execution_items")
+    if not isinstance(raw_execution, list):
+        raise RuntimeWorkloadError("invalid_receipt_execution", "receipt execution list is invalid")
+    execution: dict[str, str] = {}
+    for row in raw_execution:
+        if not isinstance(row, dict) or not isinstance(row.get("node_id"), str):
+            raise RuntimeWorkloadError("invalid_receipt_execution", "receipt execution row is invalid")
+        node_id = row["node_id"]
+        status = row.get("status")
+        if node_id in execution or not isinstance(status, str) or status not in {
+            "not_executed_collect_only",
+            "not_selected",
+        }:
+            raise RuntimeWorkloadError("invalid_receipt_execution", "receipt execution row is duplicated or invalid")
+        execution[node_id] = status
+    if any(
+        not isinstance(row, dict)
+        or not isinstance(row.get("node_id"), str)
+        or not isinstance(row.get("disposition"), str)
+        or row.get("disposition") not in {"selected", "deselected"}
+        for row in raw_items
+    ):
+        raise RuntimeWorkloadError("invalid_receipt_execution", "receipt item row is invalid")
+    item_ids = {row["node_id"] for row in raw_items}
+    if (
+        len(item_ids) != len(raw_items)
+        or item_ids != set(execution)
+        or raw_pre != [row["node_id"] for row in raw_items]
+    ):
+        raise RuntimeWorkloadError(
+            "invalid_receipt_execution", "receipt item IDs do not reconcile"
+        )
+    selected_from_items = {
+        row["node_id"] for row in raw_items if row["disposition"] == "selected"
+    }
+    deselected_from_items = {
+        row["node_id"] for row in raw_items if row["disposition"] == "deselected"
+    }
+    if selected_from_items != set(selected) or deselected_from_items != set(raw_deselected):
+        raise RuntimeWorkloadError(
+            "invalid_receipt_selection", "receipt item dispositions do not match selection"
+        )
+    if set(execution) != set(selected) | set(raw_deselected):
+        raise RuntimeWorkloadError(
+            "invalid_receipt_execution", "selected and deselected item sets do not reconcile"
+        )
+    if any(
+        execution.get(node_id) != "not_executed_collect_only" for node_id in selected
+    ):
+        raise RuntimeWorkloadError("invalid_receipt_execution", "receipt execution observations do not reconcile")
+    if any(execution.get(node_id) != "not_selected" for node_id in raw_deselected):
+        raise RuntimeWorkloadError("invalid_receipt_execution", "deselected items were not reconciled")
+
+    return VerifiedRuntimeWorkloadReceipt(
+        receipt_digest=receipt_digest,
+        workload_digest=workload_digest,
+        identity=identity,
+        selected_node_ids=selected,
+        source_hashes=tuple(sorted(source_hashes)),
+    )
+
+
 def _canonical_json(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return canonical_json_bytes(value).decode("utf-8")
 
 
 def _sha256(payload: bytes) -> str:
-    return "sha256:" + hashlib.sha256(payload).hexdigest()
+    return workload_sha256(payload)
 
 
 def _duplicate_rejecting_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

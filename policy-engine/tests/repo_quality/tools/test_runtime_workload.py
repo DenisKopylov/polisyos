@@ -7,7 +7,14 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from tools.quality.testing.runtime_workload import _PROFILE_FIELDS, _PROFILE_SCHEMA
+import pytest
+
+from tools.quality.testing.runtime_workload import (
+    _PROFILE_FIELDS,
+    _PROFILE_SCHEMA,
+    RuntimeWorkloadError,
+    verify_runtime_workload_receipt,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 PLUGIN = "tools.quality.testing.pytest_workload_receipt"
@@ -106,7 +113,16 @@ def test_actual_pytest_collection_records_profiles_selection_and_collect_only(
 
     assert result.returncode == 0, result.stdout + result.stderr
     receipt = _read_receipt(receipt_path)
+    verified = verify_runtime_workload_receipt(receipt_path.read_bytes())
     assert receipt["schema_version"] == "policyos.runtime_workload_receipt.v1"
+    assert verified.receipt_digest == receipt["receipt_digest"]
+    assert verified.workload_digest == receipt["workload_digest"]
+    assert verified.selected_node_ids == tuple(receipt["identity"]["selected_node_ids"])
+    assert dict(verified.source_hashes) == {
+        "tests/test_sample.py": receipt["identity"]["files"]["tests/test_sample.py"][
+            "source_sha256"
+        ]
+    }
     assert receipt["collection_status"] == "complete"
     assert receipt["execution_status"] == "collect_only_no_execution"
     assert {row["status"] for row in receipt["execution_items"]} == {
@@ -145,6 +161,12 @@ def test_actual_pytest_collection_records_profiles_selection_and_collect_only(
     swapped = _read_receipt(other)
     assert swapped["identity"]["selected_node_ids"] == ["tests/test_sample.py::test_filtered"]
     assert swapped["workload_digest"] != receipt["workload_digest"]
+
+    changed = dict(swapped)
+    changed["workload_digest"] = "sha256:" + "0" * 64
+    changed_bytes = json.dumps(changed, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    with pytest.raises(RuntimeWorkloadError, match="workload digest does not match"):
+        verify_runtime_workload_receipt((changed_bytes + "\n").encode("utf-8"))
 
 
 def test_actual_pytest_run_records_skip_as_an_observed_phase(tmp_path: Path) -> None:

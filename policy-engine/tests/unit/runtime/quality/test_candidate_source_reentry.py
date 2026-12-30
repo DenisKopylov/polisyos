@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from contextlib import nullcontext
 from dataclasses import replace
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -552,9 +554,10 @@ def test_reentry_receiver_uses_effective_run_and_reconciles_persisted_projection
     adapted here; they remain the responsibility of their own owners and the
     served integration scenario. No physical N5 or source authority is claimed.
     """
+    from polisyos.common import async_tools
     from polisyos.core import artifacts
     from polisyos.data_forge import read_api as data_forge_read_api
-    from polisyos.runtime.quality import acquisition_evaluation
+    from polisyos.runtime.quality import acquisition_evaluation, acquisition_timing
     from polisyos.runtime.quality import acquisition_route_loop as route_loop
     from polisyos.runtime.quality import acquisition_world_growth as growth
     from polisyos.runtime.quality import candidate_acquisition_action as actions
@@ -729,6 +732,7 @@ def test_reentry_receiver_uses_effective_run_and_reconciles_persisted_projection
             "selected", "unstarted", "missing_world", "missing", "corrupt", "foreign_fence"
         ]
         | None = None,
+        producer_delay: float = 0.0,
     ) -> None:
         folder = tmp_path / name
         folder.mkdir()
@@ -832,6 +836,8 @@ def test_reentry_receiver_uses_effective_run_and_reconciles_persisted_projection
             async def reenter_after_candidate_acquisition_source(self, **kwargs: object) -> object:
                 assert kwargs.get("require_n5_checkpoint", False) is (checkpoint == "selected")
                 calls.append("producer")
+                if producer_delay:
+                    await asyncio.sleep(producer_delay)
                 return produced
 
         monkeypatch.setattr(growth, "GenerationCycleController", Controller)
@@ -895,6 +901,26 @@ def test_reentry_receiver_uses_effective_run_and_reconciles_persisted_projection
     exercise("new", recovered=False)
     exercise("new-prepared", recovered=False, prepared_configuration=True)
     exercise("after-n5", recovered=False, checkpoint="selected")
+    with monkeypatch.context() as short_adapter_default:
+        short_adapter_default.setattr(async_tools, "_DEFAULT_TIMEOUT_SECONDS", 0.002)
+        for checkpoint in ("selected", "unstarted"):
+            now = datetime.now(UTC)
+            time_budget = acquisition_timing.CandidateAcquisitionAttemptTime(
+                limits=acquisition_timing.CandidateAcquisitionTimeLimits(
+                    operation_timeout_seconds=20, reentry_timeout_seconds=2
+                ),
+                job_id="candidate-source-action",
+                attempt=2,
+                created_at=now,
+                started_at=now,
+            )
+            with acquisition_timing.candidate_acquisition_attempt_time(time_budget):
+                exercise(
+                    f"timed-{checkpoint}",
+                    recovered=False,
+                    checkpoint=checkpoint,
+                    producer_delay=0.02,
+                )
     exercise("before-physical-work", recovered=False, checkpoint="unstarted")
     exercise(
         "missing-world",
@@ -1779,11 +1805,17 @@ async def test_v9_transition_history_cannot_carry_forged_n9_promotion() -> None:
     codes = {issue["code"] for issue in validate_generation_cycle_run(forged_run)}
     assert "candidate_source_basis_transition_owner_not_established" in codes
     assert "candidate_source_basis_transition_claims_current_authority" in codes
+    with pytest.raises(GenerationCycleError, match="generation_cycle_n9_promotion_receipt_invalid"):
+        generation_cycle_module.eligible_n9_source_for_run(forged_run)
+
+    unsupported_claim = forged_run.model_copy(
+        update={"promotion_port": forged_run.promotion_port.model_copy(update={"receipts": ()})}
+    )
     with pytest.raises(
         GenerationCycleError,
         match="candidate_source_basis_transition_owner_not_established",
     ):
-        generation_cycle_module.eligible_n9_source_for_run(forged_run)
+        generation_cycle_module.eligible_n9_source_for_run(unsupported_claim)
 
     from polisyos.runtime.quality.recursive_generation_cycle import RecursiveCycleNode
 

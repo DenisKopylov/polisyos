@@ -49,6 +49,14 @@ from polisyos.runtime.quality.acquisition_route_loop import (
     persist_world_commit_and_reenter,
     resume_world_committed_reentry,
 )
+from polisyos.runtime.quality.acquisition_timing import (
+    CANDIDATE_ACQUISITION_TIME_LIMITS_KEY,
+    AcquisitionDeadlineExceededError,
+    CandidateAcquisitionAttemptTime,
+    CandidateAcquisitionTimeLimits,
+    candidate_acquisition_attempt_time,
+    require_candidate_acquisition_time,
+)
 from polisyos.runtime.quality.agent_action_authority import (
     ACQUISITION_ACTION_KIND,
     AGENT_ACTION_AUTHORITY_SCHEMA_VERSION,
@@ -130,6 +138,7 @@ if TYPE_CHECKING:
     )
     from polisyos.runtime.quality.acquisition_movement import AcquisitionMovementService
     from polisyos.runtime.quality.acquisition_world_growth import (
+        AcquisitionWorldGrowthBridge,
         AcquisitionWorldGrowthConfig,
         AcquisitionWorldGrowthReceipt,
     )
@@ -1853,6 +1862,7 @@ class AcquisitionActionService:
                 "operation": operation.model_dump(mode="json"),
                 "invocation": invocation.model_dump(mode="json"),
                 "intent": intent.model_dump(mode="json"),
+                **self._costed_candidate_time_limits_payload(closure),
                 **(
                     {"ordinary_acquisition_offer": closure.ordinary_offer.model_dump(mode="json")}
                     if closure.ordinary_offer is not None
@@ -2068,7 +2078,7 @@ class AcquisitionActionService:
         closure = admission.closure
         decision_ref = str(payload.get("decision_ref") or "")
         operation, invocation, intent = self._action_tuple(closure, original_request)
-        if payload != {
+        expected_payload = {
             "tenant_id": tenant_id,
             "cell_id": cell_id,
             "run_id": run_id,
@@ -2078,7 +2088,13 @@ class AcquisitionActionService:
             "operation": operation.model_dump(mode="json"),
             "invocation": invocation.model_dump(mode="json"),
             "intent": intent.model_dump(mode="json"),
-        }:
+        }
+        if CANDIDATE_ACQUISITION_TIME_LIMITS_KEY in payload:
+            limits = CandidateAcquisitionTimeLimits.model_validate(
+                payload[CANDIDATE_ACQUISITION_TIME_LIMITS_KEY]
+            )
+            expected_payload[CANDIDATE_ACQUISITION_TIME_LIMITS_KEY] = limits.model_dump(mode="json")
+        if payload != expected_payload:
             raise AcquisitionActionServiceError("acquisition_custody_recovery_payload_changed")
         provider = self._require_authority_provider()
         read_history = getattr(provider, "load_acquisition_decision_history", None)
@@ -2203,7 +2219,50 @@ class AcquisitionActionService:
             return self._handle_candidate_experiment_job(job, payload, execution_scope)
         if payload.get("action_kind") == CANDIDATE_EXPERIMENT_REUSE_ACTION_KIND:
             return self._handle_candidate_experiment_reuse_job(job, payload, execution_scope)
+        return self._handle_costed_acquisition_job(job, payload, execution_scope)
 
+    def _legacy_costed_candidate_route(
+        self,
+        job: ControlJobRecord,
+        payload: dict[str, Any],
+        execution_scope: ControlJobExecutionScope,
+    ) -> bool:
+        """Apply defaults to an old job only when its exact candidate route is configured."""
+        bridge = self._configured_candidate_bridge()
+        if bridge is None:
+            return False
+        key = (
+            execution_scope.tenant_id,
+            execution_scope.cell_id,
+            job.run_id,
+            payload.get("route_id"),
+        )
+        return any(route.key == key for route in bridge.config.candidate_source_routes)
+
+    @staticmethod
+    def _candidate_acquisition_time(
+        job: ControlJobRecord, payload: dict[str, Any]
+    ) -> CandidateAcquisitionAttemptTime:
+        """Use the authenticated job's first running timestamp and creation limits."""
+        if job.started_at is None:
+            raise AcquisitionActionServiceError("candidate_acquisition_time_owner_not_established")
+        return CandidateAcquisitionAttemptTime(
+            limits=CandidateAcquisitionTimeLimits.model_validate(
+                payload.get(CANDIDATE_ACQUISITION_TIME_LIMITS_KEY, {})
+            ),
+            job_id=job.job_id,
+            attempt=job.attempt,
+            created_at=job.created_at,
+            started_at=job.started_at,
+        )
+
+    def _handle_costed_acquisition_job(
+        self,
+        job: ControlJobRecord,
+        payload: dict[str, Any],
+        execution_scope: ControlJobExecutionScope,
+    ) -> dict[str, Any]:
+        """Run a costed acquisition or recover its current owner-selected phase."""
         if job.kind != "acquisition" or job.run_id is None:
             raise AcquisitionActionServiceError("acquisition_job_kind_mismatch")
         if (
@@ -2222,6 +2281,29 @@ class AcquisitionActionService:
             raise AcquisitionActionServiceError(
                 "acquisition_custody_recovery_creation_payload_invalid"
             )
+        if CANDIDATE_ACQUISITION_TIME_LIMITS_KEY not in payload and not (
+            self._legacy_costed_candidate_route(job, payload, execution_scope)
+        ):
+            return self._execute_costed_acquisition_job(job, payload, execution_scope, request)
+        admission = self.control_service._control_store.current_execution_job_admission()
+        if admission.job.job_id != job.job_id:
+            raise AcquisitionActionServiceError("acquisition_job_identity_mismatch")
+        if not admission.matches_job_record(job) or admission.scope != execution_scope:
+            raise AcquisitionActionServiceError("candidate_acquisition_time_owner_not_established")
+        attempt_time = self._candidate_acquisition_time(job, payload)
+        with candidate_acquisition_attempt_time(attempt_time):
+            progress = self._execute_costed_acquisition_job(job, payload, execution_scope, request)
+        return {**progress, "candidate_acquisition_timing": attempt_time.diagnostic()}
+
+    def _execute_costed_acquisition_job(
+        self,
+        job: ControlJobRecord,
+        payload: dict[str, Any],
+        execution_scope: ControlJobExecutionScope,
+        request: AcquisitionRouteMutationRequest,
+    ) -> dict[str, Any]:
+        if job.run_id is None or not execution_scope.tenant_id or not execution_scope.cell_id:
+            raise AcquisitionActionServiceError("acquisition_job_owner_scope_not_established")
         custody = self.control_service._control_store.current_native_acquisition_custody_recovery()
         if custody is not None:
             head_ref = artifacts.ArtifactRef.model_validate(custody.event.payload["head_ref"])
@@ -2297,6 +2379,7 @@ class AcquisitionActionService:
         if head.receipt_phase == "terminal":
             self._consume_movement(head.receipt_ref)
             return self._terminal_progress(head)
+        require_candidate_acquisition_time()
         if head.receipt_phase == "candidate_input_reentry_pending":
             completed = self._complete_production_candidate_input(closure)
             if completed is None:
@@ -2333,6 +2416,7 @@ class AcquisitionActionService:
             head.receipt_phase in {"executing", "outcome_selected"}
             and self._production_execution_bridge_installed()
         ):
+            require_candidate_acquisition_time("source_recovery")
             # Recovery reads the already-owned outcome. It never replays the provider effect.
             action_phase_ref = (
                 head.receipt_ref
@@ -2451,6 +2535,7 @@ class AcquisitionActionService:
             return self._terminal_progress(terminal)
         if head.receipt_phase != "requested":
             raise AcquisitionActionServiceError("acquisition_action_head_not_recoverable")
+        require_candidate_acquisition_time("source_acquisition")
         executing = self._phase_receipt(
             action_generation=action_generation,
             closure=closure,
@@ -2464,6 +2549,7 @@ class AcquisitionActionService:
         result_holder: list[AcquisitionOwnerExecutionResult] = []
 
         def _effect(_invocation: OperationInvocationRecord) -> object:
+            require_candidate_acquisition_time()
             if self._production_execution_bridge_installed():
                 result = AcquisitionOwnerExecutionResult.model_validate(
                     port.execute(closure, action_phase_ref=executing_head.receipt_ref)
@@ -6361,6 +6447,7 @@ class AcquisitionActionService:
                 "route_id": route_id,
                 "request": request.model_dump(mode="json"),
                 "decision_ref": decision_ref,
+                **self._candidate_time_limits_payload(bridge),
             }
             if step_up_expires_at is not None:
                 prepared = replace(prepared, step_up_expires_at=step_up_expires_at)
@@ -6408,16 +6495,6 @@ class AcquisitionActionService:
         execution_scope: ControlJobExecutionScope,
     ) -> dict[str, Any]:
         """Execute or recover one candidate source under the exact running job lease."""
-        from polisyos.runtime.http.services.acquisition_surface_execution import (
-            WorldBankWDIAcquisitionExecutionPort,
-        )
-        from polisyos.runtime.quality.acquisition_route_loop import (
-            AcquisitionCandidateExperimentTerminalReceipt,
-        )
-        from polisyos.runtime.quality.acquisition_world_growth import (
-            AcquisitionWorldGrowthBridge,
-        )
-
         if (
             job.kind != "acquisition"
             or job.run_id is None
@@ -6453,6 +6530,7 @@ class AcquisitionActionService:
             "request",
             "decision_ref",
             _EXECUTION_INTENT_BINDING_KEY,
+            CANDIDATE_ACQUISITION_TIME_LIMITS_KEY,
         }
         if set(payload) - allowed_payload_keys:
             raise AcquisitionActionServiceError("candidate_experiment_job_payload_fields_invalid")
@@ -6476,6 +6554,33 @@ class AcquisitionActionService:
             or admission.scope != execution_scope
         ):
             raise AcquisitionActionServiceError("candidate_experiment_running_lease_changed")
+        attempt_time = self._candidate_acquisition_time(job, payload)
+        with candidate_acquisition_attempt_time(attempt_time):
+            progress = self._execute_candidate_experiment_job(
+                job, execution_scope, request, decision_ref
+            )
+        return {**progress, "candidate_acquisition_timing": attempt_time.diagnostic()}
+
+    def _execute_candidate_experiment_job(
+        self,
+        job: ControlJobRecord,
+        execution_scope: ControlJobExecutionScope,
+        request: CandidateExperimentRouteMutationRequest,
+        decision_ref: str,
+    ) -> dict[str, Any]:
+        from polisyos.runtime.http.services.acquisition_surface_execution import (
+            WorldBankWDIAcquisitionExecutionPort,
+        )
+        from polisyos.runtime.quality.acquisition_world_growth import AcquisitionWorldGrowthBridge
+
+        tenant_id = execution_scope.tenant_id
+        cell_id = execution_scope.cell_id
+        run_id = job.run_id
+        if not tenant_id or not cell_id or run_id is None:
+            raise AcquisitionActionServiceError(
+                "candidate_experiment_running_lease_not_established"
+            )
+        route_id = request.route_id
         loop = self._candidate_experiment_loop(
             tenant_id=tenant_id,
             cell_id=cell_id,
@@ -6527,6 +6632,7 @@ class AcquisitionActionService:
             or type(port._world_growth_bridge) is not AcquisitionWorldGrowthBridge
         ):
             raise AcquisitionActionServiceError("candidate_experiment_execution_owner_missing")
+        require_candidate_acquisition_time()
         # The payload is immutable original admission; only the verified current
         # phase chain can select a later execution permission.
         decision_ref = str(phase.authority_decision_ref.artifact_id)
@@ -6579,6 +6685,7 @@ class AcquisitionActionService:
             readiness_decision = readiness_gateway.load_persisted_decision(decision_ref)
             if readiness_decision.decision != decision_history.decision:
                 raise AcquisitionActionServiceError("candidate_experiment_current_pa2_changed")
+            require_candidate_acquisition_time("source_acquisition")
             executing = phase.model_copy(
                 update={
                     "receipt_id": f"{job.job_id}.candidate-experiment.executing",
@@ -6597,6 +6704,7 @@ class AcquisitionActionService:
             action_phase_ref = executing_head.receipt_ref
 
             def _effect(_invocation: OperationInvocationRecord) -> object:
+                require_candidate_acquisition_time()
                 return port.execute_candidate_experiment(
                     origin=origin,
                     action_phase_ref=action_phase_ref,
@@ -6634,6 +6742,7 @@ class AcquisitionActionService:
             phase = executing
             phase_ref = action_phase_ref
         elif phase.receipt_phase == "executing":
+            require_candidate_acquisition_time("source_recovery")
             bridge = port._world_growth_bridge
             recovered = bridge.recover_candidate_experiment_action(
                 origin=origin,
@@ -6721,7 +6830,7 @@ class AcquisitionActionService:
                 return sink.verify_action_head(terminal_head)
 
             final = run_catalog_source_call(catalog_source, _dispatch_and_verify)
-        except AcquisitionRouteRecoveryRequired:
+        except (AcquisitionDeadlineExceededError, AcquisitionRouteRecoveryRequired):
             raise
         except (ImportError, OSError, RuntimeError, TypeError, ValueError) as exc:
             raise AcquisitionRouteRecoveryRequired(
@@ -7578,6 +7687,40 @@ class AcquisitionActionService:
         if self._execution_port is None:
             raise AcquisitionActionServiceError("acquisition_execution_bridge_missing")
         return self._execution_port
+
+    @staticmethod
+    def _candidate_time_limits_payload(bridge: object) -> dict[str, object]:
+        """Select deployment limits once, before enqueueing the live action."""
+        from polisyos.runtime.quality.acquisition_world_growth import AcquisitionWorldGrowthBridge
+
+        configured = (
+            bridge.config.candidate_time_limits
+            if type(bridge) is AcquisitionWorldGrowthBridge
+            else None
+        )
+        return {
+            CANDIDATE_ACQUISITION_TIME_LIMITS_KEY: (
+                configured or CandidateAcquisitionTimeLimits()
+            ).model_dump(mode="json")
+        }
+
+    def _configured_candidate_bridge(self) -> AcquisitionWorldGrowthBridge | None:
+        from polisyos.runtime.quality.acquisition_world_growth import AcquisitionWorldGrowthBridge
+
+        if not self._production_execution_bridge_installed():
+            return None
+        port = getattr(self, "_production_execution_port", None)
+        bridge = getattr(port, "_world_growth_bridge", None)
+        return bridge if type(bridge) is AcquisitionWorldGrowthBridge else None
+
+    def _costed_candidate_time_limits_payload(
+        self, closure: VerifiedAcquisitionRouteClosure
+    ) -> dict[str, object]:
+        """Apply candidate timing only to costed routes with a modeled source."""
+        bridge = self._configured_candidate_bridge()
+        if bridge is None or bridge.candidate_source_selection(closure) is None:
+            return {}
+        return self._candidate_time_limits_payload(bridge)
 
     def _require_candidate_experiment_execution_port(
         self,

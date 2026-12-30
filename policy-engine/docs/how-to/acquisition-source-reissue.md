@@ -72,3 +72,31 @@ requirement nor establishes grounding. The actual new N6 cycle runs its current
 compiler/planner again; provider dispatch remains a separate authorized action.
 This bounded re-entry mechanism does not implement semantic-equivalence
 retention, its new terminal/history versions, or full V3 closure.
+
+## Time limits for candidate source reentry
+
+Deployment can set `acquisition_world_growth.candidate_time_limits` with
+`operation_timeout_seconds` and `reentry_timeout_seconds`. The defaults are
+3,600 seconds for the candidate acquisition operation and 1,200 seconds for
+reentry. The owner records both limits in the job payload at enqueue. The
+operation starts at the first running timestamp, which remains the same when a
+worker lease is reclaimed. Jobs created before timing was recorded use the
+defaults if their candidate route is still configured. The reentry worker uses
+the lesser of its stage limit and the remaining operation time. A live HTTP
+request also waits under the remaining operation time. The connector preserves
+the original authorization, one-call permit and normalized writer profile.
+The transport checks the deadline again before it sends the request.
+
+A deadline failure keeps the selected source and any checkpoint that committed
+in time. The running attempt cannot select a late N5 checkpoint or advance the
+action head and evaluation frontier after expiry. Existing recovery verifies
+the selected checkpoint against the current job and source. The job response
+retains the failed phase, type, code and elapsed measurements after reopening
+the store. Queue time before the first start and observed reentry waiting and
+execution time are recorded separately.
+
+Cooperative work can observe cancellation. A synchronous call can drain beyond
+the deadline, and the worker withholds late selection in this case. The
+diagnostic reports observed coroutine exit and its measured overrun when
+available. Workers, dependencies and providers that outlive the coroutine have
+an unknown stop time.

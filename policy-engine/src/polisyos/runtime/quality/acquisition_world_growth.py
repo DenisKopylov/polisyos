@@ -56,6 +56,11 @@ from polisyos.runtime.quality.acquisition_route_loop import (
     VerifiedCandidateExperimentOrigin,
     _NativeRouteHistoryRead,
 )
+from polisyos.runtime.quality.acquisition_timing import (
+    CandidateAcquisitionTimeLimits,
+    require_candidate_acquisition_time,
+    run_candidate_acquisition_reentry,
+)
 from polisyos.runtime.quality.agent_action_authority import (
     agent_action_content_hash,
     write_runtime_authority_artifact,
@@ -1115,6 +1120,9 @@ class AcquisitionWorldGrowthConfig(_Strict):
     )
     ordinary_offers: tuple[OrdinaryAcquisitionOffer, ...] = Field(
         default=(), exclude_if=lambda value: not value
+    )
+    candidate_time_limits: CandidateAcquisitionTimeLimits | None = Field(
+        default=None, exclude_if=lambda value: value is None
     )
 
     @model_validator(mode="after")
@@ -10911,7 +10919,13 @@ class AcquisitionWorldGrowthBridge:
                 artifacts.raise_artifact_read_access_error(exc)
                 return False
 
-        if not currentness_resolver():
+        def bounded_currentness_resolver() -> bool:
+            require_candidate_acquisition_time()
+            result = currentness_resolver()
+            require_candidate_acquisition_time()
+            return result
+
+        if not bounded_currentness_resolver():
             raise ValueError("candidate_source_context_currentness_not_established")
         return CandidateSourceWorldHandoff(
             candidate_action_ref=candidate_action_ref,
@@ -10924,7 +10938,7 @@ class AcquisitionWorldGrowthBridge:
             context=resolved.context,
             context_owner=context_owner,
             handoff=handoff,
-            currentness_resolver=currentness_resolver,
+            currentness_resolver=bounded_currentness_resolver,
             experiment_reentry_budget=experiment_reentry_budget,
         )
 
@@ -11054,6 +11068,7 @@ class AcquisitionWorldGrowthBridge:
             persist_candidate_source_reentry_n5_checkpoint,
         )
 
+        require_candidate_acquisition_time()
         return persist_candidate_source_reentry_n5_checkpoint(
             store=self.artifact_store,
             events=self.event_log,
@@ -11444,14 +11459,15 @@ class AcquisitionWorldGrowthBridge:
             )
             if recover_before_work:
                 self._require_candidate_reentry_before_physical_work(observer, window)
+            require_candidate_acquisition_time()
             if not fence_present:
                 with fence.open("x") as stream:
                     stream.write(candidate_action_ref.model_dump_json() + "\n")
                     stream.flush()
                     os.fsync(stream.fileno())
                 self._sync_directory(fence.parent)
-            receipt = async_tools.run_coro_sync(
-                controller.reenter_after_candidate_acquisition_source(
+            receipt = run_candidate_acquisition_reentry(
+                lambda: controller.reenter_after_candidate_acquisition_source(
                     bridge=self,
                     closure=closure,
                     origin=origin,
@@ -11492,6 +11508,7 @@ class AcquisitionWorldGrowthBridge:
                 )
             if current_action != action or current_handoff.currentness_resolver() is not True:
                 raise ValueError("candidate_source_reentry_owner_changed")
+            require_candidate_acquisition_time()
             if origin is not None:
                 selected_ref = self._persist_candidate_experiment_receipt(
                     origin=origin,
@@ -11657,6 +11674,7 @@ class AcquisitionWorldGrowthBridge:
             return dispatch_candidate_acquisition_evaluation(self, closure)
         # Preserve the existing first-N5 @1.1 branch for an owner-reconciled
         # scheduler stop before any selected N5 result.
+        require_candidate_acquisition_time("source_preparation")
         self._candidate_source_first_prior(closure=closure)
         sink = self.action_head_sink
         if sink is None:
@@ -11722,6 +11740,7 @@ class AcquisitionWorldGrowthBridge:
             candidate_reentry_ref=reentry_ref,
             generated_at=datetime.now(UTC),
         )
+        require_candidate_acquisition_time("terminal_selection")
         return sink.persist_terminal(terminal)
 
     def _reconcile_acquired_candidate_model_values(

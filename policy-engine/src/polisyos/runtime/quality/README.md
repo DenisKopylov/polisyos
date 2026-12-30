@@ -74,6 +74,10 @@ Native production remains unallocated for this owner.
 - `candidate_acquisition_action.py` and `candidate_acquisition_source.py` bind
   candidate-only fetch work to the selected compiler, scope and exact source
   bytes. They do not issue observed-data passports or source-currentness claims.
+- `acquisition_timing.py` carries the operation deadline through candidate
+  source retries and worker recovery. The worker records queue and execution
+  times separately and refuses late checkpoint selection or frontier advancement.
+  See [acquisition source reissue](../../../../docs/how-to/acquisition-source-reissue.md).
 - `substrate_registry.py` persists and checks selected synthetic L5 scope assumptions for
   candidate simulation. The epoch boundary receipt carries those limitations as supporting
   evidence and reopens them against the exact owner snapshot. Current publication, data-state,

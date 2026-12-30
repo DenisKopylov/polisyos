@@ -935,3 +935,50 @@ def test_authorization_refreshed_reconciles_creation_scope_even_with_a_foreign_h
         )
     assert store.get_acquisition_action_head(**scope) == requested
     assert store.get_job(job.job_id) == job
+
+
+def test_candidate_n5_checkpoint_expiry_rolls_back_event_after_insert(
+    monkeypatch: pytest.MonkeyPatch,
+    pending_checkpoint_publication: _CheckpointPublication,
+) -> None:
+    """The active lease cannot select a checkpoint after its reentry budget expires."""
+    from types import SimpleNamespace
+
+    from polisyos.runtime.quality import acquisition_timing as timing
+    from polisyos.runtime.quality.acquisition_route_loop import AcquisitionRouteRecoveryRequired
+
+    store, head, worker, attempt, log, event = pending_checkpoint_publication
+    live = store.get_job(head.job_id)
+    assert live is not None and live.started_at is not None
+    clock = 100.0
+    monkeypatch.setattr(timing, "time", SimpleNamespace(monotonic=lambda: clock))
+    append = store.append_diagnostic_event
+    inserted = []
+
+    def append_and_expire(**kwargs: Any) -> Any:
+        nonlocal clock
+        record = append(**kwargs)
+        inserted.append(record.event.event_id)
+        clock += 5
+        return record
+
+    monkeypatch.setattr(store, "append_diagnostic_event", append_and_expire)
+    time_budget = timing.CandidateAcquisitionAttemptTime(
+        limits=timing.CandidateAcquisitionTimeLimits(reentry_timeout_seconds=2),
+        job_id=head.job_id,
+        attempt=attempt,
+        created_at=live.created_at,
+        started_at=live.started_at,
+    )
+    prepared = log.prepare(event)
+    time_budget.enter("reentry")
+    with (
+        store.job_execution_fence(job_id=head.job_id, worker_id=worker, attempt=attempt),
+        pytest.raises(AcquisitionRouteRecoveryRequired, match="deadline_exceeded"),
+        timing.candidate_acquisition_attempt_time(time_budget),
+    ):
+        store.append_candidate_experiment_n5_checkpoint(pending_head=head, prepared_event=prepared)
+
+    assert inserted == [event.event_id]
+    assert not store.list_diagnostic_events(event_id=event.event_id)
+    assert store.get_acquisition_action_head(**_action_scope()) == head

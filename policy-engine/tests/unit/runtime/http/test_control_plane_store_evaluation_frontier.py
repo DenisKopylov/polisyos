@@ -2365,3 +2365,72 @@ def test_v3_mismatched_frontier_condition_cannot_persist_relation(
         store.get_acquisition_action_head(**_oracle_action_scope(initial.key, "v3-mismatch"))
         is None
     )
+
+
+@pytest.mark.parametrize("expire_after_frontier_write", [False, True])
+def test_candidate_deadline_rolls_back_action_head_and_frontier(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, expire_after_frontier_write: bool
+) -> None:
+    """A still-owned lease can outlive the candidate's right to select its result."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from polisyos.runtime.quality import acquisition_timing as timing
+    from polisyos.runtime.quality.acquisition_route_loop import AcquisitionRouteRecoveryRequired
+
+    path = tmp_path / "candidate-deadline.sqlite3"
+    store = ControlPlaneStore(backend="sqlite", sqlite_path=path)
+    reader = ControlPlaneStore(backend="sqlite", sqlite_path=path)
+    try:
+        _, initial, _ = _bootstrap(store, tmp_path)
+        job, worker, attempt = _create_action_job(store, job_id="candidate-deadline")
+        live = store.get_job(job.job_id)
+        assert live is not None and live.started_at is not None
+        route = "candidate-deadline-route"
+        replacement = _value("candidate-deadline-value", "candidate-deadline-tuple")
+        clock = 100.0
+        monkeypatch.setattr(timing, "time", SimpleNamespace(monotonic=lambda: clock))
+        original_advance = store._advance_acquisition_evaluation_frontier_in_transaction
+        staged_frontiers = []
+
+        def advance_and_expire(cas: Any) -> Any:
+            nonlocal clock
+            frontier = original_advance(cas)
+            staged_frontiers.append(frontier)
+            if expire_after_frontier_write:
+                clock += 61
+            return frontier
+
+        monkeypatch.setattr(
+            store, "_advance_acquisition_evaluation_frontier_in_transaction", advance_and_expire
+        )
+        time_budget = timing.CandidateAcquisitionAttemptTime(
+            limits=timing.CandidateAcquisitionTimeLimits(operation_timeout_seconds=60),
+            job_id=job.job_id,
+            attempt=attempt,
+            created_at=live.created_at,
+            started_at=live.started_at,
+        )
+        with (
+            store.job_execution_fence(job_id=job.job_id, worker_id=worker, attempt=attempt),
+            pytest.raises(AcquisitionRouteRecoveryRequired, match="deadline_exceeded")
+            if expire_after_frontier_write
+            else nullcontext(),
+            timing.candidate_acquisition_attempt_time(time_budget),
+        ):
+            timing.require_candidate_acquisition_time("terminal_selection")
+            _oracle_write(store, job, initial, route=route, replacement=replacement)
+
+        assert len(staged_frontiers) == 1
+        selected = reader.get_acquisition_action_head(**_oracle_action_scope(initial.key, route))
+        frontier = reader.read_acquisition_evaluation_frontier(initial.key)
+        if expire_after_frontier_write:
+            assert selected is None
+            assert frontier == initial
+        else:
+            assert selected is not None
+            assert frontier == staged_frontiers[0]
+            assert selected.evaluation_frontier_ref == frontier.frontier_ref
+    finally:
+        reader.close()
+        store.close()

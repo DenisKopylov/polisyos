@@ -66,6 +66,7 @@ def _acquisition_recovery_cause_diagnostic(error: Exception) -> dict[str, object
     not establish whether recovery is safe or whether any work completed.
     """
     from polisyos.runtime.http.resilience import _BlockingDependencyWaitTimeoutError
+    from polisyos.runtime.quality.acquisition_timing import AcquisitionDeadlineExceededError
 
     cause_nodes, termination = _bounded_exception_cause_nodes(error)
     nodes: list[dict[str, object]] = []
@@ -81,6 +82,8 @@ def _acquisition_recovery_cause_diagnostic(error: Exception) -> dict[str, object
             if safe_code is not None and safe_context is not None:
                 node["code"] = safe_code
                 node["blocking_wait"] = safe_context
+        elif type(cause_node.error) is AcquisitionDeadlineExceededError:
+            node["acquisition_timing"] = cause_node.error.diagnostic
         nodes.append(node)
     return {
         "classification": "diagnostic_only",
@@ -1731,13 +1734,27 @@ class ControlJobAttemptPublicationMixin:
             if recovery_cause is not None
             else []
         )
-        recovery_root = recovery_nodes[0] if recovery_nodes else None
+        deadline_node = next(
+            (
+                node
+                for node in recovery_nodes
+                if isinstance(timing := node.get("acquisition_timing"), dict)
+                and timing.get("job_id") == job.job_id
+                and timing.get("attempt") == job.attempt
+            ),
+            None,
+        )
+        recovery_root = deadline_node or (recovery_nodes[0] if recovery_nodes else None)
+        failure_timing = deadline_node["acquisition_timing"] if deadline_node is not None else None
         if retained_candidate_progress is not None:
             progress = retained_candidate_progress
         elif recovery_cause is not None:
+            failure_phase = (
+                failure_timing["phase"] if isinstance(failure_timing, dict) else "job_execution"
+            )
             progress = {
                 "state": "failed",
-                "phase": "job_execution",
+                "phase": failure_phase,
                 "run_id": job.run_id,
                 "job_id": job.job_id,
                 "attempt": job.attempt,
@@ -1750,8 +1767,11 @@ class ControlJobAttemptPublicationMixin:
                     "code": (
                         recovery_root["code"] if recovery_root is not None else "not_established"
                     ),
-                    "phase": "job_execution",
+                    "phase": failure_phase,
                     "recovery_cause": recovery_cause,
+                    **(
+                        {"acquisition_timing": failure_timing} if failure_timing is not None else {}
+                    ),
                 },
             }
         elif isinstance(exc, ControlProducerExecutionError):

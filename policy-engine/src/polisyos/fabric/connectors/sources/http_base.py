@@ -6,6 +6,7 @@ import asyncio
 import json
 import math
 import time
+from asyncio import timeout as _http_request_timeout
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -166,6 +167,8 @@ class RawHTTPResponseObserver(Protocol):
     An observer may additionally expose a positive ``heartbeat_interval_seconds``
     value and an ``on_waiting(connector_id, url, params, elapsed_seconds)`` callback.
     The runtime invokes that optional pair periodically until response headers arrive.
+    An optional positive ``request_time_limit_seconds`` bounds the live wait in
+    addition to the connector's configured limits.
     """
 
     @property
@@ -222,6 +225,22 @@ class _CheckedRawHTTPResponseObserver:
 
     def optional_value(self, name: str) -> object:
         return getattr(self._observer, name, None)
+
+    @property
+    def request_time_limit_seconds(self) -> float | None:
+        value = self.optional_value("request_time_limit_seconds")
+        if value is None:
+            return None
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (float, int))
+            or not math.isfinite(value)
+            or value <= 0
+        ):
+            raise ValueError(
+                "raw HTTP observer request_time_limit_seconds must be a positive finite number"
+            )
+        return float(value)
 
     @staticmethod
     def _positive_limit(value: object, name: str) -> int:
@@ -684,7 +703,13 @@ class HTTPConnectorBase[DataT](BaseConnector[DataT]):
             params=params,
         )
         try:
-            async with session.get(url, params=params, headers=headers) as response:
+            request_time_limit = (
+                observer.request_time_limit_seconds if observer is not None else None
+            )
+            async with (
+                _http_request_timeout(request_time_limit),
+                session.get(url, params=params, headers=headers) as response,
+            ):
                 try:
                     await _stop_waiting_heartbeat(waiting_heartbeat)
                 finally:

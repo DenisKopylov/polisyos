@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -654,7 +654,16 @@ def _candidate_experiment_pending_resume_case(
             SimpleNamespace(receipt=phase, receipt_ref=head.receipt_ref),
         ),
     )
-    job = SimpleNamespace(job_id=job_id, kind="acquisition", run_id=origin.run_id, state="running")
+    first_start = datetime.now(UTC)
+    job = SimpleNamespace(
+        job_id=job_id,
+        kind="acquisition",
+        run_id=origin.run_id,
+        state="running",
+        attempt=2,
+        created_at=first_start,
+        started_at=first_start,
+    )
     execution_scope = ControlJobExecutionScope(
         status="established",
         tenant_id=origin.tenant_id,
@@ -771,13 +780,48 @@ def test_pending_candidate_experiment_retry_scopes_dispatch_and_sink_to_app_cata
     case = _candidate_experiment_pending_resume_case(tmp_path, monkeypatch)
     result = case["service"].handle_job(case["job"], case["payload"], case["execution_scope"])
 
-    assert result == {"state": "completed"}
+    assert result["state"] == "completed"
+    timing = result["candidate_acquisition_timing"]
+    assert timing["job_id"] == case["job"].job_id
+    assert timing["attempt"] == 2
+    assert timing["elapsed_since_first_start_seconds"] >= 0
     assert case["calls"] == ["dispatch", "verify"]
     assert case["owner_resolution_calls"] == [
         {"run_id": case["origin"].run_id, "action_job_id": case["job"].job_id}
     ]
     assert case["no_n5_calls"] == []
     assert current_catalog_serving_source() is None
+
+
+def test_pending_candidate_experiment_retry_refuses_expired_operation_before_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reclaimed experiment retains its original source and operation deadline."""
+    from polisyos.runtime.quality.acquisition_route_loop import AcquisitionRouteRecoveryRequired
+    from polisyos.runtime.quality.acquisition_timing import (
+        CANDIDATE_ACQUISITION_TIME_LIMITS_KEY,
+        AcquisitionDeadlineExceededError,
+    )
+
+    case = _candidate_experiment_pending_resume_case(tmp_path, monkeypatch)
+    case["job"].started_at -= timedelta(seconds=30)
+    case["job"].created_at = case["job"].started_at
+    case["payload"][CANDIDATE_ACQUISITION_TIME_LIMITS_KEY] = {
+        "operation_timeout_seconds": 20,
+        "reentry_timeout_seconds": 10,
+    }
+
+    with pytest.raises(
+        AcquisitionRouteRecoveryRequired, match="candidate_acquisition_deadline_exceeded"
+    ) as refused:
+        case["service"].handle_job(case["job"], case["payload"], case["execution_scope"])
+
+    deadline = refused.value.__cause__
+    assert type(deadline) is AcquisitionDeadlineExceededError
+    assert deadline.diagnostic["attempt"] == 2
+    assert deadline.diagnostic["phase"] == "admission"
+    assert deadline.diagnostic["elapsed_since_first_start_seconds"] >= 30
+    assert case["calls"] == case["no_n5_calls"] == []
 
 
 def test_history_acquisition_reader_refuses_pending_worker_reentry(
@@ -864,7 +908,7 @@ def test_pending_candidate_experiment_retry_uses_app_catalog_and_restores_equiva
     with catalog_serving_source_scope(outer_source):
         assert current_catalog_serving_source() is outer_source
         result = case["service"].handle_job(case["job"], case["payload"], case["execution_scope"])
-        assert result == {"state": "completed"}
+        assert result["state"] == "completed"
         assert current_catalog_serving_source() is outer_source
 
     assert case["calls"] == ["dispatch", "verify"]
@@ -888,7 +932,7 @@ def test_pending_candidate_experiment_retry_restores_foreign_outer_catalog_after
     with catalog_serving_source_scope(case["foreign_source"]):
         assert current_catalog_serving_source() is case["foreign_source"]
         result = case["service"].handle_job(case["job"], case["payload"], case["execution_scope"])
-        assert result == {"state": "completed"}
+        assert result["state"] == "completed"
         assert current_catalog_serving_source() is case["foreign_source"]
 
     assert case["calls"] == ["dispatch", "verify"]

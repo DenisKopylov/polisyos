@@ -8456,6 +8456,8 @@ class ControlPlaneStore:
         never infers a profile for a different or historical receipt.
         """
 
+        from polisyos.runtime.quality.acquisition_timing import require_candidate_acquisition_time
+
         if action_generation < 1 or expected_head_generation < 0:
             raise ValueError("acquisition_action_generation_invalid")
         if pending_authorization_cas is not None:
@@ -8655,6 +8657,8 @@ class ControlPlaneStore:
                 _require_candidate_experiment_step_up_fresh(
                     pending_authorization_cas.step_up_expires_at
                 )
+            if receipt_phase == "terminal":
+                require_candidate_acquisition_time(job_id=job_id)
             try:
                 if fence is None:
                     affected_rows = self._execute(
@@ -8705,6 +8709,8 @@ class ControlPlaneStore:
                 or loaded.receipt_manifest_profile_sha256 != receipt_manifest_profile_sha256
             ):
                 raise RuntimeError("acquisition_action_head_readback_failed")
+            if receipt_phase == "terminal":
+                require_candidate_acquisition_time(job_id=job_id)
             return loaded
 
     def advance_acquisition_action_head_with_frontier(
@@ -15041,6 +15047,8 @@ class ControlPlaneStore:
         ],
     ) -> ControlDiagnosticEventRecord:
         """Commit a verified member while its current admission and head agree."""
+        from polisyos.runtime.quality.acquisition_timing import require_candidate_acquisition_time
+
         expected_scope = (
             pending_head.tenant_id,
             pending_head.cell_id,
@@ -15101,6 +15109,8 @@ class ControlPlaneStore:
                 # Claim selection, unlike completed-result readback, is create-only.
                 # The absence test and append share this lease/head SQL transaction.
                 raise ValueError("native_source_reentry_checkpoint_claim_already_selected")
+            if reason_prefix == "candidate_experiment_n5_checkpoint":
+                require_candidate_acquisition_time(job_id=pending_head.job_id)
             record = self.append_diagnostic_event(event=event, payload_ref=event.payload_ref)
             if record.event != event:
                 raise DiagnosticEventContractError(
@@ -15108,6 +15118,8 @@ class ControlPlaneStore:
                     "A checkpoint retry must match the exact selected event.",
                     details={"event_id": event.event_id},
                 )
+            if reason_prefix == "candidate_experiment_n5_checkpoint":
+                require_candidate_acquisition_time(job_id=pending_head.job_id)
             return record
 
     def append_diagnostic_event(

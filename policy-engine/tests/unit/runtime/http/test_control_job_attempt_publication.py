@@ -780,3 +780,95 @@ def test_recovery_cause_diagnostic_bounds_unknown_cycle_and_depth() -> None:
     assert hooked_diagnostic["nodes"][0]["exception_type"].endswith(".HookedError")
     assert reflection_calls == []
     assert "secret" not in str(hooked_diagnostic)
+
+
+def test_candidate_time_failure_reopens_with_code_type_stage_and_timings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, execution_scope: ControlJobExecutionScope
+) -> None:
+    """Persist the actual elapsed re-entry refusal and consume it through the API DTO."""
+    from types import SimpleNamespace
+
+    from polisyos.runtime.quality import acquisition_timing as timing
+    from polisyos.runtime.quality.acquisition_route_loop import AcquisitionRouteRecoveryRequired
+
+    path = tmp_path / "candidate-time-failure.sqlite3"
+    store = ControlPlaneStore(backend="sqlite", sqlite_path=path)
+    artifact_store = FileSystemCAS(tmp_path / "time-failure-cas")
+
+    class FailureHost(publication.ControlJobAttemptPublicationMixin, ControlJobDiagnosticsMixin):
+        def __init__(self) -> None:
+            self._control_store = store
+            self._artifact_store = artifact_store
+            self._diagnostic_event_log = RuntimeDiagnosticEventLog(
+                store=store, artifact_store=artifact_store
+            )
+
+        def _job_trace_context(self, **_: object) -> dict[str, str | None]:
+            return {"trace_id": "time-failure", "span_id": "job", "parent_span_id": None}
+
+    try:
+        job = _create_execution_scoped_job(
+            store,
+            job_id="candidate-time-job",
+            run_id="candidate-time-run",
+            tenant_id=str(execution_scope.tenant_id),
+            cell_id=str(execution_scope.cell_id),
+            actor_subject=str(execution_scope.actor_subject),
+        )
+        assert job.started_at is not None
+        clock = 100.0
+        monkeypatch.setattr(timing, "time", SimpleNamespace(monotonic=lambda: clock))
+        attempt_time = timing.CandidateAcquisitionAttemptTime(
+            limits=timing.CandidateAcquisitionTimeLimits(reentry_timeout_seconds=2),
+            job_id=job.job_id,
+            attempt=job.attempt,
+            created_at=job.created_at,
+            started_at=job.started_at,
+        )
+
+        async def reenter() -> object:
+            nonlocal clock
+            clock += 3
+            return object()
+
+        host = FailureHost()
+        with (
+            _authenticated_tenant_scope(
+                tenant_id=str(execution_scope.tenant_id), cell_id=str(execution_scope.cell_id)
+            ),
+            store.job_execution_fence(
+                job_id=job.job_id, worker_id=job.lease_owner, attempt=job.attempt
+            ),
+        ):
+            with (
+                pytest.raises(AcquisitionRouteRecoveryRequired) as elapsed,
+                timing.candidate_acquisition_attempt_time(attempt_time),
+            ):
+                timing.run_candidate_acquisition_reentry(reenter)
+            host._fail_control_job_attempt(
+                job=job,
+                execution_scope=execution_scope,
+                payload={},
+                capability_manifest_ref=None,
+                core_run_id=None,
+                core_run_context=None,
+                exc=elapsed.value,
+                logger=logging.getLogger(__name__),
+            )
+    finally:
+        store.close()
+
+    reader = ControlPlaneStore(backend="sqlite", sqlite_path=path)
+    try:
+        job_readback = reader.get_job(job.job_id)
+        assert job_readback is not None
+        response = job_readback.to_response().model_dump(mode="json")
+        assert response["state"] == "failed"
+        assert response["failure"]["code"] == "candidate_acquisition_deadline_exceeded"
+        assert response["failure"]["phase"] == "reentry"
+        failure = response["progress"]["failure"]
+        assert failure["exception_type"].endswith("AcquisitionDeadlineExceededError")
+        assert failure["acquisition_timing"]["worker_phase_elapsed_seconds"]["reentry"] == 3
+        assert "outputs" not in response["progress"]
+    finally:
+        reader.close()

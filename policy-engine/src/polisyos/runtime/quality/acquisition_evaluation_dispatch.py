@@ -55,6 +55,7 @@ from polisyos.runtime.quality.acquisition_route_loop import (
     AcquisitionRoutePhaseReceipt,
     VerifiedCandidateExperimentOrigin,
 )
+from polisyos.runtime.quality.acquisition_timing import require_candidate_acquisition_time
 from polisyos.runtime.quality.acquisition_world_growth import (
     AcquisitionCandidatePreparation,
     AcquisitionCandidateSourceRoute,
@@ -5713,6 +5714,7 @@ def dispatch_candidate_acquisition_evaluation(
     selection = bridge.candidate_source_selection(closure)
     if selection is None:
         raise ValueError("candidate_evaluation_dispatch_source_not_selected")
+    require_candidate_acquisition_time("source_preparation")
     overlay_path, _ = bridge._paths(selection, create=False)
     with data_forge_read_api.catalog.acquisition_overlay_admission_fence(overlay_path):
         profile, declaration, _ = bridge._candidate_source_prior_owner(closure=closure)
@@ -6036,6 +6038,7 @@ def dispatch_candidate_acquisition_evaluation(
         selected_evaluation=selected_evaluation,
         generated_at=datetime.now(UTC),
     )
+    require_candidate_acquisition_time("terminal_selection")
     marker = _candidate_terminal_marker(owner)
     with data_forge_read_api.catalog.acquisition_overlay_admission_fence(overlay_path):
         owner.revalidate()
@@ -6052,6 +6055,7 @@ def dispatch_candidate_acquisition_evaluation(
             marker=marker, expected=terminal, event_log=bridge.event_log, sink=sink
         )
         with _candidate_terminal_scope(_CandidateTerminalScope(owner, terminal)):
+            require_candidate_acquisition_time()
             return sink.persist_terminal(terminal)
 
 
@@ -6795,6 +6799,7 @@ def dispatch_candidate_experiment_evaluation(
             required_phase="candidate_input_reentry_pending",
         )
 
+    require_candidate_acquisition_time("source_preparation")
     prior_owner = bridge._candidate_experiment_prior_owner(origin=origin, selection=selection)
 
     prepared, intent_ref, intent = prepare_live_candidate_experiment_source_basis_values(
@@ -7350,9 +7355,11 @@ def dispatch_candidate_experiment_evaluation(
             or owner.evaluation_owner is not evaluation_owner
         ):
             raise ValueError("candidate_experiment_terminal_recovery_owner_changed")
+    require_candidate_acquisition_time("terminal_selection")
     with candidate_experiment_reentry_fence(owner):
         if current_pending_experiment(pending_phase_ref) != snapshot:
             raise ValueError("candidate_experiment_evaluation_pending_changed")
+        require_candidate_acquisition_time()
         return sink.persist_terminal(terminal)
 
 

@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 import polisyos.fabric.connectors as fabric_connectors
 import polisyos.fabric.data_plane as fabric_data_plane
 import polisyos.fabric.ingestion as fabric_ingestion
+from polisyos.common.exception_metadata import _bounded_exception_cause_nodes
 from polisyos.core import artifacts, canon, contracts, scan_secret_and_pii
 from polisyos.data_forge import read_api as data_forge_read_api
 from polisyos.fabric.connectors import (
@@ -610,6 +611,15 @@ class _LiveHTTPExecutionObserver:
 
         return self.authorization.budget.heartbeat_interval_seconds
 
+    @property
+    def request_time_limit_seconds(self) -> float | None:
+        """Apply the live operation deadline without changing the selected writer profile."""
+        from polisyos.runtime.quality.acquisition_timing import (
+            candidate_acquisition_remaining_seconds,
+        )
+
+        return candidate_acquisition_remaining_seconds()
+
     def before_request(
         self,
         connector_id: str,
@@ -617,6 +627,7 @@ class _LiveHTTPExecutionObserver:
         params: Mapping[str, str],
     ) -> None:
         """Persist every attempted transport, then enforce its exact scope."""
+        from polisyos.runtime.quality.acquisition_timing import require_candidate_acquisition_time
 
         registry = fabric_connectors.get_registry()
         if registry is not self.transport_selection.registry:
@@ -643,6 +654,7 @@ class _LiveHTTPExecutionObserver:
                 type(exc).__name__,
             ) from exc
 
+        require_candidate_acquisition_time()
         transport_ref = self.journal.append_transport_attempt(
             attempt_id=self.authorization.attempt_id,
             request_ref=self.request_ref,
@@ -1036,13 +1048,16 @@ def execute_live_catalog_acquisition(
             )
         ]
     )
-    connection_config = replace(
-        base_connection_config,
-        timeout_seconds=max(1, int(authorization.budget.timeout_seconds)),
-        max_retries=1,
-        max_connections=1,
-    )
+    from polisyos.runtime.quality.acquisition_timing import require_candidate_acquisition_time
+
     try:
+        require_candidate_acquisition_time()
+        connection_config = replace(
+            base_connection_config,
+            timeout_seconds=max(1, int(authorization.budget.timeout_seconds)),
+            max_retries=1,
+            max_connections=1,
+        )
         with journal.live_acquire_permit_scope(
             authorization=authorization,
             request_ref=request_ref,
@@ -1191,6 +1206,8 @@ def _execute_authorized_live_acquisition(
             raise LiveAcquisitionExecutionError("live_artifact_store_backing_mismatch")
         return cast("artifacts.FileSystemCAS", store)
 
+    from polisyos.runtime.quality.acquisition_timing import require_candidate_acquisition_time
+
     try:
         ingestion_result = run_orchestrated_ingestion(
             connector_manifest=manifest,
@@ -1208,6 +1225,12 @@ def _execute_authorized_live_acquisition(
                 store_factory=_owned_ingestion_store,
             ),
         )
+    except Exception as exc:
+        causes, _ = _bounded_exception_cause_nodes(exc)
+        if any(type(cause.error) is TimeoutError for cause in causes):
+            # The connector retry owner may wrap the HTTP timeout.
+            require_candidate_acquisition_time()
+        raise
     finally:
         try:
             after_authority = ResolvedAcquisitionAuthority.model_validate(

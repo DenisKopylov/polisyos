@@ -975,6 +975,7 @@ def test_configured_candidate_n5_persists_before_same_leaf_value_failure(
         _seed_controlled_selected_skg_source,
         synthetic_controlled_candidate_provider_profile,
     )
+    from tests._helpers.local_nl_fixture import install_local_nl_fixture
     from tests.unit.runtime.http.test_control_job_execution_intent import (
         _valid_intake_for_mode,
     )
@@ -1027,9 +1028,11 @@ def test_configured_candidate_n5_persists_before_same_leaf_value_failure(
         recording,
         outcome_variable="government.balance",
         rate=0,
+        new_scope_review=True,
     )
     recorded_problem = _current_compiler_problem(
         controlled_recording,
+        literal_constraint=True,
         raw_request=raw_request,
         outcome_variable="government.balance",
         problem_statement="Exercise a registered NCM outcome in a controlled served fixture.",
@@ -1148,6 +1151,17 @@ def test_configured_candidate_n5_persists_before_same_leaf_value_failure(
         compiled_problems.append(problem)
         gateway = gateway_holder[0]
         assert gateway is not None
+        provider_profile = synthetic_controlled_candidate_provider_profile(
+            recording,
+            controlled_recording,
+            problem=problem,
+            evidence_root=tmp_path / "normal-provider-exchanges",
+        )
+        gateway.set_fixture(
+            controlled_recording,
+            problem=problem,
+            provider_profile=provider_profile,
+        )
         gateway.admit_compiled_problem(problem)
         return problem
 
@@ -1198,6 +1212,7 @@ def test_configured_candidate_n5_persists_before_same_leaf_value_failure(
         ],
     ] = {}
     value_observations: dict[str, tuple[str, Any]] = {}
+    candidate_value_attempts: dict[str, list[dict[str, Any]]] = {}
     active_job_id: list[str | None] = [None]
     active_case: list[str] = ["normal"]
     original_n5_call = JointSimulationPort.__call__
@@ -1308,6 +1323,14 @@ def test_configured_candidate_n5_persists_before_same_leaf_value_failure(
     def observe_or_fail_value(candidate_id: str, simulation: Any) -> Any:
         job_id = active_job_id[0]
         assert job_id is not None
+        candidate_value_attempts.setdefault(job_id, []).append(
+            {
+                "candidate_id": candidate_id,
+                "status": simulation.status,
+                "authority_blockers": simulation.authority_blockers,
+                "diagnostics": simulation.diagnostics,
+            }
+        )
         if simulation.status == "joint_simulated":
             assert job_id in n5_port_calls
             input_record, _port_observation, port_input_ref, _candidate, _problem = n5_port_calls[
@@ -1346,8 +1369,12 @@ def test_configured_candidate_n5_persists_before_same_leaf_value_failure(
 
     monkeypatch.setattr(RecursiveGenerationCycleController, "run", preserve_recursive_error)
 
-    with ControlledCandidateGateway() as gateway:
-        monkeypatch.setenv("POLISYOS_LLM_GATEWAY_BASE_URL", gateway.base_url)
+    with (
+        ControlledCandidateGateway() as gateway,
+        monkeypatch.context() as provider_environment,
+    ):
+        for name, value in gateway.environment().items():
+            provider_environment.setenv(name, value)
         gateway_holder[0] = gateway
         gateway.set_fixture(
             controlled_recording,
@@ -1364,6 +1391,15 @@ def test_configured_candidate_n5_persists_before_same_leaf_value_failure(
         )
         with TestClient(app) as client:
             service = app.state._control_service
+            local_profile_id = install_local_nl_fixture(
+                service,
+                gateway,
+                tmp_path,
+                model_id=model_id,
+                questions=(raw_request,),
+                include_consolidation=True,
+                candidate_simulation_profile=profile,
+            )
 
             def submit_and_dispatch(
                 active_client: Any,
@@ -1376,6 +1412,7 @@ def test_configured_candidate_n5_persists_before_same_leaf_value_failure(
                     json={
                         "request": raw_request,
                         "llm_model": model_id,
+                        "llm_profile_ids": [local_profile_id],
                         "context": {
                             "evaluation_safety_attempt": _valid_intake_for_mode(
                                 "simulate_only"
@@ -1396,6 +1433,25 @@ def test_configured_candidate_n5_persists_before_same_leaf_value_failure(
                 job = active_service._control_store.get_job(accepted["job_id"])
                 assert job is not None
                 return job
+
+            missing_profile = client.post(
+                "/api/v1/control/runs/nl",
+                headers={"Idempotency-Key": "res03-n5-live-profile-required"},
+                json={
+                    "request": raw_request,
+                    "llm_model": model_id,
+                    "context": {
+                        "evaluation_safety_attempt": _valid_intake_for_mode(
+                            "simulate_only"
+                        ).model_dump(mode="json")
+                    },
+                },
+            )
+            assert missing_profile.status_code == 422, missing_profile.text
+            assert missing_profile.json()["code"] == "llm_profile_selection_required"
+            assert compiled_problems == []
+            assert n5_port_calls == {}
+            assert value_observations == {}
 
             def assert_real_engine_work(result: Any) -> None:
                 assert result.diagnostics.get("engine_run_claimed") is True
@@ -1433,7 +1489,46 @@ def test_configured_candidate_n5_persists_before_same_leaf_value_failure(
                 cycle_job_profile_selection_ref(recorded_problem)
             )
             assert compiled_problems[0].nl_provenance.raw_request == raw_request
-            assert normal_job.job_id in value_observations
+            if normal_job.job_id not in value_observations:
+                diagnostic_keys = (
+                    "stage",
+                    "status",
+                    "n5_status",
+                    "candidate_computation_status",
+                    "candidate_proposal_limitation_code",
+                    "candidate_proposal_ref",
+                    "n4_recursive_source_result_status",
+                    "n4_recursive_source_ref",
+                    "n4_recursive_source_limitation_code",
+                )
+                print(
+                    "RES03_N5_DIAGNOSTIC",
+                    {
+                        "selected_progress": {
+                            key: normal_job.progress[key]
+                            for key in diagnostic_keys
+                            if key in normal_job.progress
+                        },
+                        "candidate_value_attempts": candidate_value_attempts.get(
+                            normal_job.job_id, []
+                        ),
+                        "compiled_candidate_levers": [
+                            lever.model_dump(mode="json")
+                            for lever in compiled_problems[0].candidate_lever_space.candidate_levers
+                        ],
+                    },
+                )
+            assert normal_job.job_id in value_observations, {
+                "candidate_progress": {
+                    key: value
+                    for key, value in normal_job.progress.items()
+                    if any(token in key.lower() for token in ("candidate", "simulation", "n5"))
+                },
+                "compiled_n4_candidate_count": len(
+                    compiled_problems[0].candidate_lever_space.candidate_levers
+                ),
+                "n5_job_ids": sorted(n5_port_calls),
+            }
             normal_case, normal_simulation = value_observations[normal_job.job_id]
             assert normal_case == "normal"
             assert normal_simulation.status == "joint_simulated"
@@ -1486,6 +1581,16 @@ def test_configured_candidate_n5_persists_before_same_leaf_value_failure(
             )
             with TestClient(failure_app) as failure_client:
                 failure_service = failure_app.state._control_service
+                failure_local_profile_id = install_local_nl_fixture(
+                    failure_service,
+                    gateway,
+                    tmp_path,
+                    model_id=model_id,
+                    questions=(raw_request,),
+                    include_consolidation=True,
+                    candidate_simulation_profile=failure_profile,
+                )
+                assert failure_local_profile_id == local_profile_id
                 active_case[0] = "late_failure"
                 gateway.set_fixture(
                     controlled_recording,
@@ -1918,11 +2023,31 @@ def test_configured_candidate_n5_persists_before_same_leaf_value_failure(
             assert changed_progress_observation.result_body_status == "resolved"
             assert changed_progress_observation.simulation_result_ref == result_ref
 
-            artifact_response = fresh_reader.get(
-                f"/api/v1/artifacts/{result_ref.artifact_id}/content",
-                params={"manifest_profile_sha256": result_ref.manifest_profile_sha256},
-                headers={"Accept": "application/octet-stream"},
+            artifact_path = f"/api/v1/artifacts/{result_ref.artifact_id}/content"
+            artifact_params = {"manifest_profile_sha256": result_ref.manifest_profile_sha256}
+            artifact_headers = {"Accept": "application/octet-stream"}
+            bounded_capacity_response = fresh_reader.get(
+                artifact_path,
+                params=artifact_params,
+                headers=artifact_headers,
             )
+            assert bounded_capacity_response.status_code == 413
+            assert (
+                bounded_capacity_response.json()["code"]
+                == "artifact_raw_structure_capacity_exceeded"
+            )
+            assert bounded_capacity_response.json()["extensions"]["max_elements"] == 100_000
+            assert "payload" not in bounded_capacity_response.json()
+            with monkeypatch.context() as selected_read_capacity:
+                selected_read_capacity.setenv(
+                    "POLISYOS_RUNTIME_RAW_JSON_MAX_ELEMENTS",
+                    "5000000",
+                )
+                artifact_response = fresh_reader.get(
+                    artifact_path,
+                    params=artifact_params,
+                    headers=artifact_headers,
+                )
             assert artifact_response.status_code == 409, artifact_response.text
             artifact_problem = RuntimeApiProblem.model_validate(artifact_response.json())
             assert artifact_problem.code == "authority_surface_admission_blocked"

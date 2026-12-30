@@ -185,6 +185,68 @@ def test_selected_cas_candidate_replays_full_wire_and_keeps_semantic_mismatch_re
     _validate_selection(store, selection, limits)
 
 
+def test_observational_run_intent_is_required_and_replay_rejects_changed_body(
+    request: pytest.FixtureRequest,
+) -> None:
+    """Check durable run admission without depending on the optional HTE backend."""
+    from polisyos.core.artifacts import ArtifactTenantContextInfo
+    from tests._helpers.control_worker import stop_embedded_control_worker
+
+    runtime_api_env = request.getfixturevalue("selected_source_runtime_api_env")
+    service = runtime_api_env["app"].state._control_service
+    stop_embedded_control_worker(service)
+    owner_scope = (runtime_api_env["tenant_a"], runtime_api_env["cell_a"])
+    source_ref = fixture._put_runtime_observational_source(
+        service,
+        owner_scope=owner_scope,
+        tenant_context=ArtifactTenantContextInfo(
+            tenant_id=owner_scope[0],
+            cell_id=owner_scope[1],
+        ),
+    )
+    payload = {
+        "observational_input": {
+            "protocol": "method_input_envelope_v1",
+            "source_ref": source_ref.model_dump(mode="json"),
+            "method": {"fqn": "causal.hte.forest_dr@1.1.0"},
+        }
+    }
+    post = fixture._post_runtime_api_as_fixture_owner
+
+    missing_key = post(runtime_api_env, "/api/v1/control/runs", json=payload)
+    assert missing_key.status_code == 422
+    assert missing_key.json()["code"] == "operation_intent_key_required"
+
+    headers = {"Idempotency-Key": "observational-run-intent-replay"}
+    accepted = post(
+        runtime_api_env,
+        "/api/v1/control/runs",
+        headers=headers,
+        json=payload,
+    )
+    assert accepted.status_code == 200, accepted.text
+    exact_replay = post(
+        runtime_api_env,
+        "/api/v1/control/runs",
+        headers=headers,
+        json=payload,
+    )
+    assert exact_replay.status_code == 200, exact_replay.text
+    assert exact_replay.headers["X-Idempotent-Replay"] == "true"
+    assert exact_replay.json() == accepted.json()
+
+    changed_payload = copy.deepcopy(payload)
+    changed_payload["observational_input"]["method"]["fqn"] = "causal.hte.forest_dr@1.1.1"
+    changed_replay = post(
+        runtime_api_env,
+        "/api/v1/control/runs",
+        headers=headers,
+        json=changed_payload,
+    )
+    assert changed_replay.status_code == 409
+    assert changed_replay.json()["code"] == "idempotency_key_reused"
+
+
 @pytest.mark.parametrize(
     ("protocol", "normalization"),
     [
@@ -201,15 +263,28 @@ def test_public_worker_producer_and_fresh_candidate_reader_require_wire_admissio
     """Reuse the actual public producer/worker oracle, then remove only JSON wire admission."""
     runtime_api_env = request.getfixturevalue("selected_source_runtime_api_env")
     accepted: list[dict[str, Any]] = []
+    accepted_request: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     post = fixture._post_runtime_api_as_fixture_owner
 
     def observe_post(*args: Any, **kwargs: Any) -> Any:
+        if args[1] == "/api/v1/control/runs":
+            kwargs = {
+                **kwargs,
+                "headers": {
+                    **kwargs.get("headers", {}),
+                    "Idempotency-Key": f"candidate-wire-admission-{protocol}",
+                },
+            }
+            accepted_request.append((args, copy.deepcopy(kwargs)))
         response = post(*args, **kwargs)
         if args[1] == "/api/v1/control/runs" and response.status_code == 200:
             accepted.append(response.json())
         return response
 
     monkeypatch.setattr(fixture, "_post_runtime_api_as_fixture_owner", observe_post)
+    missing = post(runtime_api_env, "/api/v1/control/runs", json={})
+    assert missing.status_code == 422
+    assert missing.json()["code"] == "operation_intent_key_required"
     # This is a real selected source -> POST -> worker -> MethodBackend -> CAS -> GET
     # path with the existing bounded native fixture and assertions. It grants no
     # scientific or institutional authority to that candidate.
@@ -219,7 +294,17 @@ def test_public_worker_producer_and_fresh_candidate_reader_require_wire_admissio
         protocol,
         normalization,
     )
-    assert len(accepted) == 1
+    assert len(accepted) == len(accepted_request) == 1
+    request_args, request_kwargs = accepted_request[0]
+    exact_replay = post(*request_args, **request_kwargs)
+    assert exact_replay.status_code == 200
+    assert exact_replay.headers["X-Idempotent-Replay"] == "true"
+    assert exact_replay.json() == accepted[0]
+    changed_kwargs = copy.deepcopy(request_kwargs)
+    changed_kwargs["json"]["observational_input"]["method"]["params"]["n_estimators"] = 13
+    changed_replay = post(*request_args, **changed_kwargs)
+    assert changed_replay.status_code == 409
+    assert changed_replay.json()["code"] == "idempotency_key_reused"
     owner = accepted[0]
     service = runtime_api_env["app"].state._control_service
     with tenant_scope(

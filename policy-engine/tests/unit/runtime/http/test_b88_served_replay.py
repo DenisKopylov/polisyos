@@ -312,15 +312,20 @@ def _post_ingest(
     client,
     headers,
     *,
+    intent_key: str,
+    source: str = "test",
     record_mode: bool = False,
     replay_selected_ref: dict[str, Any] | None = None,
 ):
     return client.post(
         "/api/v1/control/data/ingest",
-        headers=_with_fresh_step_up(client, headers),
+        headers=_with_fresh_step_up(
+            client,
+            {**headers, "Idempotency-Key": intent_key},
+        ),
         json={
             "datasets": [{"connector_id": _CONNECTOR_ID, "dataset_id": _DATASET_ID}],
-            "source": "test",
+            "source": source,
             "license_name": "MIT",
             "execution_mode": "batch_full",
             "produce_data_snapshot": False,
@@ -387,7 +392,10 @@ def test_served_replay_loads_the_cas_session_and_binds_fixture_output_to_evidenc
         with tenant_scope(None, tenant_id=runtime_api_env["tenant_a"], cell_id=cell_id):
             selected_ref, request_hash = _persist_session(store, response_body=fixture_body)
         response = _post_ingest(
-            client, headers, replay_selected_ref=selected_ref.model_dump(mode="json")
+            client,
+            headers,
+            intent_key="b88-positive-selected-replay",
+            replay_selected_ref=selected_ref.model_dump(mode="json"),
         )
 
         assert response.status_code == 200
@@ -452,7 +460,10 @@ def test_served_replay_fixture_failures_do_not_fall_back_to_ordinary_ingestion(
         with tenant_scope(None, tenant_id=runtime_api_env["tenant_a"], cell_id=cell_id):
             selected_ref, _request_hash = _persist_session(store, response_body=fixture_body)
         response = _post_ingest(
-            client, headers, replay_selected_ref=selected_ref.model_dump(mode="json")
+            client,
+            headers,
+            intent_key=f"b88-{expected_error}-selected-replay",
+            replay_selected_ref=selected_ref.model_dump(mode="json"),
         )
 
     assert len(simulators) == 1
@@ -596,7 +607,12 @@ def test_served_record_selected_ref_replays_its_exact_response_and_evidence(
         store = container.runtime_api_context.store
         assert container.control_service._artifact_store is store
 
-        recorded_response = _post_ingest(client, headers, record_mode=True)
+        recorded_response = _post_ingest(
+            client,
+            headers,
+            intent_key="b88-record-issued-session",
+            record_mode=True,
+        )
         assert recorded_response.status_code == 200
         recorded = recorded_response.json()
         assert recorded["status"] == "completed"
@@ -635,6 +651,7 @@ def test_served_record_selected_ref_replays_its_exact_response_and_evidence(
         wrong_profile_response = _post_ingest(
             client,
             headers,
+            intent_key="b88-reject-unowned-manifest-profile",
             replay_selected_ref=wrong_wire,
         )
         # No tenant owns the invented profile. Deny that selection before
@@ -643,7 +660,13 @@ def test_served_record_selected_ref_replays_its_exact_response_and_evidence(
         assert wrong_profile_response.json()["code"] == "ingestion_artifact_ownership_denied"
         assert selected_ref.manifest_profile_sha256 not in wrong_profile_response.text
         assert native_requests == [("GET", canonical_url)]
-        replay_response = _post_ingest(client, headers, replay_selected_ref=selected_wire)
+        replay_key = "b88-replay-issued-session"
+        replay_response = _post_ingest(
+            client,
+            headers,
+            intent_key=replay_key,
+            replay_selected_ref=selected_wire,
+        )
         assert replay_response.status_code == 200
         replayed = replay_response.json()
         assert replayed["status"] == "completed"
@@ -660,6 +683,58 @@ def test_served_record_selected_ref_replays_its_exact_response_and_evidence(
         assert len(simulators) == 2
         assert simulators[1].call_count == 1
         assert simulators[1].call_log[0]["hash"] == request_hash
+
+        exact_replay = _post_ingest(
+            client,
+            headers,
+            intent_key=replay_key,
+            replay_selected_ref=selected_wire,
+        )
+        assert exact_replay.status_code == 200
+        exact_payload = exact_replay.json()
+        original_payload = dict(replayed)
+        exact_payload.pop("meta", None)
+        original_payload.pop("meta", None)
+        assert exact_payload == original_payload
+        changed_replay = _post_ingest(
+            client,
+            headers,
+            intent_key=replay_key,
+            source="changed-source-for-same-intent",
+            replay_selected_ref=selected_wire,
+        )
+        assert changed_replay.status_code == 409
+        assert changed_replay.json()["code"] == "ingestion_intent_body_conflict"
+        assert len(simulators) == 2
+        assert native_requests == [("GET", canonical_url)]
+
+        corrupt_key = "b88-corrupt-completed-ingestion-intent"
+        corrupt_source = _post_ingest(
+            client,
+            headers,
+            intent_key=corrupt_key,
+            replay_selected_ref=selected_wire,
+        )
+        assert corrupt_source.status_code == 200, corrupt_source.text
+        intent_id = hashlib.sha256(corrupt_key.encode("ascii")).hexdigest()
+        assert (
+            container.control_service._control_store._execute(
+                "UPDATE runtime_operation_intents SET result_ref_json = ? WHERE intent_id = ?",
+                ("not-json", intent_id),
+            )
+            == 1
+        )
+        corrupt_replay = _post_ingest(
+            client,
+            headers,
+            intent_key=corrupt_key,
+            replay_selected_ref=selected_wire,
+        )
+        assert corrupt_replay.status_code == 409
+        assert corrupt_replay.json()["code"] == "ingestion_intent_unresolved"
+        assert len(simulators) == 3
+        assert simulators[2].call_count == 1
+        assert native_requests == [("GET", canonical_url)]
 
         with tenant_scope(None, tenant_id=runtime_api_env["tenant_a"], cell_id=cell_id):
             from polisyos.core.artifacts import load_core_json_artifact
@@ -739,7 +814,10 @@ def test_served_replay_rejects_id_only_and_v1_selection_without_fallback(
 
         id_only = client.post(
             "/api/v1/control/data/ingest",
-            headers=_with_fresh_step_up(client, headers),
+            headers=_with_fresh_step_up(
+                client,
+                {**headers, "Idempotency-Key": "b88-reject-id-only-selector"},
+            ),
             json={
                 "datasets": [{"connector_id": _CONNECTOR_ID, "dataset_id": _DATASET_ID}],
                 "source": "test",
@@ -755,6 +833,7 @@ def test_served_replay_rejects_id_only_and_v1_selection_without_fallback(
         response = _post_ingest(
             client,
             headers,
+            intent_key="b88-reject-unsupported-v1-selector",
             replay_selected_ref=legacy_ref.model_dump(mode="json"),
         )
 
@@ -815,7 +894,26 @@ def test_served_ordinary_ingestion_remains_available_without_replay_reference(
         observe_ordinary,
     )
     with client:
-        response = _post_ingest(client, headers)
+        missing_key = client.post(
+            "/api/v1/control/data/ingest",
+            headers=_with_fresh_step_up(client, headers),
+            json={
+                "datasets": [{"connector_id": _CONNECTOR_ID, "dataset_id": _DATASET_ID}],
+                "source": "test",
+                "license_name": "MIT",
+                "execution_mode": "batch_full",
+                "produce_data_snapshot": False,
+            },
+        )
+        assert missing_key.status_code == 422
+        assert missing_key.json()["code"] == "ingestion_intent_key_required"
+        assert ordinary_calls == []
+
+        response = _post_ingest(
+            client,
+            headers,
+            intent_key="b88-ordinary-ingestion-control",
+        )
         assert response.status_code == 200
         body = response.json()
         assert body["status"] == "completed"
@@ -848,6 +946,7 @@ def test_served_snapshot_projection_preserves_selected_view_and_partial_withhold
 
     env = ingestion_runtime_env
     status = "completed" if case == "foreign_selected" else case
+    _register_connector()
     client, cell_id, headers = _secure_control_client(
         env, role=PolicyOSRole.ANALYST, case_id=f"selected-snapshot-{status}"
     )
@@ -895,11 +994,15 @@ def test_served_snapshot_projection_preserves_selected_view_and_partial_withhold
             "polisyos.fabric.data_plane.orchestrator.run_orchestrated_ingestion",
             lambda **kwargs: result,
         )
-        response = _post_ingest(client, headers)
+        response = _post_ingest(
+            client,
+            headers,
+            intent_key=f"b88-snapshot-projection-{case}",
+        )
         if case == "foreign_selected":
             assert response.status_code == 403
             return
-        assert response.status_code == 200
+        assert response.status_code == 200, response.text
         body = response.json()
         assert body["status"] == status
         assert body["data_snapshot_ref"] is None

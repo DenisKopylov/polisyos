@@ -453,6 +453,33 @@ def test_legacy_fiscal_rule_replays_its_original_conflict() -> None:
     assert assessment.limitation == "objective_basis_conflicting_fiscal_measurements"
 
 
+def test_legacy_fiscal_rule_positive_replay_and_current_period_gate() -> None:
+    """Versionless history replays its old scalar while current rules require period evidence."""
+    legacy_rule = {
+        "kind": "budget_deficit",
+        "weight": 1.0,
+        "threshold": None,
+        "expected_unit": FISCAL_UNIT_FIXTURE,
+    }
+    source = {
+        "budget_deficit": 100.0,
+        "metric_units": {"budget_deficit": FISCAL_UNIT_FIXTURE},
+    }
+
+    historical = _evaluate_configured_objective_source(legacy_rule, source)
+    current = BudgetDeficitObjective(expected_unit=FISCAL_UNIT_FIXTURE).evaluate(source)
+
+    assert historical.status is ObjectiveScoreStatus.AVAILABLE
+    assert historical.value == 100.0
+    assert historical.source_unit_bindings == (("budget_deficit", FISCAL_UNIT_FIXTURE),)
+    assert current.score_status is ObjectiveScoreStatus.NOT_ESTABLISHED
+    assert math.isnan(current.raw_value)
+    assert current.score_assessment is not None
+    assert current.score_assessment.limitation == (
+        "budget_deficit_period_flow_source_not_established"
+    )
+
+
 def test_budget_deficit_rejects_conflicting_balance_aliases() -> None:
     """Conflicting same-family aliases remain invalid with unit evidence present."""
     evaluated = BudgetDeficitObjective(expected_unit=FISCAL_UNIT_FIXTURE).evaluate(

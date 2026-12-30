@@ -10,11 +10,21 @@ from polisyos.scientist.methods.search.objective import (
     CompositeObjective,
     ObjectiveValue,
     OptimizationDirection,
+    RawMetricObjective,
 )
 from polisyos.scientist.methods.search.stopping import (
     CostBudgetStopping,
     MaxIterations,
 )
+
+
+def _candidate_cost_objective() -> RawMetricObjective:
+    """Return the synthetic objective used by batch orchestration tests."""
+    return RawMetricObjective(
+        "candidate_cost",
+        direction=OptimizationDirection.MINIMIZE,
+        expected_unit="candidate-cost-unit",
+    )
 
 
 class SimpleObjective:
@@ -248,7 +258,6 @@ def test_controller_limits_persistent_empty_without_claiming_source_exhaustion()
 def test_finite_grid_returns_last_short_batch_before_reporting_exhaustion(
     max_candidates: int,
 ) -> None:
-    from polisyos.scientist.methods.search.objective import BudgetDeficitObjective
     from polisyos.scientist.methods.search.strategies.adapter import StrategyAdapter
     from polisyos.scientist.methods.search.strategies.grid import GridSearchStrategy
     from polisyos.scientist.methods.search.strategies.space import SearchSpace
@@ -262,8 +271,8 @@ def test_finite_grid_returns_last_short_batch_before_reporting_exhaustion(
         evaluated.append(candidate["x"])
         return {
             "simulation_results": {
-                "budget_deficit": candidate["x"],
-                "metric_units": {"budget_deficit": "EUR"},
+                "candidate_cost": candidate["x"],
+                "metric_units": {"candidate_cost": "candidate-cost-unit"},
             },
             "feedback": {"verdict": "APPROVE"},
         }
@@ -271,7 +280,7 @@ def test_finite_grid_returns_last_short_batch_before_reporting_exhaustion(
     controller = SearchController(
         config=SearchConfig(
             stopping=MaxIterations(5),
-            objective=CompositeObjective([BudgetDeficitObjective(expected_unit="EUR")]),
+            objective=CompositeObjective([_candidate_cost_objective()]),
             batch_size=3,
         ),
         candidate_generator=StrategyAdapter(grid, space),
@@ -316,8 +325,6 @@ def test_explicit_generation_notice_controls_retry_and_precedes_evaluation(
 ) -> None:
     from polisyos.scientist.methods.search import service
     from polisyos.scientist.methods.search.contracts import GenerationNotice, GenerationTransition
-    from polisyos.scientist.methods.search.objective import BudgetDeficitObjective
-
     actual_context = {"cumulative_cost_usd": 0.0, "selected_resource": "missing"}
     pauses: list[float] = []
     monkeypatch.setattr(service, "sleep", pauses.append)
@@ -349,8 +356,8 @@ def test_explicit_generation_notice_controls_retry_and_precedes_evaluation(
         context["cumulative_cost_usd"] += 1.0
         return {
             "simulation_results": {
-                "budget_deficit": candidate["x"],
-                "metric_units": {"budget_deficit": "EUR"},
+                "candidate_cost": candidate["x"],
+                "metric_units": {"candidate_cost": "candidate-cost-unit"},
             },
             "feedback": {"verdict": "APPROVE"},
         }
@@ -359,7 +366,7 @@ def test_explicit_generation_notice_controls_retry_and_precedes_evaluation(
     controller = SearchController(
         config=SearchConfig(
             stopping=CostBudgetStopping(max_cost_usd=1.0),
-            objective=CompositeObjective([BudgetDeficitObjective(expected_unit="EUR")]),
+            objective=CompositeObjective([_candidate_cost_objective()]),
         ),
         candidate_generator=source,
         stage_a_evaluator=lambda candidate, context: (0.0, True),
@@ -393,8 +400,6 @@ def test_explicit_generation_notice_controls_retry_and_precedes_evaluation(
 @pytest.mark.parametrize("cost_budget", [1.0, 3.0])
 def test_terminal_generation_notice_evaluates_only_admitted_prefix(cost_budget: float) -> None:
     from polisyos.scientist.methods.search.contracts import GenerationNotice, GenerationTransition
-    from polisyos.scientist.methods.search.objective import BudgetDeficitObjective
-
     class Source:
         calls = 0
 
@@ -413,8 +418,8 @@ def test_terminal_generation_notice_evaluates_only_admitted_prefix(cost_budget: 
         evaluated.append(candidate["x"])
         return {
             "simulation_results": {
-                "budget_deficit": candidate["x"],
-                "metric_units": {"budget_deficit": "EUR"},
+                "candidate_cost": candidate["x"],
+                "metric_units": {"candidate_cost": "candidate-cost-unit"},
             },
             "feedback": {"verdict": "APPROVE"},
         }
@@ -423,7 +428,7 @@ def test_terminal_generation_notice_evaluates_only_admitted_prefix(cost_budget: 
     controller = SearchController(
         config=SearchConfig(
             stopping=CostBudgetStopping(max_cost_usd=cost_budget),
-            objective=CompositeObjective([BudgetDeficitObjective(expected_unit="EUR")]),
+            objective=CompositeObjective([_candidate_cost_objective()]),
             batch_size=2,
         ),
         candidate_generator=source,

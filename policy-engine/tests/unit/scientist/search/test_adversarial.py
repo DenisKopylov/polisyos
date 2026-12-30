@@ -41,6 +41,7 @@ from polisyos.scientist.methods.search.objective import (
     GDPGrowthObjective,
     ObjectiveValue,
     OptimizationDirection,
+    RawMetricObjective,
 )
 from polisyos.scientist.methods.search.sentinels import (
     SentinelCandidate,
@@ -277,11 +278,11 @@ def _run_adaptive_scalar_stress(
 
 
 def test_negated_objective_inverts_sign() -> None:
-    base = CompositeObjective([BudgetDeficitObjective(expected_unit=_FIXTURE_BUDGET_DEFICIT_UNIT)])
+    base = CompositeObjective([_candidate_cost_objective()])
     negated = NegatedCompositeObjective(base)
     source = {
-        "budget_deficit": 4.0,
-        "metric_units": {"budget_deficit": _FIXTURE_BUDGET_DEFICIT_UNIT},
+        "candidate_cost": 4.0,
+        "metric_units": {"candidate_cost": _FIXTURE_CANDIDATE_COST_UNIT},
     }
 
     base_value = base.evaluate(source).raw_value
@@ -305,13 +306,11 @@ def test_run_stress_test_grid_extreme_reports_worst_case() -> None:
 
     def stage_b(candidate: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         del context
-        return _budget_deficit_simulation_result(candidate["x"] ** 2 + candidate["y"] ** 2)
+        return _candidate_cost_simulation_result(candidate["x"] ** 2 + candidate["y"] ** 2)
 
     report = run_stress_test(
         adversarial_plan=plan,
-        base_objective=CompositeObjective(
-            [BudgetDeficitObjective(expected_unit=_FIXTURE_BUDGET_DEFICIT_UNIT)]
-        ),
+        base_objective=CompositeObjective([_candidate_cost_objective()]),
         stage_b_evaluator=stage_b,
         candidate_generator=None,
         context={},
@@ -402,15 +401,35 @@ def test_run_stress_test_search_loop_reverses_order_for_minimize_cost() -> None:
 
 
 _FIXTURE_BUDGET_DEFICIT_UNIT = "fixture-budget-deficit-unit"
+_FIXTURE_CANDIDATE_COST_UNIT = "fixture-candidate-cost-unit"
 _FIXTURE_GDP_GROWTH_UNIT = "fixture-gdp-growth-unit"
 
 
+def _candidate_cost_objective() -> RawMetricObjective:
+    """Return the generic objective used by stress mechanics tests."""
+    return RawMetricObjective(
+        "candidate_cost",
+        direction=OptimizationDirection.MINIMIZE,
+        expected_unit=_FIXTURE_CANDIDATE_COST_UNIT,
+    )
+
+
 def _budget_deficit_simulation_result(value: object) -> dict[str, Any]:
-    """Return a synthetic fiscal result with an explicit test-only unit."""
+    """Return an unbound scalar deficit alias for negative fiscal-objective tests."""
     return {
         "simulation_results": {
             "budget_deficit": value,
             "metric_units": {"budget_deficit": _FIXTURE_BUDGET_DEFICIT_UNIT},
+        }
+    }
+
+
+def _candidate_cost_simulation_result(value: object) -> dict[str, Any]:
+    """Return a generic candidate-cost measurement with a test-only unit."""
+    return {
+        "simulation_results": {
+            "candidate_cost": value,
+            "metric_units": {"candidate_cost": _FIXTURE_CANDIDATE_COST_UNIT},
         }
     }
 
@@ -425,8 +444,8 @@ def _gdp_growth_simulation_result(value: object) -> dict[str, Any]:
     }
 
 
-def test_run_stress_test_composite_budget_cost_selects_high_cost_as_worst_case() -> None:
-    """Use the real composite cost objective rather than a direction surrogate."""
+def test_run_stress_test_composite_candidate_cost_selects_high_cost_as_worst_case() -> None:
+    """Use a typed raw metric objective for generic stress-cost selection."""
     plan = AdversarialPlan(
         parameter_specs=[ParameterSpec(name="p0", lower_bound=-1.0, upper_bound=1.0)],
         strategy=AdversarialStrategy.GRID_EXTREME,
@@ -437,13 +456,11 @@ def test_run_stress_test_composite_budget_cost_selects_high_cost_as_worst_case()
 
     def stage_b(candidate: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         del candidate, context
-        return _budget_deficit_simulation_result(next(costs))
+        return _candidate_cost_simulation_result(next(costs))
 
     report = run_stress_test(
         adversarial_plan=plan,
-        base_objective=CompositeObjective(
-            [BudgetDeficitObjective(expected_unit=_FIXTURE_BUDGET_DEFICIT_UNIT)]
-        ),
+        base_objective=CompositeObjective([_candidate_cost_objective()]),
         stage_b_evaluator=stage_b,
         context={},
     )
@@ -457,15 +474,15 @@ def test_run_stress_test_composite_budget_cost_selects_high_cost_as_worst_case()
     [
         pytest.param(None, id="missing"),
         pytest.param(
-            _budget_deficit_simulation_result("not-a-number"),
+            _candidate_cost_simulation_result("not-a-number"),
             id="non_numeric",
         ),
         pytest.param(
-            _budget_deficit_simulation_result(math.nan),
+            _candidate_cost_simulation_result(math.nan),
             id="nan",
         ),
         pytest.param(
-            _budget_deficit_simulation_result(math.inf),
+            _candidate_cost_simulation_result(math.inf),
             id="inf",
         ),
     ],
@@ -491,13 +508,11 @@ def test_run_stress_test_search_loop_fails_closed_on_invalid_adaptive_result(
         calls += 1
         if calls == 33:
             return invalid_result
-        return _budget_deficit_simulation_result(1.0)
+        return _candidate_cost_simulation_result(1.0)
 
     report = run_stress_test(
         adversarial_plan=plan,
-        base_objective=CompositeObjective(
-            [BudgetDeficitObjective(expected_unit=_FIXTURE_BUDGET_DEFICIT_UNIT)]
-        ),
+        base_objective=CompositeObjective([_candidate_cost_objective()]),
         stage_b_evaluator=stage_b,
         candidate_generator=adapter,
         context={},
@@ -629,7 +644,6 @@ def test_adversarial_objective_unit_and_malformed_inputs_do_not_score(
     ("states", "expected_counts"),
     [
         pytest.param(("unavailable",), (0, 0, 1, 0), id="unavailable"),
-        pytest.param(("not_established",), (0, 0, 0, 1), id="not-established"),
         pytest.param(("invalid",), (0, 1, 0, 0), id="invalid"),
         pytest.param(("valid",), (1, 0, 0, 0), id="valid"),
         pytest.param(("unavailable", "invalid", "valid"), (1, 1, 1, 0), id="mixed"),
@@ -656,18 +670,14 @@ def test_stress_outcome_partition_excludes_unavailable_from_valid(
         if state == "unavailable":
             return {
                 "simulation_results": {
-                    "metric_units": {"budget_deficit": _FIXTURE_BUDGET_DEFICIT_UNIT}
+                    "metric_units": {"candidate_cost": _FIXTURE_CANDIDATE_COST_UNIT}
                 }
             }
-        if state == "not_established":
-            return {"simulation_results": {"budget_deficit": 2.0}}
-        return _budget_deficit_simulation_result("bad" if state == "invalid" else 2.0)
+        return _candidate_cost_simulation_result("bad" if state == "invalid" else 2.0)
 
     report = run_stress_test(
         adversarial_plan=plan,
-        base_objective=CompositeObjective(
-            [BudgetDeficitObjective(expected_unit=_FIXTURE_BUDGET_DEFICIT_UNIT)]
-        ),
+        base_objective=CompositeObjective([_candidate_cost_objective()]),
         stage_b_evaluator=evaluate,
     )
     valid, invalid, unavailable, not_established = expected_counts
@@ -731,13 +741,11 @@ def test_native_adaptive_occurrences_survive_unscored_fresh_report(
         nonlocal calls
         del candidate, context
         calls += 1
-        return _budget_deficit_simulation_result(1.0 if calls <= 32 else 10.0)
+        return _candidate_cost_simulation_result(1.0 if calls <= 32 else 10.0)
 
     report = run_stress_test(
         adversarial_plan=plan,
-        base_objective=CompositeObjective(
-            [BudgetDeficitObjective(expected_unit=_FIXTURE_BUDGET_DEFICIT_UNIT)]
-        ),
+        base_objective=CompositeObjective([_candidate_cost_objective()]),
         stage_b_evaluator=evaluate,
         candidate_generator=adapter,
         context={"policy_candidate_ref": candidate_ref},
@@ -809,14 +817,14 @@ def test_unknown_stage_b_failure_is_not_numerical_invalidity(
         calls += 1
         if calls == (33 if adaptive else 1):
             raise error
-        return _budget_deficit_simulation_result(math.nan if not adaptive and calls == 2 else 2.0)
+        return _candidate_cost_simulation_result(
+            math.nan if not adaptive and calls == 2 else 2.0
+        )
 
     space = SearchSpace([ParameterBounds(name="p0", lower=-1.0, upper=1.0)])
     report = run_stress_test(
         adversarial_plan=plan,
-        base_objective=CompositeObjective(
-            [BudgetDeficitObjective(expected_unit=_FIXTURE_BUDGET_DEFICIT_UNIT)]
-        ),
+        base_objective=CompositeObjective([_candidate_cost_objective()]),
         stage_b_evaluator=evaluate,
         candidate_generator=RecordingStrategyAdapter(RecordingStrategy(space), space),
         context={"policy_candidate_ref": candidate_ref},
@@ -1069,15 +1077,17 @@ def test_source_replayed_objective_names_remain_unbound_without_selected_intent(
         (
             CompositeObjective([GDPGrowthObjective(expected_unit=_FIXTURE_GDP_GROWTH_UNIT)]),
             lambda: _gdp_growth_simulation_result(0.0),
+            "selected_objective_intent_not_independently_established",
         ),
         (
             CompositeObjective(
                 [BudgetDeficitObjective(expected_unit=_FIXTURE_BUDGET_DEFICIT_UNIT)]
             ),
             lambda: _budget_deficit_simulation_result(0.0),
+            "budget_deficit_period_flow_source_not_established",
         ),
     )
-    for objective, result in cases:
+    for objective, result, expected_reason_code in cases:
         report = run_stress_test(
             adversarial_plan=plan,
             base_objective=objective,
@@ -1090,7 +1100,7 @@ def test_source_replayed_objective_names_remain_unbound_without_selected_intent(
             store, report.cas_artifact_ref, expected_candidate_ref=candidate_ref
         )
         assert resolution.status == "unbound"
-        assert resolution.reason_code == "selected_objective_intent_not_independently_established"
+        assert resolution.reason_code == expected_reason_code
         assert resolution.robustness_score is None
 
 

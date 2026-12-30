@@ -48,6 +48,15 @@ from polisyos.scientist.orchestration.llm.cycle import preflight_execution_plan
 from polisyos.scientist.orchestration.workflows.engine_simple import SimpleLoopEngine
 
 
+def _candidate_cost_objective() -> RawMetricObjective:
+    """Return the synthetic objective used by search lifecycle tests."""
+    return RawMetricObjective(
+        "candidate_cost",
+        direction=OptimizationDirection.MINIMIZE,
+        expected_unit="candidate-cost-unit",
+    )
+
+
 def test_traced_prompt_preserves_top_model_under_validation_wrapper() -> None:
     """Permit a typed transfer context while preserving raw-value and cycle checks."""
     from polisyos.scientist.methods.search.transfer_context import TransferContext
@@ -881,7 +890,6 @@ class TestOptimizationFlow:
 
     def test_repeated_runs_are_fresh_and_returned_snapshots_stay_stable(self) -> None:
         """A controller run owns its state and returns a stable result snapshot."""
-        from polisyos.scientist.methods.search.objective import BudgetDeficitObjective
 
         class StaticGenerator:
             def generate(self, history, current_best, context):
@@ -896,8 +904,8 @@ class TestOptimizationFlow:
             del context
             return {
                 "simulation_results": {
-                    "budget_deficit": candidate["x"],
-                    "metric_units": {"budget_deficit": "EUR"},
+                    "candidate_cost": candidate["x"],
+                    "metric_units": {"candidate_cost": "candidate-cost-unit"},
                 },
                 "feedback": {"verdict": "APPROVE"},
             }
@@ -908,7 +916,7 @@ class TestOptimizationFlow:
             return SearchController(
                 config=SearchConfig(
                     stopping=MaxIterations(count),
-                    objective=CompositeObjective([BudgetDeficitObjective(expected_unit="EUR")]),
+                    objective=CompositeObjective([_candidate_cost_objective()]),
                     initial_evaluations=warm_rows or [],
                 ),
                 candidate_generator=StaticGenerator(),
@@ -979,7 +987,7 @@ class TestOptimizationFlow:
         )
         warm_evaluation["candidate"]["x"] = 8.0
         warm_evaluation["stage_b_result"]["simulation_results"]["metric_units"][
-            "budget_deficit"
+            "candidate_cost"
         ] = "JPY"
         refused_warm = warm_controller.run(
             {"request": "foreign-unit"}, initial_candidate={"x": 4.0}
@@ -1251,7 +1259,6 @@ class TestOptimizationFlow:
         from polisyos.core import llm
         from polisyos.core.llm.traced_client import TracedLLMClient
         from polisyos.scientist.methods.search.adapters import LegacySearchServiceAdapter
-        from polisyos.scientist.methods.search.objective import BudgetDeficitObjective
         from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
         from polisyos.scientist.orchestration.engine.budget_ledger import (
             BudgetLedgerProducerRunBinding,
@@ -1352,8 +1359,8 @@ class TestOptimizationFlow:
         def stage_b(candidate: dict[str, Any], _context: dict[str, Any]) -> dict[str, Any]:
             return {
                 "simulation_results": {
-                    "budget_deficit": candidate["x"],
-                    "metric_units": {"budget_deficit": "EUR"},
+                    "candidate_cost": candidate["x"],
+                    "metric_units": {"candidate_cost": "candidate-cost-unit"},
                 },
                 "feedback": {"verdict": "APPROVE"},
             }
@@ -1361,7 +1368,7 @@ class TestOptimizationFlow:
         controller = SearchController(
             config=SearchConfig(
                 stopping=MaxIterations(2),
-                objective=CompositeObjective([BudgetDeficitObjective(expected_unit="EUR")]),
+                objective=CompositeObjective([_candidate_cost_objective()]),
                 producer_settlement_store=owner,
                 producer_run_binding=binding,
             ),
@@ -1952,7 +1959,6 @@ class TestOptimizationFlow:
         from decimal import Decimal
 
         from polisyos.core.llm.traced_client import TracedLLMClient
-        from polisyos.scientist.methods.search.objective import BudgetDeficitObjective
         from polisyos.scientist.orchestration.engine.budget import (
             BudgetLimit,
             BudgetState,
@@ -2062,8 +2068,8 @@ class TestOptimizationFlow:
             stage_b_calls.append(candidate)
             result = {
                 "simulation_results": {
-                    "budget_deficit": candidate["x"],
-                    "metric_units": {"budget_deficit": "EUR"},
+                    "candidate_cost": candidate["x"],
+                    "metric_units": {"candidate_cost": "candidate-cost-unit"},
                 },
                 "feedback": {"verdict": "APPROVE"},
             }
@@ -2073,7 +2079,7 @@ class TestOptimizationFlow:
         controller = SearchController(
             config=SearchConfig(
                 stopping=CostBudgetStopping(max_cost_usd=0.30),
-                objective=CompositeObjective([BudgetDeficitObjective(expected_unit="EUR")]),
+                objective=CompositeObjective([_candidate_cost_objective()]),
                 max_iterations_hard_limit=4,
                 producer_settlement_store=owner,
                 producer_run_binding=binding,
@@ -2110,16 +2116,18 @@ class TestOptimizationFlow:
         source_candidate = {"x": 1.0, "semantic": {"interventions": []}}
         source_stage_b_result = {
             "simulation_results": {
-                "budget_deficit": 1.0,
-                "metric_units": {"budget_deficit": "EUR"},
+                "candidate_cost": 1.0,
+                "metric_units": {"candidate_cost": "candidate-cost-unit"},
             },
             "feedback": {"verdict": "APPROVE"},
         }
         assert len(first_record.objective_details) == 1
         detail = first_record.objective_details[0]
         assert detail.score_assessment is not None
-        assert detail.score_assessment.source_unit_bindings == (("budget_deficit", "EUR"),)
-        assert detail.score_assessment.source_values == (("budget_deficit", 1.0),)
+        assert detail.score_assessment.source_unit_bindings == (
+            ("candidate_cost", "candidate-cost-unit"),
+        )
+        assert detail.score_assessment.source_values == (("candidate_cost", 1.0),)
         assert first_record.iteration == 0
         assert first_record.candidate == source_candidate
         assert first_record.objective_value == 1.0
@@ -2138,7 +2146,7 @@ class TestOptimizationFlow:
         assert first_record.policy_evaluation_error is None
 
         expected_objective_detail = {
-            "name": "budget_deficit",
+            "name": "candidate_cost",
             "raw_value": 1.0,
             "direction": "minimize",
             "weight": 1.0,
@@ -2495,8 +2503,6 @@ class TestStoppingCriteria:
         assert not result.should_stop
 
     def test_search_controller_preserves_best_through_nonfinite_plateau_history(self):
-        from polisyos.scientist.methods.search.objective import BudgetDeficitObjective
-
         measured_values = (0.0, math.inf, math.inf, 0.0)
 
         class SequenceGenerator:
@@ -2510,15 +2516,15 @@ class TestStoppingCriteria:
         controller = SearchController(
             config=SearchConfig(
                 stopping=ImprovementPlateau(patience=2, min_improvement=0.01),
-                objective=CompositeObjective([BudgetDeficitObjective(expected_unit="EUR")]),
+                objective=CompositeObjective([_candidate_cost_objective()]),
                 max_iterations_hard_limit=4,
             ),
             candidate_generator=SequenceGenerator(),
             stage_a_evaluator=lambda candidate, context: (0.0, True),
             stage_b_evaluator=lambda candidate, context: {
                 "simulation_results": {
-                    "budget_deficit": measured_values[candidate["x"]],
-                    "metric_units": {"budget_deficit": "EUR"},
+                    "candidate_cost": measured_values[candidate["x"]],
+                    "metric_units": {"candidate_cost": "candidate-cost-unit"},
                 },
                 "feedback": {"verdict": "APPROVE"},
             },
@@ -2532,7 +2538,7 @@ class TestStoppingCriteria:
         for row in result.history[1:3]:
             assert row.objective_value is None
             assert row.score_status is ObjectiveScoreStatus.INVALID
-            assert math.isinf(row.stage_b_result["simulation_results"]["budget_deficit"])
+            assert math.isinf(row.stage_b_result["simulation_results"]["candidate_cost"])
         assert result.stopping_reason is not None
         assert "Hard iteration limit" in result.stopping_reason
 
@@ -3102,7 +3108,6 @@ def test_split_search_checks_actual_durable_budget_without_discarding_valid_tell
     from polisyos.core.llm.traced_client import TracedLLMClient
     from polisyos.scientist.methods.search.adapters import LegacySearchServiceAdapter
     from polisyos.scientist.methods.search.frontier import materialize_candidate_proposal
-    from polisyos.scientist.methods.search.objective import BudgetDeficitObjective
     from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
     from polisyos.scientist.orchestration.engine.budget_ledger import (
         BudgetLedgerProducerRunBinding,
@@ -3163,8 +3168,8 @@ def test_split_search_checks_actual_durable_budget_without_discarding_valid_tell
         selected.append(candidate)
         return {
             "simulation_results": {
-                "budget_deficit": candidate["x"],
-                "metric_units": {"budget_deficit": "EUR"},
+                "candidate_cost": candidate["x"],
+                "metric_units": {"candidate_cost": "candidate-cost-unit"},
             },
             "feedback": {"verdict": "APPROVE"},
         }
@@ -3172,7 +3177,7 @@ def test_split_search_checks_actual_durable_budget_without_discarding_valid_tell
     controller = SearchController(
         SearchConfig(
             CostBudgetStopping(1),
-            CompositeObjective([BudgetDeficitObjective(expected_unit="EUR")]),
+            CompositeObjective([_candidate_cost_objective()]),
             producer_settlement_store=store,
             producer_run_binding=binding,
         ),

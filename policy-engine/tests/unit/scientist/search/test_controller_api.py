@@ -13,9 +13,22 @@ from polisyos.scientist.methods.search.controller import (
     SearchController,
     SearchEvaluatorPorts,
 )
-from polisyos.scientist.methods.search.objective import BudgetDeficitObjective, CompositeObjective
+from polisyos.scientist.methods.search.objective import (
+    CompositeObjective,
+    OptimizationDirection,
+    RawMetricObjective,
+)
 from polisyos.scientist.methods.search.portfolio import PortfolioSearchUnsupportedError
 from polisyos.scientist.methods.search.stopping import MaxIterations
+
+
+def _candidate_cost_objective() -> RawMetricObjective:
+    """Return the synthetic objective used by controller API tests."""
+    return RawMetricObjective(
+        "candidate_cost",
+        direction=OptimizationDirection.MINIMIZE,
+        expected_unit="candidate-cost-unit",
+    )
 
 
 class _NoopGenerator:
@@ -24,11 +37,11 @@ class _NoopGenerator:
         return {"candidate_id": "generated"}
 
 
-def _budget_result(_candidate: dict[str, Any], _context: dict[str, Any]) -> dict[str, Any]:
+def _candidate_cost_result(_candidate: dict[str, Any], _context: dict[str, Any]) -> dict[str, Any]:
     return {
         "simulation_results": {
-            "budget_deficit": 3.0,
-            "metric_units": {"budget_deficit": "EUR"},
+            "candidate_cost": 3.0,
+            "metric_units": {"candidate_cost": "candidate-cost-unit"},
         },
         "feedback": {"verdict": "APPROVE"},
     }
@@ -38,12 +51,12 @@ def test_search_controller_accepts_evaluator_ports_value_object() -> None:
     controller = SearchController(
         SearchConfig(
             stopping=MaxIterations(1),
-            objective=CompositeObjective([BudgetDeficitObjective(expected_unit="EUR")]),
+            objective=CompositeObjective([_candidate_cost_objective()]),
         ),
         candidate_generator=_NoopGenerator(),
         evaluators=SearchEvaluatorPorts(
             stage_a=lambda candidate, context: (0.0, bool(candidate) and context["ok"]),
-            stage_b=_budget_result,
+            stage_b=_candidate_cost_result,
         ),
     )
 
@@ -65,12 +78,12 @@ def test_search_controller_uses_facade_default_metrics_binding(monkeypatch) -> N
     controller = SearchController(
         SearchConfig(
             stopping=MaxIterations(1),
-            objective=CompositeObjective([BudgetDeficitObjective(expected_unit="EUR")]),
+            objective=CompositeObjective([_candidate_cost_objective()]),
         ),
         candidate_generator=_NoopGenerator(),
         evaluators=SearchEvaluatorPorts(
             stage_a=lambda _candidate, _context: (0.0, True),
-            stage_b=_budget_result,
+            stage_b=_candidate_cost_result,
         ),
     )
 
@@ -96,12 +109,12 @@ def test_portfolio_search_refusal_is_typed_recorded_and_does_not_evaluate() -> N
     controller = SearchController(
         SearchConfig(
             stopping=MaxIterations(1),
-            objective=CompositeObjective([BudgetDeficitObjective(expected_unit="EUR")]),
+            objective=CompositeObjective([_candidate_cost_objective()]),
         ),
         candidate_generator=_NoopGenerator(),
         evaluators=SearchEvaluatorPorts(
             stage_a=lambda _candidate, _context: (0.0, True),
-            stage_b=_budget_result,
+            stage_b=_candidate_cost_result,
         ),
         metrics=metrics,
     )
@@ -154,12 +167,12 @@ def test_portfolio_search_discards_results_when_evaluator_changes_definition() -
     controller = SearchController(
         SearchConfig(
             stopping=MaxIterations(1),
-            objective=CompositeObjective([BudgetDeficitObjective(expected_unit="EUR")]),
+            objective=CompositeObjective([_candidate_cost_objective()]),
         ),
         candidate_generator=_NoopGenerator(),
         evaluators=SearchEvaluatorPorts(
             stage_a=lambda _candidate, _context: (0.0, True),
-            stage_b=_budget_result,
+            stage_b=_candidate_cost_result,
         ),
         metrics=metrics,
     )

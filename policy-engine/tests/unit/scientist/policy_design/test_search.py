@@ -20,8 +20,9 @@ from polisyos.scientist.methods.search.contracts import (
     SearchStatus,
 )
 from polisyos.scientist.methods.search.objective import (
-    BudgetDeficitObjective,
     ObjectiveScoreStatus,
+    OptimizationDirection,
+    RawMetricObjective,
 )
 from polisyos.scientist.policy_design.schema import (
     BudgetPeriodCapacity,
@@ -78,11 +79,15 @@ def test_policy_evaluation_basis_binds_period_capacity_schedule() -> None:
 
 
 def test_hierarchical_search_models_resolve_nested_projection_contracts() -> None:
-    fixture_unit = "fixture-budget-unit"
-    objective = BudgetDeficitObjective(expected_unit=fixture_unit).evaluate(
+    fixture_unit = "fixture-candidate-cost-unit"
+    objective = RawMetricObjective(
+        "candidate_cost",
+        direction=OptimizationDirection.MINIMIZE,
+        expected_unit=fixture_unit,
+    ).evaluate(
         {
-            "budget_deficit": 0.25,
-            "metric_units": {"budget_deficit": fixture_unit},
+            "candidate_cost": 0.25,
+            "metric_units": {"candidate_cost": fixture_unit},
         }
     )
     assessment = objective.score_assessment

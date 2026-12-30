@@ -18,10 +18,10 @@ from polisyos.scientist.methods.search.controller import (
     SearchIteration,
 )
 from polisyos.scientist.methods.search.objective import (
-    BudgetDeficitObjective,
     CompositeObjective,
     ObjectiveValue,
     OptimizationDirection,
+    RawMetricObjective,
 )
 from polisyos.scientist.methods.search.stopping import MaxIterations
 from polisyos.scientist.methods.search.strategies import bayesian
@@ -38,6 +38,15 @@ from polisyos.scientist.methods.search.strategies.types import (
     ParameterBounds,
     ParameterType,
 )
+
+
+def _candidate_cost_objective() -> RawMetricObjective:
+    """Return the synthetic objective used by strategy adapter tests."""
+    return RawMetricObjective(
+        "candidate_cost",
+        direction=OptimizationDirection.MINIMIZE,
+        expected_unit="candidate-cost-unit",
+    )
 
 
 def _integer_optimizer_without_gp(monkeypatch, upper):
@@ -63,10 +72,10 @@ def test_adapter_syncs_history_and_status(simple_space: SearchSpace) -> None:
     strategy = RandomSearchStrategy(space=simple_space, seed=11)
     adapter = StrategyAdapter(strategy=strategy, space=simple_space)
     measurement = {
-        "budget_deficit": 1.0,
-        "metric_units": {"budget_deficit": "EUR"},
+        "candidate_cost": 1.0,
+        "metric_units": {"candidate_cost": "candidate-cost-unit"},
     }
-    selected = BudgetDeficitObjective(expected_unit="EUR").evaluate(measurement)
+    selected = _candidate_cost_objective().evaluate(measurement)
     iteration_ok = SearchIteration(
         iteration=0,
         candidate={"x": 1.0, "semantic": {"interventions": []}},
@@ -138,8 +147,8 @@ def test_served_bayesian_batch_evaluates_exact_partial_prefix(
         measured.append(candidate)
         return {
             "simulation_results": {
-                "budget_deficit": candidate["n"],
-                "metric_units": {"budget_deficit": "EUR"},
+                "candidate_cost": candidate["n"],
+                "metric_units": {"candidate_cost": "candidate-cost-unit"},
             },
             "feedback": {"verdict": "APPROVE"},
         }
@@ -147,7 +156,7 @@ def test_served_bayesian_batch_evaluates_exact_partial_prefix(
     controller = SearchController(
         config=SearchConfig(
             stopping=MaxIterations(5),
-            objective=CompositeObjective([BudgetDeficitObjective(expected_unit="EUR")]),
+            objective=CompositeObjective([_candidate_cost_objective()]),
             batch_size=3,
         ),
         candidate_generator=adapter,
@@ -183,7 +192,7 @@ def test_service_ask_keeps_same_generation_pending_and_completed_actions_occupie
         SearchController(
             config=SearchConfig(
                 stopping=MaxIterations(5),
-                objective=CompositeObjective([BudgetDeficitObjective(expected_unit="EUR")]),
+                objective=CompositeObjective([_candidate_cost_objective()]),
                 batch_size=2,
             ),
             candidate_generator=StrategyAdapter(strategy, space),
@@ -201,8 +210,8 @@ def test_service_ask_keeps_same_generation_pending_and_completed_actions_occupie
                 is_promising=True,
                 stage_b_result={
                     "simulation_results": {
-                        "budget_deficit": proposal.payload["n"],
-                        "metric_units": {"budget_deficit": "EUR"},
+                        "candidate_cost": proposal.payload["n"],
+                        "metric_units": {"candidate_cost": "candidate-cost-unit"},
                     },
                 },
             ),
@@ -236,14 +245,14 @@ def test_same_length_history_from_new_search_does_not_occupy_prior_actions(monke
     controller = SearchController(
         config=SearchConfig(
             stopping=MaxIterations(2),
-            objective=CompositeObjective([BudgetDeficitObjective(expected_unit="EUR")]),
+            objective=CompositeObjective([_candidate_cost_objective()]),
         ),
         candidate_generator=StrategyAdapter(strategy, space),
         stage_a_evaluator=lambda _candidate, _context: (0.0, True),
         stage_b_evaluator=lambda candidate, _context: {
             "simulation_results": {
-                "budget_deficit": candidate["n"],
-                "metric_units": {"budget_deficit": "EUR"},
+                "candidate_cost": candidate["n"],
+                "metric_units": {"candidate_cost": "candidate-cost-unit"},
             },
             "feedback": {"verdict": "APPROVE"},
         },

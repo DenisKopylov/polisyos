@@ -16,9 +16,10 @@ from polisyos.scientist.methods.search.controller import SearchConfig, SearchCon
 from polisyos.scientist.methods.search.frontier import materialize_candidate_proposal
 from polisyos.scientist.methods.search.funnel.orchestrator import FunnelOrchestrator
 from polisyos.scientist.methods.search.objective import (
-    BudgetDeficitObjective,
     CompositeObjective,
     GDPGrowthObjective,
+    OptimizationDirection,
+    RawMetricObjective,
 )
 from polisyos.scientist.methods.search.sentinels import (
     SENTINEL_METADATA_KEY,
@@ -357,11 +358,12 @@ class _SentinelSequence:
         return next(self.candidates)
 
 
-def _evaluate_deficit(candidate: dict[str, Any], _context: dict[str, Any]) -> dict[str, Any]:
+def _evaluate_candidate_cost(candidate: dict[str, Any], _context: dict[str, Any]) -> dict[str, Any]:
+    """Return a generic synthetic measurement for search-lifecycle tests."""
     return {
         "simulation_results": {
-            "budget_deficit": candidate["x"],
-            "metric_units": {"budget_deficit": "EUR"},
+            "candidate_cost": candidate["x"],
+            "metric_units": {"candidate_cost": "candidate-cost-unit"},
         },
         "feedback": {"verdict": "APPROVE"},
     }
@@ -387,11 +389,20 @@ def test_rejected_sentinel_does_not_reduce_the_scientific_stage_b_base(split: bo
 
     def stage_b(candidate: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         evaluated.append(candidate["candidate_id"])
-        return _evaluate_deficit(candidate, context)
+        return _evaluate_candidate_cost(candidate, context)
 
     controller = SearchController(
         SearchConfig(
-            MaxIterations(1), CompositeObjective([BudgetDeficitObjective(expected_unit="EUR")])
+            MaxIterations(1),
+            CompositeObjective(
+                [
+                    RawMetricObjective(
+                        "candidate_cost",
+                        direction=OptimizationDirection.MINIMIZE,
+                        expected_unit="candidate-cost-unit",
+                    )
+                ]
+            ),
         ),
         source,
         stage_a_evaluator=stage_a,
@@ -438,12 +449,20 @@ def test_sentinel_only_search_uses_finite_shared_evaluation_attempt_limit(split:
 
     def stage_b(candidate: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         evaluated.append(candidate["candidate_id"])
-        return _evaluate_deficit(candidate, context)
+        return _evaluate_candidate_cost(candidate, context)
 
     controller = SearchController(
         SearchConfig(
             MaxIterations(20),
-            CompositeObjective([BudgetDeficitObjective(expected_unit="EUR")]),
+            CompositeObjective(
+                [
+                    RawMetricObjective(
+                        "candidate_cost",
+                        direction=OptimizationDirection.MINIMIZE,
+                        expected_unit="candidate-cost-unit",
+                    )
+                ]
+            ),
             max_iterations_hard_limit=1,
             max_evaluation_attempts=3,
         ),

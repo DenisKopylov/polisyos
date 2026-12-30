@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+import subprocess
+import sys
 from copy import deepcopy
 from types import SimpleNamespace
 from typing import Any
@@ -132,7 +135,7 @@ def test_frozen_resource_policy_drift_refuses_before_input_state_or_generation(
 
     with pytest.raises(
         ValueError,
-        match="conditional_transport_resource_policy_snapshot_mismatch",
+        match="conditional_transport_resource_policy_snapshot_mismatch:limits.max_evaluations",
     ):
         resolver._bind_conditional_candidate_attempt(
             ctx=context,
@@ -177,3 +180,25 @@ def test_work_policy_freezes_graph_derived_budget_units() -> None:
     assert units["max_estimated_dsep_queries"] == "d_separation_query_count"
     assert limits["max_expanded_graph_element_query_units"] == 524288
     assert units["max_expanded_graph_element_query_units"] == "expanded_graph_element_query_units"
+
+
+def test_transport_resource_policy_snapshot_matches_in_a_fresh_interpreter() -> None:
+    """Keep the static workflow policy and fresh worker policy on one identity."""
+    current = causal_full_transport_resource_policy_snapshot()
+    child_code = (
+        "import json; "
+        "from polisyos.scientist.orchestration.workflows.causal_full import "
+        "causal_full_transport_resource_policy_snapshot; "
+        "print(json.dumps(causal_full_transport_resource_policy_snapshot(), "
+        "sort_keys=True, separators=(',', ':'), allow_nan=False))"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-B", "-c", child_code],
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=15.0,
+    )
+    assert completed.returncode == 0, completed.stderr
+    worker_snapshot = json.loads(completed.stdout)
+    assert worker_snapshot == current

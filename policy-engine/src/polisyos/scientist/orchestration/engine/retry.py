@@ -21,6 +21,7 @@ import hashlib
 import inspect
 import json
 import logging
+import math
 import multiprocessing as mp
 import os
 import queue
@@ -144,6 +145,7 @@ class _ForkWorkerReceiptBinding:
 
     capability: WorkerLifecycleCapability
     binding: WorkerDispatchBinding
+    engine_invocation: Any | None = None
 
     @property
     def invocation_id(self) -> str:
@@ -3950,6 +3952,100 @@ def _build_fork_worker_receipt_binding(
     return _ForkWorkerReceiptBinding(capability=capability, binding=binding)
 
 
+def _capture_fork_timeout_engine_invocation(
+    node: Any,
+    ctx: ExecutionContext,
+    state: ExperimentState,
+    *,
+    alias: str | None,
+    timeout_s: float,
+    dispatch_params: Mapping[str, Any] | None,
+    supervisor_deadline_monotonic: float,
+) -> Any:
+    """Capture the current workflow attempt before a fork worker inherits it."""
+    from polisyos.scientist.orchestration.engine.context import ExecutionContext
+    from polisyos.scientist.orchestration.engine.runner.serialization import (
+        capture_timeout_worker_engine_invocation,
+    )
+
+    if type(ctx) is not ExecutionContext:
+        raise _timeout_worker_unsupported("fork_engine_attempt_context_not_typed")
+    component_id = getattr(
+        getattr(getattr(node, "spec", None), "metadata", None), "component_id", None
+    )
+    if component_id is None:
+        raise _timeout_worker_unsupported("fork_engine_attempt_node_not_typed")
+    try:
+        return capture_timeout_worker_engine_invocation(
+            ctx,
+            expected_run_id=state.run_id,
+            node_alias=alias or "",
+            component_id=str(component_id),
+            dispatch_params=dispatch_params,
+            timeout_s=timeout_s,
+            supervisor_deadline_monotonic=supervisor_deadline_monotonic,
+            state=state,
+        )
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise _timeout_worker_unsupported("fork_engine_attempt_not_established") from exc
+
+
+def _bind_fork_worker_context(
+    ctx: ExecutionContext,
+    worker_run: Any,
+    worker_binding: _ForkWorkerReceiptBinding,
+    *,
+    expected_supervisor_deadline_monotonic: float | None,
+) -> ExecutionContext:
+    """Install the parent's checked invocation deadline on the fork worker view."""
+    from polisyos.scientist.orchestration.engine.context import (
+        ExecutionContext,
+        _EngineInvocationBinding,
+    )
+    from polisyos.scientist.orchestration.engine.runner.serialization import (
+        TimeoutWorkerEngineInvocation,
+    )
+
+    engine_invocation = worker_binding.engine_invocation
+    replacements: dict[str, Any] = {"run": worker_run}
+    if engine_invocation is not None:
+        if type(ctx) is not ExecutionContext:
+            raise _timeout_worker_unsupported("fork_engine_invocation_binding_invalid")
+        parent_binding = ctx._engine_invocation
+        if (
+            type(parent_binding) is not _EngineInvocationBinding
+            or type(engine_invocation) is not TimeoutWorkerEngineInvocation
+            or parent_binding.run_id != engine_invocation.run_id
+            or parent_binding.attempt_id != engine_invocation.attempt_id
+            or parent_binding.basis_ref != engine_invocation.basis_ref
+            or type(engine_invocation.declared_timeout_s) is not float
+            or not math.isfinite(engine_invocation.declared_timeout_s)
+            or engine_invocation.declared_timeout_s <= 0.0
+            or type(engine_invocation.effective_timeout_s) is not float
+            or not math.isfinite(engine_invocation.effective_timeout_s)
+            or not 0.0
+            < engine_invocation.effective_timeout_s
+            <= engine_invocation.declared_timeout_s
+            or type(engine_invocation.supervisor_deadline_monotonic) is not float
+            or not math.isfinite(engine_invocation.supervisor_deadline_monotonic)
+            or type(expected_supervisor_deadline_monotonic) is not float
+            or not math.isfinite(expected_supervisor_deadline_monotonic)
+            or engine_invocation.supervisor_deadline_monotonic
+            != expected_supervisor_deadline_monotonic
+            or engine_invocation.supervisor_deadline_monotonic <= time.monotonic()
+        ):
+            raise _timeout_worker_unsupported("fork_engine_invocation_binding_invalid")
+        replacements["_engine_invocation"] = dataclasses.replace(
+            parent_binding,
+            effective_timeout_s=engine_invocation.effective_timeout_s,
+            supervisor_deadline_monotonic=engine_invocation.supervisor_deadline_monotonic,
+        )
+    try:
+        return dataclasses.replace(ctx, **replacements)
+    except (TypeError, ValueError) as exc:
+        raise _timeout_worker_unsupported("fork_engine_invocation_binding_invalid") from exc
+
+
 def _admit_spawn_timeout_worker_result(
     ctx: Any,
     task: Any,
@@ -4302,9 +4398,6 @@ def _execute_with_timeout_process(
     owner_engine = None
     if allow_fork_owner:
         from polisyos.scientist.orchestration.engine.context import ExecutionContext
-        from polisyos.scientist.orchestration.engine.runner.serialization import (
-            capture_timeout_worker_engine_invocation,
-        )
 
         if (
             not isinstance(ctx, ExecutionContext)
@@ -4315,19 +4408,16 @@ def _execute_with_timeout_process(
             or identity[3] != state.run_id
         ):
             raise _timeout_worker_unsupported("live_owner_fork_binding_not_established")
-        try:
-            owner_engine = capture_timeout_worker_engine_invocation(
-                ctx,
-                expected_run_id=state.run_id,
-                node_alias=alias or "",
-                component_id=str(node.spec.metadata.component_id),
-                dispatch_params=dispatch_params,
-                timeout_s=timeout_s,
-                supervisor_deadline_monotonic=compute_deadline,
-                state=state,
-            )
-        except (AttributeError, TypeError, ValueError) as exc:
-            raise _timeout_worker_unsupported("live_owner_engine_attempt_not_established") from exc
+        owner_engine = _capture_fork_timeout_engine_invocation(
+            node,
+            ctx,
+            state,
+            alias=alias,
+            timeout_s=timeout_s,
+            dispatch_params=dispatch_params,
+            supervisor_deadline_monotonic=compute_deadline,
+        )
+        fork_binding = dataclasses.replace(fork_binding, engine_invocation=owner_engine)
         parent_channel, child_channel = mp_ctx.Pipe(duplex=True)
         os.set_blocking(parent_channel.fileno(), False)
         owner_handoff = _ForkOwnerHandoff(
@@ -4345,6 +4435,29 @@ def _execute_with_timeout_process(
             ),
             compute_deadline,
         )
+    # Candidate identity checks also need the current attempt under ordinary,
+    # non-job-owned forks; this does not create an owner-control handoff.
+    elif start_method == "fork" and fork_binding is not None:
+        from polisyos.scientist.orchestration.engine.context import ExecutionContext
+
+        component_id = getattr(
+            getattr(getattr(node, "spec", None), "metadata", None), "component_id", None
+        )
+        if (
+            str(component_id) == _SPAWN_TIMEOUT_TRANSPORTABILITY_NODE_ID
+            and type(ctx) is ExecutionContext
+            and ctx._engine_invocation is not None
+        ):
+            owner_engine = _capture_fork_timeout_engine_invocation(
+                node,
+                ctx,
+                state,
+                alias=alias,
+                timeout_s=timeout_s,
+                dispatch_params=dispatch_params,
+                supervisor_deadline_monotonic=compute_deadline,
+            )
+            fork_binding = dataclasses.replace(fork_binding, engine_invocation=owner_engine)
     result_queue: _WorkerResultChannel | None = None
     process: Any = None
     cleanup_incomplete = False
@@ -4503,6 +4616,8 @@ def _execute_with_timeout_process(
             if owner_engine is None:
                 raise RuntimeError("fork_owner_engine_attempt_not_established")
             _require_current_fork_engine_attempt(ctx, owner_engine)
+        elif owner_engine is not None:
+            _require_current_fork_engine_attempt(ctx, owner_engine)
         return _admit_fork_timeout_worker_result(ctx, fork_binding, payload)
     if status == "error":
         raise _worker_node_error(payload, expected_run_id=state.run_id)
@@ -4586,9 +4701,6 @@ async def _execute_with_timeout_process_async(
     owner_engine = None
     if allow_fork_owner:
         from polisyos.scientist.orchestration.engine.context import ExecutionContext
-        from polisyos.scientist.orchestration.engine.runner.serialization import (
-            capture_timeout_worker_engine_invocation,
-        )
 
         if (
             not isinstance(ctx, ExecutionContext)
@@ -4599,19 +4711,16 @@ async def _execute_with_timeout_process_async(
             or identity[3] != state.run_id
         ):
             raise _timeout_worker_unsupported("live_owner_fork_binding_not_established")
-        try:
-            owner_engine = capture_timeout_worker_engine_invocation(
-                ctx,
-                expected_run_id=state.run_id,
-                node_alias=alias or "",
-                component_id=str(node.spec.metadata.component_id),
-                dispatch_params=dispatch_params,
-                timeout_s=timeout_s,
-                supervisor_deadline_monotonic=compute_deadline,
-                state=state,
-            )
-        except (AttributeError, TypeError, ValueError) as exc:
-            raise _timeout_worker_unsupported("live_owner_engine_attempt_not_established") from exc
+        owner_engine = _capture_fork_timeout_engine_invocation(
+            node,
+            ctx,
+            state,
+            alias=alias,
+            timeout_s=timeout_s,
+            dispatch_params=dispatch_params,
+            supervisor_deadline_monotonic=compute_deadline,
+        )
+        fork_binding = dataclasses.replace(fork_binding, engine_invocation=owner_engine)
         parent_channel, child_channel = mp_ctx.Pipe(duplex=True)
         os.set_blocking(parent_channel.fileno(), False)
         owner_handoff = _ForkOwnerHandoff(
@@ -4629,6 +4738,28 @@ async def _execute_with_timeout_process_async(
             ),
             compute_deadline,
         )
+    # Keep the async route's attempt binding equal to the sync route's.
+    elif start_method == "fork" and fork_binding is not None:
+        from polisyos.scientist.orchestration.engine.context import ExecutionContext
+
+        component_id = getattr(
+            getattr(getattr(node, "spec", None), "metadata", None), "component_id", None
+        )
+        if (
+            str(component_id) == _SPAWN_TIMEOUT_TRANSPORTABILITY_NODE_ID
+            and type(ctx) is ExecutionContext
+            and ctx._engine_invocation is not None
+        ):
+            owner_engine = _capture_fork_timeout_engine_invocation(
+                node,
+                ctx,
+                state,
+                alias=alias,
+                timeout_s=timeout_s,
+                dispatch_params=dispatch_params,
+                supervisor_deadline_monotonic=compute_deadline,
+            )
+            fork_binding = dataclasses.replace(fork_binding, engine_invocation=owner_engine)
     result_queue: _WorkerResultChannel | None = None
     process: Any = None
     cleanup_incomplete = False
@@ -4819,6 +4950,8 @@ async def _execute_with_timeout_process_async(
                 decoded=decoded,
                 owner_checked=True,
             )
+        if owner_engine is not None:
+            _require_current_fork_engine_attempt(ctx, owner_engine)
         return _admit_fork_timeout_worker_result(ctx, fork_binding, payload)
     if status == "error":
         raise _worker_node_error(payload, expected_run_id=state.run_id)
@@ -4986,7 +5119,12 @@ def _node_execute_worker(
                         write_methods=_TRACE_WRITE_METHODS,
                     ),
                 )
-            worker_ctx = dataclasses.replace(ctx, run=worker_run)
+            worker_ctx = _bind_fork_worker_context(
+                ctx,
+                worker_run,
+                worker_binding,
+                expected_supervisor_deadline_monotonic=compute_deadline,
+            )
 
         else:
             worker_ctx = ctx

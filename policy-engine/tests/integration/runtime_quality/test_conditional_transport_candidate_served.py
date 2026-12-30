@@ -569,8 +569,22 @@ def test_real_transport_candidate_is_freshly_served_only_for_verified_review_sco
             )
         selected_body = selected_response.json()
         projection = selected_body["run"]["conditional_transport_candidate"]
+        selected_diagnostic = selected_result.candidate_diagnostics
+        deadline_evidence = (
+            selected_diagnostic.parameters.get("worker_deadline_evidence")
+            if selected_diagnostic is not None
+            else None
+        )
+        phase_budget = (
+            selected_diagnostic.parameters.get("phase_budget_seconds")
+            if selected_diagnostic is not None
+            else None
+        )
         assert projection["candidate_scope"] == "candidate_only"
-        assert projection["candidate_disposition"] == "completed"
+        assert projection["candidate_disposition"] == "completed", (
+            f"reason={projection.get('reason_code')}; phase_budget={phase_budget}; "
+            f"worker_deadline={deadline_evidence}"
+        )
         assert projection["requested_profile_id"] == _PROFILE_ID
         assert projection["requested_profile_revision"] == _PROFILE_REVISION
         assert projection["selection_identity"] == _SELECTION

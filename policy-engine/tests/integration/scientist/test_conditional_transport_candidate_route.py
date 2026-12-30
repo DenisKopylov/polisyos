@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 
 
 from polisyos.core.artifacts import ensure_ir_artifact_store
+from polisyos.core.artifacts.manifest import input_ref_from_artifact_ref
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.canon import CanonSpec, to_canonical_bytes
 from polisyos.core.components import ComponentId
@@ -57,6 +58,13 @@ from polisyos.ir.analytics.estimand import (
     DistributionDomain,
     DistributionRef,
     EstimandAST,
+)
+from polisyos.ir.analytics.structural_causal_model import (
+    MechanismFamily,
+    MechanismSource,
+    NodeMechanism,
+    StructuralCausalModelSpec,
+    persist_structural_causal_model_spec,
 )
 from polisyos.ir.analytics.transportability import (
     TransportabilityResult,
@@ -124,6 +132,34 @@ def _graph() -> CausalGraphModel:
             )
         ],
         discovery_method="FCI",
+    )
+
+
+def _scm_for_graph(graph: CausalGraphModel) -> StructuralCausalModelSpec:
+    """Return a synthetic exact parent for selected graph lineage checks."""
+    parents_by_node: dict[str, list[str]] = {node: [] for node in graph.nodes}
+    for edge in graph.edges:
+        parents_by_node[edge.dst].append(edge.src)
+    mechanisms = [
+        NodeMechanism(
+            variable=node,
+            parents=parents,
+            family=MechanismFamily.LINEAR,
+            family_params={
+                "intercept": 0.0,
+                "coefficients": dict.fromkeys(parents, 1.0),
+                "noise_std": 0.05,
+            },
+            source=MechanismSource.DEFAULT,
+        )
+        for node, parents in parents_by_node.items()
+        if parents
+    ]
+    return StructuralCausalModelSpec(
+        graph=graph,
+        mechanisms=mechanisms,
+        fitted=False,
+        fit_method="manual",
     )
 
 
@@ -274,6 +310,8 @@ def _run(
     node_timeout_s: float | None = None,
     fail_candidate_report_persist: bool = False,
     selected_report_lineage_probe: str | None = None,
+    candidate_selection_identity: str | None = None,
+    bind_graph_to_scm_parent: bool = False,
     node_params_override: dict[str, Any] | None = None,
     monkeypatch: pytest.MonkeyPatch | None = None,
 ) -> dict[str, Any]:
@@ -287,9 +325,21 @@ def _run(
     report_ref = persist_causal_effect_report(
         ensure_ir_artifact_store(store), _report(), return_selected_profile=True
     )
-    graph_ref = persist_causal_graph_model(
-        ensure_ir_artifact_store(store), graph, return_selected_profile=True
-    )
+    if bind_graph_to_scm_parent:
+        scm_ref = persist_structural_causal_model_spec(
+            ensure_ir_artifact_store(store),
+            _scm_for_graph(graph),
+        )
+        graph_ref = persist_causal_graph_model(
+            ensure_ir_artifact_store(store),
+            graph,
+            inputs=[input_ref_from_artifact_ref(scm_ref, role="scm_spec")],
+            return_selected_profile=True,
+        )
+    else:
+        graph_ref = persist_causal_graph_model(
+            ensure_ir_artifact_store(store), graph, return_selected_profile=True
+        )
     request_profile_revision = (
         _RESOLVED_GRAPH_REVISION
         if profile_id == "transport.conditional.resolved_graph"
@@ -300,7 +350,9 @@ def _run(
             "schema_version": "1.0",
             "profile_id": profile_id,
             "profile_revision": request_profile_revision,
-            "selection_identity": _SELECTION,
+            "selection_identity": (
+                _SELECTION if candidate_selection_identity is None else candidate_selection_identity
+            ),
         },
         "query_treatment": _TREATMENT,
         "query_outcome": query_outcome,
@@ -354,13 +406,13 @@ def _run(
         ],
     )
     # The lifecycle's existing bridge freezes the typed public params by copy.
+    artifacts_index = {ARTIFACT_CAUSAL_REPORT_REF: report_ref}
+    if graph_ref is not None:
+        artifacts_index[ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF] = graph_ref
     state = ExperimentState(
         run_id=run_id,
         execution_profile="research",
-        artifacts_index={
-            ARTIFACT_CAUSAL_REPORT_REF: report_ref,
-            ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF: graph_ref,
-        },
+        artifacts_index=artifacts_index,
         params=dict(request.params),
     )
     spawned_report_fault_marker = None
@@ -525,12 +577,43 @@ def _assert_supervised_worker_trace(
     assert receipt_sha256 == digest.hexdigest()
 
     completed_index = records.index(finish)
+    node_terminal_events = [
+        {
+            key: row.get(key)
+            for key in ("event", "phase", "node_alias", "error_code", "error_message", "status")
+            if key in row
+        }
+        for index, row in enumerate(records)
+        if index > completed_index
+        and (
+            row.get("phase") == "scientist.node.run_transportability"
+            or str(row.get("event", "")).startswith("NODE_")
+        )
+    ]
+    failed_nodes = [
+        {
+            "alias": node.alias,
+            "status": node.status,
+            "error": node.error.model_dump(mode="json") if node.error is not None else None,
+        }
+        for node in run["execution"].report.nodes
+        if node.status == "fail"
+    ]
+    failed_required_inputs = [
+        node.error.details.get("required_input")
+        for node in run["execution"].report.nodes
+        if node.status == "fail" and node.error is not None
+    ]
     assert any(
         index > completed_index
         and row.get("event") == expected_node_event
         and row.get("phase") == "scientist.node.run_transportability"
         for index, row in enumerate(records)
-    )
+    ), {
+        "node_terminal_events": node_terminal_events,
+        "failed_nodes": failed_nodes,
+        "failed_required_inputs": failed_required_inputs,
+    }
     return receipt_events
 
 
@@ -599,14 +682,42 @@ def test_public_request_live_attempt_cas_read_and_candidate_fraction_do_not_prom
 ) -> None:
     canonical_timeout_s = _canonical_transport_node_timeout_s()
     assert canonical_timeout_s == 120.0
-    run = _run(tmp_path, node_timeout_s=canonical_timeout_s)
+    run = _run(
+        tmp_path,
+        node_timeout_s=canonical_timeout_s,
+        bind_graph_to_scm_parent=True,
+    )
     worker_receipts = _assert_supervised_worker_trace(run)
     assert run["execution"].report.status == "ok", run["execution"].report.model_dump(mode="json")
     _assert_candidate_outputs_staged(worker_receipts, run)
+    assert run["execution"].state.params["conditional_transport_request"] == {
+        "schema_version": "1.0",
+        "profile_id": _PROFILE,
+        "profile_revision": _REVISION,
+        "selection_identity": _SELECTION,
+    }
     store, result_ref, report_ref, result, report = _fresh(run)
     _assert_outer_refusal(result)
+    assert result.candidate_diagnostics is not None
+    assert result.candidate_diagnostics.candidate_request.model_dump(mode="json") == {
+        "schema_version": "1.0",
+        "profile_id": _PROFILE,
+        "profile_revision": _REVISION,
+        "selection_identity": _SELECTION,
+    }
     diagnostic = result.candidate_diagnostics
-    assert diagnostic.disposition == "completed"
+    refusal_reason = diagnostic.reason
+    worker_deadline = diagnostic.parameters.get("worker_deadline_evidence")
+    assert diagnostic.disposition == "completed", (
+        f"disposition={diagnostic.disposition}; "
+        f"reason_code={refusal_reason.code if refusal_reason is not None else None}; "
+        f"reason_detail={refusal_reason.detail if refusal_reason is not None else None}; "
+        f"generation={diagnostic.generation_budget.admission}/"
+        f"{diagnostic.generation_budget.termination}; "
+        f"evaluation={diagnostic.evaluation_budget.admission}/"
+        f"{diagnostic.evaluation_budget.termination}; "
+        f"worker_deadline={worker_deadline}"
+    )
     assert diagnostic.generation_coverage == "finite_endpoint_assignment_space_complete"
     assert diagnostic.identified_member_fraction == 1.0
     assert len(diagnostic.evaluations) == 3
@@ -720,6 +831,34 @@ def test_public_request_live_attempt_cas_read_and_candidate_fraction_do_not_prom
     assert any(
         item.code == "TRANSPORT_UNSUPPORTED"
         for item in TransportabilityRequiredPass().validate(report_ctx)
+    )
+
+
+def test_changed_candidate_selection_is_persisted_as_refusal(tmp_path: Path) -> None:
+    """The real executor records and refuses a request for a different owner selection."""
+    requested_selection = f"{_SELECTION}-changed"
+    run = _run(
+        tmp_path / "changed-selection",
+        candidate_selection_identity=requested_selection,
+        bind_graph_to_scm_parent=True,
+    )
+    worker_receipts = _assert_supervised_worker_trace(run)
+    _assert_candidate_outputs_staged(worker_receipts, run)
+    store, result_ref, _report_ref, result, _report = _fresh(run)
+    diagnostic = result.candidate_diagnostics
+    assert diagnostic is not None
+    assert diagnostic.candidate_request.selection_identity == requested_selection
+    assert diagnostic.disposition == "unsupported"
+    assert diagnostic.reason is not None
+    assert diagnostic.reason.code == "conditional_transport_resource_selection_unsupported"
+    assert _ref_identity(
+        run["execution"].state.artifacts_index[ARTIFACT_TRANSPORTABILITY_RESULT_REF]
+    ) == _ref_identity(result_ref)
+    assert store.verify(result_ref).ok
+    assert load_transportability_result(ensure_ir_artifact_store(store), result_ref) == result
+    assert (
+        run["execution"].state.params["conditional_transport_request"]["selection_identity"]
+        == requested_selection
     )
 
 

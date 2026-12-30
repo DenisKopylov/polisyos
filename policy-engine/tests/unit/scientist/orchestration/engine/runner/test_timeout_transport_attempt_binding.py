@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import multiprocessing as mp
 import sys
 import time
 from copy import deepcopy
@@ -57,6 +58,60 @@ def _task_supervisor_deadline(task):
     return float.fromhex(
         task.context_meta["engine_invocation"]["supervisor_deadline_monotonic_hex"]
     )
+
+
+def _probe_fork_transport_identity(send_conn, ctx, worker_binding, expected_deadline):
+    """Evaluate the fork child view using its inherited, parent-bound receipt."""
+    try:
+        from polisyos.scientist.orchestration.engine.component_identity import (
+            matches_spawned_timeout_worker_component_identity,
+        )
+        from polisyos.scientist.orchestration.engine.retry import (
+            _bind_fork_worker_context,
+        )
+        from polisyos.scientist.orchestration.engine.runner._activity_worker import (
+            _StagedWorkerTraceSink,
+        )
+
+        worker_run = worker_binding.capability.worker_view(
+            run_adapter=ctx.run,
+            trace=_StagedWorkerTraceSink(),
+            binding=worker_binding.binding,
+        )
+        worker_ctx = _bind_fork_worker_context(
+            ctx,
+            worker_run,
+            worker_binding,
+            expected_supervisor_deadline_monotonic=expected_deadline,
+        )
+        attempt = worker_ctx.run.read_runtime_invocation_attempts()[0]
+        identity = attempt.basis.implementation_identity
+        send_conn.send(
+            {
+                "matches": matches_spawned_timeout_worker_component_identity(
+                    worker_ctx,
+                    identity,
+                    _COMPONENT_ID,
+                    _ALIAS,
+                    _PARAMS,
+                ),
+                "changed_params_match": matches_spawned_timeout_worker_component_identity(
+                    worker_ctx,
+                    identity,
+                    _COMPONENT_ID,
+                    _ALIAS,
+                    {**_PARAMS, "profile_id": "changed"},
+                ),
+                "effective_timeout_s": worker_ctx._engine_invocation.effective_timeout_s,
+                "supervisor_deadline_monotonic": (
+                    worker_ctx._engine_invocation.supervisor_deadline_monotonic
+                ),
+            }
+        )
+    except Exception as exc:
+        send_conn.send({"error": f"{type(exc).__name__}: {exc}"})
+    finally:
+        send_conn.close()
 
 
 @pytest.fixture
@@ -1007,6 +1062,177 @@ def test_spawned_worker_identity_recomputes_stable_parent_attempt_and_live_deadl
             expected_supervisor_deadline_monotonic=deadline,
             state=state,
         )
+
+
+@pytest.mark.skipif(
+    "fork" not in mp.get_all_start_methods(), reason="fork process context unavailable"
+)
+def test_fork_worker_identity_binds_parent_deadline_and_rejects_tampering(
+    current_transport_attempt,
+):
+    from polisyos.scientist.orchestration.engine.errors import NodeTimeoutError
+    from polisyos.scientist.orchestration.engine.retry import (
+        _bind_fork_worker_context,
+        _build_fork_worker_receipt_binding,
+        _capture_fork_timeout_engine_invocation,
+    )
+
+    ctx, state, _workflow, _attempt_id, _basis_ref = current_transport_attempt
+    deadline = time.monotonic() + 30.0
+    fork_binding = _build_fork_worker_receipt_binding(
+        RunTransportabilityNode(),
+        ctx,
+        state,
+        alias=_ALIAS,
+        timeout_s=20.0,
+        dispatch_params=_PARAMS,
+    )
+    assert fork_binding is not None
+    engine_invocation = _capture_fork_timeout_engine_invocation(
+        RunTransportabilityNode(),
+        ctx,
+        state,
+        alias=_ALIAS,
+        timeout_s=20.0,
+        dispatch_params=_PARAMS,
+        supervisor_deadline_monotonic=deadline,
+    )
+    fork_binding = replace(fork_binding, engine_invocation=engine_invocation)
+
+    context = mp.get_context("fork")
+
+    def evaluate(binding):
+        recv_conn, send_conn = context.Pipe(duplex=False)
+        process = context.Process(
+            target=_probe_fork_transport_identity,
+            args=(send_conn, ctx, binding, deadline),
+            daemon=True,
+        )
+        process.start()
+        send_conn.close()
+        try:
+            assert recv_conn.poll(5.0), "fork worker identity probe did not return"
+            result = recv_conn.recv()
+        finally:
+            recv_conn.close()
+            process.join(5.0)
+            if process.is_alive():
+                process.terminate()
+                process.join(5.0)
+        assert process.exitcode == 0
+        assert "error" not in result, result
+        return result
+
+    result = evaluate(fork_binding)
+    assert result["matches"] is True
+    assert result["changed_params_match"] is False
+    assert result["effective_timeout_s"] == engine_invocation.effective_timeout_s
+    assert result["supervisor_deadline_monotonic"] == deadline
+
+    # The previous fork context replacement retained a parent binding with no
+    # deadline. The consumer must reject that unsupervised view.
+    unsupervised = evaluate(replace(fork_binding, engine_invocation=None))
+    assert unsupervised["matches"] is False
+
+    changed_deadline = replace(
+        fork_binding,
+        engine_invocation=replace(
+            engine_invocation,
+            supervisor_deadline_monotonic=deadline + 1.0,
+        ),
+    )
+    with pytest.raises(NodeTimeoutError, match="fork_engine_invocation_binding_invalid"):
+        _bind_fork_worker_context(
+            ctx,
+            ctx.run,
+            changed_deadline,
+            expected_supervisor_deadline_monotonic=deadline,
+        )
+
+    foreign_attempt = replace(
+        fork_binding,
+        engine_invocation=replace(engine_invocation, attempt_id=str(uuid4())),
+    )
+    with pytest.raises(NodeTimeoutError, match="fork_engine_invocation_binding_invalid"):
+        _bind_fork_worker_context(
+            ctx,
+            ctx.run,
+            foreign_attempt,
+            expected_supervisor_deadline_monotonic=deadline,
+        )
+
+
+@pytest.mark.skipif(
+    "fork" not in mp.get_all_start_methods(), reason="fork process context unavailable"
+)
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_unowned_fork_route_passes_current_deadline_into_transportability_worker(
+    current_transport_attempt,
+    monkeypatch,
+    mode,
+):
+    import polisyos.scientist.orchestration.engine.retry as retry_module
+    from polisyos.scientist.orchestration.engine.retry import (
+        RetryPolicy,
+        execute_with_retry_async,
+        execute_with_retry_sync,
+    )
+
+    ctx, state, _workflow, attempt_id, basis_ref = current_transport_attempt
+    assert ctx.run.run_manifest.control_job_id is None
+    recv_conn, send_conn = mp.get_context("fork").Pipe(duplex=False)
+
+    def observe_worker_binding(_node, worker_ctx, worker_state):
+        binding = worker_ctx._engine_invocation
+        send_conn.send(
+            {
+                "run_view_type": type(worker_ctx.run).__name__,
+                "attempt_id": binding.attempt_id,
+                "basis_ref": binding.basis_ref.model_dump(
+                    mode="json",
+                    by_alias=True,
+                    exclude_none=False,
+                ),
+                "effective_timeout_s": binding.effective_timeout_s,
+                "supervisor_deadline_monotonic": binding.supervisor_deadline_monotonic,
+            }
+        )
+        return NodeOutcome(status="skip", state=worker_state)
+
+    monkeypatch.setattr(RunTransportabilityNode, "execute", observe_worker_binding)
+    monkeypatch.setattr(retry_module, "_current_job_execution_identity", lambda: None)
+    monkeypatch.setattr(retry_module, "_timeout_worker_start_method", lambda: "fork")
+    try:
+        options = {
+            "retry_policy": RetryPolicy(max_retries=0),
+            "timeout_s": 30.0,
+            "alias": _ALIAS,
+            "dispatch_params": _PARAMS,
+        }
+        if mode == "sync":
+            outcome = execute_with_retry_sync(RunTransportabilityNode(), ctx, state, **options)
+        else:
+            outcome = asyncio.run(
+                execute_with_retry_async(RunTransportabilityNode(), ctx, state, **options)
+            )
+        assert outcome.status == "skip"
+        assert recv_conn.poll(5.0), "unowned fork worker did not report its attempt binding"
+        observed = recv_conn.recv()
+    finally:
+        send_conn.close()
+        recv_conn.close()
+
+    assert observed["run_view_type"] == "WorkerRunView"
+    assert observed["attempt_id"] == attempt_id
+    assert observed["basis_ref"] == basis_ref.model_dump(
+        mode="json",
+        by_alias=True,
+        exclude_none=False,
+    )
+    assert type(observed["effective_timeout_s"]) is float
+    assert 0.0 < observed["effective_timeout_s"] <= 30.0
+    assert type(observed["supervisor_deadline_monotonic"]) is float
+    assert observed["supervisor_deadline_monotonic"] > time.monotonic()
 
 
 def test_spawned_worker_identity_recomputes_parent_attempt_and_deadline(

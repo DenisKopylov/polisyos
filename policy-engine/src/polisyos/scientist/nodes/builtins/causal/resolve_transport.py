@@ -333,6 +333,34 @@ class _ConditionalCandidateAttempt:
     supervisor_deadline_monotonic: float
 
 
+def _resource_policy_snapshot_mismatch_paths(
+    frozen: Mapping[str, Any],
+    current: Mapping[str, Any],
+    *,
+    prefix: str = "",
+) -> tuple[str, ...]:
+    """Name differing policy fields without exposing their values."""
+    paths: list[str] = []
+    for key in sorted(set(frozen) | set(current), key=str):
+        path = f"{prefix}.{key}" if prefix else str(key)
+        if key not in frozen or key not in current:
+            paths.append(path)
+            continue
+        frozen_value = frozen[key]
+        current_value = current[key]
+        if isinstance(frozen_value, Mapping) and isinstance(current_value, Mapping):
+            paths.extend(
+                _resource_policy_snapshot_mismatch_paths(
+                    frozen_value,
+                    current_value,
+                    prefix=path,
+                )
+            )
+        elif frozen_value != current_value:
+            paths.append(path)
+    return tuple(paths)
+
+
 def _bind_conditional_candidate_attempt(
     *,
     ctx: ExecutionContext,
@@ -404,10 +432,17 @@ def _bind_conditional_candidate_attempt(
         raise ValueError("conditional_transport_candidate_workflow_static_binding_mismatch")
     if CAUSAL_FULL_TRANSPORT_RESOURCE_POLICY_PARAM not in params:
         raise ValueError("conditional_transport_resource_policy_snapshot_missing")
-    if params[CAUSAL_FULL_TRANSPORT_RESOURCE_POLICY_PARAM] != (
-        causal_full_transport_resource_policy_snapshot()
-    ):
-        raise ValueError("conditional_transport_resource_policy_snapshot_mismatch")
+    frozen_policy_snapshot = params[CAUSAL_FULL_TRANSPORT_RESOURCE_POLICY_PARAM]
+    current_policy_snapshot = causal_full_transport_resource_policy_snapshot()
+    if not isinstance(frozen_policy_snapshot, Mapping):
+        raise ValueError("conditional_transport_resource_policy_snapshot_mismatch:snapshot")
+    if dict(frozen_policy_snapshot) != current_policy_snapshot:
+        mismatch_paths = _resource_policy_snapshot_mismatch_paths(
+            frozen_policy_snapshot,
+            current_policy_snapshot,
+        )
+        suffix = ",".join(mismatch_paths) or "snapshot"
+        raise ValueError(f"conditional_transport_resource_policy_snapshot_mismatch:{suffix}")
     basis_state = _load_engine_owned_invocation_input_state(ctx, current_state)
     if basis_state is None:
         raise ValueError("conditional_transport_candidate_input_state_not_owner_linked")

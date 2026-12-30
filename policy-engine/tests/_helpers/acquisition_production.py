@@ -19,8 +19,9 @@ import duckdb
 import pandas as pd
 import pytest
 
-from polisyos.core.artifacts.manifest import ArtifactTenantContextInfo
+from polisyos.core.artifacts import ArtifactTenantContextInfo, ArtifactWriteOptions, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts import DataSnapshotRef
 from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.data_forge.domains.catalog.knowledge.acquisition_authority import (
@@ -518,19 +519,20 @@ async def persist_wdi_route(
                 "the persisted N7 reader must reject a wrong compiler requirement binding",
                 wrong_binding_issues,
             )
-            compiled_artifact_ref = control._put_json_artifact_ref(
+            run_store = control._artifact_store.for_tenant(tenant_id, cell_id)
+            compiled_artifact_ref = run_store.put_json(
                 compiled.model_dump(mode="json"),
-                kind="runtime.compiled_recursive_generation_cycle",
-                schema_name="polisyos.runtime.CompiledRecursiveGenerationCycleRun",
-                tenant_context=(
-                    ArtifactTenantContextInfo(
-                        tenant_id=admission.scope.tenant_id,
-                        cell_id=admission.scope.cell_id,
-                    )
-                    if admission.scope.status == "established"
-                    and admission.scope.tenant_id is not None
-                    else None
+                ArtifactWriteOptions(
+                    kind="runtime.compiled_recursive_generation_cycle",
+                    media_type="application/json",
+                    schema=SchemaInfo(
+                        name="polisyos.runtime.CompiledRecursiveGenerationCycleRun",
+                        version="1.0",
+                    ),
+                    tenant_context=ArtifactTenantContextInfo(tenant_id=tenant_id, cell_id=cell_id),
                 ),
+                canon_spec=CanonSpec(forbid_floats=False),
+                return_selected_profile=True,
             )
             core_manifest_ref = control._finish_generation_run_context(
                 job=admission.job,

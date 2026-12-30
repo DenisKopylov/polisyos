@@ -1590,6 +1590,7 @@ def _real_acq01_route(
         persist_measurement_root_substrate_registry,
         persist_substrate_registry,
         register_substrate_entry,
+        require_catalog_serving_source_unchanged,
     )
     from polisyos.runtime.quality.world_model_record import (
         BranchMode,
@@ -1887,21 +1888,32 @@ def _real_acq01_route(
             prior_context.substrate_registry if prior_context is not None else _substrate_registry()
         )
         baseline_registry_ref = persist_substrate_registry(store, baseline_registry)
-        source_workspace = tmp_path / "selected-substrate-source-workspace"
-        source_workspace.mkdir()
-        source_context = select_substrate_source_context(
-            REPO_ROOT,
-            workspace_root=source_workspace,
-        )
-        source_owner_root = source_context.require_source_owner_root(REPO_ROOT)
-        l5_authority = load_l5_catalog_authority(
-            default_substrate_catalog_paths(source_owner_root),
-            repo_root=source_owner_root,
-        )
-        assert source_context.source_use == "candidate_test_input_only"
-        assert source_context.manifest_ref == (
-            "repo://production_data/manifest.json#production_data_root_manifest"
-        )
+        selected_source = getattr(owner, "catalog_source", None)
+        if selected_source is None:
+            source_workspace = tmp_path / "selected-substrate-source-workspace"
+            source_workspace.mkdir()
+            source_context = select_substrate_source_context(
+                REPO_ROOT,
+                workspace_root=source_workspace,
+            )
+            source_owner_root = source_context.require_source_owner_root(REPO_ROOT)
+            l5_authority = load_l5_catalog_authority(
+                default_substrate_catalog_paths(source_owner_root),
+                repo_root=source_owner_root,
+            )
+            assert source_context.source_use == "candidate_test_input_only"
+            assert source_context.manifest_ref == (
+                "repo://production_data/manifest.json#production_data_root_manifest"
+            )
+        else:
+            # Keep the WDI fetch, substrate registry and measurement-root grant
+            # on the same catalog and epoch roots throughout the candidate route.
+            require_catalog_serving_source_unchanged(selected_source)
+            l5_authority = load_l5_catalog_authority(
+                selected_source.substrate_paths,
+                repo_root=selected_source.repo_root,
+                source_owner_root=selected_source.source_owner_root,
+            )
         registration = SubstrateRegistration(
             source_id="acquisition:acq-01-file-tabular",
             family_id=family,

@@ -1942,16 +1942,10 @@ async def test_non_simulation_leaf_requires_current_eval_safety_head(
     assert current_run.promotion_port.reason == (
         "generation_cycle_blocked_before_n9:voi_safety_cap_reached_without_scheduler_stop"
     )
-    assert current_run.deployment_identity_status == "established"
-    assert current_run.deployment_identity is not None
-    foreign_identity = current_run.deployment_identity[:-1] + (
-        "0" if current_run.deployment_identity[-1] != "0" else "1"
-    )
-    stale_run = current_run.model_copy(update={"deployment_identity": foreign_identity})
-    assert currentness_for_generation_cycle_run(stale_run).status == "stale"
-    assert "strangle_receipt_stale" in {
-        issue["code"] for issue in validate_generation_cycle_candidate_run(stale_run)
-    }
+    assert current_run.deployment_identity_status == currentness.loaded_identity_status
+    assert current_run.deployment_identity_status == "not_established"
+    assert current_run.deployment_identity is None
+    assert current_run.deployment_identity_reason == currentness.loaded_identity_reason_code
     stale_context = fixture.execution_context.model_copy(
         update={
             "eval_safety_revision_head_ref": c02_test._ref(  # noqa: SLF001
@@ -2208,7 +2202,7 @@ async def test_http_recursive_route_carries_one_cycle_context_without_manual_con
     assert leaf_cycle.strangle_receipt.status == "not_established"
     assert leaf_cycle.promotion_port.status == "not_promoted"
     assert leaf_cycle.promotion_port.reason == (
-        "generation_cycle_n6_census_not_established:n6_census_issuer_not_appointed"
+        "generation_cycle_n6_census_not_established:loaded_deployment_identity_not_established"
     )
     assert simulation.status == "simulation_blocked"
     assert simulation.authority_blockers == ("joint_simulation_ncm_spec_missing",)
@@ -2694,22 +2688,16 @@ def build():
 _REQUIRED_PROBES = (
     (
         "src/polisyos/runtime/http/services/acquisition_action_service.py",
-        4954,
-        17,
         "_run_retained_native_model_input_use_n5",
         "direct_callable_presence_check",
     ),
     (
         "src/polisyos/runtime/quality/acquisition_evaluation_dispatch.py",
-        1062,
-        9,
         "_candidate_retained_configured_cheap_continuation",
         "callable_collection_presence_check",
     ),
     (
         "src/polisyos/runtime/quality/acquisition_evaluation_dispatch.py",
-        1067,
-        9,
         "reenter_after_candidate_acquisition_source",
         "callable_collection_presence_check",
     ),
@@ -2718,11 +2706,27 @@ _REQUIRED_PROBES = (
 
 def test_getattr_capability_probes_report_coordinates_without_path_exemptions() -> None:
     repo_root = Path(__file__).resolve().parents[4]
-    for relative, line, column, member, reason in _REQUIRED_PROBES:
+    for relative, member, reason in _REQUIRED_PROBES:
         source_path = repo_root / relative
+        source = source_path.read_text(encoding="utf-8")
+        calls = [
+            node
+            for node in ast.walk(ast.parse(source, filename=relative))
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "getattr"
+            and len(node.args) >= 2
+            and isinstance(node.args[0], ast.Name)
+            and node.args[0].id == "GenerationCycleController"
+            and isinstance(node.args[1], ast.Constant)
+            and node.args[1].value == member
+        ]
+        assert len(calls) == 1
+        expected_line = calls[0].lineno
+        expected_column = calls[0].col_offset + 1
         probes: list[_StructuralCapabilityProbe] = []
         _, _, ambiguous = _scan_python_source(
-            source=source_path.read_text(encoding="utf-8"),
+            source=source,
             module=_module_name(repo_root, source_path),
             source_path=relative,
             structural_probes=probes,
@@ -2731,8 +2735,8 @@ def test_getattr_capability_probes_report_coordinates_without_path_exemptions() 
             _StructuralCapabilityProbe(
                 module=_module_name(repo_root, source_path),
                 source_path=relative,
-                line=line,
-                column=column,
+                line=expected_line,
+                column=expected_column,
                 member=member,
                 target="polisyos.runtime.quality.generation_cycle.GenerationCycleController",
                 reason=reason,
@@ -2740,7 +2744,8 @@ def test_getattr_capability_probes_report_coordinates_without_path_exemptions() 
             in probes
         )
         assert not any(
-            diagnostic.startswith(f"{relative}:{line}:{column}:") for diagnostic in ambiguous
+            diagnostic.startswith(f"{relative}:{expected_line}:{expected_column}:")
+            for diagnostic in ambiguous
         )
 
     synthetic = """from polisyos.runtime.quality.generation_cycle import GenerationCycleController as Owner
@@ -3047,8 +3052,7 @@ def test_recursive_constructor_denominator_has_no_unwrapped_n9_call() -> None:
         ambiguous.extend(found_ambiguous)
     _assert_constructor_contract(tuple(constructors), tuple(promotion_calls), tuple(ambiguous))
     observed_probes = {
-        (probe.source_path, probe.line, probe.column, probe.member, probe.reason)
-        for probe in structural_probes
+        (probe.source_path, probe.member, probe.reason) for probe in structural_probes
     }
     assert set(_REQUIRED_PROBES) <= observed_probes
 

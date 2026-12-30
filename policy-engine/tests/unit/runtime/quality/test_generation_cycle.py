@@ -8007,7 +8007,7 @@ async def test_pre_n9_rechecks_canonical_identity_without_refusing_candidates(
             status="established",
             deployment_identity=f"policy-engine-deployment:sha256:{identity}",
         )
-        for identity in loaded_identities
+        for identity in (*loaded_identities, loaded_identities[-1])
     )
     capture_count = 0
 
@@ -8057,6 +8057,19 @@ async def test_pre_n9_rechecks_canonical_identity_without_refusing_candidates(
     assert run.promotion_port.status == "not_promoted"
     assert run.promotion_port.reason == expected_reason
     assert n9_preparation == []
+    candidate_issues = validate_generation_cycle_candidate_run(run)
+    candidate_issue_codes = {issue["code"] for issue in candidate_issues}
+    if loaded_identities[0] != loaded_identities[1]:
+        stale_issue = next(
+            issue
+            for issue in candidate_issues
+            if issue["code"] == "strangle_receipt_stale"
+        )
+        assert stale_issue["reason"] == "generation_cycle_deployment_identity_mismatch"
+        assert capture_count == 3
+    else:
+        assert "strangle_receipt_stale" not in candidate_issue_codes
+        assert capture_count == 3
 
 
 @pytest.mark.asyncio

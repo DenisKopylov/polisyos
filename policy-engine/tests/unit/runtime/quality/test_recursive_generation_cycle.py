@@ -1261,6 +1261,10 @@ def test_recursive_selected_profile_persists_v5_before_n4(
         }
     )
 
+    # This test replaces the NL compiler and never calls a provider. Keep the
+    # control route in its explicit simulation mode; a model name alone is not
+    # a live-provider profile selection.
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
     monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "dev")
     monkeypatch.setenv("POLISYOS_CONTROL_WORKER_BACKEND", "external")
     monkeypatch.setenv("POLISYOS_CONTROL_STATE_STORE_BACKEND", "sqlite")

@@ -1009,8 +1009,9 @@ def test_n9_source_replay_forwards_arguments_to_the_fixed_owner(
 
 
 def test_n9_source_snapshot_binds_only_the_selected_registry_bytes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Bind selected inputs and explain a refused launch without granting authority."""
     from tools import authority_bootstrap as host
 
     product = tmp_path / "policy-engine"
@@ -1062,3 +1063,30 @@ def test_n9_source_snapshot_binds_only_the_selected_registry_bytes(
     assert host._selected_snapshot()[3] == ordinary
     with pytest.raises(RuntimeError, match="selected_host_input_mismatch:architecture/"):
         host._selected_snapshot(include_n9_registry=True)
+
+    # Exercise the ordinary command, where the lock file is selected and the
+    # edited N9 registry is outside the snapshot scope.
+    (product / "src/polisyos").mkdir(parents=True)
+    (product / ".venv/bin").mkdir(parents=True)
+    (product / ".venv/bin/python").touch()
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    with (product / "uv.lock").open("ab") as changed:
+        changed.write(b"\n# Local lock edit\n")
+
+    assert host._launch("diagnose", []) == 0
+    refused = capsys.readouterr()
+    assert json.loads(refused.out) == {
+        "profile": {"authority": False},
+        "owner": {"status": "not_established", "failure": "source_snapshot_unavailable"},
+    }
+    assert "selected_host_input_mismatch:uv.lock" in refused.err
+    assert str(registry) not in refused.err
+
+    def unexpected_snapshot_failure(**_kwargs: object) -> None:
+        raise RuntimeError("opaque secondary diagnostic")
+
+    monkeypatch.setattr(host, "_selected_snapshot", unexpected_snapshot_failure)
+    assert host._launch("diagnose", []) == 0
+    opaque = capsys.readouterr()
+    assert opaque.out == refused.out
+    assert "RuntimeError" in opaque.err and "opaque secondary diagnostic" not in opaque.err

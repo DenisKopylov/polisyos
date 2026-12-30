@@ -882,6 +882,10 @@ def _git(*arguments: str) -> bytes:
     ).stdout
 
 
+class _SourceSnapshotSelectionError(RuntimeError):
+    """Carry a source-selection reason formed from launcher-owned inputs."""
+
+
 def _selected_snapshot(
     *, include_n9_registry: bool = False
 ) -> tuple[
@@ -919,10 +923,10 @@ def _selected_snapshot(
         if _module_name(relative) is None and relative not in required_inputs:
             continue
         if kind != "blob" or mode not in ("100644", "100755"):
-            raise RuntimeError("selected_source_mode_unsupported")
+            raise _SourceSnapshotSelectionError("selected_source_mode_unsupported")
         selected.append((relative, oid))
     if not selected:
-        raise RuntimeError("selected_source_snapshot_empty")
+        raise _SourceSnapshotSelectionError("selected_source_snapshot_empty")
     # A fixed executable and verb stream only Git blobs for the selected tree.
     process = subprocess.Popen(  # noqa: S603
         ["/usr/bin/git", "-C", str(_REPOSITORY), "cat-file", "--batch"],
@@ -932,7 +936,7 @@ def _selected_snapshot(
         env=_git_environment(),
     )
     if process.stdin is None or process.stdout is None:
-        raise RuntimeError("git_blob_stream_unavailable")
+        raise _SourceSnapshotSelectionError("git_blob_stream_unavailable")
     sources: dict[str, tuple[str, str]] = {}
     exports: dict[str, set[str]] = {}
     unparsed: list[str] = []
@@ -943,17 +947,17 @@ def _selected_snapshot(
             process.stdin.flush()
             header = process.stdout.readline().decode("ascii").strip().split(" ")
             if len(header) != 3 or header[0] != oid or header[1] != "blob":
-                raise RuntimeError("selected_git_blob_unavailable")
+                raise _SourceSnapshotSelectionError("selected_git_blob_unavailable")
             size = int(header[2])
             if size < 0 or size > 16 * 1024 * 1024:
-                raise RuntimeError("selected_git_blob_size_unsupported")
+                raise _SourceSnapshotSelectionError("selected_git_blob_size_unsupported")
             content = process.stdout.read(size)
             if len(content) != size or process.stdout.read(1) != b"\n":
-                raise RuntimeError("selected_git_blob_incomplete")
+                raise _SourceSnapshotSelectionError("selected_git_blob_incomplete")
             name = _module_name(relative)
             if name is not None:
                 if name in sources:
-                    raise RuntimeError("selected_module_name_ambiguous")
+                    raise _SourceSnapshotSelectionError("selected_module_name_ambiguous")
                 sources[name] = (relative, _sha(content))
                 try:
                     candidates = _source_export_candidates(name, relative, content)
@@ -968,7 +972,7 @@ def _selected_snapshot(
                     source_path.resolve(strict=True) != source_path
                     or source_path.read_bytes() != content
                 ):
-                    raise RuntimeError(f"selected_host_input_mismatch:{relative}")
+                    raise _SourceSnapshotSelectionError(f"selected_host_input_mismatch:{relative}")
                 extras[relative] = content
     finally:
         with suppress(OSError):
@@ -980,12 +984,12 @@ def _selected_snapshot(
             process.wait(timeout=5)
             raise
     if process.returncode != 0 or set(extras) != required_inputs:
-        raise RuntimeError("selected_host_inputs_missing")
+        raise _SourceSnapshotSelectionError("selected_host_inputs_missing")
     if (
         _git("rev-parse", "HEAD").strip().decode("ascii") != head
         or _git("rev-parse", "HEAD^{tree}").strip().decode("ascii") != tree
     ):
-        raise RuntimeError("selected_source_frame_changed")
+        raise _SourceSnapshotSelectionError("selected_source_frame_changed")
     source_frame = {
         "head": head,
         "tree": tree,
@@ -1699,7 +1703,10 @@ def _launch(
             recorder_source,
         ) = _selected_snapshot(include_n9_registry=n9_replay or protected)
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-        print(f"source execution evidence unavailable: {type(exc).__name__}", file=sys.stderr)
+        # Snapshot refusals carry bounded codes and selected relative input
+        # names. Other exception text can come from local tools or paths.
+        detail = str(exc) if type(exc) is _SourceSnapshotSelectionError else type(exc).__name__
+        print(f"source execution evidence unavailable: {detail}", file=sys.stderr)
         return _invoke_entry(mode, list(argv), candidate_reason="source_snapshot_unavailable")
     parent, child = socket.socketpair()
     request = {

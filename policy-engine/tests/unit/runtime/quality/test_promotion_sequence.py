@@ -174,6 +174,11 @@ def test_solver_prerequisite_is_declared_not_ambient(
     """Every positive CP-SAT test names its optional proof dependency."""
 
     expected_names = {
+        "test_selected_catalog_kref_replays_through_effect_bridge_to_cg2_consumer",
+        "test_paged_effect_bridge_resolves_missing_page_then_recovers_before_authority_gate",
+        "test_paged_effect_bridge_carries_synthetic_ancestry_as_blocked_outcome",
+        "test_effect_obligation_inline_v1_and_v2_sources_replay_with_exact_history",
+        "test_paged_effect_obligation_preserves_synthetic_ancestry_and_blocks_authority",
         "test_effect_exact_or_bounded_entailment_satisfies_without_minting",
         "test_production_n9_port_persists_effect_but_refuses_contract_only_cg2",
         "test_verification_n9_port_replays_effect_but_refuses_contract_only_cg2",
@@ -181,10 +186,11 @@ def test_solver_prerequisite_is_declared_not_ambient(
     }
     declared_names = {
         name
-        for name in expected_names
-        if any(
+        for name, test in globals().items()
+        if name.startswith("test_")
+        and any(
             mark.name == "skipif" and "--extra solvers" in str(mark.kwargs.get("reason", ""))
-            for mark in getattr(globals()[name], "pytestmark", ())
+            for mark in getattr(test, "pytestmark", ())
         )
     }
 
@@ -197,7 +203,7 @@ def test_solver_prerequisite_is_declared_not_ambient(
             if mark.name == "parametrize"
         )
         declared_node_count += len(parametrizations[0].args[1]) if parametrizations else 1
-    assert declared_node_count == 5
+    assert declared_node_count == 10
 
     def _missing_cp_sat(name: str, package: str | None = None) -> object:
         del package
@@ -1843,11 +1849,11 @@ def test_promotion_comparison_owner_registry_covers_every_receipt_epoch() -> Non
 
 
 def test_v1_scope_rows_cannot_be_restamped_as_current_authority() -> None:
-    receipt = _run(_promotion_input())
+    session, receipt = _verify_obligation_receipt(_promotion_input())
     payload = _current_receipt_with_v1_scope_rows(receipt)
     restamped = CanonicalPromotionReceipt.model_validate(payload)
 
-    assert {issue["code"] for issue in validate_canonical_promotion_receipt(restamped)} == {
+    assert {issue["code"] for issue in _validate_verified_receipt(session, restamped)} == {
         "obligation_instance_scope_mismatch"
     }
 
@@ -1874,9 +1880,9 @@ def test_decision_front_rejects_unbound_open_world_receipt() -> None:
         status="not_established",
         code="deployment_scope_not_established",
     )
-    receipt = _run(_promotion_input(open_world_gate=gate))
+    session, receipt = _verify_obligation_receipt(_promotion_input(open_world_gate=gate))
 
-    issues = validate_canonical_promotion_receipt(receipt)
+    issues = _validate_verified_receipt(session, receipt)
 
     assert "open_world_resolver_not_established" in {str(issue["code"]) for issue in issues}
 
@@ -1973,7 +1979,7 @@ def test_n9_emits_additive_decisive_instances_with_deterministic_identity() -> N
 
 
 def test_decisive_obligation_omission_keeps_class_totality_and_turns_authority_red() -> None:
-    receipt = _run(_promotion_input())
+    session, receipt = _verify_obligation_receipt(_promotion_input())
     target = next(
         row
         for row in receipt.obligations
@@ -1994,7 +2000,7 @@ def test_decisive_obligation_omission_keeps_class_totality_and_turns_authority_r
     )
 
     assert tuple(row.obligation_class for row in class_gate_rows) == tuple(PromotionObligationClass)
-    assert validate_canonical_promotion_receipt(edited) == (
+    assert _validate_verified_receipt(session, edited) == (
         {
             "code": "decisive_obligation_omitted",
             "obligation_instance_id": target.obligation_instance_id,
@@ -2004,7 +2010,7 @@ def test_decisive_obligation_omission_keeps_class_totality_and_turns_authority_r
 
 def test_n9_obligation_identity_replay_rejects_tamper_duplicate_and_substitution() -> None:
     promotion_input = _promotion_input()
-    receipt = _run(promotion_input)
+    session, receipt = _verify_obligation_receipt(promotion_input)
     replay = _run(promotion_input)
     assert [row.obligation_instance_id for row in replay.obligations] == [
         row.obligation_instance_id for row in receipt.obligations
@@ -2022,7 +2028,7 @@ def test_n9_obligation_identity_replay_rejects_tamper_duplicate_and_substitution
             "gate_outcome_hash": _gate_outcome_hash(tampered_rows),
         }
     )
-    assert {issue["code"] for issue in validate_canonical_promotion_receipt(tampered_receipt)} == {
+    assert {issue["code"] for issue in _validate_verified_receipt(session, tampered_receipt)} == {
         "obligation_instance_identity_mismatch",
         "decisive_obligation_substituted",
     }
@@ -2034,7 +2040,7 @@ def test_n9_obligation_identity_replay_rejects_tamper_duplicate_and_substitution
             "gate_outcome_hash": _gate_outcome_hash(duplicate_rows),
         }
     )
-    assert validate_canonical_promotion_receipt(duplicate_receipt) == (
+    assert _validate_verified_receipt(session, duplicate_receipt) == (
         {
             "code": "duplicate_obligation_instance_id",
             "obligation_instance_id": target.obligation_instance_id,
@@ -2071,7 +2077,7 @@ def test_n9_obligation_identity_replay_rejects_tamper_duplicate_and_substitution
             "gate_outcome_hash": _gate_outcome_hash(forged_rows),
         }
     )
-    assert {issue["code"] for issue in validate_canonical_promotion_receipt(forged_receipt)} == {
+    assert {issue["code"] for issue in _validate_verified_receipt(session, forged_receipt)} == {
         "decisive_obligation_omitted",
         "unexpected_decisive_obligation_instance",
     }
@@ -2079,12 +2085,7 @@ def test_n9_obligation_identity_replay_rejects_tamper_duplicate_and_substitution
 
 def test_non_calibration_probabilistic_offer_is_ledger_accounted_and_refused() -> None:
     promotion_input = _promotion_input()
-    session = _ledger_session(binding=promotion_input.design_problem_binding)
-
-    receipt = run_canonical_promotion_sequence(
-        promotion_input,
-        confidence_ledger_session=session,
-    )
+    session, receipt = _verify_obligation_receipt(promotion_input)
 
     data = _obligation(receipt, PromotionObligationClass.DATA)
     assert data.status == PromotionObligationStatus.FAILED
@@ -2098,17 +2099,12 @@ def test_non_calibration_probabilistic_offer_is_ledger_accounted_and_refused() -
     assert check.outcome == "preflight_refusal"
     assert check.refusal_code == "owner_theorem_unavailable"
     assert check.spend.fraction == 0
-    assert validate_canonical_promotion_receipt(receipt) == ()
+    assert _validate_verified_receipt(session, receipt) == ()
 
 
 def test_registered_non_calibration_route_cannot_be_omitted_from_ledger() -> None:
     promotion_input = _promotion_input()
-    session = _ledger_session(binding=promotion_input.design_problem_binding)
-
-    receipt = run_canonical_promotion_sequence(
-        promotion_input,
-        confidence_ledger_session=session,
-    )
+    session, receipt = _verify_obligation_receipt(promotion_input)
 
     data = _obligation(receipt, PromotionObligationClass.DATA)
     assert data.status == PromotionObligationStatus.FAILED
@@ -2122,7 +2118,7 @@ def test_registered_non_calibration_route_cannot_be_omitted_from_ledger() -> Non
     assert len(checks) == 1
     assert checks[0].certificate_class == "n8_data_trust_promotion_candidate"
     assert checks[0].refusal_code == "owner_theorem_unavailable"
-    assert validate_canonical_promotion_receipt(receipt) == ()
+    assert _validate_verified_receipt(session, receipt) == ()
 
 
 def test_caller_offer_is_only_an_equality_assertion_over_owner_recomputation() -> None:
@@ -2586,10 +2582,14 @@ def test_owner_content_change_rebinds_offer_even_when_owner_ref_is_stable() -> N
     assert original_offer.certificate_ref == changed_offer.certificate_ref
     assert original_offer.owner_projection_hash != changed_offer.owner_projection_hash
     assert original_offer.claim.claim_scope_ref != changed_offer.claim.claim_scope_ref
-    session = _ledger_session(binding=original.design_problem_binding)
-    run_canonical_promotion_sequence(original, confidence_ledger_session=session)
+    session = _verification_ledger_session(binding=original.design_problem_binding)
+    promotion_sequence_module._run_canonical_promotion_sequence_for_verification(
+        original, confidence_ledger_session=session
+    )
 
-    run_canonical_promotion_sequence(changed, confidence_ledger_session=session)
+    promotion_sequence_module._run_canonical_promotion_sequence_for_verification(
+        changed, confidence_ledger_session=session
+    )
 
     data_checks = [
         item
@@ -2621,10 +2621,14 @@ def test_candidate_content_change_rebinds_offer_even_when_candidate_id_is_stable
         original_offer.claim.claim_scope_ref != changed_offer.claim.claim_scope_ref
         for original_offer, changed_offer in zip(original_offers, changed_offers, strict=True)
     )
-    session = _ledger_session(binding=original.design_problem_binding)
-    run_canonical_promotion_sequence(original, confidence_ledger_session=session)
+    session = _verification_ledger_session(binding=original.design_problem_binding)
+    promotion_sequence_module._run_canonical_promotion_sequence_for_verification(
+        original, confidence_ledger_session=session
+    )
 
-    run_canonical_promotion_sequence(changed, confidence_ledger_session=session)
+    promotion_sequence_module._run_canonical_promotion_sequence_for_verification(
+        changed, confidence_ledger_session=session
+    )
 
     checks = session.receipt().checks
     assert len(checks) == 4
@@ -2637,10 +2641,10 @@ def test_unknown_non_calibration_offer_fail_closes_before_spend() -> None:
         update={"certificate_class": "unregistered_future_certificate_class"}
     )
     promotion_input = _promotion_input(certificate_offers=(offer,))
-    session = _ledger_session(binding=promotion_input.design_problem_binding)
+    session = _verification_ledger_session(binding=promotion_input.design_problem_binding)
 
     with pytest.raises(ConfidenceLedgerError, match="certificate_class_route_missing"):
-        run_canonical_promotion_sequence(
+        promotion_sequence_module._run_canonical_promotion_sequence_for_verification(
             promotion_input,
             confidence_ledger_session=session,
         )
@@ -2662,12 +2666,12 @@ def test_n9_receipt_authorizes_only_narrow_projection_and_current_head() -> None
 
 
 def test_n9_owner_replay_projection_round_trips_through_json() -> None:
-    receipt = _run(_promotion_input())
+    session, receipt = _verify_obligation_receipt(_promotion_input())
 
     restored = CanonicalPromotionReceipt.model_validate(receipt.model_dump(mode="json"))
 
     assert restored == receipt
-    assert validate_canonical_promotion_receipt(restored) == ()
+    assert _validate_verified_receipt(session, restored) == ()
 
 
 def test_ungrounded_candidate_stays_shadow_by_real_grounding_owner() -> None:
@@ -2852,20 +2856,12 @@ def test_selected_catalog_kref_replays_through_effect_bridge_to_cg2_consumer(
     assert replayed_reference is not None
     assert replayed_reference.data_forge_catalog_source_profile == source_profile
 
-    receipt = run_canonical_promotion_sequence(
-        replay_input,
-        confidence_ledger_session=_ledger_session(binding=replay_input.design_problem_binding),
-        promotion_evidence_resolver=repository,
-    )
+    session, receipt = _verify_obligation_receipt(replay_input, resolver=repository)
     effect = _obligation(receipt, PromotionObligationClass.EFFECT)
     assert effect.status == PromotionObligationStatus.SATISFIED
     assert type(receipt.owner_projection.credal_reference) is CredalReferencePromotabilityProjection
     assert (
-        validate_canonical_promotion_receipt(
-            receipt,
-            promotion_evidence_resolver=repository,
-        )
-        == ()
+        _validate_verified_receipt(session, receipt, promotion_evidence_resolver=repository) == ()
     )
 
     empty_repository = promotion_sequence_module.N9PromotionEvidenceBridgeRepository(
@@ -3367,11 +3363,12 @@ def test_contract_testing_bind_receipt_is_intrinsically_non_promotable() -> None
     assert receipt.promoted is False
     assert receipt.promotion_lane == "contract_testing"
     assert receipt.consumer_promotable is False
-    assert receipt.non_promotable_reason == "synthetic_input_cannot_grant_authority"
+    assert receipt.cg2_resolution_reason == "synthetic_input_cannot_grant_authority"
+    assert receipt.non_promotable_reason == "verification_only_replay"
 
 
 def test_scope_insufficient_obligation_does_not_vacuously_pass() -> None:
-    receipt = _run(_promotion_input(g4_governed_promotion_ref=None))
+    session, receipt = _verify_obligation_receipt(_promotion_input(g4_governed_promotion_ref=None))
 
     assert receipt.promoted is False
     assert receipt.consumer_promotable is False
@@ -3400,13 +3397,13 @@ def test_scope_insufficient_obligation_does_not_vacuously_pass() -> None:
         }
     )
 
-    issues = validate_canonical_promotion_receipt(edited)
+    issues = _validate_verified_receipt(session, edited)
 
     assert {issue["code"] for issue in issues} == {"obligation_class_vacuously_passed"}
 
 
 def test_scope_insufficient_cannot_mint_production_authority() -> None:
-    receipt = _run(_promotion_input())
+    session, receipt = _verify_obligation_receipt(_promotion_input())
     edited = receipt.model_copy(
         update={
             "promoted": True,
@@ -3415,7 +3412,7 @@ def test_scope_insufficient_cannot_mint_production_authority() -> None:
         }
     )
 
-    issues = validate_canonical_promotion_receipt(edited)
+    issues = _validate_verified_receipt(session, edited)
 
     assert "scope_insufficient_authority_laundering" in {issue["code"] for issue in issues}
 
@@ -3809,11 +3806,7 @@ def test_n9_measurement_refuses_catalog_metadata_without_fabric_custody(
             repository.persist_measurement_root(promotion_input=promotion_input, envelope=envelope),
         )
     current = promotion_input.model_copy(update={"producer_root_refs": roots})
-    receipt = run_canonical_promotion_sequence(
-        current,
-        confidence_ledger_session=_ledger_session(binding=current.design_problem_binding),
-        promotion_evidence_resolver=repository,
-    )
+    _, receipt = _verify_obligation_receipt(current, resolver=repository)
     measurement = _obligation(receipt, PromotionObligationClass.MEASUREMENT)
     assert measurement.status != PromotionObligationStatus.SATISFIED
     assert receipt.consumer_promotable is False
@@ -4208,11 +4201,7 @@ def test_n9_measurement_recomputes_full_authority_identity(
     )
     with pytest.raises(ValueError, match=expected_refusal):
         repository.persist_measurement_root(promotion_input=initial, envelope=envelope)
-    receipt = run_canonical_promotion_sequence(
-        initial,
-        confidence_ledger_session=_ledger_session(binding=initial.design_problem_binding),
-        promotion_evidence_resolver=repository,
-    )
+    _, receipt = _verify_obligation_receipt(initial, resolver=repository)
     assert (
         _obligation(receipt, PromotionObligationClass.MEASUREMENT).status
         != PromotionObligationStatus.SATISFIED
@@ -4617,11 +4606,7 @@ def test_n9_replays_current_measurement_source_at_admission(fabric_measurement_o
     )
     bridge = repository.persist_measurement_root(promotion_input=initial, envelope=envelope)
     current = initial.model_copy(update={"producer_root_refs": (bridge,)})
-    before = run_canonical_promotion_sequence(
-        current,
-        confidence_ledger_session=_ledger_session(binding=current.design_problem_binding),
-        promotion_evidence_resolver=repository,
-    )
+    _, before = _verify_obligation_receipt(current, resolver=repository)
     assert _obligation(before, PromotionObligationClass.MEASUREMENT).status == (
         PromotionObligationStatus.SATISFIED
     )
@@ -4651,11 +4636,7 @@ def test_n9_replays_current_measurement_source_at_admission(fabric_measurement_o
         )
         source_ref = core_artifacts.ArtifactRef.model_validate(payload["payload_ref"])
         owner.store._paths(source_ref.artifact_id)[0].unlink()
-    after = run_canonical_promotion_sequence(
-        current,
-        confidence_ledger_session=_ledger_session(binding=current.design_problem_binding),
-        promotion_evidence_resolver=repository,
-    )
+    _, after = _verify_obligation_receipt(current, resolver=repository)
     assert _obligation(after, PromotionObligationClass.MEASUREMENT).status != (
         PromotionObligationStatus.SATISFIED
     )
@@ -5594,11 +5575,7 @@ def test_real_measurement_root_resolves_and_binds_into_n9(
         update={"producer_root_refs": (bridge_ref, independence_ref)}
     )
 
-    receipt = run_canonical_promotion_sequence(
-        bridged_input,
-        confidence_ledger_session=_ledger_session(binding=bridged_input.design_problem_binding),
-        promotion_evidence_resolver=repository,
-    )
+    _, receipt = _verify_obligation_receipt(bridged_input, resolver=repository)
 
     measurement = _obligation(receipt, PromotionObligationClass.MEASUREMENT)
     assert measurement.status == PromotionObligationStatus.SATISFIED
@@ -5625,11 +5602,7 @@ def test_real_measurement_root_resolves_and_binds_into_n9(
 
     pilot_value = _value_receipt().model_copy(update={"evaluation_mode": "field_pilot"})
     pilot_input = bridged_input.model_copy(update={"value_receipt": pilot_value})
-    pilot_receipt = run_canonical_promotion_sequence(
-        pilot_input,
-        confidence_ledger_session=_ledger_session(binding=pilot_input.design_problem_binding),
-        promotion_evidence_resolver=repository,
-    )
+    _, pilot_receipt = _verify_obligation_receipt(pilot_input, resolver=repository)
 
     for design_class, current in (
         ("data_only", receipt),
@@ -5905,11 +5878,7 @@ def test_valid_cg1_shadow_certificate_alone_cannot_satisfy_effect(
         context={"effect_obligation_writer_input": {"grounding_relation_certificate": cg1}},
         repository=repository,
     )
-    receipt = run_canonical_promotion_sequence(
-        bound,
-        confidence_ledger_session=_ledger_session(binding=bound.design_problem_binding),
-        promotion_evidence_resolver=repository,
-    )
+    _, receipt = _verify_obligation_receipt(bound, resolver=repository)
     effect = _obligation(receipt, PromotionObligationClass.EFFECT)
 
     assert cg1.shadow_only is True
@@ -6034,6 +6003,7 @@ def test_production_n9_port_persists_and_consumes_dependent_independence_evidenc
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Check protected refusal before independently replaying the same owner input."""
     monkeypatch.setattr(
         promotion_sequence_module,
         "_legacy_policy_promotion_callers",
@@ -6068,14 +6038,18 @@ def test_production_n9_port_persists_and_consumes_dependent_independence_evidenc
         repo_root=REPO_ROOT,
     )
 
-    observation = port(
+    _assert_production_n9_refuses_unappointed_issuer(
+        port,
         admitted_batch=admitted_batch,
         problem=problem,
-        deployment_identity=_canonical_loaded_deployment_identity(),
     )
-    assert observation.receipts, observation.reason
-    assert len(observation.receipts) == 1, observation.reason
-    receipt = CanonicalPromotionReceipt.model_validate(observation.receipts[0])
+    _, session, receipts = _replay_admitted_batch_for_verification(
+        port,
+        admitted_batch=admitted_batch,
+        problem=problem,
+    )
+    assert len(receipts) == 1
+    receipt = receipts[0]
     independence = next(
         item
         for item in receipt.obligations
@@ -6089,8 +6063,10 @@ def test_production_n9_port_persists_and_consumes_dependent_independence_evidenc
         for item in receipt.owner_projection.producer_root_refs
     )
     assert (
-        validate_canonical_promotion_receipt(
+        promotion_sequence_module._validate_canonical_promotion_receipt_for_verification(
             receipt,
+            repo_root=REPO_ROOT,
+            confidence_ledger_session=session,
             candidate_summary=summary,
             design_problem=problem,
             open_world_resolver=port.open_world_resolver,
@@ -6339,6 +6315,7 @@ def test_production_n9_port_persists_and_consumes_measurement_root_evidence(
     fabric_measurement_owner,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Check protected refusal before independently replaying the same owner input."""
     monkeypatch.setattr(
         promotion_sequence_module,
         "_legacy_policy_promotion_callers",
@@ -6370,13 +6347,18 @@ def test_production_n9_port_persists_and_consumes_measurement_root_evidence(
         repo_root=REPO_ROOT,
     )
 
-    observation = port(
+    _assert_production_n9_refuses_unappointed_issuer(
+        port,
         admitted_batch=admitted_batch,
         problem=problem,
-        deployment_identity=_canonical_loaded_deployment_identity(),
     )
-    assert observation.receipts, observation.reason
-    receipt = CanonicalPromotionReceipt.model_validate(observation.receipts[0])
+    _, session, receipts = _replay_admitted_batch_for_verification(
+        port,
+        admitted_batch=admitted_batch,
+        problem=problem,
+    )
+    assert len(receipts) == 1
+    receipt = receipts[0]
     measurement = _obligation(receipt, PromotionObligationClass.MEASUREMENT)
 
     assert measurement.status == PromotionObligationStatus.SATISFIED, measurement.detail
@@ -6386,8 +6368,10 @@ def test_production_n9_port_persists_and_consumes_measurement_root_evidence(
         for item in receipt.owner_projection.producer_root_refs
     )
     assert (
-        validate_canonical_promotion_receipt(
+        promotion_sequence_module._validate_canonical_promotion_receipt_for_verification(
             receipt,
+            repo_root=REPO_ROOT,
+            confidence_ledger_session=session,
             candidate_summary=summary,
             design_problem=problem,
             open_world_resolver=port.open_world_resolver,
@@ -6512,6 +6496,7 @@ def test_production_n9_port_persists_effect_but_refuses_contract_only_cg2(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Check protected refusal before independently replaying the same owner input."""
     monkeypatch.setattr(
         promotion_sequence_module,
         "_legacy_policy_promotion_callers",
@@ -6545,13 +6530,18 @@ def test_production_n9_port_persists_effect_but_refuses_contract_only_cg2(
         repo_root=REPO_ROOT,
     )
 
-    observation = port(
+    _assert_production_n9_refuses_unappointed_issuer(
+        port,
         admitted_batch=admitted_batch,
         problem=problem,
-        deployment_identity=_canonical_loaded_deployment_identity(),
     )
-    assert observation.receipts, observation.reason
-    receipt = CanonicalPromotionReceipt.model_validate(observation.receipts[0])
+    _, session, receipts = _replay_admitted_batch_for_verification(
+        port,
+        admitted_batch=admitted_batch,
+        problem=problem,
+    )
+    assert len(receipts) == 1
+    receipt = receipts[0]
     effect = _obligation(receipt, PromotionObligationClass.EFFECT)
 
     assert effect.status == PromotionObligationStatus.FAILED
@@ -6561,8 +6551,10 @@ def test_production_n9_port_persists_effect_but_refuses_contract_only_cg2(
         for item in receipt.owner_projection.producer_root_refs
     )
     assert (
-        validate_canonical_promotion_receipt(
+        promotion_sequence_module._validate_canonical_promotion_receipt_for_verification(
             receipt,
+            repo_root=REPO_ROOT,
+            confidence_ledger_session=session,
             candidate_summary=summary,
             design_problem=problem,
             open_world_resolver=port.open_world_resolver,
@@ -6594,11 +6586,7 @@ def test_foreign_candidate_and_wrong_verifier_provenance_fail_closed(
             "producer_root_refs": (bridge_ref,),
         }
     )
-    foreign_receipt = run_canonical_promotion_sequence(
-        foreign_input,
-        confidence_ledger_session=_ledger_session(binding=foreign_input.design_problem_binding),
-        promotion_evidence_resolver=repository,
-    )
+    _, foreign_receipt = _verify_obligation_receipt(foreign_input, resolver=repository)
     foreign_row = next(
         item
         for item in foreign_receipt.obligations
@@ -6642,11 +6630,7 @@ def test_foreign_candidate_and_wrong_verifier_provenance_fail_closed(
         manifest_profile_sha256=forged_core_ref.manifest_profile_sha256,
     )
     forged_input = promotion_input.model_copy(update={"producer_root_refs": (forged_ref,)})
-    forged_receipt = run_canonical_promotion_sequence(
-        forged_input,
-        confidence_ledger_session=_ledger_session(binding=forged_input.design_problem_binding),
-        promotion_evidence_resolver=repository,
-    )
+    _, forged_receipt = _verify_obligation_receipt(forged_input, resolver=repository)
     forged_row = next(
         item
         for item in forged_receipt.obligations
@@ -6761,13 +6745,13 @@ def test_reintroduced_champion_path_turns_strangle_receipt_red() -> None:
 
 
 def test_hand_edited_confidence_projection_is_rejected() -> None:
-    receipt = _run(_promotion_input())
+    session, receipt = _verify_obligation_receipt(_promotion_input())
     projection = receipt.confidence_ledger_projection.model_copy(
         update={"projection_hash": _hash("9")}
     )
     edited = receipt.model_copy(update={"confidence_ledger_projection": projection})
 
-    issues = validate_canonical_promotion_receipt(edited)
+    issues = _validate_verified_receipt(session, edited)
 
     assert {issue["code"] for issue in issues} == {"confidence_ledger_projection_drift"}
 
@@ -6799,12 +6783,12 @@ def test_standalone_promotion_requires_non_optional_authority_ledger_session() -
 
 def test_n9_rejects_session_bound_to_a_different_design_problem() -> None:
     promotion_input = _promotion_input()
-    unrelated_session = _ledger_session(
+    unrelated_session = _verification_ledger_session(
         binding=_problem_binding(run_ref="unrelated-design-problem")
     )
 
     with pytest.raises(ValueError, match="confidence_ledger_scope_binding_mismatch"):
-        run_canonical_promotion_sequence(
+        promotion_sequence_module._run_canonical_promotion_sequence_for_verification(
             promotion_input,
             confidence_ledger_session=unrelated_session,
         )
@@ -6948,15 +6932,12 @@ def test_private_verification_revalidator_requires_loaded_owner_repo(
 
 
 def test_verification_projection_is_not_n9_authority_provenance() -> None:
-    receipt = _run(_promotion_input())
-    projection = receipt.confidence_ledger_projection.model_copy(
-        update={"authority_provenance": "verification"}
+    session, receipt = _verify_obligation_receipt(_promotion_input())
+
+    assert _validate_verified_receipt(session, receipt) == ()
+    assert validate_canonical_promotion_receipt(receipt) == (
+        {"code": "confidence_ledger_authority_provenance_invalid"},
     )
-    edited = receipt.model_copy(update={"confidence_ledger_projection": projection})
-
-    issues = validate_canonical_promotion_receipt(edited)
-
-    assert "confidence_ledger_authority_provenance_invalid" in {issue["code"] for issue in issues}
 
 
 def test_schedule_slot_is_reserved_before_obligation_outcomes(
@@ -6964,8 +6945,7 @@ def test_schedule_slot_is_reserved_before_obligation_outcomes(
 ) -> None:
     events: list[tuple[str, object]] = []
     promotion_input = _promotion_input()
-    session = _ledger_session(
-        run_ref="ledger-run:n9-ordering",
+    session = _verification_ledger_session(
         binding=promotion_input.design_problem_binding,
     )
     original_prepare_check = ConfidenceLedgerSession.prepare_check
@@ -6996,7 +6976,7 @@ def test_schedule_slot_is_reserved_before_obligation_outcomes(
     )
 
     with pytest.raises(RuntimeError, match="stop_after_reservation"):
-        run_canonical_promotion_sequence(
+        promotion_sequence_module._run_canonical_promotion_sequence_for_verification(
             promotion_input,
             confidence_ledger_session=session,
         )
@@ -7076,6 +7056,7 @@ def test_n9_port_rebinds_every_adaptive_receipt_to_one_final_ledger_head(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    """Check protected refusal before independently replaying the same owner input."""
     monkeypatch.setattr(
         promotion_sequence_module,
         "_legacy_policy_promotion_callers",
@@ -7108,14 +7089,15 @@ def test_n9_port_rebinds_every_adaptive_receipt_to_one_final_ledger_head(
         epoch_n9_evidence_resolver=runtime.epoch_n9_evidence_resolver,
     )
     assert port.epoch_validity_resolver is runtime.epoch_n9_evidence_resolver
-    observation = port(
+    _assert_production_n9_refuses_unappointed_issuer(
+        port,
         admitted_batch=admitted_batch,
         problem=problem,
-        deployment_identity=_canonical_loaded_deployment_identity(),
     )
-    assert observation.receipts, observation.reason
-    receipts = tuple(
-        CanonicalPromotionReceipt.model_validate(item) for item in observation.receipts
+    _, session, receipts = _replay_admitted_batch_for_verification(
+        port,
+        admitted_batch=admitted_batch,
+        problem=problem,
     )
 
     assert len(receipts) == 2
@@ -7128,8 +7110,10 @@ def test_n9_port_rebinds_every_adaptive_receipt_to_one_final_ledger_head(
     assert len(check_refs) == 2
     assert check_refs <= projected_check_refs
     assert all(
-        validate_canonical_promotion_receipt(
+        promotion_sequence_module._validate_canonical_promotion_receipt_for_verification(
             item,
+            repo_root=REPO_ROOT,
+            confidence_ledger_session=session,
             open_world_resolver=port.open_world_resolver,
             epoch_validity_resolver=port.epoch_validity_resolver,
         )
@@ -7375,7 +7359,7 @@ def test_verification_port_requires_loaded_repo_for_non_ledger_owners(
     [
         pytest.param(
             "confidence_ledger_session_factory",
-            lambda _tmp_path: lambda _problem: _ledger_session(),
+            lambda _tmp_path: lambda _problem: _verification_ledger_session(),
             id="confidence_ledger_session_factory-<lambda>",
         ),
         pytest.param(
@@ -7413,7 +7397,7 @@ def test_n9_port_rejects_epoch_resolver_from_another_runtime(tmp_path: Path) -> 
 
 
 def test_probabilistic_certificate_bypassing_ledger_is_rejected() -> None:
-    receipt = _run(_promotion_input())
+    session, receipt = _verify_obligation_receipt(_promotion_input())
     calibration = _obligation(receipt, PromotionObligationClass.CALIBRATION)
     bypass = calibration.model_copy(
         update={
@@ -7434,7 +7418,7 @@ def test_probabilistic_certificate_bypassing_ledger_is_rejected() -> None:
         }
     )
 
-    issues = validate_canonical_promotion_receipt(edited)
+    issues = _validate_verified_receipt(session, edited)
 
     assert "probabilistic_certificate_bypassed_confidence_ledger" in {
         issue["code"] for issue in issues
@@ -7442,7 +7426,7 @@ def test_probabilistic_certificate_bypassing_ledger_is_rejected() -> None:
 
 
 def test_non_calibration_probabilistic_certificate_bypass_is_rejected() -> None:
-    receipt = _run(_promotion_input())
+    session, receipt = _verify_obligation_receipt(_promotion_input())
     data = _obligation(receipt, PromotionObligationClass.DATA)
     bypass = data.model_copy(
         update={
@@ -7463,7 +7447,7 @@ def test_non_calibration_probabilistic_certificate_bypass_is_rejected() -> None:
         }
     )
 
-    issues = validate_canonical_promotion_receipt(edited)
+    issues = _validate_verified_receipt(session, edited)
 
     assert "probabilistic_certificate_bypassed_confidence_ledger" in {
         issue["code"] for issue in issues
@@ -7471,7 +7455,9 @@ def test_non_calibration_probabilistic_certificate_bypass_is_rejected() -> None:
 
 
 def test_rehashed_owner_outcome_relabel_is_rejected_by_owner_recomputation() -> None:
-    receipt = _run(_promotion_input(g4_governed_promotion_ref="pdc://forged/g4/not-resolved"))
+    session, receipt = _verify_obligation_receipt(
+        _promotion_input(g4_governed_promotion_ref="pdc://forged/g4/not-resolved")
+    )
     obligations = tuple(
         obligation.model_copy(
             update={
@@ -7495,25 +7481,25 @@ def test_rehashed_owner_outcome_relabel_is_rejected_by_owner_recomputation() -> 
         }
     )
 
-    issues = validate_canonical_promotion_receipt(edited)
+    issues = _validate_verified_receipt(session, edited)
 
     assert "promotion_owner_recomputation_drift" in {issue["code"] for issue in issues}
 
 
 def test_rehashed_computed_boundary_is_rejected_by_owner_recomputation() -> None:
-    receipt = _run(_promotion_input())
+    session, receipt = _verify_obligation_receipt(_promotion_input())
     boundary = receipt.computed_authority_boundary.model_copy(
         update={"boundary_id": "n9.forged.rehashed.boundary"}
     )
     edited = receipt.model_copy(update={"computed_authority_boundary": boundary})
 
-    issues = validate_canonical_promotion_receipt(edited)
+    issues = _validate_verified_receipt(session, edited)
 
     assert "promotion_owner_recomputation_drift" in {issue["code"] for issue in issues}
 
 
 def test_rehashed_contract_lane_as_production_is_rejected_by_owner_recomputation() -> None:
-    receipt = _run(_promotion_input())
+    session, receipt = _verify_obligation_receipt(_promotion_input())
     refusal_reasons = promotion_sequence_module._refusal_reasons(
         receipt.obligations,
         risk_spend=receipt.risk_spend,
@@ -7526,22 +7512,22 @@ def test_rehashed_contract_lane_as_production_is_rejected_by_owner_recomputation
         }
     )
 
-    issues = validate_canonical_promotion_receipt(edited)
+    issues = _validate_verified_receipt(session, edited)
 
     assert "promotion_refusal_reasons_drift" in {issue["code"] for issue in issues}
 
 
 def test_receipt_candidate_id_must_match_replayed_owner_input() -> None:
-    receipt = _run(_promotion_input())
+    session, receipt = _verify_obligation_receipt(_promotion_input())
     edited = receipt.model_copy(update={"candidate_id": "candidate_forged_replay"})
 
-    issues = validate_canonical_promotion_receipt(edited)
+    issues = _validate_verified_receipt(session, edited)
 
     assert "promotion_owner_recomputation_drift" in {issue["code"] for issue in issues}
 
 
 def test_rehashed_owner_projection_still_fails_live_candidate_binding() -> None:
-    receipt = _run(_promotion_input())
+    session, receipt = _verify_obligation_receipt(_promotion_input())
     sibling = receipt.owner_projection.candidate_summary.model_copy(
         update={
             "candidate_id": "candidate_sibling_replay",
@@ -7562,7 +7548,8 @@ def test_rehashed_owner_projection_still_fails_live_candidate_binding() -> None:
         }
     )
 
-    issues = validate_canonical_promotion_receipt(
+    issues = _validate_verified_receipt(
+        session,
         edited,
         candidate_summary=receipt.owner_projection.candidate_summary,
     )
@@ -7702,16 +7689,11 @@ def test_ledger_claim_scope_is_recomputed_from_candidate_owner() -> None:
     }
 
 
-def test_failed_obligation_cannot_be_relabelled_into_decision_front() -> None:
+def test_failed_obligation_cannot_be_relabelled_into_decision_front(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     promotion_input = _promotion_input()
-    session = _ledger_session(
-        run_ref="ledger-run:n9-forged-decision",
-        binding=promotion_input.design_problem_binding,
-    )
-    receipt = run_canonical_promotion_sequence(
-        promotion_input,
-        confidence_ledger_session=session,
-    )
+    session, receipt = _verify_obligation_receipt(promotion_input)
     obligations = tuple(
         obligation.model_copy(
             update={
@@ -7753,23 +7735,38 @@ def test_failed_obligation_cannot_be_relabelled_into_decision_front() -> None:
         }
     )
 
-    issue_codes = {
-        issue["code"]
-        for issue in validate_canonical_promotion_receipt(
-            forged,
-        )
-    }
+    issue_codes = {issue["code"] for issue in _validate_verified_receipt(session, forged)}
+    with pytest.raises(ValueError, match="verification_receipt_cannot_be_consumer_promotable"):
+        CanonicalPromotionReceipt.model_validate(forged.model_dump(mode="json"))
+
+    # Keep the failed obligation and the altered promotion outcome in a wire
+    # shape the decision-front consumer can parse and pass to its validator.
+    wire = forged.model_dump(mode="json")
+    wire["consumer_promotable"] = False
+    wire["non_promotable_reason"] = receipt.non_promotable_reason
+    parsed = CanonicalPromotionReceipt.model_validate(wire)
+    assert parsed.obligations == obligations
+    original_validate = promotion_sequence_module.validate_canonical_promotion_receipt
+    public_refusals: list[tuple[dict[str, Any], ...]] = []
+
+    def observe_refusal(*args: Any, **kwargs: Any) -> tuple[dict[str, Any], ...]:
+        issues = original_validate(*args, **kwargs)
+        public_refusals.append(issues)
+        return issues
+
     promotion = PromotionPortObservation(
         status="certified_current_valid",
         certified_candidate_ids=(forged.candidate_id,),
         reason="forged decision fields",
-        receipts=(forged.model_dump(mode="json"),),
+        receipts=(wire,),
     )
-    summaries = _apply_promotion_to_summaries(
-        (promotion_input.candidate_summary,),
-        promotion,
-    )
+    with monkeypatch.context() as observe:
+        observe.setattr(
+            promotion_sequence_module, "validate_canonical_promotion_receipt", observe_refusal
+        )
+        summaries = _apply_promotion_to_summaries((promotion_input.candidate_summary,), promotion)
 
+    assert public_refusals == [({"code": "confidence_ledger_authority_provenance_invalid"},)]
     assert {
         "promotion_refusal_reasons_drift",
         "promotion_promoted_drift",
@@ -8103,28 +8100,6 @@ def test_promotion_comparison_refuses_v2_without_open_world_owner_fact() -> None
         plan.preserve_admitted_blocks(legacy, current)
 
 
-def _ledger_session(
-    *,
-    run_ref: str = "ledger-run:n9-promotion-test",
-    binding: N9DesignProblemBinding | None = None,
-) -> ConfidenceLedgerSession:
-    owner_binding = binding or _problem_binding(run_ref=run_ref)
-    risk_scope = ConfidenceRiskBudgetScope(
-        scope_owner_ref=promotion_sequence_module.PROMOTION_SEQUENCE_REF,
-        authority_purpose="n9_promotion",
-        owner_scope_key=f"design-problem:{owner_binding.design_problem_id}",
-        owner_projection_hash=owner_binding.problem_content_hash,
-        epoch_ref=None,
-        model_ref=owner_binding.model_spec_ref,
-        rule_ref=promotion_sequence_module.CANONICAL_PROMOTION_SEQUENCE_SCHEMA_VERSION,
-        schema_ref=owner_binding.problem_schema_version,
-    )
-    return ConfidenceLedgerSession.from_repo(
-        REPO_ROOT,
-        risk_scope=risk_scope,
-    )
-
-
 def _verification_ledger_session(
     *,
     binding: N9DesignProblemBinding | None = None,
@@ -8238,11 +8213,27 @@ def _verify_obligation_receipt(
     return session, receipt
 
 
-def _run(promotion_input: CanonicalPromotionInput) -> CanonicalPromotionReceipt:
-    return run_canonical_promotion_sequence(
-        promotion_input,
-        confidence_ledger_session=_ledger_session(binding=promotion_input.design_problem_binding),
+def _validate_verified_receipt(
+    session: ConfidenceLedgerSession,
+    receipt: CanonicalPromotionReceipt,
+    *,
+    candidate_summary: CandidateSummary | None = None,
+    promotion_evidence_resolver: promotion_sequence_module.N9PromotionEvidenceBridgeRepository
+    | None = None,
+) -> tuple[dict[str, Any], ...]:
+    return promotion_sequence_module._validate_canonical_promotion_receipt_for_verification(
+        receipt,
+        repo_root=REPO_ROOT,
+        confidence_ledger_session=session,
+        candidate_summary=candidate_summary,
+        promotion_evidence_resolver=promotion_evidence_resolver,
     )
+
+
+def _run(promotion_input: CanonicalPromotionInput) -> CanonicalPromotionReceipt:
+    """Run the test input through the real owners in the isolated verification mode."""
+    _, receipt = _verify_obligation_receipt(promotion_input)
+    return receipt
 
 
 def _promotion_input(**overrides: object) -> CanonicalPromotionInput:
@@ -9137,17 +9128,9 @@ def _run_effect_case(
         },
         repository=repository,
     )
-    receipt = run_canonical_promotion_sequence(
-        bound,
-        confidence_ledger_session=_ledger_session(binding=bound.design_problem_binding),
-        promotion_evidence_resolver=repository,
-    )
+    session, receipt = _verify_obligation_receipt(bound, resolver=repository)
     assert (
-        validate_canonical_promotion_receipt(
-            receipt,
-            promotion_evidence_resolver=repository,
-        )
-        == ()
+        _validate_verified_receipt(session, receipt, promotion_evidence_resolver=repository) == ()
     )
     return _obligation(receipt, PromotionObligationClass.EFFECT)
 

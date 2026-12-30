@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeGuard, runtime_checkable
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
     from pathlib import PurePosixPath
 
     from polisyos.core.canon.canon_json import CanonSpec
@@ -270,6 +270,148 @@ class VerifiableArtifactReader(ArtifactReader, Protocol):
     """
 
     def verify(self, artifact_id: ArtifactID | ArtifactRef) -> VerificationReport: ...
+
+
+class _RegisteredRuntimeCASPort:
+    """Transient typed operations bound to one receiver from the guard registry."""
+
+    __slots__ = ("_operations", "_owner")
+
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        del cls, kwargs
+        raise TypeError("registered_runtime_cas_port_cannot_be_subclassed")
+
+    def __init__(
+        self,
+        *,
+        owner: object,
+        operations: tuple[tuple[str, Callable[..., object]], ...],
+    ) -> None:
+        object.__setattr__(self, "_owner", owner)
+        object.__setattr__(self, "_operations", operations)
+
+    def __setattr__(self, name: str, value: object) -> None:
+        del name, value
+        raise AttributeError("registered_runtime_cas_port_is_immutable")
+
+    def is_bound_to(self, owner: object) -> bool:
+        """Check that this port belongs to the exact registered receiver."""
+        return self._owner is owner
+
+    def _call(self, operation_name: str, *args: object, **kwargs: object) -> object:
+        operation = next(
+            (function for name, function in self._operations if name == operation_name),
+            None,
+        )
+        if operation is None:
+            raise ValueError("registered_runtime_cas_port_operation_not_established")
+        return operation(self._owner, *args, **kwargs)
+
+    def consume_verified_inventory_cursor(self, request: object) -> int:
+        """Consume a complete inventory through the bound registered guard."""
+        return self._call("consume_verified_inventory_cursor", request)  # type: ignore[return-value]
+
+    def manifest_inventory_snapshot(self, *, kind: str) -> object:
+        """Read a scoped manifest inventory through the bound registered guard."""
+        return self._call("manifest_inventory_snapshot", kind=kind)
+
+    def ownership_scope_evidence(
+        self,
+        *,
+        tenant_id: str | None = None,
+        cell_id: str | None = None,
+    ) -> dict[str, object]:
+        """Read the owner scope through the bound registered guard."""
+        return self._call("ownership_scope_evidence", tenant_id=tenant_id, cell_id=cell_id)  # type: ignore[return-value]
+
+    def ownership_evidence(
+        self,
+        *,
+        tenant_id: str | None = None,
+        cell_id: str | None = None,
+    ) -> dict[str, object]:
+        """Read ownership counts through the bound registered guard."""
+        return self._call("ownership_evidence", tenant_id=tenant_id, cell_id=cell_id)  # type: ignore[return-value]
+
+    def has_scoped_read_owner(self, *, tenant_id: str, cell_id: str | None) -> bool:
+        """Verify read ownership for the requested scope through the guard."""
+        return self._call("has_scoped_read_owner", tenant_id=tenant_id, cell_id=cell_id)  # type: ignore[return-value]
+
+    def manifest_owned_only_outside_scope(
+        self,
+        artifact_id: ArtifactID,
+        *,
+        manifest_profile_sha256: str | None,
+    ) -> bool:
+        """Check foreign-only ownership of one exact manifest view through the guard."""
+        return self._call(
+            "manifest_owned_only_outside_scope",
+            artifact_id,
+            manifest_profile_sha256=manifest_profile_sha256,
+        )  # type: ignore[return-value]
+
+    def scan_epoch_owner_index(self, request: object) -> object:
+        """Scan an epoch owner index through the bound registered guard."""
+        return self._call("scan_epoch_owner_index", request)
+
+
+_RUNTIME_CAS_PORT_BINDING: (
+    tuple[
+        type[object],
+        str,
+        Callable[..., object],
+        tuple[tuple[str, Callable[..., object]], ...],
+    ]
+    | None
+) = None
+
+
+def _register_runtime_cas_port_accessor(
+    owner_type: type[object],
+    *,
+    accessor_name: str,
+    operation_names: tuple[str, ...],
+) -> None:
+    """Register one exact runtime proxy class and its stock unbound operations."""
+    global _RUNTIME_CAS_PORT_BINDING
+    if type(owner_type) is not type or type(accessor_name) is not str or not accessor_name:
+        raise TypeError("registered_runtime_cas_port_type_invalid")
+    if type(operation_names) is not tuple or not operation_names:
+        raise TypeError("registered_runtime_cas_port_operations_invalid")
+    class_members = vars(owner_type)
+    accessor = class_members.get(accessor_name)
+    operations = tuple((name, class_members.get(name)) for name in operation_names)
+    if (
+        not callable(accessor)
+        or len({name for name, _function in operations}) != len(operations)
+        or any(type(name) is not str or not callable(function) for name, function in operations)
+    ):
+        raise ValueError("registered_runtime_cas_port_methods_not_established")
+    candidate = (owner_type, accessor_name, accessor, operations)
+    if _RUNTIME_CAS_PORT_BINDING is None:
+        _RUNTIME_CAS_PORT_BINDING = candidate
+    elif candidate != _RUNTIME_CAS_PORT_BINDING:
+        raise ValueError("registered_runtime_cas_port_type_already_bound")
+
+
+def _registered_runtime_cas_port_for(
+    owner: object,
+) -> _RegisteredRuntimeCASPort | None:
+    """Resolve only the registered exact proxy through its unbound stock accessor."""
+    binding = _RUNTIME_CAS_PORT_BINDING
+    if binding is None or type(owner) is not binding[0]:
+        return None
+    owner_type, accessor_name, accessor, operations = binding
+    class_members = vars(owner_type)
+    if class_members.get(accessor_name) is not accessor or any(
+        class_members.get(name) is not function for name, function in operations
+    ):
+        raise ValueError("registered_runtime_cas_port_stock_methods_changed")
+    try:
+        accessor(owner)
+    except Exception as exc:
+        raise ValueError("registered_runtime_cas_port_not_established") from exc
+    return _RegisteredRuntimeCASPort(owner=owner, operations=operations)
 
 
 @runtime_checkable

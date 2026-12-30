@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import gc
+import weakref
 from pathlib import Path
 from types import MethodType
 
 import pytest
 
-from polisyos.core.artifacts import ArtifactUnavailableError, FileSystemCAS, PutOptions
+from polisyos.core.artifacts import (
+    ArtifactUnavailableError,
+    FileSystemCAS,
+    PutOptions,
+    _registered_runtime_cas_port_for,
+    _RegisteredRuntimeCASPort,
+)
 from polisyos.core.security import tenant_scope
 from polisyos.runtime.http.errors import RuntimeHTTPError
 from polisyos.runtime.http.resilience import (
@@ -180,3 +188,105 @@ def test_claim_inventory_cursor_requires_registered_stock_proxy(tmp_path: Path) 
         assert len(observed) == 1
     finally:
         guarded.close()
+
+
+def test_manifest_inventory_snapshot_requires_registered_stock_proxy(tmp_path: Path) -> None:
+    backend = FileSystemCAS(tmp_path / "cas").with_ambient_ownership_enforcement()
+    with tenant_scope(None, tenant_id="tenant-a", cell_id="cell-a"):
+        packet_ref = backend.put_bytes(
+            b"{}",
+            PutOptions(kind="scientist.decision_packet", media_type="application/json"),
+            return_selected_profile=True,
+        )
+
+    unregistered = GuardedDependencyProxy(target=backend, guard=build_runtime_cas_guard())
+    try:
+        with (
+            tenant_scope(None, tenant_id="tenant-a", cell_id="cell-a"),
+            pytest.raises(ArtifactUnavailableError),
+        ):
+            unregistered.manifest_inventory_snapshot(kind="scientist.decision_packet")
+        with (
+            tenant_scope(None, tenant_id="tenant-a", cell_id="cell-a"),
+            pytest.raises(ArtifactUnavailableError),
+        ):
+            unregistered.ownership_scope_evidence()
+    finally:
+        unregistered.close()
+
+    guarded = guard_runtime_cas(backend)
+    try:
+        with tenant_scope(None, tenant_id="tenant-a", cell_id="cell-a"):
+            port = _registered_runtime_cas_port_for(guarded)
+            assert type(port) is _RegisteredRuntimeCASPort
+            assert port is not None and port.is_bound_to(guarded)
+            shadowed_calls: list[str] = []
+            guarded.__dict__["manifest_inventory_snapshot"] = lambda **_kwargs: (
+                shadowed_calls.append("instance shadow")
+            )
+            scope = guarded.ownership_scope_evidence()
+            inventory = port.manifest_inventory_snapshot(kind="scientist.decision_packet")
+            assert shadowed_calls == []
+            del guarded.__dict__["manifest_inventory_snapshot"]
+            from polisyos.scientist.evidence.claims.head_index import (
+                _packet_census_is_scoped,
+            )
+
+            assert _packet_census_is_scoped(port)
+        assert scope["tenant_id"] == "tenant-a"
+        assert scope["cell_id"] == "cell-a"
+        assert inventory.verdict == "pass"
+        assert all(
+            entry.manifest.kind == "scientist.decision_packet" for entry in inventory.entries
+        )
+        assert any(entry.artifact_ref == packet_ref for entry in inventory.entries)
+        with pytest.raises(ValueError, match="claim_root_independent_scope_not_established"):
+            _packet_census_is_scoped(port)
+    finally:
+        guarded.close()
+
+
+def test_runtime_cas_port_rejects_shadow_types_and_has_no_guard_registry_cycle(
+    tmp_path: Path,
+) -> None:
+    backend = FileSystemCAS(tmp_path / "cas")
+    guarded = guard_runtime_cas(backend)
+    proxy_reference = weakref.ref(guarded)
+    guarded.__dict__["_registered_cas_port"] = lambda: object()
+    port = _registered_runtime_cas_port_for(guarded)
+    assert port is not None and port.is_bound_to(guarded)
+    del guarded.__dict__["_registered_cas_port"]
+
+    class ShadowProxy:
+        def __init__(self, delegate: object) -> None:
+            self._delegate = delegate
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self._delegate, name)
+
+    ShadowProxy.__name__ = "GuardedDependencyProxy"
+    ShadowProxy.__module__ = "polisyos.runtime.http.resilience"
+    shadow = ShadowProxy(guarded)
+    assert type(shadow).__name__ == "GuardedDependencyProxy"
+    assert type(shadow).__module__ == "polisyos.runtime.http.resilience"
+    assert _registered_runtime_cas_port_for(shadow) is None
+
+    unregistered = GuardedDependencyProxy(target=backend, guard=build_runtime_cas_guard())
+    try:
+        with pytest.raises(ValueError, match="registered_runtime_cas_port_not_established"):
+            _registered_runtime_cas_port_for(unregistered)
+    finally:
+        unregistered.close()
+
+    manual = _RegisteredRuntimeCASPort(owner=shadow, operations=())
+    assert _registered_runtime_cas_port_for(manual) is None
+    with pytest.raises(TypeError, match="cannot_be_subclassed"):
+        type("ManualRuntimeCASPort", (_RegisteredRuntimeCASPort,), {})
+
+    del port
+    del manual
+    del shadow
+    guarded.close()
+    del guarded
+    gc.collect()
+    assert proxy_reference() is None

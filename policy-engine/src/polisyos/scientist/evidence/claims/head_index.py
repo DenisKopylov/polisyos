@@ -44,6 +44,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from polisyos.core import artifacts, canon
 from polisyos.core import contracts as core_contracts
 from polisyos.core.artifacts import (
+    CASManifestInventorySnapshot,
     FileSystemCAS,
     InventoryResourceProfile,
     _has_stock_verified_inventory_cursor,
@@ -2657,11 +2658,43 @@ def _root_census_packet_ref(
     )
 
 
-def _packet_census_is_scoped(store: artifacts.FileSystemCAS) -> bool:
+def _claim_root_manifest_inventory_store(
+    store: object,
+) -> _ClaimRootManifestInventoryStore | None:
+    """Resolve a raw stock store or its exact registered runtime CAS port."""
+    if type(store) is artifacts.FileSystemCAS:
+        return cast("_ClaimRootManifestInventoryStore", store)
+    try:
+        port = artifacts._registered_runtime_cas_port_for(store)
+    except ValueError as exc:
+        raise ValueError("claim_root_guard_binding_not_established") from exc
+    if port is None:
+        return None
+    return cast("_ClaimRootManifestInventoryStore", port)
+
+
+class _ClaimRootManifestInventoryStore(Protocol):
+    """Exact stock or runtime-guarded store operations used by the root census."""
+
+    def ownership_scope_evidence(self) -> dict[str, object]: ...
+
+    def ownership_evidence(self) -> dict[str, object]: ...
+
+    def has_scoped_read_owner(self, *, tenant_id: str, cell_id: str | None) -> bool: ...
+
+    def manifest_inventory_snapshot(self, *, kind: str) -> CASManifestInventorySnapshot: ...
+
+    def manifest_owned_only_outside_scope(
+        self,
+        artifact_id: artifacts.ArtifactID,
+        *,
+        manifest_profile_sha256: str | None,
+    ) -> bool: ...
+
+
+def _packet_census_is_scoped(store: _ClaimRootManifestInventoryStore) -> bool:
     """Refuse an unscoped walk of a store containing tenant claims."""
     failure = "claim_root_independent_scope_not_established"
-    if type(store) is not artifacts.FileSystemCAS:
-        raise ValueError(failure)
     scope = store.ownership_scope_evidence()
     if not scope:
         evidence = store.ownership_evidence()
@@ -2703,8 +2736,9 @@ class ArtifactStoreDecisionPacketRootRepository:
     ) -> DecisionPacketRootSnapshot:
         """Read the full census and qualify its requested default member when selected."""
 
-        if isinstance(self.store, artifacts.FileSystemCAS):
-            _packet_census_is_scoped(self.store)
+        scoped_store = _claim_root_manifest_inventory_store(self.store)
+        if scoped_store is not None:
+            _packet_census_is_scoped(scoped_store)
         rows: list[DecisionPacketRootRow] = []
 
         def inspect_packet(artifact_id: artifacts.ArtifactID) -> None:
@@ -2801,11 +2835,12 @@ class FilesystemArtifactStoreClaimRootWalk:
     def _scoped_packet_manifests(self, root: Path) -> tuple[str, dict[Path, str]] | None:
         """Bind filesystem eligibility to the current CAS reader, before opening packet bytes."""
         failure = "claim_root_independent_scope_not_established"
-        if not isinstance(self.store, artifacts.FileSystemCAS):
+        scoped_store = _claim_root_manifest_inventory_store(self.store)
+        if scoped_store is None:
             raise ValueError(failure)
-        if not _packet_census_is_scoped(self.store):
+        if not _packet_census_is_scoped(scoped_store):
             return None
-        inventory = self.store.manifest_inventory_snapshot(kind="scientist.decision_packet")
+        inventory = scoped_store.manifest_inventory_snapshot(kind="scientist.decision_packet")
         if inventory.verdict != "pass" or not inventory.owner_generation_sha256:
             raise ValueError(failure)
         paths: dict[Path, str] = {}
@@ -2868,10 +2903,9 @@ class FilesystemArtifactStoreClaimRootWalk:
                     )
                     if manifest_path != selected_path:
                         raise ValueError("claim_root_independent_manifest_path_mismatch")
-                if not isinstance(self.store, artifacts.FileSystemCAS) or not (
-                    self.store.manifest_owned_only_outside_scope(
-                        artifact_id, manifest_profile_sha256=profile
-                    )
+                scoped_store = _claim_root_manifest_inventory_store(self.store)
+                if scoped_store is None or not scoped_store.manifest_owned_only_outside_scope(
+                    artifact_id, manifest_profile_sha256=profile
                 ):
                     raise ValueError("claim_root_independent_scope_not_established")
                 continue
@@ -3543,14 +3577,8 @@ def _consume_complete_claim_store_ids(
             count += 1
         return count
 
-    guarded_consumer = getattr(store, "consume_verified_inventory_cursor", None)
-    if (
-        type(store).__name__ == "GuardedDependencyProxy"
-        and type(store).__module__ == "polisyos.runtime.http.resilience"
-        and "consume_verified_inventory_cursor" not in vars(store)
-        and callable(vars(type(store)).get("consume_verified_inventory_cursor"))
-        and callable(guarded_consumer)
-    ):
+    guarded_port = artifacts._registered_runtime_cas_port_for(store)
+    if guarded_port is not None:
         request = _GuardedClaimInventoryScanRequest(
             scratch_directory=scratch_directory,
             scratch_max_bytes=scratch_max_bytes,
@@ -3560,7 +3588,7 @@ def _consume_complete_claim_store_ids(
             stop_probe=stop_probe,
             consume_artifact_id=consume_artifact_id,
         )
-        return guarded_consumer(request)
+        return guarded_port.consume_verified_inventory_cursor(request)
 
     # Custom backends retain their complete-inventory contract and semantics.
     if scratch_directory is not None or scratch_max_bytes is not None or resource_profile:

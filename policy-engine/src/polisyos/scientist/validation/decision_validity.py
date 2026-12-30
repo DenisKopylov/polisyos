@@ -23,6 +23,7 @@ from polisyos.core.artifacts import (
     ArtifactOwnershipError,
     FileSystemCAS,
     InventoryResourceProfile,
+    _registered_runtime_cas_port_for,
     artifact_ref_for_manifest,
     read_core_json_artifact,
 )
@@ -2189,16 +2190,13 @@ class DecisionValidityService:
                 stop_probe=request.stop_probe,
             )
         else:
-            guarded_scan = getattr(self._store, "scan_epoch_owner_index", None)
-            if (
-                type(self._store).__name__ != "GuardedDependencyProxy"
-                or type(self._store).__module__ != "polisyos.runtime.http.resilience"
-                or "scan_epoch_owner_index" in vars(self._store)
-                or not callable(vars(type(self._store)).get("scan_epoch_owner_index"))
-                or not callable(guarded_scan)
-            ):
+            try:
+                guarded_port = _registered_runtime_cas_port_for(self._store)
+            except ValueError as exc:
+                raise ValueError("decision_validity_epoch_index_owner_not_established") from exc
+            if guarded_port is None:
                 raise ValueError("decision_validity_epoch_index_owner_not_established")
-            guarded_scan(request)
+            guarded_port.scan_epoch_owner_index(request)
         return EpochValidityOwnerSnapshot(completed=tuple(completed), pending=tuple(pending))
 
     @contextmanager

@@ -72,11 +72,14 @@ def http_owner_case(tmp_path):
 
 def _http_client(http_owner_case, *, owner=None):
     context, case = http_owner_case
-    store, _, _, _, monitor, _ = case
+    store, _, prepared, _, monitor, successor_ref = case
     packet_ref = monitor.event.decision_packet_ref
     packet_view_ref = artifact_ref_for_manifest(store.get_manifest(packet_ref))
     assert packet_view_ref.artifact_id == packet_ref.artifact_id
     assert packet_view_ref.manifest_profile_sha256 is not None
+    base_ledger_ref = _load_append_only_claim_ledger(
+        store, prepared.initial_ledger_ref
+    ).base_ledger_ref
     tenant = "d7cb6a1c-5a36-4d3d-8da7-4ba22149b967"
     bearer = _fixture_bearer("claim-owner-http")
     client, cell, provider = _build_secure_client(
@@ -108,7 +111,16 @@ def _http_client(http_owner_case, *, owner=None):
             cell_id=cell.cell_id,
             writer="tests.integration.claim_owner_http",
         )
-    _record_fixture_owner(store, packet_view_ref, tenant_id=tenant, cell_id=cell.cell_id)
+    _record_fixture_owner(
+        store,
+        packet_view_ref,
+        prepared.initial_ledger_ref,
+        base_ledger_ref,
+        successor_ref,
+        monitor.event_ref,
+        tenant_id=tenant,
+        cell_id=cell.cell_id,
+    )
     envelope = DecisionValidityEnvelope(
         decision_lineage_key="claim-owner-http-lineage", policy_fingerprint="claim-owner-http-v1"
     )

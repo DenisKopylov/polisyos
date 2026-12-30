@@ -1620,6 +1620,96 @@ def test_mutated_policy_content_hash_cannot_prepare_candidate_ledger(tmp_path: P
     assert result.code == "claim_root_provenance_untrusted"
 
 
+@pytest.mark.parametrize(
+    "profile_field",
+    ["kind", "media_type", "schema_name", "schema_version"],
+)
+def test_initial_root_refuses_reprofiled_base_claim_content(
+    tmp_path: Path,
+    profile_field: str,
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    owner = _RepositoryClaimLedgerOwner(
+        store=store,
+        policy_resolver=_FixturePolicyResolver(_fixture_policy(store)),
+    )
+    base_ref = owner.persist_candidate_ledger(ledger=_claim_ledger())
+    raw = store.get_bytes(base_ref)
+    manifest = store.get_manifest(base_ref)
+    schema = manifest.artifact_schema
+    assert schema is not None
+    kind = base_ref.kind
+    media_type = base_ref.media_type
+    replacement_schema = schema
+    if profile_field == "kind":
+        kind = "fixture.other_claim_content"
+    elif profile_field == "media_type":
+        media_type = "application/octet-stream"
+    elif profile_field == "schema_name":
+        replacement_schema = schema.model_copy(update={"name": "fixture.other_claim_schema"})
+    else:
+        replacement_schema = schema.model_copy(update={"version": "9.0"})
+    altered_ref = store.put_bytes(
+        raw,
+        ArtifactWriteOptions(kind=kind, media_type=media_type, schema=replacement_schema),
+        return_selected_profile=True,
+    )
+    assert altered_ref.artifact_id == base_ref.artifact_id
+    assert altered_ref != base_ref
+    before = {str(artifact_id) for artifact_id in store.iter_artifact_ids()}
+
+    result = owner.prepare_initial_ledger(
+        base_claims_ref=altered_ref,
+        source_artifact_refs=(),
+    )
+
+    assert isinstance(result, ClaimLedgerIssuanceNonReceipt)
+    assert result.code == "claim_root_issuance_content_mismatch"
+    assert {str(artifact_id) for artifact_id in store.iter_artifact_ids()} == before
+    assert "scientist.claims.ledger_root" not in {
+        store.get_manifest(artifact_id).kind for artifact_id in before
+    }
+
+
+def test_initial_root_refuses_corrupt_base_claim_bytes(tmp_path: Path) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    owner = _RepositoryClaimLedgerOwner(
+        store=store,
+        policy_resolver=_FixturePolicyResolver(_fixture_policy(store)),
+    )
+    base_ref = owner.persist_candidate_ledger(ledger=_claim_ledger())
+    before_ids = tuple(str(artifact_id) for artifact_id in store.iter_artifact_ids())
+    manifest_root = store.root / "artifacts" / "sha256"
+    before_manifest_paths = tuple(
+        sorted(
+            path.relative_to(store.root).as_posix()
+            for path in manifest_root.rglob("*.manifest.json")
+        )
+    )
+    blob_path, _ = store._paths(base_ref.artifact_id)
+    blob_path.write_bytes(b"corrupt Claim ledger bytes")
+    assert not store.verify(base_ref).ok
+
+    result = owner.prepare_initial_ledger(
+        base_claims_ref=base_ref,
+        source_artifact_refs=(),
+    )
+
+    assert isinstance(result, ClaimLedgerIssuanceNonReceipt)
+    assert result.code == "claim_root_issuance_content_mismatch"
+    after_manifest_paths = tuple(
+        sorted(
+            path.relative_to(store.root).as_posix()
+            for path in manifest_root.rglob("*.manifest.json")
+        )
+    )
+    assert after_manifest_paths == before_manifest_paths
+    assert all(
+        store.get_manifest(artifact_id).kind != "scientist.claims.ledger_root"
+        for artifact_id in before_ids
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class _PolicySwappingRootIssuer:
     store: FileSystemCAS
@@ -2094,8 +2184,29 @@ def _static_completed_batches(
     from polisyos.scientist.validation import DecisionValidityService
 
     service = DecisionValidityService(store)
-    service._enumerate_completed_epoch_batch_evidence_locked = lambda: rows
+    snapshot = head_index_module.EpochValidityOwnerSnapshot(completed=rows, pending=())
+    reads: list[head_index_module.EpochValidityOwnerSnapshot] = []
+
+    def read_owner_snapshot() -> head_index_module.EpochValidityOwnerSnapshot:
+        reads.append(snapshot)
+        return snapshot
+
+    service._enumerate_epoch_owner_snapshot_locked = read_owner_snapshot
+    service._test_owner_snapshot_reads = reads
     return service
+
+
+def _assert_inventory_scratch_reusable(directory: Path) -> None:
+    """Keep only each stable slot's permanent lock after an inventory attempt."""
+    slots = tuple(directory.iterdir())
+    assert slots
+    for slot in slots:
+        assert slot.is_dir()
+        assert slot.name.startswith("polisyos-cas-inventory-slot-")
+        entries = tuple(slot.iterdir())
+        assert len(entries) == 1
+        assert entries[0].name == ".policyos-inventory-lock"
+        assert entries[0].is_file()
 
 
 def _verified_batch_for_packet(
@@ -4203,7 +4314,17 @@ def test_crash_after_cas_write_before_head_advance_keeps_old_head_current(
                 publishability=ClaimPublishability.PUBLISHABLE,
                 readiness_level=DecisionReadiness.RESEARCH_ARTIFACT,
                 evidence_refs=[dependency],
-            )
+            ),
+            ClaimRecord(
+                claim_id="claim-cas-crash-peer",
+                run_id="run-cas-crash",
+                claim_type=ClaimType.FACTUAL,
+                text="Every sibling affected claim is restricted after interruption.",
+                support_status=ClaimSupportStatus.SUPPORTED,
+                publishability=ClaimPublishability.PUBLISHABLE,
+                readiness_level=DecisionReadiness.RESEARCH_ARTIFACT,
+                evidence_refs=[dependency],
+            ),
         ],
     )
     prepared, packet_ref, initial = _initialize_owner_from_ledger(
@@ -4218,7 +4339,8 @@ def test_crash_after_cas_write_before_head_advance_keeps_old_head_current(
         batch_seed="2",
         targets=((str(dependency.artifact_id), "stale", "crash before pointer CAS"),),
     )
-    owner = replace(owner, completed_batches=_static_completed_batches(store, (batch.evidence,)))
+    completed_batch_owner = _static_completed_batches(store, (batch.evidence,))
+    owner = replace(owner, completed_batches=completed_batch_owner)
     before_ids = {str(artifact_id) for artifact_id in store.iter_artifact_ids()}
 
     def _conflict_after_candidate_bytes(
@@ -4268,8 +4390,16 @@ def test_crash_after_cas_write_before_head_advance_keeps_old_head_current(
     assert isinstance(public, ClaimLedgerExport)
     assert public.metadata["claim_currentness"] == "not_established"
     assert public.metadata["claim_bridge_pending"] is True
-    assert public.omitted_claim_ids == ["claim-cas-crash"]
-    assert public.claims[0].omission_reason == "claim_bridge_pending"
+    assert public.omitted_claim_ids == ["claim-cas-crash", "claim-cas-crash-peer"]
+    assert {claim.claim_id for claim in public.claims if not claim.visible} == set(
+        public.omitted_claim_ids
+    )
+    assert all(claim.omission_reason == "claim_bridge_pending" for claim in public.claims)
+    assert completed_batch_owner._test_owner_snapshot_reads
+    assert all(
+        snapshot.completed == (batch.evidence,)
+        for snapshot in completed_batch_owner._test_owner_snapshot_reads
+    )
 
 
 def test_pending_batch_reconciles_new_generation_and_releases_old_freeze(
@@ -4461,7 +4591,7 @@ def test_pending_batch_reconciles_new_generation_and_releases_old_freeze(
         owner_key=prepared.owner_key, audience=ClaimExportAudience.PUBLIC
     )
     assert isinstance(unavailable, ClaimLedgerHeadResolutionNonReceipt)
-    assert list(owner_scratch.iterdir()) == []
+    _assert_inventory_scratch_reusable(owner_scratch)
     larger_owner = replace(
         owner, inventory_scratch_directory=owner_scratch, inventory_scratch_max_bytes=8_388_608
     )
@@ -4470,7 +4600,7 @@ def test_pending_batch_reconciles_new_generation_and_releases_old_freeze(
     )
     assert isinstance(resumed, ClaimLedgerExport)
     assert resumed.metadata["claim_currentness"] == "current"
-    assert list(owner_scratch.iterdir()) == []
+    _assert_inventory_scratch_reusable(owner_scratch)
 
     # Exercise the production service as a separate reader after two advances.
     # Its lookup must target the current ledger rather than the packet genesis.
@@ -4655,6 +4785,7 @@ def test_claim_current_head_reads_stock_inventory_through_registered_runtime_gua
     packet_bound_owner_case, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Resolve the live packet head through the runtime's registered stock CAS binding."""
+    import polisyos.runtime.http.resilience as resilience_module
     from polisyos.runtime.http.resilience import (
         GuardedDependencyProxy,
         build_runtime_cas_guard,
@@ -4678,21 +4809,25 @@ def test_claim_current_head_reads_stock_inventory_through_registered_runtime_gua
 
     # If the backend changes after the first provisional item, the runtime
     # cursor must refuse exhaustion and the Claim consumer must publish no head.
-    original_consume = GuardedDependencyProxy.consume_verified_inventory_cursor
+    original_consume = resilience_module._consume_guarded_verified_inventory_cursor
+    mutations: list[ArtifactRef] = []
 
     def mutate_during_consumption(proxy, request):
         first = True
+        consume_artifact_id = request.consume_artifact_id
 
         def consume_then_mutate(artifact_id):
             nonlocal first
-            request.consume_artifact_id(artifact_id)
+            consume_artifact_id(artifact_id)
             if first:
                 first = False
-                store.put_bytes(
-                    b"concurrent inventory mutation",
-                    ArtifactWriteOptions(
-                        kind="fixture.concurrent-claim-inventory", media_type="text/plain"
-                    ),
+                mutations.append(
+                    store.put_bytes(
+                        b"concurrent inventory mutation",
+                        ArtifactWriteOptions(
+                            kind="fixture.concurrent-claim-inventory", media_type="text/plain"
+                        ),
+                    )
                 )
 
         return original_consume(
@@ -4700,15 +4835,16 @@ def test_claim_current_head_reads_stock_inventory_through_registered_runtime_gua
             replace(request, consume_artifact_id=consume_then_mutate),
         )
 
-    monkeypatch.setattr(
-        GuardedDependencyProxy, "consume_verified_inventory_cursor", mutate_during_consumption
-    )
-    incomplete = guarded_owner._resolve_owner_key_for_packet(decision_packet_ref=packet_ref)
+    with monkeypatch.context() as mutation_patch:
+        mutation_patch.setattr(
+            resilience_module,
+            "_consume_guarded_verified_inventory_cursor",
+            mutate_during_consumption,
+        )
+        incomplete = guarded_owner._resolve_owner_key_for_packet(decision_packet_ref=packet_ref)
     assert isinstance(incomplete, ClaimLedgerHeadResolutionNonReceipt)
     assert incomplete.status == "rejected"
-    monkeypatch.setattr(
-        GuardedDependencyProxy, "consume_verified_inventory_cursor", original_consume
-    )
+    assert len(mutations) == 1
 
     # A merely guarded proxy is insufficient. It must be the proxy registered
     # against this exact stock FileSystemCAS and guard by runtime composition.
@@ -4717,6 +4853,55 @@ def test_claim_current_head_reads_stock_inventory_through_registered_runtime_gua
     refused = unregistered_owner._resolve_owner_key_for_packet(decision_packet_ref=packet_ref)
     assert isinstance(refused, ClaimLedgerHeadResolutionNonReceipt)
     assert refused.status == "rejected"
+
+
+def test_claim_root_rejects_same_named_local_guard_adapter(packet_bound_owner_case) -> None:
+    """A matching display name cannot qualify a local adapter as the runtime guard."""
+    from polisyos.runtime.http.resilience import guard_runtime_cas
+
+    store, owner, _prepared, _packet_ref, _initial = packet_bound_owner_case
+    guarded_store = guard_runtime_cas(store)
+
+    class ShadowProxy:
+        def __init__(self, delegate: object) -> None:
+            self._delegate = delegate
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self._delegate, name)
+
+    ShadowProxy.__name__ = "GuardedDependencyProxy"
+    ShadowProxy.__module__ = "polisyos.runtime.http.resilience"
+    shadow = ShadowProxy(guarded_store)
+    assert type(shadow).__name__ == "GuardedDependencyProxy"
+    assert type(shadow).__module__ == "polisyos.runtime.http.resilience"
+
+    with pytest.raises(ValueError, match="claim_root_independent_scope_not_established"):
+        replace(owner.independent_walk, store=shadow).enumerate_independently()
+    guarded_store.close()
+
+
+def test_guarded_claim_root_walk_can_verify_foreign_only_packet_omission(
+    tmp_path: Path,
+) -> None:
+    """The registered guard retains tenant context for omitted-view checks."""
+    from polisyos.runtime.http.resilience import guard_runtime_cas
+
+    backend = FileSystemCAS(tmp_path / "cas").with_ambient_ownership_enforcement()
+    with tenant_scope(None, tenant_id="tenant-b", cell_id="cell-b"):
+        backend.put_bytes(
+            b"{}",
+            ArtifactWriteOptions(
+                kind="scientist.decision_packet",
+                media_type="application/json",
+            ),
+        )
+    guarded = guard_runtime_cas(backend)
+    walk = FilesystemArtifactStoreClaimRootWalk(store=guarded, artifact_root=backend.root)
+    try:
+        with tenant_scope(None, tenant_id="tenant-a", cell_id="cell-a"):
+            assert walk.enumerate_independently() == ()
+    finally:
+        guarded.close()
 
 
 def test_claim_root_censuses_honor_verified_inventory_budget(
@@ -4766,7 +4951,7 @@ def test_claim_root_censuses_honor_verified_inventory_budget(
     large_owner = replace(small_owner, inventory_scratch_max_bytes=8_388_608)
     snapshot = large_owner.resolve_current_for_packet(decision_packet_ref=packet_ref)
     assert isinstance(snapshot, PacketBoundClaimLedgerSnapshot)
-    assert list(scratch.iterdir()) == []
+    _assert_inventory_scratch_reusable(scratch)
 
 
 def test_claim_pending_checkpoint_rechecks_restored_consumer_state(

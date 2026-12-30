@@ -141,6 +141,15 @@ from .protocol import (
 from .protocol import (
     RootedArtifactStore as RootedArtifactStore,
 )
+from .protocol import (
+    _register_runtime_cas_port_accessor as _register_runtime_cas_port_accessor,
+)
+from .protocol import (
+    _registered_runtime_cas_port_for as _registered_runtime_cas_port_for,
+)
+from .protocol import (
+    _RegisteredRuntimeCASPort as _RegisteredRuntimeCASPort,
+)
 from .registry import RegistryBundle
 from .registry import RegistryBundlePayload as RegistryBundlePayload
 from .segmented import (

@@ -51,14 +51,10 @@ from polisyos.scientist.methods.autotune.runtime import (
     SearchLoopRunner,
     SequenceCandidateGenerator,
 )
-from polisyos.scientist.methods.backtesting.adversarial import run_phase_d4_challenge_suites
+from polisyos.scientist.methods.backtesting.adversarial import STRATEGIC_GAMING_SUITE_ID
+from polisyos.scientist.methods.backtesting.phase_d4_source import build_phase_d4_suite_roster
 from polisyos.scientist.methods.doe.stress_report import (
-    _STRESS_OUTCOME_BASIS_ARTIFACT_KIND,
-    _STRESS_OUTCOME_BASIS_SCHEMA_NAME,
-    _STRESS_OUTCOME_BASIS_SCHEMA_VERSION,
-    _STRESS_TEST_REPORT_ARTIFACT_KIND,
-    _STRESS_TEST_REPORT_SCHEMA_NAME,
-    StressScoreComponent,
+    resolve_stress_report_artifact,
     resolve_stress_score_components,
 )
 from polisyos.scientist.methods.search.benchmark_registry import BenchmarkRegistry
@@ -919,7 +915,8 @@ def test_real_v1_and_v2_methodjob_sources_are_content_bound_before_promotion(tmp
 
 @pytest.mark.integration
 def test_real_phase_d4_source_recomputes_rotating_promotion_basis(tmp_path):
-    store = FileSystemCAS(tmp_path / "d4-cas")
+    ctx = _d4_helpers._build_ctx(tmp_path / "d4-cas", run_id="run-d4")
+    store = ctx.store
     candidate_ref = _d4_helpers._persist_policy_candidate(store, "candidate-d4")
     loop_id = "loop-d4"
     summary = {
@@ -932,98 +929,113 @@ def test_real_phase_d4_source_recomputes_rotating_promotion_basis(tmp_path):
         ],
         "closure_summary": {"mode": "exact_equilibrium", "equilibrium_count": 2},
     }
-    suite_results, warnings = run_phase_d4_challenge_suites(
-        store=store,
+    state = ExperimentState(
         run_id="run-d4",
-        loop_id=loop_id,
-        candidate_ref=candidate_ref,
-        params={},
-        artifacts_index={},
-        selection_metadata={"strategic_response": summary},
+        params={
+            **_d4_helpers._phase_d4_raw_source_params(candidate_ref),
+            "policy_loop_id": loop_id,
+        },
     )
-    assert warnings == ("phase_d4_strategic_suite_audit_only",)
-    assert suite_results
-    suite_result = suite_results[0]
-    assert suite_result.stress_test_report is not None
-
-    evaluation_ref = persist_benchmark_evaluation(
-        store,
-        suite_result.benchmark_evaluation,
-        return_selected_profile=True,
-    )
-    basis = suite_result.stress_outcome_basis.model_copy(
-        update={"benchmark_evaluation_ref": evaluation_ref}
-    )
-    basis_ref = store.put_json(
-        basis,
-        ArtifactWriteOptions(
-            kind=_STRESS_OUTCOME_BASIS_ARTIFACT_KIND,
-            media_type="application/json",
-            schema=SchemaInfo(
-                name=_STRESS_OUTCOME_BASIS_SCHEMA_NAME,
-                version=_STRESS_OUTCOME_BASIS_SCHEMA_VERSION,
-            ),
-            inputs=[
-                input_ref_from_artifact_ref(evaluation_ref, role="benchmark_evaluation"),
-                input_ref_from_artifact_ref(candidate_ref, role="candidate"),
-            ],
-        ),
-        canon_spec=CanonSpec(forbid_floats=False),
-        return_selected_profile=True,
-    )
-    component = StressScoreComponent(
-        component_id=basis.source_id,
-        score_profile="finite_binary_scenario_v1",
-        outcome_basis_ref=basis_ref,
-    )
-    resolution = resolve_stress_score_components(
-        store,
-        [component],
-        expected_candidate_ref=candidate_ref,
-    )
-    assert resolution.status == "available"
-    assert resolution.predicate_status == "recomputed"
-    stress_report = suite_result.stress_test_report.model_copy(
-        update={
-            "score_components": [component],
-            "score_profile": resolution.score_profile,
-            "score_status": resolution.status,
-            "score_reason": resolution.reason_code,
-            "score_predicate_status": resolution.predicate_status,
-            "robustness_score": resolution.robustness_score,
-            "total_scenarios_evaluated": resolution.total_scenarios_evaluated,
-            "critical_count": resolution.critical_count,
-            "high_count": resolution.high_count,
-            "medium_count": resolution.medium_count,
-        }
-    )
-    stress_report_ref = store.put_json(
-        stress_report,
-        ArtifactWriteOptions(
-            kind=_STRESS_TEST_REPORT_ARTIFACT_KIND,
-            media_type="application/json",
-            schema=SchemaInfo(name=_STRESS_TEST_REPORT_SCHEMA_NAME, version="1.1"),
-            inputs=[
-                input_ref_from_artifact_ref(candidate_ref, role="candidate"),
-                input_ref_from_artifact_ref(evaluation_ref, role="benchmark_evaluation"),
-                input_ref_from_artifact_ref(basis_ref, role="stress_outcome_basis"),
-            ],
-        ),
-        canon_spec=CanonSpec(forbid_floats=False),
-        return_selected_profile=True,
-    )
-    state = ExperimentState(run_id="run-d4", params={"policy_loop_id": loop_id})
     selection_vector = PolicyEvaluationVector(candidate_id="candidate-d4")
     selection_evaluation = build_selection_benchmark_evaluation(
         state=state,
         candidate_ref=candidate_ref,
         evaluation_vector=selection_vector,
+        metadata_extension={"strategic_response": summary},
     )
     selection_ref = persist_benchmark_evaluation(
         store,
         selection_evaluation,
         return_selected_profile=True,
     )
+    benchmark_scope = {
+        "artifact_family": "frontier_family",
+        "claim_mode": "estimation",
+        "query_type": "policy",
+        "estimator_name": "runtime",
+        "readiness_target": "deployment_ready",
+    }
+    benchmark_registry = BenchmarkRegistry(tmp_path / "search_registry" / "benchmarks")
+    rotating_refs, stress_refs, warnings = _d4_helpers._run_and_register_phase_d4_challenge_suites(
+        ctx,
+        state,
+        benchmark_registry=benchmark_registry,
+        candidate_ref=candidate_ref,
+        selection_evaluation=selection_evaluation,
+        selection_evaluation_ref=selection_ref,
+        benchmark_scope=benchmark_scope,
+        artifacts_index={},
+    )
+    assert warnings == ()
+    assert len(rotating_refs) == len(stress_refs) == 2
+    stress_reports = [(ref, _d4_helpers.load_stress_test_report(store, ref)) for ref in stress_refs]
+    stress_report_ref, stress_report = next(
+        (ref, report)
+        for ref, report in stress_reports
+        if report.metadata.get("challenge_suite_id") == STRATEGIC_GAMING_SUITE_ID
+    )
+    assert stress_report.score_components
+    component = stress_report.score_components[0]
+    basis_ref = component.outcome_basis_ref
+    basis = _d4_helpers.StressOutcomeBasis.model_validate(
+        _d4_helpers.load_core_json_artifact(store, basis_ref)
+    )
+    evaluation_ref = basis.benchmark_evaluation_ref
+    assert evaluation_ref is not None
+    selected_roster = build_phase_d4_suite_roster(
+        store,
+        rotating_evaluation_refs=(evaluation_ref,),
+        expected_candidate_ref=candidate_ref,
+        expected_selection_evaluation_ref=selection_ref,
+        expected_run_id="run-d4",
+        expected_loop_id=loop_id,
+    )
+    unbound_basis_resolution = resolve_stress_score_components(
+        store,
+        [component],
+        expected_candidate_ref=candidate_ref,
+        expected_run_id="run-d4",
+        expected_selection_evaluation_ref=selection_ref,
+    )
+    assert unbound_basis_resolution.status == "unbound"
+    assert unbound_basis_resolution.reason_code == "phase_d4_selected_roster_missing"
+
+    missing_profile_component = component.model_copy(
+        update={"outcome_basis_ref": basis_ref.model_copy(update={"manifest_profile_sha256": None})}
+    )
+    unbound_profile_resolution = resolve_stress_score_components(
+        store,
+        [missing_profile_component],
+        expected_candidate_ref=candidate_ref,
+        expected_run_id="run-d4",
+        expected_selection_evaluation_ref=selection_ref,
+        expected_phase_d4_roster=selected_roster,
+    )
+    assert unbound_profile_resolution.status == "unbound"
+    assert unbound_profile_resolution.reason_code == "outcome_basis_profile_missing"
+
+    resolution = resolve_stress_score_components(
+        store,
+        [component],
+        expected_candidate_ref=candidate_ref,
+        expected_run_id="run-d4",
+        expected_selection_evaluation_ref=selection_ref,
+        expected_phase_d4_roster=selected_roster,
+    )
+    assert resolution.status == "available", resolution.reason_code
+    assert resolution.predicate_status == "recomputed"
+    assert resolution.reason_code == "source_bound_occurrences_recomputed"
+    _, unbound_d4_resolution = resolve_stress_report_artifact(
+        store,
+        stress_report_ref,
+        expected_candidate_ref=candidate_ref,
+        expected_run_id="run-d4",
+        expected_selection_evaluation_ref=selection_ref,
+        require_phase_d4_roster=True,
+    )
+    assert unbound_d4_resolution.status == "unbound"
+    assert unbound_d4_resolution.reason_code == "phase_d4_selected_roster_not_established"
+    assert unbound_d4_resolution.case_truth_required is True
 
     def _bundle_with_rotation(ref: ArtifactRef) -> PromotionEvidenceBundle:
         return PromotionEvidenceBundle(
@@ -1054,17 +1066,21 @@ def test_real_phase_d4_source_recomputes_rotating_promotion_basis(tmp_path):
         source_basis_by_role=source_basis,
     )
 
-    registry = BenchmarkRegistry(tmp_path / "search_registry" / "benchmarks")
+    registry = BenchmarkRegistry(tmp_path / "counterfeit_registry" / "benchmarks")
+    selected_manifest = store.get_manifest(evaluation_ref)
     counterfeit_profile_ref = persist_benchmark_evaluation(
         store,
-        suite_result.benchmark_evaluation,
-        inputs=[InputRef(artifact_id=candidate_ref.artifact_id, role="counterfeit_edge")],
+        load_model_artifact(store, evaluation_ref, BenchmarkEvaluation),
+        inputs=[
+            *selected_manifest.inputs,
+            InputRef(artifact_id=candidate_ref.artifact_id, role="counterfeit_edge"),
+        ],
         return_selected_profile=True,
     )
     assert counterfeit_profile_ref.artifact_id == evaluation_ref.artifact_id
     assert counterfeit_profile_ref.manifest_profile_sha256 != evaluation_ref.manifest_profile_sha256
     registry.record_evaluation(
-        suite_result.benchmark_evaluation,
+        load_model_artifact(store, evaluation_ref, BenchmarkEvaluation),
         counterfeit_profile_ref,
         run_id="run-d4",
         rotation_group="phase_d4_v1",
@@ -1075,7 +1091,7 @@ def test_real_phase_d4_source_recomputes_rotating_promotion_basis(tmp_path):
         run_id="run-d4",
         loop_id=loop_id,
     ) == [counterfeit_profile_ref]
-    with pytest.raises(ValueError, match="differ from recomputed D4 sources"):
+    with pytest.raises(ValueError, match="rotating challenge cases were not source-replayed"):
         _bundle_with_rotation(counterfeit_profile_ref).assert_runtime_compatible(
             run_id="run-d4",
             store=store,
@@ -1083,10 +1099,11 @@ def test_real_phase_d4_source_recomputes_rotating_promotion_basis(tmp_path):
             source_basis_by_role=source_basis,
         )
 
-    altered_evaluation = suite_result.benchmark_evaluation.model_copy(
+    selected_evaluation = load_model_artifact(store, evaluation_ref, BenchmarkEvaluation)
+    altered_evaluation = selected_evaluation.model_copy(
         update={
             "selection_metrics": {
-                **suite_result.benchmark_evaluation.selection_metrics,
+                **selected_evaluation.selection_metrics,
                 "challenge_pass_rate": 0.5,
             }
         }
@@ -1094,6 +1111,7 @@ def test_real_phase_d4_source_recomputes_rotating_promotion_basis(tmp_path):
     altered_ref = persist_benchmark_evaluation(
         store,
         altered_evaluation,
+        inputs=selected_manifest.inputs,
         return_selected_profile=True,
     )
     registry.record_evaluation(
@@ -1103,7 +1121,7 @@ def test_real_phase_d4_source_recomputes_rotating_promotion_basis(tmp_path):
         rotation_group="phase_d4_v1",
         produced_by_run_id="run-d4",
     )
-    with pytest.raises(ValueError, match="differ from recomputed D4 sources"):
+    with pytest.raises(ValueError, match="rotating challenge cases were not source-replayed"):
         _bundle_with_rotation(altered_ref).assert_runtime_compatible(
             run_id="run-d4",
             store=store,

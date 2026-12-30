@@ -21,6 +21,11 @@ from polisyos.core.contracts.decision_validity import (
     EpochValidityPendingBatch,
 )
 from polisyos.core.resources import WorkResourceProfile
+from polisyos.runtime.http.resilience import (
+    GuardedDependencyProxy,
+    build_runtime_cas_guard,
+    guard_runtime_cas,
+)
 from polisyos.scientist.validation._epoch_index_scan import (
     EpochIndexOwnerToken,
     EpochIndexRecordBytes,
@@ -60,6 +65,57 @@ def _fixture(tmp_path: Path) -> tuple[Path, FileSystemCAS, Path]:
         PutOptions(kind="test.epoch-index", media_type="text/plain"),
     )
     return root, store, scratch
+
+
+def test_decision_validity_uses_only_the_registered_receiver_bound_cas_port(
+    tmp_path: Path,
+) -> None:
+    _root, backend, scratch = _fixture(tmp_path)
+    profile = _profile(tmp_path)
+    registered = guard_runtime_cas(backend)
+    unregistered = GuardedDependencyProxy(target=backend, guard=build_runtime_cas_guard())
+
+    class ShadowProxy:
+        def __init__(self, delegate: object) -> None:
+            self._delegate = delegate
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self._delegate, name)
+
+    ShadowProxy.__name__ = "GuardedDependencyProxy"
+    ShadowProxy.__module__ = "polisyos.runtime.http.resilience"
+    shadow = ShadowProxy(registered)
+    assert type(shadow).__name__ == "GuardedDependencyProxy"
+    assert type(shadow).__module__ == "polisyos.runtime.http.resilience"
+
+    def service(store: object) -> DecisionValidityService:
+        return DecisionValidityService(
+            store,  # type: ignore[arg-type]
+            epoch_index_resource_profile=profile,
+            epoch_index_scratch_directory=scratch,
+        )
+
+    try:
+        with service(registered).hold_completed_epoch_snapshot() as snapshot:
+            assert snapshot.completed == ()
+            assert snapshot.pending == ()
+
+        with pytest.raises(
+            ValueError,
+            match="decision_validity_epoch_index_owner_not_established",
+        ):
+            with service(unregistered).hold_completed_epoch_snapshot():
+                pytest.fail("unregistered CAS guard must not scan the owner index")
+
+        with pytest.raises(
+            ValueError,
+            match="decision_validity_epoch_index_owner_not_established",
+        ):
+            with service(shadow).hold_completed_epoch_snapshot():
+                pytest.fail("same-named local adapter must not scan the owner index")
+    finally:
+        registered.close()
+        unregistered.close()
 
 
 def _assert_scratch_slots_reclaimed(scratch: Path) -> None:

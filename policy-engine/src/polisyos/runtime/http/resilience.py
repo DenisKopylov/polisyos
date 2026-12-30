@@ -38,6 +38,7 @@ if TYPE_CHECKING:
         ArtifactManifest,
         ArtifactRef,
         ArtifactStore,
+        CASManifestInventorySnapshot,
         Ed25519Verifier,
         SchemaInfo,
         SignatureVerificationResult,
@@ -51,6 +52,7 @@ from polisyos.core.artifacts import (
     ArtifactUnavailableError,
     FileSystemCAS,
     InventoryResourceProfile,
+    _register_runtime_cas_port_accessor,
 )
 from polisyos.fabric.connectors.resilience.circuit_breaker import (
     CircuitAttemptLease,
@@ -70,6 +72,11 @@ _STOCK_ARTIFACT_PROFILE_CENSUS = FileSystemCAS.apply_if_unprotected_artifact
 _STOCK_ARTIFACT_PROFILE_CENSUS_WITH_DECLARED_DESTINATION = (
     FileSystemCAS._apply_if_unprotected_artifact_with_declared_destination
 )
+_STOCK_MANIFEST_INVENTORY_SNAPSHOT = FileSystemCAS.manifest_inventory_snapshot
+_STOCK_OWNERSHIP_SCOPE_EVIDENCE = FileSystemCAS.ownership_scope_evidence
+_STOCK_OWNERSHIP_EVIDENCE = FileSystemCAS.ownership_evidence
+_STOCK_HAS_SCOPED_READ_OWNER = FileSystemCAS.has_scoped_read_owner
+_STOCK_MANIFEST_OWNED_ONLY_OUTSIDE_SCOPE = FileSystemCAS.manifest_owned_only_outside_scope
 _STOCK_VERIFIED_INVENTORY_CURSOR = FileSystemCAS._iter_verified_artifact_ids
 _CAS_OPERATION_METHOD_LABELS = {
     "get_bytes": "cas_get_bytes",
@@ -844,6 +851,133 @@ class GuardedDependencyProxy:
         """Consume a bounded stock inventory through this registered CAS guard."""
         return _consume_guarded_verified_inventory_cursor(self, request)
 
+    def manifest_inventory_snapshot(self, *, kind: str) -> CASManifestInventorySnapshot:
+        """Read a stock filesystem manifest inventory through this registered CAS guard."""
+        try:
+            binding = _require_runtime_filesystem_guard(self)
+        except ValueError as exc:
+            raise ArtifactUnavailableError("artifact_unavailable") from exc
+        if (
+            type(binding.backend) is not FileSystemCAS
+            or FileSystemCAS.manifest_inventory_snapshot is not _STOCK_MANIFEST_INVENTORY_SNAPSHOT
+            or "manifest_inventory_snapshot" in vars(binding.backend)
+        ):
+            raise ArtifactUnavailableError("artifact_unavailable")
+        return _run_blocking_snapshot(
+            binding.guard,
+            binding.snapshot,
+            _STOCK_MANIFEST_INVENTORY_SNAPSHOT,
+            binding.backend,
+            kind=kind,
+        )
+
+    def ownership_evidence(
+        self,
+        *,
+        tenant_id: str | None = None,
+        cell_id: str | None = None,
+    ) -> dict[str, object]:
+        """Read stock ownership evidence through this registered runtime guard."""
+        try:
+            binding = _require_runtime_filesystem_guard(self)
+        except ValueError as exc:
+            raise ArtifactUnavailableError("artifact_unavailable") from exc
+        if (
+            type(binding.backend) is not FileSystemCAS
+            or FileSystemCAS.ownership_evidence is not _STOCK_OWNERSHIP_EVIDENCE
+            or "ownership_evidence" in vars(binding.backend)
+        ):
+            raise ArtifactUnavailableError("artifact_unavailable")
+        return _run_blocking_snapshot(
+            binding.guard,
+            binding.snapshot,
+            _STOCK_OWNERSHIP_EVIDENCE,
+            binding.backend,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+        )
+
+    def has_scoped_read_owner(self, *, tenant_id: str, cell_id: str | None) -> bool:
+        """Check stock read ownership through this registered runtime guard."""
+        try:
+            binding = _require_runtime_filesystem_guard(self)
+        except ValueError as exc:
+            raise ArtifactUnavailableError("artifact_unavailable") from exc
+        if (
+            type(binding.backend) is not FileSystemCAS
+            or FileSystemCAS.has_scoped_read_owner is not _STOCK_HAS_SCOPED_READ_OWNER
+            or "has_scoped_read_owner" in vars(binding.backend)
+        ):
+            raise ArtifactUnavailableError("artifact_unavailable")
+        return _run_blocking_snapshot(
+            binding.guard,
+            binding.snapshot,
+            _STOCK_HAS_SCOPED_READ_OWNER,
+            binding.backend,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+        )
+
+    def manifest_owned_only_outside_scope(
+        self,
+        artifact_id: ArtifactID,
+        *,
+        manifest_profile_sha256: str | None,
+    ) -> bool:
+        """Check foreign-only ownership through this registered runtime guard."""
+        try:
+            binding = _require_runtime_filesystem_guard(self)
+        except ValueError as exc:
+            raise ArtifactUnavailableError("artifact_unavailable") from exc
+        if (
+            type(binding.backend) is not FileSystemCAS
+            or FileSystemCAS.manifest_owned_only_outside_scope
+            is not _STOCK_MANIFEST_OWNED_ONLY_OUTSIDE_SCOPE
+            or "manifest_owned_only_outside_scope" in vars(binding.backend)
+        ):
+            raise ArtifactUnavailableError("artifact_unavailable")
+        return _run_blocking_snapshot(
+            binding.guard,
+            binding.snapshot,
+            _STOCK_MANIFEST_OWNED_ONLY_OUTSIDE_SCOPE,
+            binding.backend,
+            artifact_id,
+            manifest_profile_sha256=manifest_profile_sha256,
+        )
+
+    def _registered_cas_port(self) -> None:
+        """Validate this receiver through the existing runtime guard registry."""
+        try:
+            _require_runtime_filesystem_guard(self)
+        except ValueError as exc:
+            raise ArtifactUnavailableError("artifact_unavailable") from exc
+
+    def ownership_scope_evidence(
+        self,
+        *,
+        tenant_id: str | None = None,
+        cell_id: str | None = None,
+    ) -> dict[str, object]:
+        """Read stock CAS ownership scope only from this registered runtime CAS guard."""
+        try:
+            binding = _require_runtime_filesystem_guard(self)
+        except ValueError as exc:
+            raise ArtifactUnavailableError("artifact_unavailable") from exc
+        if (
+            type(binding.backend) is not FileSystemCAS
+            or FileSystemCAS.ownership_scope_evidence is not _STOCK_OWNERSHIP_SCOPE_EVIDENCE
+            or "ownership_scope_evidence" in vars(binding.backend)
+        ):
+            raise ArtifactUnavailableError("artifact_unavailable")
+        return _run_blocking_snapshot(
+            binding.guard,
+            binding.snapshot,
+            _STOCK_OWNERSHIP_SCOPE_EVIDENCE,
+            binding.backend,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+        )
+
     def scan_epoch_owner_index(self, request: object) -> object:
         """Run a provisional epoch-index scan through this registered CAS guard."""
         return _scan_guarded_epoch_owner_index(self, request)
@@ -981,6 +1115,21 @@ class GuardedDependencyProxy:
                 target_close()
         finally:
             self._guard.close()
+
+
+_register_runtime_cas_port_accessor(
+    GuardedDependencyProxy,
+    accessor_name="_registered_cas_port",
+    operation_names=(
+        "consume_verified_inventory_cursor",
+        "manifest_inventory_snapshot",
+        "ownership_scope_evidence",
+        "ownership_evidence",
+        "has_scoped_read_owner",
+        "manifest_owned_only_outside_scope",
+        "scan_epoch_owner_index",
+    ),
+)
 
 
 @dataclass(frozen=True)

@@ -4,7 +4,22 @@ from __future__ import annotations
 
 import ast
 
+from tools.lib.imports import is_type_checking_test
+
 from . import RuleContext, RuleDefinition, RuleFix, RuleViolation, register_rule
+
+
+def _inside_type_checking_body(node: ast.AST) -> bool:
+    """Return whether an import is nested in a statically type-only branch."""
+    child = node
+    parent = getattr(child, "_parent", None)
+    while parent is not None:
+        if isinstance(parent, ast.If) and is_type_checking_test(parent.test):
+            if any(statement is child for statement in parent.body):
+                return True
+        child = parent
+        parent = getattr(parent, "_parent", None)
+    return False
 
 
 def _check_banned_imports(context: RuleContext) -> list[RuleViolation]:
@@ -12,6 +27,8 @@ def _check_banned_imports(context: RuleContext) -> list[RuleViolation]:
     violations: list[RuleViolation] = []
     for node in ast.walk(context.tree):
         if isinstance(node, ast.Import):
+            if _inside_type_checking_body(node):
+                continue
             for alias in node.names:
                 root = alias.name.split(".")[0]
                 if root in banned_roots:
@@ -24,6 +41,8 @@ def _check_banned_imports(context: RuleContext) -> list[RuleViolation]:
                         )
                     )
         elif isinstance(node, ast.ImportFrom):
+            if _inside_type_checking_body(node):
+                continue
             if not node.module:
                 continue
             root = node.module.split(".")[0]

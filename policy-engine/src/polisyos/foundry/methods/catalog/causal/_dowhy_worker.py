@@ -456,7 +456,7 @@ def run_worker(
         seed: The enclosing method job's deterministic seed.
 
     Returns:
-        Validated candidate response, including parent-observed code/lock identity.
+        Validated candidate response with parent-observed code, lock and interpreter identity.
     """
     request = _bound_request(operation=operation, state=state, payload=payload, seed=seed)
     raw = _json_bytes(request)
@@ -484,6 +484,9 @@ def run_worker(
     try:
         executable_selection = _worker_process.select_worker_executable(_EXECUTABLE_PROFILE)
         executable = _worker_process.worker_executable_launch_path(executable_selection)
+        executable_identity = _worker_process.worker_executable_identity(
+            executable_selection
+        ).to_json()
     except _worker_process.WorkerInterpreterUnavailableError as exc:
         raise WorkerUnavailableError("configured DoWhy executable profile is unavailable") from exc
     directory = _worker_directory()
@@ -530,6 +533,16 @@ def run_worker(
         raise WorkerUnavailableError(
             f"DoWhy worker rejected/failed request: {result.stderr.decode()[-4000:]}"
         )
+    try:
+        current_selection = _worker_process.select_worker_executable(_EXECUTABLE_PROFILE)
+        current_identity = _worker_process.worker_executable_identity(current_selection).to_json()
+    except _worker_process.WorkerInterpreterUnavailableError as exc:
+        raise WorkerBindingError("selected DoWhy interpreter changed during invocation") from exc
+    if (
+        current_selection.to_json() != executable_selection.to_json()
+        or current_identity != executable_identity
+    ):
+        raise WorkerBindingError("selected DoWhy interpreter changed during invocation")
     stdout = result.stdout
     try:
         response = json.loads(
@@ -567,6 +580,7 @@ def run_worker(
             "worker_code_sha256": code_hash,
             "worker_lock_sha256": hashlib.sha256(lock_bytes).hexdigest(),
             "interpreter": str(executable),
+            "executable_identity": executable_identity,
             "timeout_s": _TIMEOUT_S,
             "max_message_bytes": _MAX_BYTES,
             "resource_preflight": preflight.to_json(),
@@ -615,9 +629,23 @@ def _validate_persisted_binding(
     if type(available_bytes) is not int or not isinstance(memory_source, str):
         raise WorkerBindingError("persisted worker memory observation is malformed")
     executable_receipt = resource_receipt.get("executable_profile")
-    if not isinstance(executable_receipt, Mapping) or observed.get(
-        "interpreter"
-    ) != executable_receipt.get("resolved_path"):
+    if not isinstance(executable_receipt, Mapping):
+        raise WorkerBindingError("persisted worker executable selection is inconsistent")
+    try:
+        current_executable = _worker_process.select_worker_executable(_EXECUTABLE_PROFILE)
+        _worker_process.worker_executable_launch_path(current_executable)
+        executable_identity = _worker_process.worker_executable_identity(
+            current_executable
+        ).to_json()
+    except _worker_process.WorkerInterpreterUnavailableError as exc:
+        raise WorkerBindingError(
+            "persisted worker executable selection is no longer available"
+        ) from exc
+    if (
+        dict(executable_receipt) != current_executable.to_json()
+        or observed.get("interpreter") != current_executable.configured_path
+        or observed.get("executable_identity") != executable_identity
+    ):
         raise WorkerBindingError("persisted worker executable selection is inconsistent")
     raw = _json_bytes(request)
     response_bytes, peak_bytes, rows, columns = _resource_estimates(request, len(raw))

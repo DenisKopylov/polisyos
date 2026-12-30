@@ -83,6 +83,7 @@ ZONE_MAP: dict[str, str] = {
     "methods/observability.py": "infra",
     "methods/compat_matrix.py": "infra",
     "methods/composer.py": "infra",
+    "methods/catalog/econometrics/_ruptures_worker.py": "infra",
     "methods/deprecation.py": "infra",
     "methods/backends/checkpointing.py": "infra",
     "methods/backends/ray_runner.py": "infra",

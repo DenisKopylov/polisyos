@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import json
 import subprocess
 import textwrap
@@ -625,6 +626,118 @@ def test_lint_foundry_reports_unfixed_banned_import(tmp_path: Path) -> None:
     assert exit_code == 1
     assert payload["status"] == "failed"
     assert payload["messages"][0]["rule_id"] == "foundry.banned-import-root"
+
+
+def test_foundry_and_import_scanners_distinguish_type_imports_from_io(tmp_path: Path) -> None:
+    repo_root = tmp_path
+    source_root = repo_root / "src"
+    composer = source_root / "polisyos" / "foundry" / "methods" / "components" / "composer.py"
+    composer.parent.mkdir(parents=True)
+    source = (
+        "from typing import TYPE_CHECKING\n"
+        "if TYPE_CHECKING:\n"
+        "    from pathlib import Path\n"
+        "\n"
+        "def annotate(path: Path) -> str:\n"
+        "    return str(path)\n"
+    )
+    composer.write_text(source, encoding="utf-8")
+    output = repo_root / "foundry.json"
+
+    def run_foundry() -> tuple[int, dict[str, object]]:
+        exit_code = lint_foundry.main(
+            [
+                "--repo-root",
+                str(repo_root),
+                "--output-format",
+                "json",
+                "--output",
+                str(output),
+            ]
+        )
+        return exit_code, json.loads(output.read_text(encoding="utf-8"))
+
+    def import_rows() -> list[lint_imports.ImportRef]:
+        collector = lint_imports.ImportCollector(
+            composer,
+            "polisyos.foundry.methods.components.composer",
+            False,
+            "polisyos",
+        )
+        collector.visit(ast.parse(composer.read_text(encoding="utf-8")))
+        return collector.imports
+
+    foundry_exit, foundry_payload = run_foundry()
+    typed_path = next(row for row in import_rows() if row.target_module == "pathlib")
+    assert foundry_exit == 0
+    assert foundry_payload["status"] == "ok"
+    assert typed_path.in_type_checking is True
+
+    composer.write_text(
+        source
+        + "\ndef read_runtime(path: str) -> str:\n"
+        + "    with open(path, encoding='utf-8') as stream:\n"
+        + "        return stream.read()\n",
+        encoding="utf-8",
+    )
+    io_exit, io_payload = run_foundry()
+    io_path = next(row for row in import_rows() if row.target_module == "pathlib")
+    assert io_exit == 1
+    assert any(
+        message["rule_id"] == "foundry.banned-builtin-call" for message in io_payload["messages"]
+    )
+    assert io_path.in_type_checking is True
+
+    composer.write_text(
+        source.replace("if TYPE_CHECKING:\n    from pathlib import Path", "import pathlib"),
+        encoding="utf-8",
+    )
+    runtime_exit, runtime_payload = run_foundry()
+    runtime_path = next(row for row in import_rows() if row.target_module == "pathlib")
+    assert runtime_exit == 1
+    assert any(
+        message["rule_id"] == "foundry.banned-import-root"
+        for message in runtime_payload["messages"]
+    )
+    assert runtime_path.in_type_checking is False
+
+
+def test_canonical_path_annotations_are_type_only_to_both_import_scanners() -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    source_root = repo_root / "src"
+    foundry_root = source_root / "polisyos" / "foundry"
+    modules = (
+        (
+            foundry_root / "methods" / "backends" / "chain_executor.py",
+            "polisyos.foundry.methods.backends.chain_executor",
+        ),
+        (
+            foundry_root / "methods" / "backends" / "async_chain_executor.py",
+            "polisyos.foundry.methods.backends.async_chain_executor",
+        ),
+        (
+            foundry_root / "methods" / "components" / "composer.py",
+            "polisyos.foundry.methods.components.composer",
+        ),
+    )
+
+    for path, module_name in modules:
+        context = lint_foundry._build_context(
+            path,
+            repo_root=repo_root,
+            policy=lint_foundry._policy_for_file(path, foundry_root),
+        )
+        findings = lint_foundry._run_rules(context)
+        collector = lint_imports.ImportCollector(path, module_name, False, "polisyos")
+        collector.visit(ast.parse(path.read_text(encoding="utf-8")))
+        type_path_imports = [
+            row
+            for row in collector.imports
+            if row.target_module == "pathlib" and row.in_type_checking
+        ]
+
+        assert not any(row.rule_id == "foundry.banned-import-root" for row in findings), str(path)
+        assert len(type_path_imports) == 1, str(path)
 
 
 def test_gen_schema_changed_only_still_materializes_snapshots_without_source_changes(

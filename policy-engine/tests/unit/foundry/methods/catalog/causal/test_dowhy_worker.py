@@ -111,10 +111,20 @@ def test_actual_dowhy_adapter_reserves_memory_and_persists_verified_receipt(tmp_
 
     data = dgp(n=12)
     store, source = admit(tmp_path / "cas", data)
-    executable = tmp_path / "worker-python"
+    environment_root = tmp_path / "worker-environment"
+    executable_bin = environment_root / "bin"
+    executable_bin.mkdir(parents=True)
+    environment_metadata = environment_root / "pyvenv.cfg"
+    environment_metadata.write_text(
+        "home = /opt/python312\ninclude-system-site-packages = false\nversion = 3.12.14\n",
+        encoding="utf-8",
+    )
+    executable = environment_root / "worker-python-target"
     executable.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     executable.chmod(0o700)
-    monkeypatch.setenv("POLISYOS_DOWHY_WORKER_PYTHON", str(executable))
+    executable_link = executable_bin / "python"
+    executable_link.symlink_to(executable)
+    monkeypatch.setenv("POLISYOS_DOWHY_WORKER_PYTHON", str(executable_link))
     leases = tmp_path / "leases"
     monkeypatch.setenv("POLISYOS_RESOURCE_RESERVATION_DIR", str(leases))
     payload = {
@@ -193,22 +203,97 @@ def test_actual_dowhy_adapter_reserves_memory_and_persists_verified_receipt(tmp_
 
         monkeypatch.setattr(bridge._worker_process, "run_bounded_process", fake_process)
         result = bridge.run_worker(operation="linear_ate", state=data, payload=payload, seed=9)
+        original_interpreter = executable.read_bytes()
+
+        def replace_during_invocation(argv, **kwargs):
+            response = fake_process(argv, **kwargs)
+            executable.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            executable.chmod(0o700)
+            return response
+
+        monkeypatch.setattr(
+            bridge._worker_process, "run_bounded_process", replace_during_invocation
+        )
+        with pytest.raises(bridge.WorkerBindingError, match="changed during invocation"):
+            bridge.run_worker(operation="linear_ate", state=data, payload=payload, seed=9)
+        executable.write_bytes(original_interpreter)
+        executable.chmod(0o700)
 
     receipt = result["parent_observed"]["resource_preflight"]
     assert receipt["admission_scope"] == "cross_process_memory_lease"
     assert receipt["memory_reservation"]["reserved_bytes"] == peak_bytes
     assert receipt["executable_profile"]["profile_id"] == bridge.PROFILE_ID
-    assert receipt["executable_profile"]["configured_path"] == str(executable)
+    assert receipt["executable_profile"]["configured_path"] == str(executable_link)
+    assert receipt["executable_profile"]["resolved_path"] == str(executable)
+    assert result["parent_observed"]["interpreter"] == str(executable_link)
+    executable_identity = result["parent_observed"]["executable_identity"]
+    assert executable_identity["configured_path"] == str(executable_link)
+    assert (
+        executable_identity["executable_sha256"]
+        == hashlib.sha256(executable.read_bytes()).hexdigest()
+    )
+    assert executable_identity["virtual_environment_root"] == str(environment_root)
+    assert (
+        executable_identity["pyvenv_cfg_sha256"]
+        == hashlib.sha256(environment_metadata.read_bytes()).hexdigest()
+    )
     assert not list(leases.glob("*.lease"))
 
     bridge.validate_persisted_worker_response(
         response=result, state=data, store=store, source_ref=source
     )
+    alternate_environment = tmp_path / "alternate-worker-environment"
+    alternate_bin = alternate_environment / "bin"
+    alternate_bin.mkdir(parents=True)
+    (alternate_environment / "pyvenv.cfg").write_text(
+        "home = /opt/python312\ninclude-system-site-packages = false\nversion = 3.12.14\n",
+        encoding="utf-8",
+    )
+    alternate_executable = alternate_bin / "python"
+    alternate_executable.symlink_to(executable)
+    monkeypatch.setenv("POLISYOS_DOWHY_WORKER_PYTHON", str(alternate_executable))
+    with pytest.raises(bridge.WorkerBindingError, match="executable selection"):
+        bridge.validate_persisted_worker_response(
+            response=result, state=data, store=store, source_ref=source
+        )
+
+    monkeypatch.setenv("POLISYOS_DOWHY_WORKER_PYTHON", str(executable_link))
     changed = copy.deepcopy(result)
     changed["parent_observed"]["interpreter"] = str(tmp_path / "different-python")
     with pytest.raises(bridge.WorkerBindingError, match="executable selection"):
         bridge.validate_persisted_worker_response(
             response=changed, state=data, store=store, source_ref=source
+        )
+
+    original_executable = executable.read_bytes()
+    executable.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    executable.chmod(0o700)
+    with pytest.raises(bridge.WorkerBindingError, match="executable selection"):
+        bridge.validate_persisted_worker_response(
+            response=result, state=data, store=store, source_ref=source
+        )
+    executable.write_bytes(original_executable)
+    executable.chmod(0o700)
+
+    original_environment_metadata = environment_metadata.read_bytes()
+    environment_metadata.write_text(
+        "home = /opt/python312\ninclude-system-site-packages = true\nversion = 3.12.14\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(bridge.WorkerBindingError, match="executable selection"):
+        bridge.validate_persisted_worker_response(
+            response=result, state=data, store=store, source_ref=source
+        )
+    environment_metadata.write_bytes(original_environment_metadata)
+
+    replacement = tmp_path / "replacement-python"
+    replacement.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    replacement.chmod(0o700)
+    executable_link.unlink()
+    executable_link.symlink_to(replacement)
+    with pytest.raises(bridge.WorkerBindingError, match="executable selection"):
+        bridge.validate_persisted_worker_response(
+            response=result, state=data, store=store, source_ref=source
         )
 
 
@@ -421,6 +506,7 @@ def test_real_persisted_binding_missing_and_malformed_fields_are_typed_refusals(
             "worker_lock_sha256",
             "worker_code_sha256",
             "interpreter",
+            "executable_identity",
             "request_binding",
             "resource_preflight",
         }
@@ -507,6 +593,7 @@ def instrument_actual_worker(monkeypatch, mutation):
     """Instrument the actual installed backend in a test child; never a fallback."""
     original = subprocess.Popen
     script = str(bridge._worker_directory() / "worker.py")
+    matched = []
     prefix = """
 import runpy,sys
 from dowhy import CausalModel
@@ -521,18 +608,61 @@ def controlled(self,*args,**kwargs):
     )
 
     def launch(args, **kwargs):
-        interpreter = str(Path(os.environ["POLISYOS_DOWHY_WORKER_PYTHON"]).resolve(strict=True))
+        interpreter = os.environ["POLISYOS_DOWHY_WORKER_PYTHON"]
         if args == [interpreter, "-I", script]:
+            matched.append(True)
             args = [args[0], "-I", "-c", program, script]
         return original(args, **kwargs)
 
     monkeypatch.setattr(subprocess, "Popen", launch)
+    return matched
+
+
+def test_actual_worker_interval_instrumentation_matches_the_configured_symlink(
+    tmp_path, monkeypatch
+):
+    profile = tmp_path / "worker-profile"
+    profile.mkdir()
+    script = profile / "worker.py"
+    script.write_text("pass\n", encoding="utf-8")
+    monkeypatch.setattr(bridge, "_worker_directory", lambda: profile)
+
+    environment = tmp_path / "worker-environment"
+    binary_dir = environment / "bin"
+    binary_dir.mkdir(parents=True)
+    target = environment / "python312"
+    target.write_bytes(b"python interpreter test bytes")
+    target.chmod(0o700)
+    configured = binary_dir / "python"
+    configured.symlink_to(target)
+    monkeypatch.setenv("POLISYOS_DOWHY_WORKER_PYTHON", str(configured))
+
+    launches: list[list[str]] = []
+
+    def record_launch(args, **_kwargs):
+        launches.append(args)
+        return object()
+
+    monkeypatch.setattr(subprocess, "Popen", record_launch)
+    mutation = "    actual.get_confidence_intervals=lambda **kwargs:None"
+    matched = instrument_actual_worker(monkeypatch, mutation)
+    subprocess.Popen([str(configured), "-I", str(script)])
+
+    assert matched == [True]
+    assert launches[0][:3] == [str(configured), "-I", "-c"]
+    assert mutation in launches[0][3]
+    assert launches[0][4] == str(script)
+
+    matched.clear()
+    subprocess.Popen([str(target.resolve(strict=True)), "-I", str(script)])
+    assert matched == []
+    assert launches[1] == [str(target.resolve(strict=True)), "-I", str(script)]
 
 
 def test_real_estimate_point_only_survives_parent_cas_and_reader(
     tmp_path, selected_worker, monkeypatch
 ):
-    instrument_actual_worker(
+    instrumentation = instrument_actual_worker(
         monkeypatch,
         "    actual.get_confidence_intervals=lambda **kwargs:None\n    actual.get_standard_error=lambda:None",
     )
@@ -546,6 +676,7 @@ def test_real_estimate_point_only_survives_parent_cas_and_reader(
     )
     with bridge.worker_execution_context(store=store, source_ref=source):
         result = run_job(spec, cas_root=tmp_path, method_state=data)
+    assert instrumentation, "selected worker was not intercepted for the test mutation"
     assert not result.issues
     reopened = FileSystemCAS(tmp_path)
     persisted = from_canonical_bytes(reopened.get_bytes(result.method_result_ref))
@@ -574,13 +705,14 @@ def test_real_estimate_point_only_survives_parent_cas_and_reader(
 def test_actual_estimator_malformed_ci_refused_in_parent(
     tmp_path, selected_worker, monkeypatch, malformed
 ):
-    instrument_actual_worker(
+    instrumentation = instrument_actual_worker(
         monkeypatch, f"    actual.get_confidence_intervals=lambda **kwargs:{malformed}"
     )
     data = dgp(n=100)
     store, source = admit(tmp_path, data)
     with bridge.worker_execution_context(store=store, source_ref=source):
         report = DoWhyIdentifyEstimate.pure_step(data, {})["report"]
+    assert instrumentation, "selected worker was not intercepted for the malformed interval"
     assert report.status is EstimationStatus.NUMERICAL_FAILURE
     assert report.point_estimate is None and report.confidence_interval is None
     assert report.confidence_level is None

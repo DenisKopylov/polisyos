@@ -59,6 +59,7 @@ def foundry_root(tmp_path: Path) -> Path:
         "methods/catalog/causal/ci_backends.py",
         "methods/catalog/causal/transport/ot.py",
         "methods/catalog/econometrics/iv.py",
+        "methods/catalog/econometrics/_ruptures_worker.py",
         "methods/catalog/optimization/linprog.py",
         "methods/catalog/survey/weighting.py",
         "methods/backends/dispatch.py",
@@ -207,6 +208,13 @@ def test_no_jax_zone_for_causal(foundry_root: Path) -> None:
             foundry_root / "methods" / "catalog" / "econometrics" / "iv.py", foundry_root
         )
         == "no_jax"
+    )
+    assert (
+        _policy_for_file(
+            foundry_root / "methods" / "catalog" / "econometrics" / "_ruptures_worker.py",
+            foundry_root,
+        )
+        == "infra"
     )
     assert (
         _policy_for_file(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -26,6 +27,7 @@ from polisyos.foundry.methods.causal._worker_process import (
     select_worker_executable,
     verify_worker_invocation_receipt,
     worker_asset_path,
+    worker_executable_identity,
     worker_executable_launch_path,
 )
 
@@ -218,6 +220,88 @@ def test_real_adapter_executable_profiles_select_configured_link(
     link.symlink_to(replacement)
     with pytest.raises(WorkerInterpreterUnavailableError, match="changed after profile selection"):
         worker_executable_launch_path(selection)
+
+
+def test_worker_executable_identity_binds_same_path_binary_and_venv_metadata(
+    tmp_path: Path, monkeypatch
+) -> None:
+    environment = tmp_path / "worker-venv"
+    executable = environment / "bin" / "python"
+    executable.parent.mkdir(parents=True)
+    executable.write_bytes(b"selected-interpreter-v1")
+    executable.chmod(0o700)
+    metadata = environment / "pyvenv.cfg"
+    metadata.write_text("home = /opt/python\nversion = 3.12.14\n", encoding="utf-8")
+    profile = WorkerExecutableProfile(
+        profile_id="identity-test",
+        profile_version="identity-test.v1",
+        environment_name="POLISYOS_TEST_IDENTITY_WORKER_PYTHON",
+        expected_python_minor="3.12",
+    )
+    monkeypatch.setenv(profile.environment_name, str(executable))
+    selection = select_worker_executable(profile)
+
+    initial = worker_executable_identity(selection)
+    assert initial.configured_path == str(executable)
+    assert initial.virtual_environment_root == str(environment.resolve())
+    assert initial.executable_sha256 == hashlib.sha256(b"selected-interpreter-v1").hexdigest()
+    assert (
+        initial.pyvenv_cfg_sha256
+        == hashlib.sha256(b"home = /opt/python\nversion = 3.12.14\n").hexdigest()
+    )
+    assert set(initial.to_json()) == {
+        "configured_path",
+        "executable_sha256",
+        "virtual_environment_root",
+        "pyvenv_cfg_sha256",
+    }
+
+    executable.write_bytes(b"selected-interpreter-v2")
+    executable.chmod(0o700)
+    replaced_binary = worker_executable_identity(selection)
+    assert replaced_binary.configured_path == initial.configured_path
+    assert replaced_binary.executable_sha256 != initial.executable_sha256
+
+    metadata.write_text("home = /opt/python\nversion = 3.12.15\n", encoding="utf-8")
+    replaced_metadata = worker_executable_identity(selection)
+    assert replaced_metadata.configured_path == initial.configured_path
+    assert replaced_metadata.virtual_environment_root == initial.virtual_environment_root
+    assert replaced_metadata.executable_sha256 == replaced_binary.executable_sha256
+    assert replaced_metadata.pyvenv_cfg_sha256 != replaced_binary.pyvenv_cfg_sha256
+
+
+def test_worker_executable_identity_refuses_missing_or_unreadable_venv_metadata(
+    tmp_path: Path, monkeypatch
+) -> None:
+    environment = tmp_path / "worker-venv"
+    executable = environment / "bin" / "python"
+    executable.parent.mkdir(parents=True)
+    executable.write_bytes(b"selected-interpreter")
+    executable.chmod(0o700)
+    profile = WorkerExecutableProfile(
+        profile_id="identity-test",
+        profile_version="identity-test.v1",
+        environment_name="POLISYOS_TEST_IDENTITY_WORKER_PYTHON",
+        expected_python_minor="3.12",
+    )
+    monkeypatch.setenv(profile.environment_name, str(executable))
+    selection = select_worker_executable(profile)
+
+    with pytest.raises(WorkerInterpreterUnavailableError, match="environment metadata"):
+        worker_executable_identity(selection)
+
+    metadata = environment / "pyvenv.cfg"
+    metadata.write_text("version = 3.12.14\n", encoding="utf-8")
+    original_open = Path.open
+
+    def deny_metadata(path: Path, mode: str = "r", *args, **kwargs):
+        if path == metadata:
+            raise PermissionError("test metadata read refusal")
+        return original_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", deny_metadata)
+    with pytest.raises(WorkerInterpreterUnavailableError, match="environment metadata"):
+        worker_executable_identity(selection)
 
 
 def test_worker_memory_reservation_receipt_survives_lease_release(

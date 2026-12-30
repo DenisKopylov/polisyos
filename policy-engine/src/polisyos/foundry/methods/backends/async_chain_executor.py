@@ -50,8 +50,7 @@ from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from polisyos.core.canon import to_canonical_bytes
@@ -80,6 +79,9 @@ from polisyos.foundry.methods.components.io import (
 )
 from polisyos.foundry.methods.exceptions import MethodContractError
 from polisyos.foundry.methods.selection.registry import MethodRegistry, get_registry
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 _log = get_foundry_logger("foundry.backends.async_chain")
 

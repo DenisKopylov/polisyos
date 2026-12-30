@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import os
 import re
 import tomllib
 from dataclasses import dataclass, field, replace
@@ -210,8 +209,10 @@ def _parse_operator_resource_profile(raw: str) -> _OperatorResourceProfile:
 
 def _selected_operator_resource_profile() -> _OperatorResourceProfile:
     """Select a versioned operator setting, never a profile named in task data."""
-    raw = os.environ.get(_RESOURCE_PROFILE_ENV, _DEFAULT_RESOURCE_PROFILE_ID)
     try:
+        raw = _worker_process.read_worker_setting(
+            _RESOURCE_PROFILE_ENV, _DEFAULT_RESOURCE_PROFILE_ID
+        )
         return _parse_operator_resource_profile(raw.strip())
     except ValueError as exc:
         raise WorkerUnavailableError(
@@ -621,8 +622,11 @@ def _invoke(
     executable_selection = _configured_interpreter()
     try:
         executable = worker_executable_launch_path(executable_selection)
+        executable_identity = _worker_process.worker_executable_identity(
+            executable_selection
+        ).to_json()
     except WorkerInterpreterUnavailableError as exc:
-        raise WorkerUnavailableError("selected ruptures executable changed before launch") from exc
+        raise WorkerUnavailableError("selected ruptures executable profile is unavailable") from exc
     script, source_bytes, lock_bytes, expected_versions = _read_profile(directory)
     try:
         with reserve_worker_invocation(preflight) as reservation_receipt:
@@ -645,6 +649,22 @@ def _invoke(
                 if source_after != source_bytes or lock_after != lock_bytes:
                     raise WorkerBindingError(
                         "ruptures worker source or lock changed during execution"
+                    )
+                try:
+                    executable_after = _worker_process.select_worker_executable(_EXECUTABLE_PROFILE)
+                    executable_identity_after = _worker_process.worker_executable_identity(
+                        executable_after
+                    ).to_json()
+                except WorkerInterpreterUnavailableError as exc:
+                    raise WorkerBindingError(
+                        "selected ruptures interpreter changed during execution"
+                    ) from exc
+                if (
+                    executable_after.to_json() != executable_selection.to_json()
+                    or executable_identity_after != executable_identity
+                ):
+                    raise WorkerBindingError(
+                        "selected ruptures interpreter changed during execution"
                     )
             response = _validate_response(
                 response_bytes,
@@ -684,6 +704,8 @@ def _invoke(
         "profile": PROFILE_ID,
         "operation": operation,
         "request_sha256": request_sha256,
+        "interpreter": executable_selection.configured_path,
+        "executable_identity": executable_identity,
         "python": response["python"],
         "versions": response["versions"],
         "operator_resource_profile": operator_profile.to_worker_mapping(),

@@ -121,7 +121,6 @@ def test_real_installed_method_job_factory_and_fresh_reader_with_asset_removal(
 ):
     _site()
     executable = _configured(monkeypatch)
-    resolved_executable = executable.resolve(strict=True)
     fixture = _fixture("dowhy")
     data = fixture.dgp()
     store, source = fixture.admit(tmp_path, data)
@@ -137,7 +136,7 @@ def test_real_installed_method_job_factory_and_fresh_reader_with_asset_removal(
     popen = subprocess.Popen
 
     def observed_launch(argv, **kwargs):
-        if argv[0] == str(resolved_executable):
+        if argv[0] == str(executable):
             launches.append({"argv": argv, "cwd": str(kwargs["cwd"])})
         return popen(argv, **kwargs)
 
@@ -174,15 +173,29 @@ def test_real_installed_method_job_factory_and_fresh_reader_with_asset_removal(
     assert declared["causal_effect_report"] is report
     profile = bridge._worker_directory()
     assert profile == Path(bridge.__file__).parent / "_dowhy_profile"
-    assert launches[0]["argv"] == [str(resolved_executable), "-I", str(profile / "worker.py")]
+    assert launches[0]["argv"] == [str(executable), "-I", str(profile / "worker.py")]
     expected = json.loads(Path(os.environ["E02_PROFILE_EXPECTED_JSON"]).read_text())
     for name, record in expected["assets"].items():
         assert hashlib.sha256((profile / name).read_bytes()).hexdigest() == record["sha256"]
     worker = report.metadata["worker"]
     assert worker["python"].startswith("3.12.") and worker["versions"]["dowhy"] == "0.14"
     assert worker["authority"] == "candidate_computation_only"
+    observed = worker["parent_observed"]
+    identity = observed["executable_identity"]
+    assert observed["interpreter"] == str(executable)
+    assert identity["configured_path"] == str(executable)
+    assert identity["executable_sha256"] == hashlib.sha256(executable.read_bytes()).hexdigest()
     assert (
-        worker["parent_observed"]["worker_code_sha256"]
+        identity["pyvenv_cfg_sha256"]
+        == hashlib.sha256(
+            (Path(identity["virtual_environment_root"]) / "pyvenv.cfg").read_bytes()
+        ).hexdigest()
+    )
+    assert observed["resource_preflight"]["executable_profile"]["configured_path"] == str(
+        executable
+    )
+    assert (
+        observed["worker_code_sha256"]
         == hashlib.sha256(
             (profile / "worker.py").read_bytes() + (profile / "protocol.py").read_bytes()
         ).hexdigest()

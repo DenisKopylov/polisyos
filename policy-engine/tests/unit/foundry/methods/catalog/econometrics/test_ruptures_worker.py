@@ -45,6 +45,24 @@ def _profile(tmp_path: Path) -> Path:
     return _write_profile(tmp_path / "workers" / worker.PROFILE_ID)
 
 
+def _fake_interpreter(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """Build a symlinked interpreter and the metadata of its isolated venv."""
+    environment = tmp_path / "test-python-environment"
+    binary_dir = environment / "bin"
+    binary_dir.mkdir(parents=True)
+    metadata = environment / "pyvenv.cfg"
+    metadata.write_text(
+        "home = /opt/python312\ninclude-system-site-packages = false\nversion = 3.12.4\n",
+        encoding="utf-8",
+    )
+    target = environment / "python-target"
+    target.write_bytes(b"#!/bin/sh\nexit 0\n")
+    target.chmod(0o700)
+    configured = binary_dir / "python"
+    configured.symlink_to(target)
+    return configured, target, metadata
+
+
 def _profile_setting(max_rows: int, rbf_max_rows: int, max_working_set_bytes: int) -> str:
     return json.dumps(
         {
@@ -151,6 +169,35 @@ def test_operator_profile_selects_row_capacity_without_task_input(monkeypatch):
     assert profile.max_working_set_bytes == 384 * 1024 * 1024
 
 
+def test_operator_resource_setting_uses_worker_process_environment_boundary(monkeypatch) -> None:
+    observed: list[tuple[str, str]] = []
+
+    def read_setting(name: str, default: str) -> str:
+        observed.append((name, default))
+        return worker._EXTENDED_RESOURCE_PROFILE_ID
+
+    monkeypatch.setattr(worker._worker_process, "read_worker_setting", read_setting)
+
+    profile = worker._selected_operator_resource_profile()
+
+    assert observed == [(worker._RESOURCE_PROFILE_ENV, worker._DEFAULT_RESOURCE_PROFILE_ID)]
+    assert (
+        profile.profile_id
+        == worker._OPERATOR_RESOURCE_PRESETS[worker._EXTENDED_RESOURCE_PROFILE_ID].profile_id
+    )
+
+
+@pytest.mark.parametrize("name", ["HOME", " POLISYOS_WORKER_PROFILE", "POLISYOS_WORKER_PROFILE "])
+def test_worker_setting_reader_rejects_unowned_or_noncanonical_names(name: str) -> None:
+    with pytest.raises(ValueError, match="canonical PolicyOS environment name"):
+        worker._worker_process.read_worker_setting(name, "default")
+
+
+def test_worker_setting_reader_requires_a_text_default() -> None:
+    with pytest.raises(TypeError, match="default must be text"):
+        worker._worker_process.read_worker_setting("POLISYOS_WORKER_PROFILE", None)  # type: ignore[arg-type]
+
+
 def test_operator_profile_identity_is_stable_for_presets_and_typed_settings():
     preset = worker._parse_operator_resource_profile(worker._EXTENDED_RESOURCE_PROFILE_ID)
     custom = worker._parse_operator_resource_profile(
@@ -179,9 +226,7 @@ def test_extended_operator_profile_admits_100001_rows_and_binds_response(
     from polisyos.core.resources import reservation as shared_reservation
 
     profile_dir = _profile(tmp_path)
-    executable = tmp_path / "fake-python"
-    executable.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    executable.chmod(0o700)
+    executable, _target, metadata = _fake_interpreter(tmp_path)
     monkeypatch.setattr(worker, "_worker_directory", lambda: profile_dir)
     monkeypatch.setenv("POLISYOS_RUPTURES_WORKER_PYTHON", str(executable))
     custom_setting = _profile_setting(100_003, 3_200, 384 * 1024 * 1024)
@@ -210,7 +255,10 @@ def test_extended_operator_profile_admits_100001_rows_and_binds_response(
         lambda: (available, "test_extended_profile"),
     )
 
-    def exchange(executable, script, directory, raw_request, *, resource_profile):
+    selected_executable = executable
+
+    def exchange(executable_path, script, directory, raw_request, *, resource_profile):
+        assert executable_path == str(selected_executable)
         assert resource_profile.profile_id == operator_profile.profile_id
         return json.dumps(
             {
@@ -232,6 +280,12 @@ def test_extended_operator_profile_admits_100001_rows_and_binds_response(
     assert provenance["active_max_rows"] == 100_003
     assert provenance["resource_preflight"]["rows"] == len(signal)
     assert provenance["resource_preflight"]["profile_version"] == (operator_profile.profile_id)
+    identity = provenance["executable_identity"]
+    assert provenance["interpreter"] == str(executable)
+    assert identity["configured_path"] == str(executable)
+    assert identity["virtual_environment_root"] == str(metadata.parent.resolve())
+    assert identity["executable_sha256"] == hashlib.sha256(executable.read_bytes()).hexdigest()
+    assert identity["pyvenv_cfg_sha256"] == hashlib.sha256(metadata.read_bytes()).hexdigest()
 
 
 def test_unknown_operator_profile_refuses_before_worker_launch(monkeypatch):
@@ -335,9 +389,7 @@ def test_insufficient_or_unknown_worker_memory_refuses_before_profile_or_launch(
 
 def test_fake_worker_duplicate_response_is_a_binding_refusal(tmp_path, monkeypatch):
     profile = _profile(tmp_path)
-    executable = tmp_path / "fake-python"
-    executable.write_text("fake executable placeholder\n", encoding="utf-8")
-    executable.chmod(0o700)
+    executable, _target, _metadata = _fake_interpreter(tmp_path)
     monkeypatch.setattr(worker, "_worker_directory", lambda: profile)
     monkeypatch.setenv("POLISYOS_RUPTURES_WORKER_PYTHON", str(executable))
     monkeypatch.setattr(
@@ -414,9 +466,7 @@ def test_actual_adapter_reserves_last_capacity_and_preserves_completed_receipt(
     from polisyos.core.resources import reservation as shared_reservation
 
     profile = _profile(tmp_path)
-    executable = tmp_path / "fake-python"
-    executable.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    executable.chmod(0o700)
+    executable, _target, _metadata = _fake_interpreter(tmp_path)
     monkeypatch.setattr(worker, "_worker_directory", lambda: profile)
     monkeypatch.setenv("POLISYOS_RUPTURES_WORKER_PYTHON", str(executable))
     leases = tmp_path / "leases"
@@ -445,8 +495,11 @@ def test_actual_adapter_reserves_last_capacity_and_preserves_completed_receipt(
     release = threading.Event()
     calls = 0
 
-    def exchange(executable, script, directory, request_bytes, *, resource_profile):
+    selected_executable = executable
+
+    def exchange(executable_path, script, directory, request_bytes, *, resource_profile):
         nonlocal calls
+        assert executable_path == str(selected_executable)
         calls += 1
         entered.set()
         if not release.wait(5):
@@ -486,6 +539,80 @@ def test_actual_adapter_reserves_last_capacity_and_preserves_completed_receipt(
     assert receipt["memory_reservation"]["released_after_invocation"] is True
     assert receipt["executable_profile"]["profile_id"] == worker.PROFILE_ID
     assert receipt["executable_profile"]["configured_path"] == str(executable)
+    assert provenance["interpreter"] == str(executable)
+    assert provenance["executable_identity"]["configured_path"] == str(executable)
+    assert (
+        provenance["executable_identity"]["executable_sha256"]
+        == hashlib.sha256(executable.read_bytes()).hexdigest()
+    )
+
+
+@pytest.mark.parametrize("mutation", ["executable_bytes", "venv_metadata", "symlink_target"])
+def test_worker_identity_refuses_same_path_environment_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutation: str
+) -> None:
+    from polisyos.core.resources import reservation as shared_reservation
+
+    profile = _profile(tmp_path)
+    executable, target, metadata = _fake_interpreter(tmp_path)
+    monkeypatch.setattr(worker, "_worker_directory", lambda: profile)
+    monkeypatch.setenv("POLISYOS_RUPTURES_WORKER_PYTHON", str(executable))
+    monkeypatch.setenv("POLISYOS_RESOURCE_RESERVATION_DIR", str(tmp_path / "leases"))
+    signal_values = [0.0, 0.0, 10.0, 10.0]
+    request = worker._request_bytes(
+        operation="pelt",
+        signal_values=signal_values,
+        model="l2",
+        min_size=2,
+        penalty=1.0,
+        breaks=0,
+    )
+    estimated_peak = worker._estimated_peak_bytes("l2", len(signal_values), len(request))
+    available = 128 * 1024 * 1024
+    monkeypatch.setattr(
+        worker._worker_process,
+        "observe_available_worker_memory",
+        lambda: (available, "test_interpreter_mutation"),
+    )
+    monkeypatch.setattr(
+        shared_reservation,
+        "available_memory_bytes",
+        lambda: (available, "test_interpreter_mutation"),
+    )
+
+    def replace_during_worker(_executable, _script, _directory, raw_request, *, resource_profile):
+        response = json.dumps(
+            {
+                "schema": "polisyos.ruptures.response.v2",
+                "request_sha256": hashlib.sha256(raw_request).hexdigest(),
+                "python": "3.12.4",
+                "versions": {"ruptures": "1.1.10"},
+                "breakpoints": [2],
+                "resource_profile": resource_profile.to_worker_mapping(),
+                "active_max_rows": resource_profile.max_rows_for_model("l2"),
+            }
+        ).encode()
+        if mutation == "executable_bytes":
+            target.write_bytes(b"#!/bin/sh\nexit 1\n")
+            target.chmod(0o700)
+        elif mutation == "venv_metadata":
+            metadata.write_text(
+                "home = /opt/python312\ninclude-system-site-packages = true\nversion = 3.12.4\n",
+                encoding="utf-8",
+            )
+        else:
+            replacement = tmp_path / "replacement-python"
+            replacement.write_bytes(b"#!/bin/sh\nexit 2\n")
+            replacement.chmod(0o700)
+            executable.unlink()
+            executable.symlink_to(replacement)
+        return response
+
+    monkeypatch.setattr(worker, "_exchange", replace_during_worker)
+    with pytest.raises(worker.WorkerBindingError, match="interpreter changed during execution"):
+        worker.run_breaks(signal_values, operation="pelt", model="l2")
+    assert estimated_peak < available
+    assert not list((tmp_path / "leases").glob("*.lease"))
 
 
 @pytest.mark.parametrize(

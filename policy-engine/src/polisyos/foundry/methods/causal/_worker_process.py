@@ -7,6 +7,7 @@ transport so those method modules remain free of filesystem/process imports.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import selectors
@@ -155,6 +156,34 @@ class WorkerExecutableSelection:
             "resolved_path": self.resolved_path,
             "is_linked_path": self.is_linked_path,
         }
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerExecutableIdentity:
+    """Content identity of a selected interpreter and its virtual environment."""
+
+    configured_path: str
+    executable_sha256: str
+    virtual_environment_root: str
+    pyvenv_cfg_sha256: str
+
+    def to_json(self) -> dict[str, str]:
+        """Return the compact interpreter and virtual environment identity."""
+        return {
+            "configured_path": self.configured_path,
+            "executable_sha256": self.executable_sha256,
+            "virtual_environment_root": self.virtual_environment_root,
+            "pyvenv_cfg_sha256": self.pyvenv_cfg_sha256,
+        }
+
+
+def read_worker_setting(name: str, default: str) -> str:
+    """Read one explicitly named PolicyOS worker setting at the OS boundary."""
+    if not isinstance(name, str) or not name.startswith("POLISYOS_") or name != name.strip():
+        raise ValueError("worker setting must use a canonical PolicyOS environment name")
+    if not isinstance(default, str):
+        raise TypeError("worker setting default must be text")
+    return os.environ.get(name, default)
 
 
 @dataclass(frozen=True, slots=True)
@@ -404,6 +433,48 @@ def worker_executable_launch_path(selection: WorkerExecutableSelection) -> str:
             "selected worker executable changed after profile selection"
         )
     return selection.configured_path
+
+
+def worker_executable_identity(selection: WorkerExecutableSelection) -> WorkerExecutableIdentity:
+    """Bind executable bytes and the metadata of its selected virtual environment.
+
+    The selected interpreter must be under the conventional ``bin`` or ``Scripts``
+    directory of an absolute Python virtual environment containing ``pyvenv.cfg``.
+    Missing or unreadable executable/environment material fails closed.
+    """
+    configured_path = Path(worker_executable_launch_path(selection))
+    if configured_path.parent.name.lower() not in {"bin", "scripts"}:
+        raise WorkerInterpreterUnavailableError(
+            "selected worker interpreter has no virtual environment layout"
+        )
+    try:
+        environment_root = configured_path.parent.parent.resolve(strict=True)
+        if not environment_root.is_dir():
+            raise OSError("virtual environment root is not a directory")
+        metadata_path = environment_root / "pyvenv.cfg"
+        if not metadata_path.is_file():
+            raise OSError("virtual environment metadata is unavailable")
+        executable_sha256 = _sha256_file(configured_path)
+        pyvenv_cfg_sha256 = _sha256_file(metadata_path)
+    except OSError as exc:
+        raise WorkerInterpreterUnavailableError(
+            "selected worker executable or virtual environment metadata is unavailable"
+        ) from exc
+    return WorkerExecutableIdentity(
+        configured_path=str(configured_path),
+        executable_sha256=executable_sha256,
+        virtual_environment_root=str(environment_root),
+        pyvenv_cfg_sha256=pyvenv_cfg_sha256,
+    )
+
+
+def _sha256_file(path: Path) -> str:
+    """Hash a selected filesystem object in bounded chunks."""
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        while block := stream.read(1024 * 1024):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 @contextmanager

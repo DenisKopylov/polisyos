@@ -214,7 +214,7 @@ def _infer_task_tags(namespace: str, signature: MethodSignature) -> set[str]:
         inferred.add("uncertainty")
 
     primary_tasks = inferred - {"uncertainty"}
-    if not primary_tasks:
+    if not primary_tasks and signature.kind is not MethodKind.MECHANISM:
         inferred.add("estimation")
     return inferred
 

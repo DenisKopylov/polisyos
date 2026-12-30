@@ -2351,7 +2351,13 @@ def control_capability_manifest_contributors(
 def _capability_discovery_live_sources(
     source_overrides: Mapping[str, str] | None,
 ) -> tuple[dict[str, str], dict[str, str]]:
-    """Derive the Python-owner and dashboard-render source sets for live checks."""
+    """Read regular source files within each admitted live source root.
+
+    A generated folder may have a source-looking suffix, so glob membership by
+    itself does not establish a readable source file. Resolved membership is
+    checked before reading so a link outside the admitted root cannot add an
+    untracked source to the live denominator.
+    """
     if source_overrides is not None:
         python_sources = {
             path: source for path, source in source_overrides.items() if path.endswith(".py")
@@ -2366,15 +2372,83 @@ def _capability_discovery_live_sources(
     repo_root = status_checker.REPO_ROOT
     python_root = repo_root / "src/polisyos"
     dashboard_root = repo_root / "apps/runtime-dashboard/src"
-    python_sources = {
-        path.relative_to(repo_root).as_posix(): path.read_text(encoding="utf-8")
-        for path in sorted(python_root.rglob("*.py"))
+
+    completed = subprocess.run(  # noqa: S603 - fixed argv, read-only Git source census.
+        [
+            _resolve_executable("git"),
+            "ls-files",
+            "-z",
+            "--",
+            "src/polisyos",
+            "apps/runtime-dashboard/src",
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        raise RuntimeError(
+            "capability discovery tracked-source census failed: "
+            + completed.stderr.decode("utf-8", errors="replace").strip()
+        )
+    tracked_paths = {
+        item.decode(sys.getfilesystemencoding(), errors="surrogateescape")
+        for item in completed.stdout.split(b"\0")
+        if item
     }
-    render_sources = {
-        path.relative_to(repo_root).as_posix(): path.read_text(encoding="utf-8")
-        for suffix in ("*.ts", "*.tsx")
-        for path in sorted(dashboard_root.rglob(suffix))
-    }
+
+    def admitted_sources(root: Path, patterns: tuple[str, ...]) -> tuple[Path, ...]:
+        """Return matched ordinary files whose resolved targets remain in root."""
+        try:
+            admitted_root = root.resolve(strict=True)
+            resolved_repo = repo_root.resolve(strict=True)
+            admitted_root.relative_to(resolved_repo)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise RuntimeError(f"capability discovery source root is unavailable: {root}") from exc
+
+        tracked_candidates = {
+            repo_root / relative
+            for relative in tracked_paths
+            if (repo_root / relative).is_relative_to(root)
+            and any((repo_root / relative).match(pattern) for pattern in patterns)
+        }
+        candidates = tracked_candidates | {
+            candidate for pattern in patterns for candidate in root.rglob(pattern)
+        }
+        files: list[Path] = []
+        for candidate in sorted(candidates):
+            is_file = candidate.is_file()
+            if not is_file:
+                if candidate.is_dir() and candidate not in tracked_candidates:
+                    continue
+                source_kind = "tracked source" if candidate in tracked_candidates else "source"
+                raise RuntimeError(
+                    f"capability discovery {source_kind} is missing or not a file: {candidate}"
+                )
+            try:
+                resolved = candidate.resolve(strict=True)
+                resolved.relative_to(admitted_root)
+            except (OSError, RuntimeError, ValueError) as exc:
+                raise RuntimeError(
+                    f"capability discovery source is unreadable or outside its root: {candidate}"
+                ) from exc
+            files.append(candidate)
+        if not files:
+            raise RuntimeError(f"capability discovery source set is empty: {root}")
+        return tuple(files)
+
+    def read_sources(paths: tuple[Path, ...]) -> dict[str, str]:
+        """Read the exact admitted source paths, failing closed on read errors."""
+        result: dict[str, str] = {}
+        for path in paths:
+            try:
+                result[path.relative_to(repo_root).as_posix()] = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeError, ValueError) as exc:
+                raise RuntimeError(f"capability discovery source read failed: {path}") from exc
+        return result
+
+    python_sources = read_sources(admitted_sources(python_root, ("*.py",)))
+    render_sources = read_sources(admitted_sources(dashboard_root, ("*.ts", "*.tsx")))
     return python_sources, render_sources
 
 

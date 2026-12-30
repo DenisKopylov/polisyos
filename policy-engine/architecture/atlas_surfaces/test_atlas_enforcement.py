@@ -16,6 +16,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
+import pytest
 import yaml
 
 if TYPE_CHECKING:
@@ -241,22 +242,25 @@ class AtlasEnforcementTests(unittest.TestCase):
     def test_slice_scope_obligations_read_tracked_slice_plans_without_filename_proxy(self) -> None:
         """Discover target plans by parsed frontmatter, even under unrelated filenames."""
         manifest = scope_obligation_manifest()
-        plans_root = checker.status_checker.REPO_ROOT / "docs/plans"
-        with tempfile.TemporaryDirectory(dir=plans_root) as temp_dir:
-            plan_path = write_slice_plan(
-                Path(temp_dir) / "not-a-ds-prefix.md",
-                {"type": "slice-plan", "slice": manifest["target_slices"][-1]},
-            )
-            relative_path = plan_path.relative_to(checker.status_checker.REPO_ROOT)
-            completed = subprocess.CompletedProcess(
-                args=["git", "ls-files"],
-                returncode=0,
-                stdout=f"{relative_path}\0".encode(),
-            )
-            with patch.object(checker.subprocess, "run", return_value=completed):
-                errors = checker.validate_slice_scope_obligations(
-                    manifest=manifest,
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo_root = Path(temp_dir)
+            plans_root = repo_root / "docs/plans"
+            plans_root.mkdir(parents=True)
+            with patch.object(checker.status_checker, "REPO_ROOT", repo_root):
+                plan_path = write_slice_plan(
+                    plans_root / "not-a-ds-prefix.md",
+                    {"type": "slice-plan", "slice": manifest["target_slices"][-1]},
                 )
+                relative_path = plan_path.relative_to(repo_root)
+                completed = subprocess.CompletedProcess(
+                    args=["git", "ls-files"],
+                    returncode=0,
+                    stdout=f"{relative_path}\0".encode(),
+                )
+                with patch.object(checker.subprocess, "run", return_value=completed):
+                    errors = checker.validate_slice_scope_obligations(
+                        manifest=manifest,
+                    )
 
         self.assertTrue(  # noqa: PT009
             any(
@@ -766,6 +770,66 @@ class AtlasEnforcementTests(unittest.TestCase):
             source_overrides=sources,
             enforce_authority_escapes=enforce_authority_escapes,
         )
+
+    def test_capability_live_sources_ignore_matching_directories_and_fail_closed_on_escape(
+        self,
+    ) -> None:
+        """Read nested regular sources, excluding generated directories by file type."""
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary) / "repo"
+            python_root = workspace / "src/polisyos"
+            dashboard_root = workspace / "apps/runtime-dashboard/src"
+            (python_root / "nested").mkdir(parents=True)
+            (dashboard_root / "nested").mkdir(parents=True)
+            (python_root / "nested/owner.py").write_text("owner = True\n", encoding="utf-8")
+            (dashboard_root / "nested/owner.tsx").write_text(
+                "export const owner = true;\n", encoding="utf-8"
+            )
+            (dashboard_root / "owner.ts").write_text(
+                "export const visible = true;\n", encoding="utf-8"
+            )
+
+            tracked = (
+                b"src/polisyos/nested/owner.py\0"
+                b"apps/runtime-dashboard/src/nested/owner.tsx\0"
+                b"apps/runtime-dashboard/src/owner.ts\0"
+            )
+            git_census = subprocess.CompletedProcess(
+                args=["git", "ls-files"], returncode=0, stdout=tracked, stderr=b""
+            )
+            with (
+                patch.object(checker.status_checker, "REPO_ROOT", workspace),
+                patch.object(checker.subprocess, "run", return_value=git_census),
+            ):
+                before_python, before_render = checker._capability_discovery_live_sources(None)
+                screenshot_directory = dashboard_root / (
+                    "__screenshots__/confidenceLedgerRiskSpendTwin.browser.test.tsx"
+                )
+                screenshot_directory.mkdir(parents=True)
+                (screenshot_directory / "screen.png").write_bytes(b"png")
+                after_python, after_render = checker._capability_discovery_live_sources(None)
+
+                assert before_python == after_python == {
+                    "src/polisyos/nested/owner.py": "owner = True\n"
+                }
+                assert before_render == after_render == {
+                    "apps/runtime-dashboard/src/nested/owner.tsx": "export const owner = true;\n",
+                    "apps/runtime-dashboard/src/owner.ts": "export const visible = true;\n",
+                }
+
+                (dashboard_root / "nested/owner.tsx").unlink()
+                with pytest.raises(RuntimeError, match="tracked source is missing or not a file"):
+                    checker._capability_discovery_live_sources(None)
+                (dashboard_root / "nested/owner.tsx").write_text(
+                    "export const owner = true;\n", encoding="utf-8"
+                )
+
+                escaped = Path(temporary) / "outside.tsx"
+                escaped.write_text("export const outside = true;\n", encoding="utf-8")
+                escape_path = dashboard_root / "nested/outside.tsx"
+                escape_path.symlink_to(escaped)
+                with pytest.raises(RuntimeError, match="outside its root"):
+                    checker._capability_discovery_live_sources(None)
 
     def test_capability_discovery_direct_syntax_reports_enclosure_residual(self) -> None:
         """Make the bounded scanner's non-flow residual explicit."""

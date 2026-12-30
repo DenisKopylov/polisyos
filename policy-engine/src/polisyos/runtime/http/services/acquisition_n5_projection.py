@@ -116,7 +116,17 @@ def build_candidate_simulation_result_payload(
     """Project finite numerical fields and selected-slot units when replay establishes them."""
     if ref.manifest_profile_sha256 is None or manifest.artifact_schema is None:
         raise ValueError("candidate_n5_result_body_selected_manifest_view_not_established")
-    if result.receipt.calibration_status != "content_bound_run_receipt" or not result.trajectories:
+    from polisyos.runtime.quality.joint_simulation_horizon import (
+        JointSimulationResult,
+        SimulationProofReceipt,
+    )
+
+    if (
+        type(result) is not JointSimulationResult
+        or type(result.receipt) is not SimulationProofReceipt
+        or result.receipt.calibration_status != "content_bound_run_receipt"
+        or not result.trajectories
+    ):
         raise ValueError("candidate_n5_result_body_execution_not_successful")
     payload: dict[str, object] = {
         "artifact_ref": ref,

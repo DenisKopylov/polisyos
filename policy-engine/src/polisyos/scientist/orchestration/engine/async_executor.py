@@ -3881,11 +3881,11 @@ class AsyncWorkflowExecutor:
         return await self._put_workflow_artifact(
             workflow.model_dump(),
             ArtifactWriteOptions(
-                kind="scientist.workflow_spec",
-                media_type="application/json",
+                kind=workflow.ARTIFACT_KIND,
+                media_type=workflow.ARTIFACT_MEDIA_TYPE,
                 schema=SchemaInfo(
-                    name="polisyos.scientist.orchestration.engine.WorkflowSpec",
-                    version="1.0",
+                    name=workflow.ARTIFACT_SCHEMA_NAME,
+                    version=workflow.ARTIFACT_SCHEMA_VERSION,
                 ),
                 tenant_context=tenant_context,
             ),
@@ -3924,11 +3924,11 @@ class AsyncWorkflowExecutor:
         return await self._put_workflow_artifact(
             report._validated_payload(),
             ArtifactWriteOptions(
-                kind="scientist.workflow_report",
-                media_type="application/json",
+                kind=report.ARTIFACT_KIND,
+                media_type=report.ARTIFACT_MEDIA_TYPE,
                 schema=SchemaInfo(
-                    name="polisyos.scientist.orchestration.engine.WorkflowReport",
-                    version="1.0",
+                    name=report.ARTIFACT_SCHEMA_NAME,
+                    version=report.ARTIFACT_SCHEMA_VERSION,
                 ),
                 tenant_context=tenant_context,
             ),

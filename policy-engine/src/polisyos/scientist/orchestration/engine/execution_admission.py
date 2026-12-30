@@ -618,14 +618,15 @@ def _selected_workflow(store: ArtifactStore, ref: ArtifactRef) -> WorkflowSpec:
 
     if (
         ref.manifest_profile_sha256 is None
-        or ref.kind != "scientist.workflow_spec"
-        or ref.media_type != "application/json"
+        or ref.kind != WorkflowSpec.ARTIFACT_KIND
+        or ref.media_type != WorkflowSpec.ARTIFACT_MEDIA_TYPE
         or not store.verify(ref).ok
     ):
         raise ExecutionAdmissionError("execution_admission_workflow_ref_invalid")
     manifest = store.get_manifest(ref)
     if manifest.artifact_schema != SchemaInfo(
-        name="polisyos.scientist.orchestration.engine.WorkflowSpec", version="1.0"
+        name=WorkflowSpec.ARTIFACT_SCHEMA_NAME,
+        version=WorkflowSpec.ARTIFACT_SCHEMA_VERSION,
     ):
         raise ExecutionAdmissionError("execution_admission_workflow_schema_mismatch")
     return validate_core_model_json_artifact(WorkflowSpec, store, ref)

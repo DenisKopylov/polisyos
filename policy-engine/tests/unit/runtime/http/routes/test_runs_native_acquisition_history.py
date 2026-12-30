@@ -1,13 +1,12 @@
 """Native history family and wire projection with an explicit upstream replay seam.
 
-The fake verifier return is not Native source/result evidence. Real CAS selected
-views and the finite public projection are exercised here; the maintained
-retained-source selector owns the authentic full continuation qualification.
+The upstream history reader is scripted to isolate the route adapter. Selected
+CAS metadata and the N5 result come from real stores and the real producer; this
+does not qualify the full retained-source continuation.
 """
 
 from __future__ import annotations
 
-from copy import deepcopy
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -44,8 +43,18 @@ from tests.unit.runtime.quality.test_native_derivation_action_history import _na
 
 @pytest.fixture
 def projection_case(tmp_path, monkeypatch):
-    """Use real selected files; script only the already-verified upstream result."""
+    """Use real selected files and a result emitted by the N5 producer."""
     wire = _wire_row(request_profile_version="v4")
+    from polisyos.runtime.quality.joint_simulation_horizon import (
+        HorizonSpec,
+        JointSimulationHorizonController,
+    )
+    from tests.unit.runtime.quality.test_joint_simulation_horizon import _request
+
+    request = _request().model_copy(update={"horizon": HorizonSpec(start=0, end=0, step=1)})
+    numerical = JointSimulationHorizonController().run(request)
+    wire["world_model_record_content_hash"] = numerical.world_model_record_content_hash
+    wire.pop("simulation_result_body")
     store = artifacts.FileSystemCAS(tmp_path / "cas")
     control = ControlPlaneStore(backend="sqlite", sqlite_path=tmp_path / "control.sqlite3")
     events = RuntimeDiagnosticEventLog(store=control, artifact_store=store)
@@ -54,18 +63,12 @@ def projection_case(tmp_path, monkeypatch):
     for name, value in wire.items():
         if not name.endswith("_ref") or not isinstance(value, dict):
             continue
+        if name == "n5_result_ref":
+            continue
         options = artifacts.ArtifactWriteOptions(
             kind=value["kind"],
             media_type="application/json",
             tenant_context=artifacts.ArtifactTenantContextInfo(tenant_id=tenant, cell_id=cell),
-            schema=(
-                artifacts.SchemaInfo(
-                    name=wire["simulation_result_body"]["artifact_schema_name"],
-                    version=wire["simulation_result_body"]["artifact_schema_version"],
-                )
-                if name == "n5_result_ref"
-                else None
-            ),
         )
         refs[name] = store.put_json(
             (
@@ -76,6 +79,19 @@ def projection_case(tmp_path, monkeypatch):
             options,
             return_selected_profile=True,
         )
+    from polisyos.runtime.quality.generation_cycle import (
+        load_joint_simulation_result,
+        persist_joint_simulation_result,
+    )
+
+    result_ref = persist_joint_simulation_result(
+        numerical,
+        store=store,
+        tenant_context=artifacts.ArtifactTenantContextInfo(tenant_id=tenant, cell_id=cell),
+    )
+    refs["n5_result_ref"] = result_ref
+    wire["n5_result_ref"] = result_ref.model_dump(mode="json")
+    numerical = load_joint_simulation_result(result_ref, store=store, expected_request=request)
     owner_profile = store.put_json(
         {"fixture": "owner cost profile"},
         artifacts.ArtifactWriteOptions(
@@ -113,29 +129,6 @@ def projection_case(tmp_path, monkeypatch):
         n5_result_ref=refs["n5_result_ref"],
         simulation=simulation,
     )
-    body = deepcopy(wire["simulation_result_body"])
-    numerical = SimpleNamespace(
-        schema_version=body["result_schema_version"],
-        world_model_record_ref=body["world_model_record_ref"],
-        world_model_record_content_hash=body["world_model_record_content_hash"],
-        atom_ids=tuple(body["atom_ids"]),
-        selected_outcomes=tuple(body["selected_outcomes"]),
-        horizon=SimpleNamespace(model_dump=lambda **kwargs: deepcopy(body["horizon"])),
-        trajectories=tuple(
-            SimpleNamespace(
-                run_level=row["run_level"],
-                atom_ids=tuple(row["atom_ids"]),
-                points=tuple(
-                    SimpleNamespace(
-                        step=point["step"], outcomes=point["outcomes"], effect=point["effects"]
-                    )
-                    for point in row["points"]
-                ),
-            )
-            for row in body["trajectories"]
-        ),
-        uncertainty_kind="K_sim",
-    )
     verified = SimpleNamespace(
         selection=SimpleNamespace(
             pending_action_phase=phase,
@@ -145,7 +138,7 @@ def projection_case(tmp_path, monkeypatch):
             original_generic_input_ref=refs["original_generic_input_ref"],
             original_profile_ref=refs["original_profile_ref"],
             world_model_record=SimpleNamespace(
-                content_hash=wire["world_model_record_content_hash"]
+                content_hash=numerical.world_model_record_content_hash
             ),
         ),
         progress=SimpleNamespace(
@@ -160,7 +153,7 @@ def projection_case(tmp_path, monkeypatch):
             schema_version=wire["n5_input_schema_version"],
             n5=SimpleNamespace(schema_version=wire["request_profile_schema_version"]),
         ),
-        result=SimpleNamespace(result=numerical, request=SimpleNamespace(engine_plan=())),
+        result=SimpleNamespace(result=numerical, request=request),
     )
     route_receipt = SimpleNamespace(
         schema_version="AcquisitionRouteLoopReceipt@1.2",
@@ -219,6 +212,7 @@ def projection_case(tmp_path, monkeypatch):
             observed=observed,
             refs=refs,
             simulation=simulation,
+            numerical=numerical,
             wire=wire,
         )
     finally:
@@ -236,9 +230,10 @@ def test_native_history_projection_preserves_unpaired_profile_and_no_current_aut
     assert row.original_profile_selection_ref != row.current_profile_selection_ref
     assert row.n5_owner_join_status == "resolved"
     assert row.simulation_result_body.artifact_ref == case.refs["n5_result_ref"]
-    assert row.simulation_result_body.trajectories[0].points[1].outcomes == {
-        "government.balance": 0.30
-    }
+    assert case.numerical.receipt.calibration_status == "content_bound_run_receipt"
+    assert row.simulation_result_body.trajectories[0].points[0].outcomes == (
+        case.numerical.trajectories[0].points[0].outcomes
+    )
     assert row.currentness_status == "not_established"
     assert row.publication_authority is False
     assert row.authority_purpose == "candidate_observation_only"
@@ -248,6 +243,27 @@ def test_native_history_projection_preserves_unpaired_profile_and_no_current_aut
         case.observed[0]["owner"]._native_action_control_store
         is case.args["control_service"]._control_store
     )
+
+
+@pytest.mark.parametrize("basis", ["missing_receipt", "non_run_receipt", "missing_trajectory"])
+def test_native_history_refuses_result_without_each_execution_basis(projection_case, basis):
+    case = projection_case
+    if basis == "missing_receipt":
+        result = case.numerical.model_copy(update={"receipt": None})
+    elif basis == "non_run_receipt":
+        result = case.numerical.model_copy(
+            update={
+                "receipt": case.numerical.receipt.model_copy(
+                    update={"calibration_status": "no_run"}
+                )
+            }
+        )
+    else:
+        result = case.numerical.model_copy(update={"trajectories": ()})
+    case.verified.result.result = result
+
+    with pytest.raises(ValueError, match=r"^candidate_n5_result_body_execution_not_successful$"):
+        runs._native_generic_acquisition_history_entry(**case.args)
 
 
 @pytest.mark.parametrize(

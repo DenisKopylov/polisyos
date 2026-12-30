@@ -4,7 +4,27 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+from polisyos.core.artifacts import ArtifactRef, PutOptions
 from polisyos.scientist.orchestration.engine.metrics_protocol import NoopEngineMetrics
+
+
+def _store_preserving_put_options(fake_sha: str) -> MagicMock:
+    """Return refs whose type matches each persistence request."""
+    store = MagicMock()
+    store.persisted_refs = []
+
+    def put_json(_payload: object, options: PutOptions, **_kwargs: object) -> ArtifactRef:
+        ref = ArtifactRef(
+            artifact_id=fake_sha,
+            kind=options.kind,
+            media_type=options.media_type,
+        )
+        store.persisted_refs.append((options.kind, options.media_type, ref))
+        return ref
+
+    store.put_json.side_effect = put_json
+    return store
+
 
 # ---------------------------------------------------------------------------
 # Recording mock metrics → run simple workflow → verify calls
@@ -24,7 +44,6 @@ class TestExecutorMetricsCalls:
 
     def _build_minimal_executor(self, metrics):
         """Build a WorkflowExecutor with mocked context that uses given metrics."""
-        from polisyos.core.artifacts.manifest import ArtifactRef
         from polisyos.scientist.orchestration.engine.context import ExecutionContext
         from polisyos.scientist.orchestration.engine.executor import WorkflowExecutor
         from polisyos.scientist.orchestration.engine.protocol import NodeOutcome
@@ -37,12 +56,7 @@ class TestExecutorMetricsCalls:
 
         _fake_sha = "sha256:" + "ab" * 32
 
-        store = MagicMock()
-        store.put_json.return_value = ArtifactRef(
-            artifact_id=_fake_sha,
-            kind="test",
-            media_type="application/json",
-        )
+        store = _store_preserving_put_options(_fake_sha)
 
         run = MagicMock()
         run.emit = MagicMock()
@@ -120,6 +134,33 @@ class TestExecutorMetricsCalls:
         executor.execute(workflow, state)
         assert metrics.record_workflow_completed.call_count == 1
 
+    def test_persisted_workflow_graph_and_report_keep_put_options_type(self):
+        metrics = self._make_mock_metrics()
+        executor, workflow, state = self._build_minimal_executor(metrics)
+
+        executor.execute(workflow, state)
+
+        persisted_types = [
+            (requested_kind, requested_media_type, ref.kind, ref.media_type)
+            for requested_kind, requested_media_type, ref in executor._ctx.store.persisted_refs
+        ]
+        assert (
+            "scientist.workflow_spec",
+            "application/json",
+            "scientist.workflow_spec",
+            "application/json",
+        ) in persisted_types
+        assert (
+            "scientist.workflow_report",
+            "application/json",
+            "scientist.workflow_report",
+            "application/json",
+        ) in persisted_types
+        assert all(
+            requested_kind == observed_kind and requested_media == observed_media
+            for requested_kind, requested_media, observed_kind, observed_media in persisted_types
+        )
+
     def test_workflow_completed_kwargs(self):
         metrics = self._make_mock_metrics()
         executor, workflow, state = self._build_minimal_executor(metrics)
@@ -132,7 +173,6 @@ class TestExecutorMetricsCalls:
 
     def test_no_metrics_no_crash(self):
         """When metrics is None, executor should not crash."""
-        from polisyos.core.artifacts.manifest import ArtifactRef
         from polisyos.scientist.orchestration.engine.context import ExecutionContext
         from polisyos.scientist.orchestration.engine.executor import WorkflowExecutor
         from polisyos.scientist.orchestration.engine.protocol import NodeOutcome
@@ -144,12 +184,7 @@ class TestExecutorMetricsCalls:
         )
 
         _fake_sha = "sha256:" + "ab" * 32
-        store = MagicMock()
-        store.put_json.return_value = ArtifactRef(
-            artifact_id=_fake_sha,
-            kind="test",
-            media_type="application/json",
-        )
+        store = _store_preserving_put_options(_fake_sha)
         run = MagicMock()
         run.trace_path = None
         run.finalize.return_value = ArtifactRef(
@@ -187,7 +222,6 @@ class TestExecutorMetricsCalls:
     def test_failed_node_records_fail_status(self):
         metrics = self._make_mock_metrics()
 
-        from polisyos.core.artifacts.manifest import ArtifactRef
         from polisyos.scientist.orchestration.engine.context import ExecutionContext
         from polisyos.scientist.orchestration.engine.executor import WorkflowExecutor
         from polisyos.scientist.orchestration.engine.registry import NodeRegistry
@@ -198,12 +232,7 @@ class TestExecutorMetricsCalls:
         )
 
         _fake_sha = "sha256:" + "ab" * 32
-        store = MagicMock()
-        store.put_json.return_value = ArtifactRef(
-            artifact_id=_fake_sha,
-            kind="test",
-            media_type="application/json",
-        )
+        store = _store_preserving_put_options(_fake_sha)
         run = MagicMock()
         run.trace_path = None
         run.finalize.return_value = ArtifactRef(

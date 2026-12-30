@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -332,6 +332,11 @@ class WorkflowReport(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid")
+
+    ARTIFACT_KIND: ClassVar[str] = "scientist.workflow_report"
+    ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
+    ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.scientist.orchestration.engine.WorkflowReport"
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.0"
 
     schema_version: str = Field("1.0", pattern=r"^\d+\.\d+$")
     workflow_id: str
@@ -3116,11 +3121,11 @@ class WorkflowExecutor:
         return self._ctx.store.put_json(
             workflow.model_dump(),
             PutOptions(
-                kind="scientist.workflow_spec",
-                media_type="application/json",
+                kind=workflow.ARTIFACT_KIND,
+                media_type=workflow.ARTIFACT_MEDIA_TYPE,
                 schema=SchemaInfo(
-                    name="polisyos.scientist.orchestration.engine.WorkflowSpec",
-                    version="1.0",
+                    name=workflow.ARTIFACT_SCHEMA_NAME,
+                    version=workflow.ARTIFACT_SCHEMA_VERSION,
                 ),
                 tenant_context=self._ctx.run.artifact_tenant_context(),
             ),
@@ -3153,11 +3158,11 @@ class WorkflowExecutor:
         return self._ctx.store.put_json(
             report._validated_payload(),
             PutOptions(
-                kind="scientist.workflow_report",
-                media_type="application/json",
+                kind=report.ARTIFACT_KIND,
+                media_type=report.ARTIFACT_MEDIA_TYPE,
                 schema=SchemaInfo(
-                    name="polisyos.scientist.orchestration.engine.WorkflowReport",
-                    version="1.0",
+                    name=report.ARTIFACT_SCHEMA_NAME,
+                    version=report.ARTIFACT_SCHEMA_VERSION,
                 ),
                 tenant_context=self._ctx.run.artifact_tenant_context(),
             ),

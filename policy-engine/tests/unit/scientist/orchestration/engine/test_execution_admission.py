@@ -11,9 +11,11 @@ from typing import Any
 
 import pytest
 
+from polisyos.common.canonical import CanonSpec, to_canonical_bytes
 from polisyos.core.artifacts import (
     ArtifactRef,
     ArtifactWriteOptions,
+    CanonInfo,
     FileSystemCAS,
     SchemaInfo,
     validate_core_model_json_artifact,
@@ -24,6 +26,7 @@ from polisyos.scientist.orchestration.engine.execution_admission import (
     persist_workflow_execution_admission,
     verify_workflow_execution_admission,
 )
+from polisyos.scientist.orchestration.engine.executor import WorkflowReport
 from polisyos.scientist.orchestration.engine.registry import NodeRegistry
 from polisyos.scientist.orchestration.engine.workflow_spec import NodeInvocation, WorkflowSpec
 from tests._helpers.execution_admission import (
@@ -242,6 +245,71 @@ def test_wrong_selected_view_missing_bytes_and_foreign_run_do_not_authorize(tmp_
             registry=registry,
             run_id="different-run",
         )
+
+
+def test_workflow_graph_and_report_refuse_wrong_selected_artifact_kind(tmp_path: Path) -> None:
+    store = FileSystemCAS(tmp_path / "typed-workflow-cas")
+    workflow = WorkflowSpec(workflow_id="typed_graph", nodes=[])
+    report = WorkflowReport(
+        workflow_id="typed_graph",
+        run_id="typed_run",
+        error_policy="fail_fast",
+        status="ok",
+        nodes=[],
+    )
+
+    for model, payload in ((WorkflowSpec, workflow), (WorkflowReport, report)):
+        schema = SchemaInfo(
+            name=model.ARTIFACT_SCHEMA_NAME,
+            version=model.ARTIFACT_SCHEMA_VERSION,
+        )
+        valid = store.put_json(
+            payload.model_dump(mode="python"),
+            ArtifactWriteOptions(
+                kind=model.ARTIFACT_KIND,
+                media_type=model.ARTIFACT_MEDIA_TYPE,
+                schema=schema,
+            ),
+            return_selected_profile=True,
+        )
+        assert validate_core_model_json_artifact(model, store, valid) == payload
+
+        for kind, media_type, wrong_schema, refusal in (
+            (
+                "test.wrong_workflow_artifact_kind",
+                model.ARTIFACT_MEDIA_TYPE,
+                schema,
+                "canon_profile_typed_artifact_kind_mismatch",
+            ),
+            (
+                model.ARTIFACT_KIND,
+                "application/octet-stream",
+                schema,
+                "canon_profile_typed_artifact_media_type_mismatch",
+            ),
+            (
+                model.ARTIFACT_KIND,
+                model.ARTIFACT_MEDIA_TYPE,
+                SchemaInfo(name="tests.WrongWorkflowOwner", version=model.ARTIFACT_SCHEMA_VERSION),
+                "canon_profile_typed_artifact_schema_name_mismatch",
+            ),
+        ):
+            wrong = store.put_bytes(
+                to_canonical_bytes(payload.model_dump(mode="python"), CanonSpec()),
+                ArtifactWriteOptions(
+                    kind=kind,
+                    media_type=media_type,
+                    schema=wrong_schema,
+                    canon=CanonInfo.from_spec(CanonSpec()),
+                ),
+                return_selected_profile=True,
+            )
+            manifest = store.get_manifest(wrong)
+            assert manifest.kind == kind
+            assert manifest.media_type == media_type
+            assert manifest.artifact_schema == wrong_schema
+            with pytest.raises(ValueError, match=refusal):
+                validate_core_model_json_artifact(model, store, wrong)
 
 
 def test_opaque_live_service_is_declared_unsupported_and_strict_continuation_refuses(

@@ -9,7 +9,7 @@ node implementations.
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -83,6 +83,11 @@ class WorkflowSpec(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid")
+
+    ARTIFACT_KIND: ClassVar[str] = "scientist.workflow_spec"
+    ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
+    ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.scientist.orchestration.engine.WorkflowSpec"
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.0"
 
     schema_version: str = Field("1.0", pattern=r"^\d+\.\d+$")
     workflow_id: str = Field(..., pattern=r"^[a-z][a-z0-9_]*$")

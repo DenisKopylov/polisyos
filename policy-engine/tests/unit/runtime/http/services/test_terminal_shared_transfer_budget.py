@@ -274,7 +274,7 @@ def test_invalid_binary_manifest_still_charges_its_real_selected_transfer(
     parent = _ProjectionReadBudget()
     phase = _ProjectionReadBudget(parent=parent)
     with pytest.raises(ValueError, match="state_blob_manifest_identity_mismatch"):
-        _BoundedExecutionSourceReader(store, phase)._read_bound_state_blob_manifest(
+        _BoundedExecutionSourceReader(store, phase)._read_bound_blob_manifest(
             input_ref_from_artifact_ref(ref, role="state_blob"),
             ref,
             max_manifest_bytes=phase.max_manifest_bytes,

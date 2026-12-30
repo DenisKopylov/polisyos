@@ -271,12 +271,28 @@ class LATSAgentSearch:
         nodes: list[ReasoningNode] = [root]
         by_parent: dict[str, list[str]] = {root.node_id: []}
         node_index: dict[str, ReasoningNode] = {root.node_id: root}
+        action_menus: dict[str, tuple[ReasoningAction, ...]] = {}
+        action_menu_truncations: dict[str, int] = {}
+
+        def action_menu(node: ReasoningNode) -> tuple[ReasoningAction, ...]:
+            if node.depth >= self._config.max_depth:
+                return ()
+            if node.node_id not in action_menus:
+                available = sorted(
+                    legal_actions(node),
+                    key=lambda item: (-item.ordering_score, item.action_id),
+                )
+                width = self._config.branching_factor
+                action_menus[node.node_id] = tuple(available[:width])
+                if len(available) > width:
+                    action_menu_truncations[node.node_id] = len(available) - width
+            return action_menus[node.node_id]
 
         for _ in range(self._config.max_iterations):
-            leaf = self._select(root, by_parent, node_index)
+            leaf = self._select(root, by_parent, node_index, action_menu=action_menu)
             expanded = self._expand(
                 leaf,
-                legal_actions=legal_actions,
+                action_menu=action_menu,
                 transition=transition,
                 nodes=nodes,
                 by_parent=by_parent,
@@ -285,8 +301,9 @@ class LATSAgentSearch:
             score = _finite_score(evaluate(expanded))
             self._backpropagate(expanded, score, node_index)
 
+        selectable_nodes = nodes[1:] or nodes
         best = max(
-            nodes,
+            selectable_nodes,
             key=lambda item: (
                 item.value_mean if item.visits else item.score,
                 item.visits,
@@ -308,7 +325,12 @@ class LATSAgentSearch:
                 "iterations": self._config.max_iterations,
                 "root_visits": root.visits,
                 "max_depth_reached": max((node.depth for node in nodes), default=0),
+                "branching_factor": self._config.branching_factor,
+                "action_menu_count": len(action_menus),
+                "action_menu_truncation_count": sum(action_menu_truncations.values()),
+                "action_menu_truncations": dict(sorted(action_menu_truncations.items())),
             },
+            warnings=(["lats_action_menu_truncated"] if action_menu_truncations else []),
         )
 
     def _select(
@@ -316,15 +338,17 @@ class LATSAgentSearch:
         root: ReasoningNode,
         by_parent: Mapping[str, list[str]],
         node_index: Mapping[str, ReasoningNode],
+        *,
+        action_menu: Callable[[ReasoningNode], Sequence[ReasoningAction]],
     ) -> ReasoningNode:
         node = root
         while node.depth < self._config.max_depth:
             children = [node_index[node_id] for node_id in by_parent.get(node.node_id, [])]
+            expanded_ids = set(node.metadata.get("expanded_action_ids", []))
+            if any(action.action_id not in expanded_ids for action in action_menu(node)):
+                return node
             if not children:
                 return node
-            unvisited = [child for child in children if child.visits <= 0]
-            if unvisited:
-                return sorted(unvisited, key=lambda item: item.node_id)[0]
             node = max(
                 children,
                 key=lambda child: (
@@ -341,7 +365,7 @@ class LATSAgentSearch:
         self,
         leaf: ReasoningNode,
         *,
-        legal_actions: Callable[[ReasoningNode], Sequence[ReasoningAction]],
+        action_menu: Callable[[ReasoningNode], Sequence[ReasoningAction]],
         transition: Callable[[ReasoningNode, ReasoningAction], Mapping[str, Any] | str],
         nodes: list[ReasoningNode],
         by_parent: dict[str, list[str]],
@@ -350,11 +374,7 @@ class LATSAgentSearch:
         if leaf.depth >= self._config.max_depth:
             return leaf
         expanded_ids = set(leaf.metadata.get("expanded_action_ids", []))
-        actions = sorted(
-            legal_actions(leaf),
-            key=lambda item: (-item.ordering_score, item.action_id),
-        )[: self._config.branching_factor]
-        for action in actions:
+        for action in action_menu(leaf):
             if action.action_id in expanded_ids:
                 continue
             transition_state = transition(leaf, action)

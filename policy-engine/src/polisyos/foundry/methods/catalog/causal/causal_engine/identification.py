@@ -161,6 +161,30 @@ class CausalEngineIdentificationMixin:
                 resolved.add(str(node))
         return frozenset(resolved)
 
+    @staticmethod
+    def _conditional_transport_limitation(
+        outcome: frozenset[str], conditions: frozenset[str]
+    ) -> IdentificationResult:
+        """Refuse a conditional law at the unconditional transport boundary."""
+        detail = "Native transport and fusion routes require an unconditional outcome law."
+        return IdentificationResult(
+            status=IdentificationStatus.ORACLE_NEEDED,
+            estimand_ast=None,
+            hedge_certificate=None,
+            trace=[detail],
+            required_distributions=[],
+            algorithm_version="conditional_transport_gate_v1",
+            metadata={"limitation_reason": "conditional_transport_unsupported"},
+            proof_steps=[
+                ProofStep(
+                    rule_name="ORACLE",
+                    antecedent_vars=tuple(sorted(conditions)),
+                    consequent_vars=tuple(sorted(outcome)),
+                    applied_to_graph_state=detail,
+                )
+            ],
+        )
+
     def _maybe_proximal_identify(
         self,
         *,
@@ -294,15 +318,11 @@ class CausalEngineIdentificationMixin:
 
                 ctf_domains = list(source_domains or [])
                 if not ctf_domains and z_interventions:
-                    s_var_names = frozenset(
-                        getattr(sn, "target_variable", str(sn)) for sn in (s_nodes or [])
-                    )
                     ctf_domains = [
                         SourceDomain(
                             domain_id="ctf_source",
-                            s_nodes=s_var_names,
+                            s_nodes=self._selection_target_vars(s_nodes),
                             z_interventions=z_interventions,
-                            dataset_ref=dataset_ref,
                         )
                     ]
 
@@ -315,7 +335,11 @@ class CausalEngineIdentificationMixin:
                     counterfactual_query,
                     selection_diagram,
                     source_domains=ctf_domains,
-                    dataset_ref=dataset_ref,
+                    dataset_ref=(
+                        None
+                        if z_interventions or self._source_domain_z_interventions(ctf_domains)
+                        else dataset_ref
+                    ),
                 )
                 if isinstance(result, NegativeCertificate):
                     return result
@@ -553,31 +577,54 @@ class CausalEngineIdentificationMixin:
                 ),
             )
 
-        if source_domains and len(source_domains) > 1:
+        selection_targets = self._selection_target_vars(s_nodes)
+        source_z_interventions = self._source_domain_z_interventions(source_domains)
+        has_experiments = bool(z_interventions or source_z_interventions)
+        use_source_domains = bool(
+            source_domains
+            and (
+                len(source_domains) > 1
+                or selection_targets
+                or self._source_domain_s_nodes(source_domains)
+                or source_z_interventions
+            )
+        )
+        if conditions and (use_source_domains or selection_targets or z_interventions):
+            return self._conditional_transport_limitation(outcome, conditions)
+
+        if source_domains and use_source_domains:
+            if selection_targets:
+                from polisyos.foundry.methods.catalog.causal.id_engine.transport import (
+                    _normalize_source_domains,
+                )
+
+                # A request-wide selection mechanism applies to every candidate source.
+                source_domains = [
+                    dataclasses.replace(domain, s_nodes=domain.s_nodes | selection_targets)
+                    for domain in _normalize_source_domains(source_domains)
+                ]
             return mz_id_algorithm(
                 treatment=treatment,
                 outcome=outcome,
                 source_domains=source_domains,
                 graph=graph,
-                dataset_ref=dataset_ref,
+                # Experimental routing requires source-owned references.
+                dataset_ref=None if has_experiments else dataset_ref,
             )
 
-        if s_nodes and z_interventions:
+        if selection_targets and z_interventions:
             from polisyos.foundry.methods.catalog.causal.id_engine import SourceDomain
 
-            s_var_names = frozenset(getattr(sn, "target_variable", str(sn)) for sn in s_nodes)
             domain = SourceDomain(
                 domain_id="combined",
-                s_nodes=s_var_names,
+                s_nodes=selection_targets,
                 z_interventions=z_interventions,
-                dataset_ref=dataset_ref,
             )
             return mz_id_algorithm(
                 treatment=treatment,
                 outcome=outcome,
                 source_domains=[domain],
                 graph=graph,
-                dataset_ref=dataset_ref,
             )
 
         if s_nodes:
@@ -595,7 +642,6 @@ class CausalEngineIdentificationMixin:
                 outcome=outcome,
                 z_interventions=z_interventions,
                 graph=graph,
-                dataset_ref=dataset_ref,
             )
 
         if conditions:
@@ -1836,8 +1882,14 @@ class CausalEngineIdentificationMixin:
 
         effective_intervention = self._effective_intervention_expr(query.intervention)
         outcome = frozenset(query.target.outcome_variables)
+        conditions = frozenset(query.target.conditioning)
 
         if isinstance(effective_intervention, TransportIntervention):
+            if conditions:
+                limitation = self._conditional_transport_limitation(outcome, conditions)
+                return self._decorate_identification_result_with_intervention_query(
+                    limitation, query
+                )
             if effective_intervention.base_intervention is None:
                 result = self._oracle_needed_intervention_result(
                     query=query,
@@ -1878,13 +1930,22 @@ class CausalEngineIdentificationMixin:
 
         if isinstance(effective_intervention, NodeIntervention):
             treatment = frozenset(item.variable for item in effective_intervention.assignments)
-            result = id_with_oracle_fallback(
-                treatment=treatment,
-                outcome=outcome,
-                graph=graph,
-                oracle=oracle,
-                dataset_ref=dataset_ref,
-            )
+            if conditions:
+                result = idc_algorithm(
+                    treatment=treatment,
+                    outcome=outcome,
+                    conditions=conditions,
+                    graph=graph,
+                    dataset_ref=dataset_ref,
+                )
+            else:
+                result = id_with_oracle_fallback(
+                    treatment=treatment,
+                    outcome=outcome,
+                    graph=graph,
+                    oracle=oracle,
+                    dataset_ref=dataset_ref,
+                )
             return self._decorate_identification_result_with_intervention_query(result, query)
 
         if isinstance(effective_intervention, ConditionalIntervention):
@@ -2324,7 +2385,8 @@ class CausalEngineIdentificationMixin:
         - condition_vars → conditional_intervention_id (Phase 5.1: conditional do)
         - treatment_sequence → dynamic_intervention_id (Phase 5.1: dynamic/sequential)
         - mgraph_meta → full_law_identify (Phase 2: M-graph two-stage pipeline)
-        - source_domains (len > 1) → mz_id_algorithm (G1)
+        - conditional transport or fusion → ORACLE_NEEDED
+        - source_domains (multiple or with declared selection/experiments) → mz_id_algorithm
         - s_nodes AND z_interventions → mz_id_algorithm (single combined domain)
         - s_nodes only → tr_algorithm (via SelectionDiagram)
         - z_interventions only → z_id_algorithm
@@ -2490,7 +2552,11 @@ class CausalEngineIdentificationMixin:
             derived_query = self._legacy_intervention_query(
                 treatment=tx,
                 outcome=oy,
-                dataset_ref=dataset_ref,
+                dataset_ref=(
+                    None
+                    if z_int or self._source_domain_z_interventions(source_domains)
+                    else dataset_ref
+                ),
                 conditions=cond,
                 condition_vars=condition_vars,
                 policy=policy,
@@ -2562,11 +2628,14 @@ class CausalEngineIdentificationMixin:
                 self._hedge_to_negative_cert(result), graph, source_graph_selection
             )
 
-        # Convert mz-ID ORACLE_NEEDED + S-nodes to NegativeCertificate
+        # Keep the legacy diagnostic for nonexperimental multi-source requests.
         if (
             result.status == IdentificationStatus.ORACLE_NEEDED
             and result.metadata.get("limitation_code") != "unsupported_static_admg_profile"
-            and ((source_domains and len(source_domains) > 1) or (s_nodes and z_int))
+            and source_domains
+            and len(source_domains) > 1
+            and not cond
+            and not (z_int or self._source_domain_z_interventions(source_domains))
         ):
             return self._bind_identification_graph(
                 self._mz_id_failure_to_negative_cert(

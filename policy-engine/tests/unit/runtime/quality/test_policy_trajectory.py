@@ -45,6 +45,7 @@ from polisyos.ir.trinity import load_trinity_bundle_artifact, persist_trinity_bu
 from polisyos.runtime.quality.legal_action_applicability import (
     LegalActionTarget,
     execute_legal_action_applicability,
+    persist_legal_action_rule,
     read_legal_action_applicability,
 )
 from polisyos.runtime.quality.policy_delivery_incidence import (
@@ -96,6 +97,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from polisyos.core.artifacts import FileSystemCAS
+    from polisyos.runtime.quality.legal_action_applicability import LegalActionTrust
     from polisyos.runtime.quality.policy_trajectory import TrajectoryPlan
     from polisyos.runtime.quality.temporal_policy_baseline import TemporalPolicyBaselineRead
 
@@ -119,6 +121,7 @@ def _compile_rollout(
     last_channel: str,
     last_start: int = 2,
     second_channel: str = "counter",
+    second_group: str = "standard",
     stop_after_pilot: bool = False,
 ) -> tuple[TrajectoryAlternative, ArtifactRef]:
     world = load_world_model_record(store, baseline.request.world_ref)
@@ -129,7 +132,7 @@ def _compile_rollout(
     template = load_trinity_bundle_artifact(ir, graph.ir_ref)
     actions = (
         ("a", "priority", first_start, "counter", ".125"),
-        ("b", "standard", second_start, second_channel, ".25"),
+        ("b", second_group, second_start, second_channel, ".25"),
         ("c", "residents", last_start, last_channel, ".375"),
     )
     if stop_after_pilot:
@@ -1551,3 +1554,192 @@ def test_repeal_does_not_reopen_trajectory_without_scoped_successor(tmp_path: Pa
     assert wrong_scope_read.selected_id == staged.id
     assert wrong_scope_read.decision.reasons == ("switching_authority_unestablished",)
     assert wrong_scope_read.selected_path == opening_read.selected_path
+
+
+def test_trajectory_switch_uses_a_replayed_scoped_exception(tmp_path: Path) -> None:
+    store, baseline_ref, incumbent_trust = _produce_baseline(tmp_path, (8.0, 16.0), "counter")
+    baseline = read_temporal_policy_baseline(store, baseline_ref, trust=incumbent_trust)
+    staged, _ = _compile_rollout(
+        store, baseline, "staged", second_start=2, second_group="residents", last_channel="remote"
+    )
+    adapted, adapted_source = _compile_rollout(
+        store,
+        baseline,
+        "adapted",
+        second_start=2,
+        second_channel="remote",
+        second_group="residents",
+        last_channel="counter",
+    )
+    full_history = _controlled_history(store, baseline, baseline_ref)
+    history = full_history.model_copy(
+        update={
+            "until_on": _SETTLEMENT,
+            "complete_through": _SWITCH,
+            "commitments": full_history.commitments[:1],
+            "switch_requirement_id": "notice_exception",
+            "cohorts": tuple(
+                cohort.model_copy(
+                    update={
+                        "group": "residents",
+                        "eligible_on": _SWITCH,
+                        "first_ready_on": _SWITCH,
+                        "due_on": _SWITCH,
+                    }
+                )
+                if cohort.id == "b"
+                else cohort
+                for cohort in full_history.cohorts
+            ),
+        }
+    )
+    observer = KeyPair.generate()
+    history_ref = _sign(store, observer, persist_trajectory_history(store, history))
+    observation = TrajectoryObservation(
+        history_ref=history_ref,
+        source_kind="observation",
+        signal_id=history.signal_id,
+        measured_at=_EARLY - timedelta(hours=1),
+        received_at=_REVIEW - timedelta(hours=4),
+        verified_at=_REVIEW - timedelta(hours=3),
+        lower=72,
+        upper=76,
+    )
+    observation_ref = _sign(store, observer, persist_trajectory_observation(store, observation))
+    target = LegalActionTarget(
+        step_id="b",
+        policy_ref=adapted_source,
+        requirement_id=history.switch_requirement_id,
+        scope=LEGAL_SCOPE,
+    )
+    legal = build_legal_action_fixture(
+        store,
+        targets=(target, target.model_copy(update={"step_id": "c"})),
+        as_of=_SWITCH,
+        known_at=_REVIEW,
+        blocked_steps=("b",),
+    )
+    trust = PolicyTrajectoryTrust(
+        incumbent=incumbent_trust,
+        legal=legal.trust,
+        history_owner=_OBSERVER,
+        history_key_pem=observer.public_pem().decode(),
+    )
+    opening = PolicyTrajectoryRequest(
+        history_ref=history_ref,
+        as_of=_EARLY,
+        alternatives=(staged, adapted),
+        initial_id=staged.id,
+        switching=TrajectorySwitch(
+            target_id=adapted.id, earliest_on=_SWITCH, decision_deadline=_REVIEW, threshold=70
+        ),
+        observation_refs=(observation_ref,),
+    )
+    original_ref = execute_policy_trajectory(store, opening, trust=trust)
+    original = read_policy_trajectory(store, original_ref, trust=trust)
+    revision = opening.model_copy(update={"as_of": _REVIEW, "previous_ref": original_ref})
+
+    def review(legal_ref: ArtifactRef, legal_trust: LegalActionTrust) -> PolicyTrajectoryRead:
+        current_trust = trust.model_copy(update={"legal": legal_trust})
+        request = revision.model_copy(update={"legal_ref": legal_ref})
+        ref = execute_policy_trajectory(store, request, trust=current_trust)
+        return read_policy_trajectory(store, ref, trust=current_trust)
+
+    no_act = review(legal.ref, legal.trust)
+    assert no_act.decision.reasons == ("switching_authority_unestablished",)
+    assert no_act.selected_path == original.selected_path
+
+    window = legal.rule.windows[0].model_copy(
+        update={
+            "requires_act": False,
+            "requires_notice": False,
+            "continuing_appointment_required": False,
+        }
+    )
+    rule = legal.rule.model_copy(update={"windows": (window,)})
+    rule_ref = legal.reviewer.sign(store, persist_legal_action_rule(store, rule))
+    act_rules = legal.docket.rule_refs[1:]
+    docket_ref, exception_trust = legal.publish(
+        legal.docket.model_copy(update={"rule_refs": (rule_ref, *act_rules)})
+    )
+    exception_request = legal.request.model_copy(update={"docket_ref": docket_ref})
+    exception_ref = execute_legal_action_applicability(
+        store, exception_request, trust=exception_trust
+    )
+    applicability = read_legal_action_applicability(store, exception_ref, trust=exception_trust)
+    finding, act_finding = applicability.actions
+    assert finding.status == "admissible"
+    assert finding.rule_ref == rule_ref
+    assert finding.transition == window
+    assert not finding.act_refs
+    assert act_finding.status == "admissible"
+    assert act_finding.act_refs == legal.docket.act_refs
+
+    removed_docket, removed_trust = legal.publish(
+        legal.docket.model_copy(update={"rule_refs": act_rules})
+    )
+    removed_ref = execute_legal_action_applicability(
+        store, legal.request.model_copy(update={"docket_ref": removed_docket}), trust=removed_trust
+    )
+    removed = review(removed_ref, removed_trust)
+    assert removed.decision.reasons == ("switching_authority_unestablished",)
+    assert removed.decision.selected_observation_ref == observation_ref
+    assert removed.selected_path == original.selected_path
+
+    result = review(exception_ref, exception_trust)
+    assert result.decision.state == "modeled_switch"
+    assert result.rule_version == "policy-trajectory.v4"
+    assert result.selected_id == adapted.id
+    assert result.decision.effective_on == _SWITCH
+    assert result.decision.selected_legal_ref == exception_ref
+    assert result.decision.external_legal_owner == LEGAL_OWNER
+    assert result.decision.retained_commitments == history.commitments
+    assert result.decision.next_step == "review_the_candidate_suffix_with_the_operating_owner"
+    assert result.selected_path.calendar[:2] == original.selected_path.calendar[:2]
+    assert {part.cohort_id: part.channel for part in result.selected_path.calendar[2].delivery} == {
+        "b": "remote",
+        "c": "counter",
+    }
+    assert "protected_action_authorization" in result.authority_boundary.may_not_use_for
+
+    exception_only_ref = execute_legal_action_applicability(
+        store, exception_request.model_copy(update={"targets": (target,)}), trust=exception_trust
+    )
+    missing_act_finding = review(exception_only_ref, exception_trust)
+    assert missing_act_finding.rule_version == "policy-trajectory.v4"
+    assert missing_act_finding.decision.reasons == ("switching_authority_unestablished",)
+    assert missing_act_finding.decision.next_step == "obtain_qualified_transition_act"
+    assert missing_act_finding.decision.external_legal_owner is None
+    assert missing_act_finding.selected_path == original.selected_path
+
+    exception_trajectory_trust = trust.model_copy(update={"legal": exception_trust})
+    trust_path = tmp_path / "exception-trust.json"
+    trust_path.write_text(exception_trajectory_trust.model_dump_json(), encoding="utf-8")
+    reopened = _cli(tmp_path, store, trust_path, result.result_ref, "exception-replay")
+    assert reopened.model_dump(mode="json") == result.model_dump(mode="json")
+
+    # The old act-only rule would have retained the incumbent with the same
+    # reason and owner. Reopen that prior receipt shape over the exception inputs.
+    assert no_act.rule_version == "policy-trajectory.v2"
+    payload = load_core_json_artifact(store, no_act.result_ref)
+    payload["request"]["legal_ref"] = exception_ref.model_dump(mode="json")
+    manifest = store.get_manifest(no_act.result_ref)
+    historical_ref = store.put_json(
+        payload,
+        PutOptions(
+            kind=no_act.result_ref.kind,
+            media_type=no_act.result_ref.media_type,
+            producer=manifest.producer,
+            schema=manifest.artifact_schema,
+            inputs=[
+                input_ref_from_artifact_ref(exception_ref, role=edge.role)
+                if edge.role == "legal_applicability"
+                else edge
+                for edge in manifest.inputs
+            ],
+        ),
+        return_selected_profile=True,
+    )
+    historical = read_policy_trajectory(store, historical_ref, trust=exception_trajectory_trust)
+    assert historical.decision == no_act.decision
+    assert historical.selected_path == original.selected_path

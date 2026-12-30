@@ -45,7 +45,9 @@ import { useFeatureFlags } from "@/app/providers/FeatureFlagProvider";
 import { useTheme } from "@/app/providers/ThemeProvider";
 import {
   getCommandPaletteSurfaceEntries,
+  isSurfaceSelectionAvailable,
   type CommandPaletteSurfaceEntry,
+  type SurfaceSelectionAccessContext,
   type SurfaceId,
 } from "@/app/surfaces/surfaceRegistry";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
@@ -261,23 +263,28 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
     matchedRunId === "compare" || matchedRunId === "cycle-board"
       ? null
       : matchedRunId;
-  const surfaceEntries = useMemo(
-    () =>
-      getCommandPaletteSurfaceEntries({
-        canAccessPermission: (permission) =>
-          authzDecision.kind === "verified" && authzDecision.can(permission),
-        isWorkspaceAllowed: (workspaceKey) =>
-          authzDecision.kind === "verified" &&
-          authzDecision.isWorkspaceAllowed(workspaceKey),
-        isFeatureEnabled: (featureFlag) => flags[featureFlag],
-        isWorkspaceEnabled: (workspaceKey: WorkspaceKey) => {
-          const workspace = WORKSPACES[workspaceKey];
-          return workspace.featureFlag ? flags[workspace.featureFlag] : true;
-        },
-        runId: currentRunId,
-      }),
-    [authzDecision, currentRunId, flags],
-  );
+  const surfaceEntries = useMemo(() => {
+    const access: SurfaceSelectionAccessContext = {
+      canAccessPermission: (permission) =>
+        authzDecision.kind === "verified" && authzDecision.can(permission),
+      isWorkspaceAllowed: (workspaceKey) =>
+        authzDecision.kind === "verified" &&
+        authzDecision.isWorkspaceAllowed(workspaceKey),
+      isFeatureEnabled: (featureFlag) => flags[featureFlag],
+      isWorkspaceEnabled: (workspaceKey: WorkspaceKey) => {
+        const workspace = WORKSPACES[workspaceKey];
+        return workspace.featureFlag ? flags[workspace.featureFlag] : true;
+      },
+    };
+    return getCommandPaletteSurfaceEntries({
+      ...access,
+      runId: currentRunId,
+    }).filter(
+      (surface) =>
+        surface.command.group !== "runSurfaces" ||
+        isSurfaceSelectionAvailable(surface, access),
+    );
+  }, [authzDecision, currentRunId, flags]);
   const navigationItems = surfaceEntries.filter(
     (surface) => surface.command.group === "navigation",
   );

@@ -46,9 +46,9 @@ not changed.
 
 ## Wave reduction measured from the repaired baseline
 
-- Application lines added: **315170**
-- Application lines deleted: **36488**
-- Net application LOC reduction: **-278682**
+- Application lines added: **320510**
+- Application lines deleted: **36970**
+- Net application LOC reduction: **-283540**
 - Application files deleted: **94**
 
 ## Wave-end full verification
@@ -202,7 +202,7 @@ Retirement is from frontend adoption only; no endpoint is removed by DS19.
 
 ### Persistence construction census
 
-Declaration-resolved production denominator: **697 TS/TSX sources**, **48 sites / 18 files**. Classes: **21 scoped authority**, **27 interaction benign**, **0 rollout cache pending**; **10 independently content-bound authority factory declarations**. Direct construction facts are `recomputed`; semantic classes are `institutionally_supplied`; exact site-to-owner-instance flow is `not_established`.
+Declaration-resolved production denominator: **698 TS/TSX sources**, **48 sites / 18 files**. Classes: **21 scoped authority**, **27 interaction benign**, **0 rollout cache pending**; **10 independently content-bound authority factory declarations**. Direct construction facts are `recomputed`; semantic classes are `institutionally_supplied`; exact site-to-owner-instance flow is `not_established`.
 
 Declared bounded residual: site-to-owner-instance provider, receiver, key, and payload value flow is outside the declaration-resolved direct-construction census. Falsifier: `const storage = provider(); storage.setItem(...) preserves a resolved Storage.setItem site while changing the unproved owner-instance flow`. Closing it requires sound whole-program interprocedural data/control-flow with reaching definitions and owner-instance identity; repository capability status: `absent/unallocated`.
 
@@ -239,10 +239,10 @@ Declared bounded residual: site-to-owner-instance provider, receiver, key, and p
 | `storage-site-5319297e1cb3990cd2cff0c2efdda8ba93735cf4fd3c68c28f516a599db01fb3` | `interaction_benign` | `zustand/middleware::persist` / `persist` | `apps/runtime-dashboard/src/app/state/useRunsLivePreferenceStore.ts` | `apps/runtime-dashboard/src/app/state/useRunsLivePreferenceStore.ts` | `9c6d1bb092d4` / `b91459b9e25d` | `ui_preference` |
 | `storage-site-2afa9a6f31f495e80927aed7385b39bc2a10dd50f1cd83d511072b54ac9e9f25` | `interaction_benign` | `zustand/middleware::createJSONStorage` / `createJSONStorage` | `apps/runtime-dashboard/src/app/state/useRunsLivePreferenceStore.ts` | `apps/runtime-dashboard/src/app/state/useRunsLivePreferenceStore.ts` | `9c6d1bb092d4` / `51761bc5666a` | `ui_preference` |
 | `storage-site-8239d22c7f77a369d97fb6a48bbbfffcf6b8a771634302d4936deb7e48f4cb0f` | `interaction_benign` | `typescript/lib/lib.dom.d.ts::Storage.getItem` / `getItem` | `apps/runtime-dashboard/src/app/state/useRunsLivePreferenceStore.ts` | `apps/runtime-dashboard/src/app/state/useRunsLivePreferenceStore.ts` | `9c6d1bb092d4` / `bae4c6206ee3` | `ui_preference` |
-| `storage-site-95099d85b2a91ec570611998bec15df4bd314320aaded048a2d2dcadaabbd2ed` | `scoped_authority` | `typescript/lib/lib.dom.d.ts::Window.localStorage` / `acquire` | `apps/runtime-dashboard/src/features/clerk/state/useChatStore.ts` | `apps/runtime-dashboard/src/features/clerk/state/useChatStore.ts` | `de55ef23ba21` / `4e4aa8087062` | `apps/runtime-dashboard/src/app/offline/authorityLocalState.ts` / `clerk-chat-sessions-v1`; authority flow `not_established` |
-| `storage-site-c4b0eec11e781f705082fcf9fcd94b6865cd49ba14670a662165a6378131b628` | `scoped_authority` | `typescript/lib/lib.dom.d.ts::Storage.getItem` / `getItem` | `apps/runtime-dashboard/src/features/clerk/state/useChatStore.ts` | `apps/runtime-dashboard/src/features/clerk/state/useChatStore.ts` | `de55ef23ba21` / `41673351af3b` | `apps/runtime-dashboard/src/app/offline/authorityLocalState.ts` / `clerk-chat-sessions-v1`; authority flow `not_established` |
-| `storage-site-e3197d69b09afa722469ce0e22e3bf01adf7038eddd75de070c1b27c3f64bdef` | `scoped_authority` | `typescript/lib/lib.dom.d.ts::Storage.setItem` / `setItem` | `apps/runtime-dashboard/src/features/clerk/state/useChatStore.ts` | `apps/runtime-dashboard/src/features/clerk/state/useChatStore.ts` | `de55ef23ba21` / `9254211607da` | `apps/runtime-dashboard/src/app/offline/authorityLocalState.ts` / `clerk-chat-sessions-v1`; authority flow `not_established` |
-| `storage-site-978eef015dbbda52cd406bfc44b44295c9384bb63d93531bff09dcb357604878` | `scoped_authority` | `zustand/middleware::persist` / `persist` | `apps/runtime-dashboard/src/features/clerk/state/useChatStore.ts` | `apps/runtime-dashboard/src/features/clerk/state/useChatStore.ts` | `de55ef23ba21` / `2d2ef15706f6` | `apps/runtime-dashboard/src/app/offline/authorityLocalState.ts` / `clerk-chat-sessions-v1`; authority flow `not_established` |
+| `storage-site-95099d85b2a91ec570611998bec15df4bd314320aaded048a2d2dcadaabbd2ed` | `scoped_authority` | `typescript/lib/lib.dom.d.ts::Window.localStorage` / `acquire` | `apps/runtime-dashboard/src/features/clerk/state/useChatStore.ts` | `apps/runtime-dashboard/src/features/clerk/state/useChatStore.ts` | `ba6b2eda89a3` / `4e4aa8087062` | `apps/runtime-dashboard/src/app/offline/authorityLocalState.ts` / `clerk-chat-sessions-v1`; authority flow `not_established` |
+| `storage-site-c4b0eec11e781f705082fcf9fcd94b6865cd49ba14670a662165a6378131b628` | `scoped_authority` | `typescript/lib/lib.dom.d.ts::Storage.getItem` / `getItem` | `apps/runtime-dashboard/src/features/clerk/state/useChatStore.ts` | `apps/runtime-dashboard/src/features/clerk/state/useChatStore.ts` | `ba6b2eda89a3` / `41673351af3b` | `apps/runtime-dashboard/src/app/offline/authorityLocalState.ts` / `clerk-chat-sessions-v1`; authority flow `not_established` |
+| `storage-site-e3197d69b09afa722469ce0e22e3bf01adf7038eddd75de070c1b27c3f64bdef` | `scoped_authority` | `typescript/lib/lib.dom.d.ts::Storage.setItem` / `setItem` | `apps/runtime-dashboard/src/features/clerk/state/useChatStore.ts` | `apps/runtime-dashboard/src/features/clerk/state/useChatStore.ts` | `ba6b2eda89a3` / `9254211607da` | `apps/runtime-dashboard/src/app/offline/authorityLocalState.ts` / `clerk-chat-sessions-v1`; authority flow `not_established` |
+| `storage-site-978eef015dbbda52cd406bfc44b44295c9384bb63d93531bff09dcb357604878` | `scoped_authority` | `zustand/middleware::persist` / `persist` | `apps/runtime-dashboard/src/features/clerk/state/useChatStore.ts` | `apps/runtime-dashboard/src/features/clerk/state/useChatStore.ts` | `ba6b2eda89a3` / `f1af71c05395` | `apps/runtime-dashboard/src/app/offline/authorityLocalState.ts` / `clerk-chat-sessions-v1`; authority flow `not_established` |
 | `storage-site-98c5aee5ce78e13c8085fab3e60b7f1f32da91087a664c00a642613bad8d6564` | `interaction_benign` | `typescript/lib/lib.dom.d.ts::Storage.getItem` / `getItem` | `apps/runtime-dashboard/src/features/dashboard/state/useDashboardLayoutStore.ts` | `apps/runtime-dashboard/src/features/dashboard/state/useDashboardLayoutStore.ts` | `29a6419cf3ff` / `f9e80cd790e3` | `ui_preference` |
 | `storage-site-323dded5407e4d589404de29f0609637918f4914da3ddbfd2eb4a3935e0448b3` | `interaction_benign` | `typescript/lib/lib.dom.d.ts::Storage.setItem` / `setItem` | `apps/runtime-dashboard/src/features/dashboard/state/useDashboardLayoutStore.ts` | `apps/runtime-dashboard/src/features/dashboard/state/useDashboardLayoutStore.ts` | `29a6419cf3ff` / `3a7c73034537` | `ui_preference` |
 | `storage-site-f51ff807af1565a3557c7e53a8d6c2e4a29f4b66a8dc86806c34ae8ea6e98f70` | `scoped_authority` | `typescript/lib/lib.dom.d.ts::Window.localStorage` / `acquire` | `apps/runtime-dashboard/src/features/runs/domain/disputes.ts` | `apps/runtime-dashboard/src/features/runs/domain/disputes.ts` | `2ef56540cfb7` / `4e4aa8087062` | `apps/runtime-dashboard/src/app/offline/authorityLocalState.ts` / `dispute-topology-v1`; authority flow `not_established` |
@@ -930,6 +930,39 @@ Immutable base `23a2c797bececb1757253aa4f1e8ef5999c81601` to source freeze `4022
 
 ## Commits
 
+- `6f81e4e9da Preserve snapshot restrictions and keep dashboard actions and estimates tied to their evidence`
+- `4f8ae4c419 fix(policy): bind claims and replay checks to observed inputs`
+- `2bc20cba1e Repair release evidence after package moves and distinguish claim promotion refusals`
+- `4e69ed5fb7 Preserve typed simulation inputs when constructing a scoped replay profile`
+- `ba68312b76 Refresh policy design exports and Atlas source bindings`
+- `18ae621be6 Apply one trusted JSON profile across lifecycle and scientist commands`
+- `f09f770bbc Use the policy design facade for portfolio resolution`
+- `4ff6f962a7 Refresh search limits inventory and Atlas evidence bindings`
+- `97fac57ece Bind N5 plans to validated inputs and isolate owner-backed N9 replays`
+- `644a306b48 Exercise retained candidate inputs and blocked ranking at the S8 boundary`
+- `d6d2500060 Verify live Foundry IR profiles and missing parent stores with retained inputs`
+- `5a615669c5 Carry state limits through N5 and replay source, acquisition and cycle evidence`
+- `0dc318e057 Bind GlobalState payload profiles and bound historical snapshot reads`
+- `8128d7ed07 Reconcile N9 same-manifest reissues against both owner proofs`
+- `d31015939f Resolve referenced portfolios before scheduling joint comparisons`
+- `06cc979629 Admit linked problem frame parts with verified scope and capacity`
+- `538ff13c41 Propagate bounded provider cursors and exact result identities through search`
+- `22736db983 Apply shared resource profiles when reading local runtime JSON inputs`
+- `da4e4da99d Distinguish complete audit traces from invalid or depth-limited reads`
+- `577a7cf345 Keep declared candidate data families and provenance separate from admission`
+- `22d3d9f570 Check explicit workflow intent and idempotent replay at the stress route`
+- `c5fd8d93e0 Propagate source progress and REST attempt bindings through batch views`
+- `90cc377065 Exercise paper readback with the exact bound claim identity`
+- `272a2aa40c Refresh checked public surfaces and retire two unused deep import allowances`
+- `25d1354468 Reconcile selected causal graph sources and replay complete capacity-bound ensemble votes`
+- `5759abf281 Bind Atlas query producers, governed readers and status retirement to live dashboard sources`
+- `07cf851791 Preserve candidate scope, missing evidence and exact counts across paged policy evaluation`
+- `44adedc7f5 Carry trusted state capacity and bounded history through execution and job readback`
+- `d15d60eabb Reconcile failed and omitted source coverage on durable search replay`
+- `8b7fe012b0 Bind configurable whole-series capacity to Ruptures preflight and worker readback`
+- `1f003bff0a Preserve source omissions across search resumes and stream verified context pages`
+- `4a3c195d29 Share exact subset counts and rank selection across portfolio and fairness checks`
+- `0d9e3a0b48 Scope run comparison and model input pages to the reader and discard revoked views`
 - `16726e09e2 Prevent reuse of recipient-scoped run pages and problem responses across readers`
 - `bc66abd7c9 Reopen paged credal evidence under exact N4 and N9 scope and independent read budgets`
 - `4c86a4ea44 Check served fallback provenance and retain explicit limits on historical recordings`

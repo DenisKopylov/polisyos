@@ -5,6 +5,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import duckdb
 import pytest
 from pydantic import ValidationError
 
@@ -25,6 +26,7 @@ from polisyos.ir.connectors import (
     QualityTier,
     VersionStrategy,
 )
+from polisyos.lex.knowledge import LegalKnowledgeStore
 from polisyos.runtime.quality import chronology_qualification, substrate_registry
 from polisyos.runtime.quality import semantic_epoch as epoch
 from polisyos.runtime.quality.acquisition_executor import (
@@ -914,6 +916,120 @@ def test_retroactive_reissue_at_same_bitemporal_coordinates_changes_epoch_ref(
     assert new.manifest is not None
     assert new.manifest.epoch_ref != old.manifest.epoch_ref
     assert new.manifest.predecessor_refs == (old.manifest.epoch_ref,)
+
+
+def test_lex_epoch_tracks_applied_window_end_at_fixed_query(tmp_path: Path) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    query = _query(store)
+    registration = _registration()
+    boundary_registry = epoch.build_boundary_registry((registration,))
+    facet_registry = _facet_registry()
+    facet = _facet_value(store)
+    owner_query = epoch.SemanticEpochService._owner_query_from_evidence(
+        artifact_store=store, kind="lex_amendment_window", query=query
+    )
+    assert isinstance(owner_query, epoch_contract.LegalAmendmentWindowResolutionQuery)
+
+    db_path = tmp_path / "amendment-window.duckdb"
+    with duckdb.connect(str(db_path)) as connection:
+        connection.execute(
+            "CREATE TABLE lex_amendments (amendment_id VARCHAR, amended_doc_id VARCHAR, "
+            "target_anchor VARCHAR, effective_from DATE, created_at TIMESTAMPTZ)"
+        )
+        connection.execute(
+            "INSERT INTO lex_amendments VALUES "
+            "('original', 'doc', 'article', '2025-01-01', '2025-01-02T00:00:00Z'), "
+            "('successor', 'doc', 'article', '2025-06-01', '2025-01-02T00:00:00Z'), "
+            "('unseen', 'doc', 'article', '2025-05-01', '2025-03-01T00:00:00Z')"
+        )
+        connection.execute(
+            "CREATE TABLE lex_facts (doc_id VARCHAR, jurisdiction VARCHAR, top_domain VARCHAR)"
+        )
+        connection.execute("INSERT INTO lex_facts VALUES ('doc', 'UA', 'public-finance')")
+
+    def resolve(
+        prior: tuple[epoch.SemanticEpochManifest, ...] = (),
+    ) -> tuple[epoch.EpochResolutionResult, epoch_contract.LegalAmendmentWindowDenominatorReceipt]:
+        owner = LegalKnowledgeStore(db_path=db_path, index_dir=tmp_path)
+        try:
+            batch = epoch.LexEpochBoundaryOwnerAdapter(
+                owner=owner, artifacts=store
+            ).resolve_complete_batch(registration=registration, owner_query=owner_query)
+        finally:
+            owner.close()
+        _, persisted = epoch._load_owner_projection_mapping(store, batch.denominator_receipt_ref)
+        receipt = epoch_contract.LegalAmendmentWindowDenominatorReceipt.model_validate(persisted)
+        result = epoch.resolve_semantic_epoch(
+            query=query,
+            boundary_registry=boundary_registry,
+            owner_batches=(batch,),
+            facet_registry=facet_registry,
+            facet_values=(facet,),
+            prior_manifests=prior,
+        )
+        return result, receipt
+
+    before, before_receipt = resolve()
+    assert before.manifest is not None
+    assert before_receipt.assessments[0].effective_to == date(2025, 6, 1)
+
+    with duckdb.connect(str(db_path)) as connection:
+        connection.execute(
+            "UPDATE lex_amendments SET effective_from = '2025-07-01' "
+            "WHERE amendment_id = 'successor'"
+        )
+    after, after_receipt = resolve((before.manifest,))
+    assert (
+        [row.disposition for row in before_receipt.assessments]
+        == [row.disposition for row in after_receipt.assessments]
+        == ["applicable", "not_applicable", "not_applicable"]
+    )
+    assert before_receipt.assessments[0].amendment_ref == after_receipt.assessments[0].amendment_ref
+    assert after_receipt.assessments[0].effective_to == date(2025, 7, 1)
+    assert after.status == "resolved"
+    assert after.manifest is not None
+    assert after.manifest.epoch_ref != before.manifest.epoch_ref
+
+    after_batch = after.reconciliation.owner_batches[0]
+    selected_receipt, _ = epoch._load_owner_projection_mapping(
+        store, after_batch.denominator_receipt_ref
+    )
+    assert epoch._resolve_selected_reference_graph(store, selected_receipt) is not None
+    unchanged_disposition = after_receipt.assessments[0].model_copy(
+        update={"effective_to": date(2025, 6, 1)}
+    )
+    wrong_assessments = (unchanged_disposition, *after_receipt.assessments[1:])
+    wrong_receipt = epoch_contract.LegalAmendmentWindowDenominatorReceipt.model_validate(
+        after_receipt.model_dump(mode="python")
+        | {
+            "assessments": wrong_assessments,
+            "denominator_hash": epoch_contract.epoch_semantic_content_hash(
+                domain=epoch_contract.LEX_AMENDMENT_WINDOW_DENOMINATOR_DOMAIN,
+                value={
+                    "query": owner_query.model_dump(mode="json"),
+                    "snapshot_hash": after_receipt.owner_source_snapshot_content_hash,
+                    "assessments": [row.model_dump(mode="json") for row in wrong_assessments],
+                    "applicability_rule_version": after_receipt.applicability_rule_version,
+                },
+            ),
+        }
+    )
+    wrong_receipt_ref, _ = epoch._persist_model(
+        store=store,
+        value=wrong_receipt,
+        kind=selected_receipt.kind,
+        return_selected_profile=True,
+    )
+    assert epoch._resolve_selected_reference_graph(store, wrong_receipt_ref) is None
+
+    with duckdb.connect(str(db_path)) as connection:
+        connection.execute(
+            "UPDATE lex_amendments SET effective_from = '2025-04-01' WHERE amendment_id = 'unseen'"
+        )
+    unchanged, unseen_receipt = resolve((before.manifest, after.manifest))
+    assert unseen_receipt.assessments[0] == after_receipt.assessments[0]
+    assert unchanged.status == "no_change"
+    assert unchanged.manifest == after.manifest
 
 
 def test_incomparable_branches_fail_closed(tmp_path: Any) -> None:

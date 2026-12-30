@@ -483,84 +483,99 @@ def _generated_ref(prefix: str, method_id: str, label: str) -> str:
 
 def _assumption_status(value: object) -> str:
     if isinstance(value, Mapping):
-        status = _to_trimmed_text(value.get("status") or value.get("gate_status")).casefold()
-    else:
-        status = _to_trimmed_text(value).casefold()
+        status_value = value.get("status")
+        value = status_value if status_value not in (None, "") else value.get("gate_status")
+    if isinstance(value, bool):
+        return "pass" if value else "fail"
+    status = _to_trimmed_text(value).casefold()
+    if status in {"pass", "passed", "ok", "success"}:
+        return "pass"
     if status in {"fail", "failed", "block", "blocked", "missing"}:
         return "fail"
     if status in {"warn", "warning", "limited", "degraded"}:
         return "warn"
-    return "pass"
+    return "not_established"
 
 
-def _runtime_assumption_gates(method: dict[str, Any]) -> list[dict[str, str]]:
-    raw_gates = method.get("runtime_assumption_gates")
-    if isinstance(raw_gates, list) and raw_gates:
-        gates: list[dict[str, str]] = []
-        for item in raw_gates:
-            gate = _mapping(item)
-            gate_ref = _to_trimmed_text(
-                gate.get("gate_ref")
-                or gate.get("assumption_gate_ref")
-                or gate.get("ref")
-                or gate.get("id")
-            )
-            assumption = _to_trimmed_text(gate.get("assumption") or gate.get("assumption_id"))
-            status = _assumption_status(gate.get("status") or gate.get("gate_status"))
-            if gate_ref and assumption:
-                gates.append(
-                    {
-                        "gate_ref": gate_ref,
-                        "assumption": assumption,
-                        "status": status,
-                    }
-                )
-        return gates
+def _assumption_names(value: object) -> list[str]:
+    names = value.keys() if isinstance(value, Mapping) else _as_list(value)
+    return list(dict.fromkeys(text for item in names if (text := _to_trimmed_text(item))))
 
+
+def _runtime_assumption_gates(
+    method: dict[str, Any],
+    *,
+    assumption_statuses: Mapping[str, Any] | None = None,
+) -> list[dict[str, str]]:
     method_id = _method_id(method) or "method"
     explicit_refs = _normalize_ref_mapping(method.get("assumption_gate_refs"))
     assumptions = method.get("assumptions") or method.get("assumption_card")
-    gates = []
-    if isinstance(assumptions, Mapping):
-        for assumption, value in assumptions.items():
+    if assumption_statuses is None:
+        if isinstance(assumptions, Mapping):
+            assumption_statuses = assumptions
+        elif isinstance(method.get("assumption_card"), Mapping):
+            assumption_statuses = method["assumption_card"]
+
+    declared_assumptions = _assumption_names(assumptions)
+    if isinstance(assumption_statuses, Mapping):
+        declared_assumptions.extend(
+            assumption
+            for assumption in _assumption_names(assumption_statuses)
+            if assumption not in declared_assumptions
+        )
+
+    gates: dict[str, dict[str, str]] = {}
+
+    def record_gate(assumption: str, status: object, gate_ref: object = None) -> None:
+        reference = _to_trimmed_text(gate_ref) or explicit_refs.get(assumption)
+        reference = reference or _generated_ref("foundry-assumption-gate", method_id, assumption)
+        normalized_status = _assumption_status(status)
+        prior = gates.get(assumption)
+        if prior is None:
+            gates[assumption] = {
+                "gate_ref": reference,
+                "assumption": assumption,
+                "status": normalized_status,
+            }
+            return
+        if prior["status"] != normalized_status:
+            # Contradictory representations cannot make a gate pass by ordering.
+            prior["status"] = "fail"
+
+    for item in _as_list(method.get("runtime_assumption_gates")):
+        gate = _mapping(item)
+        assumption = _to_trimmed_text(gate.get("assumption") or gate.get("assumption_id"))
+        if assumption:
+            record_gate(
+                assumption,
+                gate,
+                gate.get("gate_ref")
+                or gate.get("assumption_gate_ref")
+                or gate.get("ref")
+                or gate.get("id"),
+            )
+
+    if isinstance(assumption_statuses, Mapping):
+        for assumption, status in assumption_statuses.items():
             assumption_id = _to_trimmed_text(assumption)
-            if not assumption_id:
-                continue
-            gates.append(
-                {
-                    "gate_ref": explicit_refs.get(assumption_id)
-                    or _generated_ref("foundry-assumption-gate", method_id, assumption_id),
-                    "assumption": assumption_id,
-                    "status": _assumption_status(value),
-                }
-            )
-    else:
-        for item in _as_list(assumptions):
-            assumption_id = _to_trimmed_text(item)
-            if not assumption_id:
-                continue
-            gates.append(
-                {
-                    "gate_ref": explicit_refs.get(assumption_id)
-                    or _generated_ref("foundry-assumption-gate", method_id, assumption_id),
-                    "assumption": assumption_id,
-                    "status": "pass",
-                }
-            )
-    return gates
+            if assumption_id:
+                record_gate(assumption_id, status)
+
+    for assumption in declared_assumptions:
+        if assumption not in gates:
+            record_gate(assumption, "not_established")
+    return list(gates.values())
 
 
 def _assumption_gate_refs(method: dict[str, Any]) -> dict[str, str]:
     raw_refs = method.get("assumption_gate_refs")
-    if raw_refs is not None:
-        refs = _normalize_ref_mapping(raw_refs)
-        if refs:
-            return refs
-    return {
-        gate["assumption"]: gate["gate_ref"]
-        for gate in _runtime_assumption_gates(method)
-        if gate.get("assumption") and gate.get("gate_ref")
-    }
+    refs = _normalize_ref_mapping(raw_refs) if raw_refs is not None else {}
+    for gate in _runtime_assumption_gates(method):
+        assumption = gate.get("assumption")
+        gate_ref = gate.get("gate_ref")
+        if assumption and gate_ref:
+            refs.setdefault(assumption, gate_ref)
+    return refs
 
 
 def _uncertainty_envelope_refs(method: dict[str, Any]) -> dict[str, str]:
@@ -612,7 +627,20 @@ def _simulation_assumption_lineage_refs(method: dict[str, Any]) -> dict[str, str
 def _enrich_method_surfaces(method: dict[str, Any]) -> dict[str, Any]:
     enriched = dict(method)
     enriched["method_output_refs"] = _method_output_refs(enriched)
-    enriched["runtime_assumption_gates"] = _runtime_assumption_gates(enriched)
+    assumptions = enriched.get("assumptions") or enriched.get("assumption_card")
+    assumption_statuses = (
+        assumptions
+        if isinstance(assumptions, Mapping)
+        else enriched.get("assumption_card")
+        if isinstance(enriched.get("assumption_card"), Mapping)
+        else None
+    )
+    if assumptions is not None:
+        enriched["assumptions"] = _assumption_names(assumptions)
+    enriched["runtime_assumption_gates"] = _runtime_assumption_gates(
+        enriched,
+        assumption_statuses=assumption_statuses,
+    )
     enriched["assumption_gate_refs"] = _assumption_gate_refs(enriched)
     enriched["uncertainty_envelope_refs"] = _uncertainty_envelope_refs(enriched)
     enriched["limitation_refs"] = _limitation_refs(enriched)
@@ -1433,7 +1461,7 @@ def _validate_method(
     failed_gates = [
         gate.get("gate_ref") or gate.get("assumption")
         for gate in runtime_assumption_gates
-        if _to_trimmed_text(gate.get("status")).casefold() in {"fail", "failed", "block", "blocked"}
+        if _to_trimmed_text(gate.get("status")).casefold() == "fail"
     ]
     if failed_gates:
         issues.append(
@@ -1444,6 +1472,44 @@ def _validate_method(
                 next_action=(
                     "Reject, degrade, or rerun the method before binding its outputs to claims."
                 ),
+            )
+        )
+    unestablished_gates = [
+        gate.get("gate_ref") or gate.get("assumption")
+        for gate in runtime_assumption_gates
+        if _to_trimmed_text(gate.get("status")).casefold() == "not_established"
+    ]
+    if unestablished_gates:
+        issues.append(
+            _issue(
+                code="method_assumption_gate_not_established",
+                method_id=method_id,
+                message=(
+                    f"Method {method_id or '<missing>'} has assumption gates without "
+                    "established validation."
+                ),
+                next_action=(
+                    "Establish runtime validation for each assumption before using method "
+                    "outputs for claim-bound policy authority."
+                ),
+            )
+        )
+    limited_gates = [
+        gate.get("gate_ref") or gate.get("assumption")
+        for gate in runtime_assumption_gates
+        if _to_trimmed_text(gate.get("status")).casefold() == "warn"
+    ]
+    if limited_gates:
+        issues.append(
+            _issue(
+                code="method_assumption_gate_limited",
+                method_id=method_id,
+                message=(f"Method {method_id or '<missing>'} has limited assumption validation."),
+                next_action=(
+                    "Carry the assumption limitation into downstream use or establish a "
+                    "passing runtime gate."
+                ),
+                severity="warn",
             )
         )
 
@@ -1673,11 +1739,11 @@ def _assumptions_from_payloads(
     report: dict[str, Any],
     evidence: dict[str, Any],
     result: dict[str, Any],
-) -> list[Any]:
-    assumptions = _first_mapping(
-        report.get("assumptions"),
-        result.get("assumptions"),
-        _mapping(evidence.get("artifacts")).get("assumptions"),
+) -> list[str]:
+    assumptions = _assumption_statuses_from_payloads(
+        report=report,
+        evidence=evidence,
+        result=result,
     )
     if assumptions:
         return sorted(str(key) for key in assumptions)
@@ -1688,8 +1754,22 @@ def _assumptions_from_payloads(
     ):
         values = [item for item in _as_list(value) if _to_trimmed_text(item)]
         if values:
-            return values
+            return [_to_trimmed_text(item) for item in values]
     return []
+
+
+def _assumption_statuses_from_payloads(
+    *,
+    report: dict[str, Any],
+    evidence: dict[str, Any],
+    result: dict[str, Any],
+) -> dict[str, Any]:
+    assumptions = _first_mapping(
+        report.get("assumptions"),
+        result.get("assumptions"),
+        _mapping(evidence.get("artifacts")).get("assumptions"),
+    )
+    return assumptions
 
 
 def _uncertainty_from_payloads(
@@ -2019,6 +2099,36 @@ def _selected_method_from_output(
         evidence=evidence,
         result=result,
     )
+    assumptions = _assumptions_from_payloads(
+        report=report,
+        evidence=evidence,
+        result=result,
+    )
+    assumption_statuses = _assumption_statuses_from_payloads(
+        report=report,
+        evidence=evidence,
+        result=result,
+    )
+    assumption_gate_refs = _merge_ref_mappings(
+        output.get("assumption_gate_refs"),
+        report.get("assumption_gate_refs"),
+        evidence.get("assumption_gate_refs"),
+        result.get("assumption_gate_refs"),
+    )
+    runtime_assumption_gates = _runtime_assumption_gates(
+        {
+            "method_id": method_id,
+            "assumptions": assumptions,
+            "assumption_gate_refs": assumption_gate_refs,
+            "runtime_assumption_gates": [
+                *_as_list(output.get("runtime_assumption_gates")),
+                *_as_list(report.get("runtime_assumption_gates")),
+                *_as_list(evidence.get("runtime_assumption_gates")),
+                *_as_list(result.get("runtime_assumption_gates")),
+            ],
+        },
+        assumption_statuses=assumption_statuses,
+    )
     return {
         "method_id": method_id,
         "method_family": method_family,
@@ -2046,18 +2156,8 @@ def _selected_method_from_output(
             evidence.get("uncertainty_refs"),
             result.get("uncertainty_refs"),
         ),
-        "assumption_gate_refs": _merge_ref_mappings(
-            output.get("assumption_gate_refs"),
-            report.get("assumption_gate_refs"),
-            evidence.get("assumption_gate_refs"),
-            result.get("assumption_gate_refs"),
-        ),
-        "runtime_assumption_gates": (
-            _as_list(output.get("runtime_assumption_gates"))
-            or _as_list(report.get("runtime_assumption_gates"))
-            or _as_list(evidence.get("runtime_assumption_gates"))
-            or _as_list(result.get("runtime_assumption_gates"))
-        ),
+        "assumption_gate_refs": assumption_gate_refs,
+        "runtime_assumption_gates": runtime_assumption_gates,
         "sensitivity_refs": _merge_ref_mappings(
             output.get("sensitivity_refs"),
             report.get("sensitivity_refs"),
@@ -2090,11 +2190,7 @@ def _selected_method_from_output(
             evidence.get("implementation_feasibility"),
             result.get("implementation_feasibility"),
         ),
-        "assumptions": _assumptions_from_payloads(
-            report=report,
-            evidence=evidence,
-            result=result,
-        ),
+        "assumptions": assumptions,
         "identification_requirements": _identification_requirements_from_payloads(
             method_family=method_family,
             output=output,
@@ -2356,6 +2452,11 @@ def build_foundry_method_report(
     )
     requirement_selection_report: dict[str, Any] | None = None
     if normalized_method_requirements:
+        selected_methods = [
+            _enrich_method_surfaces(method)
+            for method in selected_methods
+            if isinstance(method, dict)
+        ]
         requirement_selection_report = select_method_candidates_for_requirements(
             candidate_methods=selected_methods,
             method_requirements=normalized_method_requirements,

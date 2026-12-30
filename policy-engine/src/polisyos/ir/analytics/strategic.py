@@ -228,6 +228,115 @@ class StrategicFallbackMode(str, Enum):
     MACRO_ABSTRACTED = "macro_abstracted"
     BLOCKED = "blocked"
 
+    @classmethod
+    def requires_game_transfer_proof(cls, *values: object) -> bool:
+        """Detect a macro result in selected strategic records or prior projections.
+
+        A causal abstraction certificate alone cannot establish that actions and
+        payoffs transfer. Either a typed mode or the producer's solver metadata
+        suffices to limit the result, even if another declaration says exact.
+
+        Args:
+            *values: Modes, selected typed leaves or persisted strategic projections.
+
+        Returns:
+            Whether the claimed transfer needs independent evidence.
+        """
+
+        def macro(mode: object) -> bool:
+            return isinstance(mode, str) and mode.strip().lower() == cls.MACRO_ABSTRACTED.value
+
+        def declared(record: Mapping[str, Any]) -> bool:
+            return any(
+                macro(record.get(key))
+                for key in (
+                    "mode",
+                    "fallback_mode",
+                    "metadata_mode",
+                    "post_adaptation_policy_value_fallback_mode",
+                )
+            )
+
+        for value in values:
+            if macro(value):
+                return True
+            # Inspect only the solver's declaration sites, never arbitrary nested
+            # inputs, competing candidates or free-text diagnostic descriptions.
+            record = vars(value) if isinstance(value, BaseModel) else value
+            if not isinstance(record, Mapping):
+                continue
+            diagnostic = record.get("macro_game_diagnostic")
+            if isinstance(diagnostic, Mapping) and diagnostic.get("scope") == "macro_game_only":
+                return True
+            for section in (record, record.get("closure_summary")):
+                if not isinstance(section, Mapping):
+                    continue
+                metadata = section.get("metadata")
+                if declared(section) or (isinstance(metadata, Mapping) and declared(metadata)):
+                    return True
+        return False
+
+
+def scope_strategic_diagnostics(summary: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep macro-game outputs available without asserting transfer to the policy.
+
+    Args:
+        summary: Solver output or a historical strategic response projection.
+
+    Returns:
+        A new projection. Macro-game results require independent evidence of
+        action and payoff preservation. No current solver establishes it.
+    """
+    result = dict(summary)
+    if not StrategicFallbackMode.requires_game_transfer_proof(summary):
+        return result
+    result["fallback_mode"] = StrategicFallbackMode.MACRO_ABSTRACTED.value
+    existing = summary.get("macro_game_diagnostic")
+    diagnostic = dict(existing) if isinstance(existing, Mapping) else {}
+    diagnostic["scope"] = "macro_game_only"
+    fields = (
+        "selected_equilibrium",
+        "selected_mean_payoff",
+        "selected_equilibrium_ref",
+        "equilibrium_set_ref",
+        "equilibrium_profiles",
+        "performative_shift",
+        "performative_shift_ref",
+        "performative_loop",
+        "post_adaptation_policy_value",
+        "post_adaptation_policy_value_ref",
+        "post_adaptation_policy_value_bounds",
+        "bounds",
+    )
+    sections = [result]
+    closure = result.get("closure_summary")
+    if isinstance(closure, Mapping):
+        result["closure_summary"] = dict(closure)
+        sections.append(result["closure_summary"])
+    for owner in tuple(sections):
+        metadata = owner.get("metadata")
+        if isinstance(metadata, Mapping):
+            owner["metadata"] = dict(metadata)
+            sections.append(owner["metadata"])
+    targets: set[str] = set()
+    for section in sections:
+        for name in fields:
+            if name in section:
+                diagnostic.setdefault(name, section.pop(name))
+        target = section.pop("abstraction_transfer_scope", None)
+        if isinstance(target, str) and target.strip():
+            section.setdefault("abstraction_target_transfer_scope", target)
+        declared = section.get("abstraction_target_transfer_scope")
+        if isinstance(declared, str) and declared.strip():
+            targets.add(declared)
+        section["abstraction_transfer_status"] = "not_established"
+    if len(targets) == 1:
+        result.setdefault("abstraction_target_transfer_scope", next(iter(targets)))
+    if any(key.startswith("mfg_") for key in result):
+        result["mfg_diagnostics_scope"] = "macro_game_only"
+    result["macro_game_diagnostic"] = diagnostic
+    return result
+
 
 class StrategicDecompositionStatus(str, Enum):
     """Whether the causal/strategic split is point-identified, bounded, or blocked."""
@@ -2787,6 +2896,62 @@ def load_equilibrium_selection_summary(
     )
 
 
+def load_strategic_selection_evidence(
+    store: ArtifactStore,
+    bundle: StrategicResponseBundle,
+) -> tuple[
+    EquilibriumSetSummary,
+    EquilibriumSelectionSummary | None,
+    MeanFieldEquilibriumCertificate | None,
+]:
+    """Resolve equilibrium evidence for strategic governance and challenge tests.
+
+    Finite and mean-field selections are alternatives. A selected numerical
+    report must be readable and support any exact numerical claim. External
+    policy, calibration and data inputs have separate admission owners.
+
+    Args:
+        store: Store holding the selected strategic artifacts.
+        bundle: Validated response bundle for this assessment.
+
+    Returns:
+        The equilibrium set, optional finite selection and optional mean-field
+        certificate. Missing optional inputs stay absent.
+
+    Raises:
+        ValueError: Selected evidence is inconsistent or fails an exact check.
+        OSError: A selected artifact is unavailable.
+    """
+    equilibria = load_equilibrium_set_summary(store, bundle.equilibrium_set_ref)
+    if bundle.selected_equilibrium_ref is not None:
+        selected = load_equilibrium_selection_summary(store, bundle.selected_equilibrium_ref)
+        if selected.selected_equilibrium not in equilibria.equilibrium_profiles:
+            raise ValueError("strategic_selected_equilibrium_outside_set")
+        return equilibria, selected, None
+    if bundle.mfg_equilibrium_ref is None:
+        return equilibria, None, None
+
+    certificate = load_mean_field_equilibrium_certificate(store, bundle.mfg_equilibrium_ref)
+    intervention = certificate.intervention_spec_ref
+    if intervention.kind == _MFG_PERTURBATION_SPEC_SCHEMA_NAME:
+        load_mean_field_perturbation_spec(store, intervention)
+    provenance = certificate.provenance
+    if provenance is not None and provenance.numerics_config_ref is not None:
+        load_mean_field_macro_simulation_config(store, provenance.numerics_config_ref)
+    exact = bundle.fallback_mode is StrategicFallbackMode.EXACT_EQUILIBRIUM
+    solution = certificate.equilibrium_solution
+    if solution is not None and solution.solver_residual_ref is not None:
+        residual = load_mean_field_solver_residual_report(store, solution.solver_residual_ref)
+        if exact and not residual.within_tolerance:
+            raise ValueError("strategic_solver_residual_outside_tolerance")
+    if solution is not None and solution.mass_conservation_ref is not None:
+        mass = load_mean_field_mass_conservation_report(store, solution.mass_conservation_ref)
+        # A producer-supplied error can understate the deviation of the recorded total.
+        if exact and (not mass.within_tolerance or abs(mass.mass_sum - 1.0) > mass.mass_threshold):
+            raise ValueError("strategic_mass_conservation_outside_tolerance")
+    return equilibria, None, certificate
+
+
 def persist_performative_shift_summary(
     store: ArtifactStore,
     summary: PerformativeShiftSummary,
@@ -3029,6 +3194,7 @@ __all__ = [
     "load_strategic_payoff_table",
     "load_strategic_response_bundle",
     "load_strategic_scm",
+    "load_strategic_selection_evidence",
     "persist_equilibrium_selection_summary",
     "persist_equilibrium_set_summary",
     "persist_mean_field_equilibrium_certificate",
@@ -3045,6 +3211,7 @@ __all__ = [
     "persist_strategic_payoff_table",
     "persist_strategic_response_bundle",
     "persist_strategic_scm",
+    "scope_strategic_diagnostics",
     "strategic_admissibility_record_for",
     "strategic_admissibility_records",
 ]

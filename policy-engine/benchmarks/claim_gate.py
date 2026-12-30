@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from datetime import UTC, datetime
@@ -14,8 +15,8 @@ for _p in (str(_BENCH_ROOT.parent), str(_BENCH_ROOT.parent / "src")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from benchmarks.reporting import validate_publication_payload
-from benchmarks.suite_registry import (
+from benchmarks.reporting import validate_publication_payload  # noqa: E402
+from benchmarks.suite_registry import (  # noqa: E402
     SuiteSpec,
     suites_for_claim_profile,
     suites_for_profile,
@@ -36,7 +37,6 @@ DEFAULT_CLAIM_PROFILE = "frontier_frontier_claim"
 HEADLINE_CLAIM_PROFILE = "full_stack_publication_claim"
 
 EXACT_PASS_SUITES = {
-    "symbolic",
     "missing_mgraph",
     "transport_core",
     "reproducibility_deterministic",
@@ -58,19 +58,13 @@ TEMPORAL_HIDDEN_SUITES = {
     "temporal_hidden",
 }
 
-CAPABILITY_SUITES = {
-    "capability_multi_source",
-    "capability_fusion_missingness",
-    "capability_symbolic_nonid",
-    "capability_ctf_transportability",
-    "capability_compiled_audit",
-    "capability_cyclic_feedback",
-    "capability_surrogate_experiments",
-    "capability_nested_surrogate_ctf",
-    "capability_multiple_incomplete_sources",
-    "capability_did_with_interference",
-    "capability_nontransportability_bounds",
-}
+CAPABILITY_CLAIM_LIMIT = (
+    "capability promotion requires independently verified workflow and comparator evidence"
+)
+
+MULTI_SOURCE_CLAIM_LIMIT = (
+    "multi-source promotion requires verified complementary laws from multiple sources"
+)
 
 SUPPLEMENTARY_DISCOVERY_SUITES = {
     "discovery_sachs",
@@ -88,6 +82,7 @@ def evaluate_claim_gate(
 ) -> dict[str, Any]:
     evaluated_profiles = [claim_profile] if claim_profile else list(CLAIM_PROFILES.keys())
     claim_profile_results: dict[str, Any] = {}
+    evaluated_suites: dict[str, Any] = {}
 
     for profile_name in evaluated_profiles:
         expected_specs = suites_for_claim_profile(profile_name, profile=profile)
@@ -95,7 +90,9 @@ def evaluate_claim_gate(
         findings: list[dict[str, Any]] = []
 
         for spec in expected_specs:
-            suite_result = _evaluate_suite_report(spec, json_dir=json_dir)
+            if spec.suite_id not in evaluated_suites:
+                evaluated_suites[spec.suite_id] = _evaluate_suite_report(spec, json_dir=json_dir)
+            suite_result = evaluated_suites[spec.suite_id]
             suite_status[spec.suite_id] = suite_result
             if not suite_result["claim_ready"]:
                 findings.append(
@@ -163,12 +160,28 @@ def build_publication_benchmark_card(
 
     for spec in suites_for_profile(claim_result["profile"]):
         report_path = json_dir / f"{spec.suite_id}.json"
+        decisions = [
+            value["suite_status"][spec.suite_id]
+            for value in claim_result["claim_profiles"].values()
+            if spec.suite_id in value["suite_status"]
+        ]
         if not report_path.exists():
+            if any("report_sha256" in decision for decision in decisions):
+                raise ValueError(f"{spec.suite_id} changed after evaluation")
             continue
-        payload = json.loads(report_path.read_text(encoding="utf-8"))
+        report_bytes = report_path.read_bytes()
+        digest = hashlib.sha256(report_bytes).hexdigest()
+        if any(decision.get("report_sha256") != digest for decision in decisions):
+            raise ValueError(f"{spec.suite_id} changed after evaluation")
+        payload = json.loads(report_bytes)
         run_id = payload.get("run_id")
         if run_id:
             overlay_run_ids.add(str(run_id))
+        public_claim_eligible = (
+            payload.get("public_claim_eligible") is True
+            and bool(decisions)
+            and all(decision["claim_ready"] is True for decision in decisions)
+        )
         suite_cards[spec.suite_id] = {
             "label": spec.label,
             "proof_class": payload.get("proof_class", spec.proof_class),
@@ -177,7 +190,7 @@ def build_publication_benchmark_card(
                 "claim_profile_targets", list(spec.claim_profiles)
             ),
             "benchmark_family": payload.get("benchmark_family"),
-            "public_claim_eligible": payload.get("public_claim_eligible"),
+            "public_claim_eligible": public_claim_eligible,
             "pass_rate": payload.get("pass_rate"),
             "n_total": payload.get("n_total"),
             "n_passed": payload.get("n_passed"),
@@ -197,6 +210,7 @@ def build_publication_benchmark_card(
             "competitor_gap": payload.get("competitor_gap", {}),
         }
         suite_sources[spec.suite_id] = {
+            "report_sha256": digest,
             "report_path": str(report_path),
             "run_id": run_id,
             "json_dir": str(json_dir),
@@ -264,7 +278,32 @@ def _evaluate_suite_report(spec: SuiteSpec, *, json_dir: Path) -> dict[str, Any]
             "validation_errors": [],
         }
 
-    payload = json.loads(report_path.read_text(encoding="utf-8"))
+    report_bytes = report_path.read_bytes()
+    return {
+        **_adjudicate_report(spec, json.loads(report_bytes)),
+        "report_sha256": hashlib.sha256(report_bytes).hexdigest(),
+    }
+
+
+def _adjudicate_report(spec: SuiteSpec, payload: dict[str, Any]) -> dict[str, Any]:
+    if payload.get("suite_id") != spec.suite_id:
+        return {
+            "status": "schema_validation_failed",
+            "claim_ready": False,
+            "reason": "suite identity does not match the registry",
+            "validation_errors": ["suite_id mismatch"],
+        }
+    if spec.proof_class == "capability_gap":
+        return {
+            "status": "failed",
+            "claim_ready": False,
+            "reason": (
+                MULTI_SOURCE_CLAIM_LIMIT
+                if spec.suite_id == "capability_multi_source"
+                else CAPABILITY_CLAIM_LIMIT
+            ),
+            "validation_errors": [],
+        }
     validation_errors = validate_publication_payload(payload)
     if validation_errors:
         return {
@@ -274,12 +313,23 @@ def _evaluate_suite_report(spec: SuiteSpec, *, json_dir: Path) -> dict[str, Any]
             "validation_errors": validation_errors,
         }
 
-    claim_ready, reason = _evaluate_suite_payload(spec, payload)
+    replay_details: dict[str, Any] = {}
+    if spec.suite_id == "symbolic":
+        try:
+            from benchmarks.symbolic.run_symbolic_benchmark import check_symbolic_claim_report
+        except ImportError as exc:
+            reason = f"symbolic replay dependencies unavailable ({exc})"
+        else:
+            replay_details, reason = check_symbolic_claim_report(payload)
+        claim_ready = reason is None
+    else:
+        claim_ready, reason = _evaluate_suite_payload(spec, payload)
     return {
         "status": "passed" if claim_ready else "failed",
         "claim_ready": claim_ready,
         "reason": reason,
         "validation_errors": validation_errors,
+        **replay_details,
     }
 
 
@@ -293,17 +343,6 @@ def _evaluate_suite_payload(spec: SuiteSpec, payload: dict[str, Any]) -> tuple[b
         ok = n_total > 0 and n_total == n_passed
         return ok, None if ok else "requires 100% pass rate"
 
-    if suite_id in CAPABILITY_SUITES:
-        competitor_gap = payload.get("competitor_gap", {})
-        ok = (
-            n_total > 0
-            and n_total == n_passed
-            and bool(competitor_gap)
-            and payload.get("evidence_bundle_complete") is True
-            and payload.get("public_claim_eligible") is True
-        )
-        return ok, None if ok else "capability-gap suite lacks proof-complete evidence"
-
     if suite_id in ESTIMATION_SUITES:
         scorecard = aggregate.get("flagship_scorecard", {})
         ok = bool(scorecard.get("passes_all"))
@@ -314,7 +353,8 @@ def _evaluate_suite_payload(spec: SuiteSpec, payload: dict[str, Any]) -> tuple[b
             if missing_groups:
                 return (
                     False,
-                    f"RealCause dataset_group_summaries missing required groups: {', '.join(missing_groups)}",
+                    "RealCause dataset_group_summaries missing required groups: "
+                    + ", ".join(missing_groups),
                 )
             group_failures = [
                 group
@@ -449,7 +489,7 @@ def main(argv: list[str] | None = None) -> int:
         card = build_publication_benchmark_card(json_dir, claim_result=result)
         card_path = output_path.with_name("publication_benchmark_card.json")
         card_path.write_text(json.dumps(card, indent=2) + "\n", encoding="utf-8")
-    print(rendered)
+    sys.stdout.write(f"{rendered}\n")
     return 0 if result["claim_ready"] else 2
 
 

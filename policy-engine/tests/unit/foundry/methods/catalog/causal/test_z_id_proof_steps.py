@@ -1,6 +1,7 @@
 """Tests for ProofStep emission in z_id_algorithm and mz_id_algorithm (Phase 3)."""
 
 from polisyos.ir.analytics.causal_graph import CausalEdge, CausalGraphModel, EdgeMark, GraphType
+from polisyos.ir.analytics.estimand import DistributionDomain, DistributionRef, SumNode
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -23,6 +24,7 @@ def _source_domain(
     domain_id: str,
     s_nodes: frozenset[str] | None = None,
     z_interventions: frozenset[str] | None = None,
+    dataset_ref: str | None = None,
 ):
     from polisyos.foundry.methods.catalog.causal.id_engine import SourceDomain
 
@@ -30,6 +32,7 @@ def _source_domain(
         domain_id=domain_id,
         s_nodes=s_nodes or frozenset(),
         z_interventions=z_interventions or frozenset(),
+        dataset_ref=dataset_ref,
     )
 
 
@@ -39,6 +42,7 @@ def _z_id(
     z_interventions: frozenset[str],
     graph: CausalGraphModel,
     dataset_ref: str | None = None,
+    experimental_dataset_ref: str | None = None,
 ):
     from polisyos.foundry.methods.catalog.causal.id_engine import z_id_algorithm
 
@@ -48,6 +52,7 @@ def _z_id(
         z_interventions=z_interventions,
         graph=graph,
         dataset_ref=dataset_ref,
+        experimental_dataset_ref=experimental_dataset_ref,
     )
 
 
@@ -70,7 +75,7 @@ def _mz_id(
 
 
 # ---------------------------------------------------------------------------
-# z_id_algorithm — Z_TRANSPORT ProofStep
+# z_id_algorithm — exact trial and observational proof steps
 # ---------------------------------------------------------------------------
 
 
@@ -83,20 +88,27 @@ class TestZIdProofSteps:
         result = _z_id("X", "Y", frozenset(), graph)
         # Should succeed via standard ID
         assert result.status is IdentificationStatus.IDENTIFIED
-        z_steps = [s for s in result.proof_steps if s.rule_name == "Z_TRANSPORT"]
-        assert len(z_steps) == 0
+        assert [step.rule_name for step in result.proof_steps] == ["G_FORMULA"]
 
-    def test_z_transport_step_emitted_when_z_blocks_path(self):
-        """When Z d-separates Y from X in G_do(X), Z_TRANSPORT step is emitted."""
+    def test_exact_trial_has_a_fixed_arm_proof(self):
         from polisyos.foundry.methods.catalog.causal.id_engine import IdentificationStatus
 
-        # Simple graph: X → Z → Y (Z is a mediator — Z-transport valid)
-        graph = _dag([("X", "Z"), ("Z", "Y")])
-        result = _z_id("X", "Y", frozenset({"Z"}), graph)
-        # If direct pass succeeds (Z blocks all back-door paths in G_do(X))
-        if result.status is IdentificationStatus.IDENTIFIED:
-            z_steps = [s for s in result.proof_steps if s.rule_name == "Z_TRANSPORT"]
-            assert len(z_steps) >= 1
+        graph = _dag([("X", "Y")])
+        result = _z_id("X", "Y", frozenset({"X"}), graph, "ds:obs", "ds:trial")
+
+        assert result.status is IdentificationStatus.IDENTIFIED
+        assert result.estimand_ast is not None
+        leaf = DistributionRef(
+            domain=DistributionDomain.EXPERIMENTAL,
+            variables=("Y",),
+            intervention_set=("X",),
+            dataset_ref="ds:trial",
+        )
+        assert result.estimand_ast.root == leaf
+        assert result.required_distributions == [leaf]
+        assert [step.rule_name for step in result.proof_steps] == ["Z_EXACT_TRIAL"]
+        assert result.proof_steps[0].antecedent_vars == ("X",)
+        assert result.proof_steps[0].consequent_vars == ("Y",)
 
     def test_z_id_returns_identification_result(self):
         from polisyos.foundry.methods.catalog.causal.id_engine import IdentificationResult
@@ -105,16 +117,18 @@ class TestZIdProofSteps:
         result = _z_id("X", "Y", frozenset({"X"}), graph)
         assert isinstance(result, IdentificationResult)
 
-    def test_z_id_with_z_equals_treatment(self):
-        """Z = {X}: standard ID on experimental domain."""
+    def test_unbound_exact_trial_leaves_observational_identification_available(self):
         from polisyos.foundry.methods.catalog.causal.id_engine import IdentificationStatus
 
         graph = _dag([("X", "Y")])
-        result = _z_id("X", "Y", frozenset({"X"}), graph)
-        assert result.status in {
-            IdentificationStatus.IDENTIFIED,
-            IdentificationStatus.ORACLE_NEEDED,
-        }
+        result = _z_id("X", "Y", frozenset({"X"}), graph, "ds:obs")
+
+        assert result.status is IdentificationStatus.IDENTIFIED
+        assert [step.rule_name for step in result.proof_steps] == ["G_FORMULA"]
+        assert result.required_distributions[0].domain is DistributionDomain.SOURCE
+        assert result.required_distributions[0].dataset_ref == "ds:obs"
+        assert result.required_distributions[0].conditioning == ("X",)
+        assert result.required_distributions[0].intervention_set == ()
 
     def test_z_id_proof_steps_is_list(self):
         graph = _dag([("X", "Y")])
@@ -126,16 +140,21 @@ class TestZIdProofSteps:
         result = _z_id("X", "Y", frozenset({"X"}), graph)
         assert len(result.trace) > 0
 
-    def test_z_transport_step_has_correct_rule_name(self):
-        """Any Z_TRANSPORT step emitted has the correct rule name string."""
-        graph = _dag([("X", "Z"), ("Z", "Y")])
-        result = _z_id("X", "Y", frozenset({"Z"}), graph)
-        for step in result.proof_steps:
-            assert isinstance(step.rule_name, str)
-        z_steps = [s for s in result.proof_steps if s.rule_name == "Z_TRANSPORT"]
-        # Each Z_TRANSPORT step should have consequent_vars
-        for step in z_steps:
-            assert len(step.consequent_vars) > 0
+    def test_mediator_trial_leaves_the_observational_g_formula_intact(self):
+        graph = _dag([("X", "M"), ("M", "Y")])
+        result = _z_id("X", "Y", frozenset({"M"}), graph, "ds:obs", "ds:trial")
+
+        assert result.estimand_ast is not None
+        assert isinstance(result.estimand_ast.root, SumNode)
+        assert result.estimand_ast.root.summation_vars == ("M",)
+        assert [step.rule_name for step in result.proof_steps] == ["G_FORMULA"]
+        assert [
+            (ref.variables, ref.conditioning, ref.intervention_set, ref.domain, ref.dataset_ref)
+            for ref in result.required_distributions
+        ] == [
+            (("M",), ("X",), (), DistributionDomain.SOURCE, "ds:obs"),
+            (("Y",), ("M",), (), DistributionDomain.SOURCE, "ds:obs"),
+        ]
 
 
 # ---------------------------------------------------------------------------
@@ -162,14 +181,16 @@ class TestMzIdProofSteps:
         result = _mz_id("X", "Y", [dom], graph)
         assert result.status is IdentificationStatus.IDENTIFIED
 
-    def test_single_domain_with_z_runs_z_id(self):
-        """Domain with Z-interventions: runs z_id_algorithm."""
+    def test_single_domain_with_exact_trial_uses_its_experimental_law(self):
         from polisyos.foundry.methods.catalog.causal.id_engine import IdentificationStatus
 
         graph = _dag([("X", "Y")])
-        dom = _source_domain("dom1", z_interventions=frozenset({"X"}))
+        dom = _source_domain("dom1", z_interventions=frozenset({"X"}), dataset_ref="ds:trial")
         result = _mz_id("X", "Y", [dom], graph)
         assert result.status is IdentificationStatus.IDENTIFIED
+        assert [step.rule_name for step in result.proof_steps] == ["Z_EXACT_TRIAL"]
+        assert result.required_distributions[0].dataset_ref == "ds:trial"
+        assert result.required_distributions[0].intervention_set == ("X",)
 
     def test_mz_id_trace_non_empty(self):
         graph = _dag([("X", "Y")])
@@ -177,19 +198,17 @@ class TestMzIdProofSteps:
         result = _mz_id("X", "Y", [dom], graph)
         assert len(result.trace) > 0
 
-    def test_mz_factorize_step_when_multiple_domains(self):
-        """Multiple domains trigger formal c-component factorization."""
-        # Simple DAG where both domains can contribute
+    def test_connected_parent_districts_do_not_prove_a_marginal_effect(self):
+        from polisyos.foundry.methods.catalog.causal.id_engine import IdentificationStatus
+
         graph = _dag([("X", "Y"), ("Z", "Y")])
-        dom1 = _source_domain("dom1", z_interventions=frozenset({"X"}))
-        dom2 = _source_domain("dom2", z_interventions=frozenset({"Z"}))
+        dom1 = _source_domain("dom1", z_interventions=frozenset({"Y"}), dataset_ref="ds:y")
+        dom2 = _source_domain("dom2", z_interventions=frozenset({"Z"}), dataset_ref="ds:z")
         result = _mz_id("X", "Y", [dom1, dom2], graph)
-        # Factorize step emitted when formal c-component path is taken
-        mz_steps = [s for s in result.proof_steps if s.rule_name == "MZ_FACTORIZE"]
-        # Either MZ_FACTORIZE fires (if identification succeeded) or it doesn't
-        # — just verify proof_steps is a list and rule names are strings
-        for step in result.proof_steps:
-            assert isinstance(step.rule_name, str)
+        assert result.status is IdentificationStatus.ORACLE_NEEDED
+        assert result.estimand_ast is None
+        assert result.hedge_certificate is None
+        assert "cross-component parents require a kernel derivation" in "\n".join(result.trace)
 
     def test_s_domain_select_step_has_correct_antecedents(self):
         """S_DOMAIN_SELECT steps (if emitted) reference domain and c-component vars."""

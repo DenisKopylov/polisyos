@@ -4675,6 +4675,8 @@ def test_nl_pipeline_can_run_simulated_llm_without_mock_fallback(
     tmp_path: Path,
 ) -> None:
     from polisyos.core.security.tenant_context import tenant_scope
+    from polisyos.ir.trinity import load_trinity_bundle_artifact
+    from polisyos.scientist.agent.critic import _reviewed_bundle_ref
     from polisyos.scientist.orchestration.engine.budget_ledger import FileBudgetLedger
 
     service, captured = _simulated_policy_service(monkeypatch, tmp_path)
@@ -4685,6 +4687,7 @@ def test_nl_pipeline_can_run_simulated_llm_without_mock_fallback(
     pi_binding_payload: dict[str, Any] = {}
     pi_source_manifest = None
     compiler_report_manifest = None
+    reviewed_bundle = None
     try:
         _run_nl_pipeline_with_live_admission(
             service,
@@ -4705,10 +4708,12 @@ def test_nl_pipeline_can_run_simulated_llm_without_mock_fallback(
             stop_criteria_payload={},
             governance_constraints_payload=[],
             expected_outputs_payload=[],
+            execution_profile="research",
             allow_mock_fallback=False,
         )
         catalog_ref = captured["payload"]["params"]["method_catalog_snapshot_ref"]
         variant = captured["payload"]["params"]["llm_model_variants"][0]
+        selected_bundle_ref = ArtifactRef.model_validate(variant["trinity_bundle_selected_ref"])
         pi_binding_payload = variant["retrieval_context"]["pi_requirement_binding"]
         source_ref = ArtifactRef.model_validate(pi_binding_payload["source_ref"])
         compiler_report_ref = ArtifactRef.model_validate(
@@ -4716,6 +4721,10 @@ def test_nl_pipeline_can_run_simulated_llm_without_mock_fallback(
         )
         with tenant_scope(None, tenant_id=context["tenant_id"], cell_id=context["cell_id"]):
             catalog_manifest = service._artifact_store.get_manifest(catalog_ref)
+            reviewed_bundle = load_trinity_bundle_artifact(
+                service._artifact_store,
+                selected_bundle_ref,
+            )
             pi_source_manifest = service._artifact_store.get_manifest(source_ref)
             compiler_report_manifest = service._artifact_store.get_manifest(compiler_report_ref)
             pi_source_payload = read_core_json_artifact(service._artifact_store, source_ref).value
@@ -4781,6 +4790,10 @@ def test_nl_pipeline_can_run_simulated_llm_without_mock_fallback(
     assert variants[0]["critic"]["issue_count"] == variants[0]["issue_count"]
     assert params["critic"]["issue_count"] == variants[0]["issue_count"]
     assert isinstance(variants[0]["critic"]["issues"], list)
+    assert reviewed_bundle is not None
+    reviewed_ir_ref = _reviewed_bundle_ref(reviewed_bundle)
+    assert variants[0]["critic"]["ir_ref"] == reviewed_ir_ref
+    assert params["critic"]["ir_ref"] == reviewed_ir_ref
     assert variants[0]["prompt_tokens"] > 0
     performance = params["run_performance_summary"]
     assert performance["schema_version"] == "1.0"
@@ -4803,6 +4816,7 @@ def test_nl_pipeline_can_run_simulated_llm_without_mock_fallback(
     assert catalog_manifest.kind == "foundry.method_catalog_snapshot"
     assert performance["phase_budgets"]
     assert any(row["phase"] == "llm.total" for row in performance["phase_budgets"])
+
     assert "budget_summary" in performance
     assert "fallback_mock" not in variants[0].get("status", "")
     assert "data_snapshot_ref" in payload["inputs"]
@@ -4813,6 +4827,643 @@ def test_nl_pipeline_can_run_simulated_llm_without_mock_fallback(
     assert all(event.status == "committed" for event in persisted_events.values())
     assert all(event.cost_origin == "reported" for event in persisted_events.values())
     assert all(event.amount == Decimal("0") for event in persisted_events.values())
+
+
+@pytest.mark.parametrize(
+    ("critique_verdict", "expected_stop_reason", "expected_failure_code"),
+    [
+        pytest.param(
+            "NEEDS_REVISION",
+            "iteration_limit_reached",
+            "nl_iteration_limit_reached",
+            id="cap-with-open-critique",
+        ),
+    ],
+)
+def test_nl_pipeline_fabric_stop_preserves_bound_review_without_promotion(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    critique_verdict: str,
+    expected_stop_reason: str,
+    expected_failure_code: str,
+) -> None:
+    from polisyos.core.security.tenant_context import tenant_scope
+    from polisyos.ir.trinity import load_trinity_bundle_artifact
+    from polisyos.scientist.agent.critic import _reviewed_bundle_ref
+    from polisyos.scientist.agent.reflexion import ReflexionOrchestrator
+
+    monkeypatch.setenv("POLISYOS_SCIENTIST_V2_ENABLED", "1")
+    monkeypatch.setenv("POLISYOS_SCIENTIST_SHADOW_MODE", "0")
+    monkeypatch.setenv("POLISYOS_SCIENTIST_WEB_SEARCH_ENABLED", "0")
+    monkeypatch.setenv("POLISYOS_SCIENTIST_SWARM_ENABLED", "0")
+    monkeypatch.setenv("POLISYOS_SCIENTIST_REFLEXION_ENABLED", "0")
+    monkeypatch.setenv("POLISYOS_SCIENTIST_REFLEXION_MAX_ITERS", "1")
+    monkeypatch.setattr(
+        ReflexionOrchestrator,
+        "should_stop_optimization",
+        lambda _self, _scorecard: (False, ""),
+    )
+
+    async def _needs_revision(
+        self: object,
+        ir: Any,
+        problem_frame: ProblemFrame,
+        **kwargs: Any,
+    ) -> CritiqueReport:
+        del self, kwargs
+        return CritiqueReport(
+            report_id="fabric-nl-cap-review",
+            ir_ref=_reviewed_bundle_ref(ir),
+            problem_frame_ref=problem_frame.frame_id,
+            verdict=critique_verdict,
+            issues=(
+                [
+                    CritiqueIssue(
+                        issue_id="accessible_placement_evidence_open",
+                        category=CritiqueCategory.COMPLETENESS,
+                        severity=CritiqueSeverity.WARNING,
+                        message="Two placements still lack current accessibility evidence.",
+                        location="policy_spec.interventions[0]",
+                    )
+                ]
+                if critique_verdict == "NEEDS_REVISION"
+                else []
+            ),
+            reflexion_hint="Keep the accessibility evidence obligation open.",
+        )
+
+    monkeypatch.setattr(
+        "polisyos.scientist.agent.critic.LLMCriticAgent.critique",
+        _needs_revision,
+    )
+    monkeypatch.setattr(
+        "polisyos.scientist.agent.critic.MockCriticAgent.critique",
+        _needs_revision,
+    )
+
+    service, captured = _simulated_policy_service(monkeypatch, tmp_path)
+    context = _intent_context(requested_authority_level="dev")
+    try:
+        with pytest.raises(RuntimeError, match=f"{expected_failure_code}:"):
+            _run_nl_pipeline_with_live_admission(
+                service,
+                service._execute_nl_pipeline,
+                run_id="R_nl_fabric_iteration_cap",
+                nl_request="Review accessible placements and retain unresolved evidence needs.",
+                context=context,
+                domain_hint="shelter placement policy",
+                data_source=None,
+                max_iterations=2,
+                llm_models=["simulated-qwen"],
+                max_parallel_models=1,
+                run_budget_usd=None,
+                per_model_budget_usd=None,
+                checkpoint_policy="strict",
+                execution_plan_ref=None,
+                execution_plan_payload=None,
+                stop_criteria_payload={},
+                governance_constraints_payload=[],
+                expected_outputs_payload=[],
+                allow_mock_fallback=False,
+            )
+
+        job = service._control_store.get_job("job_test_R_nl_fabric_iteration_cap")
+        assert job is not None
+        failure = job.progress["failure"]
+        assert failure["code"] == expected_failure_code
+        if expected_stop_reason == "iteration_limit_reached":
+            assert "Scientist v2" in failure["message"]
+            assert failure["variants"][0]["effective_max_iterations"] == 2
+        assert "bound Trinity bundle" in failure["next_action"]
+        assert "resume from the recorded iteration" not in failure["next_action"]
+        (variant,) = failure["variants"]
+        summary = variant["fabric_iteration_summary"]
+        assert variant["critic"]["verdict"] == critique_verdict
+        assert summary["iterations_completed"] == 1
+        assert variant["evaluator_iterations_completed"] == 1
+        assert variant["iteration_limit_reached"] is (
+            expected_stop_reason == "iteration_limit_reached"
+        )
+        assert variant["budget_stop"] is False
+        assert variant["iteration_count_source"] == "scientist_v2_reflexion"
+        assert summary["effective_iteration_limit"] == 1
+        assert summary["stop_reason"] == expected_stop_reason
+        assert summary["iteration_limit_reached"] is (
+            expected_stop_reason == "iteration_limit_reached"
+        )
+        eligibility = variant["candidate_check_eligibility"]
+        assert eligibility["status"] == "blocked"
+        assert eligibility["predicates"]["evaluator_verdict"] == "REPLAN_METHOD"
+        assert variant["reviewed_ir_ref"] == variant["critic"]["ir_ref"]
+        assert summary["reviewed_ir_ref"] == variant["critic"]["ir_ref"]
+        assert summary["problem_frame_ref"]
+        selected_ref = ArtifactRef.model_validate(variant["trinity_bundle_selected_ref"])
+        iteration_state_ref = ArtifactRef.model_validate(variant["iteration_state_ref"])
+        with tenant_scope(None, tenant_id=context["tenant_id"], cell_id=context["cell_id"]):
+            reviewed_bundle = load_trinity_bundle_artifact(service._artifact_store, selected_ref)
+            iteration_state = read_core_json_artifact(
+                service._artifact_store,
+                iteration_state_ref,
+            ).value
+        assert _reviewed_bundle_ref(reviewed_bundle) == variant["critic"]["ir_ref"]
+        assert iteration_state["lifecycle_state"] == "stopped_iteration_limit"
+        assert iteration_state["effective_max_iterations"] == 1
+        assert captured == {}
+    finally:
+        service.close()
+
+
+def test_nl_pipeline_fabric_approval_hands_exact_candidate_to_follow_on_checks(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from polisyos.core.security.tenant_context import tenant_scope
+    from polisyos.ir.trinity import load_trinity_bundle_artifact
+    from polisyos.scientist.agent.critic import _reviewed_bundle_ref
+    from polisyos.scientist.agent.reflexion import ReflexionOrchestrator
+
+    monkeypatch.setenv("POLISYOS_SCIENTIST_V2_ENABLED", "1")
+    monkeypatch.setenv("POLISYOS_SCIENTIST_SHADOW_MODE", "0")
+    monkeypatch.setenv("POLISYOS_SCIENTIST_WEB_SEARCH_ENABLED", "0")
+    monkeypatch.setenv("POLISYOS_SCIENTIST_SWARM_ENABLED", "0")
+    monkeypatch.setenv("POLISYOS_SCIENTIST_REFLEXION_ENABLED", "0")
+    monkeypatch.setenv("POLISYOS_SCIENTIST_REFLEXION_MAX_ITERS", "1")
+    monkeypatch.setattr(
+        ReflexionOrchestrator,
+        "should_stop_optimization",
+        lambda _self, _scorecard: (False, ""),
+    )
+
+    async def _approve_exact_bundle(
+        self: object,
+        ir: Any,
+        problem_frame: ProblemFrame,
+        **kwargs: Any,
+    ) -> CritiqueReport:
+        del self, kwargs
+        return CritiqueReport(
+            report_id="fabric-follow-on-review",
+            ir_ref=_reviewed_bundle_ref(ir),
+            problem_frame_ref=problem_frame.frame_id,
+            verdict="APPROVE",
+            alignment_score=1.0,
+            completeness_score=1.0,
+            overall_quality=1.0,
+        )
+
+    monkeypatch.setattr(
+        "polisyos.scientist.agent.critic.LLMCriticAgent.critique",
+        _approve_exact_bundle,
+    )
+    monkeypatch.setattr(
+        "polisyos.scientist.agent.critic.MockCriticAgent.critique",
+        _approve_exact_bundle,
+    )
+
+    service, captured = _simulated_policy_service(monkeypatch, tmp_path)
+    context = _intent_context(requested_authority_level="dev")
+    try:
+        _run_nl_pipeline_with_live_admission(
+            service,
+            service._execute_nl_pipeline,
+            run_id="R_nl_fabric_follow_on_candidate",
+            nl_request="Review the shelter plan and preserve the evidence limits.",
+            context=context,
+            domain_hint="shelter placement policy",
+            data_source=None,
+            max_iterations=2,
+            llm_models=["simulated-qwen", "simulated-llama"],
+            max_parallel_models=2,
+            run_budget_usd=1.0,
+            per_model_budget_usd=1.0,
+            checkpoint_policy="strict",
+            execution_plan_ref=None,
+            execution_plan_payload=None,
+            stop_criteria_payload={},
+            governance_constraints_payload=[],
+            expected_outputs_payload=[],
+            execution_profile="research",
+            allow_mock_fallback=False,
+        )
+
+        params = captured["payload"]["params"]
+        variants = params["llm_model_variants"]
+        eligible_variants = [
+            item
+            for item in variants
+            if item.get("candidate_check_eligibility", {}).get("status")
+            == "eligible_for_follow_on_checks"
+        ]
+        assert len(eligible_variants) == 2
+        variant = eligible_variants[0]
+        selected_bundle_ref = ArtifactRef.model_validate(variant["trinity_bundle_selected_ref"])
+        evaluator_ref = ArtifactRef.model_validate(variant["evaluator_report_selected_ref"])
+        iteration_state_ref = ArtifactRef.model_validate(variant["iteration_state_selected_ref"])
+        with tenant_scope(None, tenant_id=context["tenant_id"], cell_id=context["cell_id"]):
+            reviewed_bundle = load_trinity_bundle_artifact(
+                service._artifact_store,
+                selected_bundle_ref,
+            )
+            evaluator_manifest = service._artifact_store.get_manifest(evaluator_ref)
+            evaluator_report = read_core_json_artifact(
+                service._artifact_store,
+                evaluator_ref,
+            ).value
+            iteration_state = read_core_json_artifact(
+                service._artifact_store,
+                iteration_state_ref,
+            ).value
+
+        eligibility = variant["candidate_check_eligibility"]
+        assert variant["status"] == "completed"
+        assert variant["verdict"] == "FOLLOW_ON_CHECKS_ELIGIBLE"
+        assert variant["critic"]["verdict"] == "APPROVE"
+        assert variant["iterations_completed"] == 1
+        assert variant["evaluator_iterations_completed"] == 1
+        assert variant["iteration_count_source"] == "scientist_v2_reflexion"
+        assert variant["budget_status"] == "within_limit"
+        assert variant["run_budget_status"] == "within_limit"
+        assert eligibility["status"] == "eligible_for_follow_on_checks"
+        assert eligibility["purpose"] == "follow_on_checks_only"
+        assert eligibility["basis"] == "shared_deterministic_evaluate_iteration"
+        assert eligibility["candidate_verdict_source"] == "fabric_critic"
+        assert eligibility["independent_scientific_evaluation"] == "not_established"
+        assert eligibility["authoritative_for"] == ["candidate_follow_on_check_selection"]
+        assert set(eligibility["may_not_use_for"]) == {"scientific_approval", "publication"}
+        assert eligibility["predicates"]["reviewed_ir_ref"] == _reviewed_bundle_ref(reviewed_bundle)
+        assert eligibility["predicates"]["trinity_bundle_ref"] == selected_bundle_ref.model_dump(
+            mode="json"
+        )
+        assert evaluator_report["verdict"] == "APPROVE"
+        assert evaluator_report["budget_snapshot"]["run_budget_usd"] == 1.0
+        assert evaluator_report["budget_snapshot"]["per_model_budget_usd"] == 1.0
+        assert evaluator_report["budget_snapshot"]["max_iterations"] == 1
+        assert iteration_state["lifecycle_state"] != "approved"
+        assert iteration_state["decision_history"] == []
+        reviewed_input = next(
+            item for item in evaluator_manifest.inputs if item.role == "reviewed_trinity_bundle"
+        )
+        assert reviewed_input.artifact_id == selected_bundle_ref.artifact_id
+        assert reviewed_input.manifest_profile_sha256 == (
+            selected_bundle_ref.manifest_profile_sha256
+        )
+        assert {item.role for item in evaluator_manifest.inputs} == {
+            "reviewed_trinity_bundle",
+            "execution_plan",
+            "method_catalog_snapshot",
+            "preflight_report",
+        }
+        assert params["trinity_bundle_ref"] == selected_bundle_ref.model_dump(mode="json")
+        assert params["evaluator_report_ref"] == evaluator_ref.model_dump(mode="json")
+        assert params["candidate_check_eligibility"] == eligibility
+        assert params["critic"]["ir_ref"] == eligibility["predicates"]["reviewed_ir_ref"]
+        assert "publication" in eligibility["may_not_use_for"]
+        assert captured["kwargs"]["store"] is service._artifact_store
+
+        other_variant = eligible_variants[1]
+        other_evaluator_ref = ArtifactRef.model_validate(
+            other_variant["evaluator_report_selected_ref"]
+        )
+        assert other_evaluator_ref.artifact_id == evaluator_ref.artifact_id
+        assert other_evaluator_ref.manifest_profile_sha256 != evaluator_ref.manifest_profile_sha256
+        from polisyos.runtime.quality.prompt_tool_ledger import PROMPT_TOOL_LEDGER_REF_KEY
+
+        with tenant_scope(None, tenant_id=context["tenant_id"], cell_id=context["cell_id"]):
+            for item in eligible_variants:
+                evaluator_selected_ref = ArtifactRef.model_validate(
+                    item["evaluator_report_selected_ref"]
+                )
+                selected_manifest = service._artifact_store.get_manifest(evaluator_selected_ref)
+                bundle_input = next(
+                    input_ref
+                    for input_ref in selected_manifest.inputs
+                    if input_ref.role == "reviewed_trinity_bundle"
+                )
+                bundle_ref = ArtifactRef.model_validate(item["trinity_bundle_selected_ref"])
+                assert bundle_input.manifest_profile_sha256 == bundle_ref.manifest_profile_sha256
+                ledger_id = item[PROMPT_TOOL_LEDGER_REF_KEY]
+                ledger_manifest = service._artifact_store.get_manifest(ArtifactID(ledger_id))
+                ledger_evaluator_input = next(
+                    input_ref
+                    for input_ref in ledger_manifest.inputs
+                    if input_ref.role == "variant_evaluator_report"
+                )
+                assert ledger_evaluator_input.artifact_id == evaluator_selected_ref.artifact_id
+                assert ledger_evaluator_input.manifest_profile_sha256 == (
+                    evaluator_selected_ref.manifest_profile_sha256
+                )
+    finally:
+        service.close()
+
+
+def test_nl_pipeline_fabric_critic_approval_rejects_mismatched_reviewed_bundle(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from polisyos.scientist.agent.reflexion import ReflexionOrchestrator
+
+    critic_verdicts: list[str] = []
+    monkeypatch.setenv("POLISYOS_SCIENTIST_V2_ENABLED", "1")
+    monkeypatch.setenv("POLISYOS_SCIENTIST_SHADOW_MODE", "0")
+    monkeypatch.setenv("POLISYOS_SCIENTIST_WEB_SEARCH_ENABLED", "0")
+    monkeypatch.setenv("POLISYOS_SCIENTIST_SWARM_ENABLED", "0")
+    monkeypatch.setenv("POLISYOS_SCIENTIST_REFLEXION_ENABLED", "0")
+    monkeypatch.setenv("POLISYOS_SCIENTIST_REFLEXION_MAX_ITERS", "1")
+    monkeypatch.setattr(
+        ReflexionOrchestrator,
+        "should_stop_optimization",
+        lambda _self, _scorecard: (False, ""),
+    )
+
+    async def _approve_wrong_bundle(
+        self: object,
+        ir: Any,
+        problem_frame: ProblemFrame,
+        **kwargs: Any,
+    ) -> CritiqueReport:
+        del self, ir, kwargs
+        report = CritiqueReport(
+            report_id="fabric-mismatched-review",
+            ir_ref="sha256:" + "0" * 64,
+            problem_frame_ref=problem_frame.frame_id,
+            verdict="APPROVE",
+        )
+        critic_verdicts.append(report.verdict)
+        return report
+
+    monkeypatch.setattr(
+        "polisyos.scientist.agent.critic.LLMCriticAgent.critique",
+        _approve_wrong_bundle,
+    )
+    monkeypatch.setattr(
+        "polisyos.scientist.agent.critic.MockCriticAgent.critique",
+        _approve_wrong_bundle,
+    )
+
+    service, captured = _simulated_policy_service(monkeypatch, tmp_path)
+    context = _intent_context(requested_authority_level="dev")
+    try:
+        with pytest.raises(RuntimeError, match="no_model_variant_completed:"):
+            _run_nl_pipeline_with_live_admission(
+                service,
+                service._execute_nl_pipeline,
+                run_id="R_nl_fabric_mismatched_review",
+                nl_request="Review the shelter plan and preserve the evidence limits.",
+                context=context,
+                domain_hint="shelter placement policy",
+                data_source=None,
+                max_iterations=2,
+                llm_models=["simulated-qwen"],
+                max_parallel_models=1,
+                run_budget_usd=1.0,
+                per_model_budget_usd=1.0,
+                checkpoint_policy="strict",
+                execution_plan_ref=None,
+                execution_plan_payload=None,
+                stop_criteria_payload={},
+                governance_constraints_payload=[],
+                expected_outputs_payload=[],
+                allow_mock_fallback=False,
+            )
+
+        job = service._control_store.get_job("job_test_R_nl_fabric_mismatched_review")
+        assert job is not None
+        failure = job.progress["failure"]
+        assert failure["code"] == "no_model_variant_completed"
+        assert failure["variants"][0]["reason"] == "inconsistent_worker_critique"
+        assert failure["variants"][0].get("failure") is None
+        assert critic_verdicts == ["APPROVE"]
+        assert captured == {}
+    finally:
+        service.close()
+
+
+def test_nl_pipeline_fabric_budget_includes_pre_variant_cost_after_repro_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from polisyos.runtime.http.services.control import nl_pipeline as nl_pipeline_service
+    from polisyos.scientist.agent.reflexion import ReflexionOrchestrator
+    from polisyos.scientist.orchestration.llm import cycle as llm_cycle
+
+    monkeypatch.setenv("POLISYOS_SCIENTIST_V2_ENABLED", "1")
+    monkeypatch.setenv("POLISYOS_SCIENTIST_SHADOW_MODE", "0")
+    monkeypatch.setenv("POLISYOS_SCIENTIST_WEB_SEARCH_ENABLED", "0")
+    monkeypatch.setenv("POLISYOS_SCIENTIST_SWARM_ENABLED", "0")
+    monkeypatch.setenv("POLISYOS_SCIENTIST_REFLEXION_ENABLED", "0")
+    monkeypatch.setenv("POLISYOS_SCIENTIST_REFLEXION_MAX_ITERS", "1")
+    monkeypatch.setattr(
+        ReflexionOrchestrator,
+        "should_stop_optimization",
+        lambda _self, _scorecard: (False, ""),
+    )
+    _install_approving_critic_for_materialization_test(monkeypatch)
+
+    real_build_design_problem = nl_pipeline_service.build_design_problem_from_nl_request
+
+    async def _charged_design_problem(*args: Any, **kwargs: Any) -> Any:
+        observer = kwargs.get("call_observer")
+        if callable(observer):
+            kwargs["call_observer"] = lambda event: observer(
+                {
+                    **dict(event),
+                    "amount": "0.60",
+                    "cost_usd": "0.60",
+                    "cost_origin": "reported",
+                    "settlement_status": "committed",
+                }
+            )
+        return await real_build_design_problem(*args, **kwargs)
+
+    monkeypatch.setattr(
+        nl_pipeline_service,
+        "build_design_problem_from_nl_request",
+        _charged_design_problem,
+    )
+    real_sum_call_events = nl_pipeline_service._sum_call_events
+
+    def _sum_with_variant_charge(events: list[dict[str, Any]]) -> dict[str, Any]:
+        result = real_sum_call_events(events)
+        if any("pipeline_step_id" in event for event in events):
+            result = {**result, "cost_usd": 0.60}
+        return result
+
+    monkeypatch.setattr(nl_pipeline_service, "_sum_call_events", _sum_with_variant_charge)
+    real_persist_reproducibility_manifest = llm_cycle.persist_reproducibility_manifest
+    repro_calls = 0
+
+    def _fail_first_reproducibility_write(*args: Any, **kwargs: Any) -> Any:
+        nonlocal repro_calls
+        repro_calls += 1
+        if repro_calls == 1:
+            raise RuntimeError("test_reproducibility_write_failed")
+        return real_persist_reproducibility_manifest(*args, **kwargs)
+
+    monkeypatch.setattr(
+        llm_cycle,
+        "persist_reproducibility_manifest",
+        _fail_first_reproducibility_write,
+    )
+
+    service, captured = _simulated_policy_service(monkeypatch, tmp_path)
+    context = _intent_context(requested_authority_level="dev")
+    try:
+        with pytest.raises(RuntimeError):
+            _run_nl_pipeline_with_live_admission(
+                service,
+                service._execute_nl_pipeline,
+                run_id="R_nl_fabric_repro_budget_recovery",
+                nl_request="Review the policy and preserve budget and evidence limits.",
+                context=context,
+                domain_hint="shelter placement policy",
+                data_source=None,
+                max_iterations=1,
+                llm_models=["simulated-qwen", "simulated-llama"],
+                max_parallel_models=1,
+                run_budget_usd=1.0,
+                per_model_budget_usd=1.0,
+                checkpoint_policy="strict",
+                execution_plan_ref=None,
+                execution_plan_payload=None,
+                stop_criteria_payload={},
+                governance_constraints_payload=[],
+                expected_outputs_payload=[],
+                allow_mock_fallback=False,
+            )
+
+        job = service._control_store.get_job("job_test_R_nl_fabric_repro_budget_recovery")
+        assert job is not None
+        variants = job.progress["failure"]["variants"]
+        recovered = next(row for row in variants if row.get("model") == "simulated-qwen")
+        assert recovered["iteration_count_source"] == "scientist_v2_reflexion"
+        assert recovered["evaluator_report_selected_ref"]["manifest_profile_sha256"]
+        assert recovered["candidate_check_eligibility"]["status"] == "blocked"
+        assert (
+            recovered["candidate_check_eligibility"]["predicates"]["run_budget_status"]
+            == "exceeded"
+        )
+        assert (
+            recovered["candidate_check_eligibility"]["predicates"]["run_budget_total_spent"] > 1.0
+        )
+        assert recovered["budget_stop"] is True
+        assert repro_calls == 1
+        assert captured == {}
+    finally:
+        service.close()
+
+
+def test_nl_pipeline_fabric_repro_recovery_keeps_within_budget_candidate_selectable(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from polisyos.scientist.agent.reflexion import ReflexionOrchestrator
+    from polisyos.scientist.orchestration.llm import cycle as llm_cycle
+
+    monkeypatch.setenv("POLISYOS_SCIENTIST_V2_ENABLED", "1")
+    monkeypatch.setenv("POLISYOS_SCIENTIST_SHADOW_MODE", "0")
+    monkeypatch.setenv("POLISYOS_SCIENTIST_WEB_SEARCH_ENABLED", "0")
+    monkeypatch.setenv("POLISYOS_SCIENTIST_SWARM_ENABLED", "0")
+    monkeypatch.setenv("POLISYOS_SCIENTIST_REFLEXION_ENABLED", "0")
+    monkeypatch.setenv("POLISYOS_SCIENTIST_REFLEXION_MAX_ITERS", "1")
+    monkeypatch.setattr(
+        ReflexionOrchestrator,
+        "should_stop_optimization",
+        lambda _self, _scorecard: (False, ""),
+    )
+    _install_approving_critic_for_materialization_test(monkeypatch)
+
+    real_persist_reproducibility_manifest = llm_cycle.persist_reproducibility_manifest
+    repro_calls = 0
+
+    def _fail_one_reproducibility_write(*args: Any, **kwargs: Any) -> Any:
+        nonlocal repro_calls
+        repro_calls += 1
+        if repro_calls == 1:
+            raise RuntimeError("test_reproducibility_write_failed")
+        return real_persist_reproducibility_manifest(*args, **kwargs)
+
+    monkeypatch.setattr(
+        llm_cycle,
+        "persist_reproducibility_manifest",
+        _fail_one_reproducibility_write,
+    )
+    service, captured = _simulated_policy_service(monkeypatch, tmp_path)
+    context = _intent_context(requested_authority_level="dev")
+    try:
+        _run_nl_pipeline_with_live_admission(
+            service,
+            service._execute_nl_pipeline,
+            run_id="R_nl_fabric_repro_recovery_within_budget",
+            nl_request="Review the exact bundle and retain its candidate handoff.",
+            context=context,
+            domain_hint="shelter placement policy",
+            data_source=None,
+            max_iterations=1,
+            llm_models=["simulated-qwen"],
+            max_parallel_models=1,
+            run_budget_usd=1.0,
+            per_model_budget_usd=1.0,
+            checkpoint_policy="strict",
+            execution_plan_ref=None,
+            execution_plan_payload=None,
+            stop_criteria_payload={},
+            governance_constraints_payload=[],
+            expected_outputs_payload=[],
+            allow_mock_fallback=False,
+        )
+
+        params = captured["payload"]["params"]
+        (variant,) = params["llm_model_variants"]
+        assert variant["status"] == "completed"
+        assert variant["iteration_count_source"] == "scientist_v2_reflexion"
+        assert (
+            variant["reviewed_ir_ref"]
+            == variant["candidate_check_eligibility"]["predicates"]["reviewed_ir_ref"]
+        )
+        assert variant["iteration_state_selected_ref"]["manifest_profile_sha256"]
+        assert variant["evaluator_report_selected_ref"]["manifest_profile_sha256"]
+        assert variant["candidate_check_eligibility"]["status"] == ("eligible_for_follow_on_checks")
+        assert variant["run_budget_status"] == "within_limit"
+        assert any(note.startswith("reproducibility_manifest_failed:") for note in variant["notes"])
+        assert params["evaluator_report_ref"] == variant["evaluator_report_selected_ref"]
+        assert repro_calls == 1
+    finally:
+        service.close()
+
+
+def test_nl_pipeline_budget_equality_allows_only_free_simulated_first_variant() -> None:
+    from polisyos.runtime.http.services.control.nl_pipeline import _run_budget_stops_before_model
+
+    assert not _run_budget_stops_before_model(
+        0.0,
+        0.0,
+        cost_unknown=False,
+        allow_zero_cost_simulation=True,
+    )
+    assert _run_budget_stops_before_model(
+        0.0,
+        0.0,
+        cost_unknown=False,
+        allow_zero_cost_simulation=False,
+    )
+    assert _run_budget_stops_before_model(
+        0.6,
+        0.6,
+        cost_unknown=False,
+        allow_zero_cost_simulation=True,
+    )
+    assert not _run_budget_stops_before_model(
+        1.0,
+        0.6,
+        cost_unknown=False,
+        allow_zero_cost_simulation=True,
+    )
+    assert _run_budget_stops_before_model(
+        1.0,
+        0.0,
+        cost_unknown=True,
+        allow_zero_cost_simulation=True,
+    )
 
 
 @pytest.mark.parametrize(

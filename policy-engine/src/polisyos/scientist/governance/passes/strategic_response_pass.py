@@ -11,10 +11,13 @@ from polisyos.core.contracts.lex import ComplianceIssue, IssueSeverity
 from polisyos.core.governance.passes.base import PassContext, ValidatorPass
 from polisyos.core.governance.profiles import ProfileLevel
 from polisyos.ir.analytics.strategic import (
+    StrategicFallbackMode,
     StrategicResponseBundle,
-    load_mean_field_equilibrium_certificate,
     load_performative_shift_summary,
+    load_post_adaptation_policy_value_summary,
+    load_strategic_closure_summary,
     load_strategic_response_bundle,
+    load_strategic_selection_evidence,
 )
 from polisyos.ir.registry.refs import StrategicResponseBundleRef
 from polisyos.scientist.orchestration.engine.error_semantics import emit_degraded_path
@@ -43,7 +46,28 @@ class StrategicResponsePass(ValidatorPass):
         issues: list[ComplianceIssue] = []
 
         if summary is None:
-            if required:
+            artifacts_index = ctx.state.get("artifacts_index")
+            selected_bundle = (
+                artifacts_index.get("strategic_response_bundle_ref")
+                if isinstance(artifacts_index, dict)
+                else None
+            )
+            if selected_bundle is not None:
+                issues.append(
+                    ComplianceIssue(
+                        pass_id=self.pass_id,
+                        path=["strategic_response", "strategic_response_bundle_ref"],
+                        message=(
+                            "The selected strategic response bundle is invalid or unavailable."
+                        ),
+                        severity=IssueSeverity.BLOCKER,
+                        code="STRATEGIC_RESPONSE_ARTIFACT_INVALID",
+                        suggestion=(
+                            "Restore the selected bundle and its typed references before governance."
+                        ),
+                    )
+                )
+            elif required:
                 issues.append(
                     ComplianceIssue(
                         pass_id=self.pass_id,
@@ -103,6 +127,58 @@ class StrategicResponsePass(ValidatorPass):
                     suggestion=(
                         "Require a decomposition certificate, bounded component artifacts, "
                         f"or an explicit blocked-mode disclosure card. Current reason: {decomposition_failure_code or 'unspecified'}."
+                    ),
+                )
+            )
+            return issues
+
+        if StrategicFallbackMode.requires_game_transfer_proof(summary):
+            issues.append(
+                ComplianceIssue(
+                    pass_id=self.pass_id,
+                    path=["strategic_response", "game_transfer_proof"],
+                    message=(
+                        "Macro-game strategic response is diagnostic without independent "
+                        "evidence that the actions and payoffs transfer to this policy."
+                    ),
+                    severity=IssueSeverity.BLOCKER,
+                    code="STRATEGIC_GAME_TRANSFER_PROOF_MISSING",
+                    suggestion=(
+                        "Provide independent evidence binding the source and target games, "
+                        "actions, and payoffs before using the macro result for governance."
+                    ),
+                )
+            )
+            return issues
+
+        if summary.get("_bundle_child_artifact_load_failed"):
+            issues.append(
+                ComplianceIssue(
+                    pass_id=self.pass_id,
+                    path=["strategic_response", "strategic_response_bundle_ref"],
+                    message=("A selected strategic response child artifact could not be resolved."),
+                    severity=IssueSeverity.BLOCKER,
+                    code="STRATEGIC_RESPONSE_ARTIFACT_INVALID",
+                    suggestion=(
+                        "Restore the persisted closure and post-adaptation value artifacts before governance."
+                    ),
+                )
+            )
+            return issues
+
+        if summary.get("_bundle_mode_mismatch"):
+            issues.append(
+                ComplianceIssue(
+                    pass_id=self.pass_id,
+                    path=["strategic_response", "fallback_mode"],
+                    message=(
+                        "The persisted bundle, closure, and post-adaptation value disagree "
+                        "on the strategic fallback mode."
+                    ),
+                    severity=IssueSeverity.BLOCKER,
+                    code="STRATEGIC_RESPONSE_ARTIFACT_MODE_MISMATCH",
+                    suggestion=(
+                        "Replay the strategic producer and persist matching bundle and child modes."
                     ),
                 )
             )
@@ -314,28 +390,28 @@ def _strategic_response_required(ctx: PassContext) -> bool:
 
 def _resolve_strategic_summary(ctx: PassContext) -> dict[str, Any] | None:
     direct = ctx.state.get("strategic_response")
-    if isinstance(direct, dict):
-        return dict(direct)
-
+    legacy_summary = dict(direct) if isinstance(direct, dict) else None
     params = ctx.state.get("params")
-    if isinstance(params, dict):
+    if legacy_summary is None and isinstance(params, dict):
         param_summary = params.get("strategic_response")
         if isinstance(param_summary, dict):
-            return dict(param_summary)
+            legacy_summary = dict(param_summary)
 
     artifacts_index = ctx.state.get("artifacts_index")
     if not isinstance(artifacts_index, dict):
-        return None
+        return legacy_summary
     raw_ref = artifacts_index.get("strategic_response_bundle_ref")
     if raw_ref is None:
-        return None
+        return legacy_summary
     store = ctx.state.get("_store")
     if store is None:
         return None
     try:
-        ref = StrategicResponseBundleRef.model_validate(raw_ref)
+        model_dump = getattr(raw_ref, "model_dump", None)
+        ref_payload = model_dump(mode="json") if callable(model_dump) else raw_ref
+        ref = StrategicResponseBundleRef.model_validate(ref_payload)
         bundle = load_strategic_response_bundle(_ensure_ir_artifact_store(store), ref)
-    except (AttributeError, TypeError, ValidationError, ValueError) as exc:
+    except (AttributeError, OSError, TypeError, ValidationError, ValueError) as exc:
         emit_degraded_path(
             component="governance.strategic_response_pass",
             operation="resolve_strategic_summary",
@@ -344,6 +420,8 @@ def _resolve_strategic_summary(ctx: PassContext) -> dict[str, Any] | None:
             details={"raw_ref": raw_ref},
         )
         return None
+    # The selected persisted bundle is the producer record. A raw summary may be
+    # stale and must not hide the bundle's fallback mode or decomposition status.
     return _bundle_summary(store, bundle)
 
 
@@ -360,41 +438,59 @@ def _bundle_summary(store: Any, bundle: StrategicResponseBundle) -> dict[str, An
         summary["decomposition_failure_card_ref"] = (
             bundle.decomposition_failure_card_ref.model_dump(mode="json")
         )
+    ir_store = _ensure_ir_artifact_store(store)
+    selected_evidence: list[object] = [bundle]
     if bundle.metadata:
         closure_summary = bundle.metadata.get("closure_summary")
         if isinstance(closure_summary, dict):
             summary["closure_summary"] = dict(closure_summary)
-    if bundle.performative_shift_ref is not None:
-        try:
-            shift_summary = load_performative_shift_summary(
-                _ensure_ir_artifact_store(store), bundle.performative_shift_ref
+    try:
+        equilibrium_set, selected_equilibrium, mfg_summary = load_strategic_selection_evidence(
+            ir_store,
+            bundle,
+        )
+    except (AttributeError, OSError, TypeError, ValidationError, ValueError) as exc:
+        emit_degraded_path(
+            component="governance.strategic_response_pass",
+            operation="resolve_strategic_selection_evidence",
+            reason="artifact_load_failed",
+            exc=exc,
+            details={
+                "equilibrium_set_ref": bundle.equilibrium_set_ref.model_dump(mode="json"),
+                "selected_equilibrium_ref": (
+                    None
+                    if bundle.selected_equilibrium_ref is None
+                    else bundle.selected_equilibrium_ref.model_dump(mode="json")
+                ),
+                "mfg_equilibrium_ref": (
+                    None
+                    if bundle.mfg_equilibrium_ref is None
+                    else bundle.mfg_equilibrium_ref.model_dump(mode="json")
+                ),
+            },
+        )
+        summary["_bundle_child_artifact_load_failed"] = True
+    else:
+        selected_evidence.append(equilibrium_set)
+        if selected_equilibrium is not None:
+            selected_evidence.append(selected_equilibrium)
+        if mfg_summary is not None:
+            selected_evidence.append(mfg_summary)
+        set_multiplicity_note = equilibrium_set.multiplicity_note
+        bundle_multiplicity_note = str(summary.get("multiplicity_note") or "").strip()
+        if set_multiplicity_note and set_multiplicity_note != bundle_multiplicity_note:
+            summary["multiplicity_note"] = (
+                f"{bundle_multiplicity_note}; {set_multiplicity_note}"
+                if bundle_multiplicity_note
+                else set_multiplicity_note
             )
-        except (AttributeError, TypeError, ValidationError, ValueError) as exc:
-            emit_degraded_path(
-                component="governance.strategic_response_pass",
-                operation="resolve_performative_loop",
-                reason="artifact_load_failed",
-                exc=exc,
-                details={
-                    "performative_shift_ref": bundle.performative_shift_ref.model_dump(mode="json")
-                },
-            )
-        else:
-            summary["performative_loop"] = _performative_loop_payload(shift_summary)
-    if bundle.mfg_equilibrium_ref is not None:
-        try:
-            mfg_summary = load_mean_field_equilibrium_certificate(
-                _ensure_ir_artifact_store(store), bundle.mfg_equilibrium_ref
-            )
-        except (AttributeError, TypeError, ValidationError, ValueError) as exc:
-            emit_degraded_path(
-                component="governance.strategic_response_pass",
-                operation="resolve_mfg_equilibrium",
-                reason="artifact_load_failed",
-                exc=exc,
-                details={"mfg_equilibrium_ref": bundle.mfg_equilibrium_ref.model_dump(mode="json")},
-            )
-        else:
+        elif equilibrium_set.equilibrium_count > 1 and not bundle_multiplicity_note:
+            summary["multiplicity_note"] = "multiple_profiles_in_selected_equilibrium_set"
+        if selected_equilibrium is not None:
+            selected_dependence = selected_equilibrium.equilibrium_selection_dependence.strip()
+            if selected_dependence.lower() not in {"deterministic", "deterministic_selection"}:
+                summary["equilibrium_selection_dependence"] = selected_dependence
+        if mfg_summary is not None:
             summary["mfg_uniqueness_status"] = mfg_summary.well_posedness.uniqueness_status.value
             summary["mfg_selection_rule"] = mfg_summary.identification.selection_rule.value
             summary["mfg_graph_semantics"] = mfg_summary.identification.graph_semantics.value
@@ -412,6 +508,77 @@ def _bundle_summary(store: Any, bundle: StrategicResponseBundle) -> dict[str, An
                 mfg_summary.equilibrium_solution is not None
                 and mfg_summary.equilibrium_solution.mass_conservation_ref is not None
             )
+    try:
+        closure = load_strategic_closure_summary(ir_store, bundle.strategic_closure_ref)
+    except (AttributeError, OSError, TypeError, ValidationError, ValueError) as exc:
+        emit_degraded_path(
+            component="governance.strategic_response_pass",
+            operation="resolve_strategic_closure",
+            reason="artifact_load_failed",
+            exc=exc,
+            details={"strategic_closure_ref": bundle.strategic_closure_ref.model_dump(mode="json")},
+        )
+        summary["_bundle_child_artifact_load_failed"] = True
+    else:
+        summary["closure_summary"] = closure.model_dump(mode="json")
+        if (
+            closure.fallback_mode is not bundle.fallback_mode
+            and closure.fallback_mode is not StrategicFallbackMode.MACRO_ABSTRACTED
+            and bundle.fallback_mode is not StrategicFallbackMode.MACRO_ABSTRACTED
+        ):
+            summary["_bundle_mode_mismatch"] = True
+        selected_evidence.append(closure)
+    try:
+        post_value_summary = load_post_adaptation_policy_value_summary(
+            ir_store,
+            bundle.post_adaptation_policy_value_ref,
+        )
+    except (AttributeError, OSError, TypeError, ValidationError, ValueError) as exc:
+        emit_degraded_path(
+            component="governance.strategic_response_pass",
+            operation="resolve_post_adaptation_policy_value",
+            reason="artifact_load_failed",
+            exc=exc,
+            details={
+                "post_adaptation_policy_value_ref": (
+                    bundle.post_adaptation_policy_value_ref.model_dump(mode="json")
+                )
+            },
+        )
+        summary["_bundle_child_artifact_load_failed"] = True
+    else:
+        if (
+            StrategicFallbackMode.requires_game_transfer_proof(post_value_summary.fallback_mode)
+            and bundle.fallback_mode is not StrategicFallbackMode.BLOCKED
+        ):
+            summary["fallback_mode"] = post_value_summary.fallback_mode.value
+        elif post_value_summary.fallback_mode is not bundle.fallback_mode:
+            summary["_bundle_mode_mismatch"] = True
+        selected_evidence.append(post_value_summary)
+    if bundle.performative_shift_ref is not None:
+        try:
+            shift_summary = load_performative_shift_summary(
+                _ensure_ir_artifact_store(store), bundle.performative_shift_ref
+            )
+        except (AttributeError, OSError, TypeError, ValidationError, ValueError) as exc:
+            emit_degraded_path(
+                component="governance.strategic_response_pass",
+                operation="resolve_performative_loop",
+                reason="artifact_load_failed",
+                exc=exc,
+                details={
+                    "performative_shift_ref": bundle.performative_shift_ref.model_dump(mode="json")
+                },
+            )
+            summary["_bundle_child_artifact_load_failed"] = True
+        else:
+            summary["performative_loop"] = _performative_loop_payload(shift_summary)
+            selected_evidence.append(shift_summary)
+    if (
+        bundle.fallback_mode is not StrategicFallbackMode.BLOCKED
+        and StrategicFallbackMode.requires_game_transfer_proof(*selected_evidence)
+    ):
+        summary["fallback_mode"] = StrategicFallbackMode.MACRO_ABSTRACTED.value
     return summary
 
 

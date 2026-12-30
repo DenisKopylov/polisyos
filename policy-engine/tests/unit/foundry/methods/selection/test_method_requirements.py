@@ -519,7 +519,7 @@ def test_live_bounds_dispatch_supports_mode_while_declaration_only_does_not() ->
             method_class=registry.get(BoundsEngineMethod.signature.fqn),
             signature=BoundsEngineMethod.signature,
             state=BoundsEstimationInput(outcome=[0.1, 0.3, 0.8, 0.9], treatment=[0, 0, 1, 1]),
-            params={"use_auto_bounds": False},
+            params={"use_auto_bounds": False, "y_lower": 0.0, "y_upper": 1.0},
             seed=3,
         )
     dispatched_candidate = method_candidate_from_execution_result(result)

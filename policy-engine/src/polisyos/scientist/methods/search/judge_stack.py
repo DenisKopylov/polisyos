@@ -1786,6 +1786,23 @@ def to_search_uncertainty_envelope(
         ir_payload = causal_effect_report.to_uncertainty_envelope()
 
     if isinstance(ir_payload, IRUncertaintyEnvelope):
+        metadata = ir_payload.metadata
+        report_interval = (
+            "causal_method" in metadata
+            or metadata.get("gate_eligibility_reason")
+            == "causal_identification_admission_not_established"
+        )
+        if metadata.get("failure_envelope") is True or (
+            report_interval
+            and not CausalEffectReport.is_successful_signed_contrast(
+                method=metadata.get("causal_method"),
+                estimand=metadata.get("estimand"),
+                status=metadata.get("status"),
+            )
+        ):
+            return UncertaintyEnvelope.unknown(
+                source="successful signed causal contrast unavailable"
+            )
         relative = ir_payload.relative_uncertainty
         ratio = 1.0 if relative is None else max(0.0, min(1.0, float(relative)))
         transport_ratio = ratio

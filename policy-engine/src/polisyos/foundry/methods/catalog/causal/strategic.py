@@ -73,6 +73,7 @@ from polisyos.ir.analytics.strategic import (
     persist_strategic_decomposition_certificate,
     persist_strategic_decomposition_failure_card,
     persist_strategic_response_bundle,
+    scope_strategic_diagnostics,
 )
 from polisyos.ir.artifacts import ArtifactStore, InputRef
 from polisyos.ir.registry.refs import (
@@ -1084,7 +1085,7 @@ def _strategic_abstraction_transfer_scope(
     return scope
 
 
-def _certificate_supports_transfer_scope(
+def _certificate_allows_macro_diagnostic(
     abstraction_certificate: AbstractionCertificate,
     *,
     transfer_scope: str,
@@ -1382,7 +1383,7 @@ def solve_strategic_response(
         if transfer_scope is None:
             macro_block_reason = "macro_abstracted_requires_strategic_transfer_scope"
             return None
-        if not _certificate_supports_transfer_scope(
+        if not _certificate_allows_macro_diagnostic(
             abstraction_certificate,
             transfer_scope=transfer_scope,
         ):
@@ -1422,7 +1423,8 @@ def solve_strategic_response(
         closure_summary["abstraction_preserved_queries"] = list(
             abstraction_certificate.preserved_queries
         )
-        closure_summary["abstraction_transfer_scope"] = transfer_scope
+        closure_summary["abstraction_target_transfer_scope"] = transfer_scope
+        closure_summary["abstraction_transfer_status"] = "not_established"
         allowed_intervention_family = abstraction_allowed_intervention_family(
             abstraction_certificate
         )
@@ -1459,6 +1461,7 @@ def solve_strategic_response(
                     "macro_abstracted_bounds_used"
                     if macro_bounds_allowed
                     else "macro_abstracted_equilibrium_used",
+                    "macro_game_transfer_not_established",
                 ),
             ),
             strategic_scm=strategic_scm,
@@ -1561,7 +1564,7 @@ def strategic_result_summary(result: StrategicSolveResult) -> dict[str, Any]:
             "has_solver_residual": result.mfg_solver_residual_report is not None,
             "has_mass_conservation": result.mfg_mass_conservation_report is not None,
         }
-    return summary
+    return scope_strategic_diagnostics(summary)
 
 
 def strategic_decomposition_summary(result: StrategicSolveResult) -> dict[str, Any]:

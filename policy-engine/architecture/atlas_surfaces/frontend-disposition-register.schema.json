@@ -750,7 +750,7 @@
         "census_id": { "const": "ds5-c17b-storage-construction" },
         "captured_at": { "type": "string", "format": "date-time" },
         "scanner_rule_version": { "const": "c17b-declaration-resolver-v3-direct-only" },
-        "production_source_count": { "const": 697 },
+        "production_source_count": { "const": 698 },
         "production_file_count": { "const": 18 },
         "site_count": { "const": 48 },
         "api_counts": {

@@ -24,6 +24,7 @@ type ChatInputProps = {
   profiles: readonly ModelProfileInfo[];
   profilesLoading: boolean;
   selectedProfile: ModelProfileInfo | null;
+  streamInterrupted?: boolean;
   disabled?: boolean;
 };
 
@@ -40,6 +41,7 @@ export function ChatInput({
   profiles,
   profilesLoading,
   selectedProfile,
+  streamInterrupted,
   disabled,
 }: ChatInputProps) {
   const { t } = useI18n();
@@ -197,7 +199,7 @@ export function ChatInput({
             (reviewFraming ? Boolean(domainHint.trim()) : !selectedProfile)
           }
         >
-          {disabled
+          {disabled && !streamInterrupted
             ? t("clerk.chatStreaming")
             : reviewFraming
               ? t("clerk.framing.request")

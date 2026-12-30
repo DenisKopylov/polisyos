@@ -61,6 +61,7 @@ from polisyos.core.contracts.runtime import (
     PredictiveCoverageScenarioPreview,
     PreviewMode,
 )
+from polisyos.ir.analytics import scope_strategic_diagnostics
 from polisyos.runtime.http.resource_limits import preview_limit as resolve_preview_limit
 from polisyos.runtime.http.resource_limits import raw_semantic_limit
 from polisyos.runtime.http.services.citation_language import citation_source_language
@@ -1128,6 +1129,9 @@ def _build_decision_packet_preview(
     if not isinstance(payload, dict):
         return None
     normalized = dict(payload)
+    strategic = payload.get("strategic")
+    if isinstance(strategic, dict):
+        normalized["strategic"] = scope_strategic_diagnostics(strategic)
     normalized["causal_projection_status"] = causal_projection_status
     normalized["causal"] = causal_projection
     hte_projection_status: Literal["absent", "typed", "legacy_limited", "invalid"] = "absent"

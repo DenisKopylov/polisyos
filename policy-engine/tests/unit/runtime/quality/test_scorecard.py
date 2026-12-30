@@ -702,6 +702,13 @@ def _complete_quality_evidence() -> dict[str, object]:
                         "input_bindings_ref": _sha("2"),
                     },
                     "assumptions": ["parallel_trends"],
+                    "runtime_assumption_gates": [
+                        {
+                            "assumption": "parallel_trends",
+                            "gate_ref": _sha("d"),
+                            "status": "pass",
+                        },
+                    ],
                     "identification_requirements": {
                         "estimand": "ATT",
                         "requirements": ["parallel_trends", "overlap"],
@@ -2663,6 +2670,30 @@ def test_runtime_quality_scorecard_distinguishes_failed_execution_from_quality()
     assert scorecard["approval_eligibility"]["reasons"] == ["execution_not_completed"]
 
 
+def test_scorecard_refuses_assumption_name_without_validation() -> None:
+    evidence = _complete_quality_evidence()
+    report = evidence["foundry_method_report"]
+    assert isinstance(report, dict)
+    method = report["selected_methods"][0]
+    assert method["assumptions"] == ["parallel_trends"]
+    del method["runtime_assumption_gates"]
+
+    scorecard = build_quality_scorecard(
+        canary_kind="staging",
+        job_id="job-quality",
+        run_id="R_quality",
+        execution_status="completed",
+        job_payload=_complete_job_payload(),
+        run_payload=None,
+        provider_preflight={"status": "passed"},
+        quality_evidence=normalize_quality_evidence(evidence, canary_kind="staging"),
+    )
+    failures = {item["gate"]: item["code"] for item in scorecard["blocking_quality_failures"]}
+    assert failures["foundry_method_evidence_present"] == "method_assumption_gate_not_established"
+    assert scorecard["quality_status"] == "fail"
+    assert scorecard["approval_eligibility"]["eligible"] is False
+
+
 def test_runtime_quality_scorecard_distinguishes_quality_warning_state() -> None:
     quality_evidence = normalize_quality_evidence(
         _complete_quality_evidence(),
@@ -2820,9 +2851,7 @@ def test_runtime_quality_scorecard_marks_incomplete_performance_samples_missing(
         ],
         "budget_summary": {"over_budget_count": 0},
     }
-    job_payload = complete_job_payload(
-        details={"run_performance_summary": incomplete_summary}
-    )
+    job_payload = complete_job_payload(details={"run_performance_summary": incomplete_summary})
 
     scorecard = build_quality_scorecard(
         canary_kind="production",

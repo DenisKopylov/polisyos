@@ -30,7 +30,6 @@ import type {
   MetricValidationComparisonRow,
   MetricValidationFamilyAdjustment,
 } from "@/shared/lib/domain/metricValidation";
-import { clamp } from "@/shared/lib/parsing";
 import { formatNumber, formatPercent } from "@/shared/i18n/formatters/number";
 
 type MetricsPanelProps = {
@@ -43,12 +42,8 @@ type MetricsPanelProps = {
 
 export const reportedIntervalBoundFormat = { maximumFractionDigits: 3 };
 
-function normalizeMagnitude(value: number, max: number): number {
-  if (max <= 0) {
-    return 0.1;
-  }
-  return clamp(Math.abs(value) / max, 0.1, 1);
-}
+// eslint-disable-next-line policyos/quantity-must-be-wrapped -- This is a private render-batch cap, not a policy quantity.
+const METRICS_PER_BATCH = 8;
 
 function formatPValue(value: number, locale: ProductLocale): string {
   if (value !== 0 && Math.abs(value) < 0.00005) {
@@ -190,6 +185,8 @@ export default function MetricsPanel({
   const [selectedSeriesId, setSelectedSeriesId] = useState<string>(
     () => timeSeries[0]?.id ?? "",
   );
+  const [visibleMetricCount, setVisibleMetricCount] =
+    useState(METRICS_PER_BATCH);
 
   const selectedSeries = useMemo(() => {
     const fallback = timeSeries[0] ?? null;
@@ -208,9 +205,15 @@ export default function MetricsPanel({
     : "";
   const chartPoints = selectedSeries?.points.map(chartPoint) ?? [];
 
-  const maxMetricMagnitude = useMemo(
-    () => Math.max(...metrics.map((item) => Math.abs(item.value)), 0),
-    [metrics],
+  const visibleMetricCountForInput = Math.min(
+    visibleMetricCount,
+    metrics.length,
+  );
+  const remainingMetricCount = metrics.length - visibleMetricCountForInput;
+  const formattedRemainingMetricCount = formatNumber(
+    remainingMetricCount,
+    { maximumFractionDigits: 0 },
+    locale,
   );
 
   return (
@@ -227,12 +230,11 @@ export default function MetricsPanel({
           </p>
         ) : (
           <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-4">
-            {metrics.slice(0, 8).map((metric) => {
+            {metrics.slice(0, visibleMetricCountForInput).map((metric) => {
               const label =
                 metric.key === "point_estimate"
                   ? t("pages.artifacts.simulation.viewer.pointEstimate")
                   : metric.label;
-              const width = `${Math.round(normalizeMagnitude(metric.value, maxMetricMagnitude) * 100)}%`;
               const interval = getReportedInterval(metric);
               const bands = getConfidenceBands(interval);
               return (
@@ -284,24 +286,30 @@ export default function MetricsPanel({
                       unit={metric.unit ? ` ${metric.unit}` : ""}
                       boundFormat={reportedIntervalBoundFormat}
                       disputed={Boolean(metric.assumptionWarnings?.length)}
-                      identifiability={
-                        metric.assumptionWarnings?.length
-                          ? "estimated"
-                          : "identified"
-                      }
                       className="mt-3"
                       height={78}
                     />
                   ) : null}
-                  <div className="bg-line mt-2 h-1.5 rounded-full">
-                    <div
-                      className="bg-accent h-1.5 rounded-full"
-                      style={{ width }}
-                    />
-                  </div>
                 </article>
               );
             })}
+            {remainingMetricCount > 0 ? (
+              <div className="md:col-span-2 xl:col-span-4">
+                <button
+                  type="button"
+                  aria-label={`${t("shared.ui.explainabilityCard.showDetails")} (${formattedRemainingMetricCount})`}
+                  className="border-line focus-visible:ring-ring hover:bg-panel mt-2 rounded-lg border px-3 py-2 text-sm font-medium focus-visible:ring-2 focus-visible:outline-none"
+                  onClick={() =>
+                    setVisibleMetricCount((current) =>
+                      Math.min(current + METRICS_PER_BATCH, metrics.length),
+                    )
+                  }
+                >
+                  {t("shared.ui.explainabilityCard.showDetails")} (
+                  {formattedRemainingMetricCount})
+                </button>
+              </div>
+            ) : null}
           </div>
         )}
       </section>

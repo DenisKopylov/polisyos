@@ -103,6 +103,16 @@ if TYPE_CHECKING:
     from polisyos.ir.analytics.sensitivity import (
         validate_binary_event_estimand as validate_binary_event_estimand,
     )
+    from polisyos.ir.analytics.strategic import StrategicFallbackMode as StrategicFallbackMode
+    from polisyos.ir.analytics.strategic import (
+        load_strategic_closure_summary as load_strategic_closure_summary,
+    )
+    from polisyos.ir.analytics.strategic import (
+        load_strategic_selection_evidence as load_strategic_selection_evidence,
+    )
+    from polisyos.ir.analytics.strategic import (
+        scope_strategic_diagnostics as scope_strategic_diagnostics,
+    )
     from polisyos.ir.analytics.transportability import (
         transportability_candidate_query_sha256 as transportability_candidate_query_sha256,
     )

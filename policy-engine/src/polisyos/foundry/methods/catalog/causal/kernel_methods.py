@@ -183,6 +183,11 @@ def _resolve_matrix(
 def _resolve_covariates(
     state: Mapping[str, Any], spec: KernelEstimatorSpec, n_obs: int
 ) -> np.ndarray:
+    if spec.template.value == "transport_cme":
+        matrix = _transport_matrix(state, spec, target=False)
+        if matrix.shape[0] != n_obs:
+            raise ValueError("source covariates must align with observed outcomes")
+        return matrix
     matrix = _resolve_matrix(state, spec, "covariates", "covariates", "X")
     if matrix is not None:
         if matrix.shape[0] != n_obs:
@@ -202,16 +207,72 @@ def _resolve_covariates(
     return np.zeros((n_obs, 0), dtype=float)
 
 
-def _resolve_target_covariates(
-    state: Mapping[str, Any],
-    spec: KernelEstimatorSpec,
-    *,
-    fallback_covariates: np.ndarray,
+def _transport_matrix(
+    state: Mapping[str, Any], spec: KernelEstimatorSpec, *, target: bool
 ) -> np.ndarray:
-    matrix = _resolve_matrix(state, spec, "target_covariates", "target_covariates")
-    if matrix is None:
-        return fallback_covariates
+    """Resolve each population once, without inferring row identity from length."""
+    role = "target_covariates" if target else "covariates"
+    names = spec.variable_roles.get(role, ())
+    inputs = set(_candidate_names(spec, "treatment", "treatment"))
+    outcomes = set(_candidate_names(spec, "outcome", "outcome", "Y"))
+    source_aliases = ("covariates", "X_source")
+    if "X" not in inputs:
+        source_aliases = (*source_aliases, "X")
+    target_aliases = ("target_covariates", "X_target")
+    source_keys = set(_candidate_names(spec, "covariates", *source_aliases))
+    target_keys = set(_candidate_names(spec, "target_covariates", *target_aliases))
+    # Explicit and fallback keys must have disjoint owners, including nuisance
+    # nodes that receive only the canonical projection of a named table.
+    key_sets = (inputs, outcomes, source_keys, target_keys)
+    if len(set().union(*key_sets)) != sum(map(len, key_sets)) or len(set(names)) != len(names):
+        raise ValueError("source and target covariates require distinct roles")
+    aliases = target_aliases if target else source_aliases
+    candidates = []
+    if names and (target or any(name in state for name in names)):
+        if any(name not in state for name in names):
+            raise ValueError(f"missing declared {role} for kernel transport")
+        if len(names) == 1:
+            candidates.append(_as_float_matrix(state[names[0]]))
+        else:
+            candidates.append(
+                np.column_stack([_as_float_vector(state[name], name=name) for name in names])
+            )
+    candidates.extend(
+        _as_float_matrix(state[key]) for key in aliases if key in state and key not in names
+    )
+    if not candidates:
+        raise ValueError(f"kernel transport requires observed {role}")
+    matrix = candidates[0]
+    if not matrix.size or not np.all(np.isfinite(matrix)):
+        raise ValueError(f"kernel transport requires nonempty finite {role}")
+    if any(not np.array_equal(matrix, other) for other in candidates[1:]):
+        raise ValueError(f"conflicting {role} bindings for kernel transport")
     return matrix
+
+
+def _resolve_target_covariates(
+    state: Mapping[str, Any], spec: KernelEstimatorSpec, *, source: np.ndarray
+) -> np.ndarray:
+    matrix = _transport_matrix(state, spec, target=True)
+    if matrix.shape[1] != source.shape[1]:
+        raise ValueError("target covariates must match the source feature width")
+    return matrix
+
+
+def _transport_failure(spec: KernelEstimatorSpec, reason: str) -> dict[str, Any]:
+    report = build_failure_report(
+        method=CausalMethod.KERNEL_TRANSPORT,
+        status=EstimationStatus.INPUT_INVALID,
+        reason=reason,
+        estimand="kernel_distributional_effect",
+        sample_size=0,
+        n_treated=0,
+        n_control=0,
+        pre_periods=0,
+        post_periods=0,
+        assumptions=_make_assumption_map(spec),
+    )
+    return wrap_causal_output(report, warnings=[reason], extras={"kernel_report": {}, "result": {}})
 
 
 def _resolve_binary_treatment(
@@ -326,7 +387,8 @@ def _kernel_matrix(left: np.ndarray, right: np.ndarray, spec: KernelSpec) -> np.
     name = spec.name.strip().lower()
     if name == "linear":
         return x_left @ x_right.T
-    bw = _bandwidth(spec, np.vstack([x_left, x_right]))
+    # The right-hand training basis fixes the kernel for every query batch.
+    bw = _bandwidth(spec, x_right)
     diffs = x_left[:, None, :] - x_right[None, :, :]
     sqdist = np.sum(diffs * diffs, axis=2)
     return np.exp(-sqdist / max(2.0 * bw * bw, 1.0e-12))
@@ -397,19 +459,8 @@ def _predict_kernel_regression(
     return k_q @ alpha
 
 
-def _density_ratio_weights(
-    state: Mapping[str, Any],
-    covariates: np.ndarray,
-) -> np.ndarray:
-    if "density_ratio_weights" in state:
-        weights = _as_float_vector(state["density_ratio_weights"], name="density_ratio_weights")
-        if weights.shape[0] == covariates.shape[0]:
-            return np.clip(weights, 1.0e-6, None)
-    target_covariates = state.get("target_covariates")
-    if target_covariates is None:
-        return np.ones(covariates.shape[0], dtype=float)
-    target = _as_float_matrix(target_covariates)
-    source = _as_float_matrix(covariates)
+def _density_ratio_weights(source: np.ndarray, target: np.ndarray) -> np.ndarray:
+    """Estimate p_target(x)/p_source(x) on source rows for overlap diagnostics."""
     domain_x = np.vstack([source, target])
     labels = np.concatenate(
         [
@@ -418,9 +469,10 @@ def _density_ratio_weights(
         ]
     )
     probs = _logistic_propensity(domain_x, labels)
-    source_probs = np.clip(probs[: source.shape[0]], 1.0e-3, 1.0 - 1.0e-3)
-    ratio = source_probs / np.clip(1.0 - source_probs, 1.0e-3, None)
-    scale = max(target.shape[0], 1) / max(source.shape[0], 1)
+    source_probs = probs[: source.shape[0]]
+    ratio = source_probs / np.maximum(1.0 - source_probs, np.finfo(float).eps)
+    # The fitted odds include the target-to-source sampling odds.
+    scale = source.shape[0] / target.shape[0]
     return np.clip(ratio * scale, 1.0e-6, None)
 
 
@@ -713,7 +765,7 @@ class KernelEffectTest:
     runtime_stack: ClassVar[tuple[str, ...]] = ("numpy",)
     signature: ClassVar[MethodSignature] = _diagnostic_signature("effect_test")
     metadata: ClassVar[MethodMetadata] = MethodMetadata(
-        description="Distributional kernel effect test based on permutation MMD over the observed outcome law.",
+        description="Report whether a matched distributional null is available for this kernel effect.",
         tags=frozenset({"causal", "kernel", "distributional", "diagnostics", "tabular"}),
         citations=_KERNEL_CITATIONS,
         when_to_use=_KERNEL_WHEN_TO_USE,
@@ -722,33 +774,18 @@ class KernelEffectTest:
 
     @staticmethod
     def pure_step(state: Mapping[str, Any], params: Mapping[str, Any]) -> dict[str, Any]:
-        spec = _extract_kernel_spec(state, params)
-        effect_payload = dict(state.get("kernel_effect", {}))
-        effect_norm = float(effect_payload.get("effect_norm", 0.0))
-        outcome = _resolve_vector(state, spec, "outcome", "outcome", "Y")
-        treatment = _resolve_vector(state, spec, "treatment", "treatment")
-        p_value = 1.0
-        if outcome is not None and treatment is not None:
-            y = outcome.reshape(-1, 1)
-            t = _resolve_binary_treatment({"treatment": treatment}, spec)
-            observed = effect_norm
-            rng = np.random.default_rng(int(params.get("__seed__", 0)))
-            draws = []
-            for _ in range(64):
-                perm = rng.permutation(t)
-                treated = y[perm > 0.5]
-                control = y[perm <= 0.5]
-                if treated.size == 0 or control.size == 0:
-                    continue
-                draws.append(float(abs(np.mean(treated) - np.mean(control))))
-            if draws:
-                p_value = float((1.0 + np.sum(np.asarray(draws) >= observed)) / (len(draws) + 1.0))
+        # A treated-control mean permutation has different units and a different
+        # null from a fitted interventional embedding. No randomization design
+        # or refit distribution for this statistic is carried by this node.
+        effect = state.get("kernel_effect", {})
         result = {
-            "passed": bool(effect_norm > 0.0 and p_value <= 0.1),
-            "effect_norm": effect_norm,
-            "p_value": p_value,
+            "passed": False,
+            "status": "not_established",
+            "reason": "matched_kernel_null_unavailable",
             "test_name": "kernel_distributional_effect_test",
         }
+        if isinstance(effect, Mapping) and effect.get("effect_norm") is not None:
+            result["effect_norm"] = float(effect["effect_norm"])
         return {"result": result, "kernel_effect_test": result}
 
 
@@ -955,16 +992,18 @@ class FitDensityRatio:
     @staticmethod
     def pure_step(state: Mapping[str, Any], params: Mapping[str, Any]) -> dict[str, Any]:
         spec = _extract_kernel_spec(state, params)
-        outcome = _resolve_outcome(state, spec)
-        covariates = _resolve_covariates(state, spec, outcome.shape[0])
-        weights = _density_ratio_weights(state, covariates)
+        try:
+            outcome = _resolve_outcome(state, spec)
+            covariates = _resolve_covariates(state, spec, outcome.shape[0])
+            target = _resolve_target_covariates(state, spec, source=covariates)
+            weights = _density_ratio_weights(covariates, target)
+        except (ValueError, TypeError, OverflowError) as exc:
+            return _transport_failure(spec, str(exc))
         return {
             "density_ratio_weights": weights.tolist(),
             "result": {
                 "mean_weight": float(np.mean(weights)),
-                "ess_fraction": float(
-                    (np.sum(weights) ** 2) / max(np.sum(weights**2), 1.0) / max(len(weights), 1)
-                ),
+                "ess_fraction": float((np.sum(weights) ** 2) / np.sum(weights**2) / len(weights)),
             },
         }
 
@@ -1364,21 +1403,16 @@ class KernelTransportEstimator:
             spec = _extract_kernel_spec(state, params)
             outcome, treatment, covariates, model_payload, _, _, _ = _fit_backdoor_cme(state, spec)
             input_kernel = KernelSpec.model_validate(model_payload["input_kernel"])
-            target_covariates = _resolve_target_covariates(
-                state, spec, fallback_covariates=covariates
-            )
+            target_covariates = _resolve_target_covariates(state, spec, source=covariates)
+            # Anchor seeded bootstrap draws to a stable order of the empirical population.
+            target_covariates = target_covariates[np.lexsort(target_covariates.T)]
             q1 = np.column_stack([np.ones(target_covariates.shape[0]), target_covariates])
             q0 = np.column_stack([np.zeros(target_covariates.shape[0]), target_covariates])
             mu1_i = _predict_kernel_regression(model_payload, q1, input_kernel)
             mu0_i = _predict_kernel_regression(model_payload, q0, input_kernel)
-            weights = _density_ratio_weights(state, covariates)
-            weights = weights / max(np.sum(weights), 1.0)
-            if weights.shape[0] == mu1_i.shape[0]:
-                mu1 = np.sum(mu1_i * weights[:, None], axis=0)
-                mu0 = np.sum(mu0_i * weights[:, None], axis=0)
-            else:
-                mu1 = np.mean(mu1_i, axis=0)
-                mu0 = np.mean(mu0_i, axis=0)
+            # Source density ratios are not weights on observed target individuals.
+            mu1 = np.mean(mu1_i, axis=0)
+            mu0 = np.mean(mu0_i, axis=0)
             trace, condition_number = _main_trace(model_payload)
             return _build_kernel_report(
                 method=CausalMethod.KERNEL_TRANSPORT,
@@ -1395,25 +1429,15 @@ class KernelTransportEstimator:
                 inference_method="bootstrap_embedding_norm",
                 assumptions=_make_assumption_map(spec),
                 seed=int(params.get("__seed__", 0)),
-                extra_diagnostics={"transport_weight_mean": float(np.mean(weights))},
+                extra_report={
+                    "target_sample_size": int(target_covariates.shape[0]),
+                    "averaging_population": "empirical_target",
+                    "interval_scope": "target_resampling_conditional_on_fitted_source",
+                },
             )
         except Exception as exc:
             spec = _extract_kernel_spec(state, params)
-            report = build_failure_report(
-                method=CausalMethod.KERNEL_TRANSPORT,
-                status=EstimationStatus.INPUT_INVALID,
-                reason=str(exc),
-                estimand="kernel_distributional_effect",
-                sample_size=0,
-                n_treated=0,
-                n_control=0,
-                pre_periods=0,
-                post_periods=0,
-                assumptions=_make_assumption_map(spec),
-            )
-            return wrap_causal_output(
-                report, warnings=[str(exc)], extras={"kernel_report": {}, "result": {}}
-            )
+            return _transport_failure(spec, str(exc))
 
 
 @foundry_method(

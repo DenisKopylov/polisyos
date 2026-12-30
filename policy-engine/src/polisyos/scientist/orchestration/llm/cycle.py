@@ -1854,7 +1854,7 @@ def build_causal_execution_plan(
 
         EstimandAST
             ↓ compile_estimand()
-        list[MethodDagNode]
+        ExecutorGraph
             ↓ build_default_execution_plan()
         ExecutionPlan
 
@@ -1885,12 +1885,17 @@ def build_causal_execution_plan(
     -------
     ExecutionPlan
         A fully populated ExecutionPlan v1.4 ready for catalog preflight. The explicit adapter
-        retains compiler execution controls and converts only the compiler-owned method/version
-        pair to an exact versioned FQN; the legacy dict adapter remains unchanged.
+        retains compiler execution controls and warnings and converts the compiler-owned
+        method/version pair to an exact versioned FQN.
+
+    Raises
+    ------
+    ValueError
+        If the compiler produces an empty graph or only diagnostic methods.
     """
     from polisyos.foundry.methods.catalog.causal.estimand_compiler import compile_estimand
 
-    _recommendation, nodes_dicts = compile_estimand(
+    _, executor_graph = compile_estimand(
         estimand_ast,
         run_id=run_id,
         n_obs=n_obs,
@@ -1898,8 +1903,13 @@ def build_causal_execution_plan(
         use_cross_fitting=use_cross_fitting,
         knowledge_base=knowledge_base,
     )
+    if all(node.method_fqn.startswith("causal.diagnostics.") for node in executor_graph.nodes):
+        reason = ", ".join(executor_graph.warnings) or "no_estimation_nodes"
+        raise ValueError(f"causal_execution_plan_unavailable: {reason}")
 
-    method_dag = [MethodDagNode(**nd) for nd in nodes_dicts.to_execution_plan_method_dag_dicts()]
+    method_dag = [
+        MethodDagNode(**node) for node in executor_graph.to_execution_plan_method_dag_dicts()
+    ]
     plan = build_default_execution_plan(
         run_id=run_id,
         data_needs=data_needs,
@@ -1909,6 +1919,7 @@ def build_causal_execution_plan(
         per_model_budget_usd=per_model_budget_usd,
         schema_version="1.4",
     )
+    plan.notes.extend(executor_graph.warnings)
     return plan
 
 

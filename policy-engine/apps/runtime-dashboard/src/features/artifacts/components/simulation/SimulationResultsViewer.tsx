@@ -107,7 +107,6 @@ export default function SimulationResultsViewer({
                 bands={envelopeBands}
                 label={t("pages.artifacts.simulation.viewer.resultsTitle")}
                 boundFormat={reportedIntervalBoundFormat}
-                identifiability="estimated"
                 height={82}
               />
             ) : null}

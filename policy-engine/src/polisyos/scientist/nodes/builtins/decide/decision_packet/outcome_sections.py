@@ -128,15 +128,30 @@ def _build_abstraction_section(
     payload: dict[str, object] = {
         "certificate_ref": str(certificate_ref.artifact_id),
         "abstraction_map_ref": None,
+        "indexed_abstraction_map_ref": None,
+        "abstraction_map_binding_status": "not_established",
     }
     map_ref = artifacts_index.get(ARTIFACT_FINITE_STATE_ABSTRACTION_MAP_REF)
     if map_ref is not None:
-        payload["abstraction_map_ref"] = str(map_ref.artifact_id)
+        payload["indexed_abstraction_map_ref"] = str(map_ref.artifact_id)
     try:
         certificate = load_abstraction_certificate(
             _ensure_ir_artifact_store(ctx.store),
             AbstractionCertificateRef(artifact_id=certificate_ref.artifact_id),
         )
+        certificate_map_ref = ArtifactRef(
+            artifact_id=certificate.abstraction_map_ref.artifact_id,
+            kind=certificate.abstraction_map_ref.kind,
+            media_type=certificate.abstraction_map_ref.media_type,
+            manifest_profile_sha256=certificate.abstraction_map_ref.manifest_profile_sha256,
+        )
+        payload["abstraction_map_ref"] = str(certificate_map_ref.artifact_id)
+        if map_ref is None:
+            payload["abstraction_map_binding_status"] = "certificate_only"
+        elif artifact_ref_identity_key(certificate_map_ref) == artifact_ref_identity_key(map_ref):
+            payload["abstraction_map_binding_status"] = "matched"
+        else:
+            payload["abstraction_map_binding_status"] = "mismatch"
         payload.update(
             {
                 "preservation_type": certificate.preservation_type.value,

@@ -1336,6 +1336,18 @@ def _walk_verified_reference_graph(
                 owner_metadata_reference_tokens = _l5_unresolved_scope_relation_reference_tokens(
                     registry, parent_kind=ref.kind
                 )
+            elif ref.kind == "epoch.lex_amendment_window_denominator":
+                lex_receipt = epoch_contract.LegalAmendmentWindowDenominatorReceipt.model_validate(
+                    mapping
+                )
+                _require_owner_reference_role(
+                    lex_receipt.owner_source_snapshot_ref,
+                    expected_kind="lex.amendment_owner_snapshot",
+                )
+                snapshot_ref, _ = _load_owner_projection_mapping(
+                    store, lex_receipt.owner_source_snapshot_ref
+                )
+                _verify_lex_snapshot(payload=store.get_bytes(snapshot_ref), receipt=lex_receipt)
             elif ref.kind == "epoch.boundary_denominator_receipt":
                 _verify_l5_candidate_scope_evidence(store=store, mapping=mapping)
             if codec.payload_format == "native_coordinate":
@@ -4406,13 +4418,12 @@ def _verify_lex_applicability_from_snapshot(
     receipt: epoch_contract.LegalAmendmentWindowDenominatorReceipt,
 ) -> None:
     """Replay the versioned Lex rule over frozen rows before semantic admission."""
-    if receipt.applicability_rule_version != epoch_contract.LEX_AMENDMENT_WINDOW_RULE_VERSION:
-        raise ValueError("Lex applicability rule version is not supported")
     if receipt.predicate_class != "recomputed":
         raise ValueError("Lex owner receipt overstates its predicate classification")
     expected = epoch_contract.recompute_legal_amendment_window_assessments(
         source_rows=snapshot_rows,
         query=receipt.query,
+        applicability_rule_version=receipt.applicability_rule_version,
     )
     if receipt.assessments != expected:
         raise ValueError("Lex disposition differs from recomputed source decision")
@@ -4432,11 +4443,12 @@ def _verify_lex_applicability_from_snapshot(
 
 def _verify_lex_snapshot(
     *,
-    owner: LegalAmendmentWindowOwner,
     payload: bytes,
     receipt: epoch_contract.LegalAmendmentWindowDenominatorReceipt,
-    expected_query: epoch_contract.LegalAmendmentWindowResolutionQuery,
-) -> None:
+    expected_query: epoch_contract.LegalAmendmentWindowResolutionQuery | None = None,
+    owner: LegalAmendmentWindowOwner | None = None,
+) -> _LexOwnerSnapshot:
+    """Recompute the recorded rule over the exact ordered snapshot."""
     _validate_owner_receipt_reference_graph(receipt, expected_query=expected_query)
     _require_owner_reference_payload(
         receipt.owner_source_snapshot_ref,
@@ -4481,7 +4493,8 @@ def _verify_lex_snapshot(
         owner_failure_code=snapshot.owner_failure_code,
         receipt=receipt,
     )
-    owner.verify_amendment_window_snapshot(source_rows=rows, receipt=receipt)
+    if owner is not None:
+        owner.verify_amendment_window_snapshot(source_rows=rows, receipt=receipt)
     expected_denominator = epoch_contract.epoch_semantic_content_hash(
         domain=epoch_contract.LEX_AMENDMENT_WINDOW_DENOMINATOR_DOMAIN,
         value={
@@ -4493,6 +4506,34 @@ def _verify_lex_snapshot(
     )
     if receipt.denominator_hash != expected_denominator:
         raise ValueError("Lex denominator hash is not recomputed under its rule version")
+    return snapshot
+
+
+def _lex_boundary_assessments(
+    receipt: epoch_contract.LegalAmendmentWindowDenominatorReceipt,
+    source_rows: tuple[_LexOwnerSnapshotRow, ...],
+) -> tuple[EpochBoundaryAssessment, ...]:
+    """Project applicable windows using the same value shape as an issued v1 row."""
+    assessments = []
+    for row, source in zip(receipt.assessments, source_rows, strict=True):
+        semantic_value_hash = None
+        if row.disposition == "applicable":
+            semantic_value_hash = row.amendment_content_hash
+            if source.effective_to is None and row.effective_to is not None:
+                value = source.model_dump(mode="json") | {
+                    "effective_to": row.effective_to.isoformat()
+                }
+                semantic_value_hash = _raw_cas_hash(epoch_contract.canonical_epoch_bytes(value))
+        assessments.append(
+            EpochBoundaryAssessment(
+                native_member_ref=row.amendment_ref,
+                native_member_content_hash=row.amendment_content_hash,
+                semantic_value_hash=semantic_value_hash,
+                disposition=row.disposition,
+                failure_code=row.failure_code,
+            )
+        )
+    return tuple(assessments)
 
 
 def _verify_acquisition_snapshot(
@@ -4838,10 +4879,12 @@ class LexEpochBoundaryOwnerAdapter:
         if candidate_refs:
             raise ValueError("Lex boundary does not accept acquisition candidates")
         receipt = self._owner.resolve_amendment_window_denominator(query=owner_query)
+        if receipt.applicability_rule_version != epoch_contract.LEX_AMENDMENT_WINDOW_RULE_VERSION:
+            raise ValueError("Lex current admission requires the current applicability rule")
         snapshot = self._owner.load_amendment_owner_snapshot(ref=receipt.owner_source_snapshot_ref)
         if receipt.owner_source_snapshot_content_hash != _raw_cas_hash(snapshot):
             raise ValueError("Lex owner snapshot semantic hash differs from its bytes")
-        _verify_lex_snapshot(
+        owner_snapshot = _verify_lex_snapshot(
             owner=self._owner, payload=snapshot, receipt=receipt, expected_query=owner_query
         )
         _admit_owner_snapshot(
@@ -4850,25 +4893,11 @@ class LexEpochBoundaryOwnerAdapter:
             payload=snapshot,
             expected_kind="lex.amendment_owner_snapshot",
         )
-        snapshot_mapping = json.loads(snapshot)
-        rows = snapshot_mapping.get("rows") if isinstance(snapshot_mapping, dict) else None
-        if not isinstance(rows, list):
-            raise ValueError("Lex owner source rows are not a list")
-        assessments_by_ref = {
-            str(row.amendment_ref.artifact_id): row for row in receipt.assessments
-        }
-        for source_row in rows:
-            if not isinstance(source_row, dict):
-                raise ValueError("Lex owner source row is malformed")
-            row_payload = epoch_contract.canonical_epoch_bytes(source_row)
-            row_ref = _raw_cas_hash(row_payload)
-            assessment = assessments_by_ref.get(row_ref)
-            if assessment is None:
-                raise ValueError("Lex owner source row has no matching owner assessment")
+        for source_row, assessment in zip(owner_snapshot.rows, receipt.assessments, strict=True):
             _persist_owner_artifact_bytes(
                 artifacts=self._artifacts,
                 ref=assessment.amendment_ref,
-                payload=row_payload,
+                payload=epoch_contract.canonical_epoch_bytes(source_row),
                 expected_kind="lex.amendment",
             )
         receipt_ref, receipt_hash = _persist_model(
@@ -4876,18 +4905,7 @@ class LexEpochBoundaryOwnerAdapter:
             value=receipt,
             kind="epoch.lex_amendment_window_denominator",
         )
-        assessments = tuple(
-            EpochBoundaryAssessment(
-                native_member_ref=row.amendment_ref,
-                native_member_content_hash=row.amendment_content_hash,
-                semantic_value_hash=(
-                    row.amendment_content_hash if row.disposition == "applicable" else None
-                ),
-                disposition=row.disposition,
-                failure_code=row.failure_code,
-            )
-            for row in receipt.assessments
-        )
+        assessments = _lex_boundary_assessments(receipt, owner_snapshot.rows)
         return EpochBoundaryOwnerBatch(
             registration_id=registration.registration_id,
             owner_kind=self.owner_kind,

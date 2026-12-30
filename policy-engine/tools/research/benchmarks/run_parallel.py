@@ -34,8 +34,8 @@ RUN_ID = os.environ.get(
 sys.path.insert(0, str(SRC))
 sys.path.insert(0, str(REPO))
 
-from benchmarks.reporting import summarize_suite_execution_status  # noqa: E402
-from benchmarks.suite_registry import filtered_suite_specs  # noqa: E402
+from benchmarks.reporting import WORKFLOW_LEVELS, summarize_suite_execution_status  # noqa: E402
+from benchmarks.suite_registry import filtered_suite_specs, spec_by_suite_id  # noqa: E402
 
 
 @dataclass(frozen=True)
@@ -183,6 +183,83 @@ def _has_metrics(payload: dict[str, Any]) -> bool:
     )
 
 
+def _is_valid_withheld_promotion_execution(
+    payload: dict[str, Any],
+    job: SuiteJob,
+    *,
+    suite_status: str,
+    derived_status: str,
+    gate_results: dict[str, Any],
+) -> bool:
+    """Recognize registered diagnostic passes whose scientific gate stays closed."""
+    if suite_status != "passed" or derived_status != "passed":
+        return False
+    if gate_results.get("passes_all") is not False:
+        return False
+
+    spec = spec_by_suite_id(job.suite_id)
+    if (
+        spec is None
+        or spec.suite_id != job.suite_id
+        or Path(job.script) != spec.script_path
+        or payload.get("proof_class") != spec.proof_class
+    ):
+        return False
+
+    checks = gate_results.get("checks")
+    if not isinstance(checks, dict):
+        return False
+
+    if job.suite_id == "symbolic":
+        expected_checks = {
+            "full_registered_selection",
+            "all_cases_passed_within_budget",
+            "native_frontier_obligations_resolved",
+        }
+        return (
+            spec.proof_class == "frontier_correctness"
+            and set(checks) == expected_checks
+            and all(type(value) is bool for value in checks.values())
+            and checks["full_registered_selection"] is True
+            and checks["all_cases_passed_within_budget"] is True
+            and checks["native_frontier_obligations_resolved"] is False
+            and payload.get("evidence_bundle_complete") is not True
+            and payload.get("public_claim_eligible") is not True
+        )
+
+    if spec.proof_class != "capability_gap":
+        return False
+    if (
+        payload.get("evidence_bundle_complete") is not False
+        or payload.get("public_claim_eligible") is not False
+    ):
+        return False
+
+    if job.suite_id == "capability_multi_source":
+        expected_checks = {
+            "symbolic_control_cases_passed",
+            "complementary_source_laws_verified",
+        }
+        return (
+            set(checks) == expected_checks
+            and all(type(value) is bool for value in checks.values())
+            and checks["symbolic_control_cases_passed"] is True
+            and checks["complementary_source_laws_verified"] is False
+        )
+
+    workflow_verdicts = payload.get("workflow_verdicts")
+    return (
+        set(checks) == {"control_cases_passed", "claim_evidence_verified"}
+        and type(checks["control_cases_passed"]) is bool
+        and checks["control_cases_passed"] is True
+        and checks["claim_evidence_verified"] is False
+        and type(checks["claim_evidence_verified"]) is bool
+        and isinstance(workflow_verdicts, dict)
+        and set(workflow_verdicts) == set(WORKFLOW_LEVELS)
+        and all(value == "UNKNOWN" for value in workflow_verdicts.values())
+    )
+
+
 def _standard_suite_report(
     payload: dict[str, Any], job: SuiteJob, *, expected_mode: str = MODE
 ) -> _SuiteReport:
@@ -296,7 +373,19 @@ def _standard_suite_report(
         and derived_status == "passed"
         and gate_failed
     )
-    if suite_status == "passed" and gate_failed and not smoke_hidden_gate_failure:
+    withheld_promotion_execution = _is_valid_withheld_promotion_execution(
+        payload,
+        job,
+        suite_status=suite_status,
+        derived_status=derived_status,
+        gate_results=gate_results,
+    )
+    if (
+        suite_status == "passed"
+        and gate_failed
+        and not smoke_hidden_gate_failure
+        and not withheld_promotion_execution
+    ):
         return _invalid_suite_report("passed overall_status conflicts with a failed release gate")
 
     if suite_status == derived_status:

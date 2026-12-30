@@ -1,8 +1,9 @@
-"""Run the identified transport plan against each table in its own role."""
+"""Run a supplied transport formula against each table in its own role."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -22,7 +23,18 @@ from polisyos.foundry.methods.catalog.causal.causal_engine.transport_inputs impo
     prepare_transport_inputs,
 )
 from polisyos.foundry.methods.catalog.causal.density_ratio import DensityRatioEstimator
+from polisyos.foundry.methods.catalog.causal.id_engine import (
+    IdentificationResult,
+    IdentificationStatus,
+)
 from polisyos.foundry.methods.catalog.causal.schema_resolver import VariableBinding
+from polisyos.ir.analytics.estimand import (
+    DistributionDomain,
+    DistributionRef,
+    EstimandAST,
+    ProductNode,
+    SumNode,
+)
 from polisyos.ir.analytics.evidence_bundle import (
     load_causal_evidence_bundle,
     persist_causal_evidence_bundle,
@@ -35,6 +47,9 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from pathlib import Path
 
+    from polisyos.ir.analytics.evidence_bundle import EvidenceBundle
+    from polisyos.ir.analytics.negative_certificate import NegativeCertificate
+
 _GRAPH = make_dag([("Z", "X"), ("X", "Y"), ("Z", "Y")])
 _Z = frozenset({"Z"})
 _MEANING = {"X": "measure.treated", "Y": "measure.output", "Z": "measure.size"}
@@ -42,15 +57,68 @@ _UNITS = {"X": "binary", "Y": "count", "Z": "persons"}
 _GRAIN = ("row.event", "row.period", "row.region")
 
 
-def _observations() -> TransportInputs:
+def _transport_estimand() -> EstimandAST:
+    # Given the same conditional response mechanism at each Z, standardize
+    # the observational source response over the target's covariate law.
+    return EstimandAST(
+        query_str="P*(Y|do(X))",
+        root=SumNode(
+            summation_vars=("Z",),
+            operand=ProductNode(
+                factors=(
+                    DistributionRef(
+                        variables=("Y",),
+                        conditioning=("X", "Z"),
+                        domain=DistributionDomain.SOURCE,
+                        dataset_ref="source",
+                    ),
+                    DistributionRef(
+                        variables=("Z",),
+                        domain=DistributionDomain.TARGET,
+                        dataset_ref="target",
+                    ),
+                )
+            ),
+        ),
+        treatment="X",
+        outcome="Y",
+        all_variables=("X", "Y", "Z"),
+        identification_method="transport_reweight",
+    )
+
+
+def _run_from_transport_formula(
+    engine: CausalEngine,
+    *,
+    transport_inputs: TransportInputs | None,
+    data_dict: dict[str, Any] | None = None,
+) -> tuple[Any, EvidenceBundle, NegativeCertificate | None]:
+    # Supply the post-identification fixture at the boundary. The native
+    # identifier does not currently produce this two-population formula.
+    ast = _transport_estimand()
+    supplied = IdentificationResult(
+        status=IdentificationStatus.IDENTIFIED,
+        estimand_ast=ast,
+        hedge_certificate=None,
+        trace=["Test supplied the observational transport formula."],
+        required_distributions=ast.collect_distribution_refs(),
+        query_str=ast.query_str,
+    )
+    with patch.object(engine, "identify", return_value=supplied):
+        return engine.run("X", "Y", _GRAPH, transport_inputs=transport_inputs, data_dict=data_dict)
+
+
+def _observations(*, experimental_source: bool = False) -> TransportInputs:
     common = (
         FieldSpec(name="event_id", field_id=_GRAIN[0], data_type=SchemaType.INT64),
         FieldSpec(name="period", field_id=_GRAIN[1], data_type=SchemaType.DATE),
         FieldSpec(name="region", field_id=_GRAIN[2], data_type=SchemaType.STRING),
     )
 
-    def table(experimental: bool) -> TransportTable:
-        names = {"X": "treated", "Y": "output", "Z": "size"} if experimental else {"Z": "workers"}
+    source_role = "experimental" if experimental_source else "source"
+
+    def table(is_source: bool) -> TransportTable:
+        names = {"X": "treated", "Y": "output", "Z": "size"} if is_source else {"Z": "workers"}
         columns = tuple(
             FieldSpec(name=col, field_id=_MEANING[v], unit=_UNITS[v], data_type=SchemaType.INT64)
             for v, col in names.items()
@@ -67,16 +135,16 @@ def _observations() -> TransportInputs:
             geo_granularity=GeoGranularity.REGION,
         )
         rows = []
-        for i in range(6 if experimental else 4):
+        for i in range(6 if is_source else 4):
             row = {"event_id": i, "period": "2025-01-01", "region": "UA-30"}
-            if experimental:
+            if is_source:
                 row.update(treated=i % 2, output=30 + i, size=1 + i // 2)
             else:
                 row.update(workers=2 + i // 2)
             rows.append(row)
         return TransportTable(
-            role="experimental" if experimental else "target",
-            dataset_ref="source" if experimental else "target",
+            role=source_role if is_source else "target",
+            dataset_ref="source" if is_source else "target",
             rows=tuple(rows),
             data_schema=schema,
             time_role="observation_time",
@@ -93,19 +161,16 @@ def _observations() -> TransportInputs:
             geo_granularity="region",
             grain_field_ids=_GRAIN,
         )
-        for role, variables in (("experimental", "XYZ"), ("target", "Z"))
+        for role, variables in ((source_role, "XYZ"), ("target", "Z"))
         for v in variables
     )
     return TransportInputs(source=table(True), target=table(False), variable_bindings=bindings)
 
 
-def test_real_transport_projects_each_population_and_reopens_scope(tmp_path: Path) -> None:
+def test_transport_formula_projects_each_population_and_reopens_scope(tmp_path: Path) -> None:
     inputs = _observations()
     engine = CausalEngine(registry=None)
-    identified = engine.identify("X", "Y", _GRAPH, z_interventions=_Z)
-    ast = identified.estimand_ast
-    assert ast is not None
-    projection, state = prepare_transport_inputs(ast, inputs, "X", "Y")
+    projection, state = prepare_transport_inputs(_transport_estimand(), inputs, "X", "Y")
     assert state is not None and projection.is_feasible
     assert state["outcome"].tolist() == [30, 31, 32, 33, 34, 35]
     assert state["treatment"].tolist() == [0, 1, 0, 1, 0, 1]
@@ -137,9 +202,7 @@ def test_real_transport_projects_each_population_and_reopens_scope(tmp_path: Pat
             for k, t in (("source", inputs.source), ("target", inputs.target))
         }
     )
-    _, bundle, negative = engine.run(
-        "X", "Y", _GRAPH, z_interventions=_Z, transport_inputs=reordered
-    )
+    _, bundle, negative = _run_from_transport_formula(engine, transport_inputs=reordered)
     assert negative is None and bundle.compilation_steps
     store = ensure_ir_artifact_store(FileSystemCAS(tmp_path / "cas"))
     ref = persist_causal_evidence_bundle(store, bundle)
@@ -148,6 +211,42 @@ def test_real_transport_projects_each_population_and_reopens_scope(tmp_path: Pat
     assert reopened.method_config["schema_resolution"]["target"]["columns"] == {"Z": "workers"}
     assert {p.dataset_ref: p.n_obs for p in reopened.data_provenance} == {"source": 6, "target": 4}
     assert reopened.diagnostic_scores["schema_feasible"] == 1.0
+
+
+def test_covariate_experiment_cannot_supply_a_two_population_transport_plan() -> None:
+    engine = CausalEngine(registry=None)
+    result = engine.identify("X", "Y", _GRAPH, z_interventions=_Z)
+    assert isinstance(result, IdentificationResult)
+    assert result.status is IdentificationStatus.IDENTIFIED
+    assert result.required_distributions
+    assert {ref.domain for ref in result.required_distributions} == {DistributionDomain.SOURCE}
+    assert all(not ref.intervention_set for ref in result.required_distributions)
+
+    effect, bundle, negative = engine.run(
+        "X",
+        "Y",
+        _GRAPH,
+        z_interventions=_Z,
+        transport_inputs=_observations(experimental_source=True),
+    )
+    assert effect is None and negative is not None
+    assert negative.blocking_type == BlockingType.MISSING_DISTRIBUTION
+    assert not bundle.compilation_steps and not bundle.estimation_steps
+    assert negative.quantitative_diagnostics["type_mismatches"] == [
+        "Transport requires two role-bound tables without alternate arrays."
+    ]
+
+
+def test_experimental_table_cannot_supply_the_observational_source_law() -> None:
+    effect, bundle, negative = _run_from_transport_formula(
+        CausalEngine(registry=None), transport_inputs=_observations(experimental_source=True)
+    )
+    assert effect is None and negative is not None
+    assert not bundle.compilation_steps and not bundle.estimation_steps
+    assert (
+        "source schema role 'experimental' does not cover AST distribution role 'source'"
+        in bundle.method_config["schema_resolution"]["source_resolution"]["type_mismatches"]
+    )
 
 
 def test_transport_applies_source_and_target_unit_maps_before_real_estimator() -> None:
@@ -174,7 +273,7 @@ def test_transport_applies_source_and_target_unit_maps_before_real_estimator() -
     )
     bindings = tuple(
         binding.model_copy(update={"unit_id": "m", "unit_conversion_from": "km"})
-        if binding.role == "experimental" and binding.variable == "Z"
+        if binding.role == "source" and binding.variable == "Z"
         else binding.model_copy(update={"unit_id": "m"})
         if binding.role == "target" and binding.variable == "Z"
         else binding
@@ -183,10 +282,7 @@ def test_transport_applies_source_and_target_unit_maps_before_real_estimator() -
     converted = inputs.model_copy(
         update={"source": source, "target": target, "variable_bindings": bindings}
     )
-    engine = CausalEngine(registry=None)
-    identified = engine.identify("X", "Y", _GRAPH, z_interventions=_Z)
-    assert identified.estimand_ast is not None
-    report, state = prepare_transport_inputs(identified.estimand_ast, converted, "X", "Y")
+    report, state = prepare_transport_inputs(_transport_estimand(), converted, "X", "Y")
     assert state is not None and report.is_feasible
     assert report.source is not None and report.target is not None
     assert report.source.unit_conversions["Z"].multiplier == "1000"
@@ -268,11 +364,8 @@ def test_transport_refuses_only_affected_query(change: str) -> None:
         if change == "role":
             target = target.model_copy(update={"role": "source"})
         inputs = inputs.model_copy(update={"target": target})
-    effect, bundle, negative = engine.run(
-        "X",
-        "Y",
-        _GRAPH,
-        z_interventions=_Z,
+    effect, bundle, negative = _run_from_transport_formula(
+        engine,
         transport_inputs=None if change == "absent" else inputs,
         data_dict={"X_source": np.ones((6, 1)), "X_target": np.ones((4, 1))}
         if change == "alternate"
@@ -360,11 +453,8 @@ def test_role_and_value_identity_before_estimator(mutation: str) -> None:
         )
     target = target.model_copy(update={"data_schema": schema, "rows": tuple(rows)})
     engine = CausalEngine(registry=None)
-    _, bundle, negative = engine.run(
-        "X",
-        "Y",
-        _GRAPH,
-        z_interventions=_Z,
+    _, bundle, negative = _run_from_transport_formula(
+        engine,
         transport_inputs=inputs.model_copy(update={"target": target}),
     )
     assert negative is not None and not bundle.compilation_steps
@@ -376,7 +466,7 @@ def test_role_and_value_identity_before_estimator(mutation: str) -> None:
 
 
 @pytest.mark.parametrize("separated", [False, True])
-def test_observed_overlap_controls_real_transport_dispatch(
+def test_observed_overlap_controls_transport_formula_dispatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, separated: bool
 ) -> None:
     from polisyos.ir.analytics.causal import load_data_readiness_report
@@ -414,7 +504,8 @@ def test_observed_overlap_controls_real_transport_dispatch(
     monkeypatch.setattr(DensityRatioEstimator, "pure_step", staticmethod(watch))
     store = FileSystemCAS(tmp_path / "cas")
     engine = CausalEngine(registry=Registry(), artifact_store=store)
-    effect, bundle, _ = engine.run("X", "Y", _GRAPH, z_interventions=_Z, transport_inputs=inputs)
+    effect, bundle, negative = _run_from_transport_formula(engine, transport_inputs=inputs)
+    assert negative is None
     assert bundle.data_readiness_report_ref is not None
     readiness = load_data_readiness_report(
         ensure_ir_artifact_store(store), bundle.data_readiness_report_ref
@@ -439,8 +530,8 @@ def test_refused_query_retains_other_population_in_persisted_provenance(
     rows = [dict(row) for row in table.rows]
     rows[0].pop("size" if broken == "source" else "workers")
     inputs = inputs.model_copy(update={broken: table.model_copy(update={"rows": tuple(rows)})})
-    _, bundle, negative = CausalEngine(registry=None).run(
-        "X", "Y", _GRAPH, z_interventions=_Z, transport_inputs=inputs
+    _, bundle, negative = _run_from_transport_formula(
+        CausalEngine(registry=None), transport_inputs=inputs
     )
     assert negative is not None and not bundle.compilation_steps
     store = ensure_ir_artifact_store(FileSystemCAS(tmp_path / "cas"))

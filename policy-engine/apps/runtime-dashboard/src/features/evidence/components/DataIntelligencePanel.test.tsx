@@ -42,6 +42,7 @@ const {
   usePreviewFetchPlanMock,
   useLivePromotionDecisionMock,
   useResolveDataNeedsMock,
+  localeState,
 } = vi.hoisted(() => ({
   approveMock: vi.fn(),
   usePermissionMock: vi.fn(),
@@ -57,6 +58,7 @@ const {
   usePreviewFetchPlanMock: vi.fn(),
   useLivePromotionDecisionMock: vi.fn(),
   useResolveDataNeedsMock: vi.fn(),
+  localeState: { value: "en" as "en" | "uk" },
 }));
 
 vi.mock("@/api/hooks/useDataIndexStats", () => ({
@@ -110,6 +112,7 @@ vi.mock("@/shared/i18n/LocaleProvider", async () => {
   return {
     ...actual,
     useI18n: () => ({
+      locale: localeState.value,
       label: (
         _namespace: string,
         value: string | null | undefined,
@@ -203,6 +206,7 @@ async function renderEvidencePanel(panel = <DataIntelligencePanel />) {
 
 describe("DataIntelligencePanel", () => {
   beforeEach(() => {
+    localeState.value = "en";
     approveMock.mockReset();
     usePermissionMock.mockReset();
     useReviewCollaborationEnabledMock.mockReset();
@@ -559,6 +563,467 @@ describe("DataIntelligencePanel", () => {
     expect(screen.getByText("Review source freshness")).toBeInTheDocument();
     expect(screen.getAllByText(/world-bank/).length).toBeGreaterThan(0);
   }, 15_000);
+
+  it("keeps canceled promotion reasons with their candidate after queue reorder", async () => {
+    const user = userEvent.setup();
+    let candidates = [
+      {
+        confidence: 0.82,
+        connector_id: "world-bank",
+        created_at: "2026-03-10T10:00:00Z",
+        dataset_id: "dataset-a",
+        metric_id: "metric-a",
+        promotion_id: "promotion-a",
+        source_lane: "fastlane",
+        status: "pending",
+      },
+      {
+        confidence: 0.82,
+        connector_id: "world-bank",
+        created_at: "2026-03-10T11:00:00Z",
+        dataset_id: "dataset-b",
+        metric_id: "metric-b",
+        promotion_id: "promotion-b",
+        source_lane: "fastlane",
+        status: "pending",
+      },
+    ];
+    useDataPromotionCandidatesMock.mockImplementation(() => ({
+      data: { candidates },
+      error: null,
+      isLoading: false,
+    }));
+
+    const view = await renderEvidencePanel();
+    const rowA = screen.getByTestId("promotion-row-promotion-a");
+    await user.type(
+      within(rowA).getByLabelText("panels.dataIntelligence.decisionReason"),
+      "Reason for A",
+    );
+    await user.click(screen.getByTestId("promotion-approve-promotion-a"));
+
+    const canceledDialog = screen.getByRole("alertdialog");
+    expect(canceledDialog).toHaveTextContent(
+      "panels.dataIntelligence.decisionReason: Reason for A",
+    );
+    await user.click(
+      within(canceledDialog).getByRole("button", { name: "common.cancel" }),
+    );
+    expect(approveMock).not.toHaveBeenCalled();
+
+    candidates = [candidates[1]!, candidates[0]!];
+    view.rerender(<DataIntelligencePanel />);
+
+    const reorderedRowA = screen.getByTestId("promotion-row-promotion-a");
+    const reorderedRowB = screen.getByTestId("promotion-row-promotion-b");
+    const reasonA = within(reorderedRowA).getByLabelText(
+      "panels.dataIntelligence.decisionReason",
+    );
+    const reasonB = within(reorderedRowB).getByLabelText(
+      "panels.dataIntelligence.decisionReason",
+    );
+    expect(reasonA).toHaveValue("Reason for A");
+    expect(reasonB).toHaveValue("");
+    await user.type(reasonB, "Reason for B");
+    await user.click(screen.getByTestId("promotion-approve-promotion-b"));
+
+    const approvedDialog = screen.getByRole("alertdialog");
+    expect(approvedDialog).toHaveTextContent(
+      "panels.dataIntelligence.decisionReason: Reason for B",
+    );
+    expect(approvedDialog).not.toHaveTextContent("Reason for A");
+    await user.click(
+      within(approvedDialog).getByRole("button", {
+        name: "panels.dataIntelligence.approve",
+      }),
+    );
+    expect(approveMock).toHaveBeenCalledTimes(1);
+    expect(approveMock).toHaveBeenCalledWith({
+      promotionId: "promotion-b",
+      reason: "Reason for B",
+    });
+
+    await user.click(screen.getByTestId("promotion-approve-promotion-a"));
+    const reopenedDialog = screen.getByRole("alertdialog");
+    expect(reopenedDialog).toHaveTextContent(
+      "panels.dataIntelligence.decisionReason: Reason for A",
+    );
+    expect(reopenedDialog).not.toHaveTextContent("Reason for B");
+    await user.click(
+      within(reopenedDialog).getByRole("button", { name: "common.cancel" }),
+    );
+    expect(approveMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an empty quality threshold out of the Runtime request and uses a changed plan value", async () => {
+    const { useResolveDataNeeds } = await vi.importActual<
+      typeof import("@/api/hooks/useResolveDataNeeds")
+    >("@/api/hooks/useResolveDataNeeds");
+    useResolveDataNeedsMock.mockImplementation(useResolveDataNeeds);
+
+    const observedRequests: DataResolveRequest[] = [];
+    const response: DataResolveResponse = {
+      candidates: [],
+      fetch_plans: [],
+      meta: {
+        generated_at: "2026-03-10T08:00:00Z",
+        request_id: "req-quality-min",
+        source_kinds: [],
+      },
+      mode: "fastlane",
+      warnings: [],
+    };
+    const resolvePost = vi
+      .spyOn(runtimeApiClient, "POST")
+      .mockImplementation(async (path, options: unknown) => {
+        if (path !== "/api/v1/control/data/resolve") {
+          throw new Error(`Unexpected quality request ${path}`);
+        }
+        if (!options || typeof options !== "object" || !("body" in options)) {
+          throw new Error("Missing resolver request body");
+        }
+        observedRequests.push(options.body as DataResolveRequest);
+        return {
+          data: response,
+          error: undefined,
+          response: new Response(null, { status: 200 }),
+        } as never;
+      });
+
+    const firstPlan: RunEvidencePlan = {
+      connectorId: "world-bank",
+      datasetId: "inflation",
+      dateEnd: null,
+      dateStart: null,
+      fallbackCount: 0,
+      filters: {},
+      granularity: "annual",
+      matchedNeedIds: [],
+      metricId: "inflation",
+      notes: [],
+      planId: "plan-first",
+      profileId: null,
+      qualityMin: 0.8,
+      sourceLane: "fastlane",
+    };
+    const view = await renderEvidencePanel(
+      <DataIntelligencePanel selectedPlan={firstPlan} />,
+    );
+    const user = userEvent.setup();
+    const qualityMin = screen.getByLabelText(
+      "panels.dataIntelligence.qualityMin",
+    );
+    await waitFor(() => expect(qualityMin).toHaveValue("0.8"));
+
+    await user.clear(qualityMin);
+    await user.click(screen.getByTestId("evidence-resolve"));
+    expect(resolvePost).not.toHaveBeenCalled();
+
+    await user.type(qualityMin, "1.00000000000000001");
+    await user.click(screen.getByTestId("evidence-resolve"));
+    expect(resolvePost).not.toHaveBeenCalled();
+
+    const changedPlan: RunEvidencePlan = {
+      ...firstPlan,
+      planId: "plan-changed",
+      qualityMin: 0.4,
+    };
+    view.rerender(<DataIntelligencePanel selectedPlan={changedPlan} />);
+    await waitFor(() => expect(qualityMin).toHaveValue("0.4"));
+    await user.click(screen.getByTestId("evidence-resolve"));
+    await waitFor(() => expect(resolvePost).toHaveBeenCalledTimes(1));
+
+    expect(observedRequests[0]?.data_needs[0]?.quality_min).toBe(0.4);
+  });
+
+  it("preserves edited fields across a locale change and sends the localized quality draft", async () => {
+    const { useResolveDataNeeds } = await vi.importActual<
+      typeof import("@/api/hooks/useResolveDataNeeds")
+    >("@/api/hooks/useResolveDataNeeds");
+    useResolveDataNeedsMock.mockImplementation(useResolveDataNeeds);
+
+    const observedRequests: DataResolveRequest[] = [];
+    const resolvePost = vi
+      .spyOn(runtimeApiClient, "POST")
+      .mockImplementation(async (path, options: unknown) => {
+        if (path !== "/api/v1/control/data/resolve") {
+          throw new Error(`Unexpected quality request ${path}`);
+        }
+        if (!options || typeof options !== "object" || !("body" in options)) {
+          throw new Error("Missing resolver request body");
+        }
+        observedRequests.push(options.body as DataResolveRequest);
+        return {
+          data: {
+            candidates: [],
+            fetch_plans: [],
+            meta: {
+              generated_at: "2026-03-10T08:00:00Z",
+              request_id: "req-quality-locale",
+              source_kinds: [],
+            },
+            mode: "explorelane",
+            warnings: [],
+          } satisfies DataResolveResponse,
+          error: undefined,
+          response: new Response(null, { status: 200 }),
+        } as never;
+      });
+
+    const selectedPlan: RunEvidencePlan = {
+      connectorId: "world-bank",
+      datasetId: "inflation",
+      dateEnd: null,
+      dateStart: "2010",
+      fallbackCount: 0,
+      filters: {},
+      granularity: "annual",
+      matchedNeedIds: [],
+      metricId: "inflation",
+      notes: [],
+      planId: "plan-locale",
+      profileId: null,
+      qualityMin: 0.8,
+      sourceLane: "fastlane",
+    };
+    const view = await renderEvidencePanel(
+      <DataIntelligencePanel selectedPlan={selectedPlan} />,
+    );
+    const user = userEvent.setup();
+    const metric = screen.getByLabelText("panels.dataIntelligence.metric");
+    const timeStart = screen.getByLabelText(
+      "panels.dataIntelligence.timeStart",
+    );
+    const granularity = screen.getByLabelText(
+      "panels.dataIntelligence.granularity",
+    );
+    const mode = screen.getByLabelText("panels.dataIntelligence.retrievalMode");
+    const qualityMin = screen.getByLabelText(
+      "panels.dataIntelligence.qualityMin",
+    );
+    await waitFor(() => expect(qualityMin).toHaveValue("0.8"));
+
+    await user.clear(metric);
+    await user.type(metric, "edited.metric");
+    await user.clear(timeStart);
+    await user.type(timeStart, "2015");
+    await user.selectOptions(granularity, "monthly");
+    await user.clear(qualityMin);
+    await user.type(qualityMin, "0.25");
+    await user.selectOptions(mode, "explorelane");
+
+    localeState.value = "uk";
+    view.rerender(<DataIntelligencePanel selectedPlan={selectedPlan} />);
+
+    await waitFor(() => expect(qualityMin).toHaveValue("0,25"));
+    expect(metric).toHaveValue("edited.metric");
+    expect(timeStart).toHaveValue("2015");
+    expect(granularity).toHaveValue("monthly");
+    expect(mode).toHaveValue("explorelane");
+
+    await user.click(screen.getByTestId("evidence-resolve"));
+    await waitFor(() => expect(resolvePost).toHaveBeenCalledTimes(1));
+
+    expect(observedRequests[0]).toMatchObject({
+      data_needs: [
+        expect.objectContaining({
+          granularity: "monthly",
+          metric: "edited.metric",
+          quality_min: 0.25,
+          time_start: "2015",
+        }),
+      ],
+      mode: "explorelane",
+    });
+  });
+
+  it("sends an explicitly entered zero quality threshold", async () => {
+    const { useResolveDataNeeds } = await vi.importActual<
+      typeof import("@/api/hooks/useResolveDataNeeds")
+    >("@/api/hooks/useResolveDataNeeds");
+    useResolveDataNeedsMock.mockImplementation(useResolveDataNeeds);
+
+    const observedRequests: DataResolveRequest[] = [];
+    const resolvePost = vi
+      .spyOn(runtimeApiClient, "POST")
+      .mockImplementation(async (path, options: unknown) => {
+        if (path !== "/api/v1/control/data/resolve") {
+          throw new Error(`Unexpected quality request ${path}`);
+        }
+        if (!options || typeof options !== "object" || !("body" in options)) {
+          throw new Error("Missing resolver request body");
+        }
+        observedRequests.push(options.body as DataResolveRequest);
+        return {
+          data: {
+            candidates: [],
+            fetch_plans: [],
+            meta: {
+              generated_at: "2026-03-10T08:00:00Z",
+              request_id: "req-quality-zero",
+              source_kinds: [],
+            },
+            mode: "hybrid",
+            warnings: [],
+          } satisfies DataResolveResponse,
+          error: undefined,
+          response: new Response(null, { status: 200 }),
+        } as never;
+      });
+
+    const user = userEvent.setup();
+    await renderEvidencePanel();
+    await user.type(
+      screen.getByLabelText("panels.dataIntelligence.metric"),
+      "inflation",
+    );
+    const qualityMin = screen.getByLabelText(
+      "panels.dataIntelligence.qualityMin",
+    );
+    await user.clear(qualityMin);
+    await user.type(qualityMin, "0");
+    await user.click(screen.getByTestId("evidence-resolve"));
+    await waitFor(() => expect(resolvePost).toHaveBeenCalledTimes(1));
+
+    expect(observedRequests[0]?.data_needs[0]?.quality_min).toBe(0);
+  });
+
+  it("blocks invalid discovery budgets and sends the valid values to Runtime", async () => {
+    const { useDiscoverDataSources } = await vi.importActual<
+      typeof import("@/api/hooks/useDiscoverDataSources")
+    >("@/api/hooks/useDiscoverDataSources");
+    useDiscoverDataSourcesMock.mockImplementation(useDiscoverDataSources);
+
+    const observedRequests: DataDiscoverRequest[] = [];
+    const discoverPost = vi
+      .spyOn(runtimeApiClient, "POST")
+      .mockImplementation(async (path, options: unknown) => {
+        if (path !== "/api/v1/control/data/discover") {
+          throw new Error(`Unexpected discovery request ${path}`);
+        }
+        if (!options || typeof options !== "object" || !("body" in options)) {
+          throw new Error("Missing discovery request body");
+        }
+        observedRequests.push(options.body as DataDiscoverRequest);
+        return {
+          data: {
+            candidates: [],
+            docs_fetched_total: 0,
+            meta: { request_id: "req-discover-budget" },
+          } satisfies DataDiscoverResponse,
+          error: undefined,
+          response: new Response(null, { status: 200 }),
+        } as never;
+      });
+
+    const user = userEvent.setup();
+    await renderEvidencePanel();
+    await user.type(
+      screen.getByLabelText("panels.dataIntelligence.metric"),
+      "inflation",
+    );
+    const candidateBudget = screen.getByLabelText(
+      "panels.dataIntelligence.maxCandidatesTotal",
+    );
+    await user.clear(candidateBudget);
+    await user.type(candidateBudget, "1,2");
+    await user.click(screen.getByTestId("evidence-discover"));
+    expect(discoverPost).not.toHaveBeenCalled();
+
+    await user.clear(candidateBudget);
+    await user.type(candidateBudget, "50");
+    const cases = [
+      {
+        invalid: "51",
+        label: "panels.dataIntelligence.maxSourcesPerQuery",
+        valid: "8",
+      },
+      {
+        invalid: "501",
+        label: "panels.dataIntelligence.maxCallsPerSource",
+        valid: "30",
+      },
+      {
+        invalid: "1.5",
+        label: "panels.dataIntelligence.maxCandidatesTotal",
+        valid: "75",
+      },
+      {
+        invalid: "120001",
+        label: "panels.dataIntelligence.timeBudgetMs",
+        valid: "12000",
+      },
+    ] as const;
+
+    for (const { invalid, label, valid } of cases) {
+      const input = screen.getByLabelText(label);
+      await user.clear(input);
+      await user.click(screen.getByTestId("evidence-discover"));
+      expect(discoverPost).not.toHaveBeenCalled();
+
+      await user.type(input, invalid);
+      await user.click(screen.getByTestId("evidence-discover"));
+      expect(discoverPost).not.toHaveBeenCalled();
+
+      await user.clear(input);
+      await user.type(input, valid);
+    }
+
+    await user.click(screen.getByTestId("evidence-discover"));
+    await waitFor(() => expect(discoverPost).toHaveBeenCalledTimes(1));
+    expect(observedRequests[0]).toMatchObject({
+      max_sources_per_query: 8,
+      max_discovery_calls_per_source: 30,
+      max_candidates_total: 75,
+      time_budget_ms: 12000,
+    });
+  });
+
+  it("does not preview a selected plan with an out-of-range quality minimum", async () => {
+    const invalidPlan: RunEvidencePlan = {
+      connectorId: "world-bank",
+      datasetId: "inflation",
+      dateEnd: null,
+      dateStart: null,
+      fallbackCount: 0,
+      filters: {},
+      granularity: "annual",
+      matchedNeedIds: [],
+      metricId: "inflation",
+      notes: [],
+      planId: "plan-invalid-quality",
+      profileId: null,
+      qualityMin: 1.01,
+      sourceLane: "fastlane",
+    };
+
+    mountEvidencePanel(
+      <DataIntelligencePanel
+        mode="context"
+        runId="run-invalid-quality"
+        selectedPlan={invalidPlan}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(previewMutateMock).not.toHaveBeenCalled();
+  });
+
+  it("does not preview a resolved plan with an out-of-range quality minimum", async () => {
+    setResolvedPreviewPlan({ ...previewPlan, quality_min: 1.01 });
+    const user = userEvent.setup();
+    await renderEvidencePanel();
+
+    const preview = screen.getByRole("button", {
+      name: "panels.dataIntelligence.preview",
+    });
+    expect(preview).toBeDisabled();
+    await user.click(preview);
+
+    expect(previewMutateMock).not.toHaveBeenCalled();
+  });
 
   // This component-only fixture covers the success presentation branch. The
   // evidence-flow Playwright journey exercises the real local Runtime refusal.
@@ -1109,7 +1574,11 @@ describe("DataIntelligencePanel", () => {
     const preview = screen.getByTestId("fetch-plan-preview");
     expect(within(preview).getByText("common.loading")).toBeVisible();
 
-    const updatedPlan = { ...selectedPlan, dateEnd: "2025" };
+    const updatedPlan = {
+      ...selectedPlan,
+      dateEnd: "2025",
+      qualityMin: 0.4,
+    };
     view.rerender(
       <DataIntelligencePanel
         mode="context"
@@ -1118,6 +1587,8 @@ describe("DataIntelligencePanel", () => {
       />,
     );
     await waitFor(() => expect(readPreview).toHaveBeenCalledTimes(2));
+    expect(readPreview.mock.calls[0]?.[0].fetch_plan.quality_min).toBe(0.8);
+    expect(readPreview.mock.calls[1]?.[0].fetch_plan.quality_min).toBe(0.4);
     const updatedPreview = screen.getByTestId("fetch-plan-preview");
     expect(within(updatedPreview).getByText("common.loading")).toBeVisible();
 

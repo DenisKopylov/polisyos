@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import subprocess
 import sys
 from dataclasses import replace
-from datetime import UTC, datetime
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -29,33 +27,95 @@ from tests.unit.remediation import test_cyc05_authored_relation as authored_witn
 controlled_candidate_gateway = authored_witness.controlled_candidate_gateway
 
 
-def _assert_declared_scope_resolutions(
-    components: dict[str, list[str]], query_rows: list[list[str]]
-) -> None:
-    assert components == {
-        "industrial_retention_tax_credit": ["firms", "rural", "sequential", "annual"],
-        "procurement_distress_backstop": ["workers", "rural", "bounds_only", "annual"],
-    }
-    tax_constructs = {
-        "budget_flow",
-        "inflation",
-        "macro_state",
-        "regulatory_compliance_rate",
-        "risk_score",
-        "tax_debt",
-    }
-    procurement_constructs = {
+def _assert_candidate_report_only(report: dict[str, Any]) -> None:
+    assert report["specs"] == []
+    assert report["requirement_basis"]["state"] == "not_established"
+    assert report["capability_requirement_resolutions"] == []
+    assert not any(ref.startswith("obligation:") for ref in report["subject_refs"])
+    assert "acquisition_dispatch" in report["authority_boundary"]["may_not_use_for"]
+    metadata = report["metadata"]
+    assert metadata["authority_purpose"] == "candidate_only"
+    assert not metadata["capability_index_refs"]
+    assert metadata["declared_component_scope"] == "present"
+
+
+def _assert_recorded_mechanism_limitation(report: dict[str, Any]) -> None:
+    _assert_candidate_report_only(report)
+    metadata = report["metadata"]
+    case = metadata["policy_design_case"]
+    assert case["status"] == "blocked"
+    assert {
+        row["details"]["mechanism_ref"]
+        for row in case["blockers"]
+        if row["code"] == "policy_grammar_mechanism_unknown"
+    } == {"tax_relief_rate", "procurement_shock_intensity"}
+    assert "candidate_obligation_frontier" not in metadata
+    assert metadata["candidate_construct_proposals"] == []
+    assert "obligation_ledger_not_established" in metadata["obligation_selection"]["issues"]
+
+
+def _assert_declared_scope_proposals(report: dict[str, Any]) -> None:
+    from polisyos.core.contracts import UniversalPolicyDesignCase
+    from polisyos.obligation_graph import ObligationBundle
+    from polisyos.policy_grammar import facet_snapshots_for_obligation_graph
+
+    _assert_candidate_report_only(report)
+    metadata = report["metadata"]
+    case = UniversalPolicyDesignCase.model_validate(metadata["policy_design_case"])
+    selection = metadata["obligation_selection"]
+    assert selection["source_basis_status"] == "not_established"
+    assert "obligation_facet_source_not_established" in selection["issues"]
+    assert selection["unselected_mandatory_ids"] is None
+    frontier = tuple(
+        ObligationBundle.model_validate(row) for row in metadata["candidate_obligation_frontier"]
+    )
+    assert len({bundle.bundle_id for bundle in frontier}) == selection["candidate_frontier_count"]
+    facets = facet_snapshots_for_obligation_graph(case)
+    assert {row["scope"] for row in facets} == {"workers:rural"}
+    all_facet_refs = {row["facet_id"] for row in facets}
+    global_bundles = tuple(bundle for bundle in frontier if bundle.bundle_key.component_id is None)
+    assert global_bundles
+    assert all("component_facet_refs" not in bundle.metadata for bundle in global_bundles)
+    assert any(
+        set(bundle.metadata.get("selected_case_facet_refs", ())) == all_facet_refs
+        for bundle in global_bundles
+    )
+    scoped_constructs: dict[str, set[str]] = {}
+    for bundle in frontier:
+        component = bundle.bundle_key.component_id
+        if component is None:
+            continue
+        component_facets = [row for row in facets if row["metadata"]["component_id"] == component]
+        assert set(bundle.metadata["component_facet_refs"]) == {
+            row["facet_id"] for row in component_facets
+        }
+        assert {bundle.bundle_key.source_intervention_sha256} == {
+            row["metadata"]["source_intervention_sha256"] for row in component_facets
+        }
+        scoped_constructs.setdefault(component, set()).update(
+            construct.removeprefix("construct:")
+            for construct in bundle.metadata.get("required_evidence_constructs", ())
+        )
+    worker_constructs = {
         "employment_count",
         "informal_economy_indicator",
         "labor_force_participation",
     }
-    assert {tuple(query) for query in query_rows} == {
-        *(("firms", "rural", construct, "binding_returned") for construct in tax_constructs),
-        *(
-            ("workers", "rural", construct, "binding_returned")
-            for construct in procurement_constructs
-        ),
+    assert scoped_constructs == {
+        "tax_measure": {
+            *worker_constructs,
+            "budget_flow",
+            "inflation",
+            "macro_state",
+            "regulatory_compliance_rate",
+            "risk_score",
+            "tax_debt",
+        },
+        "procurement_measure": worker_constructs,
     }
+    assert set(metadata["candidate_construct_proposals"]) == set().union(
+        *scoped_constructs.values()
+    )
 
 
 @pytest.mark.asyncio
@@ -253,18 +313,11 @@ store = FileSystemCAS(Path(root)).for_tenant(tenant, cell)
 selected_ref = ArtifactRef.model_validate_json(ref)
 report = DataRequirementCompilationReport.model_validate(load_core_json_artifact(store, selected_ref))
 manifest = store.get_manifest(selected_ref)
-components = report.metadata['policy_design_case']['components']
 print(json.dumps({
-    'purpose': report.metadata['authority_purpose'],
+    'report': report.model_dump(mode='json'),
     'closure': manifest.same_input_closure.model_dump(mode='json'),
     'inputs': [[item.role, str(item.artifact_id), item.manifest_profile_sha256]
                for item in manifest.inputs],
-    'components': {item['component_id']: [item['facets'][name]['value'] for name in (
-                    'population_predicate', 'geography_predicate', 'method_need', 'time_predicate')]
-                   for item in components},
-    'queries': sorted({(row.query.population_filter['type'], row.query.geography,
-                        row.query.construct_id, row.state)
-                       for row in report.capability_requirement_resolutions}),
 }))
 """
     completed = subprocess.run(
@@ -286,7 +339,6 @@ print(json.dumps({
     )
     assert completed.returncode == 0, completed.stderr
     actual = json.loads(completed.stdout.splitlines()[-1])
-    assert actual["purpose"] == "candidate_only"
     assert actual["closure"]["status"] == "candidate_only"
     assert actual["closure"]["job_id"] == selected.source.job_id
     assert actual["closure"]["run_id"] == selected.source.run_id
@@ -296,159 +348,117 @@ print(json.dumps({
         [role, str(ref.artifact_id), ref.manifest_profile_sha256]
         for role, ref in selected.source.inputs()
     ]
-    _assert_declared_scope_resolutions(actual["components"], actual["queries"])
+    _assert_recorded_mechanism_limitation(actual["report"])
 
 
-def test_compound_frontier_with_equal_scopes_keeps_unlinked_global_rows() -> None:
-    from polisyos.data_requirement import (
-        DataRequirementCompiler,
-        PolicyGrammarConceptSpineRefs,
-        PolicyGrammarIntent,
-        UniversalAuthorityProfile,
-    )
-    from polisyos.ir.governance import PolicyLayerLevel, PolicySpec
-    from polisyos.runtime.quality.capability_resolver import RequirementToCapabilityResolver
-    from polisyos.runtime.quality.workspace.foundry_consumption import (
-        _claim_decomposition_input_from_selected_graph,
-    )
-    from polisyos.scientist.policy_design import compile_claim_decomposition
-    from tests._helpers import generic_n4_served_replay as replay
+def test_authored_candidate_report_retains_separate_obligations_with_equal_scopes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise the report owner from a controlled selected-source boundary."""
+    from decimal import Decimal
+    from types import SimpleNamespace
 
-    source = next(
-        row
-        for row in replay.n4_contract._load_recordings(replay.REPO_ROOT)
-        if row.get("design_problem_id") == replay._RECORDING_ID
+    from polisyos.core.artifacts import PutOptions
+    from polisyos.ir.governance import (
+        InterventionSpec,
+        PolicySpec,
+        ProblemDomain,
+        ProblemFrame,
+        ScheduleSpec,
+        SelectorPredicate,
     )
-    problem = replay._current_compiler_problem(source)
-    selected = replay._two_child_recording(
-        source,
-        outcome_variable=problem.outcome_of_interest.target_variable,
-        declared_component_scopes=True,
+    from polisyos.ir.observation import IdentificationMode
+    from polisyos.runtime.http.services.control.generation_cycle import (
+        _persist_authored_joint_candidate_requirements,
     )
-    policy_fields = json.loads(selected["responses"][8]["raw_response"])["policy_spec"]
-    for component in policy_fields["interventions"]:
-        component["target_region_ids"] = ["rural"]
+    from polisyos.runtime.quality.acquisition_planner import (
+        validate_persisted_data_requirement_compilation_report,
+    )
+
     run_id = "dc01_equal_declared_component_scopes"
-    authority = UniversalAuthorityProfile(
-        profile_id="dc01_equal_scope_compilation", authority_type=PolicyLayerLevel.ORGANIZATIONAL
+    tenant_id, cell_id = "candidate-tenant", "candidate-cell"
+    store = FileSystemCAS(tmp_path).for_tenant(tenant_id, cell_id)
+    interventions = [
+        InterventionSpec(
+            intervention_id=f"{kind}_measure",
+            kind=kind,
+            target=SelectorPredicate(
+                kind="predicate", field="population", operator="==", value="workers"
+            ),
+            schedule=ScheduleSpec(start_step=0, duration_steps=12),
+            params={"budget": Decimal("10")},
+            target_population_type="workers",
+            target_region_ids=["rural"],
+            identification_mode=mode,
+        )
+        for kind, mode in (
+            ("tax", IdentificationMode.SEQUENTIAL),
+            ("procurement", IdentificationMode.BOUNDS_ONLY),
+        )
+    ]
+    frame = ProblemFrame(
+        problem_id=run_id,
+        domain=ProblemDomain.FISCAL,
+        narrative="Compare a tax reduction and procurement for rural workers.",
     )
-    concepts = PolicyGrammarConceptSpineRefs(
-        concept_spine_ref="concept-spine://dc01-equal-scopes",
-        jurisdiction_spine_ref="jurisdiction-spine://dc01-equal-scopes",
-        canonical_concept_refs=("concept://dc01-equal-scopes",),
+    policy = PolicySpec(policy_id="declared_candidate_policy", interventions=interventions)
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        relation_ref, n4_source_ref, context_job_ref, profile_ref = (
+            store.put_json(
+                payload,
+                PutOptions(kind=f"test.{role}", media_type="application/json"),
+                return_selected_profile=True,
+            )
+            for role, payload in (
+                ("relation", {"members": [item.intervention_id for item in interventions]}),
+                ("source", policy.model_dump(mode="json")),
+                ("context", frame.model_dump(mode="json")),
+                ("profile", {"purpose": "candidate-only-control"}),
+            )
+        )
+    source = SimpleNamespace(
+        content_hash=str(n4_source_ref.artifact_id),
+        trinity_bundle=SimpleNamespace(problem_frame=frame, policy_spec=policy),
+        problem=SimpleNamespace(design_problem_id=run_id, problem_statement=frame.narrative),
+        candidate_sources=[
+            SimpleNamespace(candidate_id=item.intervention_id, intervention_id=item.intervention_id)
+            for item in interventions
+        ],
     )
-    compiler = DataRequirementCompiler(
-        capability_resolver=RequirementToCapabilityResolver.governed_fixture(replay.REPO_ROOT)
-    )
-    basis = compiler.compile_obligation_basis(
-        intent=PolicyGrammarIntent.from_problem_policy(
-            intent_id=run_id,
-            problem_frame=problem.to_ir_problem_frame(),
-            policy_spec=PolicySpec.model_validate(policy_fields),
-        ),
-        authority_profile=authority,
-        concept_spine_refs=concepts,
+    relation = SimpleNamespace(
+        n4_source_ref=n4_source_ref,
+        n4_source_content_hash=source.content_hash,
+        context_job_ref=context_job_ref,
+        profile_ref=profile_ref,
+        source_run_id=run_id,
         run_id=run_id,
-        generated_at=datetime(2026, 12, 1, tzinfo=UTC),
-        intent_text=problem.problem_statement,
+        job_id="candidate-job",
+        tenant_id=tenant_id,
+        cell_id=cell_id,
+        members=[
+            SimpleNamespace(source_candidate_id=item.intervention_id) for item in interventions
+        ],
     )
-    assert basis.obligation_graph is not None and basis.facets is not None
-    assert len(basis.case.components) == 2
-    assert {row["scope"] for row in basis.facets} == {"workers:rural"}
-    assert any(
-        item.bundle_key.component_id is None
-        and any(
-            len(row.get("selected_case_facet_refs", ())) == 22
-            for row in item.metadata.get("candidate_metadata_refs", {}).values()
+    monkeypatch.setattr(recursive_cycle, "load_authored_joint_components", lambda **_: relation)
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        selected = _persist_authored_joint_candidate_requirements(
+            selection=SimpleNamespace(relation_ref=relation_ref),
+            request=None,
+            handoff=SimpleNamespace(n4_child_profile_family_ref=None),
+            admission_owner=SimpleNamespace(store=store),
+            source_repository=SimpleNamespace(load=lambda *_, **__: source),
+            capability_resolver=None,
+            repo_root=None,
         )
-        for item in basis.obligation_graph.blocking_frontier
-    )
-    payload = _claim_decomposition_input_from_selected_graph(
-        run_id=run_id,
-        intent=problem.problem_statement,
-        graph=basis.obligation_graph,
-        concept_spine_refs=concepts.canonical_concept_refs,
-        authority_profile_refs=(authority.profile_id,),
-    )
-    global_ids = {
-        row.frontier_id
-        for row in basis.obligation_graph.blocking_frontier
-        if row.bundle_key.component_id is None
-    }
-    assert global_ids and all(
-        not row.facet_refs for row in payload.obligations if row.obligation_id in global_ids
-    )
-    ledger = compile_claim_decomposition(payload)
-    report = compiler.compile_for_claim_ledger(
-        run_id=run_id,
-        scenario_id=run_id,
-        claim_ledger=ledger,
-        facet_snapshots=basis.facets,
-        obligation_graph=basis.obligation_graph,
-    )
-    assert report.capability_requirement_resolutions
-    assert {row.query.geography for row in report.capability_requirement_resolutions} == {"rural"}
-    assert all(row.state == "binding_returned" for row in report.capability_requirement_resolutions)
-    claims_by_query_id = {claim.claim_id.replace("_", "-"): claim for claim in ledger.claims}
-    facet_owners = {
-        facet.facet_id: (
-            facet.metadata["component_id"],
-            facet.metadata["source_intervention_sha256"],
+        reader = FileSystemCAS(tmp_path).for_tenant(tenant_id, cell_id)
+        assert not validate_persisted_data_requirement_compilation_report(
+            reader, selected.binding, authored_source=selected.source
         )
-        for facet in basis.obligation_graph.facets
-    }
-    frontier = {item.frontier_id: item for item in basis.obligation_graph.blocking_frontier}
-    obligation_owners = {
-        item.frontier_id: (item.bundle_key.component_id, item.bundle_key.source_intervention_sha256)
-        for item in frontier.values()
-    }
-    unscoped_context_ids = {
-        claim.obligation_refs[0]
-        for claim in ledger.claims
-        if "obligation_scope_not_established" in claim.blocked_reasons
-        and not claim.facet_refs
-        and len(claim.obligation_refs) == 1
-    }
-    assert unscoped_context_ids == global_ids
-    declared_constructs = {
-        (obligation_owners[item.frontier_id], construct.removeprefix("construct:"))
-        for item in frontier.values()
-        for construct in item.metadata.get("required_evidence_constructs", ())
-    }
-    observed_owners = set()
-    for resolution in report.capability_requirement_resolutions:
-        assert resolution.query.population_filter["type"] == "workers"
-        claim = claims_by_query_id[resolution.query.requirement_id.split(":")[2]]
-        source_kind, _, source_ref = (
-            claim.metadata["source_label"].removeprefix("claim_decomposition.").partition(".")
+        assert validate_persisted_data_requirement_compilation_report(reader, selected.binding) == (
+            {"code": "authored_joint_report_not_acquisition_basis"},
         )
-        contexts = claim.metadata["source_facet_contexts"]
-        context_refs = {ctx["facet_ref"] for ctx in contexts}
-        assert context_refs == set(claim.facet_refs)
-        assert len(context_refs) == len(contexts) > 0
-        if source_kind == "facet":
-            owner = facet_owners[source_ref]
-            assert source_ref in context_refs
-        else:
-            assert source_kind == "obligation"
-            owner = obligation_owners[source_ref]
-            assert context_refs == set(frontier[source_ref].metadata["component_facet_refs"])
-        assert owner[0] and owner[1]
-        assert {facet_owners[ref] for ref in context_refs} == {owner}
-        assert {
-            (ctx["metadata"]["component_id"], ctx["metadata"]["source_intervention_sha256"])
-            for ctx in contexts
-        } == {owner}
-        assert all(
-            obligation_owners[ref] == owner or ref in unscoped_context_ids
-            for ref in claim.obligation_refs
-        )
-        assert (owner, resolution.query.construct_id) in declared_constructs
-        observed_owners.add(owner)
-    assert observed_owners == {
-        (component.component_id, component.source_intervention_sha256)
-        for component in basis.case.components
-    }
+        report = read_core_json_artifact(reader, selected.binding.compiler_report_ref).value
+    _assert_declared_scope_proposals(report)
 
 
 def _declared_joint_polynomial_profile(**kwargs: Any) -> dict[str, Any]:
@@ -574,14 +584,12 @@ def _declared_joint_polynomial_profile(**kwargs: Any) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("declared_component_scope", [False, True], ids=["legacy", "declared"])
 async def test_authored_compound_runs_real_joint_ncm_and_fresh_selected_reader(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     controlled_candidate_gateway: Any,
-    declared_component_scope: bool,
 ) -> None:
-    """A source-selected two-component candidate runs its declared additive SCM.
+    """A source-selected two-component candidate runs its declared nonlinear SCM.
 
     This reuses the real NL worker, relation writer, and source/selection
     controls. The observers call the unmodified numerical owner and persistence
@@ -589,17 +597,12 @@ async def test_authored_compound_runs_real_joint_ncm_and_fresh_selected_reader(
     """
     from fastapi.testclient import TestClient
 
-    from polisyos.data_requirement import DataRequirementCompilationReport
     from polisyos.runtime.http.app import create_runtime_api_app
     from polisyos.runtime.http.container import RuntimeContainerOverrides
     from polisyos.runtime.http.dependencies import build_runtime_api_context
     from polisyos.runtime.http.security import build_fixture_identity_claims
     from polisyos.runtime.http.services.control.generation_cycle import (
         CompiledRecursiveGenerationCycleRun,
-    )
-    from polisyos.runtime.quality.capability_resolver import (
-        GOVERNED_CAPABILITY_ROWS_PATH,
-        RequirementToCapabilityResolver,
     )
     from polisyos.runtime.quality.credal_reference import CredalReferenceCatalogSourceProfile
     from polisyos.runtime.quality.recursive_generation_cycle import (
@@ -619,9 +622,7 @@ async def test_authored_compound_runs_real_joint_ncm_and_fresh_selected_reader(
     authored_inputs: list[dict[str, Any]] = []
     writes: list[tuple[Any, Any, Any]] = []
     served: list[tuple[str, dict[str, Any]]] = []
-    scoped_replays: list[generic_n4_served_replay.PreparedGenericN4ServedReplay] = []
     source_bound_replays: list[generic_n4_served_replay.PreparedGenericN4ServedReplay] = []
-    index_reads: list[tuple[Path, str, str]] = []
     original_authored = recursive_cycle.persist_authored_joint_components
     original_persist = recursive_cycle.persist_joint_simulation_result
     original_get = TestClient.get
@@ -661,91 +662,30 @@ async def test_authored_compound_runs_real_joint_ncm_and_fresh_selected_reader(
         "_declared_additive_joint_root_fields",
         _declared_joint_polynomial_profile,
     )
-    index_path = generic_n4_served_replay.REPO_ROOT / GOVERNED_CAPABILITY_ROWS_PATH
-    if declared_component_scope:
-        prepare = prepare_with_adjudicated_source
-        load_governed = RequirementToCapabilityResolver.governed_fixture
-
-        async def prepare_declared(**kwargs: Any) -> Any:
-            kwargs["recording_mode"] = "scoped_second_capture"
-            # Reissue each child against its own scoped response and exact
-            # selected atom, never the unmodified parent capture.
-            kwargs["condition_synthetic_provider_on_child_sources"] = True
-            prepared = await prepare(**kwargs)
-            assert prepared.source_root is not None
-            selected_index = prepared.source_root / GOVERNED_CAPABILITY_ROWS_PATH
-            selected_index.parent.mkdir(parents=True, exist_ok=True)
-            selected_index.symlink_to(index_path)
-            scoped_replays.append(prepared)
-            return prepared
-
-        def load_selected_governed_index(
-            _cls: type[RequirementToCapabilityResolver], repo_root: Path | None = None
-        ) -> RequirementToCapabilityResolver:
-            resolver = load_governed(repo_root)
-            if scoped_replays and repo_root == scoped_replays[0].source_root:
-                source = repo_root / GOVERNED_CAPABILITY_ROWS_PATH
-                assert source.samefile(index_path)
-                index_reads.append(
-                    (
-                        repo_root,
-                        hashlib.sha256(source.read_bytes()).hexdigest(),
-                        resolver.capability_index_ref,
-                    )
-                )
-            return resolver
-
-        monkeypatch.setattr(
-            generic_n4_served_replay, "prepare_generic_n4_served_replay", prepare_declared
-        )
-        monkeypatch.setattr(
-            RequirementToCapabilityResolver,
-            "governed_fixture",
-            classmethod(load_selected_governed_index),
-        )
-    else:
-        monkeypatch.setattr(
-            generic_n4_served_replay,
-            "prepare_generic_n4_served_replay",
-            prepare_with_adjudicated_source,
-        )
-    await (
-        authored_witness.test_authored_joint_relation_replays_real_source_request_and_selected_cas(
-            tmp_path, monkeypatch, controlled_candidate_gateway
-        )
+    monkeypatch.setattr(
+        generic_n4_served_replay,
+        "prepare_generic_n4_served_replay",
+        prepare_with_adjudicated_source,
     )
-    assert len(source_bound_replays) == 1
-    (source_bound_replay,) = source_bound_replays
-    assert source_bound_replay.source_recording_id == (
+    await authored_witness.test_authored_joint_relation_replays_synthetic_source_request_and_selected_cas(
+        tmp_path, monkeypatch, controlled_candidate_gateway
+    )
+    (prepared,) = source_bound_replays
+    assert prepared.source_recording_id == (
         generic_n4_served_replay._ORIGINAL_SECOND_CAPTURE_RECORDING_ID
     )
-    assert source_bound_replay.source_recording_content_hash == (
+    assert prepared.source_recording_content_hash == (
         generic_n4_served_replay._ORIGINAL_SECOND_CAPTURE_CONTENT_HASH
     )
-    if declared_component_scope:
-        assert source_bound_replay.recording["derived_from_recording_id"] == (
-            generic_n4_served_replay._ORIGINAL_SECOND_CAPTURE_RECORDING_ID
-        )
-        assert source_bound_replay.recording["derived_from_content_hash"] == (
-            generic_n4_served_replay._ORIGINAL_SECOND_CAPTURE_CONTENT_HASH
-        )
-    else:
-        assert source_bound_replay.recording["recording_id"] == (
-            generic_n4_served_replay._ORIGINAL_SECOND_CAPTURE_RECORDING_ID
-        )
-        assert source_bound_replay.recording["recording_content_hash"] == (
-            generic_n4_served_replay._ORIGINAL_SECOND_CAPTURE_CONTENT_HASH
-        )
-    assert source_bound_replay.source_root == source_inputs.root
-    assert source_bound_replay.source_root_witness["selected_l2_skg_path"] == str(
+    assert prepared.recording["derived_from_recording_id"] == prepared.source_recording_id
+    assert prepared.recording["derived_from_content_hash"] == prepared.source_recording_content_hash
+    assert prepared.recording["fixture_authority"] == "candidate_only_not_external_evidence"
+    assert prepared.source_root == source_inputs.root
+    assert prepared.source_root_witness["selected_l2_skg_path"] == str(
         selected_skg_source.db_path.resolve(strict=True)
     )
-    assert source_bound_replay.source_root_witness["selected_l2_source_sha256"] == (
-        selected_skg_source.sha256
-    )
-    assert source_bound_replay.source_root_witness["selected_l2_version_id"] == (
-        selected_skg_source.version_id
-    )
+    assert prepared.source_root_witness["selected_l2_source_sha256"] == (selected_skg_source.sha256)
+    assert prepared.source_root_witness["selected_l2_version_id"] == selected_skg_source.version_id
 
     assert len(authored_inputs) == 1
     (selected_inputs,) = authored_inputs
@@ -796,101 +736,52 @@ async def test_authored_compound_runs_real_joint_ncm_and_fresh_selected_reader(
         candidate_requirements = read_core_json_artifact(reader, report_ref).value
         assert candidate_requirements["metadata"]["authority_purpose"] == "candidate_only"
         assert candidate_requirements["specs"] == []
-        if declared_component_scope:
-            (prepared,) = scoped_replays
-            index_bytes = index_path.read_bytes()
-            index_ref = json.loads(index_bytes)["capability_index_ref"]
-            assert set(index_reads) == {
-                (prepared.source_root, hashlib.sha256(index_bytes).hexdigest(), index_ref)
-            }
-            metadata = candidate_requirements["metadata"]
-            assert metadata["declared_component_scope"] == "present"
-            assert metadata["capability_index_refs"] == [index_ref]
-            typed_report = DataRequirementCompilationReport.model_validate(candidate_requirements)
-            assert typed_report.requirement_basis.state == "not_established"
-            resolutions = typed_report.capability_requirement_resolutions
-            assert resolutions is not None
-            assert len({row.query.requirement_id for row in resolutions}) == len(resolutions) == 72
-            assert all(row.binding is not None for row in resolutions)
-            assert {
-                (row.binding.capability_index_ref, row.binding.status)
-                for row in resolutions
-                if row.binding is not None
-            } == {(index_ref, "blocked_construct_not_observed")}
-            _assert_declared_scope_resolutions(
-                {
-                    row["component_id"]: [
-                        row["facets"][name]["value"]
-                        for name in (
-                            "population_predicate",
-                            "geography_predicate",
-                            "method_need",
-                            "time_predicate",
-                        )
-                    ]
-                    for row in metadata["policy_design_case"]["components"]
-                },
-                [
-                    [
-                        row.query.population_filter["type"],
-                        row.query.geography,
-                        row.query.construct_id,
-                        row.state,
-                    ]
-                    for row in resolutions
-                ],
-            )
-            assert compiled.n4_recursive_source_ref is not None
-            n4_payload = read_core_json_artifact(reader, compiled.n4_recursive_source_ref).value
-            kref = n4_payload["credal_reference_payload"]
-            catalog = CredalReferenceCatalogSourceProfile.model_validate(
-                kref["data_forge_catalog_source_profile"]
-            )
-            expected_catalog = prepared.source_root_witness["actual_kref"]["l1_catalog"]
-            readback = candidate_cycle_catalog_source_readback(Path(catalog.source_database_path))
-            assert readback == {name: expected_catalog[name] for name in readback}
-            assert catalog.selection_basis == "explicit_path_candidate_only"
-            assert catalog.catalog_run_profile == prepared.app_kwargs["catalog_run_profile"]
-            assert (
-                catalog.content_hash
-                == kref["component_versions"]["DATA_FORGE_CATALOG_SOURCE_PROFILE"]
-            )
-            assert catalog.alignment_row_count == readback["alignment_row_count"] == 0
-        else:
-            assert (
-                candidate_requirements["metadata"]["declared_component_scope"] == "not_established"
-            )
+        assert candidate_requirements["metadata"]["declared_component_scope"] == "not_established"
+        assert "candidate_obligation_frontier" not in candidate_requirements["metadata"]
+        assert compiled.n4_recursive_source_ref is not None
+        n4_payload = read_core_json_artifact(reader, compiled.n4_recursive_source_ref).value
+        kref = n4_payload["credal_reference_payload"]
+        catalog = CredalReferenceCatalogSourceProfile.model_validate(
+            kref["data_forge_catalog_source_profile"]
+        )
+        expected_catalog = prepared.source_root_witness["actual_kref"]["l1_catalog"]
+        readback = candidate_cycle_catalog_source_readback(Path(catalog.source_database_path))
+        assert readback == {name: expected_catalog[name] for name in readback}
+        assert catalog.selection_basis == "explicit_path_candidate_only"
+        assert catalog.catalog_run_profile == prepared.app_kwargs["catalog_run_profile"]
+        assert (
+            catalog.content_hash == kref["component_versions"]["DATA_FORGE_CATALOG_SOURCE_PROFILE"]
+        )
+        assert catalog.alignment_row_count == readback["alignment_row_count"] == 0
     assert reopened.model_dump(mode="json") == produced.model_dump(mode="json")
 
-    if declared_component_scope:
-        writes_before_read = len(writes)
-        fresh_context = build_runtime_api_context(
-            cas_root=prepared.cas_root, core_runs_root=prepared.runtime_api_context.core_runs_root
+    writes_before_read = len(writes)
+    fresh_context = build_runtime_api_context(
+        cas_root=prepared.cas_root, core_runs_root=prepared.runtime_api_context.core_runs_root
+    )
+    assert fresh_context.store is not prepared.runtime_api_context.store
+    fresh_app = create_runtime_api_app(
+        **{
+            **prepared.app_kwargs,
+            "container_overrides": RuntimeContainerOverrides(runtime_api_context=fresh_context),
+            "generic_cycle_simulation_profiles": (),
+            "generic_cycle_simulation_root_profile_id": None,
+        }
+    )
+    with (
+        tenant_scope(None, tenant_id=claims.tenant_id, cell_id=claims.cell_id),
+        TestClient(fresh_app) as fresh,
+    ):
+        fresh_response = original_get(fresh, run_url)
+        assert fresh_response.status_code == 200, fresh_response.text
+        fresh_projection = fresh_response.json()["run"]["generic_cycle_simulation"]
+        assert fresh_projection == projection
+        fresh_compiled_ref = ArtifactRef.model_validate(fresh_projection["source_ref"])
+        assert requirements_edge in fresh_context.store.get_manifest(fresh_compiled_ref).inputs
+        assert (
+            read_core_json_artifact(fresh_context.store, report_ref).value == candidate_requirements
         )
-        assert fresh_context.store is not prepared.runtime_api_context.store
-        fresh_app = create_runtime_api_app(
-            **{
-                **prepared.app_kwargs,
-                "container_overrides": RuntimeContainerOverrides(runtime_api_context=fresh_context),
-                "generic_cycle_simulation_profiles": (),
-                "generic_cycle_simulation_root_profile_id": None,
-            }
-        )
-        with (
-            tenant_scope(None, tenant_id=claims.tenant_id, cell_id=claims.cell_id),
-            TestClient(fresh_app) as fresh,
-        ):
-            fresh_response = original_get(fresh, run_url)
-            assert fresh_response.status_code == 200, fresh_response.text
-            fresh_projection = fresh_response.json()["run"]["generic_cycle_simulation"]
-            assert fresh_projection == projection
-            fresh_compiled_ref = ArtifactRef.model_validate(fresh_projection["source_ref"])
-            assert requirements_edge in fresh_context.store.get_manifest(fresh_compiled_ref).inputs
-            assert (
-                read_core_json_artifact(fresh_context.store, report_ref).value
-                == candidate_requirements
-            )
-        assert len(writes) == writes_before_read
+    assert len(writes) == writes_before_read
 
     # Full-run validation rechecks the embedded node before folding: a supported
     # candidate lacking coupling cannot be relabeled as unsupported.

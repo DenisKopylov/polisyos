@@ -2,6 +2,7 @@ import type { QuantityUncertainty } from "@polisyos/runtime-api-client";
 
 import {
   asArray,
+  asBoolean,
   asNumber,
   asRecord,
   asString,
@@ -630,6 +631,57 @@ function derivePolicySummary(payload: Record<string, unknown>): {
   };
 }
 
+/** Reads packet review states without treating unknowns as clearance.
+ *
+ * Expert review is false only when both nested requirements are explicit false
+ * and no diagnostic field or required warning contradicts them. A negative
+ * display label cannot grant clearance.
+ */
+export function readPacketReviewSignals(record: Record<string, unknown>): {
+  expert: boolean | null;
+  human: boolean | null;
+} {
+  const policyAnswer = asRecord(record.policy_answer);
+  const legalVerification = asRecord(record.legal_verification);
+  const summary = asRecord(record.diagnostics_summary);
+  const nestedExpertSignals = [
+    asBoolean(policyAnswer?.needs_expert_review),
+    asBoolean(legalVerification?.needs_expert_review),
+  ];
+  const diagnosticExpertSignal = asBoolean(summary?.requires_expert_review);
+  const diagnosticsSummarySupplied = Object.prototype.hasOwnProperty.call(
+    record,
+    "diagnostics_summary",
+  );
+  const diagnosticExpertSignalSupplied =
+    summary !== null
+      ? Object.prototype.hasOwnProperty.call(summary, "requires_expert_review")
+      : diagnosticsSummarySupplied && record.diagnostics_summary !== null;
+  const warnings = new Set(
+    asArray(record.diagnostic_badges).map((item) =>
+      asString(asRecord(item)?.label),
+    ),
+  );
+  const expert =
+    warnings.has("expert-review:required") ||
+    nestedExpertSignals.includes(true) ||
+    diagnosticExpertSignal === true
+      ? true
+      : nestedExpertSignals.every((signal) => signal === false) &&
+          (!diagnosticExpertSignalSupplied || diagnosticExpertSignal === false)
+        ? false
+        : null;
+  const humanReviewNeeded = asBoolean(summary?.human_review_needed);
+
+  return {
+    expert,
+    human:
+      expert === true || warnings.has("human-review:required")
+        ? true
+        : humanReviewNeeded,
+  };
+}
+
 function deriveDiagnosticBadges(
   record: Record<string, unknown>,
 ): DecisionDiagnosticBadge[] {
@@ -646,43 +698,84 @@ function deriveDiagnosticBadges(
       } satisfies DecisionDiagnosticBadge;
     })
     .filter((item): item is DecisionDiagnosticBadge => item !== null);
-  if (explicitBadges.length > 0) {
-    return explicitBadges.slice(0, 5);
-  }
-
   const summary = asRecord(record.diagnostics_summary);
-  if (!summary) {
-    return [];
+  const reviewSignals = readPacketReviewSignals(record);
+  let badges = explicitBadges;
+
+  if (badges.length === 0 && summary) {
+    const legalExecuted = asBoolean(summary.legal_executed);
+    const humanReviewNeeded = asBoolean(summary.human_review_needed);
+    const uncertaintyAvailable = asBoolean(summary.uncertainty_available);
+
+    badges = [
+      {
+        label: `transport:${asString(summary.transport_status) ?? "not_available"}`,
+        ownerKind: null,
+      },
+      {
+        label:
+          legalExecuted === null
+            ? "legal:unknown"
+            : legalExecuted
+              ? "legal:checked"
+              : "legal:not_run",
+        ownerKind: null,
+      },
+      {
+        label: `replay:${asString(summary.replay_readiness) ?? "not_available"}`,
+        ownerKind: null,
+      },
+      {
+        label:
+          humanReviewNeeded === null
+            ? "human-review:unknown"
+            : humanReviewNeeded
+              ? "human-review:required"
+              : "human-review:not_required",
+        ownerKind: humanReviewNeeded === true ? "warn" : null,
+      },
+      {
+        label:
+          uncertaintyAvailable === null
+            ? "uncertainty:unknown"
+            : uncertaintyAvailable
+              ? "uncertainty:available"
+              : "uncertainty:not_available",
+        ownerKind: null,
+      },
+    ];
   }
 
-  return [
-    {
-      label: `transport:${asString(summary.transport_status) ?? "not_available"}`,
-      ownerKind: null,
-    },
-    {
-      label: Boolean(summary.legal_executed)
-        ? "legal:checked"
-        : "legal:not_run",
-      ownerKind: null,
-    },
-    {
-      label: `replay:${asString(summary.replay_readiness) ?? "not_available"}`,
-      ownerKind: null,
-    },
-    {
-      label: Boolean(summary.human_review_needed)
-        ? "human-review:required"
-        : "human-review:not_required",
-      ownerKind: null,
-    },
-    {
-      label: Boolean(summary.uncertainty_available)
-        ? "uncertainty:available"
-        : "uncertainty:not_available",
-      ownerKind: null,
-    },
-  ];
+  const conflictingLabels = new Set<string>();
+  if (reviewSignals.human === true) {
+    conflictingLabels.add("human-review:not_required");
+    conflictingLabels.add("human-review:unknown");
+  }
+  if (reviewSignals.expert === true) {
+    conflictingLabels.add("expert-review:not_required");
+    conflictingLabels.add("expert-review:unknown");
+  }
+
+  const projectedBadges = badges.filter(
+    (badge) => !conflictingLabels.has(badge.label),
+  );
+  if (
+    reviewSignals.human === true &&
+    !projectedBadges.some((badge) => badge.label === "human-review:required")
+  ) {
+    projectedBadges.push({ label: "human-review:required", ownerKind: "warn" });
+  }
+  if (
+    reviewSignals.expert === true &&
+    !projectedBadges.some((badge) => badge.label === "expert-review:required")
+  ) {
+    projectedBadges.push({
+      label: "expert-review:required",
+      ownerKind: "warn",
+    });
+  }
+
+  return projectedBadges;
 }
 
 function parseDecisionCardRecord(

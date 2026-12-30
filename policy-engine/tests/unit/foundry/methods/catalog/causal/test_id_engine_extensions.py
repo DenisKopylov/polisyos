@@ -29,6 +29,7 @@ from polisyos.foundry.methods.catalog.causal.id_engine import (
     z_id_algorithm,
 )
 from polisyos.ir.analytics.causal_graph import CausalEdge, CausalGraphModel, EdgeMark, GraphType
+from polisyos.ir.analytics.estimand import DistributionDomain
 from polisyos.ir.analytics.transportability import SNode, SourceDomainSpec
 
 # ---------------------------------------------------------------------------
@@ -594,19 +595,24 @@ class TestZIDAlgorithm:
 
 
 class TestMZIDAlgorithm:
-    def test_mz_id_accepts_ir_source_domain_specs(self):
+    @pytest.mark.parametrize("selection_at_outcome", [False, True])
+    def test_mz_id_accepts_ir_source_domain_specs(self, selection_at_outcome):
         graph = make_dag([("X", "Y")])
         domain = SourceDomainSpec(
             domain_id="source_spec",
             s_nodes=(
-                SNode(
-                    target_variable="X",
-                    context_dimension="programmatic",
-                    source_value=0.0,
-                    target_value=1.0,
-                    delta=1.0,
-                    severity="medium",
-                ),
+                (
+                    SNode(
+                        target_variable="Y",
+                        context_dimension="programmatic",
+                        source_value=0.0,
+                        target_value=1.0,
+                        delta=1.0,
+                        severity="medium",
+                    ),
+                )
+                if selection_at_outcome
+                else ()
             ),
             z_interventions=("X",),
             dataset_ref="ds:source-spec",
@@ -620,7 +626,16 @@ class TestMZIDAlgorithm:
         )
 
         assert isinstance(result, IdentificationResult)
-        assert result.status is IdentificationStatus.IDENTIFIED
+        if selection_at_outcome:
+            assert result.status is IdentificationStatus.ORACLE_NEEDED
+            assert result.metadata["limitation_reason"] == "mz_experimental_transport_unsupported"
+            assert result.estimand_ast is None
+            assert result.hedge_certificate is None
+        else:
+            assert result.status is IdentificationStatus.IDENTIFIED
+            assert result.required_distributions[0].dataset_ref == "ds:source-spec"
+            assert result.required_distributions[0].domain is DistributionDomain.EXPERIMENTAL
+            assert result.required_distributions[0].intervention_set == ("X",)
 
     def test_mz_id_rejects_untyped_source_domain_input(self):
         graph = make_dag([("X", "Y")])
@@ -693,7 +708,7 @@ class TestMZIDAlgorithm:
         assert isinstance(result, IdentificationResult)
         assert result.status in list(IdentificationStatus)
 
-    def test_mz_id_single_domain_with_z_interventions(self):
+    def test_surrogate_trial_cannot_supply_the_observational_law(self):
         graph = make_confounded_graph(
             directed=[("Z", "X"), ("X", "Y"), ("Z", "Y")],
             bidirected=[],
@@ -702,6 +717,7 @@ class TestMZIDAlgorithm:
             domain_id="rct1",
             s_nodes=frozenset(),
             z_interventions=frozenset({"Z"}),
+            dataset_ref="ds:z-trial",
         )
         result = mz_id_algorithm(
             treatment=frozenset({"X"}),
@@ -709,8 +725,26 @@ class TestMZIDAlgorithm:
             source_domains=[domain],
             graph=graph,
         )
-        assert isinstance(result, IdentificationResult)
-        assert result.status in list(IdentificationStatus)
+        assert result.status is IdentificationStatus.ORACLE_NEEDED
+        assert result.metadata["limitation_reason"] == "z_experimental_derivation_unsupported"
+        assert result.estimand_ast is None
+        assert result.hedge_certificate is None
+
+        with_observations = mz_id_algorithm(
+            treatment=frozenset({"X"}),
+            outcome=frozenset({"Y"}),
+            source_domains=[domain, SourceDomain(domain_id="obs", dataset_ref="ds:observation")],
+            graph=graph,
+        )
+        assert with_observations.status is IdentificationStatus.IDENTIFIED
+        assert with_observations.estimand_ast is not None
+        assert with_observations.estimand_ast.required_datasets() == [
+            "ds:observation",
+            "ds:observation",
+        ]
+        assert {
+            (ref.domain, ref.intervention_set) for ref in with_observations.required_distributions
+        } == {(DistributionDomain.SOURCE, ())}
 
     def test_mz_id_trace_is_list_of_strings(self):
         graph = make_dag([("X", "Y")])

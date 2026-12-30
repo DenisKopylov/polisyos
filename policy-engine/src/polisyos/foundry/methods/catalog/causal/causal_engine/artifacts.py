@@ -568,7 +568,10 @@ if TYPE_CHECKING:
     from polisyos.foundry.methods.catalog.causal.causal_engine.transport_inputs import (
         TransportInputs,
     )
-    from polisyos.foundry.methods.catalog.causal.protocols import DynamicTreatmentData
+    from polisyos.foundry.methods.catalog.causal.protocols import (
+        DynamicTreatmentData,
+        HTEObservationalData,
+    )
     from polisyos.ir.analytics.dynamic_regime import GComputationResult
     from polisyos.ir.analytics.proximal import ProximalMediationCertificate
     from polisyos.ir.analytics.recoverability import JointDecisionCertificate
@@ -1822,7 +1825,32 @@ def _prepare_executor_state(node: ExecutorNode, state: dict[str, Any]) -> Any:
         return _build_positivity_diagnostic_payload(state)
     if node.method_fqn == "causal.diagnostics.support_mismatch":
         return _build_support_mismatch_payload(state)
+    if node.method_fqn == "causal.hte.double_ml":
+        from polisyos.foundry.methods.catalog.causal.protocols import HTEObservationalData
+
+        return HTEObservationalData.model_validate(_dml_observational_fields(state))
     return state
+
+
+def _dml_observational_fields(state: dict[str, Any]) -> dict[str, Any]:
+    """Resolve native DML fields with the existing top-level override and X fallback."""
+    from polisyos.foundry.methods.catalog._payloads import extract_model_payload
+    from polisyos.foundry.methods.catalog.causal.protocols import HTEObservationalData
+
+    payload = extract_model_payload(
+        state, model_cls=HTEObservationalData, nested_keys=("hte_data",)
+    )
+    if "covariates" not in payload and "X" in state:
+        payload["covariates"] = state["X"]
+    return payload
+
+
+def _dml_positivity_payload(data: HTEObservationalData) -> dict[str, np.ndarray]:
+    """Use the selected treatment and all inputs to DML's treatment nuisance model."""
+    covariates = data.covariates
+    if data.confounders is not None:
+        covariates = np.column_stack((covariates, data.confounders))
+    return {"X": covariates, "treatment": data.treatment}
 
 
 def _build_positivity_diagnostic_payload(state: dict[str, Any]) -> dict[str, Any]:
@@ -1922,89 +1950,88 @@ def _build_scm_fit_payload(state: dict[str, Any], params: dict[str, Any]) -> dic
     return payload
 
 
+class _TwinBindingError(ValueError):
+    """Reject conflicting executor inputs before attaching a claim to the wrong arm."""
+
+
+def _twin_level(value: Any, field: str) -> float:
+    from polisyos.foundry.methods.catalog.causal._numeric_inputs import lossless_float_array
+
+    numeric = type(value) in (int, float) or isinstance(value, (np.integer, np.floating))
+    array = lossless_float_array(value, ndim=0) if numeric else None
+    if array is None:
+        raise _TwinBindingError(f"twin_invalid_{field}")
+    return float(array.item())
+
+
+def _twin_condition(source: Any) -> dict[str, float]:
+    if not isinstance(source, dict) or any(type(key) is not str for key in source):
+        raise _TwinBindingError("twin_invalid_factual_condition")
+    return {key: _twin_level(value, "factual_condition") for key, value in source.items()}
+
+
 def _build_twin_network_payload(state: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
-    """Construct TwinNetworkQueryData-compatible payload from engine state."""
-    payload = dict(state)
-    if "scm_spec" not in payload:
+    """Bind the fitted model and explicit comparator to the compiled intervention."""
+    from polisyos.ir import StructuralCausalModelSpec
+
+    for field in ("treatment_variable", "outcome_variable"):
+        name = params.get(field)
+        supplied = state.get(field, name)
+        if type(name) is not str or not name or type(supplied) is not str or supplied != name:
+            raise _TwinBindingError(f"twin_conflicting_{field}")
+    treatment = params["treatment_variable"]
+    outcome = params["outcome_variable"]
+    target_key = "counterfactual_treatment_value"
+    target = _twin_level(params.get(target_key), target_key)
+    if target_key in state and _twin_level(state[target_key], target_key) != target:
+        raise _TwinBindingError("twin_conflicting_counterfactual_treatment_value")
+
+    selected = params.get("graph")
+    if selected is not None:
+        selected = CausalGraphModel.model_validate(selected)
+        try:
+            current = CausalGraphModel.model_validate(state.get("graph", selected))
+        except ValueError as exc:
+            raise _TwinBindingError("twin_invalid_graph") from exc
+        if current != selected:
+            raise _TwinBindingError("twin_conflicting_graph")
+    if "scm_spec" in state:
+        try:
+            scm_spec = StructuralCausalModelSpec.model_validate(state["scm_spec"])
+        except ValueError as exc:
+            raise _TwinBindingError("twin_invalid_model") from exc
+    else:
         from polisyos.foundry.methods.catalog.causal.gcm_fit import HybridSCMFit
 
         scm_payload = _build_scm_fit_payload(state, params)
-        payload.update(HybridSCMFit.pure_step(scm_payload, {}))
+        scm_spec = HybridSCMFit.pure_step(scm_payload, {})["scm_spec"]
 
-    scm_spec = payload["scm_spec"]
-    treatment_variable = str(
-        payload.get("treatment_variable") or params.get("treatment_variable") or ""
-    )
-    outcome_variable = str(payload.get("outcome_variable") or params.get("outcome_variable") or "")
-    if not treatment_variable or not outcome_variable:
-        raise ValueError("Twin-network execution requires treatment and outcome variables.")
+    if selected is not None and scm_spec.graph != selected:
+        raise _TwinBindingError("twin_conflicting_model_graph")
+    condition = _twin_condition(params.get("factual_condition", state.get("factual_condition", {})))
+    if "factual_condition" in state and _twin_condition(state["factual_condition"]) != condition:
+        raise _TwinBindingError("twin_conflicting_factual_condition")
+    if not set(condition).issubset(scm_spec.graph.nodes):
+        raise _TwinBindingError("twin_unknown_factual_variable")
 
-    factual_condition = payload.get("factual_condition")
-    if not isinstance(factual_condition, dict) or not factual_condition:
-        factual_condition = _first_observed_condition(payload, scm_spec)
+    # A row in the fitting sample does not select the unit to be explained.
+    key = "factual_treatment_value"
+    levels = [_twin_level(source[key], key) for source in (params, state) if key in source]
+    if treatment in condition:
+        levels.append(condition[treatment])
+    if not levels or any(value != levels[0] for value in levels):
+        raise _TwinBindingError("twin_missing_or_conflicting_factual_treatment_value")
 
-    factual_treatment_value = payload.get(
-        "factual_treatment_value", params.get("factual_treatment_value")
-    )
-    if factual_treatment_value is None:
-        factual_treatment_value = factual_condition.get(
-            treatment_variable,
-            _coerce_first_scalar(payload.get(treatment_variable), default=0.0),
-        )
-
-    counterfactual_treatment_value = payload.get(
-        "counterfactual_treatment_value",
-        params.get("counterfactual_treatment_value"),
-    )
-    if counterfactual_treatment_value is None:
-        counterfactual_treatment_value = 1.0 if float(factual_treatment_value) != 1.0 else 0.0
-
-    n_samples = int(payload.get("n_samples") or params.get("n_samples") or 2000)
     return {
         "scm_spec": scm_spec,
-        "factual_condition": factual_condition,
-        "treatment_variable": treatment_variable,
-        "factual_treatment_value": float(factual_treatment_value),
-        "counterfactual_treatment_value": float(counterfactual_treatment_value),
-        "outcome_variable": outcome_variable,
-        "n_samples": n_samples,
-        "metadata": {
-            "query_type": params.get("query_type", "counterfactual"),
-        },
+        "factual_condition": condition,
+        "treatment_variable": treatment,
+        "factual_treatment_value": levels[0],
+        "counterfactual_treatment_value": target,
+        "outcome_variable": outcome,
+        "n_samples": state.get("n_samples", params.get("n_samples", 2000)),
+        "metadata": {"query_type": params.get("query_type", "counterfactual")},
     }
-
-
-def _first_observed_condition(state: dict[str, Any], scm_spec: Any) -> dict[str, float]:
-    """Use the first observed row as the factual world when none is supplied."""
-    try:
-        nodes = set(scm_spec.graph.nodes)
-    except Exception:
-        nodes = set()
-
-    condition: dict[str, float] = {}
-    for key, raw in state.items():
-        if nodes and key not in nodes:
-            continue
-        value = _coerce_first_scalar(raw)
-        if value is not None:
-            condition[str(key)] = value
-    return condition
-
-
-def _coerce_first_scalar(value: Any, default: float | None = None) -> float | None:
-    """Best-effort conversion of scalars or vectors to a representative float."""
-    if value is None:
-        return default
-    try:
-        if np.isscalar(value):
-            casted = float(value)
-            return casted if np.isfinite(casted) else default
-        arr = np.asarray(value, dtype=float).reshape(-1)
-    except Exception:
-        return default
-    if arr.size == 0 or not np.isfinite(arr[0]):
-        return default
-    return float(arr[0])
 
 
 def _is_binary_treatment_vector(values: np.ndarray) -> bool:
@@ -3146,6 +3173,42 @@ class CausalEngineArtifactsMixin:
             if isinstance(estimation_result, TwinNetworkResult) and isinstance(
                 scm_spec, StructuralCausalModelSpec
             ):
+                from polisyos.foundry.methods.catalog.causal.estimand_compiler import (
+                    _extract_counterfactual_executor_params,
+                )
+                from polisyos.foundry.methods.catalog.causal.twin_network_query import (
+                    _twin_basis_digest,
+                )
+                from polisyos.ir import InterventionType
+
+                if not isinstance(estimand_ast, EstimandAST):
+                    raise _TwinBindingError("twin_missing_estimand")
+                expected = _extract_counterfactual_executor_params(estimand_ast)
+                arm = estimation_result.counterfactual_intervention
+                if (
+                    (graph is not None and scm_spec.graph != graph)
+                    or estimation_result.outcome_variable != expected["outcome_variable"]
+                    or estimation_result.metadata.get("treatment_variable")
+                    != expected["treatment_variable"]
+                    or arm.type != InterventionType.ATOMIC
+                    or _twin_level(arm.value, "arm") != expected["counterfactual_treatment_value"]
+                ):
+                    raise _TwinBindingError("twin_result_query_mismatch")
+                metadata = estimation_result.metadata
+                executed = CausalQuery.model_validate(metadata.get("execution_query"))
+                if (
+                    executed.query_type != QueryType.ATTRIBUTION
+                    or executed.treatment_variable != expected["treatment_variable"]
+                    or executed.outcome_variable != expected["outcome_variable"]
+                    or executed.contrast is None
+                    or executed.contrast.target != arm
+                    or executed.contrast.comparator.intervention
+                    != estimation_result.factual_intervention
+                    or executed.n_samples != metadata.get("n_samples")
+                    or _twin_basis_digest(scm_spec, executed.model_dump(mode="json"))
+                    != metadata.get("execution_basis_sha256")
+                ):
+                    raise _TwinBindingError("twin_result_basis_mismatch")
                 ir_store = _ensure_ir_artifact_store(self._artifact_store)
 
                 def bind_selected_profile(ref: Any) -> Any:
@@ -4945,12 +5008,12 @@ class CausalEngineArtifactsMixin:
                     _SelectedGCMGraphRefusal,
                 )
 
-                if isinstance(exc, _SelectedGCMGraphRefusal):
+                if isinstance(exc, (_SelectedGCMGraphRefusal, _TwinBindingError)):
                     raise
                 pass  # estimate is best-effort; audit still proceeds
         postrun_readiness = _build_postrun_readiness_report(
             node_outputs=node_outputs,
-            sample_size=sample_size,
+            sample_size=preflight_readiness.sample_size,
             fallback_data_available=fallback_data_available,
             recoverability_certificate=recoverability_summary,
             missingness_assessment=missingness_assessment,
@@ -4984,9 +5047,11 @@ class CausalEngineArtifactsMixin:
             report_dependencies=report_dependencies,
         )
 
-        if effect_report is not None and bundle.proof_bundle_ref is not None:
-            from polisyos.ir.analytics.causal import load_proof_bundle
+        # A twin-network result is already persisted under its own query,
+        # source and SCM. Only the scalar report has this graph binding.
+        from polisyos.ir.analytics.causal import CausalEffectReport, load_proof_bundle
 
+        if isinstance(effect_report, CausalEffectReport) and bundle.proof_bundle_ref is not None:
             persisted_proof = load_proof_bundle(
                 _ensure_ir_artifact_store(self._artifact_store), bundle.proof_bundle_ref
             )
@@ -5882,8 +5947,6 @@ __all__ = [
     "_build_support_mismatch_payload",
     "_build_scm_fit_payload",
     "_build_twin_network_payload",
-    "_first_observed_condition",
-    "_coerce_first_scalar",
     "_is_binary_treatment_vector",
     "_looks_discrete_vector",
     "_singleton_query_name",

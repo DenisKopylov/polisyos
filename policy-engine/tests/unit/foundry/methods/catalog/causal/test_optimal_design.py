@@ -3,7 +3,7 @@
 Covers:
 - optimal_adjustment_set  (O-set, Henckel et al. 2022)
 - optimal_instrument_selection (graphical IV criterion)
-- propose_identification_experiment (greedy Bareinboim-Brito-Pearl 2012)
+- propose_identification_experiment (bounded trial design)
 - adaptive_experiment (sequential budget allocation)
 
 Reference:
@@ -253,6 +253,40 @@ class TestMinimumCostIdentification:
 
         assert isinstance(plan, ExperimentPlan)
         assert plan.already_identified_observationally is False
+
+    def test_only_proven_experimental_plan_reaches_designer(self):
+        from polisyos.foundry.methods.catalog.causal.optimal_design import CausalExperimentDesigner
+
+        graph = _bidir(_dag([("X", "Y"), ("Z", "X")]), "X", "Y")
+
+        def design(costs):
+            return CausalExperimentDesigner.pure_step(
+                {"graph": graph},
+                {
+                    "mode": "minimum_cost",
+                    "treatment": "X",
+                    "outcome": "Y",
+                    "available_interventions": costs,
+                },
+            )["design_result"]
+
+        plan = design({"X": 8.0, "Z": 1.0})
+        assert plan["recommended_interventions"] == ("X",)
+        assert plan["cost_estimate"] == 8.0
+        assert plan["already_identified_observationally"] is False
+        assert "proposed" in plan["rationale"].lower()
+        assert design({"X": 0.0})["recommended_interventions"] == ("X",)
+
+        for offer in ({"Z": 1.0}, {"Z": 1.0, "Y": 2.0}, {}, {"unrelated": 1.0}):
+            blocked = design(offer)
+            assert blocked["recommended_interventions"] == ()
+            assert blocked["n_stages"] == 0
+            assert blocked["cost_estimate"] is None
+            assert blocked["already_identified_observationally"] is False
+
+        for invalid in (-1, float("nan"), float("inf"), True):
+            with pytest.raises(ValueError, match="cost"):
+                design({"X": invalid})
 
     def test_cost_ordering_respected(self):
         """When multiple interventions available, cheapest is tried first."""

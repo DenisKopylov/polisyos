@@ -47,6 +47,7 @@ from polisyos.ir.analytics.strategic import (
     load_mean_field_solver_residual_report,
     load_strategic_component_bounds_summary,
     load_strategic_decomposition_certificate,
+    scope_strategic_diagnostics,
 )
 from polisyos.ir.registry.refs import ArtifactRefModel
 from polisyos.scientist.governance.passes.strategic_response_pass import _bundle_summary
@@ -659,20 +660,69 @@ def test_macro_abstracted_fallback_requires_exact_certificate() -> None:
     assert result.blocked_reason == "macro_abstracted_requires_exact_abstraction_certificate"
 
 
-def test_macro_abstracted_fallback_works_with_exact_certificate() -> None:
+@pytest.mark.parametrize(
+    ("low_payoff", "leader", "follower"),
+    [(0.5, "coarse_high", "switch"), (3.0, "coarse_low", "stay")],
+)
+def test_macro_equilibrium_is_diagnostic_even_with_exact_causal_certificate(
+    low_payoff: float, leader: str, follower: str
+) -> None:
+    tables = _macro_tables()
+    payload = tables["leader"].model_dump()
+    payload["payoffs"]["leader=coarse_low|follower=stay"] = low_payoff
+    tables["leader"] = FiniteStrategicPayoffTable.model_validate(payload)
     result = solve_strategic_response(
         _strategic_contract(equilibrium_concept="stackelberg", max_sim_runs=4.0),
         _large_micro_tables(),
         baseline_policy_value=1.0,
         abstraction_certificate=_exact_certificate(),
-        macro_payoff_tables=_macro_tables(),
+        macro_payoff_tables=tables,
     )
 
     assert result.fallback_mode is StrategicFallbackMode.MACRO_ABSTRACTED
-    assert result.selected_equilibrium == {"leader": "coarse_high", "follower": "switch"}
+    assert result.selected_equilibrium == {"leader": leader, "follower": follower}
     assert result.post_adaptation_policy_value == 3.0
     assert result.closure_summary["abstraction_map_ref"] == _artifact_id("m")
-    assert result.closure_summary["abstraction_transfer_scope"] == "equilibrium"
+    assert "abstraction_transfer_scope" not in result.closure_summary
+    assert result.closure_summary["abstraction_target_transfer_scope"] == "equilibrium"
+    assert result.closure_summary["abstraction_transfer_status"] == "not_established"
+    summary = strategic_result_summary(result)
+    assert summary["decomposition_status"] == "blocked"
+    assert summary["abstraction_transfer_status"] == "not_established"
+    assert "macro_game_transfer_not_established" in summary["warnings"]
+    assert "selected_equilibrium" not in summary
+    assert "post_adaptation_policy_value" not in summary
+    diagnostic = summary["macro_game_diagnostic"]
+    assert diagnostic["selected_equilibrium"] == result.selected_equilibrium
+    assert diagnostic["post_adaptation_policy_value"] == 3.0
+    assert "selected_mean_payoff" not in summary["closure_summary"]
+    assert "selected_equilibrium" not in summary["closure_summary"]
+    assert "equilibrium_profiles" not in summary["closure_summary"]
+    assert diagnostic["selected_mean_payoff"] == result.closure_summary["selected_mean_payoff"]
+    assert scope_strategic_diagnostics(summary) == summary
+
+
+@pytest.mark.parametrize("key", ["mode", "fallback_mode"])
+def test_historical_macro_diagnostic_scopes_closure_leaves_without_changing_source(
+    key: str,
+) -> None:
+    metadata = {
+        key: "macro_abstracted",
+        "selected_mean_payoff": 2.0,
+        "abstraction_transfer_scope": "policy_value",
+        "selected_equilibrium": {"leader": "old"},
+    }
+    summary = {
+        "fallback_mode": "exact_equilibrium",
+        "closure_summary": {"fallback_mode": "exact_equilibrium", "metadata": metadata},
+    }
+    scoped = scope_strategic_diagnostics(summary)
+    assert scoped["abstraction_transfer_status"] == "not_established"
+    assert scoped["abstraction_target_transfer_scope"] == "policy_value"
+    assert "selected_equilibrium" not in scoped["closure_summary"]["metadata"]
+    assert scoped["macro_game_diagnostic"]["selected_mean_payoff"] == 2.0
+    assert metadata["selected_equilibrium"] == {"leader": "old"}
+    assert scope_strategic_diagnostics(scoped) == scoped
 
 
 def test_anonymous_aggregative_runtime_requires_mean_field_payload_even_with_macro_certificate() -> (

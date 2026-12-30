@@ -92,6 +92,10 @@ from polisyos.ir.analytics.transportability import SourceDomainSpec
 from . import core as _core
 from .core import (
     _dag_g_formula,
+    _native_query_admission_issue,
+    _native_query_refusal_result,
+    _query_text,
+    _query_var_label,
     _wrap_root,
     _z_transport_direct_pass,
     id_algorithm,
@@ -127,6 +131,39 @@ def _normalize_source_domains(
     return normalized
 
 
+def _z_trial_limitation(
+    *,
+    treatment: frozenset[str],
+    outcome: frozenset[str],
+    z_interventions: frozenset[str],
+    reason: str,
+    trace: list[str] | None = None,
+    depth: int = 0,
+) -> IdentificationResult:
+    """Carry an unresolved experimental derivation without a negative certificate."""
+    query = _query_text(treatment, outcome)
+    detail = f"Experimental regime do({sorted(z_interventions)}) for {query}: {reason}"
+    return IdentificationResult(
+        status=IdentificationStatus.ORACLE_NEEDED,
+        estimand_ast=None,
+        hedge_certificate=None,
+        trace=[*(trace or []), f"[depth={depth}] {detail}"],
+        required_distributions=[],
+        algorithm_version="z_id_v1",
+        query_str=query,
+        metadata={"limitation_reason": reason},
+        proof_steps=[
+            ProofStep(
+                rule_name="ORACLE",
+                antecedent_vars=tuple(sorted(z_interventions)),
+                consequent_vars=tuple(sorted(outcome)),
+                applied_to_graph_state=detail,
+                depth=depth,
+            )
+        ],
+    )
+
+
 def z_id_algorithm(
     *,
     treatment: frozenset[str],
@@ -135,39 +172,207 @@ def z_id_algorithm(
     graph: CausalGraphModel,
     available_domains: list[Any] | None = None,
     dataset_ref: str | None = None,
+    experimental_dataset_ref: str | None = None,
     _depth: int = 0,
     _trace: list[str] | None = None,
 ) -> IdentificationResult:
-    """Bareinboim-Pearl 2013 IJCAI Z-transportability algorithm.
+    """Identify a same-population effect from a bounded family of supplied laws.
 
-    Extends the ID algorithm to exploit experimental distributions P_z(·|·)
-    available from z-interventional studies.
+    Args:
+        treatment: Intervention variables in the requested response law.
+        outcome: Outcome variables in the requested response law.
+        z_interventions: Joint intervention regime declared for the experiment.
+        graph: Causal graph shared by the observation and experiment.
+        available_domains: Compatibility argument for callers with domain descriptors.
+        dataset_ref: Reference for the observational distribution used by native ID.
+        experimental_dataset_ref: Reference for the law under the declared experiment.
+        _depth: Depth for the proof trace.
+        _trace: Optional trace accumulator.
 
-    Parameters
-    ----------
-    treatment:         X — intervention variables
-    outcome:           Y — outcome variables
-    z_interventions:   Z — variables for which experimental distributions are available
-    graph:             causal graph G
-    available_domains: optional list of SourceDomain objects (unused in base impl)
-    dataset_ref:       tag for DistributionRef leaves
+    Returns:
+        A fixed-arm experimental law when the requested regime matches, or an
+        ordinary observational identification result when the graph supports it.
+        Unsupported experimental derivations carry an explicit limitation.
     """
     graph = _validate_static_id_graph(graph)
-    if _trace is None:
-        _trace = []
+    graph_nodes = frozenset(graph.nodes)
+    issue = _native_query_admission_issue(
+        treatment=treatment, outcome=outcome, conditions=frozenset(), graph_nodes=graph_nodes
+    )
+    if issue is not None:
+        reason, gate = issue
+        return _native_query_refusal_result(
+            caller="z_id_algorithm", reason=reason, gate=gate, trace=_trace
+        )
+    if not isinstance(z_interventions, frozenset) or not z_interventions <= graph_nodes:
+        return _native_query_refusal_result(
+            caller="z_id_algorithm",
+            reason="z_interventions must be a frozenset of graph variable names",
+            gate="query_identity",
+            trace=_trace,
+        )
 
-    _trace.append(
+    trace = [] if _trace is None else _trace
+    trace.append(
         f"[depth={_depth}] z_id_algorithm(X={sorted(treatment)}, Y={sorted(outcome)}, "
         f"Z={sorted(z_interventions)})"
     )
+    direct = _z_transport_direct_pass(
+        treatment=treatment,
+        outcome=outcome,
+        z_interventions=z_interventions,
+        graph=graph,
+        experimental_dataset_ref=experimental_dataset_ref,
+        depth=_depth,
+    )
+    if direct is not None:
+        return dataclasses.replace(direct, trace=[*trace, *direct.trace])
 
-    _steps: list[ProofStep] = []
+    observational = id_algorithm(
+        treatment=treatment,
+        outcome=outcome,
+        graph=graph,
+        dataset_ref=dataset_ref,
+        domain=DistributionDomain.SOURCE,
+        _depth=_depth,
+        _trace=trace,
+    )
+    if not z_interventions or observational.status is IdentificationStatus.IDENTIFIED:
+        return observational
 
-    # Step 0: No z-interventions — fall back to standard ID
-    if not z_interventions:
-        _trace.append(
-            f"[depth={_depth}] z_id: no Z-interventions → standard id_with_oracle_fallback"
+    # Experiments on isolated nodes add no information about the rest of the graph.
+    if (
+        observational.status is IdentificationStatus.HEDGE_FOUND
+        and not z_interventions & (treatment | outcome)
+        and all(
+            edge.src not in z_interventions and edge.dst not in z_interventions
+            for edge in graph.edges
         )
+    ):
+        return dataclasses.replace(
+            observational,
+            trace=[
+                *observational.trace,
+                "z_id: experiments on isolated nodes leave the hedge intact",
+            ],
+        )
+
+    reason = (
+        "z_exact_experimental_law_missing"
+        if treatment == z_interventions
+        else "z_experimental_derivation_unsupported"
+    )
+    return _z_trial_limitation(
+        treatment=treatment,
+        outcome=outcome,
+        z_interventions=z_interventions,
+        reason=reason,
+        trace=[*observational.trace, f"z_id: observational status={observational.status.value}"],
+        depth=_depth,
+    )
+
+
+def _prune_source_domains(
+    outcome: frozenset[str],
+    graph: CausalGraphModel,
+    source_domains: list[SourceDomain],
+    *,
+    treatment: frozenset[str] = frozenset(),
+) -> list[SourceDomain]:
+    """Remove source domains that cannot contribute to identifying *outcome*.
+
+    A domain contributes if its special variables intersect a district relevant
+    to the outcome's ancestors or the requested treatment regime. Keep
+    every distinct relevant source: equal structural coverage does not make
+    source laws or their provenance interchangeable. Exact duplicate source
+    descriptors are removed, and the result is canonically ordered so callers
+    cannot set a priority by list position. Domains with no special information
+    remain available as standard-ID fallbacks.
+    """
+    all_comps = c_components(graph)
+    relevant_vars = ancestors(graph, outcome) | treatment
+    relevant_comps = [c for c in all_comps if c & relevant_vars]
+
+    # Domains with an identical consumed identity cannot add evidence and
+    # should not appear as duplicate candidates in the tie resolver.
+    domains_by_identity = {_source_domain_tie_key(domain): domain for domain in source_domains}
+    ordered_domains = [domains_by_identity[key] for key in sorted(domains_by_identity)]
+    useful_keys: set[tuple[Any, ...]] = set()
+    for domain in ordered_domains:
+        domain_vars = domain.z_interventions | domain.s_nodes
+        if not domain_vars:
+            continue
+        domain_comps = {c for c in relevant_comps if c & domain_vars}
+        if domain_comps:
+            useful_keys.add(_source_domain_tie_key(domain))
+
+    if not useful_keys:
+        # Preserve the standard-ID fallback when no special source information
+        # can reach the outcome's ancestral c-components.
+        return ordered_domains
+
+    return [
+        domain
+        for domain in ordered_domains
+        if not (domain.z_interventions | domain.s_nodes)
+        or _source_domain_tie_key(domain) in useful_keys
+    ]
+
+
+def _source_domain_tie_key(domain: SourceDomain) -> tuple[Any, ...]:
+    """Return the stable representative order for equivalent source candidates."""
+    return (
+        domain.domain_id,
+        domain.dataset_ref is not None,
+        domain.dataset_ref or "",
+        tuple(sorted(domain.s_nodes)),
+        tuple(sorted(domain.z_interventions)),
+    )
+
+
+def _effective_source_dataset_ref(
+    default_dataset_ref: str | None,
+    domain: SourceDomain,
+) -> str | None:
+    """Use an explicit source ref before the caller-wide fallback ref."""
+    return domain.dataset_ref if domain.dataset_ref is not None else default_dataset_ref
+
+
+def _identify_mz_source(
+    *,
+    treatment: frozenset[str],
+    outcome: frozenset[str],
+    graph: CausalGraphModel,
+    source: SourceDomain,
+    dataset_ref: str | None,
+) -> IdentificationResult:
+    """Identify from a single source under its declared information regime."""
+    if source.z_interventions:
+        if source.s_nodes:
+            reason = "mz_experimental_transport_unsupported"
+        else:
+            direct = _z_transport_direct_pass(
+                treatment=treatment,
+                outcome=outcome,
+                z_interventions=source.z_interventions,
+                graph=graph,
+                experimental_dataset_ref=dataset_ref,
+            )
+            if direct is not None:
+                return direct
+            reason = (
+                "z_exact_experimental_law_missing"
+                if treatment == source.z_interventions
+                else "z_experimental_derivation_unsupported"
+            )
+        return _z_trial_limitation(
+            treatment=treatment,
+            outcome=outcome,
+            z_interventions=source.z_interventions,
+            reason=reason,
+        )
+
+    if not source.s_nodes:
         return id_with_oracle_fallback(
             treatment=treatment,
             outcome=outcome,
@@ -176,147 +381,39 @@ def z_id_algorithm(
             dataset_ref=dataset_ref,
         )
 
-    # Step 1: Try direct Z-transport formula first (most informative, fewest assumptions)
-    direct = _z_transport_direct_pass(
+    from polisyos.ir.analytics.context import ContextProfile
+    from polisyos.ir.analytics.transportability import SelectionDiagram, SNode
+
+    if unknown_targets := source.s_nodes - frozenset(graph.nodes):
+        return _native_query_refusal_result(
+            caller="mz_id_algorithm",
+            reason=f"selection targets are absent from the graph: {sorted(unknown_targets)}",
+            gate="query_identity",
+        )
+
+    context = ContextProfile()
+    diagram = SelectionDiagram(
+        base_graph=graph,
+        s_nodes=[
+            SNode(
+                target_variable=target,
+                context_dimension="programmatic",
+                source_value=0.0,
+                target_value=1.0,
+                delta=1.0,
+                severity="medium",
+            )
+            for target in sorted(source.s_nodes)
+        ],
+        source_context=context,
+        target_context=context,
+    )
+    return tr_algorithm(
         treatment=treatment,
         outcome=outcome,
-        z_interventions=z_interventions,
-        graph=graph,
+        selection_diagram=diagram,
         dataset_ref=dataset_ref,
     )
-    if direct is not None and direct.status is IdentificationStatus.IDENTIFIED:
-        _trace.append(f"[depth={_depth}] z_id: direct Z-transport formula applies")
-        _steps.append(
-            ProofStep(
-                rule_name="Z_TRANSPORT",
-                antecedent_vars=tuple(sorted(z_interventions)),
-                consequent_vars=tuple(sorted(outcome)),
-                applied_to_graph_state=(
-                    f"Direct Z-transport: Σ_Z P_z(Y|X,Z)·P*(Z) with Z={sorted(z_interventions)}"
-                ),
-                depth=_depth,
-            )
-        )
-        return dataclasses.replace(
-            direct,
-            proof_steps=_steps + list(direct.proof_steps),
-        )
-
-    # Step 2: Try ID with EXPERIMENTAL domain (Z-interventions as experimental data)
-    available_vars = frozenset(graph.nodes) - z_interventions
-    if treatment <= available_vars or not (treatment & z_interventions):
-        first_pass = id_algorithm(
-            treatment=treatment,
-            outcome=outcome,
-            graph=graph,
-            available_vars=frozenset(graph.nodes),
-            dataset_ref=dataset_ref,
-            domain=DistributionDomain.EXPERIMENTAL,
-            _depth=_depth,
-            _trace=_trace,
-        )
-        if first_pass.status is IdentificationStatus.IDENTIFIED:
-            _trace.append(f"[depth={_depth}] z_id: first pass IDENTIFIED")
-            return dataclasses.replace(
-                first_pass,
-                proof_steps=_steps + list(first_pass.proof_steps),
-            )
-    else:
-        first_pass = IdentificationResult(
-            status=IdentificationStatus.ORACLE_NEEDED,
-            estimand_ast=None,
-            hedge_certificate=None,
-            trace=list(_trace),
-            required_distributions=[],
-        )
-
-    _trace.append(
-        f"[depth={_depth}] z_id: first pass status={first_pass.status}, trying idc fallback"
-    )
-
-    # Step 3: Try IDC with each Z-variable as instrument
-    best: IdentificationResult = first_pass
-    status_rank = {
-        IdentificationStatus.IDENTIFIED: 3,
-        IdentificationStatus.ORACLE_NEEDED: 2,
-        IdentificationStatus.PAG_AMBIGUOUS: 1,
-        IdentificationStatus.HEDGE_FOUND: 0,
-        IdentificationStatus.NOT_RECOVERABLE: -1,
-    }
-
-    for z in sorted(z_interventions):
-        z_set = frozenset({z})
-        try:
-            candidate = idc_algorithm(
-                treatment=treatment,
-                outcome=outcome,
-                conditions=z_set,
-                graph=graph,
-                dataset_ref=dataset_ref,
-                domain=DistributionDomain.EXPERIMENTAL,
-            )
-            if status_rank.get(candidate.status, 0) > status_rank.get(best.status, 0):
-                best = candidate
-                _steps.append(
-                    ProofStep(
-                        rule_name="Z_TRANSPORT",
-                        antecedent_vars=(z,),
-                        consequent_vars=tuple(sorted(outcome)),
-                        applied_to_graph_state=(
-                            f"IDC fallback for Z-transport: P(Y|do(X),{z}) / P({z}|do(X)) "
-                            f"with domain=EXPERIMENTAL"
-                        ),
-                        depth=_depth,
-                    )
-                )
-                if best.status is IdentificationStatus.IDENTIFIED:
-                    break
-        except Exception:
-            pass
-
-    return dataclasses.replace(best, proof_steps=_steps + list(best.proof_steps))
-
-
-def _prune_source_domains(
-    outcome: frozenset[str],
-    graph: CausalGraphModel,
-    source_domains: list[SourceDomain],
-) -> list[SourceDomain]:
-    """Remove source domains that cannot contribute to identifying *outcome*.
-
-    A domain contributes if its z_interventions or s_nodes intersect with any
-    c-component that overlaps with the ancestral closure of the outcome.
-    Domains with no special information (bare standard-ID fallbacks) are kept
-    only if no other domain is available.
-
-    The pruning is greedy (first-fit coverage) and preserves ordering.
-    """
-    all_comps = c_components(graph)
-    relevant_vars = ancestors(graph, outcome)
-    relevant_comps = [c for c in all_comps if c & relevant_vars]
-
-    useful: list[SourceDomain] = []
-    covered: set[frozenset[str]] = set()
-    bare: list[SourceDomain] = []  # domains with no s/z info
-
-    for domain in source_domains:
-        domain_vars = domain.z_interventions | domain.s_nodes
-        if not domain_vars:
-            bare.append(domain)
-            continue
-        domain_comps = {c for c in relevant_comps if c & domain_vars}
-        new_coverage = domain_comps - covered
-        if new_coverage:
-            useful.append(domain)
-            covered |= new_coverage
-
-    if not useful:
-        # Fall back to all domains if pruning removes everything
-        return source_domains
-    # Append one bare domain as a last-resort standard-ID fallback
-    if bare:
-        useful.append(bare[0])
-    return useful
 
 
 def _mz_factorize_by_c_component(
@@ -329,32 +426,29 @@ def _mz_factorize_by_c_component(
     _steps: list[ProofStep],
     _trace: list[str],
 ) -> IdentificationResult | None:
-    """Formal mz-ID factorisation by c-component (Bareinboim & Pearl 2014, Theorem 2).
+    """Factor the joint law over disconnected ancestral districts.
 
-    Restricts to the ancestral subgraph G[An(Y)], computes c-components of that
-    subgraph, and for each c-component that intersects the outcome set tries all
-    source domains until one identifies the component.  Combines the per-component
-    estimands via a ProductNode.
-
-    Validity condition (Theorem 2):
-        For every c-component Si ⊆ C(G[An(Y)]) with Si ∩ Y ≠ ∅:
-            ∃ domain d such that id_algorithm on G[Si] identifies Y ∩ Si.
-        Combined result: ∏_i Q[Si] covers all of Y.
-
-    Returns None if factorisation fails (some component cannot be identified).
+    A directed edge between districts requires a kernel that carries the
+    cross-district parents. This bounded path instead requires independent
+    components, each with an identified law in a declared source regime.
     """
-    # Restrict to ancestral subgraph G[An(Y)] per Theorem 2
-    an_y = ancestors(graph, outcome)
-    ancestral_graph = induced_subgraph(graph, an_y)
-
-    all_comps = c_components(ancestral_graph)
+    ancestral_graph = induced_subgraph(graph, ancestors(graph, outcome))
+    all_comps = sorted(c_components(ancestral_graph), key=lambda comp: tuple(sorted(comp)))
     if len(all_comps) <= 1:
-        return None  # No factorisation benefit if there is only one c-component
+        return None
+    component_by_node = {node: comp for comp in all_comps for node in comp}
+    if any(
+        component_by_node[src] != component_by_node[dst]
+        for src, dst in extract_directed_edges(ancestral_graph)
+    ):
+        _trace.append("mz_factorize: cross-component parents require a kernel derivation")
+        return None
 
-    comp_results: list[tuple[IdentificationResult, str]] = []  # (result, domain_id)
     all_dists: list[DistributionRef] = []
     factor_nodes: list[Any] = []
-    covered_outcomes: set[str] = set()
+    factor_domain_selections: list[dict[str, Any]] = []
+    factor_variables = set(treatment | outcome)
+    factor_side_conditions: list[SideCondition] = []
 
     for comp in all_comps:
         comp_outcome = outcome & comp
@@ -364,58 +458,88 @@ def _mz_factorize_by_c_component(
         comp_treatment = treatment & comp
         comp_graph = induced_subgraph(ancestral_graph, comp)
 
-        # Try each domain for this component
-        best_comp: IdentificationResult | None = None
-        best_domain_id: str = ""
+        identified_candidates: list[tuple[SourceDomain, IdentificationResult]] = []
         for domain in source_domains:
-            # Route through domain-appropriate algorithm
-            has_z = bool(domain.z_interventions & comp)
-            has_s = bool(domain.s_nodes & comp)
-            eff_dataset = dataset_ref or domain.dataset_ref
+            if domain.s_nodes:
+                continue  # A disconnected component alone does not prove transport.
+            comp_result = _identify_mz_source(
+                treatment=comp_treatment,
+                outcome=comp_outcome,
+                graph=comp_graph,
+                source=domain,
+                dataset_ref=_effective_source_dataset_ref(dataset_ref, domain),
+            )
+            if (
+                comp_result.status is IdentificationStatus.IDENTIFIED
+                and comp_result.estimand_ast is not None
+            ):
+                identified_candidates.append((domain, comp_result))
 
-            try:
-                if has_s and has_z:
-                    aug_comp = augment_with_s_nodes(comp_graph, domain.s_nodes & comp)
-                    comp_result = z_id_algorithm(
-                        treatment=comp_treatment
-                        if comp_treatment
-                        else treatment & frozenset(comp_graph.nodes),
-                        outcome=comp_outcome,
-                        z_interventions=domain.z_interventions & comp,
-                        graph=aug_comp,
-                        dataset_ref=eff_dataset,
-                    )
-                elif has_z:
-                    comp_result = z_id_algorithm(
-                        treatment=comp_treatment
-                        if comp_treatment
-                        else treatment & frozenset(comp_graph.nodes),
-                        outcome=comp_outcome,
-                        z_interventions=domain.z_interventions & comp,
-                        graph=comp_graph,
-                        dataset_ref=eff_dataset,
-                    )
-                else:
-                    comp_result = id_with_oracle_fallback(
-                        treatment=comp_treatment
-                        if comp_treatment
-                        else treatment & frozenset(comp_graph.nodes),
-                        outcome=comp_outcome,
-                        graph=comp_graph,
-                        oracle="none",
-                        dataset_ref=eff_dataset,
-                    )
-            except Exception:
-                continue
-
-            if comp_result.status is IdentificationStatus.IDENTIFIED:
-                best_comp = comp_result
-                best_domain_id = domain.domain_id
-                break  # First domain that works is sufficient
-
-        if best_comp is None:
+        if not identified_candidates:
             _trace.append(f"mz_factorize: c-component {sorted(comp)} not identified by any domain")
             return None  # Factorisation fails
+
+        best_z_count = max(len(domain.z_interventions) for domain, _ in identified_candidates)
+        best_candidates = [
+            (domain, result)
+            for domain, result in identified_candidates
+            if len(domain.z_interventions) == best_z_count
+        ]
+        signatures = {_identified_estimand_signature(result) for _, result in best_candidates}
+        candidate_records = sorted(
+            [
+                (
+                    domain.domain_id,
+                    _effective_source_dataset_ref(dataset_ref, domain),
+                    _identified_estimand_signature(result),
+                )
+                for domain, result in best_candidates
+            ],
+            key=lambda record: (
+                record[0],
+                record[1] is not None,
+                record[1] or "",
+                record[2],
+            ),
+        )
+        if len(signatures) > 1:
+            reason = "mz_factorized_component_estimands_disagree"
+            _trace.extend(
+                [
+                    "mz_factorize: tied top-ranked domains have different estimands for "
+                    f"c-component {sorted(comp)}; z_interventions={best_z_count}",
+                    *(
+                        "mz_factorize: candidate domain="
+                        f"{domain_id}; dataset_ref={dataset_ref!r}; "
+                        f"estimand_sha256={signature}"
+                        for domain_id, dataset_ref, signature in candidate_records
+                    ),
+                ]
+            )
+            return IdentificationResult(
+                status=IdentificationStatus.ORACLE_NEEDED,
+                estimand_ast=None,
+                hedge_certificate=None,
+                trace=list(_trace),
+                required_distributions=[],
+                algorithm_version="mz_id_v1",
+                query_str=_query_text(treatment, outcome),
+                metadata={
+                    "limitation_reason": reason,
+                    "candidate_domain_ids": sorted(
+                        domain_id for domain_id, _, _ in candidate_records
+                    ),
+                    "candidate_estimand_fingerprints": sorted(signatures),
+                    "top_rank_z_interventions": best_z_count,
+                    "c_component": sorted(comp),
+                },
+            )
+
+        selected_domain, best_comp = min(
+            best_candidates,
+            key=lambda pair: _source_domain_tie_key(pair[0]),
+        )
+        best_domain_id = selected_domain.domain_id
 
         # Record domain selection for this component
         _steps.append(
@@ -430,21 +554,21 @@ def _mz_factorize_by_c_component(
                 depth=0,
             )
         )
-        comp_results.append((best_comp, best_domain_id))
         assert best_comp.estimand_ast is not None
         factor_nodes.append(best_comp.estimand_ast.root)
         all_dists.extend(best_comp.required_distributions)
-        covered_outcomes.update(comp_outcome)
-
-    if not factor_nodes:
-        return None
-
-    # Completeness check: every outcome variable must be covered
-    if not (outcome <= covered_outcomes):
-        _trace.append(
-            f"mz_factorize: incomplete — covered={sorted(covered_outcomes)}, "
-            f"needed={sorted(outcome)}"
+        factor_variables.update(best_comp.estimand_ast.all_variables)
+        factor_side_conditions.extend(best_comp.estimand_ast.side_conditions)
+        _steps.extend(best_comp.proof_steps)
+        factor_domain_selections.append(
+            {
+                "domain_id": best_domain_id,
+                "dataset_ref": _effective_source_dataset_ref(dataset_ref, selected_domain),
+                "c_component": sorted(comp),
+                "z_interventions": sorted(selected_domain.z_interventions),
+            }
         )
+    if not factor_nodes:
         return None
 
     # Build combined estimand
@@ -452,13 +576,12 @@ def _mz_factorize_by_c_component(
         factor_nodes[0] if len(factor_nodes) == 1 else ProductNode(factors=tuple(factor_nodes))
     )
     combined_ast = EstimandAST(
-        query_str=f"P({sorted(outcome)}|do({sorted(treatment)}))",
+        query_str=_query_text(treatment, outcome),
         root=combined_root,
-        treatment=(
-            next(iter(sorted(treatment))) if len(treatment) == 1 else str(sorted(treatment))
-        ),
-        outcome=(next(iter(sorted(outcome))) if len(outcome) == 1 else str(sorted(outcome))),
-        all_variables=tuple(sorted(treatment | outcome)),
+        treatment=_query_var_label(treatment),
+        outcome=_query_var_label(outcome),
+        all_variables=tuple(sorted(factor_variables)),
+        side_conditions=tuple(factor_side_conditions),
         identification_method="mz_id_factorization",
     )
 
@@ -469,7 +592,7 @@ def _mz_factorize_by_c_component(
             antecedent_vars=tuple(sorted(treatment | outcome)),
             consequent_vars=tuple(sorted(outcome)),
             applied_to_graph_state=(
-                f"mz-ID factorisation over {len(factor_nodes)} c-component(s) of G[An(Y)] succeeded"
+                f"mZ-ID combined {len(factor_nodes)} independent ancestral component laws"
             ),
             depth=0,
         )
@@ -482,7 +605,10 @@ def _mz_factorize_by_c_component(
         hedge_certificate=None,
         trace=_trace,
         required_distributions=all_dists,
+        algorithm_version="mz_id_v1",
+        query_str=combined_ast.query_str,
         proof_steps=list(_steps),
+        metadata={"mz_factorized_domain_selections": factor_domain_selections},
     )
 
 
@@ -494,29 +620,30 @@ def mz_id_algorithm(
     graph: CausalGraphModel,
     dataset_ref: str | None = None,
 ) -> IdentificationResult:
-    """Pearl-Bareinboim 2014 AAAI meta-transportability algorithm.
+    """Identify from bounded observational, trial, and transported source laws.
 
-    Combines evidence from multiple source domains (each potentially having
-    s-node selections and/or z-interventions) to identify a causal effect
-    in the target domain.
+    Args:
+        treatment: Intervention variables in the requested response law.
+        outcome: Outcome variables in the requested response law.
+        source_domains: Descriptors of the available study regimes and selection targets.
+        graph: Target causal graph.
+        dataset_ref: Default reference for sources without their own reference.
 
-    Enhancements:
-    - Uses :func:`augment_with_s_nodes` from admg_ops for domain S-node augmentation
-    - Fixed :class:`SNode` instantiation (was missing required fields)
-    - Formal c-component factorisation via :func:`_mz_factorize_by_c_component`
-      (restricted to ancestral subgraph per Bareinboim & Pearl 2014 Theorem 2)
-    - ProofStep emission for MZ_FACTORIZE and S_DOMAIN_SELECT
-
-    Parameters
-    ----------
-    treatment:      X — intervention variables
-    outcome:        Y — outcome variables
-    source_domains: list of SourceDomain descriptors
-    graph:          target-domain causal graph G
-    dataset_ref:    tag for DistributionRef leaves
+    Returns:
+        The response law and its selected sources, or a formula-free limitation
+        or nonidentification result.
     """
     graph = _validate_static_id_graph(graph)
     source_domains = _normalize_source_domains(source_domains)
+    issue = _native_query_admission_issue(
+        treatment=treatment,
+        outcome=outcome,
+        conditions=frozenset(),
+        graph_nodes=frozenset(graph.nodes),
+    )
+    if issue is not None:
+        reason, gate = issue
+        return _native_query_refusal_result(caller="mz_id_algorithm", reason=reason, gate=gate)
     _trace: list[str] = [
         f"mz_id_algorithm(X={sorted(treatment)}, Y={sorted(outcome)}, "
         f"domains={sorted(d.domain_id for d in source_domains)})"
@@ -533,91 +660,28 @@ def mz_id_algorithm(
         )
 
     # Prune source domains that cannot contribute to identifying outcome
-    pruned = _prune_source_domains(outcome, graph, source_domains)
+    pruned = _prune_source_domains(outcome, graph, source_domains, treatment=treatment)
     if len(pruned) < len(source_domains):
-        _trace.append(f"mz_id: pruned {len(source_domains) - len(pruned)} irrelevant domain(s)")
-        source_domains = pruned
+        excluded_sources = len(source_domains) - len(pruned)
+        _trace.append(f"mz_id: omitted {excluded_sources} duplicate or irrelevant source entries")
+    source_domains = pruned
 
     identified_results: list[tuple[int, IdentificationResult]] = []  # (domain_idx, result)
-    last_result: IdentificationResult | None = None
+    failure_results: list[tuple[int, IdentificationResult]] = []
 
     for domain_idx, domain in enumerate(source_domains):
-        has_s = bool(domain.s_nodes)
-        has_z = bool(domain.z_interventions)
+        result = _identify_mz_source(
+            treatment=treatment,
+            outcome=outcome,
+            graph=graph,
+            source=domain,
+            dataset_ref=_effective_source_dataset_ref(dataset_ref, domain),
+        )
 
-        if has_s and has_z:
-            # Domain has both S-nodes and Z-interventions: use z_id on S-augmented graph
-            augmented = augment_with_s_nodes(graph, domain.s_nodes)
-            result = z_id_algorithm(
-                treatment=treatment,
-                outcome=outcome,
-                z_interventions=domain.z_interventions,
-                graph=augmented,
-                dataset_ref=dataset_ref or domain.dataset_ref,
-            )
-        elif has_s:
-            # Domain has only S-nodes: use tr_algorithm with a minimal SelectionDiagram
-            try:
-                from polisyos.ir.analytics.context import ContextProfile
-                from polisyos.ir.analytics.transportability import (
-                    SelectionDiagram,
-                    SNode,
-                )
-
-                s_node_list = [
-                    SNode(
-                        target_variable=sv,
-                        context_dimension="programmatic",
-                        source_value=0.0,
-                        target_value=1.0,
-                        delta=1.0,
-                        severity="medium",
-                    )
-                    for sv in sorted(domain.s_nodes)
-                ]
-                ctx = ContextProfile()
-                sd_obj = SelectionDiagram(
-                    base_graph=graph,
-                    s_nodes=s_node_list,
-                    source_context=ctx,
-                    target_context=ctx,
-                )
-                result = tr_algorithm(
-                    treatment=treatment,
-                    outcome=outcome,
-                    selection_diagram=sd_obj,
-                    dataset_ref=dataset_ref or domain.dataset_ref,
-                )
-            except Exception:
-                result = id_with_oracle_fallback(
-                    treatment=treatment,
-                    outcome=outcome,
-                    graph=graph,
-                    oracle="none",
-                    dataset_ref=dataset_ref or domain.dataset_ref,
-                )
-        elif has_z:
-            # Domain has only Z-interventions
-            result = z_id_algorithm(
-                treatment=treatment,
-                outcome=outcome,
-                z_interventions=domain.z_interventions,
-                graph=graph,
-                dataset_ref=dataset_ref or domain.dataset_ref,
-            )
-        else:
-            # No special information — standard ID
-            result = id_with_oracle_fallback(
-                treatment=treatment,
-                outcome=outcome,
-                graph=graph,
-                oracle="none",
-                dataset_ref=dataset_ref or domain.dataset_ref,
-            )
-
-        last_result = result
         if result.status is IdentificationStatus.IDENTIFIED:
             identified_results.append((domain_idx, result))
+        else:
+            failure_results.append((domain_idx, result))
 
     # Prefer the domain with more Z interventions. Equal-ranked domains can
     # carry different source laws, so caller order cannot choose which formula
@@ -634,12 +698,20 @@ def mz_id_algorithm(
         ]
         signatures = {_identified_estimand_signature(result) for _, result in best_candidates}
         candidate_records = sorted(
-            (
-                source_domains[domain_idx].domain_id,
-                source_domains[domain_idx].dataset_ref or "",
-                _identified_estimand_signature(result),
-            )
-            for domain_idx, result in best_candidates
+            [
+                (
+                    source_domains[domain_idx].domain_id,
+                    _effective_source_dataset_ref(dataset_ref, source_domains[domain_idx]),
+                    _identified_estimand_signature(result),
+                )
+                for domain_idx, result in best_candidates
+            ],
+            key=lambda record: (
+                record[0],
+                record[1] is not None,
+                record[1] or "",
+                record[2],
+            ),
         )
         candidate_domain_ids = sorted(record[0] for record in candidate_records)
         if len(signatures) > 1:
@@ -660,7 +732,7 @@ def mz_id_algorithm(
                 trace=trace,
                 required_distributions=[],
                 algorithm_version="mz_id_v1",
-                query_str="",
+                query_str=_query_text(treatment, outcome),
                 metadata={
                     "limitation_reason": reason,
                     "candidate_domain_ids": candidate_domain_ids,
@@ -669,21 +741,15 @@ def mz_id_algorithm(
                 },
             )
 
-        def _source_tie_key(pair: tuple[int, IdentificationResult]) -> tuple[Any, ...]:
-            domain_idx, _ = pair
-            domain = source_domains[domain_idx]
-            return (
-                domain.domain_id,
-                domain.dataset_ref or "",
-                tuple(sorted(domain.s_nodes)),
-                tuple(sorted(domain.z_interventions)),
-            )
-
-        selected_idx, selected = min(best_candidates, key=_source_tie_key)
+        selected_idx, selected = min(
+            best_candidates,
+            key=lambda pair: _source_domain_tie_key(source_domains[pair[0]]),
+        )
         selected_domain = source_domains[selected_idx]
         selected_metadata = dict(selected.metadata)
         selected_metadata["mz_source_domain_selection"] = {
             "selected_domain_id": selected_domain.domain_id,
+            "dataset_ref": _effective_source_dataset_ref(dataset_ref, selected_domain),
             "candidate_domain_ids": candidate_domain_ids,
             "z_interventions": sorted(selected_domain.z_interventions),
             "estimand_sha256": _identified_estimand_signature(selected),
@@ -698,7 +764,7 @@ def mz_id_algorithm(
             metadata=selected_metadata,
         )
 
-    # Formal cross-domain factorisation (Bareinboim & Pearl 2014, Theorem 2)
+    # Independently identified disconnected components can supply a joint law.
     if len(source_domains) > 1:
         factorize_steps: list[ProofStep] = []
         fact_result = _mz_factorize_by_c_component(
@@ -713,9 +779,85 @@ def mz_id_algorithm(
         if fact_result is not None:
             return fact_result
 
-    # Nothing worked — return the last result (ORACLE_NEEDED or HEDGE_FOUND)
-    if last_result is not None:
-        return last_result
+    # Do not let input order select one source's terminal failure when the
+    # candidate domains establish different failure outcomes.
+    if failure_results:
+        failure_records = [
+            {
+                "domain_id": source_domains[domain_idx].domain_id,
+                "dataset_ref": _effective_source_dataset_ref(
+                    dataset_ref, source_domains[domain_idx]
+                ),
+                "status": result.status.value,
+                "outcome_sha256": _identification_failure_signature(result),
+                "evidence": {
+                    "limitation_reason": result.metadata.get("limitation_reason"),
+                    "hedge": (
+                        None
+                        if result.hedge_certificate is None
+                        else {
+                            "c_component_witness": sorted(
+                                result.hedge_certificate.c_component_witness
+                            ),
+                            "hedge_root": sorted(result.hedge_certificate.hedge_root),
+                            "minimal_required_s_nodes": sorted(
+                                result.hedge_certificate.minimal_required_s_nodes
+                            ),
+                        }
+                    ),
+                    "proof_steps": [step.rule_name for step in result.proof_steps],
+                    "trace_tail": result.trace[-5:],
+                },
+            }
+            for domain_idx, result in failure_results
+        ]
+        failure_records.sort(
+            key=lambda record: (
+                record["domain_id"],
+                record["dataset_ref"] is not None,
+                record["dataset_ref"] or "",
+                record["status"],
+                record["outcome_sha256"],
+            )
+        )
+        failure_signatures = {record["outcome_sha256"] for record in failure_records}
+        if len(failure_signatures) > 1:
+            reason = "mz_source_domain_failures_disagree"
+            return IdentificationResult(
+                status=IdentificationStatus.ORACLE_NEEDED,
+                estimand_ast=None,
+                hedge_certificate=None,
+                trace=[
+                    *_trace,
+                    "mz_id: source domains returned different terminal outcomes; "
+                    "refusing to select a failure by source order",
+                    *(
+                        "mz_id: candidate domain="
+                        f"{record['domain_id']}; dataset_ref={record['dataset_ref']!r}; "
+                        f"status={record['status']}; outcome_sha256={record['outcome_sha256']}"
+                        for record in failure_records
+                    ),
+                ],
+                required_distributions=[],
+                algorithm_version="mz_id_v1",
+                query_str=_query_text(treatment, outcome),
+                metadata={
+                    "limitation_reason": reason,
+                    "candidate_domain_ids": sorted(
+                        record["domain_id"] for record in failure_records
+                    ),
+                    "candidate_failure_statuses": sorted(
+                        {record["status"] for record in failure_records}
+                    ),
+                    "candidate_failure_signatures": sorted(failure_signatures),
+                    "candidate_failure_records": failure_records,
+                },
+            )
+        _, selected_failure = min(
+            failure_results,
+            key=lambda pair: _source_domain_tie_key(source_domains[pair[0]]),
+        )
+        return dataclasses.replace(selected_failure, trace=[*_trace, *selected_failure.trace])
     return id_with_oracle_fallback(
         treatment=treatment,
         outcome=outcome,
@@ -737,6 +879,66 @@ def _identified_estimand_signature(result: IdentificationResult) -> str:
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
+
+
+def _identification_failure_signature(result: IdentificationResult) -> str:
+    """Fingerprint terminal failure evidence so competing sources are not ordered."""
+    hedge = result.hedge_certificate
+    hedge_payload: dict[str, Any] | None = None
+    if hedge is not None:
+        required_data = hedge.required_data
+        hedge_payload = {
+            "treatment": sorted(hedge.treatment),
+            "outcome": sorted(hedge.outcome),
+            "hedge_forest": sorted(hedge.hedge_forest),
+            "hedge_root": sorted(hedge.hedge_root),
+            "c_component_witness": sorted(hedge.c_component_witness),
+            "description": hedge.description,
+            "minimal_required_s_nodes": sorted(hedge.minimal_required_s_nodes),
+            "required_data": (
+                None
+                if required_data is None
+                else {
+                    "missing_distributions": [
+                        value.model_dump(mode="json")
+                        if hasattr(value, "model_dump")
+                        else repr(value)
+                        for value in required_data.missing_distributions
+                    ],
+                    "suggested_experiment": required_data.suggested_experiment,
+                    "alternative_identification": required_data.alternative_identification,
+                }
+            ),
+        }
+    payload = {
+        "status": result.status.value,
+        "query_str": result.query_str,
+        "metadata": result.metadata,
+        "hedge_certificate": hedge_payload,
+        "proof_steps": [
+            {
+                "rule_name": step.rule_name,
+                "antecedent_vars": step.antecedent_vars,
+                "consequent_vars": step.consequent_vars,
+                "applied_to_graph_state": step.applied_to_graph_state,
+                "depth": step.depth,
+                "graph_state_before": step.graph_state_before,
+            }
+            for step in result.proof_steps
+        ],
+        "required_distributions": [
+            ref.model_dump(mode="json") for ref in result.required_distributions
+        ],
+        "trace": result.trace,
+    }
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=True,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 # ===========================================================================

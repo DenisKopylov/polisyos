@@ -153,17 +153,18 @@ def test_phase_d4_runtime_helper_persists_rotating_and_stress_artifacts(
             equilibrium_count=2,
         ),
     )
+    selected_equilibrium = {"leader": "A", "follower": "X"}
     equilibrium_set_ref = persist_equilibrium_set_summary(
         _ensure_ir_artifact_store(ctx.store),
         EquilibriumSetSummary(
-            equilibrium_profiles=(),
-            equilibrium_count=0,
+            equilibrium_profiles=(selected_equilibrium, {"leader": "A", "follower": "Y"}),
+            equilibrium_count=2,
         ),
     )
     selected_equilibrium_ref = persist_equilibrium_selection_summary(
         _ensure_ir_artifact_store(ctx.store),
         EquilibriumSelectionSummary(
-            selected_equilibrium={"leader": "A", "follower": "X"},
+            selected_equilibrium=selected_equilibrium,
             equilibrium_selection_dependence="follower_best_response_tie_breaking",
         ),
     )
@@ -382,6 +383,7 @@ def test_phase_d4_runtime_helper_persists_rotating_and_stress_artifacts(
         for report in stress_reports
     ]
     assert all(basis.complete and len(basis.outcomes) == basis.expected_count for basis in bases)
+    assert all(row.status == "passed" for basis in bases for row in basis.outcomes)
     assert all(basis.schema_version == "2.0" for basis in bases)
     assert all(basis.phase_d4_replay_source_ref is not None for basis in bases)
     for report, basis in zip(stress_reports, bases, strict=True):

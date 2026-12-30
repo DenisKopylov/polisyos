@@ -88,6 +88,20 @@ export function useClerkNlRun() {
     activity?.subscription?.close();
   }, []);
 
+  const stopTracking = useCallback(() => {
+    const store = useChatStore.getState();
+    if (
+      !store.streamInterruption ||
+      !store.currentRunId ||
+      activityRef.current?.conversationGeneration !==
+        store.conversationGeneration
+    ) {
+      return;
+    }
+    closeCurrentActivity();
+    store.setStreaming(false);
+  }, [closeCurrentActivity]);
+
   useLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -112,9 +126,10 @@ export function useClerkNlRun() {
       domainHint?: string,
       framingSelection?: FramingSelectionPointer,
     ): Promise<boolean> => {
-      if (!mountedRef.current) return false;
+      const store = useChatStore.getState();
+      if (!mountedRef.current || store.isStreaming) return false;
       if (!selectedProfile) {
-        useChatStore.getState().addSystemMessage({
+        store.addSystemMessage({
           id: `sys_profile_required_${Date.now()}`,
           content: t("clerk.modelProfileRequired"),
           timestamp: Date.now(),
@@ -122,7 +137,6 @@ export function useClerkNlRun() {
         return false;
       }
       closeCurrentActivity();
-      const store = useChatStore.getState();
       const activity: RunActivity = {
         conversationGeneration: store.conversationGeneration,
         subscription: null,
@@ -133,6 +147,7 @@ export function useClerkNlRun() {
         useChatStore.getState().conversationGeneration ===
           activity.conversationGeneration;
 
+      store.setStreaming(true);
       const userMsgId = store.addUserMessage(question, framingSelection);
       const systemMsgId = `sys_${userMsgId}`;
       store.addSystemMessage({
@@ -140,8 +155,6 @@ export function useClerkNlRun() {
         content: "",
         timestamp: Date.now(),
       });
-      store.setCurrentRunId(null);
-      store.setStreaming(true);
 
       try {
         const defaults = buildClerkFormDefaults(selectedProfile.profile_id);
@@ -177,6 +190,9 @@ export function useClerkNlRun() {
         }
 
         const runId = result.run_id;
+        const isCurrentRun = () =>
+          isCurrentActivity() && useChatStore.getState().currentRunId === runId;
+        let lastSnapshotAt = Number.NEGATIVE_INFINITY;
         store.setCurrentRunId(runId);
         store.updateSystemMessage(systemMsgId, {
           runId,
@@ -188,44 +204,57 @@ export function useClerkNlRun() {
           { channel: "runs.byId", runId },
           {
             onMessage: (event) => {
-              if (!isCurrentActivity()) return;
+              if (!isCurrentRun()) return;
               try {
                 const payload = JSON.parse(event.data) as {
-                  status?: string;
-                  finished_at?: string;
-                };
-                const messageUpdate: {
-                  runFinishedAt?: string;
-                  runStatus?: string;
-                } = {};
-                if (typeof payload.status === "string") {
-                  messageUpdate.runStatus = payload.status;
+                  run_id?: unknown;
+                  cursor?: unknown;
+                  status?: unknown;
+                  finished_at?: string | null;
+                } | null;
+                if (
+                  payload?.run_id !== runId ||
+                  typeof payload.cursor !== "string" ||
+                  typeof payload.status !== "string" ||
+                  !payload.status.trim()
+                ) {
+                  return;
                 }
-                const runIsFinished = hasProducerFinishedAt(
-                  payload.finished_at,
-                );
-                if (runIsFinished) {
-                  messageUpdate.runFinishedAt = payload.finished_at;
+                const observedAt = Date.parse(payload.cursor);
+                if (
+                  !Number.isFinite(observedAt) ||
+                  observedAt < lastSnapshotAt
+                ) {
+                  return;
                 }
-                if (Object.keys(messageUpdate).length > 0) {
-                  store.updateSystemMessage(systemMsgId, messageUpdate);
-                }
-
-                if (runIsFinished) {
+                lastSnapshotAt = observedAt;
+                const runStatus = payload.status;
+                if (hasProducerFinishedAt(payload.finished_at)) {
+                  store.updateSystemMessage(systemMsgId, {
+                    runStatus,
+                    runFinishedAt: payload.finished_at,
+                  });
                   closeCurrentActivity();
                   store.setStreaming(false);
-                  store.setCurrentRunId(null);
+                } else {
+                  store.updateSystemMessage(systemMsgId, { runStatus });
+                  if (useChatStore.getState().streamInterruption) {
+                    store.setStreamInterruption(null);
+                  }
                 }
               } catch {
                 // ignore parse errors
               }
             },
             onError: () => {
-              if (isCurrentActivity()) store.setStreaming(false);
+              if (isCurrentRun()) store.setStreamInterruption("disconnected");
             },
             onOpen: () => {
-              if (isCurrentActivity() && !useChatStore.getState().isStreaming) {
-                store.setStreaming(true);
+              if (
+                isCurrentRun() &&
+                useChatStore.getState().streamInterruption === "disconnected"
+              ) {
+                store.setStreamInterruption("awaiting_snapshot");
               }
             },
           },
@@ -238,6 +267,10 @@ export function useClerkNlRun() {
         return true;
       } catch (err) {
         if (!isCurrentActivity()) return false;
+        if (useChatStore.getState().currentRunId !== null) {
+          store.setStreamInterruption("disconnected");
+          return true;
+        }
         closeCurrentActivity();
         store.updateSystemMessage(systemMsgId, {
           content:
@@ -260,6 +293,7 @@ export function useClerkNlRun() {
 
   return {
     submit,
+    stopTracking,
     isLoading: isStreaming,
     recovery: launchMutation.recovery,
     profiles,

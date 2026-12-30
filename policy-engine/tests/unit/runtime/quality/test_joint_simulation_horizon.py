@@ -642,6 +642,7 @@ def _program_graph_plan(
     *,
     store: FileSystemCAS | None = None,
     rates_by_atom: tuple[float, float] = (0.10, 0.10),
+    income_ceiling: int | None = None,
 ) -> EnginePlan:
     import jax.numpy as jnp
 
@@ -654,8 +655,35 @@ def _program_graph_plan(
             schema=SchemaInfo(name="test.lowered_fixture", version="1.0"),
         ),
     )
+    constraints = []
+    checks = []
+    edges = []
+    if income_ceiling is not None:
+        from polisyos.core.contracts.foundry import LoweredConstraint, ProgramEdge
+
+        constraints.append(
+            LoweredConstraint(
+                constraint_id="income_limit",
+                slot_id="agents.income",
+                severity="hard",
+                aggregation="mean",
+                operator="<=",
+                expected=income_ceiling,
+            )
+        )
+        checks.append(
+            ProgramNode(
+                node_id="check_income",
+                node_kind="op",
+                op=ProgramOp(
+                    op_kind="check_constraints", params={"constraint_ids": ["income_limit"]}
+                ),
+                inputs=["agents.income"],
+            )
+        )
+        edges.append(ProgramEdge(src="apply_subsidy", dst="check_income"))
     lowered_ref = store.put_json(
-        LoweredIR(ir_ref=ir_ref),
+        LoweredIR(ir_ref=ir_ref, constraints=constraints),
         PutOptions(
             kind="foundry.lowered_ir",
             media_type="application/json",
@@ -697,9 +725,10 @@ def _program_graph_plan(
                     op=ProgramOp(op_kind="apply_mechanism"),
                     inputs=["agents.income"],
                     outputs=["agents.income", "government.balance"],
-                )
+                ),
+                *checks,
             ],
-            edges=[],
+            edges=edges,
         ),
         PutOptions(
             kind="foundry.program_graph",
@@ -710,7 +739,7 @@ def _program_graph_plan(
     exec_plan_ref = store.put_json(
         ExecPlan(
             program_ref=ProgramGraphRef(artifact_id=program_ref.artifact_id),
-            order=["apply_subsidy"],
+            order=["apply_subsidy", *(check.node_id for check in checks)],
         ),
         PutOptions(
             kind="foundry.exec_plan",
@@ -2820,8 +2849,9 @@ def test_generic_graph_roles_use_resolved_values_instead_of_source_selectors() -
     )
 
 
+@pytest.mark.parametrize("archived_scalar", [False, True], ids=["current", "archived-scalar"])
 def test_semantic_program_graph_horizon_executes_and_reopens_every_selected_step(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, archived_scalar: bool
 ) -> None:
     """A native activated opening state reaches the late compiled mechanism."""
     from polisyos.core.artifacts import ensure_ir_artifact_store
@@ -2918,6 +2948,11 @@ def test_semantic_program_graph_horizon_executes_and_reopens_every_selected_step
             selector_field_registry=registry.selector_field_registry,
             constraint_registry=registry.constraint_registry,
             variable_map={"opening_stock": "government_balance"},
+            outcome_aggregations=(
+                {"opening_stock": horizon_owner.OutcomeAggregation(method="mean", unit="usd")}
+                if archived_scalar
+                else {}
+            ),
         )
         request = initial.model_copy(
             update={
@@ -2936,6 +2971,90 @@ def test_semantic_program_graph_horizon_executes_and_reopens_every_selected_step
             selected = preflight_program_graph_inputs(store, **vars(invocation))
             assert selected.obligation_set_ref == obligation_ref
             return selected
+
+        if archived_scalar:
+            from polisyos.runtime.quality.generation_cycle import (
+                _joint_simulation_port_outcome,
+            )
+
+            project = horizon_owner._selected_outcome_value
+
+            def project_before_scalar_guard(
+                value: object,
+                *,
+                outcome: str,
+                engine_kind: horizon_owner.EngineKind,
+                aggregation: horizon_owner.OutcomeAggregation | None = None,
+                aggregation_basis: dict[str, Any] | None = None,
+            ) -> float:
+                # The old writer passed finite scalars through without applying aggregation.
+                if aggregation is not None and np.asarray(value).ndim == 0:
+                    aggregation = None
+                return project(
+                    value,
+                    outcome=outcome,
+                    engine_kind=engine_kind,
+                    aggregation=aggregation,
+                    aggregation_basis=aggregation_basis,
+                )
+
+            controller = JointSimulationHorizonController()
+            with monkeypatch.context() as old:
+                old.setattr(horizon_owner, "_selected_outcome_value", project_before_scalar_guard)
+                result = controller.run(request, _program_graph_input_preflight=preflight)
+                persisted = persist_joint_simulation_result(result, store=store)
+            point = result.trajectories[0].points[-1]
+            assert point.outcomes == {"opening_stock": 920.3125}
+            assert "outcome_aggregation_basis" not in point.engine_state
+            fresh = FileSystemCAS(case.store_root)
+            read_args = {
+                "store": fresh,
+                "expected_request": request,
+                "expected_receipt_payload_hash": result.receipt.payload_hash,
+            }
+            diagnostic = controller.diagnose_archived_scalar_aggregation(persisted, **read_args)
+            assert diagnostic.result_ref == persisted
+            assert diagnostic.receipt_payload_hash == result.receipt.payload_hash
+            assert diagnostic.scalar_outcomes == ("opening_stock",)
+            assert diagnostic.limitation == "program_graph_outcome_aggregation_not_established"
+            assert diagnostic.authoritative_for == ()
+            with pytest.raises(GenerationCycleError, match="receipt_payload_hash_binding_mismatch"):
+                controller.diagnose_archived_scalar_aggregation(
+                    persisted, **{**read_args, "expected_receipt_payload_hash": _ref("0")}
+                )
+
+            manifest = store.get_manifest(persisted)
+            without_one_step = store.put_bytes(
+                store.get_bytes(persisted),
+                PutOptions(
+                    kind=manifest.kind,
+                    media_type=manifest.media_type,
+                    schema=manifest.artifact_schema,
+                    canon=manifest.canon,
+                    inputs=manifest.inputs[:-1],
+                ),
+                return_selected_profile=True,
+            )
+            assert without_one_step.artifact_id == persisted.artifact_id
+            with pytest.raises(
+                GenerationCycleError, match="semantic_program_graph_result_sources_invalid"
+            ):
+                controller.diagnose_archived_scalar_aggregation(without_one_step, **read_args)
+            with pytest.raises(
+                GenerationCycleError, match="semantic_program_graph_result_sources_invalid"
+            ) as current:
+                load_joint_simulation_result(persisted, **read_args)
+            assert isinstance(current.value.__cause__, JointSimulationControllerError)
+            assert current.value.__cause__.code == diagnostic.limitation
+            status, blockers = _joint_simulation_port_outcome(result, request=request)
+            assert status == "simulation_blocked"
+            assert "selected_plan_execution_binding_missing" in blockers
+
+            fresh_result = controller.run(request, _program_graph_input_preflight=preflight)
+            assert not fresh_result.trajectories
+            (work,) = fresh_result.physical_work_observations
+            assert work.error_code == diagnostic.limitation
+            return
 
         from polisyos.runtime.quality import n5_candidate_content as content_owner
 
@@ -3526,12 +3645,31 @@ def test_actual_graph_replicates_use_disjoint_step_streams(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Distinct coordinates get distinct N5 streams across all physically executed roles."""
+    import jax.numpy as jnp
+
     from polisyos.runtime.quality import joint_simulation_horizon as owner
     from polisyos.runtime.quality.n5_replay_execution import n5_replay_seed_schedule_hash
 
+    plan = _program_graph_plan(tmp_path, rates_by_atom=(0.0, 0.0))
+    base_state = plan.program_base_state
+    assert isinstance(base_state, GlobalState)
+    plan = plan.model_copy(
+        update={
+            "program_base_state": base_state.replace(
+                agents=base_state.agents.replace(income=jnp.asarray([0.0, 10.0], dtype=jnp.float32))
+            ),
+            "outcome_aggregations": {
+                "mean_income": owner.OutcomeAggregation(
+                    method="weighted_mean",
+                    unit="usd",
+                    weights=(1.0, 0.0),
+                )
+            },
+        }
+    )
     request = _request().model_copy(
         update={
-            "engine_plan": (_program_graph_plan(tmp_path),),
+            "engine_plan": (plan,),
             "selected_outcomes": ("mean_income",),
             "baseline_state": {"mean_income": 0.0},
             "seed": 7,
@@ -3553,6 +3691,20 @@ def test_actual_graph_replicates_use_disjoint_step_streams(
     assert len(executed) > len(set(executed))
     assert result.diagnostics["replication_seeds"] == [7, 11]
     assert result.diagnostics["replication_seed_schedule"] == "disjoint_step_ranges.v2"
+    for trajectory in result.trajectories:
+        point = trajectory.points[-1]
+        assert point.outcomes["mean_income"] == pytest.approx(0.0)
+        aggregation = point.engine_state["outcome_aggregation_basis"]["mean_income"]
+        assert aggregation["method"] == "weighted_mean"
+        assert aggregation["element_count"] == 2
+        assert aggregation["effective_weight_sum"] == pytest.approx(1.0)
+        assert point.replication_sampling is not None
+        assert [
+            sample.outcomes["mean_income"] for sample in point.replication_sampling.samples
+        ] == [
+            pytest.approx(0.0),
+            pytest.approx(0.0),
+        ]
     verify_simulation_receipt(result.receipt, result.content_bound_payload())
     later = request.model_copy(update={"horizon": HorizonSpec(start=2, end=8, step=3)})
     assert owner._replication_seeds(later) == (7, 14)
@@ -3622,6 +3774,39 @@ def test_ineligible_graph_does_not_change_selected_ncm_streams() -> None:
         7,
         8,
     ]
+
+
+def test_program_graph_horizon_honors_hard_constraints_before_applying_delta(
+    tmp_path: Path,
+) -> None:
+    def simulation(ceiling: int) -> JointSimulationRequest:
+        return _request().model_copy(
+            update={
+                "engine_plan": (_program_graph_plan(tmp_path, income_ceiling=ceiling),),
+                "selected_outcomes": ("mean_income",),
+                "baseline_state": {"mean_income": 0.0},
+            }
+        )
+
+    controller = JointSimulationHorizonController()
+    valid = controller.run(simulation(3000))
+    joint = valid.trajectory_for("joint", ("income_subsidy", "balance_grant"))
+    assert joint.points[0].outcomes["mean_income"] == pytest.approx(1650.0)
+    failed = controller.run(simulation(1400))
+    assert failed.trajectories == ()
+    assert failed.diagnostics["engine_run_claimed"] is False
+    assert failed.diagnostics["physical_work_interruption"] == "n5_physical_work_failed"
+    (work,) = failed.physical_work_observations
+    assert work.status == "failed"
+    assert work.error_code == "program_graph_hard_constraint_violation"
+    assert work.error_context is not None
+    assert work.error_context["step"] == "0"
+    report = json.loads(
+        FileSystemCAS(tmp_path / "cas").get_bytes(work.error_context["constraint_report_ref"])
+    )
+    assert report["hard_fail"] is True
+    assert report["total_constraints"] == 1
+    assert report["violations"][0]["constraint_id"] == "income_limit"
 
 
 def test_program_graph_plan_loops_real_shared_state_executor(tmp_path: Path) -> None:
@@ -3718,6 +3903,52 @@ def test_program_graph_horizon_keeps_group_detail_beside_population_aggregate(
     assert sum(group_b) < 3.0
     with pytest.raises(IndexError):
         _state_path_value(base_state, "agents.income.8")
+
+
+def test_program_graph_population_aggregation_requires_population_input() -> None:
+    """A declared population projection must read and aggregate the population vector."""
+    from polisyos.runtime.quality.joint_simulation_horizon import (
+        OutcomeAggregation,
+        _program_graph_outcomes,
+    )
+
+    plan = EnginePlan(
+        engine_kind="program_graph",
+        objective_ref="objective://population-income",
+        variable_map={"population_income": "income"},
+        outcome_aggregations={
+            "population_income": OutcomeAggregation(
+                method="weighted_mean",
+                unit="usd",
+                weights=(1.0, 0.0),
+            )
+        },
+    )
+    aggregation_basis: dict[str, Any] = {}
+
+    assert _program_graph_outcomes(
+        {"income": np.asarray([0.0, 10.0])},
+        ("population_income",),
+        plan,
+        aggregation_basis,
+    ) == {"population_income": 0.0}
+    assert aggregation_basis["population_income"]["method"] == "weighted_mean"
+    assert aggregation_basis["population_income"]["element_count"] == 2
+    assert aggregation_basis["population_income"]["effective_weight_sum"] == pytest.approx(1.0)
+
+    with pytest.raises(
+        JointSimulationControllerError,
+        match="program_graph_outcome_aggregation_not_established",
+    ):
+        _program_graph_outcomes({"income": 10.0}, ("population_income",), plan)
+
+    scalar_plan = plan.model_copy(update={"outcome_aggregations": {}})
+    assert _program_graph_outcomes({"income": 10.0}, ("population_income",), scalar_plan) == {
+        "population_income": 10.0
+    }
+
+    with pytest.raises(JointSimulationControllerError, match="program_graph_outcome_missing"):
+        _program_graph_outcomes({}, ("population_income",), plan)
 
 
 def test_unpaired_program_graph_horizon_preserves_noncommuting_action_order(
@@ -3888,9 +4119,11 @@ def test_unpaired_program_graph_accepts_disjoint_scheduled_parameter_values(
         close()
 
 
+@pytest.mark.parametrize("constraint_mode", ["none", "unscheduled", "hard_failure"])
 def test_program_graph_horizon_preserves_one_complete_method_capture(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    constraint_mode: str,
 ) -> None:
     from pydantic import ValidationError
 
@@ -3905,6 +4138,7 @@ def test_program_graph_horizon_preserves_one_complete_method_capture(
     )
     from polisyos.core.artifacts.manifest import input_ref_from_artifact_ref
     from polisyos.core.contracts.foundry import (
+        LoweredConstraint,
         MethodExecutionBundle,
         MethodExecutionBundleRef,
         MethodMetricBinding,
@@ -4005,8 +4239,32 @@ def test_program_graph_horizon_preserves_one_complete_method_capture(
         schema_name="test.horizon_units",
         version="1.0",
     )
+    constraints = []
+    checks = []
+    if constraint_mode != "none":
+        constraints.append(
+            LoweredConstraint(
+                constraint_id="income_limit",
+                slot_id="agents.income",
+                severity="hard",
+                aggregation="mean",
+                operator="<=",
+                expected=14,
+            )
+        )
+    if constraint_mode == "hard_failure":
+        checks.append(
+            ProgramNode(
+                node_id="check_income",
+                node_kind="op",
+                op=ProgramOp(
+                    op_kind="check_constraints", params={"constraint_ids": ["income_limit"]}
+                ),
+                inputs=["agents.income"],
+            )
+        )
     lowered_ref = store.put_json(
-        LoweredIR(ir_ref=policy_ref, mechanisms=[], constraints=[]),
+        LoweredIR(ir_ref=policy_ref, mechanisms=[], constraints=constraints),
         PutOptions(
             kind="foundry.lowered_ir",
             media_type="application/json",
@@ -4029,7 +4287,8 @@ def test_program_graph_horizon_preserves_one_complete_method_capture(
                     node_kind="method",
                     method_fqn=signature.fqn,
                     method_version=signature.version,
-                )
+                ),
+                *checks,
             ],
             edges=[],
             entrypoints=["capture_method"],
@@ -4100,7 +4359,9 @@ def test_program_graph_horizon_preserves_one_complete_method_capture(
         binding_set_ref.model_dump(mode="python")
     )
     exec_plan_ref = store.put_json(
-        ExecPlan(program_ref=typed_graph_ref, order=["capture_method"]),
+        ExecPlan(
+            program_ref=typed_graph_ref, order=["capture_method", *(row.node_id for row in checks)]
+        ),
         PutOptions(
             kind="foundry.exec_plan",
             media_type="application/json",
@@ -4166,6 +4427,35 @@ def test_program_graph_horizon_preserves_one_complete_method_capture(
 
     try:
         result = JointSimulationHorizonController().run(request)
+        if constraint_mode != "none":
+            assert result.trajectories == ()
+            assert result.diagnostics["engine_run_claimed"] is False
+            assert "method_metric_horizon_failure_capture" not in result.diagnostics
+            (work,) = result.physical_work_observations
+            assert work.status == "failed"
+            if constraint_mode == "unscheduled":
+                assert work.error_code == "program_graph_constraint_schedule_not_established"
+                assert work.error_context is None
+                return
+            assert work.error_code == "program_graph_hard_constraint_violation"
+            assert work.error_context is not None
+            report = json.loads(store.get_bytes(work.error_context["constraint_report_ref"]))
+            assert report["hard_fail"] is True
+            completed = validate_core_model_json_artifact(
+                MethodExecutionBundle,
+                store,
+                MethodExecutionBundleRef(
+                    artifact_id=work.error_context["method_execution_bundle_ref"],
+                    manifest_profile_sha256=work.error_context[
+                        "method_execution_bundle_manifest_profile_sha256"
+                    ],
+                ),
+            )
+            assert [(row.node_id, row.status) for row in completed.occurrences] == [
+                ("capture_method", "succeeded"),
+                ("check_income", "succeeded"),
+            ]
+            return
         joint = result.trajectory_for("joint", ("income_subsidy", "balance_grant"))
         rows = [point.engine_state["method_execution"] for point in joint.points]
         assert [row["status"] for row in rows] == ["captured", "captured"]

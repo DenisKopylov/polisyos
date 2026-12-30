@@ -2289,6 +2289,24 @@ describe("ArtifactInspectorPage", () => {
 
   async function renderModelComparison(mode: string) {
     const kind = "scientist.llm_model_adjudication";
+    const actionDisagreementMode = [
+      "contested",
+      "different-actions",
+      "different-actions-missing-action",
+      "different-actions-reversed",
+      "different-actions-tampered",
+      "different-actions-normalized",
+      "top-contested",
+      "top-fail-contested",
+      "invalid-action",
+      "mistyped-action",
+      "unicode-casefold",
+      "python-whitespace",
+    ].includes(mode);
+    const normalizedActionMode = mode === "different-actions-normalized";
+    const unicodeCasefoldMode = mode === "unicode-casefold";
+    const pythonWhitespaceMode = mode === "python-whitespace";
+    const accentTamperedMode = mode === "accent-tampered";
     const base = DEFAULT_MANIFEST_QUERY_RESULT.data.artifact;
     const manifest = {
       ...base,
@@ -2355,13 +2373,14 @@ describe("ArtifactInspectorPage", () => {
     const partialMode = ["partial", "top-partial", "top-fail-partial"].includes(
       mode,
     );
-    const contestedMode = [
-      "contested",
-      "different-actions",
-      "invented-disagreement",
-      "top-contested",
-      "top-fail-contested",
-    ].includes(mode);
+    const contestedMode =
+      actionDisagreementMode ||
+      [
+        "contested",
+        "invented-disagreement",
+        "top-contested",
+        "top-fail-contested",
+      ].includes(mode);
     const topStatus = failMode
       ? "fail"
       : unresolvedMode
@@ -2444,71 +2463,114 @@ describe("ArtifactInspectorPage", () => {
               selected_evaluator_outcome: selectedOutcome,
               selected_variant_id: "variant-0",
             },
-      disagreements: [
-        "different-actions",
-        "invented-disagreement",
-        "contested",
-        "top-contested",
-        "top-fail-contested",
-      ].includes(mode)
-        ? [{ code: "multi_model_policy_disagreement" }]
-        : [],
-      variant_claims: profiles.map((row, i) => ({
-        model_variant_id: row.model_variant_id,
-        variant_ref: {
-          model_variant_id: row.model_variant_id,
-          trinity_bundle_ref:
-            mode === "wrong-bundle" && i === 1
-              ? "sha256:" + "c".repeat(64)
-              : row.bundle_ref?.artifact_id,
-        },
-        major_recommendations: [
-          {
-            signature:
-              [
-                "contested",
-                "different-actions",
-                "top-contested",
-                "top-fail-contested",
-              ].includes(mode) && i === 1
-                ? "withdraw"
-                : "maintain",
-          },
-        ],
-        model: mode === "forged" && i === 1 ? "wrong-model" : row.model_id,
-        status: row.outcome,
-        verdict: row.verdict,
-        completion_status:
-          mode === "legacy"
-            ? undefined
-            : partialMode && i === 1
-              ? "incomplete"
-              : "complete",
-        selected_for_workflow:
-          mode === "legacy" ? undefined : !unresolvedMode && i === 0,
-      })),
-      profile_comparison: {
-        schema_version: "polisyos.scientist.llm_profile_comparison.v1",
-        status: [
-          "top-evaluator-reject",
-          "top-evaluator-needs-revision",
-          "top-pass-evaluator-contested",
-          "false-dispute",
-          "different-actions",
+      disagreements:
+        [
           "invented-disagreement",
+          "contested",
           "top-contested",
           "top-fail-contested",
-          "contested",
-        ].includes(mode)
-          ? "contested"
-          : partialMode ||
-              mode === "missing-readback" ||
-              mode === "top-evaluator-stop-budget"
-            ? "partial"
-            : "complete",
+        ].includes(mode) || actionDisagreementMode
+          ? [{ code: "multi_model_policy_disagreement" }]
+          : [],
+      variant_claims: profiles.map((row, i) => {
+        const action = unicodeCasefoldMode
+          ? i === 0
+            ? "Straße ß ẞ ς σ École Їжа Ꭰ ꭰ ı"
+            : "universal_grant"
+          : pythonWhitespaceMode
+            ? i === 0
+              ? "\u001cTargeted\u00a0Credit\u001cGrant\u001f"
+              : "universal_grant"
+            : accentTamperedMode
+              ? i === 0
+                ? "Café"
+                : "Cafe"
+              : normalizedActionMode
+                ? i === 0
+                  ? "  TARGETED   CREDIT  "
+                  : "Universal   Grant"
+                : actionDisagreementMode
+                  ? i === 0
+                    ? "targeted_credit"
+                    : "universal_grant"
+                  : "maintain";
+        const signature = unicodeCasefoldMode
+          ? i === 0
+            ? "strasse ss ss σ σ école їжа Ꭰ Ꭰ ı"
+            : "universal_grant"
+          : pythonWhitespaceMode
+            ? i === 0
+              ? "targeted credit grant"
+              : "universal_grant"
+            : accentTamperedMode
+              ? "café"
+              : normalizedActionMode
+                ? i === 0
+                  ? "targeted credit"
+                  : "universal grant"
+                : actionDisagreementMode
+                  ? i === 0
+                    ? "targeted_credit"
+                    : "universal_grant"
+                  : "maintain";
+        const policyAction =
+          mode === "different-actions-missing-action" && i === 1
+            ? null
+            : mode === "invalid-action" && i === 1
+              ? ""
+              : mode === "mistyped-action" && i === 1
+                ? 42
+                : mode === "different-actions-tampered" && i === 1
+                  ? "targeted_credit"
+                  : action;
+        return {
+          model_variant_id: row.model_variant_id,
+          variant_ref: {
+            model_variant_id: row.model_variant_id,
+            trinity_bundle_ref:
+              mode === "wrong-bundle" && i === 1
+                ? "sha256:" + "c".repeat(64)
+                : row.bundle_ref?.artifact_id,
+          },
+          major_recommendations: [{ signature, policy_action: policyAction }],
+          model: mode === "forged" && i === 1 ? "wrong-model" : row.model_id,
+          status: row.outcome,
+          verdict: row.verdict,
+          completion_status:
+            mode === "legacy"
+              ? undefined
+              : partialMode && i === 1
+                ? "incomplete"
+                : "complete",
+          selected_for_workflow:
+            mode === "legacy" ? undefined : !unresolvedMode && i === 0,
+        };
+      }),
+      profile_comparison: {
+        schema_version: "polisyos.scientist.llm_profile_comparison.v1",
+        status:
+          [
+            "top-evaluator-reject",
+            "top-evaluator-needs-revision",
+            "top-pass-evaluator-contested",
+            "false-dispute",
+            "invented-disagreement",
+            "top-contested",
+            "top-fail-contested",
+            "contested",
+          ].includes(mode) || actionDisagreementMode
+            ? "contested"
+            : partialMode ||
+                mode === "missing-readback" ||
+                mode === "top-evaluator-stop-budget"
+              ? "partial"
+              : "complete",
         selection_basis: "explicit_user_selected_profiles",
         authority_effect: "none",
-        profiles,
+        profiles:
+          mode === "different-actions-reversed"
+            ? [...profiles].reverse()
+            : profiles,
       },
     };
     useArtifactContentMock.mockReturnValue({
@@ -2573,6 +2635,176 @@ describe("ArtifactInspectorPage", () => {
       expect(comparison).toHaveTextContent(expectedOutcome);
     },
   );
+
+  it("shows each producer candidate action with its reconciled profile", async () => {
+    const comparison = await renderModelComparison("different-actions");
+    const rows = within(comparison!).getAllByTestId(
+      "artifact-profile-comparison-row",
+    );
+
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent("primary");
+    expect(rows[0]).toHaveTextContent("APPROVE");
+    expect(rows[0]).toHaveTextContent(
+      "pages.artifacts.profileComparison.candidateAction",
+    );
+    expect(rows[0]).toHaveTextContent("targeted_credit");
+    expect(rows[0]).not.toHaveTextContent("universal_grant");
+    const primaryText = rows[0].textContent ?? "";
+    expect(primaryText.indexOf("APPROVE")).toBeLessThan(
+      primaryText.indexOf("targeted_credit"),
+    );
+    expect(rows[1]).toHaveTextContent("secondary");
+    expect(rows[1]).toHaveTextContent("APPROVE");
+    expect(rows[1]).toHaveTextContent("universal_grant");
+    expect(rows[1]).not.toHaveTextContent("targeted_credit");
+    expect(comparison).toHaveTextContent(
+      "pages.artifacts.profileComparison.disagreementReason",
+    );
+    expect(comparison).toHaveTextContent(
+      "pages.artifacts.profileComparison.scope",
+    );
+    expect(within(comparison!).queryByRole("button")).not.toBeInTheDocument();
+    expect(within(comparison!).queryByRole("link")).not.toBeInTheDocument();
+  });
+
+  it("keeps candidate actions with their profiles when response order changes", async () => {
+    const comparison = await renderModelComparison(
+      "different-actions-reversed",
+    );
+    const rows = within(comparison!).getAllByTestId(
+      "artifact-profile-comparison-row",
+    );
+
+    expect(rows[0]).toHaveTextContent("secondary");
+    expect(rows[0]).toHaveTextContent("universal_grant");
+    expect(rows[0]).not.toHaveTextContent("targeted_credit");
+    expect(rows[1]).toHaveTextContent("primary");
+    expect(rows[1]).toHaveTextContent("targeted_credit");
+    expect(rows[1]).not.toHaveTextContent("universal_grant");
+  });
+
+  it("does not infer a missing typed action from its retained signature", async () => {
+    const comparison = await renderModelComparison(
+      "different-actions-missing-action",
+    );
+    const rows = within(comparison!).getAllByTestId(
+      "artifact-profile-comparison-row",
+    );
+
+    expect(rows[0]).toHaveTextContent("targeted_credit");
+    expect(rows[1]).toHaveTextContent(
+      "pages.artifacts.profileComparison.candidateActionUnavailable",
+    );
+    expect(rows[1]).not.toHaveTextContent("universal_grant");
+    expect(comparison).toHaveTextContent(
+      "pages.artifacts.profileComparison.disagreementReason",
+    );
+  });
+
+  it("withholds only a display action that no longer matches its signature", async () => {
+    const comparison = await renderModelComparison(
+      "different-actions-tampered",
+    );
+    const rows = within(comparison!).getAllByTestId(
+      "artifact-profile-comparison-row",
+    );
+
+    expect(comparison).toHaveAttribute("data-comparison-status", "contested");
+    expect(rows[0]).toHaveTextContent("targeted_credit");
+    expect(rows[1]).toHaveTextContent(
+      "pages.artifacts.profileComparison.candidateActionUnavailable",
+    );
+    expect(rows[1]).not.toHaveTextContent("targeted_credit");
+    expect(rows[1]).not.toHaveTextContent("universal_grant");
+  });
+
+  it.each(["invalid-action", "mistyped-action"])(
+    "keeps comparison while withholding a %s display action",
+    async (mode) => {
+      const comparison = await renderModelComparison(mode);
+      const rows = within(comparison!).getAllByTestId(
+        "artifact-profile-comparison-row",
+      );
+
+      expect(comparison).toHaveAttribute("data-comparison-status", "contested");
+      expect(rows[0]).toHaveTextContent("targeted_credit");
+      expect(rows[1]).toHaveTextContent(
+        "pages.artifacts.profileComparison.candidateActionUnavailable",
+      );
+      expect(rows[1]).not.toHaveTextContent("universal_grant");
+    },
+  );
+
+  it("accepts producer action casing and whitespace normalization", async () => {
+    const comparison = await renderModelComparison(
+      "different-actions-normalized",
+    );
+    const rows = within(comparison!).getAllByTestId(
+      "artifact-profile-comparison-row",
+    );
+
+    expect(rows[0].textContent).toContain("TARGETED   CREDIT");
+    expect(rows[1].textContent).toContain("Universal   Grant");
+    expect(rows[1]).not.toHaveTextContent(
+      "pages.artifacts.profileComparison.candidateActionUnavailable",
+    );
+  });
+
+  it("matches producer full case folding for German, Greek, accented, Ukrainian, Cherokee, and dotless i text", async () => {
+    const comparison = await renderModelComparison("unicode-casefold");
+    const rows = within(comparison!).getAllByTestId(
+      "artifact-profile-comparison-row",
+    );
+
+    expect(rows[0].textContent).toContain("Straße ß ẞ ς σ École Їжа Ꭰ ꭰ ı");
+    expect(rows[0]).not.toHaveTextContent(
+      "pages.artifacts.profileComparison.candidateActionUnavailable",
+    );
+    expect(rows[1]).toHaveTextContent("universal_grant");
+  });
+
+  it("matches Python whitespace normalization and trims only producer whitespace at the edges", async () => {
+    const comparison = await renderModelComparison("python-whitespace");
+    const rows = within(comparison!).getAllByTestId(
+      "artifact-profile-comparison-row",
+    );
+
+    expect(rows[0].textContent).toContain("Targeted\u00a0Credit\u001cGrant");
+    expect(rows[0].textContent).not.toContain("\u001cTargeted");
+    expect(rows[0].textContent).not.toContain("Grant\u001f");
+    expect(rows[0]).not.toHaveTextContent(
+      "pages.artifacts.profileComparison.candidateActionUnavailable",
+    );
+  });
+
+  it("does not erase accent distinctions while matching casefolded actions", async () => {
+    const comparison = await renderModelComparison("accent-tampered");
+    const rows = within(comparison!).getAllByTestId(
+      "artifact-profile-comparison-row",
+    );
+
+    expect(comparison).toHaveAttribute("data-comparison-status", "complete");
+    expect(rows[0]).toHaveTextContent("Café");
+    expect(rows[1]).toHaveTextContent(
+      "pages.artifacts.profileComparison.candidateActionUnavailable",
+    );
+    expect(rows[1]).not.toHaveTextContent("Cafe");
+  });
+
+  it("keeps a complete comparison when producer candidate actions match", async () => {
+    const comparison = await renderModelComparison("complete");
+    const rows = within(comparison!).getAllByTestId(
+      "artifact-profile-comparison-row",
+    );
+
+    expect(comparison).toHaveAttribute("data-comparison-status", "complete");
+    expect(rows[0]).toHaveTextContent("maintain");
+    expect(rows[1]).toHaveTextContent("maintain");
+    expect(comparison).not.toHaveTextContent(
+      "pages.artifacts.profileComparison.disagreementReason",
+    );
+  });
 
   it.each([
     ["top-fail", "fail"],

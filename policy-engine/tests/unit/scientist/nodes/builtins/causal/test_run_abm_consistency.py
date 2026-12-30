@@ -4,14 +4,24 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import numpy as np
 import pytest
 
+from polisyos.core.artifacts import ArtifactRef, ensure_ir_artifact_store
+from polisyos.foundry.methods.catalog.causal.did import StandardDifferenceInDifferences
+from polisyos.ir.analytics.abm_bridge import AlignmentStatus, load_abm_alignment_report
+from polisyos.ir.analytics.causal import (
+    CausalMethod,
+    EstimationStatus,
+    persist_causal_effect_report,
+)
 from polisyos.scientist.nodes.builtins import errors as node_errors
 from polisyos.scientist.nodes.builtins.causal.run_abm_consistency import (
     RunABMConsistencyCheckNode,
 )
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_ABM_ALIGNMENT_REPORT_REF,
+    ARTIFACT_CAUSAL_REPORT_REF,
 )
 from polisyos.scientist.orchestration.engine.state_branching import (
     branch_state as real_branch_state,
@@ -116,3 +126,87 @@ def test_run_abm_consistency_uses_branch_state_for_declared_outputs(
     assert state.params["nested"] == {"baseline": True}
     assert ARTIFACT_ABM_ALIGNMENT_REPORT_REF not in state.artifacts_index
     assert ARTIFACT_ABM_ALIGNMENT_REPORT_REF in outcome.state.artifacts_index
+
+
+@pytest.mark.parametrize(
+    ("report_kind", "explicit_scm", "expected_scm"),
+    [
+        ("signed", False, -2.0),
+        ("kernel", False, None),
+        ("failed", False, None),
+        ("kernel", True, -2.0),
+    ],
+)
+def test_abm_alignment_consumes_only_signed_successful_report_fallback(
+    execution_context,
+    minimal_state,
+    report_kind: str,
+    explicit_scm: bool,
+    expected_scm: float | None,
+) -> None:
+    outcome_panel = np.tile(np.arange(10, dtype=float), (8, 1))
+    outcome_panel[:3, 5:] -= 2.0
+    signed = StandardDifferenceInDifferences.pure_step(
+        {
+            "outcome": outcome_panel,
+            "treatment": np.array([1, 1, 1, 0, 0, 0, 0, 0]),
+            "time_treatment": 5,
+        },
+        {},
+    )["report"]
+    assert signed.status is EstimationStatus.SUCCESS
+    assert signed.point_estimate == pytest.approx(-2.0)
+
+    report = signed
+    if report_kind == "kernel":
+        report = signed.model_copy(
+            update={
+                "method": CausalMethod.KERNEL_TRANSPORT,
+                "estimand": "kernel_distributional_effect",
+                "point_estimate": 2.0,
+                "confidence_interval": (1.0, 3.0),
+            }
+        )
+    elif report_kind == "failed":
+        report = signed.model_copy(update={"status": EstimationStatus.ASSUMPTION_FAILED})
+
+    store = ensure_ir_artifact_store(execution_context.store)
+    report_ref = persist_causal_effect_report(store, report, return_selected_profile=True)
+    state = minimal_state.model_copy(deep=True)
+    state.artifacts_index[ARTIFACT_CAUSAL_REPORT_REF] = ArtifactRef.model_validate(
+        report_ref.model_dump(mode="json")
+    )
+    state.params.update(
+        {
+            "abm_macro_micro_mappings": [
+                {
+                    "macro_variable": "gdp",
+                    "abm_aggregation": "gdp",
+                    "aggregation_function": "mean",
+                    "agent_property": "firm_output",
+                    "tolerance_method": "fixed",
+                    "tolerance": 0.2,
+                }
+            ],
+            "abm_run_stats": {"gdp": {"effects": [-2.0, -2.0, -2.0]}},
+        }
+    )
+    if explicit_scm:
+        state.params["scm_effects"] = {"gdp": expected_scm}
+    elif report_kind == "kernel":
+        # These runs would falsely agree with the unsigned distance.
+        state.params["abm_run_stats"] = {"gdp": {"effects": [2.0, 2.0, 2.0]}}
+
+    outcome = RunABMConsistencyCheckNode().execute(execution_context, state)
+
+    assert outcome.status == "ok"
+    alignment_ref = outcome.state.artifacts_index[ARTIFACT_ABM_ALIGNMENT_REPORT_REF]
+    alignment = load_abm_alignment_report(store, alignment_ref)
+    result = alignment.alignment_results["gdp"]
+    if expected_scm is None:
+        assert result.scm_effect is None
+        assert result.status is AlignmentStatus.INCONSISTENT
+        assert "gdp: missing_scm_effect" in alignment.warnings
+    else:
+        assert result.scm_effect == pytest.approx(expected_scm)
+        assert result.status is AlignmentStatus.CONSISTENT

@@ -270,6 +270,18 @@ class _StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, arbitrary_types_allowed=True)
 
 
+class _ArchivedScalarAggregationDiagnostic(_StrictModel):
+    """Recorded scalar outcomes replayed from selected sources for inspection."""
+
+    result_ref: ArtifactRef
+    receipt_payload_hash: str
+    scalar_outcomes: tuple[str, ...]
+    limitation: Literal["program_graph_outcome_aggregation_not_established"] = (
+        "program_graph_outcome_aggregation_not_established"
+    )
+    authoritative_for: tuple[()] = ()
+
+
 class _CoupledSourceTimeTrace(_StrictModel):
     """Candidate-only projection of times emitted by the existing coupled producer."""
 
@@ -2531,8 +2543,34 @@ def _safe_work_cause(error: Exception | None) -> tuple[str | None, dict[str, str
                 "stage": stage,
             }
         return error.code, None
+    if type(error) is MethodExecutionAbortError and error.semantic_input_notes:
+        code = error.semantic_input_notes[-1]
+        if type(code) is str and code in {
+            "program_graph_constraint_schedule_not_established",
+            "program_graph_constraint_evaluation_not_established",
+            "program_graph_composite_constraints_unsupported",
+        }:
+            return code, None
     if not isinstance(error, JointSimulationControllerError):
         return None, None
+    if error.code == "program_graph_hard_constraint_violation":
+        step = error.context.get("step")
+        report = error.context.get("constraint_report_ref")
+        if (
+            type(step) is str
+            and re.fullmatch(r"-?[0-9]{1,20}", step)
+            and type(report) is str
+            and re.fullmatch(r"sha256:[a-f0-9]{64}", report)
+        ):
+            detail = {"step": step, "constraint_report_ref": report}
+            bundle = error.context.get("method_execution_bundle_ref")
+            if type(bundle) is str and re.fullmatch(r"sha256:[a-f0-9]{64}", bundle):
+                detail["method_execution_bundle_ref"] = bundle
+                profile = error.context.get("method_execution_bundle_manifest_profile_sha256")
+                if type(profile) is str and re.fullmatch(r"sha256:[a-f0-9]{64}", profile):
+                    detail["method_execution_bundle_manifest_profile_sha256"] = profile
+            return error.code, detail
+        return error.code, None
     if error.code == "n5_signed_zero_output_not_persistable":
         return error.code, {"stage": "persistence_projection", "producer_call": "completed"}
     if error.code == "n5_signed_zero_aggregate_not_persistable":
@@ -4954,6 +4992,79 @@ class JointSimulationHorizonController:
         )
         return recorded.content_bound_payload()
 
+    def diagnose_archived_scalar_aggregation(
+        self,
+        ref: ArtifactRef,
+        *,
+        store: ArtifactReader,
+        expected_request: JointSimulationRequest,
+        expected_receipt_payload_hash: str,
+    ) -> _ArchivedScalarAggregationDiagnostic:
+        """Reconcile a pinned scalar recording with its selected Foundry step sources.
+
+        The diagnostic records which scalar values bypassed a declared population
+        aggregation. It carries no simulation receipt or authority for current use.
+        """
+        from polisyos.runtime.quality.generation_cycle import _decode_joint_simulation_result
+
+        if not expected_receipt_payload_hash:
+            raise ValueError("archived_scalar_aggregation_receipt_required")
+
+        scalar_outcomes: set[str] = set()
+
+        def project_archived_outcomes(
+            state: object, outcomes: Sequence[str], plan: EnginePlan
+        ) -> dict[str, float]:
+            projected: dict[str, float] = {}
+            for outcome in outcomes:
+                try:
+                    projected.update(_program_graph_outcomes(state, (outcome,), plan))
+                except JointSimulationControllerError as exc:
+                    if (
+                        outcome not in plan.outcome_aggregations
+                        or exc.code != "program_graph_outcome_aggregation_not_established"
+                    ):
+                        raise
+                    value = _state_path_value(state, _engine_variable(outcome, plan))
+                    # With no aggregation, only a finite rank-zero source can pass.
+                    projected[outcome] = _selected_outcome_value(
+                        value, outcome=outcome, engine_kind="program_graph"
+                    )
+                    scalar_outcomes.add(outcome)
+            return projected
+
+        with _decode_joint_simulation_result(
+            ref,
+            store=store,
+            expected_request=expected_request,
+            expected_receipt_payload_hash=expected_receipt_payload_hash,
+        ) as (result, has_semantic_inputs):
+            if not has_semantic_inputs:
+                raise ValueError("archived_scalar_aggregation_sources_not_established")
+            selected = self._validate_selected_result_structure(
+                request=expected_request, result=result
+            )
+            readings: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
+            for view in _semantic_result_read_views(store, selected.plan.program_store):
+                scalar_outcomes.clear()
+                limitations = _replay_semantic_program_graph_result_sources(
+                    view,
+                    result,
+                    expected_request=expected_request,
+                    project_outcomes=project_archived_outcomes,
+                )
+                if limitations is None or not scalar_outcomes:
+                    raise ValueError("archived_scalar_aggregation_not_observed")
+                readings.append((limitations, tuple(sorted(scalar_outcomes))))
+            first = readings[0]
+            if any(reading != first for reading in readings[1:]):
+                raise ValueError("selected_semantic_readview_disagreement")
+            return _ArchivedScalarAggregationDiagnostic(
+                result_ref=ref,
+                receipt_payload_hash=result.receipt.payload_hash,
+                scalar_outcomes=first[1],
+            )
+
     def _load_selected_result(
         self,
         ref: ArtifactRef,
@@ -4968,7 +5079,6 @@ class JointSimulationHorizonController:
         """Own decoding and fresh semantic proof for one persisted selected result."""
         from polisyos.common.canonical_profile import CanonicalProfileRefusalError
         from polisyos.core.artifacts import ArtifactIntegrityError, ArtifactOwnershipError
-        from polisyos.foundry.execute import resolve_core_json_profile_store
         from polisyos.runtime.http.errors import RuntimeDependencyError
         from polisyos.runtime.quality.generation_cycle import (
             GenerationCycleError,
@@ -5007,15 +5117,11 @@ class JointSimulationHorizonController:
                     raise _JointSimulationBindingMismatchError(
                         "joint_simulation_semantic_expected_request_required"
                     )
-                # Only the known Core-to-IR adapter resolves to its configured
-                # owner. Unknown wrappers remain distinct policy/access views.
-                views = [store]
-                if selected is not None:
-                    planned = selected.plan.program_store
-                    current_view = resolve_core_json_profile_store(store)
-                    planned_view = resolve_core_json_profile_store(planned)
-                    if current_view is None or planned_view is not current_view:
-                        views.append(planned)
+                views = (
+                    _semantic_result_read_views(store, selected.plan.program_store)
+                    if selected is not None
+                    else (store,)
+                )
                 try:
                     for view in views:
                         observed = verify_semantic_program_graph_result_sources(
@@ -5873,7 +5979,12 @@ class JointSimulationHorizonController:
                         finalize_method_execution_capture=method_execution_capture is None,
                     )
                 except MethodExecutionAbortError as exc:
-                    if method_execution_capture is not None:
+                    # An invalid schedule can refuse before this invocation has
+                    # begun. Earlier occurrences cannot witness that refusal.
+                    if (
+                        method_execution_capture is not None
+                        and len(method_execution_capture.occurrences) > first_occurrence_index
+                    ):
                         bundle_ref = (
                             exc.method_execution_bundle_ref
                             or persist_method_execution_capture(
@@ -5923,6 +6034,26 @@ class JointSimulationHorizonController:
                             "method_execution_sources": method_execution_steps,
                         }
                     raise
+                if artifacts.constraint_hard_fail:
+                    # A completed invocation can still violate the program. Keep
+                    # the actual report available without applying its delta.
+                    context = {"step": str(step)}
+                    if artifacts.constraint_report_ref is not None:
+                        context["constraint_report_ref"] = str(
+                            artifacts.constraint_report_ref.artifact_id
+                        )
+                    if method_execution_capture is not None:
+                        completed_ref = persist_method_execution_capture(
+                            plan.program_store, method_execution_capture
+                        )
+                        context["method_execution_bundle_ref"] = str(completed_ref.artifact_id)
+                        if completed_ref.manifest_profile_sha256 is not None:
+                            context["method_execution_bundle_manifest_profile_sha256"] = (
+                                completed_ref.manifest_profile_sha256
+                            )
+                    raise JointSimulationControllerError(
+                        "program_graph_hard_constraint_violation", context=context
+                    )
                 occurrence_rows = (
                     method_execution_capture.occurrences[first_occurrence_index:]
                     if method_execution_capture is not None
@@ -7726,6 +7857,12 @@ def _selected_outcome_value(
             f"{prefix}_outcome_non_finite", outcome, context={"outcome": outcome}
         )
     if numeric.ndim == 0:
+        if aggregation is not None:
+            raise JointSimulationControllerError(
+                f"{prefix}_outcome_aggregation_not_established",
+                outcome,
+                context={"outcome": outcome},
+            )
         return float(numeric.item())
     if numeric.ndim != 1:
         raise JointSimulationControllerError(
@@ -8294,6 +8431,18 @@ def observed_world_slot_result_inputs(
     return selected
 
 
+def _semantic_result_read_views(
+    store: ArtifactReader, planned: ArtifactReader
+) -> tuple[ArtifactReader, ...]:
+    from polisyos.foundry.execute import resolve_core_json_profile_store
+
+    # Unknown wrappers remain separate access views even if they expose the same bytes.
+    current_view = resolve_core_json_profile_store(store)
+    if current_view is not None and resolve_core_json_profile_store(planned) is current_view:
+        return (store,)
+    return store, planned
+
+
 def verify_semantic_program_graph_result_sources(
     store: ArtifactStore,
     result: JointSimulationResult,
@@ -8301,6 +8450,18 @@ def verify_semantic_program_graph_result_sources(
     expected_request: JointSimulationRequest | None = None,
 ) -> tuple[str, ...] | None:
     """Replay selected step chains and return their canonical input limitations."""
+    return _replay_semantic_program_graph_result_sources(
+        store, result, expected_request=expected_request, project_outcomes=_program_graph_outcomes
+    )
+
+
+def _replay_semantic_program_graph_result_sources(
+    store: ArtifactStore,
+    result: JointSimulationResult,
+    *,
+    expected_request: JointSimulationRequest | None,
+    project_outcomes: Callable[[object, Sequence[str], EnginePlan], dict[str, float]],
+) -> tuple[str, ...] | None:
     from polisyos.core.artifacts import artifact_ref_identity_key
     from polisyos.foundry.execute import (
         admit_semantic_horizon_step_chain,
@@ -8392,7 +8553,7 @@ def verify_semantic_program_graph_result_sources(
                 ):
                     raise ValueError("semantic_program_graph_result_foundry_scope_mismatch")
                 state = load_state_snapshot(core_store, snapshot_ref=poststate_ref)
-                outcomes = _program_graph_outcomes(state, expected_request.selected_outcomes, plan)
+                outcomes = project_outcomes(state, expected_request.selected_outcomes, plan)
                 if paired:
                     from polisyos.foundry.execute import resolve_program_graph_actuation
 

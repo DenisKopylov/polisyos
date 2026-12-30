@@ -623,11 +623,21 @@ class CalibrationGovernanceRunner:
                 selection_metadata=bundle.selection_metadata,
             )
         results_by_suite = {result.suite_id: result for result in suite_results}
+        suite_bindings = list(self._adversarial_suite_registry.suite_aliases.items())
+        # D.4 also discovers abstraction use while reading the selected solver
+        # evidence. Family defaults and optional indices cannot override it.
+        if ABSTRACTION_LEAKAGE_SUITE_ID in results_by_suite:
+            required["abstraction_leakage_adversarial"] = True
+            # A custom mapping may impose another check for this obligation.
+            # Preserve that check and evaluate both distinct (alias, suite) pairs.
+            observed = ("abstraction_leakage_adversarial", ABSTRACTION_LEAKAGE_SUITE_ID)
+            if observed not in suite_bindings:
+                suite_bindings.append(observed)
 
         adversarial_results: list[CalibrationAdversarialResult] = []
         issues: list[ComplianceIssue] = []
         execution_sequence: list[str] = []
-        for alias, suite_id in self._adversarial_suite_registry.suite_aliases.items():
+        for alias, suite_id in suite_bindings:
             suite_result = results_by_suite.get(suite_id)
             is_required = bool(required.get(alias, False))
             if suite_result is None:

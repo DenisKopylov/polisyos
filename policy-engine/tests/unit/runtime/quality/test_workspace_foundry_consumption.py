@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping
-from typing import Any, get_args
+from typing import TYPE_CHECKING, Any, get_args
 
 import pytest
 
@@ -23,6 +23,9 @@ from tests.unit.runtime.quality.test_data_forge_binding import (
 from tests.unit.runtime.quality.test_data_forge_binding import (
     recorded_panel_owner as _recorded_panel_owner,
 )
+
+if TYPE_CHECKING:
+    from polisyos.obligation_graph import ObligationGraph
 
 recorded_panel_owner = _recorded_panel_owner
 
@@ -673,6 +676,57 @@ def test_compiled_constraint_preflight_derives_whole_owner_population_without_po
     assert "constraint_obligation_source_not_established" in result.decision.blocking_constraint_ids
 
 
+def _historical_v1_claim_graph(graph: ObligationGraph) -> ObligationGraph:
+    """Build a v1 structural readback fixture for the claim and method compilers."""
+    from polisyos.obligation_graph import FrontierItem, ObligationGraph
+
+    assert graph.source_basis_status == "not_established"
+    assert graph.blocking_frontier == ()
+    assert graph.candidate_frontier
+    frontier = tuple(
+        FrontierItem(
+            frontier_id=f"historical-frontier:{bundle.bundle_id}",
+            bundle_id=bundle.bundle_id,
+            bundle_key=bundle.bundle_key,
+            priority_class=bundle.canonical_priority,
+            obligation_text=bundle.canonical_obligation_text,
+            source_classes=bundle.source_classes,
+            candidate_refs=bundle.candidate_refs,
+            marginal_assurance_value=bundle.marginal_assurance_value,
+            expected_cost=bundle.expected_cost,
+            degradation_risk=bundle.degradation_risk,
+            reviewer_burden_minutes=bundle.reviewer_burden_minutes,
+            complexity_cost=bundle.complexity_cost,
+            deadline_binding=bundle.deadline_binding,
+            metadata=bundle.metadata,
+        )
+        for bundle in graph.candidate_frontier
+    )
+    historical = ObligationGraph(
+        schema_version="policyos.obligation_graph.v1",
+        contract_id="policy_design_case.obligation_graph.v1",
+        graph_id=f"historical-{graph.graph_id}",
+        run_id=graph.run_id,
+        generated_at=graph.generated_at,
+        facets=graph.facets,
+        candidate_ledger=graph.candidate_ledger,
+        bundle_ledger=graph.bundle_ledger,
+        blocking_frontier=frontier,
+        deferred_or_rejected=tuple(
+            row
+            for row in graph.deferred_or_rejected
+            if row.reason != "facet_source_not_established"
+        ),
+        complexity_budget=graph.complexity_budget,
+        runtime_event_ref="event://fixture/historical-obligation-graph",
+        evidence_ref="artifact://fixture/historical-obligation-graph",
+        authority_boundary=graph.authority_boundary,
+    )
+    assert historical.selection_partition_complete
+    assert constraint_owner._obligation_graph_source_unestablished(historical)
+    return historical
+
+
 def test_selected_component_graph_needs_live_method_result_for_mode_admission() -> None:
     from datetime import UTC, datetime
     from hashlib import sha256
@@ -722,23 +776,27 @@ def test_selected_component_graph_needs_live_method_result_for_mode_admission() 
     graph = compile_obligation_graph(
         run_id="run_w6d_selected_component_graph",
         facets=facet_rows,
+        source_case=case,
         governed_rules=rules,
         generated_at=datetime(2026, 11, 11, tzinfo=UTC),
         complexity_budget=ComplexityBudget(max_frontier_items=8),
     )
-    assert {row.bundle_key.component_id for row in graph.blocking_frontier} == {
+    assert {row.bundle_key.component_id for row in graph.candidate_frontier} == {
         "delivery",
         "financing",
     }
 
+    historical_graph = _historical_v1_claim_graph(graph)
     claim_input = constraint_owner._claim_decomposition_input_from_selected_graph(
         run_id=graph.run_id,
         intent="Assess the composed policy's causal effects.",
-        graph=graph,
+        graph=historical_graph,
         concept_spine_refs=["concept://declared-action"],
         authority_profile_refs=[case.authority_profile.profile_id],
     )
-    frontier_by_component = {row.bundle_key.component_id: row for row in graph.blocking_frontier}
+    frontier_by_component = {
+        row.bundle_key.component_id: row for row in historical_graph.blocking_frontier
+    }
     obligations_by_id = {row.obligation_id: row for row in claim_input.obligations}
     facet_by_id = {row.facet_id: row for row in claim_input.facets}
     for component_id, frontier in frontier_by_component.items():
@@ -922,12 +980,14 @@ def test_selected_v1_graph_refuses_mode_declaration_without_live_result() -> Non
     graph = compile_obligation_graph(
         run_id="run_w6d_selected_v1_graph",
         facets=facets,
+        source_case=case,
         governed_rules=[rule],
         generated_at=datetime(2026, 11, 11, tzinfo=UTC),
         complexity_budget=ComplexityBudget(max_frontier_items=8),
     )
-    assert len(graph.blocking_frontier) == 1
-    frontier = graph.blocking_frontier[0]
+    assert len(graph.candidate_frontier) == 1
+    historical_graph = _historical_v1_claim_graph(graph)
+    frontier = historical_graph.blocking_frontier[0]
     assert frontier.bundle_key.component_id is None
     candidate_metadata = frontier.metadata["candidate_metadata_refs"][frontier.candidate_refs[0]]
     selected_case_refs = tuple(candidate_metadata["selected_case_facet_refs"])
@@ -945,7 +1005,7 @@ def test_selected_v1_graph_refuses_mode_declaration_without_live_result() -> Non
     claim_input = constraint_owner._claim_decomposition_input_from_selected_graph(
         run_id=graph.run_id,
         intent="Assess the causal effects of the selected policy case.",
-        graph=graph,
+        graph=historical_graph,
         concept_spine_refs=[case.concept_spine_ref],
         authority_profile_refs=[case.authority_profile.profile_id],
     )
@@ -1032,10 +1092,12 @@ def test_selected_v1_graph_refuses_mode_declaration_without_live_result() -> Non
     )
 
     candidate_ref = frontier.candidate_refs[0]
-    missing_candidate_graph = graph.model_copy(
+    missing_candidate_graph = historical_graph.model_copy(
         update={
             "candidate_ledger": tuple(
-                row for row in graph.candidate_ledger if row.candidate_id != candidate_ref
+                row
+                for row in historical_graph.candidate_ledger
+                if row.candidate_id != candidate_ref
             )
         }
     )
@@ -1048,7 +1110,7 @@ def test_selected_v1_graph_refuses_mode_declaration_without_live_result() -> Non
             authority_profile_refs=[case.authority_profile.profile_id],
         )
 
-    changed_candidate_graph = graph.model_copy(
+    changed_candidate_graph = historical_graph.model_copy(
         update={
             "candidate_ledger": tuple(
                 row.model_copy(
@@ -1061,7 +1123,7 @@ def test_selected_v1_graph_refuses_mode_declaration_without_live_result() -> Non
                 )
                 if row.candidate_id == candidate_ref
                 else row
-                for row in graph.candidate_ledger
+                for row in historical_graph.candidate_ledger
             )
         }
     )
@@ -2917,6 +2979,7 @@ def test_plain_text_default_point_does_not_reject_real_did_as_explicit_mode() ->
         graph = compile_obligation_graph(
             run_id=run_id,
             facets=facets,
+            source_case=case,
             governed_rules=[rule],
             generated_at=datetime(2026, 11, 11, tzinfo=UTC),
             complexity_budget=ComplexityBudget(max_frontier_items=4),
@@ -2924,7 +2987,7 @@ def test_plain_text_default_point_does_not_reject_real_did_as_explicit_mode() ->
         claim_input = constraint_owner._claim_decomposition_input_from_selected_graph(
             run_id=run_id,
             intent="Assess the vaccination policy's causal effects.",
-            graph=graph,
+            graph=_historical_v1_claim_graph(graph),
             concept_spine_refs=[case.concept_spine_ref],
             authority_profile_refs=[case.authority_profile.profile_id],
         )
@@ -2954,6 +3017,7 @@ def test_plain_text_default_point_does_not_reject_real_did_as_explicit_mode() ->
     assert default_facet.metadata["identification_mode_origin"] == "default_point"
     assert explicit_facet.metadata["identification_mode_origin"] == "explicit_policy_spec"
     assert default_claims and explicit_claims
+    assert default_requirements and explicit_requirements
     assert all(
         row.metadata["explicit_identification_mode_facets"] == [] for row in default_requirements
     )
@@ -2995,9 +3059,10 @@ def test_plain_text_default_point_does_not_reject_real_did_as_explicit_mode() ->
         params={},
         seed=17,
     )
-    actual_did = _selected_method_from_output(dict(dispatched.output), foundry_input_refs={})
+    actual_did = _selected_method_from_output(dispatched, foundry_input_refs={})
     assert actual_did["method_id"] == "difference_in_differences"
     assert "method_expectations" not in actual_did
+    assert actual_did["representation_compatibility"] == []
     treated_change = outcome[:3, 5:].mean() - outcome[:3, :5].mean()
     control_change = outcome[3:, 5:].mean() - outcome[3:, :5].mean()
     independent_did = treated_change - control_change
@@ -3008,8 +3073,13 @@ def test_plain_text_default_point_does_not_reject_real_did_as_explicit_mode() ->
         candidate_methods=[actual_did],
         method_requirements=default_requirements,
     )
+    assert set(default_selection["method_requirement_statuses"]) == {
+        row.requirement_id for row in default_requirements
+    }
     default_reasons = {row["reason_code"] for row in default_selection["rejected_methods"]}
-    assert "identification_mode_unsupported" not in default_reasons
+    assert default_reasons.isdisjoint(
+        {"identification_mode_unsupported", "identification_mode_requirement_invalid"}
+    )
 
     explicit_selection = select_method_candidates_for_requirements(
         candidate_methods=[actual_did],
@@ -3079,8 +3149,11 @@ def test_plain_text_default_point_does_not_reject_real_did_as_explicit_mode() ->
     )
 
 
-def test_constraint_store_blocks_budget_deferred_mandatory_rules(tmp_path):
-    """A stored deferral is still a duty even if other blockers were resolved."""
+@pytest.mark.parametrize(("capacity", "snapshot_fits"), [(40, False), (128, True)])
+def test_constraint_store_preserves_budget_deferred_mandatory_candidates(
+    tmp_path, capacity, snapshot_fits
+):
+    """A budget-deferred candidate stays visible while source verification is pending."""
     from polisyos.core.canon import from_canonical_bytes
     from polisyos.ir.governance import PolicyLayerLevel
     from tests.unit.policy_grammar.test_universal_policy_grammar_compiler import (
@@ -3094,7 +3167,11 @@ def test_constraint_store_blocks_budget_deferred_mandatory_rules(tmp_path):
         problem_statement="Provide a national concessional credit programme for MSMEs in 2026.",
     )
     store = FileSystemCAS(tmp_path / "constraints")
-    owner = ConstraintStoreIngestor(store=store)
+    owner = ConstraintStoreIngestor(
+        store=store,
+        capacity_constraints={"constraint_store_owner": capacity},
+        capacity_profile_version="v2",
+    )
     result = owner.produce(
         workspace_id="ws-mandatory",
         design_problem=problem,
@@ -3108,35 +3185,59 @@ def test_constraint_store_blocks_budget_deferred_mandatory_rules(tmp_path):
     assert "obligation_graph" in parents, packet["missing_basis"]
     graph = from_canonical_bytes(store.get_bytes(parents["obligation_graph"]))["source_payload"]
     catalog = from_canonical_bytes(store.get_bytes(parents["rule_catalog"]))["source_payload"]
-    deferred = {
-        row["bundle_id"]
+    assert graph["source_basis_status"] == "not_established"
+    assert graph["blocking_frontier"] == []
+    selected_ids = {row["bundle_id"] for row in graph["candidate_frontier"]}
+    deferred = [
+        row
         for row in graph["deferred_or_rejected"]
         if row["priority_class"] in {"mandatory", "authority_level_mandatory"}
         and row["reason"] == "complexity_budget_exceeded"
+    ]
+    assert selected_ids and deferred
+    assert selected_ids.isdisjoint(row["bundle_id"] for row in deferred)
+    assert set(packet["population"]["candidate_obligation"]) == {
+        row["bundle_id"] for row in graph["bundle_ledger"]
     }
-    assert deferred and graph["blocking_frontier"]
-    assert deferred.isdisjoint(row["bundle_id"] for row in graph["blocking_frontier"])
+    assert {"obligation", "claim", "method_requirement"}.isdisjoint(packet["population"])
+    assert {"claim_ledger", "method_preflight"}.isdisjoint(parents)
     snapshot = from_canonical_bytes(store.get_bytes(parents["constraint_snapshot_basis"]))[
         "source_payload"
     ]
     records = {r["constraint_id"]: r for r in snapshot["constraint_records"]}
-    if packet["snapshot"] is None:
+    assert (packet["snapshot"] is not None) is snapshot_fits
+    if snapshot_fits:
+        assert len(records) <= capacity
+        assert "constraint_population_budget_exceeded" not in packet["missing_basis"]
+    else:
         assert packet["failure"]["actual_count"] == len(records) > packet["failure"]["max_items"]
+        assert packet["failure"]["max_items"] == capacity
         assert packet["failure"]["snapshot_basis_ref"] == parents["constraint_snapshot_basis"]
         assert "constraint_population_budget_exceeded" in packet["missing_basis"]
-    for bundle_id in sorted(deferred):
-        identity = "phase2.obligation." + hashlib.sha256(bundle_id.encode()).hexdigest()
+    decision = evaluate_constraint_store_for_phase2(
+        result, owner=owner, workspace_id=result.workspace_id
+    )
+    assert decision.model_dump(mode="json") == packet["decision"]
+    for row in deferred:
+        assert row["state"] == "deferred"
+        assert row["owner"] and row["reopen_trigger"]
+        digest = hashlib.sha256(row["bundle_id"].encode()).hexdigest()
+        identity = f"phase2.obligation_candidate.{digest}"
         record = records[identity]
         assert record["source_ref"] == parents["obligation_graph"]
-        assert record["status"] == "block"
-        assert "complexity_budget_exceeded" in record["reason"]
-        assert identity in snapshot["hard_constraint_ids"]
-        if packet["snapshot"] is not None:
-            assert identity in packet["decision"]["blocking_constraint_ids"]
-        assert identity not in packet["decision"]["warning_constraint_ids"]
+        assert record["status"] == "warn"
+        assert "source basis is not established" in record["reason"]
+        assert f"phase2.obligation.{digest}" not in records
+        assert identity not in snapshot["hard_constraint_ids"]
+        assert identity not in decision.blocking_constraint_ids
+        assert (identity in decision.warning_constraint_ids) is snapshot_fits
+    assert decision.blocks_promotion is True
+    assert "constraint_obligation_source_not_established" in decision.blocking_constraint_ids
     assert (
-        "constraint_mandatory_obligations_deferred" in packet["decision"]["blocking_constraint_ids"]
+        "constraint_claim_requirement_population_not_established"
+        in decision.blocking_constraint_ids
     )
+    assert "constraint_mandatory_obligations_deferred" not in decision.blocking_constraint_ids
     census = graph["telemetry"]
     assert census["rule_catalog_ref"] == catalog["catalog_ref"]
     governed = {r["rule_id"] for r in catalog["rules"] if r["status"] == "governed"}

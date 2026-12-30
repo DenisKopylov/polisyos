@@ -2007,10 +2007,6 @@ def _persist_authored_joint_candidate_requirements(
         persist_and_verify_data_requirement_compilation_report,
     )
     from polisyos.runtime.quality.recursive_generation_cycle import load_authored_joint_components
-    from polisyos.runtime.quality.workspace.foundry_consumption import (
-        _claim_decomposition_input_from_selected_graph,
-    )
-    from polisyos.scientist.policy_design import compile_claim_decomposition
 
     store = admission_owner.store
     relation = load_authored_joint_components(
@@ -2112,8 +2108,7 @@ def _persist_authored_joint_candidate_requirements(
     )
     context_is_bound = design_is_bound and not has_split_mechanism
     facets: tuple[Mapping[str, object], ...] = ()
-    graph: object | None = None
-    claim_ledger: object = {"claims": ()}
+    graph = None
     if (
         scope_declared
         and context_is_bound
@@ -2121,19 +2116,12 @@ def _persist_authored_joint_candidate_requirements(
         and basis.obligation_graph is not None
     ):
         facets, graph = basis.facets, basis.obligation_graph
-        claim_ledger = compile_claim_decomposition(
-            _claim_decomposition_input_from_selected_graph(
-                run_id=relation.run_id,
-                intent=problem.problem_statement,
-                graph=graph,
-                concept_spine_refs=concept_refs.canonical_concept_refs,
-                authority_profile_refs=(authority.profile_id,),
-            )
-        )
+    # The authored parent only proposes obligations. The data compiler retains
+    # their constructs without creating claims or treating them as requirements.
     report = compiler.compile_for_claim_ledger(
         run_id=relation.run_id,
         scenario_id=problem.design_problem_id,
-        claim_ledger=claim_ledger,
+        claim_ledger={"claims": ()},
         facet_snapshots=facets,
         obligation_graph=graph,
     )
@@ -2154,6 +2142,15 @@ def _persist_authored_joint_candidate_requirements(
                 "policy_design_case": basis.case.model_dump(mode="json")
                 if context_is_bound
                 else None,
+                **(
+                    {
+                        "candidate_obligation_frontier": [
+                            bundle.model_dump(mode="json") for bundle in graph.candidate_frontier
+                        ]
+                    }
+                    if graph is not None
+                    else {}
+                ),
                 "declared_component_scope": "present" if scope_declared else "not_established",
                 **(
                     {"limitation_code": "selected_mechanism_context_not_established"}

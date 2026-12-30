@@ -311,7 +311,9 @@ type ChatState = {
   /** In-memory owner of callbacks for the current conversation. */
   conversationGeneration: number;
   messages: ChatMessage[];
+  /** Local launch or tracking is still active, regardless of stream connectivity. */
   isStreaming: boolean;
+  streamInterruption: "disconnected" | "awaiting_snapshot" | null;
   currentRunId: string | null;
   /** Persisted conversation sessions. */
   sessions: ConversationSession[];
@@ -325,6 +327,9 @@ type ChatState = {
   updateSystemMessage: (id: string, update: Partial<ChatMessage>) => void;
   appendStreamedTokens: (id: string, tokens: string) => void;
   setStreaming: (streaming: boolean) => void;
+  setStreamInterruption: (
+    interruption: ChatState["streamInterruption"],
+  ) => void;
   setCurrentRunId: (runId: string | null) => void;
   clearHistory: () => void;
   /** Save current conversation as a session. */
@@ -342,6 +347,7 @@ function nextConversation(state: ChatState, session?: ConversationSession) {
     conversationGeneration: state.conversationGeneration + 1,
     messages: session?.messages ?? [],
     isStreaming: false,
+    streamInterruption: null,
     currentRunId: null,
     activeSessionId: session?.id ?? null,
   };
@@ -362,6 +368,7 @@ export const useChatStore = create<ChatState>()(
       conversationGeneration: 0,
       messages: [],
       isStreaming: false,
+      streamInterruption: null,
       currentRunId: null,
       sessions: [],
       activeSessionId: null,
@@ -407,7 +414,18 @@ export const useChatStore = create<ChatState>()(
         }));
       },
 
-      setStreaming: (streaming) => set({ isStreaming: streaming }),
+      setStreaming: (streaming) =>
+        set(
+          streaming
+            ? { isStreaming: true }
+            : {
+                isStreaming: false,
+                currentRunId: null,
+                streamInterruption: null,
+              },
+        ),
+      setStreamInterruption: (streamInterruption) =>
+        set({ streamInterruption }),
       setCurrentRunId: (runId) => set({ currentRunId: runId }),
 
       clearHistory: () => set((state) => nextConversation(state)),
@@ -488,6 +506,7 @@ export const useChatStore = create<ChatState>()(
           activeSessionId: state.activeSessionId,
           currentRunId: state.currentRunId,
           isStreaming: state.isStreaming,
+          streamInterruption: state.streamInterruption,
           messages: state.messages,
           sessions: state.sessions,
         };

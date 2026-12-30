@@ -212,6 +212,27 @@ def test_public_factual_claim_without_citation_fails_claim_status() -> None:
     assert {issue["code"] for issue in report["issues"]} == {"public_claim_missing_citation"}
 
 
+def test_unverified_summary_alone_cannot_support_a_public_claim() -> None:
+    claim_text = "The rule authorizes a universal grant for all firms."
+    report = build_citation_faithfulness_report(
+        claims=[
+            {
+                "claim_id": "legal.summary_only",
+                "claim_family": "legal",
+                "public": True,
+                "text": claim_text,
+                "citation_refs": ["norm.summary_only"],
+            }
+        ],
+        evidence=[{"ref_id": "norm.summary_only", "summary": claim_text}],
+    )
+
+    citation = report["claims"][0]["citations"][0]
+    assert report["status"] == "fail"
+    assert citation["label"] == "unverifiable"
+    assert citation["reason_codes"] == ["source_not_verifiable"]
+
+
 def test_policy_context_helper_builds_offline_evidence_from_runtime_payloads() -> None:
     report = build_policy_context_citation_faithfulness_report(
         claims=[
@@ -267,6 +288,318 @@ def test_policy_context_does_not_self_attest_support_from_a_shared_norm_referenc
     assert report["status"] == "fail"
     assert citation["label"] == "irrelevant"
     assert citation["reason_codes"] == ["low_lexical_overlap"]
+
+
+@pytest.mark.parametrize(
+    ("evidence_kind", "field"),
+    [
+        ("norm", "title"),
+        ("norm", "summary"),
+        ("norm", "description"),
+        ("norm", "relevance_rationale"),
+        ("norm", "locator"),
+        ("source", "title"),
+        ("source", "summary"),
+        ("source", "source_family"),
+        ("source", "locator"),
+    ],
+)
+def test_policy_context_locator_metadata_and_unverified_summary_do_not_support_claims(
+    evidence_kind: str,
+    field: str,
+) -> None:
+    claim_text = "The rule authorizes a universal grant for all firms."
+    if evidence_kind == "norm":
+        ref = claim_text if field == "locator" else "norm.ua.metadata_only"
+        row = {"norm_id": ref}
+        row[field] = claim_text
+        report = build_policy_context_citation_faithfulness_report(
+            claims=[
+                {
+                    "claim_id": "legal.metadata_only",
+                    "claim_family": "legal",
+                    "public": True,
+                    "text": claim_text,
+                    "norm_refs": [ref],
+                }
+            ],
+            normative_evidence={"applied_norms": [row]},
+        )
+    else:
+        ref = claim_text if field == "locator" else "source.metadata_only"
+        row = {"source_id": ref}
+        row[field] = claim_text
+        report = build_policy_context_citation_faithfulness_report(
+            claims=[
+                {
+                    "claim_id": "legal.metadata_only",
+                    "claim_family": "legal",
+                    "public": True,
+                    "text": claim_text,
+                    "citation_refs": [ref],
+                }
+            ],
+            fabric_retrieval_trace={"selected_sources": [row]},
+        )
+
+    citation = report["claims"][0]["citations"][0]
+    assert report["status"] == "fail"
+    assert citation["label"] == "unverifiable"
+    assert citation["citation_ref"] == ref
+
+
+@pytest.mark.parametrize("field", ["text", "snippet"])
+def test_policy_context_genuine_selected_source_text_remains_positive(field: str) -> None:
+    claim_text = "The pilot increased firm survival."
+    report = build_policy_context_citation_faithfulness_report(
+        claims=[
+            {
+                "claim_id": "fact.source_text",
+                "claim_family": "factual",
+                "public": True,
+                "text": claim_text,
+                "citation_refs": ["source.current"],
+            }
+        ],
+        fabric_retrieval_trace={
+            "selected_sources": [{"source_id": "source.current", field: claim_text, "status": "ok"}]
+        },
+    )
+
+    citation = report["claims"][0]["citations"][0]
+    assert report["status"] == "pass"
+    assert citation["label"] == "supports"
+
+
+@pytest.mark.parametrize(
+    "failure_location",
+    [
+        "row_status",
+        "row_quality_status",
+        "freshness_status",
+        "freshness_quality_status",
+    ],
+)
+def test_policy_context_fabric_source_selection_failures_block_source_support(
+    failure_location: str,
+) -> None:
+    claim_text = "The pilot increased firm survival."
+    source: dict[str, object] = {"source_id": "source.failed", "text": claim_text}
+    if failure_location == "row_status":
+        source["status"] = "fail"
+    elif failure_location == "row_quality_status":
+        source["quality_status"] = "fail"
+    elif failure_location == "freshness_status":
+        source["freshness"] = {"status": "fail"}
+    elif failure_location == "freshness_quality_status":
+        source["freshness"] = {"quality_status": "fail"}
+    report = build_policy_context_citation_faithfulness_report(
+        claims=[
+            {
+                "claim_id": "fact.failed_source",
+                "claim_family": "factual",
+                "public": True,
+                "text": claim_text,
+                "citation_refs": ["source.failed"],
+            }
+        ],
+        fabric_retrieval_trace={"selected_sources": [source]},
+    )
+
+    citation = report["claims"][0]["citations"][0]
+    assert report["status"] == "fail"
+    assert citation["label"] == "unverifiable"
+    assert citation["reason_codes"] == ["source_not_verifiable"]
+
+
+def test_policy_context_lex_source_quote_remains_genuine_source_text() -> None:
+    claim_text = "Закон надає грант малим підприємствам."
+    report = build_policy_context_citation_faithfulness_report(
+        claims=[
+            {
+                "claim_id": "legal.lex_source_quote",
+                "claim_family": "legal",
+                "public": True,
+                "text": claim_text,
+                "norm_refs": ["norm.ua.source_quote"],
+            }
+        ],
+        normative_evidence={
+            "applied_norms": [
+                {
+                    "norm_id": "norm.ua.source_quote",
+                    "source_quote_uk": claim_text,
+                }
+            ]
+        },
+    )
+
+    citation = report["claims"][0]["citations"][0]
+    assert report["status"] == "pass"
+    assert citation["label"] == "supports"
+
+
+@pytest.mark.parametrize(
+    ("scope", "status"),
+    [
+        ("norm_row", "stale"),
+        ("norm_row_conflicting_status", "stale"),
+        ("source_row", "unavailable"),
+        ("source_freshness", "stale"),
+        ("source_diagnostics_freshness", "unavailable"),
+        ("norm_report", "stale"),
+        ("trace_report", "unavailable"),
+    ],
+)
+def test_policy_context_explicit_stale_or_unavailable_status_blocks_support(
+    scope: str,
+    status: str,
+) -> None:
+    claim_text = "The rule authorizes a universal grant for all firms."
+    if scope.startswith("norm"):
+        row: dict[str, object] = {"norm_id": "norm.ua.statused", "legal_text": claim_text}
+        report_status: dict[str, object] = {"applied_norms": [row]}
+        if scope == "norm_row":
+            row["fetch_status"] = status
+        elif scope == "norm_row_conflicting_status":
+            row["fetch_status"] = "ok"
+            row["status"] = status
+        elif scope == "norm_report":
+            report_status["status"] = status
+        report = build_policy_context_citation_faithfulness_report(
+            claims=[
+                {
+                    "claim_id": "legal.statused",
+                    "claim_family": "legal",
+                    "public": True,
+                    "text": claim_text,
+                    "norm_refs": ["norm.ua.statused"],
+                }
+            ],
+            normative_evidence=report_status,
+        )
+    else:
+        row = {"source_id": "source.statused", "text": claim_text}
+        trace: dict[str, object] = {"selected_sources": [row]}
+        if scope == "source_row":
+            row["status"] = status
+        elif scope == "source_freshness":
+            row["freshness"] = {"status": status}
+        elif scope == "source_diagnostics_freshness":
+            row["diagnostics"] = {"freshness": {"status": status}}
+        elif scope == "trace_report":
+            trace["status"] = status
+        report = build_policy_context_citation_faithfulness_report(
+            claims=[
+                {
+                    "claim_id": "legal.statused",
+                    "claim_family": "legal",
+                    "public": True,
+                    "text": claim_text,
+                    "citation_refs": ["source.statused"],
+                }
+            ],
+            fabric_retrieval_trace=trace,
+        )
+
+    citation = report["claims"][0]["citations"][0]
+    assert report["status"] == "fail"
+    assert citation["label"] == "unverifiable"
+    assert citation["reason_codes"] == ["source_not_verifiable"]
+
+
+def test_policy_context_trace_failure_is_scoped_to_unavailable_source() -> None:
+    stale_claim = "The rule authorizes a universal grant for all firms."
+    current_claim = "The pilot increased firm survival."
+    report = build_policy_context_citation_faithfulness_report(
+        claims=[
+            {
+                "claim_id": "legal.stale",
+                "claim_family": "legal",
+                "public": True,
+                "text": stale_claim,
+                "citation_refs": ["source.stale"],
+            },
+            {
+                "claim_id": "fact.current",
+                "claim_family": "factual",
+                "public": True,
+                "text": current_claim,
+                "citation_refs": ["source.current"],
+            },
+        ],
+        fabric_retrieval_trace={
+            "status": "fail",
+            "quality_status": "fail",
+            "selected_sources": [
+                {"source_id": "source.stale", "text": stale_claim, "fetch_status": "stale"},
+                {"source_id": "source.current", "text": current_claim, "status": "ok"},
+            ],
+        },
+    )
+
+    claims = {item["claim_id"]: item for item in report["claims"]}
+    assert report["status"] == "fail"
+    assert claims["legal.stale"]["citations"][0]["label"] == "unverifiable"
+    assert claims["fact.current"]["status"] == "pass"
+    assert claims["fact.current"]["citations"][0]["label"] == "supports"
+
+
+def test_policy_context_duplicate_alias_with_conflicting_status_is_unverifiable() -> None:
+    ambiguous_claim = "The rule authorizes a universal grant for all firms."
+    independent_claim = "The pilot increased firm survival."
+    report = build_policy_context_citation_faithfulness_report(
+        claims=[
+            {
+                "claim_id": "legal.ambiguous_source",
+                "claim_family": "legal",
+                "public": True,
+                "text": ambiguous_claim,
+                "citation_refs": ["source.shared"],
+            },
+            {
+                "claim_id": "fact.independent_source",
+                "claim_family": "factual",
+                "public": True,
+                "text": independent_claim,
+                "citation_refs": ["source.independent"],
+            },
+        ],
+        fabric_retrieval_trace={
+            "selected_sources": [
+                {"source_id": "source.shared", "text": ambiguous_claim, "status": "ok"},
+                {"source_id": "source.shared", "title": ambiguous_claim, "fetch_status": "stale"},
+                {"source_id": "source.independent", "text": independent_claim, "status": "ok"},
+            ]
+        },
+    )
+
+    claims = {item["claim_id"]: item for item in report["claims"]}
+    assert report["status"] == "fail"
+    assert claims["legal.ambiguous_source"]["citations"][0]["label"] == "unverifiable"
+    assert claims["fact.independent_source"]["status"] == "pass"
+    assert claims["fact.independent_source"]["citations"][0]["label"] == "supports"
+
+
+def test_policy_context_identical_duplicate_aliases_preserve_text_support() -> None:
+    claim_text = "The pilot increased firm survival."
+    source = {"source_id": "source.shared", "text": claim_text, "status": "ok"}
+    report = build_policy_context_citation_faithfulness_report(
+        claims=[
+            {
+                "claim_id": "fact.duplicate_source",
+                "claim_family": "factual",
+                "public": True,
+                "text": claim_text,
+                "citation_refs": ["source.shared"],
+            }
+        ],
+        fabric_retrieval_trace={"selected_sources": [source, dict(source)]},
+    )
+
+    citation = report["claims"][0]["citations"][0]
+    assert report["status"] == "pass"
+    assert citation["label"] == "supports"
 
 
 def test_claim_direction_drift_blocks_support_with_the_same_citation_and_support_id() -> None:

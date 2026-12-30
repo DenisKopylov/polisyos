@@ -204,6 +204,11 @@ class TestMakeZTransportEstimand:
 
     # --- Validation ---
 
+    @pytest.mark.parametrize("covariates", [("X",), ("Y",), ("Z", "Z"), ("Z", "X")])
+    def test_standardization_preserves_query_axes(self, covariates):
+        with pytest.raises(ValueError, match="covariates"):
+            make_z_transport_estimand(treatment="X", outcome="Y", z_vars=covariates)
+
     def test_empty_z_vars_raises_value_error(self):
         with pytest.raises(ValueError, match="z_var"):
             make_z_transport_estimand(treatment="T", outcome="Y", z_vars=())

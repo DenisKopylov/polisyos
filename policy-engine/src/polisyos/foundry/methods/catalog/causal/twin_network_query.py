@@ -23,6 +23,7 @@ from typing import Any, ClassVar
 
 import numpy as np
 
+from polisyos.core.canon import CanonSpec, content_hash, to_canonical_bytes
 from polisyos.core.observability import DeterminismTier
 from polisyos.foundry.methods.base import (
     ComplexityClass,
@@ -79,6 +80,12 @@ from polisyos.ir.analytics.uncertainty import (
 )
 
 # ── Private helpers ────────────────────────────────────────────────────────────
+
+
+def _twin_basis_digest(scm_spec: StructuralCausalModelSpec, query: dict[str, Any]) -> str:
+    """Bind the original selected model and executed contrast before audit."""
+    basis = {"scm_spec": scm_spec.model_dump(mode="json"), "query": query}
+    return content_hash(to_canonical_bytes(basis, CanonSpec(forbid_floats=False)), prefix=True)
 
 
 def _sample_node_noise(
@@ -634,6 +641,7 @@ class TwinNetworkQuery:
             else None
         )
 
+        execution_query = estimator_query.model_dump(mode="json")
         result = TwinNetworkResult(
             outcome_variable=payload.outcome_variable,
             result_kind=(
@@ -663,6 +671,9 @@ class TwinNetworkQuery:
                 "confidence_level": confidence_level,
                 "sampling_profile": "relevant_twin_shared_noise_v1",
                 "n_abduced_nodes": len(abduction_diagnostic.noise_nodes),
+                "execution_query": execution_query,
+                "execution_basis_sha256": _twin_basis_digest(payload.scm_spec, execution_query),
+                "treatment_variable": payload.treatment_variable,
                 "factual_treatment_value": payload.factual_treatment_value,
                 "counterfactual_treatment_value": payload.counterfactual_treatment_value,
                 "declared_root_hypothesis": sorted(declared_root_hypotheses),

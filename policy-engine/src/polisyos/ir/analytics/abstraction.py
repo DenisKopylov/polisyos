@@ -1017,6 +1017,41 @@ def _extract_finite_state_table(
     return state_space, table
 
 
+def _conditional_table_context_issue(
+    mechanism: NodeMechanism,
+    table: dict[tuple[tuple[str, str], ...], dict[str, float]],
+    parent_state_spaces: Mapping[str, frozenset[str]],
+    *,
+    model_side: Literal["micro", "macro"],
+) -> str | None:
+    """Return a finite-table context defect without expanding its parent product."""
+    if not mechanism.parents:
+        return None
+
+    expected_context_count = 1
+    for parent in mechanism.parents:
+        parent_state_space = parent_state_spaces.get(parent)
+        if parent_state_space is None:
+            return f"{model_side}_conditional_parent_missing:{mechanism.variable}:{parent}"
+        expected_context_count *= len(parent_state_space)
+
+    for parent_key in table:
+        for parent, state in parent_key:
+            parent_state_space = parent_state_spaces.get(parent)
+            if parent_state_space is None or state not in parent_state_space:
+                return (
+                    f"{model_side}_conditional_parent_state_unknown:"
+                    f"{mechanism.variable}:{parent}={state}"
+                )
+
+    if len(table) != expected_context_count:
+        return (
+            f"{model_side}_conditional_table_missing_contexts:{mechanism.variable}:"
+            f"expected={expected_context_count}:actual={len(table)}"
+        )
+    return None
+
+
 def _aggregate_distribution(
     distribution: dict[str, float],
     state_map: dict[str, str],
@@ -1069,21 +1104,50 @@ def verify_finite_state_exact_abstraction(
         if set(mapping_by_macro) != set(macro_mechanisms):
             notes.append("abstraction_map_must_cover_all_macro_variables")
             raise ValueError(notes[-1])
+        micro_to_macro = abstraction_map.micro_to_macro
 
+        try:
+            micro_tables = {
+                variable: _extract_finite_state_table(mechanism)
+                for variable, mechanism in micro_mechanisms.items()
+            }
+        except ValueError as exc:
+            notes.append(f"invalid_micro_finite_state_table:{exc}")
+            raise
+        try:
+            macro_tables = {
+                variable: _extract_finite_state_table(mechanism)
+                for variable, mechanism in macro_mechanisms.items()
+            }
+        except ValueError as exc:
+            notes.append(f"invalid_macro_finite_state_table:{exc}")
+            raise
+
+        micro_state_spaces = {variable: result[0] for variable, result in micro_tables.items()}
+        macro_state_spaces = {variable: result[0] for variable, result in macro_tables.items()}
+        micro_state_space_sets = {
+            variable: frozenset(state_space) for variable, state_space in micro_state_spaces.items()
+        }
+        macro_state_space_sets = {
+            variable: frozenset(state_space) for variable, state_space in macro_state_spaces.items()
+        }
+
+        # Validate every map and table before reading any parent state's map entry.
+        # This makes invalid maps fail closed regardless of variable-map ordering.
         for micro_variable, variable_map in mapping_by_micro.items():
             macro_variable = variable_map.macro_variable
             micro_mechanism = micro_mechanisms[micro_variable]
             macro_mechanism = macro_mechanisms[macro_variable]
 
             mapped_parents = tuple(
-                abstraction_map.micro_to_macro.get(parent, "") for parent in micro_mechanism.parents
+                micro_to_macro.get(parent, "") for parent in micro_mechanism.parents
             )
             if mapped_parents != tuple(macro_mechanism.parents):
                 notes.append(f"parent_structure_mismatch:{micro_variable}->{macro_variable}")
                 raise ValueError(notes[-1])
 
-            micro_state_space, micro_table = _extract_finite_state_table(micro_mechanism)
-            macro_state_space, macro_table = _extract_finite_state_table(macro_mechanism)
+            micro_state_space, micro_table = micro_tables[micro_variable]
+            macro_state_space, macro_table = macro_tables[macro_variable]
 
             if set(variable_map.state_map) != set(micro_state_space):
                 notes.append(f"state_map_must_cover_micro_state_space:{micro_variable}")
@@ -1094,37 +1158,56 @@ def verify_finite_state_exact_abstraction(
                 )
                 raise ValueError(notes[-1])
 
-            for macro_parent_key, macro_distribution in macro_table.items():
-                compatible_micro_keys = []
-                for micro_parent_key in micro_table:
-                    compatible = True
-                    for micro_parent, micro_state in micro_parent_key:
-                        mapped_macro_parent = abstraction_map.micro_to_macro[micro_parent]
-                        expected_macro_state = dict(macro_parent_key)[mapped_macro_parent]
-                        parent_map = mapping_by_micro[micro_parent].state_map
-                        if parent_map[micro_state] != expected_macro_state:
-                            compatible = False
-                            break
-                    if compatible:
-                        compatible_micro_keys.append(micro_parent_key)
+            context_issues = (
+                _conditional_table_context_issue(
+                    micro_mechanism,
+                    micro_table,
+                    micro_state_space_sets,
+                    model_side="micro",
+                ),
+                _conditional_table_context_issue(
+                    macro_mechanism,
+                    macro_table,
+                    macro_state_space_sets,
+                    model_side="macro",
+                ),
+            )
+            for context_issue in context_issues:
+                if context_issue is not None:
+                    notes.append(context_issue)
+                    raise ValueError(context_issue)
 
-                if not compatible_micro_keys:
+        for micro_variable, variable_map in mapping_by_micro.items():
+            macro_variable = variable_map.macro_variable
+            micro_table = micro_tables[micro_variable][1]
+            macro_table = macro_tables[macro_variable][1]
+            micro_conditionals_by_macro_context: dict[
+                tuple[tuple[str, str], ...], dict[str, float]
+            ] = {}
+
+            for micro_parent_key, micro_distribution in micro_table.items():
+                macro_parent_key = tuple(
+                    (
+                        micro_to_macro[micro_parent],
+                        mapping_by_micro[micro_parent].state_map[micro_state],
+                    )
+                    for micro_parent, micro_state in micro_parent_key
+                )
+                aggregated = _aggregate_distribution(micro_distribution, variable_map.state_map)
+                first_candidate = micro_conditionals_by_macro_context.get(macro_parent_key)
+                if first_candidate is None:
+                    micro_conditionals_by_macro_context[macro_parent_key] = aggregated
+                elif not _distributions_match(first_candidate, aggregated):
                     notes.append(
-                        f"missing_micro_parent_assignment_for_macro_context:{macro_variable}"
+                        f"micro_conditionals_not_lumpable:{micro_variable}->{macro_variable}"
                     )
                     raise ValueError(notes[-1])
 
-                aggregated_candidates = [
-                    _aggregate_distribution(micro_table[micro_key], variable_map.state_map)
-                    for micro_key in compatible_micro_keys
-                ]
-                first_candidate = aggregated_candidates[0]
-                if not all(
-                    _distributions_match(first_candidate, candidate)
-                    for candidate in aggregated_candidates[1:]
-                ):
+            for macro_parent_key, macro_distribution in macro_table.items():
+                first_candidate = micro_conditionals_by_macro_context.get(macro_parent_key)
+                if first_candidate is None:
                     notes.append(
-                        f"micro_conditionals_not_lumpable:{micro_variable}->{macro_variable}"
+                        f"missing_micro_parent_assignment_for_macro_context:{macro_variable}"
                     )
                     raise ValueError(notes[-1])
                 if not _distributions_match(first_candidate, macro_distribution):

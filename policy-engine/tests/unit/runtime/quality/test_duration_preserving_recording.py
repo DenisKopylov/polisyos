@@ -1,4 +1,4 @@
-"""The synthetic N5 source must not rewrite or launder the historical capture."""
+"""Preserve the historical capture and bind synthetic reviews to their subjects."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from polisyos.ir.governance.policy_spec import InterventionSpec
+from polisyos.pdc import gy_content_hash
 from polisyos.scientist.agent.formalizer import (
     FormalizerSchemaValidationError,
     _check_draft_interventions,
@@ -21,8 +22,11 @@ from tests._helpers.controlled_candidate_profile import _current_compiler_proble
 from tests._helpers.generic_n4_served_replay import (
     _ORIGINAL_SECOND_CAPTURE_CONTENT_HASH,
     _ORIGINAL_SECOND_CAPTURE_RECORDING_ID,
+    _bind_source_recorded_n4_retry_inputs,
     _duration_preserving_second_capture_recording,
+    _replace_recording_response_payload,
     _reviewed_formalizer_payload_ref,
+    _scoped_second_capture_recording,
     _synthetic_n5_explicit_scope_recording,
 )
 from tools.quality.validation import check_layer3_gy_design_generation_contract as n4_contract
@@ -47,6 +51,76 @@ def _check_first_intervention(recording: dict) -> None:
     draft = create_mock_draft(interventions=[draft_payload["interventions"][0]])
     bundle = SimpleNamespace(policy_spec=SimpleNamespace(interventions=[action]))
     _check_draft_interventions(draft, bundle)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("review", ["scoped", "historical", "wrong_bundle", "wrong_frame"])
+async def test_scoped_capture_review_requires_both_replayed_subject_refs(
+    monkeypatch: pytest.MonkeyPatch,
+    review: str,
+) -> None:
+    from polisyos.runtime.quality.design_generation import (
+        DesignGenerationOrganRun,
+        N4CandidateProposalSource,
+        generate_design_candidate_proposal_under_a,
+    )
+    from polisyos.scientist.agent.critic import _reviewed_bundle_ref
+
+    source = _source()
+    original = copy.deepcopy(source)
+    recording = _scoped_second_capture_recording(source)
+    problem = _current_compiler_problem(source)
+    _bind_source_recorded_n4_retry_inputs(source, monkeypatch)
+    (critic_index,) = (
+        index
+        for index, response in enumerate(recording["responses"])
+        if response["role"] == "critic"
+    )
+    historical = source["responses"][critic_index]
+    if review == "historical":
+        recording["responses"][critic_index] = copy.deepcopy(historical)
+    elif review != "scoped":
+        field = {"wrong_bundle": "ir_ref", "wrong_frame": "problem_frame_ref"}[review]
+        payload = json.loads(recording["responses"][critic_index]["raw_response"])
+        stale_ref = json.loads(historical["raw_response"])[field]
+        assert payload[field] != stale_ref
+        payload[field] = stale_ref
+        _replace_recording_response_payload(recording, response_index=critic_index, payload=payload)
+    if review != "scoped":
+        recording["recording_content_hash"] = gy_content_hash(
+            {key: value for key, value in recording.items() if key != "recording_content_hash"}
+        )
+    n4_contract._validate_recording_fixture(recording)
+
+    result = await generate_design_candidate_proposal_under_a(
+        problem,
+        model_id=recording["model_id"],
+        llm_client=n4_contract.RecordedGenerationReplayClient(recording),
+    )
+    assert source == original
+    if review == "scoped":
+        assert isinstance(result, N4CandidateProposalSource), result.critique
+        assert result.status == "candidate_limited"
+        submitted_review = json.loads(recording["responses"][critic_index]["raw_response"])
+        assert submitted_review["ir_ref"] == result.critique.ir_ref
+        assert submitted_review["ir_ref"] == _reviewed_bundle_ref(result.trinity_bundle)
+        assert submitted_review["problem_frame_ref"] == result.critique.problem_frame_ref
+        assert submitted_review["problem_frame_ref"] == problem.design_problem_id
+        assert result.critique.verdict == "NEEDS_REVISION"
+        assert recording["fixture_authority"] == "candidate_only_not_external_evidence"
+        assert recording["critic_provenance"] == "new_synthetic_review_not_historical_critique"
+        assert (
+            recording["responses"][critic_index]["raw_response_hash"]
+            != historical["raw_response_hash"]
+        )
+        return
+
+    assert isinstance(result, DesignGenerationOrganRun)
+    assert result.result.status == "generation_unavailable"
+    assert result.critique is not None
+    assert result.critique.metadata["error"] == "critique_subject_mismatch"
+    assert result.critique.metadata["generator_path"] == "degraded_mock_fallback"
+    assert result.credal_reference is None
 
 
 def test_duration_overlay_keeps_source_and_schedule_and_binds_its_own_hash() -> None:

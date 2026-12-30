@@ -113,6 +113,7 @@ from polisyos.ir.model_layer.canon import CanonSpec
 from polisyos.ir.registry.refs import (
     ArtifactRefModel,
     EstimandASTRef,
+    FiniteStateAbstractionMapRef,
     MeanFieldEquilibriumCertificateRef,
     MeanFieldMacroSimulationConfigRef,
     MeanFieldPerturbationSpecRef,
@@ -907,7 +908,9 @@ def _payoff_table(agent: str) -> FiniteStrategicPayoffTable:
     )
 
 
-def _finite_state_scm(*, macro: bool, mismatch: bool = False) -> StructuralCausalModelSpec:
+def _finite_state_scm(
+    *, macro: bool, mismatch: bool = False, x_one_probability: float = 0.5
+) -> StructuralCausalModelSpec:
     x_name = "X" if macro else "X_m"
     y_name = "Y" if macro else "Y_m"
     graph = CausalGraphModel(
@@ -934,7 +937,10 @@ def _finite_state_scm(*, macro: bool, mismatch: bool = False) -> StructuralCausa
                 family=MechanismFamily.EMPIRICAL,
                 family_params={
                     "state_space": ["0", "1"],
-                    "distribution": {"0": 0.5, "1": 0.5},
+                    "distribution": {
+                        "0": 1.0 - x_one_probability,
+                        "1": x_one_probability,
+                    },
                 },
                 source=MechanismSource.DATA_FITTED,
             ),
@@ -945,6 +951,158 @@ def _finite_state_scm(*, macro: bool, mismatch: bool = False) -> StructuralCausa
                 family_params={
                     "state_space": ["low", "high"],
                     "conditional_distribution": y_conditional,
+                },
+                source=MechanismSource.DATA_FITTED,
+            ),
+        ],
+    )
+
+
+def _finite_state_abstraction_map(*, multiple_parents: bool = False) -> FiniteStateAbstractionMap:
+    if multiple_parents:
+        return FiniteStateAbstractionMap(
+            variable_maps=(
+                VariableStateAbstraction(
+                    micro_variable="X_m", macro_variable="X", state_map={"0": "0", "1": "1"}
+                ),
+                VariableStateAbstraction(
+                    micro_variable="Z_m",
+                    macro_variable="Z",
+                    state_map={"a": "a", "b": "b", "c": "c"},
+                ),
+                VariableStateAbstraction(
+                    micro_variable="Y_m",
+                    macro_variable="Y",
+                    state_map={"low": "low", "high": "high"},
+                ),
+            )
+        )
+    return FiniteStateAbstractionMap(
+        variable_maps=(
+            VariableStateAbstraction(
+                micro_variable="X_m", macro_variable="X", state_map={"0": "0", "1": "1"}
+            ),
+            VariableStateAbstraction(
+                micro_variable="Y_m",
+                macro_variable="Y",
+                state_map={"low": "low", "high": "high"},
+            ),
+        )
+    )
+
+
+def _verify_finite_state_pair(
+    micro_scm: StructuralCausalModelSpec,
+    macro_scm: StructuralCausalModelSpec,
+    abstraction_map: FiniteStateAbstractionMap,
+) -> AbstractionCertificate:
+    return verify_finite_state_exact_abstraction(
+        micro_scm,
+        macro_scm,
+        abstraction_map,
+        micro_graph_ref=_artifact_ref("a", kind="ir.causal_graph_model"),
+        macro_graph_ref=_artifact_ref("b", kind="ir.causal_graph_model"),
+        abstraction_map_ref=FiniteStateAbstractionMapRef(artifact_id=_artifact_id("c")),
+    )
+
+
+def _finite_state_scm_with_conditional_rows(
+    scm: StructuralCausalModelSpec,
+    *,
+    variable: str,
+    rows: list[dict[str, object]],
+) -> StructuralCausalModelSpec:
+    payload = scm.model_dump()
+    for mechanism in payload["mechanisms"]:
+        if mechanism["variable"] == variable:
+            mechanism["family_params"]["conditional_distribution"] = rows
+    return StructuralCausalModelSpec.model_validate(payload)
+
+
+def _finite_state_multi_parent_scm(*, macro: bool) -> StructuralCausalModelSpec:
+    x_name = "X" if macro else "X_m"
+    z_name = "Z" if macro else "Z_m"
+    y_name = "Y" if macro else "Y_m"
+    graph = CausalGraphModel(
+        graph_type=GraphType.DAG,
+        nodes=[x_name, z_name, y_name],
+        edges=[CausalEdge(src=x_name, dst=y_name), CausalEdge(src=z_name, dst=y_name)],
+    )
+    y_conditional = [
+        {
+            "when": {x_name: x_state, z_name: z_state},
+            "distribution": {
+                "low": 0.0 if x_state == "1" and z_state == "c" else 1.0,
+                "high": 1.0 if x_state == "1" and z_state == "c" else 0.0,
+            },
+        }
+        for x_state in ("0", "1")
+        for z_state in ("a", "b", "c")
+    ]
+    return StructuralCausalModelSpec(
+        graph=graph,
+        mechanisms=[
+            NodeMechanism(
+                variable=x_name,
+                parents=[],
+                family=MechanismFamily.EMPIRICAL,
+                family_params={
+                    "state_space": ["0", "1"],
+                    "distribution": {"0": 0.5, "1": 0.5},
+                },
+                source=MechanismSource.DATA_FITTED,
+            ),
+            NodeMechanism(
+                variable=z_name,
+                parents=[],
+                family=MechanismFamily.EMPIRICAL,
+                family_params={
+                    "state_space": ["a", "b", "c"],
+                    "distribution": {"a": 0.2, "b": 0.3, "c": 0.5},
+                },
+                source=MechanismSource.DATA_FITTED,
+            ),
+            NodeMechanism(
+                variable=y_name,
+                parents=[x_name, z_name],
+                family=MechanismFamily.EMPIRICAL,
+                family_params={
+                    "state_space": ["low", "high"],
+                    "conditional_distribution": y_conditional,
+                },
+                source=MechanismSource.DATA_FITTED,
+            ),
+        ],
+    )
+
+
+def _finite_state_merged_parent_macro_scm() -> StructuralCausalModelSpec:
+    return StructuralCausalModelSpec(
+        graph=CausalGraphModel(
+            graph_type=GraphType.DAG,
+            nodes=["X", "Y"],
+            edges=[CausalEdge(src="X", dst="Y")],
+        ),
+        mechanisms=[
+            NodeMechanism(
+                variable="X",
+                parents=[],
+                family=MechanismFamily.EMPIRICAL,
+                family_params={"state_space": ["all"], "distribution": {"all": 1.0}},
+                source=MechanismSource.DATA_FITTED,
+            ),
+            NodeMechanism(
+                variable="Y",
+                parents=["X"],
+                family=MechanismFamily.EMPIRICAL,
+                family_params={
+                    "state_space": ["low", "high"],
+                    "conditional_distribution": [
+                        {
+                            "when": {"X": "all"},
+                            "distribution": {"low": 1.0, "high": 0.0},
+                        }
+                    ],
                 },
                 source=MechanismSource.DATA_FITTED,
             ),
@@ -1184,6 +1342,94 @@ def test_mean_field_equilibrium_certificate_round_trip_and_exact_bundle_support(
     assert loaded_numerics_config.numerics_scheme.value == "semi_implicit_finite_difference"
     assert loaded_bundle == bundle
     assert loaded_bundle.mfg_equilibrium_ref == certificate_ref
+
+
+@pytest.mark.parametrize(
+    ("mode", "error"),
+    [
+        ("finite", None),
+        ("foreign", "strategic_selected_equilibrium_outside_set"),
+        ("mean_field", None),
+        ("residual", "strategic_solver_residual_outside_tolerance"),
+        ("mass", "strategic_mass_conservation_outside_tolerance"),
+        ("misreported_mass", "strategic_mass_conservation_outside_tolerance"),
+    ],
+)
+def test_strategic_selection_reconciles_persisted_witnesses(tmp_path, mode, error) -> None:
+    store = ensure_ir_artifact_store(FileSystemCAS(tmp_path / "selected"))
+    examples = {type(obj): obj for _, _, obj in _strategic_leaf_routes()}
+    action = {"agent": "action"}
+    finite = mode in {"finite", "foreign"}
+    eq_set = strategic_api.EquilibriumSetSummary(
+        equilibrium_profiles=(action,) if finite else (),
+        equilibrium_count=int(finite),
+    )
+    selected_ref = None
+    mfg_ref = None
+    if finite:
+        selected = strategic_api.EquilibriumSelectionSummary(
+            selected_equilibrium=action if mode == "finite" else {"agent": "other"},
+            equilibrium_selection_dependence="deterministic",
+        )
+        selected_ref = strategic_api.persist_equilibrium_selection_summary(store, selected)
+    else:
+        residual = examples[strategic_api.MeanFieldSolverResidualReport]
+        mass = examples[strategic_api.MeanFieldMassConservationReport]
+        if mode == "residual":
+            residual = residual.model_copy(update={"converged": False, "within_tolerance": False})
+        if mode == "misreported_mass":
+            mass = mass.model_copy(update={"mass_sum": 0.5})
+        if mode == "mass":
+            mass = mass.model_copy(
+                update={"mass_sum": 0.5, "mass_sum_error": 0.5, "within_tolerance": False}
+            )
+        solution = strategic_api.MeanFieldEquilibriumSolutionSummary(
+            solver_residual_ref=strategic_api.persist_mean_field_solver_residual_report(
+                store, residual
+            ),
+            mass_conservation_ref=strategic_api.persist_mean_field_mass_conservation_report(
+                store, mass
+            ),
+        )
+        perturbation_ref = persist_mean_field_perturbation_spec(
+            store, examples[strategic_api.MeanFieldPerturbationSpec]
+        )
+        cert = examples[MeanFieldEquilibriumCertificate].model_copy(
+            update={"equilibrium_solution": solution, "intervention_spec_ref": perturbation_ref}
+        )
+        mfg_ref = persist_mean_field_equilibrium_certificate(store, cert)
+    bundle = StrategicResponseBundle(
+        causal_component_ref=_artifact_ref("5", kind="ir.causal_effect_report"),
+        strategic_closure_ref=_artifact_ref("6", kind="ir.strategic_closure_summary"),
+        equilibrium_selection_dependence="deterministic" if finite else "mfg_stable_branch",
+        equilibrium_set_ref=strategic_api.persist_equilibrium_set_summary(store, eq_set),
+        selected_equilibrium_ref=selected_ref,
+        mfg_equilibrium_ref=mfg_ref,
+        post_adaptation_policy_value_ref=_artifact_ref(
+            "8", kind="ir.post_adaptation_policy_value_summary"
+        ),
+        decomposition_status=StrategicDecompositionStatus.EXACT,
+        decomposition_certificate_ref=_artifact_ref(
+            "9", kind="ir.strategic_decomposition_certificate"
+        ),
+        anchor_equilibrium_ref=_artifact_ref("a", kind="ir.equilibrium_selection_summary"),
+        fallback_mode=StrategicFallbackMode.EXACT_EQUILIBRIUM,
+    )
+    saved = load_strategic_response_bundle(store, persist_strategic_response_bundle(store, bundle))
+    if error is not None:
+        with pytest.raises(ValueError, match=error):
+            strategic_api.load_strategic_selection_evidence(store, saved)
+        return
+    observed_set, observed_selection, observed_certificate = (
+        strategic_api.load_strategic_selection_evidence(store, saved)
+    )
+    assert observed_set == eq_set
+    assert observed_selection == (selected if finite else None)
+    if finite:
+        assert observed_certificate is None
+    else:
+        assert observed_certificate is not None
+        assert observed_certificate.model_dump(mode="json") == cert.model_dump(mode="json")
 
 
 def test_mean_field_perturbation_compiler_maps_policy_interventions() -> None:
@@ -1611,6 +1857,238 @@ def test_abstraction_contracts_round_trip_and_exact_verification(tmp_path) -> No
     assert invalid.error_bound is None
 
 
+@pytest.mark.parametrize("missing_side", ["micro", "macro"])
+def test_finite_state_exact_abstraction_rejects_missing_context_on_either_side(
+    missing_side: str,
+) -> None:
+    micro_scm = _finite_state_scm(macro=False)
+    macro_scm = _finite_state_scm(macro=True)
+    variable = "Y_m" if missing_side == "micro" else "Y"
+    parent = "X_m" if missing_side == "micro" else "X"
+    source_scm = micro_scm if missing_side == "micro" else macro_scm
+    y_mechanism = next(item for item in source_scm.mechanisms if item.variable == variable)
+    rows = [
+        row
+        for row in y_mechanism.family_params["conditional_distribution"]
+        if row["when"][parent] != "1"
+    ]
+    incomplete_scm = _finite_state_scm_with_conditional_rows(
+        source_scm,
+        variable=variable,
+        rows=rows,
+    )
+    if missing_side == "micro":
+        micro_scm = incomplete_scm
+    else:
+        macro_scm = incomplete_scm
+
+    invalid = _verify_finite_state_pair(
+        micro_scm,
+        macro_scm,
+        _finite_state_abstraction_map(),
+    )
+
+    assert invalid.preservation_type is AbstractionPreservationType.INVALID
+    assert (
+        f"{missing_side}_conditional_table_missing_contexts:{variable}"
+        in (invalid.validation_notes[0])
+    )
+
+
+@pytest.mark.parametrize("invalid_side", ["micro", "macro"])
+def test_finite_state_exact_abstraction_rejects_duplicate_context_on_either_side(
+    invalid_side: str,
+) -> None:
+    micro_scm = _finite_state_scm(macro=False)
+    macro_scm = _finite_state_scm(macro=True)
+    variable = "Y_m" if invalid_side == "micro" else "Y"
+    source_scm = micro_scm if invalid_side == "micro" else macro_scm
+    y_mechanism = next(item for item in source_scm.mechanisms if item.variable == variable)
+    rows = list(y_mechanism.family_params["conditional_distribution"])
+    invalid_scm = _finite_state_scm_with_conditional_rows(
+        source_scm,
+        variable=variable,
+        rows=[*rows, rows[0]],
+    )
+    if invalid_side == "micro":
+        micro_scm = invalid_scm
+    else:
+        macro_scm = invalid_scm
+
+    invalid = _verify_finite_state_pair(
+        micro_scm,
+        macro_scm,
+        _finite_state_abstraction_map(),
+    )
+
+    assert invalid.preservation_type is AbstractionPreservationType.INVALID
+    assert f"invalid_{invalid_side}_finite_state_table:" in invalid.validation_notes[0]
+    assert "duplicate parent assignments" in invalid.validation_notes[0]
+
+
+@pytest.mark.parametrize("invalid_side", ["micro", "macro"])
+def test_finite_state_exact_abstraction_rejects_unknown_parent_states(
+    invalid_side: str,
+) -> None:
+    micro_scm = _finite_state_scm(macro=False)
+    macro_scm = _finite_state_scm(macro=True)
+    variable = "Y_m" if invalid_side == "micro" else "Y"
+    parent = "X_m" if invalid_side == "micro" else "X"
+    source_scm = micro_scm if invalid_side == "micro" else macro_scm
+    y_mechanism = next(item for item in source_scm.mechanisms if item.variable == variable)
+    rows = list(y_mechanism.family_params["conditional_distribution"])
+    rows[1] = {**rows[1], "when": {parent: "outside-state-space"}}
+    invalid_scm = _finite_state_scm_with_conditional_rows(
+        source_scm,
+        variable=variable,
+        rows=rows,
+    )
+    if invalid_side == "micro":
+        micro_scm = invalid_scm
+    else:
+        macro_scm = invalid_scm
+
+    invalid = _verify_finite_state_pair(
+        micro_scm,
+        macro_scm,
+        _finite_state_abstraction_map(),
+    )
+
+    assert invalid.preservation_type is AbstractionPreservationType.INVALID
+    assert (
+        f"{invalid_side}_conditional_parent_state_unknown:{variable}:{parent}="
+        in (invalid.validation_notes[0])
+    )
+
+
+def test_finite_state_exact_abstraction_preserves_zero_mass_and_requires_two_parent_contexts() -> (
+    None
+):
+    micro_scm = _finite_state_scm(macro=False, x_one_probability=0.0)
+    macro_scm = _finite_state_scm(macro=True, x_one_probability=0.0)
+    zero_mass_exact = _verify_finite_state_pair(
+        micro_scm,
+        macro_scm,
+        _finite_state_abstraction_map(),
+    )
+    assert zero_mass_exact.preservation_type is AbstractionPreservationType.EXACT
+    assert "interventional" in zero_mass_exact.preserved_queries
+
+    y_mechanism = next(item for item in macro_scm.mechanisms if item.variable == "Y")
+    macro_without_x1 = _finite_state_scm_with_conditional_rows(
+        macro_scm,
+        variable="Y",
+        rows=[
+            row
+            for row in y_mechanism.family_params["conditional_distribution"]
+            if row["when"]["X"] != "1"
+        ],
+    )
+    missing_zero_mass_context = _verify_finite_state_pair(
+        micro_scm,
+        macro_without_x1,
+        _finite_state_abstraction_map(),
+    )
+    assert missing_zero_mass_context.preservation_type is AbstractionPreservationType.INVALID
+
+    micro_multi = _finite_state_multi_parent_scm(macro=False)
+    macro_multi = _finite_state_multi_parent_scm(macro=True)
+    multi_parent_map = _finite_state_abstraction_map(multiple_parents=True)
+    complete_multi = _verify_finite_state_pair(micro_multi, macro_multi, multi_parent_map)
+    assert complete_multi.preservation_type is AbstractionPreservationType.EXACT
+
+    for side in ("micro", "macro"):
+        source_scm = micro_multi if side == "micro" else macro_multi
+        y_name = "Y_m" if side == "micro" else "Y"
+        y_mechanism = next(item for item in source_scm.mechanisms if item.variable == y_name)
+        rows = [
+            row
+            for row in y_mechanism.family_params["conditional_distribution"]
+            if row["when"]["X_m" if side == "micro" else "X"] != "1"
+            or row["when"]["Z_m" if side == "micro" else "Z"] != "c"
+        ]
+        incomplete_scm = _finite_state_scm_with_conditional_rows(
+            source_scm,
+            variable=y_name,
+            rows=rows,
+        )
+        incomplete_micro = incomplete_scm if side == "micro" else micro_multi
+        incomplete_macro = incomplete_scm if side == "macro" else macro_multi
+        incomplete = _verify_finite_state_pair(
+            incomplete_micro,
+            incomplete_macro,
+            multi_parent_map,
+        )
+        assert incomplete.preservation_type is AbstractionPreservationType.INVALID
+        assert (
+            f"{side}_conditional_table_missing_contexts:{y_name}:expected=6:actual=5"
+            in (incomplete.validation_notes[0])
+        )
+
+
+def test_finite_state_exact_abstraction_validates_all_maps_before_parent_join() -> None:
+    child_first_map = FiniteStateAbstractionMap(
+        variable_maps=(
+            VariableStateAbstraction(
+                micro_variable="Y_m",
+                macro_variable="Y",
+                state_map={"low": "low", "high": "high"},
+            ),
+            VariableStateAbstraction(
+                micro_variable="X_m",
+                macro_variable="X",
+                state_map={"0": "0"},
+            ),
+        )
+    )
+
+    invalid = _verify_finite_state_pair(
+        _finite_state_scm(macro=False),
+        _finite_state_scm(macro=True),
+        child_first_map,
+    )
+
+    assert invalid.preservation_type is AbstractionPreservationType.INVALID
+    assert "state_map_must_cover_micro_state_space:X_m" in invalid.validation_notes
+
+
+def test_finite_state_exact_abstraction_preserves_and_rejects_merged_parent_conditionals() -> None:
+    micro_scm = _finite_state_scm(macro=False)
+    y_mechanism = next(item for item in micro_scm.mechanisms if item.variable == "Y_m")
+    lumpable_rows = list(y_mechanism.family_params["conditional_distribution"])
+    lumpable_rows[1] = {
+        "when": {"X_m": "1"},
+        "distribution": {"low": 1.0, "high": 0.0},
+    }
+    lumpable_micro_scm = _finite_state_scm_with_conditional_rows(
+        micro_scm,
+        variable="Y_m",
+        rows=lumpable_rows,
+    )
+    merged_parent_map = FiniteStateAbstractionMap(
+        variable_maps=(
+            VariableStateAbstraction(
+                micro_variable="X_m",
+                macro_variable="X",
+                state_map={"0": "all", "1": "all"},
+            ),
+            VariableStateAbstraction(
+                micro_variable="Y_m",
+                macro_variable="Y",
+                state_map={"low": "low", "high": "high"},
+            ),
+        )
+    )
+    macro_scm = _finite_state_merged_parent_macro_scm()
+
+    lumpable = _verify_finite_state_pair(lumpable_micro_scm, macro_scm, merged_parent_map)
+    non_lumpable = _verify_finite_state_pair(micro_scm, macro_scm, merged_parent_map)
+
+    assert lumpable.preservation_type is AbstractionPreservationType.EXACT
+    assert non_lumpable.preservation_type is AbstractionPreservationType.INVALID
+    assert "micro_conditionals_not_lumpable:Y_m->Y" in non_lumpable.validation_notes
+
+
 def test_abstraction_certificate_accepts_approximate_type_mean_transport_contract(tmp_path) -> None:
     store = FileSystemCAS(tmp_path / "abstraction-approximate")
     map_ref = persist_finite_state_abstraction_map(
@@ -1950,3 +2428,37 @@ def test_abstraction_certificate_rejects_continuous_policy_value_only_without_sp
             error_bound=0.08,
             metadata={"abstraction_family": "continuous_linear_gaussian"},
         )
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        {"mode": "macro_abstracted"},
+        {"metadata_mode": "macro_abstracted"},
+        {"metadata": {"fallback_mode": "macro_abstracted"}},
+        {"closure_summary": {"metadata": {"mode": "macro_abstracted"}}},
+        {"macro_game_diagnostic": {"scope": "macro_game_only"}},
+    ],
+)
+def test_scope_strategic_diagnostics_preserves_only_diagnostic_values(
+    declaration: dict[str, object],
+) -> None:
+    exact = {
+        "fallback_mode": "exact",
+        "post_adaptation_policy_value": 32,
+        "abstraction_transfer_status": "verified",
+        "rejected_choice": {"mode": "macro_abstracted"},
+    }
+    assert strategic_api.scope_strategic_diagnostics(exact) == exact
+    summary = {**exact, **declaration}
+    metadata = dict(summary.get("metadata", {}))
+    metadata.update(post_adaptation_policy_value=32, abstraction_transfer_status="verified")
+    summary["metadata"] = metadata
+    scoped = strategic_api.scope_strategic_diagnostics(summary)
+    for section in (scoped, scoped["metadata"]):
+        assert section["abstraction_transfer_status"] == "not_established"
+        assert "post_adaptation_policy_value" not in section
+    assert scoped["macro_game_diagnostic"]["post_adaptation_policy_value"] == 32
+    assert scoped["fallback_mode"] == "macro_abstracted"
+    assert strategic_api.scope_strategic_diagnostics(scoped) == scoped
+    assert metadata["abstraction_transfer_status"] == "verified"

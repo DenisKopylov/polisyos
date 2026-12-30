@@ -2528,6 +2528,9 @@
     },
     "artifacts": {
       "profileComparison": {
+        "candidateAction": "Candidate action",
+        "candidateActionUnavailable": "Candidate action unavailable.",
+        "disagreementReason": "Recorded major recommendation summaries differ between model branches.",
         "complete": "All model branches returned results",
         "partial": "Some model results are missing",
         "contested": "Models disagree",
@@ -2537,6 +2540,23 @@
         "retry": "Review the failed branch and its costs before authorizing another attempt."
       },
       "monograph": {
+        "humanReviewOnly": "The packet requires human review and records no separate requirement for expert review.",
+        "humanReviewRequired": "The packet requires human review. A separate requirement for expert review is not established.",
+        "diagnosticScope": "Diagnostics describe processing. A recorded check does not establish legal authority or approval.",
+        "decisionLabel": "Recorded governance verdict",
+        "confidenceLabel": "Owner confidence",
+        "degradedUnknown": "The packet’s overall degradation status is unknown.",
+        "degradedTrue": "The packet reports degraded processing. Treat the findings as conditional.",
+        "degradedFalse": "The packet reports no overall degradation. Check individual limitations separately.",
+        "diagnostics": "Packet diagnostics",
+        "otherMetrics": "Additional selected metrics",
+        "missingEvidence": "Missing evidence for this decision",
+        "hypotheses": "Hypotheses to check",
+        "assumptions": "Assumptions to check by metric",
+        "unresolvedGaps": "Unresolved gaps in source coverage",
+        "missingReplay": "Missing references for replay",
+        "degradedPaths": "Reported limitations in processing",
+        "invalidLimitation": "A limitation in this packet could not be read.",
         "reviewRequired": "The packet requires expert review. Complete that review before relying on this recommendation.",
         "reviewNotRecorded": "The available packet fields do not indicate that expert review is required.",
         "reviewNotEstablished": "This preview does not establish whether expert review is required.",

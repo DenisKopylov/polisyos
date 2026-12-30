@@ -155,6 +155,7 @@ describe("useChatStore", () => {
         },
         timestamp: Date.now(),
       });
+      useChatStore.getState().setStreamInterruption("disconnected");
       const sessionId = useChatStore.getState().saveSession("Safe session");
       expect(sessionId).not.toBe("");
 
@@ -179,6 +180,7 @@ describe("useChatStore", () => {
       expect(raw).not.toContain("activeSessionId");
       expect(raw).not.toContain("currentRunId");
       expect(raw).not.toContain("isStreaming");
+      expect(raw).not.toContain("streamInterruption");
 
       hydrateChatStoreForIdentity(null);
       hydrateChatStoreForIdentity(identityA);
@@ -261,6 +263,7 @@ describe("useChatStore", () => {
     useChatStore.setState({
       currentRunId: "run-delete",
       isStreaming: true,
+      streamInterruption: "disconnected",
       messages: [createMessage("message-delete", "Visible conversation")],
     });
     const [physicalKey, originalRaw] = storedEntries()[0];
@@ -268,6 +271,7 @@ describe("useChatStore", () => {
       activeSessionId: useChatStore.getState().activeSessionId,
       currentRunId: useChatStore.getState().currentRunId,
       isStreaming: useChatStore.getState().isStreaming,
+      streamInterruption: useChatStore.getState().streamInterruption,
       messages: useChatStore.getState().messages,
       sessions: useChatStore.getState().sessions,
     };

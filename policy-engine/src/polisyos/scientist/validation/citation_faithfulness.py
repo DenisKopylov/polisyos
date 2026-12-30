@@ -62,10 +62,15 @@ _UNVERIFIABLE_STATUSES = frozenset(
     {
         "blocked",
         "error",
+        "expired",
+        "fail",
         "failed",
         "missing",
         "not_found",
+        "outdated",
         "paywalled",
+        "stale",
+        "superseded",
         "unavailable",
         "unfetched",
         "unknown",
@@ -139,6 +144,34 @@ _STOP_WORDS = frozenset(
         "to",
         "was",
         "were",
+        "а",
+        "але",
+        "без",
+        "в",
+        "вже",
+        "від",
+        "він",
+        "вона",
+        "вони",
+        "для",
+        "до",
+        "\u0456",  # Ukrainian conjunction.
+        "із",
+        "й",
+        "коли",
+        "на",
+        "над",
+        "не",
+        "ні",
+        "після",
+        "перед",
+        "про",
+        "та",
+        "у",
+        "це",
+        "цей",
+        "як",
+        "що",
     }
 )
 
@@ -279,6 +312,7 @@ def build_policy_context_citation_faithfulness_report(
     """Build an offline citation-faithfulness report from runtime evidence payloads."""
 
     evidence: list[dict[str, Any]] = []
+    normative_status = _explicit_unverifiable_status(normative_evidence or {}, aggregate=True)
     for norm in _mapping_items((normative_evidence or {}).get("applied_norms")):
         ref_id = _first_nonempty_text(
             norm.get("norm_id"),
@@ -296,19 +330,23 @@ def build_policy_context_citation_faithfulness_report(
                 "text": _first_nonempty_text(
                     norm.get("text"),
                     norm.get("legal_text"),
-                    norm.get("summary"),
-                    norm.get("description"),
-                    norm.get("relevance_rationale"),
-                    norm.get("title"),
-                    ref_id,
+                    norm.get("source_quote_uk"),
                 ),
                 "jurisdiction": norm.get("jurisdiction"),
                 "legal_scope": norm.get("legal_scope") or norm.get("fact_class"),
                 "effective_from": norm.get("effective_from") or norm.get("valid_from"),
                 "effective_to": norm.get("effective_to") or norm.get("valid_to"),
-                "fetch_status": norm.get("fetch_status") or "ok",
+                "fetch_status": norm.get("fetch_status"),
+                "status": norm.get("status"),
+                "quality_status": norm.get("quality_status"),
+                "state": norm.get("state"),
+                "freshness": norm.get("freshness"),
+                "diagnostics": norm.get("diagnostics"),
+                "unverifiable": norm.get("unverifiable"),
+                "enclosing_status": normative_status,
             }
         )
+    retrieval_status = _explicit_unverifiable_status(fabric_retrieval_trace or {}, aggregate=True)
     for source in _mapping_items((fabric_retrieval_trace or {}).get("selected_sources")):
         ref_id = _first_nonempty_text(
             source.get("source_id"),
@@ -330,14 +368,17 @@ def build_policy_context_citation_faithfulness_report(
                 "text": _first_nonempty_text(
                     source.get("text"),
                     source.get("snippet"),
-                    source.get("summary"),
-                    source.get("title"),
-                    source.get("source_family"),
-                    ref_id,
                 ),
                 "jurisdiction": source.get("jurisdiction"),
                 "population": source.get("population") or source.get("coverage"),
-                "fetch_status": source.get("fetch_status") or source.get("status") or "ok",
+                "fetch_status": source.get("fetch_status"),
+                "status": source.get("status"),
+                "quality_status": source.get("quality_status"),
+                "state": source.get("state"),
+                "freshness": source.get("freshness"),
+                "diagnostics": source.get("diagnostics"),
+                "unverifiable": source.get("unverifiable"),
+                "enclosing_status": retrieval_status,
             }
         )
     return build_citation_faithfulness_report(claims=claims, evidence=evidence)
@@ -1010,7 +1051,11 @@ def _index_evidence(
         ):
             value = _to_trimmed_text(item.get(key))
             if value:
-                indexed.setdefault(value, item)
+                existing = indexed.get(value)
+                if existing is None or existing == item:
+                    indexed[value] = item
+                else:
+                    indexed[value] = {"ref_id": value, "ambiguous_ref": True}
     return indexed
 
 
@@ -1077,22 +1122,62 @@ def _is_unverifiable(
     *,
     evidence_text: str,
 ) -> bool:
-    status = _normal_token(
-        evidence.get("fetch_status") or evidence.get("status") or evidence.get("state")
-    )
-    if status in _UNVERIFIABLE_STATUSES:
+    if any(
+        _normal_token(status) in _UNVERIFIABLE_STATUSES for status in _evidence_statuses(evidence)
+    ):
         return True
-    if evidence.get("unverifiable") is True:
+    if evidence.get("unverifiable") is True or evidence.get("ambiguous_ref") is True:
         return True
     return not evidence_text
 
 
+def _explicit_unverifiable_status(
+    evidence: Mapping[str, Any], *, aggregate: bool = False
+) -> str | None:
+    for status in _evidence_statuses(evidence):
+        normalized = _normal_token(status)
+        if aggregate and normalized == "fail":
+            continue
+        if normalized in _UNVERIFIABLE_STATUSES:
+            return normalized
+    return None
+
+
+def _evidence_statuses(evidence: Mapping[str, Any]) -> list[object]:
+    statuses = [
+        evidence.get("fetch_status"),
+        evidence.get("status"),
+        evidence.get("quality_status"),
+        evidence.get("state"),
+        evidence.get("enclosing_status"),
+    ]
+    freshness = evidence.get("freshness")
+    if isinstance(freshness, Mapping):
+        statuses.extend(
+            freshness.get(key) for key in ("fetch_status", "status", "quality_status", "state")
+        )
+    elif freshness is not None:
+        statuses.append(freshness)
+
+    diagnostics = evidence.get("diagnostics")
+    if isinstance(diagnostics, Mapping):
+        statuses.extend(
+            diagnostics.get(key) for key in ("fetch_status", "status", "quality_status", "state")
+        )
+        diagnostic_freshness = diagnostics.get("freshness")
+        if isinstance(diagnostic_freshness, Mapping):
+            statuses.extend(
+                diagnostic_freshness.get(key)
+                for key in ("fetch_status", "status", "quality_status", "state")
+            )
+        elif diagnostic_freshness is not None:
+            statuses.append(diagnostic_freshness)
+    return statuses
+
+
 def _evidence_text(evidence: Mapping[str, Any]) -> str:
     return _to_trimmed_text(
-        evidence.get("text")
-        or evidence.get("snippet")
-        or evidence.get("quote")
-        or evidence.get("summary")
+        evidence.get("text") or evidence.get("snippet") or evidence.get("quote")
     )
 
 
@@ -1415,7 +1500,7 @@ def _lexical_claim_overlap(claim_text: str, evidence_text: str) -> float:
 def _tokens(value: str) -> list[str]:
     return [
         token
-        for token in re.findall(r"[a-z0-9_]+", value.casefold())
+        for token in re.findall(r"[\w]+", value.casefold())
         if token and token not in _STOP_WORDS
     ]
 

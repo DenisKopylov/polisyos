@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -608,7 +612,7 @@ def test_validate_publication_payload_requires_temporal_suite_fields() -> None:
     )
 
 
-def test_claim_gate_marks_complete_air_m2_bundle_as_ready(tmp_path: Path):
+def test_claim_gate_withholds_symbolic_counts_and_unproved_multi_source_claim(tmp_path: Path):
     for spec in suites_for_profile("air-m2"):
         payload = {
             "suite_id": spec.suite_id,
@@ -718,12 +722,309 @@ def test_claim_gate_marks_complete_air_m2_bundle_as_ready(tmp_path: Path):
         (tmp_path / f"{spec.suite_id}.json").write_text(json.dumps(payload), encoding="utf-8")
 
     result = evaluate_claim_gate(tmp_path, profile="air-m2")
-    assert result["claim_ready"] is True
-    assert result["findings"] == []
-    assert result["claim_profiles"]["frontier_frontier_claim"]["claim_ready"] is True
+    assert result["claim_ready"] is False
+    assert result["headline_claim_ready"] is False
+    findings = {item["suite_id"]: item["reason"] for item in result["findings"]}
+    withheld = {
+        spec.suite_id: (
+            "capability promotion requires independently verified workflow and comparator evidence"
+        )
+        for spec in suites_for_claim_profile("frontier_frontier_claim", profile="air-m2")
+        if spec.proof_class == "capability_gap" and spec.suite_id != "capability_multi_source"
+    }
+    assert len(withheld) == 10
+    assert findings == {
+        **withheld,
+        "symbolic": "symbolic claim requires the full registered case report",
+        "capability_multi_source": (
+            "multi-source promotion requires verified complementary laws from multiple sources"
+        ),
+    }
     card = build_publication_benchmark_card(tmp_path, claim_result=result)
     assert card["suite_cards"]["symbolic"]["proof_class"] == "frontier_correctness"
-    assert card["suite_cards"]["capability_multi_source"]["public_claim_eligible"] is True
+    assert card["suite_cards"]["capability_multi_source"]["public_claim_eligible"] is False
+
+
+def test_claim_gate_replays_experimental_laws_and_checks_report_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from benchmarks.symbolic import run_symbolic_benchmark as symbolic
+
+    report = symbolic.build_harness().run(circuit=BenchmarkCircuit.SYMBOLIC)
+    payload = symbolic._report_to_dict(
+        report,
+        mode=BenchmarkMode.SMOKE,
+        preflight=build_preflight(mode="smoke", data_source="symbolic_gold_suite"),
+    )
+    report_path = tmp_path / "symbolic.json"
+
+    def evaluate_symbolic() -> dict[str, Any]:
+        replayed = replay_bundle(tmp_path)
+        frontier = replayed["claim_gate"]["claim_profiles"]["frontier_frontier_claim"]
+        return frontier["suite_status"]["symbolic"]
+
+    report_path.write_text(json.dumps(payload), encoding="utf-8")
+    verified = evaluate_symbolic()
+    assert set(verified["verified_experimental_id_case_ids"]) == {
+        case.name for case in symbolic._build_transport_id_cases()
+    }, verified
+
+    cases = payload["cases"]
+    assert all(row["status"] == "passed" for row in cases), [
+        (row["case_id"], row["error_msg"]) for row in cases if row["status"] != "passed"
+    ]
+    assert verified["claim_ready"] is False
+    assert "requires verified resolution of frontier limits" in verified["reason"]
+    assert payload["release_gate_results"] == {
+        "checks": {
+            "full_registered_selection": True,
+            "all_cases_passed_within_budget": True,
+            "native_frontier_obligations_resolved": False,
+        },
+        "passes_all": False,
+    }
+    limitations = {row["case_id"]: row for row in verified["symbolic_frontier_limitations"]}
+    bow = limitations["idc_star::bow_opposite_arm_ett"]
+    unconfounded = limitations["idc_star::unconfounded_opposite_arm_ett"]
+    assert bow["status"] == unconfounded["status"] == "oracle_needed"
+    assert bow["reason"] == unconfounded["reason"] == "conflicting_event_joint_binding_unavailable"
+    assert bow["is_identifiable_ground_truth"] is False
+    assert unconfounded["is_identifiable_ground_truth"] is True
+    assert limitations["transport::pag_completion_unavailable"]["status"] == "unsupported"
+    assert limitations["transport::cpdag_completion_unavailable"]["status"] == "unsupported"
+    assert (
+        limitations["cyclic::exact_linear_unbound"]["reason"] == "validated_reduction_unavailable"
+    )
+    for case_id in (
+        "id_star::joint_outcomes_without_coupling",
+        "id_star::bow_opposite_arm_ett",
+        "id_star::pn_without_coupling",
+        "idc_star::pn_without_coupling",
+        "ctf_transport::pn_without_coupling",
+    ):
+        outcome = limitations[case_id]
+        assert outcome["status"] == "oracle_needed"
+        assert outcome["is_identifiable_ground_truth"] is False
+        assert outcome["reason"] == "joint_counterfactual_coupling_unverified"
+    target = limitations["ctf_transport::target_observation_unbound"]
+    assert target["status"] == "identified"
+    assert target["reason"] == "CTF_TARGET_OBSERVATION_REQUIRED"
+    assert "trace::ctf_transport_source_reduction" not in limitations
+    assert set(verified["verified_symbolic_frontier_case_ids"]) == {
+        case.name for case in symbolic._build_cases() if "symbolic_frontier_control" in case.tags
+    }
+    exact_trial = next(row for row in cases if row["case_id"] == "z_id::exact_treatment_trial")
+    joint_trial = next(
+        row
+        for row in cases
+        if row["case_id"] == "z_id::joint_trial_with_observations_needs_derivation"
+    )
+    assert joint_trial["is_identifiable_gt"] is True
+    assert joint_trial["identification_evidence"]["status"] == "oracle_needed"
+    assert (
+        joint_trial["identification_evidence"]["limitation"]
+        == "z_experimental_derivation_unsupported"
+    )
+
+    removed = [row for row in cases if row is not joint_trial]
+    report_path.write_text(
+        json.dumps(
+            {
+                **payload,
+                "cases": removed,
+                "n_total": len(removed),
+                "n_passed": payload["n_passed"] - 1,
+            }
+        ),
+        encoding="utf-8",
+    )
+    missing = evaluate_symbolic()
+    assert missing["claim_ready"] is False
+    assert missing["verified_experimental_id_case_ids"] == []
+    assert joint_trial["case_id"] in missing["reason"]
+
+    repeated = [*cases, joint_trial]
+    report_path.write_text(
+        json.dumps(
+            {
+                **payload,
+                "cases": repeated,
+                "n_total": len(repeated),
+                "n_passed": payload["n_passed"] + 1,
+            }
+        ),
+        encoding="utf-8",
+    )
+    duplicate = evaluate_symbolic()
+    assert duplicate["claim_ready"] is False
+    assert "duplicate case identity" in duplicate["reason"]
+
+    original = json.dumps(payload)
+    exact_trial["identification_evidence"]["estimand_ast"]["root"]["dataset_ref"] = "substituted"
+    report_path.write_text(json.dumps(payload), encoding="utf-8")
+    forged = evaluate_symbolic()
+    assert forged["claim_ready"] is False
+    assert exact_trial["case_id"] not in forged["verified_experimental_id_case_ids"]
+    assert "reported identification evidence differs" in forged["reason"]
+
+    report_path.write_text(original, encoding="utf-8")
+    run_z_id = symbolic.z_id_algorithm
+
+    def swap_live_exact_trial(**kwargs: Any) -> Any:
+        if kwargs.get("z_interventions") == frozenset({"X"}) and kwargs.get(
+            "experimental_dataset_ref"
+        ):
+            kwargs["experimental_dataset_ref"] = "substituted"
+        return run_z_id(**kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(symbolic, "z_id_algorithm", swap_live_exact_trial)
+        regressed = evaluate_symbolic()
+    assert regressed["claim_ready"] is False
+    assert "current symbolic replay failed for z_id::exact_treatment_trial" in regressed["reason"]
+
+    original_transport = symbolic._transport_payload
+
+    def promote_unresolved_pag(diagram: Any, **kwargs: Any) -> dict[str, Any]:
+        if diagram.base_graph.graph_type is symbolic.GraphType.PAG:
+            diagram = diagram.model_copy(update={"base_graph": symbolic._dag([("X", "Y")])})
+            return original_transport(diagram, **{**kwargs, "params": None})
+        return original_transport(diagram, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(symbolic, "_transport_payload", promote_unresolved_pag)
+        regressed = evaluate_symbolic()
+    assert regressed["claim_ready"] is False
+    assert (
+        "current symbolic replay failed for transport::pag_completion_unavailable"
+        in regressed["reason"]
+    )
+
+    original_id_star = symbolic.id_star_algorithm
+
+    def promote_joint_from_marginal(query: Any, graph: Any) -> Any:
+        if query.kind != "pns":
+            return original_id_star(query, graph)
+        marginal = original_id_star(
+            dataclasses.replace(query, kind="single_world", reference_intervention=()), graph
+        )
+        return dataclasses.replace(marginal, query_str="P(Y_{X=1}, Y_{X=0})")
+
+    monkeypatch.setattr(symbolic, "id_star_algorithm", promote_joint_from_marginal)
+    regressed = evaluate_symbolic()
+    assert regressed["claim_ready"] is False
+    assert (
+        "current symbolic replay failed for id_star::joint_outcomes_without_coupling"
+        in regressed["reason"]
+    )
+
+
+def test_id_star_bow_ett_rejects_late_reduction_refusal() -> None:
+    from benchmarks.symbolic import run_symbolic_benchmark as symbolic
+
+    case = next(
+        case
+        for case in symbolic._build_id_star_cases()
+        if case.name == "id_star::bow_opposite_arm_ett"
+    )
+    result = case.runner()
+    assert case.checker(result)
+    early = result.proof_steps[-1]
+    legacy = dataclasses.replace(
+        result,
+        proof_steps=[
+            *result.proof_steps[:-1],
+            dataclasses.replace(early, rule_name="ID_STAR_STEP3"),
+            dataclasses.replace(early, rule_name="ORACLE"),
+        ],
+        trace=[*result.trace, "query admission failed: treatment/outcome overlap=['X']"],
+    )
+    with pytest.raises(AssertionError, match="mixed-world district before Layer-2 reduction"):
+        case.checker(legacy)
+
+
+def test_symbolic_claim_card_withholds_a_reporter_claim_over_unresolved_frontiers(tmp_path: Path):
+    from benchmarks.symbolic import run_symbolic_benchmark as symbolic
+
+    report = symbolic.build_harness().run(circuit=BenchmarkCircuit.SYMBOLIC)
+    payload = symbolic._report_to_dict(report, mode=BenchmarkMode.SMOKE, preflight={})
+    payload.update({"public_claim_eligible": True, "literature_anchor": "synthetic controls"})
+    payload["release_gate_results"]["passes_all"] = True
+    (tmp_path / "symbolic.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    replayed = replay_bundle(tmp_path)
+    assert (
+        replayed["publication_benchmark_card"]["suite_cards"]["symbolic"]["public_claim_eligible"]
+        is False
+    )
+
+
+def test_execution_cannot_verify_claims_or_unmeasured_comparators(tmp_path: Path) -> None:
+    from benchmarks.capability_wins import demo_cyclic_policy_feedback as demo
+    from tools.research.benchmarks.build_release_summary import _release_gate_input
+
+    report = demo.build_cyclic_policy_feedback_harness().run(circuit=demo.CIRCUIT)
+    payload = demo._report_to_dict(report, mode="smoke", preflight={})
+    assert payload["n_total"] == len(report.cases) > 0
+    assert payload["evidence_bundle_complete"] is False
+    assert payload["public_claim_eligible"] is False
+    assert payload["release_gate_results"]["passes_all"] is False
+    assert payload["workflow_verdicts"]["identifiable"] == "UNKNOWN"
+    assert payload["declared_workflow_verdicts"]["identifiable"] == "PASS"
+    assert payload["competitor_gap"]["econml"]["reproducible"]["status"] == "unknown"
+
+    payload.update(
+        evidence_bundle_complete=True,
+        public_claim_eligible=True,
+        release_gate_results={"checks": {"claim_evidence_verified": True}, "passes_all": True},
+        overall_status="passed",
+    )
+    assert _release_gate_input(payload)["passes_all"] is not True
+    path = tmp_path / "capability_cyclic_feedback.json"
+    path.write_text(json.dumps(payload))
+    result = evaluate_claim_gate(tmp_path)
+    for profile in result["claim_profiles"].values():
+        row = profile["suite_status"]["capability_cyclic_feedback"]
+        assert row["claim_ready"] is False
+    card = build_publication_benchmark_card(tmp_path, claim_result=result)
+    assert card["suite_cards"]["capability_cyclic_feedback"]["public_claim_eligible"] is False
+    payload["run_id"] = "swapped-after-evaluation"
+    path.write_text(json.dumps(payload))
+    with pytest.raises(ValueError, match="changed after evaluation"):
+        build_publication_benchmark_card(tmp_path, claim_result=result)
+
+    path.unlink()
+    with pytest.raises(ValueError, match="changed after evaluation"):
+        build_publication_benchmark_card(tmp_path, claim_result=result)
+
+
+def test_release_inputs_cannot_silently_drop_a_damaged_report(tmp_path: Path) -> None:
+    from tools.research.benchmarks.build_release_summary import _load_suite_payloads
+
+    (tmp_path / "intact.json").write_text('{"suite_id":"intact"}')
+    assert _load_suite_payloads(tmp_path) == [{"suite_id": "intact"}]
+    (tmp_path / "incomplete.json").write_text('{"suite_id":"other"')
+    with pytest.raises(ValueError, match=r"incomplete\.json"):
+        _load_suite_payloads(tmp_path)
+
+
+def test_multi_study_demo_admits_only_the_exact_trial_law() -> None:
+    from benchmarks.capability_wins import demo_multi_source_transport as demo
+
+    report = demo.build_multi_source_transport_harness().run(circuit=demo.CIRCUIT)
+    assert report.n_passed() == report.n_total() == 6, [
+        case.one_line() for case in report.cases if not case.passed
+    ]
+    payload = demo._report_to_dict(report, mode="smoke", preflight={})
+    assert payload["public_claim_eligible"] is False
+    assert payload["evidence_bundle_complete"] is False
+    assert payload["release_gate_results"]["passes_all"] is False
+    cases = {row["case_id"]: row for row in payload["cases"]}
+    with_registry = cases["capability::multi_source::registry_and_joint_trial"]
+    trial_only = cases["capability::multi_source::joint_trial_without_registry"]
+    assert with_registry["is_identifiable_gt"] is True
+    assert trial_only["is_identifiable_gt"] is False
+    assert with_registry["is_identifiable_pred"] is trial_only["is_identifiable_pred"] is False
 
 
 def test_validate_publication_payload_requires_research_fields_for_estimation_and_hte() -> None:

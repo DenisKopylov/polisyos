@@ -110,9 +110,59 @@ def test_preflight_uses_branch_state_for_declared_outputs(
     assert ARTIFACT_PREFLIGHT_REPORT_REF in outcome.state.artifacts_index
 
 
+@pytest.mark.parametrize("conditional_law", [True, False], ids=["identified-idc", "unbound-aipw"])
+def test_causal_plan_refuses_graph_without_estimation(conditional_law):
+    from polisyos.foundry.methods.catalog.causal.estimand_compiler import compile_estimand
+    from polisyos.foundry.methods.catalog.causal.id_engine import idc_algorithm
+    from polisyos.ir.analytics.causal_graph import CausalEdge, CausalGraphModel, EdgeMark, GraphType
+    from polisyos.ir.analytics.estimand import ConditionalInterventionNode, make_backdoor_estimand
+    from polisyos.scientist.orchestration.llm.cycle import build_causal_execution_plan
+
+    if conditional_law:
+        graph = CausalGraphModel(
+            graph_type=GraphType.DAG,
+            nodes=["X", "Y", "Z"],
+            edges=[
+                CausalEdge(src=src, dst=dst, mark_src=EdgeMark.TAIL, mark_dst=EdgeMark.ARROW)
+                for src, dst in [("X", "Y"), ("Z", "X")]
+            ],
+        )
+        identification = idc_algorithm(
+            treatment=frozenset({"X"}),
+            outcome=frozenset({"Y"}),
+            conditions=frozenset({"Z"}),
+            graph=graph,
+        )
+        estimand = identification.estimand_ast
+        assert estimand is not None and estimand.identification_method == "idc"
+        warning = "idc_conditional_law_execution_unavailable"
+        expected_methods = []
+    else:
+        backdoor = make_backdoor_estimand(treatment="X", outcome="Y", adjustment_set=("Z",))
+        estimand = backdoor.model_copy(
+            update={
+                "root": ConditionalInterventionNode(
+                    treatment="X", outcome="Y", condition_vars=("Z",), inner_do_node=backdoor.root
+                )
+            }
+        )
+        warning = "conditional_aipw_requires_bound_stratum"
+        expected_methods = ["causal.diagnostics.positivity_check"]
+
+    _, compiled = compile_estimand(estimand, run_id="conditional-plan", n_obs=500)
+    assert [node.method_fqn for node in compiled.nodes] == expected_methods
+    assert compiled.warnings == (warning,)
+    with pytest.raises(ValueError, match=f"^causal_execution_plan_unavailable: {warning}$"):
+        build_causal_execution_plan(
+            run_id="conditional-plan", estimand_ast=estimand, data_needs=[], n_obs=500
+        )
+
+
+@pytest.mark.parametrize("recovery", [False, True], ids=["backdoor", "limited-recovery"])
 def test_catalog_constrained_plan_reaches_preflight_audit_with_exact_sources(
     execution_context,
     minimal_state,
+    recovery,
 ):
     from polisyos.core.artifacts import (
         ArtifactRef,
@@ -121,9 +171,11 @@ def test_catalog_constrained_plan_reaches_preflight_audit_with_exact_sources(
     )
     from polisyos.core.artifacts.manifest import input_ref_from_artifact_ref
     from polisyos.core.contracts.execution_plan import (
+        ExecutionPlan,
         MethodCatalogSnapshot,
         PreflightReport,
     )
+    from polisyos.foundry.methods.catalog.causal.recoverability_engine import ordered_recovery
     from polisyos.ir.analytics.estimand import (
         DistributionDomain,
         DistributionRef,
@@ -131,6 +183,7 @@ def test_catalog_constrained_plan_reaches_preflight_audit_with_exact_sources(
         ProductNode,
         SumNode,
     )
+    from polisyos.ir.analytics.mgraph import MissingnessKind, build_mgraph, extract_mgraph_metadata
     from polisyos.ir.governance.policy_spec import PolicySpec
     from polisyos.ir.governance.problem_frame import ProblemDomain, ProblemFrame
     from polisyos.ir.model_layer.model_spec import ModelSpec
@@ -169,20 +222,39 @@ def test_catalog_constrained_plan_reaches_preflight_audit_with_exact_sources(
         all_variables=("Y", "T", "Z"),
         identification_method="backdoor",
     )
+    expected_notes = []
+    if recovery:
+        missingness_graph = build_mgraph(
+            substantive_vars=["X", "Y"],
+            directed_edges=[("X", "Y")],
+            missingness_map={"X": MissingnessKind.MCAR},
+        )
+        estimand = ordered_recovery(
+            graph=missingness_graph,
+            mgraph_meta=extract_mgraph_metadata(missingness_graph),
+        )
+        expected_notes = ["cross_fitting_unavailable_for_missing_data_recovery"]
     proposal = build_causal_execution_plan(
         run_id=minimal_state.run_id,
         estimand_ast=estimand,
         data_needs=[],
-        n_obs=40,
-        use_cross_fitting=False,
+        n_obs=1000 if recovery else 40,
+        use_cross_fitting=recovery,
     )
     assert proposal.schema_version == "1.4"
     assert proposal.method_dag
     assert all(node.method_fqn.endswith(f"@{node.method_version}") for node in proposal.method_dag)
     assert all(node.execution_strategy is not None for node in proposal.method_dag)
-    assert {node.method_fqn for node in proposal.method_dag} <= {
-        entry.fqn for entry in catalog.entries
+    registered_fqns = {entry.fqn for entry in catalog.entries}
+    uncatalogued_node_ids = {
+        node.node_id for node in proposal.method_dag if node.method_fqn not in registered_fqns
     }
+    if recovery:
+        assert any(
+            node.method_fqn == "causal.missing_data.aipw@1.0.0" for node in proposal.method_dag
+        )
+    else:
+        assert not uncatalogued_node_ids
     candidate_ref = persist_trinity_bundle_artifact(
         ensure_ir_artifact_store(execution_context.store),
         TrinityBundle(
@@ -213,12 +285,20 @@ def test_catalog_constrained_plan_reaches_preflight_audit_with_exact_sources(
     report = validate_core_model_json_artifact(PreflightReport, execution_context.store, report_ref)
     plan_ref = preflighted.state.execution_plan_ref
     assert plan_ref is not None and plan_ref.manifest_profile_sha256 is not None
+    persisted_plan = validate_core_model_json_artifact(
+        ExecutionPlan, execution_context.store, plan_ref
+    )
+    assert persisted_plan.notes == expected_notes
     assert catalog_ref.manifest_profile_sha256 is not None
     assert report.plan_ref == plan_ref
     assert report.catalog_snapshot_ref == catalog_ref
-    assert not any(
-        diagnostic.code == "method_catalog.method_missing" for diagnostic in report.diagnostics
-    )
+    assert {
+        diagnostic.path[1]
+        for diagnostic in report.diagnostics
+        if diagnostic.code == "method_catalog.method_missing"
+    } == uncatalogued_node_ids
+    if uncatalogued_node_ids:
+        assert not report.ready_to_run
     report_manifest = execution_context.store.get_manifest(report_ref)
     registry_ref = report.registry_bundle_ref
     assert registry_ref is not None

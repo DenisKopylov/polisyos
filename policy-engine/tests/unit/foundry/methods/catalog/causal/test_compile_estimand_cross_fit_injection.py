@@ -1,132 +1,108 @@
-"""Tests: inject_cross_fitting wired into compile_estimand (Task 3.3).
+"""Cross-fitting controls reach the estimators that own the held-out fit."""
 
-Verifies that compile_estimand:
-- Calls recommend_n_folds and injects cross-fitting when n_obs >= 100
-- Replicates nuisance nodes K times when requires_cross_fitting=True
-- Skips injection for small n_obs (< 100) or when use_cross_fitting=False
-- Handles AIPW, DML, TMLE shapes correctly
-"""
+import pytest
 
-import os
-import sys
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../../../../../src"))
-
-from polisyos.foundry.methods.catalog.causal.estimand_compiler import compile_estimand
-from polisyos.ir.analytics.estimand import (
-    DistributionDomain,
-    DistributionRef,
-    EstimandAST,
-    ProductNode,
-    SumNode,
+from polisyos.foundry.methods.catalog.causal.estimand_compiler import (
+    EstimationStrategy,
+    compile_estimand,
 )
+from polisyos.ir.analytics.estimand import (
+    ConditionalInterventionNode,
+    StochasticInterventionNode,
+    StochasticPolicy,
+    make_backdoor_estimand,
+)
+from polisyos.ir.analytics.evidence_bundle import ProofStep
 
 
-def _make_backdoor_ast(conditioning_size: int = 2) -> EstimandAST:
-    """Σ_Z P(Y|T,Z)·P(Z) — standard backdoor estimand."""
-    z_vars = [f"Z{i}" for i in range(conditioning_size)]
-    outcome_ref = DistributionRef(
-        domain=DistributionDomain.SOURCE,
-        variables=("Y",),
-        conditioning=("T", *z_vars),
-    )
-    covariate_ref = DistributionRef(
-        domain=DistributionDomain.SOURCE,
-        variables=tuple(z_vars),
-    )
-    product = ProductNode(factors=(outcome_ref, covariate_ref))
-    root = SumNode(summation_vars=tuple(z_vars), operand=product)
-    all_vars = ("Y", "T", *z_vars)
-    return EstimandAST(
-        query_str="P(Y|do(T))",
-        outcome="Y",
+@pytest.mark.parametrize(
+    ("n_obs", "covariates", "use_cross_fitting", "method", "n_folds", "fold_key", "seed_key"),
+    [
+        (200, 2, True, "causal.treatment_effects.aipw", 2, "crossfit_folds", "random_seed"),
+        (500, 2, True, "causal.treatment_effects.aipw", 5, "crossfit_folds", "random_seed"),
+        (200, 2, False, "causal.treatment_effects.aipw", 5, "crossfit_folds", "random_seed"),
+        (500, 6, True, "causal.hte.double_ml", 5, "cv_folds", "random_state"),
+        (500, 6, False, "causal.hte.double_ml", 3, "cv_folds", "random_state"),
+    ],
+)
+def test_native_cross_fit_policy(
+    n_obs: int,
+    covariates: int,
+    use_cross_fitting: bool,
+    method: str,
+    n_folds: int,
+    fold_key: str,
+    seed_key: str,
+) -> None:
+    ast = make_backdoor_estimand(
         treatment="T",
-        root=root,
-        all_variables=all_vars,
-        identification_method="backdoor",
+        outcome="Y",
+        adjustment_set=tuple(f"Z{i}" for i in range(covariates)),
     )
+    recommendation, graph = compile_estimand(
+        ast, run_id="compiled-fit", n_obs=n_obs, use_cross_fitting=use_cross_fitting, cf_seed=91
+    )
+    estimator = next(node for node in graph.nodes if node.method_fqn == method)
+    positivity = next(
+        node for node in graph.nodes if node.method_fqn == "causal.diagnostics.positivity_check"
+    )
+    assert recommendation.primary_method_fqn == f"{method}@1.0.0"
+    assert estimator.depends_on == (positivity.node_id,)
+    assert estimator.params.get(seed_key) == (91 if use_cross_fitting else None)
+    assert estimator.params[fold_key] == graph.total_folds == n_folds
+    assert not graph.nuisance_schedule
+    assert all(node.method_fqn != "causal.compiler.fold_aggregator" for node in graph.nodes)
 
 
-def _make_highdim_backdoor_ast() -> EstimandAST:
-    """Backdoor with 6 covariates → DML_COMPATIBLE."""
-    return _make_backdoor_ast(conditioning_size=6)
+def test_small_backdoor_keeps_plugin_choice() -> None:
+    ast = make_backdoor_estimand(treatment="T", outcome="Y", adjustment_set=("Z",))
+    recommendation, graph = compile_estimand(ast, run_id="small", n_obs=50)
+    assert recommendation.strategy is EstimationStrategy.PLUG_IN
+    assert graph.total_folds == 1
 
 
-class TestCrossFitInjection:
-    def test_large_n_injects_folds_for_aipw(self):
-        """n=500 → n_folds=5 → nuisance nodes replicated, FoldAggregator inserted."""
-        ast = _make_backdoor_ast(conditioning_size=2)
-        _, graph = compile_estimand(ast, run_id="r1", n_obs=500, use_cross_fitting=True)
-        node_ids = [n.node_id for n in graph.nodes]
-        # After injection: fold variants or aggregator nodes should be present
-        fold_related = [nid for nid in node_ids if "_fold_" in nid]
-        assert len(fold_related) > 0, f"Expected fold-variant nodes for n=500, got: {node_ids}"
+def test_conditional_aipw_requires_a_bound_stratum_for_estimation() -> None:
+    ast = make_backdoor_estimand(treatment="T", outcome="Y", adjustment_set=("Z",))
+    conditional = ast.model_copy(
+        update={
+            "root": ConditionalInterventionNode(
+                treatment="T", outcome="Y", condition_vars=("Z",), inner_do_node=ast.root
+            )
+        }
+    )
+    _, graph = compile_estimand(conditional, run_id="conditional", n_obs=500)
+    assert graph.warnings == ("conditional_aipw_requires_bound_stratum",)
+    assert graph.total_folds == 1
+    assert [node.method_fqn for node in graph.nodes] == ["causal.diagnostics.positivity_check"]
 
-    def test_medium_n_uses_2_folds(self):
-        """n=200 → n_folds=2."""
-        ast = _make_backdoor_ast()
-        _, graph = compile_estimand(ast, run_id="r2", n_obs=200, use_cross_fitting=True)
-        # total_folds should be 2 after injection
-        fold_related = [n for n in graph.nodes if "_fold_" in n.node_id]
-        if fold_related:
-            # Fold count: each nuisance node should have exactly 2 variants
-            assert graph.total_folds == 2
 
-    def test_small_n_skips_injection(self):
-        """n=50 → n_folds=1 → no injection, graph unchanged."""
-        ast = _make_backdoor_ast()
-        _, graph = compile_estimand(ast, run_id="r3", n_obs=50, use_cross_fitting=True)
-        fold_related = [n for n in graph.nodes if "_fold_" in n.node_id]
-        assert fold_related == [], f"Should not inject for n=50, got: {fold_related}"
+def test_policy_aipw_does_not_inherit_scalar_aipw_cross_fit_controls() -> None:
+    ast = make_backdoor_estimand(treatment="T", outcome="Y", adjustment_set=("Z",))
+    policy = ast.model_copy(
+        update={
+            "root": StochasticInterventionNode(
+                treatment_var="T",
+                policy=StochasticPolicy(policy_type="soft", policy_expr="treat_all"),
+                inner_do_node=ast.root,
+                integration_var="T",
+            )
+        }
+    )
+    recommendation, graph = compile_estimand(policy, run_id="policy", n_obs=200)
+    assert recommendation.primary_method_fqn == "causal.stochastic.policy_aipw@1.0.0"
+    assert not recommendation.requires_cross_fitting
+    assert graph.total_folds == 1
+    assert all("crossfit_folds" not in node.params for node in graph.nodes)
 
-    def test_use_cross_fitting_false_skips_injection(self):
-        """use_cross_fitting=False → injection disabled regardless of n_obs."""
-        ast = _make_backdoor_ast()
-        _, graph = compile_estimand(ast, run_id="r4", n_obs=1000, use_cross_fitting=False)
-        fold_related = [n for n in graph.nodes if "_fold_" in n.node_id]
-        assert fold_related == []
 
-    def test_dml_shape_also_injected(self):
-        """High-dim backdoor → DML_COMPATIBLE → also gets cross-fitting injection."""
-        ast = _make_highdim_backdoor_ast()
-        _, graph = compile_estimand(ast, run_id="r5", n_obs=600, use_cross_fitting=True)
-        fold_related = [n for n in graph.nodes if "_fold_" in n.node_id]
-        assert len(fold_related) > 0
-
-    def test_graph_has_fold_aggregator_nodes(self):
-        """FoldAggregator nodes should be present after injection."""
-        ast = _make_backdoor_ast()
-        _, graph = compile_estimand(ast, run_id="r6", n_obs=500, use_cross_fitting=True)
-        agg_nodes = [n for n in graph.nodes if "fold_agg" in n.node_id]
-        # May or may not have agg nodes depending on whether template compiler
-        # creates is_nuisance=True nodes; both outcomes are valid
-        # The key invariant: if fold variants exist, aggregator must follow
-        fold_variants = [n for n in graph.nodes if "_fold_0" in n.node_id]
-        if fold_variants:
-            assert len(agg_nodes) > 0
-
-    def test_proof_steps_preserved_after_injection(self):
-        """Proof steps passed in are preserved through cross-fitting injection."""
-        from polisyos.ir.analytics.evidence_bundle import ProofStep
-
-        ast = _make_backdoor_ast()
-        ps = ProofStep(
-            rule_name="TEST",
-            description="dummy step",
-            variables_affected=("T",),
-            graph_subset="G",
-        )
-        _, graph = compile_estimand(
-            ast,
-            run_id="r7",
-            n_obs=500,
-            use_cross_fitting=True,
-            proof_steps=(ps,),
-        )
-        assert len(graph.proof_steps) >= 1
-        assert any(s.rule_name == "TEST" for s in graph.proof_steps)
-
-    def test_run_id_propagated(self):
-        ast = _make_backdoor_ast()
-        _, graph = compile_estimand(ast, run_id="my-run-42", n_obs=500)
-        assert graph.run_id == "my-run-42"
+def test_native_fit_compilation_retains_run_and_identification() -> None:
+    ast = make_backdoor_estimand(treatment="T", outcome="Y", adjustment_set=("Z",))
+    proof_step = ProofStep(
+        rule_name="TEST",
+        description="Identification provenance",
+        variables_affected=("T",),
+        graph_subset="G",
+    )
+    _, graph = compile_estimand(ast, run_id="compiled-fit", n_obs=500, proof_steps=(proof_step,))
+    assert graph.run_id == "compiled-fit"
+    assert graph.proof_steps == (proof_step,)

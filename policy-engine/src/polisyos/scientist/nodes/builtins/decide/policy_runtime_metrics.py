@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -128,9 +129,16 @@ def _build_evidence_driven_simulation_metrics(
         "full": 1.0,
     }.get(fidelity, 1.0)
 
+    signed_effect = (
+        causal_effect_report.signed_effect_estimate
+        if isinstance(causal_effect_report, CausalEffectReport)
+        else None
+    )
+    if causal_effect_report is not None and signed_effect is None:
+        notes.append("Causal report does not supply a successful signed outcome contrast.")
     point_estimate = _apply_policy_value_metrics(
         metrics,
-        causal_effect_report=causal_effect_report,
+        signed_effect=signed_effect,
         source_components=source_components,
         notes=notes,
     )
@@ -145,7 +153,7 @@ def _build_evidence_driven_simulation_metrics(
     )
     _apply_uncertainty_metrics(
         metrics,
-        causal_effect_report=causal_effect_report,
+        causal_effect_report=causal_effect_report if signed_effect is not None else None,
         uncertainty=uncertainty,
         governance_report=governance_report,
         source_components=source_components,
@@ -165,24 +173,21 @@ def _build_evidence_driven_simulation_metrics(
 def _apply_policy_value_metrics(
     metrics: dict[str, float],
     *,
-    causal_effect_report: CausalEffectReport | None,
+    signed_effect: float | None,
     source_components: list[str],
     notes: list[str],
 ) -> float:
     """Fill the policy value from its causal or metric evidence."""
-    point_estimate = None
-    if (
-        causal_effect_report is not None
-        and getattr(causal_effect_report, "point_estimate", None) is not None
-    ):
-        point_estimate = float(causal_effect_report.point_estimate)
+    point_estimate = signed_effect
+    metric_ate = metrics.get("ate")
+    if point_estimate is not None:
         source_components.append("causal_effect_report")
-    elif "ate" in metrics:
-        point_estimate = float(metrics["ate"])
+    elif metric_ate is not None and math.isfinite(metric_ate):
+        point_estimate = metric_ate
 
     if point_estimate is None:
         point_estimate = 0.0
-        notes.append("Missing causal effect report; using conservative zero-effect baseline.")
+        notes.append("Signed causal effect unavailable; using conservative zero-effect baseline.")
 
     if "policy_value" not in metrics:
         metrics["policy_value"] = point_estimate

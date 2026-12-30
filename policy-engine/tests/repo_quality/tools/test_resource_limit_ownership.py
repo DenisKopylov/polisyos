@@ -120,6 +120,41 @@ def test_source_guard_rejects_nl_approval_removal_and_unbounded_admission() -> N
     assert "request_wire_integer_bound_drift" in codes
 
 
+def test_source_guard_rejects_removed_nl_resume_limit_reads_with_owner_names_retained() -> None:
+    sources = checker._fixture()
+    owner = sources[checker.LIMITS]
+    assert checker.analyse_sources(sources)["status"] == "pass"
+
+    for call, default, variable, setting in (
+        (
+            "_configured(_NL_RESUME_HISTORY_WINDOW_SETTING, 2)",
+            "2",
+            "_NL_RESUME_HISTORY_WINDOW_SETTING",
+            "POLISYOS_RUNTIME_NL_RESUME_HISTORY_WINDOW",
+        ),
+        (
+            "_configured(_NL_RESUME_PAGE_SIZE_SETTING, 16)",
+            "16",
+            "_NL_RESUME_PAGE_SIZE_SETTING",
+            "POLISYOS_RUNTIME_NL_RESUME_PAGE_SIZE",
+        ),
+    ):
+        assert checker._is_resource_setting(setting)
+        changed = dict(sources)
+        changed[checker.LIMITS] = owner.replace(call, default, 1)
+        assert changed[checker.LIMITS] != owner
+        assert variable in changed[checker.LIMITS]
+
+        issues = checker.analyse_sources(changed)["issues"]
+        inventory_drift = next(
+            issue for issue in issues if issue["code"] == "resource_setting_inventory_drift"
+        )
+        assert f"missing=['{setting}']" in inventory_drift["detail"]
+
+    assert checker._is_resource_setting("POLISYOS_RUNTIME_NL_HISTORY_WINDOW")
+    assert not checker._is_resource_setting("POLISYOS_RUNTIME_NL_HISTORY")
+
+
 def test_source_guard_rejects_artifact_profile_and_handoff_limit_bypass() -> None:
     sources = checker._fixture()
     sources[checker.ROUTE] = sources[checker.ROUTE].replace(

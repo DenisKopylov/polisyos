@@ -1934,7 +1934,17 @@ def _method_result(
         }:
             estimator_before = _safe_estimator_observation(model)
             if estimator_before is None or estimator_before["n_jobs"] != 1:
-                raise ValueError("hte_estimator_n_jobs_not_one")
+                return output_with_observation(
+                    _refusal_output(
+                        method_fqn,
+                        method_abi,
+                        method_profile_id,
+                        diagnostic_code="resource_profile_invalid",
+                        resource_receipt=_not_started_resource_receipt(method_profile_id),
+                        capture=facts,
+                        limitations=limitations,
+                    )
+                )
         if profile_kind == "forest_dr":
             model.fit(
                 data.y,

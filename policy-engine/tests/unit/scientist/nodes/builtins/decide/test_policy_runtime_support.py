@@ -48,6 +48,7 @@ from polisyos.runtime.quality.world_model_record import (
     SkgCausalPriorRef,
     SubstrateRegistryRef,
 )
+from polisyos.scientist.governance.report import GovernanceReport
 from polisyos.scientist.methods.discovery.aggregator import EvidenceWeightedAggregator
 from polisyos.scientist.methods.discovery.output import (
     DiscoveryArtifactBuilder,
@@ -67,6 +68,7 @@ from polisyos.scientist.methods.discovery.utility_judge import (
     UtilityJudgeInput,
 )
 from polisyos.scientist.methods.search.judge_stack import JudgeInputBundle, JudgeStack
+from polisyos.scientist.methods.search.uncertainty import UncertaintyEnvelope
 from polisyos.scientist.nodes.builtins.decide.policy_runtime_support import (
     PRODUCTION_POLICY_EVALUATION_BACKEND_ID,
     PolicyRuntimeEvaluationSafetyError,
@@ -465,6 +467,65 @@ def test_production_backend_binds_actual_world_model_record_not_model_spec_hash(
     assert verifier.calls[0][1].consumer_component_id == PRODUCTION_POLICY_EVALUATION_BACKEND_ID
     assert metrics_spy.call_count == 0
     assert objective_spy.call_count == 0
+
+
+@pytest.mark.parametrize(
+    ("method", "estimand", "status", "point", "promotable"),
+    [
+        (CausalMethod.AIPW, "ATE", EstimationStatus.SUCCESS, -0.8, True),
+        (
+            CausalMethod.KERNEL_TRANSPORT,
+            "kernel_distributional_effect",
+            EstimationStatus.SUCCESS,
+            0.8,
+            False,
+        ),
+        (CausalMethod.AIPW, "ATE", EstimationStatus.ASSUMPTION_FAILED, -0.8, False),
+    ],
+)
+def test_runtime_source_promotion_requires_signed_point_even_with_other_metrics(
+    monkeypatch: pytest.MonkeyPatch,
+    method: CausalMethod,
+    estimand: str,
+    status: EstimationStatus,
+    point: float,
+    promotable: bool,
+) -> None:
+    # Isolate source eligibility from the separately exercised preflight.
+    monkeypatch.setattr(
+        "polisyos.scientist.nodes.builtins.decide.policy_runtime_support."
+        "_production_policy_evaluation_safety_blockers",
+        lambda **kwargs: (),
+    )
+    report = CausalEffectReport(
+        method=method,
+        estimand=estimand,
+        status=status,
+        point_estimate=point,
+        confidence_interval=(point - 0.2, point + 0.2),
+        inference_method="fixture",
+        sample_size=20,
+        n_treated=10,
+        n_control=10,
+        pre_periods=0,
+        post_periods=0,
+    )
+
+    result = ProductionPolicyEvaluationBackend().evaluate(
+        _policy_candidate(),
+        fidelity="full",
+        simulation_metrics={"employment": 0.15},
+        uncertainty=UncertaintyEnvelope.unknown(),
+        distributional_report=None,
+        causal_effect_report=report,
+        cross_graph_profile=None,
+        governance_report=GovernanceReport(verdict="approve"),
+    )
+
+    assert result.simulation_metrics["employment"] == 0.15
+    assert result.simulation_metrics["policy_value"] == (point if promotable else 0.0)
+    assert result.provenance.promotable_source is promotable
+    assert ("causal_effect_report" in result.provenance.source_components) is promotable
 
 
 @pytest.mark.parametrize("mutation", ["content", "identity", "schema_family"])

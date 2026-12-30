@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+from dataclasses import replace
+from fractions import Fraction
+
 import numpy as np
 import pytest
 
 from polisyos.foundry.methods.backends.dispatch import MethodDispatcher
+from polisyos.foundry.methods.backends.protocol import SolverStatus
 from polisyos.foundry.methods.backends.solver_runner import SolverRunner
 from polisyos.foundry.methods.optimization import (
     AllocationItem,
@@ -84,6 +88,11 @@ def test_budget_milp_matches_independent_complete_enumeration() -> None:
     assert payload["constraints_satisfied"].get("budget", True)
     metadata = payload["metadata"]
     assert metadata["search_completion"] == "complete"
+    assert metadata["objective_bound_status"] == "exact"
+    assert metadata["objective_bound"] == payload["objective_value"]
+    assert payload["solver_gap"] == solver_info["gap"] == 0.0
+    assert payload["uncertainty"]["confidence_interval"] == (oracle_value, oracle_value)
+    assert payload["uncertainty"]["gate_eligible"] is True
     assert metadata["objective_sense"] == problem.objective
     assert metadata["problem_fingerprint"]
     assert metadata["method_fqn"] == BudgetMILP.signature.fqn
@@ -94,6 +103,71 @@ def test_budget_milp_matches_independent_complete_enumeration() -> None:
     assert replay["objective_value"] == payload["objective_value"]
     assert replay["variables"] == payload["variables"]
     assert replay["metadata"]["problem_fingerprint"] == metadata["problem_fingerprint"]
+
+
+def _gap_problem(sign: int, base: float) -> OptimizationProblem:
+    return OptimizationProblem(
+        problem_id="scip_gap_limit",
+        items=(
+            AllocationItem("base", 0.0, sign * base, min_units=1, max_units=1),
+            AllocationItem("a", 0.0, sign * 0.125),
+            AllocationItem("b", 0.0, sign * 0.25),
+            AllocationItem("c", 0.0, sign * 0.75),
+        ),
+        constraints=(
+            ResourceConstraint("capacity", {"a": 2.0, "b": 3.0, "c": 2.0}, bound=5.0),
+            ResourceConstraint("exclusive", {"a": 1.0, "c": 1.0}, bound=1.0),
+        ),
+        objective="maximize" if sign > 0 else "minimize",
+    )
+
+
+def test_budget_milp_zero_gap_overrides_default_mip_tolerance() -> None:
+    pywraplp = pytest.importorskip("ortools.linear_solver.pywraplp")
+    if pywraplp.Solver.CreateSolver("SCIP") is None:
+        pytest.skip("SCIP solver backend is not available")
+
+    # Scaling only the fixed term puts the last unit below the wrapper's default gap.
+    problem = _gap_problem(1, 20_000.0)
+    oracle_value, _ = _enumerated_knapsack_optimum(problem)
+    payload, info = BudgetMILP.pure_step(problem, {"relative_gap": 0.0})
+    assert payload["objective_value"] == oracle_value == 20_001.0, info
+    assert payload["status"] == "optimal"
+    assert payload["solver_gap"] == 0.0
+    assert payload["metadata"]["objective_bound"] == oracle_value
+
+
+@pytest.mark.parametrize("sign", [1, -1], ids=["maximize", "minimize"])
+def test_budget_milp_scip_gap_limit_preserves_suboptimal_incumbent(sign: int) -> None:
+    pywraplp = pytest.importorskip("ortools.linear_solver.pywraplp")
+    if pywraplp.Solver.CreateSolver("SCIP") is None:
+        pytest.skip("SCIP solver backend is not available")
+
+    problem = _gap_problem(sign, 100.0)
+    oracle_value, _ = _enumerated_knapsack_optimum(problem)
+    result = SolverRunner().execute(
+        method_class=BudgetMILP,
+        signature=BudgetMILP.signature,
+        state=problem,
+        params={"relative_gap": 0.011},
+        seed=0,
+    )
+    payload = result.output
+    incumbent = sign * 100.0
+    assert payload["objective_value"] == incumbent
+    assert sign * incumbent < sign * oracle_value <= sign * payload["metadata"]["objective_bound"]
+    assert payload["variables"] == {"a": 0.0, "b": 0.0, "base": 1.0, "c": 0.0}
+    assert all(payload["constraints_satisfied"].values())
+    assert payload["status"] == "feasible"
+    assert payload["solver_gap"] == pytest.approx(0.01)
+    assert payload["uncertainty"] is None
+    metadata = payload["metadata"]
+    assert metadata["search_completion"] == "stopped"
+    assert metadata["incumbent_status"] == "best_so_far"
+    assert metadata["best_so_far"] == incumbent
+    assert metadata["objective_bound_status"] == "available"
+    assert result.reproducibility.solver_status is SolverStatus.FEASIBLE
+    assert result.reproducibility.solver_gap == payload["solver_gap"]
 
 
 def test_budget_milp_task_fingerprint_and_solution_change_with_constraints() -> None:
@@ -126,13 +200,164 @@ def test_budget_milp_task_fingerprint_and_solution_change_with_constraints() -> 
     assert payload["objective_value"] < 31.0
 
 
-def test_budget_milp_stopped_incumbent_has_no_invented_exact_bound(
+@pytest.mark.parametrize(
+    ("sense", "first", "second", "bound", "satisfied"),
+    [
+        pytest.param("budget", 0.1, 0.2, 0.3, True, id="budget_decimal_boundary"),
+        pytest.param("budget", 0.1, 0.2000000005, 0.3, False, id="budget_overrun"),
+        pytest.param("<=", 0.1, 0.2, 0.3, True, id="row_decimal_boundary"),
+        pytest.param("<=", 0.1, 0.2000000005, 0.3, False, id="row_overrun"),
+        pytest.param(">=", 0.1, 0.1999999995, 0.3, False, id="row_underrun"),
+        pytest.param("==", 0.1, 0.2000000005, 0.3, False, id="row_equality_mismatch"),
+        pytest.param("<=", 1e9, 5e-10, 1e9, False, id="overrun_lost_in_float_sum"),
+    ],
+)
+def test_budget_milp_checks_hard_limits_in_declared_decimals(
+    sense: str, first: float, second: float, bound: float, satisfied: bool
+) -> None:
+    pywraplp = pytest.importorskip("ortools.linear_solver.pywraplp")
+    if pywraplp.Solver.CreateSolver("SCIP") is None:
+        pytest.skip("SCIP solver backend is not available")
+
+    capacities: tuple[ResourceConstraint, ...] = ()
+    if sense != "budget":
+        capacities = (ResourceConstraint("capacity", {"a": first, "b": second}, bound, sense),)
+    problem = OptimizationProblem(
+        problem_id="hard_decimal_limit",
+        items=(
+            AllocationItem("a", first, 1.0, min_units=1, max_units=1),
+            AllocationItem("b", second, 1.0, min_units=1, max_units=1),
+        ),
+        constraints=capacities,
+        budget=bound if sense == "budget" else None,
+    )
+    payload, info = BudgetMILP.pure_step(problem, {"relative_gap": 0.0})
+
+    constraint_id = "budget" if sense == "budget" else "capacity"
+    assert payload["constraints_satisfied"] == {constraint_id: satisfied}, info
+    assert payload["status"] == ("optimal" if satisfied else "unknown"), info
+    if satisfied:
+        assert payload["objective_value"] == 2.0
+        assert payload["solver_gap"] == 0.0
+        assert payload["uncertainty"]["gate_eligible"] is True
+    else:
+        assert payload["variables"] == {}
+        assert payload["objective_value"] is None
+        assert payload["solver_gap"] is None
+        assert payload["uncertainty"] is None
+
+
+@pytest.mark.parametrize("is_integer", [True, False], ids=["integer", "continuous"])
+def test_budget_milp_requires_integrality_of_scaled_solution(is_integer: bool) -> None:
+    pywraplp = pytest.importorskip("ortools.linear_solver.pywraplp")
+    if pywraplp.Solver.CreateSolver("GLOP") is None:
+        pytest.skip("GLOP solver backend is not available")
+
+    problem = OptimizationProblem(
+        problem_id="scaled_integrality",
+        items=(AllocationItem("x", 0.0, 1.0, is_integer=is_integer),),
+        constraints=(ResourceConstraint("scaled_cap", {"x": 1e9}, bound=999_999_999.5),),
+    )
+    payload, info = BudgetMILP.pure_step(problem, {"solver_id": "GLOP", "relative_gap": 0.0})
+
+    assert payload["constraints_satisfied"] == {"scaled_cap": True}, info
+    assert payload["status"] == ("unknown" if is_integer else "feasible")
+    assert payload["variables"] == ({} if is_integer else {"x": pytest.approx(0.9999999995)})
+    assert payload["solver_gap"] is None
+    assert payload["uncertainty"] is None
+
+
+@pytest.mark.parametrize(
+    ("coefficient", "budget"),
+    [
+        pytest.param(2.0, None, id="exact_equality"),
+        pytest.param(3.0, None, id="unverified_equality"),
+        pytest.param(3.0, 0.3, id="equality_and_budget_overrun"),
+    ],
+)
+def test_budget_milp_retains_continuous_equality_diagnostic_only(
+    coefficient: float, budget: float | None
+) -> None:
+    pywraplp = pytest.importorskip("ortools.linear_solver.pywraplp")
+    if pywraplp.Solver.CreateSolver("SCIP") is None:
+        pytest.skip("SCIP solver backend is not available")
+
+    problem = OptimizationProblem(
+        problem_id="continuous_equality",
+        items=(
+            AllocationItem("base", 0.3000000005, 0.0, min_units=1, max_units=1),
+            AllocationItem("x", 0.0, 1.0, is_integer=False),
+        ),
+        constraints=(ResourceConstraint("balance", {"x": coefficient}, 1.0, sense="=="),),
+        budget=budget,
+    )
+    result = SolverRunner().execute(
+        method_class=BudgetMILP,
+        signature=BudgetMILP.signature,
+        state=problem,
+        params={"relative_gap": 0.0},
+        seed=0,
+    )
+    payload = result.output
+    metadata = payload["metadata"]
+
+    if coefficient == 2.0:
+        assert payload["status"] == "optimal"
+        assert payload["variables"]["x"] == 0.5
+        assert payload["uncertainty"]["gate_eligible"] is True
+        assert "unverified_candidate" not in metadata
+        return
+
+    assert payload["status"] == "unknown"
+    assert payload["variables"] == {}
+    assert payload["objective_value"] is None
+    assert payload["solver_gap"] is None
+    assert payload["uncertainty"] is None
+    assert metadata["incumbent_status"] == "unavailable"
+    assert metadata["objective_bound"] is None
+    assert result.reproducibility.solver_status is SolverStatus.UNKNOWN
+    assert result.slot_outputs["solver_info"]["objective_value"] is None
+    assert payload["constraints_satisfied"]["balance"] is False
+
+    if budget is not None:
+        assert payload["constraints_satisfied"]["budget"] is False
+        assert "unverified_candidate" not in metadata
+        return
+
+    candidate = metadata["unverified_candidate"]
+    assert candidate["reported_values"] == {"base": 1.0, "x": pytest.approx(1 / 3)}
+    residual = 3 * Fraction(str(candidate["reported_values"]["x"])) - 1
+    assert residual != 0
+    assert candidate["equality_residuals"] == [
+        {"constraint_index": 0, "constraint_id": "balance", "signed_residual": str(residual)},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("native_status", "reported_value", "reported_bound", "budget", "expected_status"),
+    [
+        pytest.param("FEASIBLE", 29.0, None, 7.0, SolverStatus.FEASIBLE, id="stopped"),
+        pytest.param("OPTIMAL", 29.0, None, 7.0, SolverStatus.FEASIBLE, id="missing_bound"),
+        pytest.param("OPTIMAL", 29.0, float("nan"), 7.0, SolverStatus.FEASIBLE, id="nan_bound"),
+        pytest.param(
+            "OPTIMAL", 29.0, float("inf"), 7.0, SolverStatus.FEASIBLE, id="infinite_bound"
+        ),
+        pytest.param("OPTIMAL", 29.0, 28.0, 7.0, SolverStatus.FEASIBLE, id="wrong_bound_direction"),
+        pytest.param("OPTIMAL", 29.0, 29.0, 5.0, SolverStatus.UNKNOWN, id="violated_budget"),
+        pytest.param("OPTIMAL", 30.0, 30.0, 7.0, SolverStatus.UNKNOWN, id="inconsistent_objective"),
+    ],
+)
+def test_budget_milp_does_not_certify_inconsistent_solver_evidence(
     monkeypatch: pytest.MonkeyPatch,
+    native_status: str,
+    reported_value: float,
+    reported_bound: float | None,
+    budget: float,
+    expected_status: SolverStatus,
 ) -> None:
     import sys
     import types
 
-    from polisyos.foundry.methods.backends.protocol import SolverStatus
     from polisyos.foundry.methods.catalog.optimization import milp
 
     class _Variable:
@@ -153,14 +378,22 @@ def test_budget_milp_stopped_incumbent_has_no_invented_exact_bound(
             pass
 
         def Value(self) -> float:
-            return 29.0
+            return reported_value
 
         def BestBound(self) -> float | None:
-            return None
+            return reported_bound
 
     class _Constraint:
         def SetCoefficient(self, _variable: object, _value: float) -> None:
             pass
+
+    class _Parameters:
+        RELATIVE_MIP_GAP = 0
+        gap: float | None = None
+
+        def SetDoubleParam(self, key: int, value: float) -> None:
+            assert key == self.RELATIVE_MIP_GAP
+            self.gap = value
 
     class _Solver:
         OPTIMAL = 0
@@ -187,8 +420,9 @@ def test_budget_milp_stopped_incumbent_has_no_invented_exact_bound(
         def Constraint(self, _lower: float, _upper: float, _name: str) -> _Constraint:
             return _Constraint()
 
-        def Solve(self) -> int:
-            return self.FEASIBLE
+        def Solve(self, parameters: _Parameters) -> int:
+            assert parameters.gap == 0.0
+            return self.OPTIMAL if native_status == "OPTIMAL" else self.FEASIBLE
 
         def iterations(self) -> int:
             return 4
@@ -197,6 +431,7 @@ def test_budget_milp_stopped_incumbent_has_no_invented_exact_bound(
             return 5
 
     fake_pywraplp = types.SimpleNamespace(
+        MPSolverParameters=_Parameters,
         Solver=types.SimpleNamespace(
             OPTIMAL=_Solver.OPTIMAL,
             FEASIBLE=_Solver.FEASIBLE,
@@ -205,7 +440,7 @@ def test_budget_milp_stopped_incumbent_has_no_invented_exact_bound(
             NOT_SOLVED=_Solver.NOT_SOLVED,
             ABNORMAL=_Solver.ABNORMAL,
             CreateSolver=lambda _solver_id: _Solver(),
-        )
+        ),
     )
     fake_ortools = types.ModuleType("ortools")
     fake_linear_solver = types.ModuleType("ortools.linear_solver")
@@ -215,18 +450,33 @@ def test_budget_milp_stopped_incumbent_has_no_invented_exact_bound(
     monkeypatch.setitem(sys.modules, "ortools.linear_solver", fake_linear_solver)
     monkeypatch.setattr(milp, "_ORTOOLS_AVAILABLE", True)
 
-    result, _info = milp.BudgetMILP._solve(
-        _knapsack_problem(), time_limit_seconds=0.01, relative_gap=0.0, solver_id="SCIP"
+    # A passing row with the same ID must not hide an actual budget violation.
+    problem = replace(
+        _knapsack_problem(),
+        budget=budget,
+        constraints=(ResourceConstraint("budget", {"a": 1.0}, bound=1.0),),
+    )
+    result, info = milp.BudgetMILP._solve(
+        problem, time_limit_seconds=0.01, relative_gap=0.0, solver_id="SCIP"
     )
 
-    assert result.status is SolverStatus.FEASIBLE
-    assert result.objective_value == 29.0
+    assert result.status is expected_status
+    assert info["status"] == expected_status.value
+    assert result.solver_gap is info["gap"] is None
     assert result.uncertainty is None
-    assert result.metadata["search_completion"] == "stopped"
-    assert result.metadata["incumbent_status"] == "best_so_far"
-    assert result.metadata["best_so_far"] == 29.0
+    assert result.constraints_satisfied["budget"] is (budget >= 6.0)
     assert result.metadata["objective_bound_status"] == "unknown"
     assert result.metadata["objective_bound"] is None
+    if expected_status is SolverStatus.FEASIBLE:
+        assert result.objective_value == 29.0
+        assert result.metadata["search_completion"] == "stopped"
+        assert result.metadata["incumbent_status"] == "best_so_far"
+        assert result.metadata["best_so_far"] == 29.0
+    else:
+        assert result.objective_value is None
+        assert result.variables == {}
+        assert result.metadata["search_completion"] == "unresolved"
+        assert result.metadata["incumbent_status"] == "unavailable"
 
 
 def test_budget_milp_infeasible_problem_is_not_reported_as_optimal() -> None:

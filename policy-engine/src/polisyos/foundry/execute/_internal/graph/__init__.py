@@ -8,9 +8,11 @@ import json
 import logging
 import math
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal
 from functools import lru_cache
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, Protocol, TypedDict, TypeVar
@@ -66,6 +68,7 @@ from polisyos.core.contracts.foundry import (
     ExecPlanRef,
     ExecuteRequest,
     FoundryInputBindingsRef,
+    LoweredConstraint,
     LoweredIR,
     MethodArtifactOutputPayload,
     MethodArtifactOutputRef,
@@ -208,6 +211,8 @@ _SELECTOR_ADAPTER = TypeAdapter(SelectorExpr)
 _MAX_FAILURE_CARDS = 256
 _ORDERED_PREDECESSOR_UNAVAILABLE = "ordered_composition_required_predecessor_unavailable"
 _METHOD_STATE_WRITES_MISSING = "program_graph_method_state_writes_not_applied"
+_CONSTRAINT_SCHEDULE_NOT_ESTABLISHED = "program_graph_constraint_schedule_not_established"
+_CONSTRAINT_EVALUATION_NOT_ESTABLISHED = "program_graph_constraint_evaluation_not_established"
 _CLASSIFIED_EXECUTOR_FAILURES = (
     BackendAdaptationError,
     BackendCircuitOpenError,
@@ -4268,6 +4273,82 @@ def _treasury_node_key(root_key: jax.Array, treasury: TreasuryPlan, node_id: str
     return key
 
 
+def _schedule_lowered_constraints(
+    lowered_ir: LoweredIR, *, order: Iterable[str], nodes: Mapping[str, ProgramNode]
+) -> dict[str, list[LoweredConstraint]]:
+    """Bind each lowered declaration to exactly one scheduled check node."""
+    if lowered_ir.composite_constraints:
+        raise ProgramNodeValidationError(
+            "Composite constraints require a supported program graph evaluation profile",
+            op_kind="check_constraints",
+            code="program_graph_composite_constraints_unsupported",
+        )
+    declared_ids = {constraint.constraint_id for constraint in lowered_ir.constraints}
+    if len(declared_ids) != len(lowered_ir.constraints):
+        raise ValueError("Lowered constraints contain duplicate IDs")
+
+    checks_by_constraint: dict[str, str] = {}
+    schedule: dict[str, list[LoweredConstraint]] = {}
+    for node_id in order:
+        node = nodes.get(node_id)
+        if node is None or node.node_kind != "op" or node.op is None:
+            continue
+        if node.op.op_kind != "check_constraints":
+            continue
+        ids = node.op.params.get("constraint_ids", [])
+        if not isinstance(ids, list) or any(not isinstance(item, str) for item in ids):
+            raise ValueError(f"Constraint check '{node_id}' requires a list of constraint IDs")
+        for constraint_id in ids:
+            if constraint_id not in declared_ids:
+                raise ValueError(
+                    f"Constraint check '{node_id}' references '{constraint_id}' without a declaration"
+                )
+            if constraint_id in checks_by_constraint:
+                raise ValueError(f"Constraint '{constraint_id}' is scheduled more than once")
+            checks_by_constraint[constraint_id] = node_id
+        schedule[node_id] = []
+
+    missing_ids = declared_ids.difference(checks_by_constraint)
+    if missing_ids:
+        raise ValueError(f"Constraint checks are missing for: {', '.join(sorted(missing_ids))}")
+    for constraint in lowered_ir.constraints:
+        schedule[checks_by_constraint[constraint.constraint_id]].append(constraint)
+    return schedule
+
+
+def _validate_constraint_dependency_order(
+    *,
+    incoming: Mapping[str, tuple[str, ...]],
+    order: list[str],
+    nodes: Mapping[str, ProgramNode],
+    schedule: Mapping[str, list[LoweredConstraint]],
+) -> set[str]:
+    """Verify the execution dependencies of scheduled numeric checks."""
+    pending = [node_id for node_id, constraints in schedule.items() if constraints]
+    if not pending:
+        return set()
+
+    positions = {node_id: index for index, node_id in enumerate(order)}
+    counts = Counter(order)
+    validated: set[str] = set()
+    while pending:
+        node_id = pending.pop()
+        if node_id in validated:
+            continue
+        validated.add(node_id)
+        for predecessor in incoming.get(node_id, ()):
+            if (
+                predecessor not in nodes
+                or counts[predecessor] != 1
+                or positions[predecessor] >= positions[node_id]
+            ):
+                raise ValueError(
+                    f"Constraint dependency '{predecessor}' must execute once before '{node_id}'"
+                )
+            pending.append(predecessor)
+    return validated
+
+
 def execute_program_graph(
     store: CoreJSONArtifactStore,
     *,
@@ -4416,6 +4497,32 @@ def execute_program_graph(
     node_map = {node.node_id: node for node in program_graph.nodes}
     if len(node_map) != len(program_graph.nodes):
         raise ValueError("duplicate_program_graph_node_id")
+    mask_barrier_targets = _mask_barrier_targets(program_graph)
+    ordering_dependencies: dict[str, tuple[str, ...]] = {}
+    if lowered_ir.constraints or mask_barrier_targets:
+        from polisyos.foundry.compile._graph import COMPOSITION_RELATIONS
+
+        ordering_dependencies = _incoming_dependencies(
+            program_graph, relations=COMPOSITION_RELATIONS | {"depends_on"}
+        )
+    constraint_input_notes = () if closed_world_inputs is None else closed_world_inputs.notes
+    try:
+        constraint_schedule = _schedule_lowered_constraints(lowered_ir, order=order, nodes=node_map)
+        constraint_nodes = _validate_constraint_dependency_order(
+            incoming=ordering_dependencies,
+            order=order,
+            nodes=node_map,
+            schedule=constraint_schedule,
+        )
+    except (ProgramNodeValidationError, ValueError) as exc:
+        refusal_code = exc.code if isinstance(exc, ProgramNodeValidationError) else None
+        raise MethodExecutionAbortError(
+            _build_failure_card(exc, node_id="check_constraints"),
+            semantic_input_notes=(
+                *constraint_input_notes,
+                refusal_code or _CONSTRAINT_SCHEDULE_NOT_ESTABLISHED,
+            ),
+        ) from exc
     dataflow_bindings = (
         ()
         if closed_world_inputs is None or closed_world_inputs.source_resolution is None
@@ -4733,7 +4840,6 @@ def execute_program_graph(
         )
 
     incoming_dependencies = _incoming_dependencies(program_graph)
-    mask_barrier_targets = _mask_barrier_targets(program_graph)
 
     n_agents = getattr(base_state.agents, "size", None)
     if n_agents is None:
@@ -4773,18 +4879,8 @@ def execute_program_graph(
     pending_writes: set[tuple[str, str]] = set()
     applied_writes: set[tuple[str, str]] = set()
     op_nodes = 0
-    checked_constraints = 0
     masks: dict[str, tuple[jnp.ndarray, SlotScope]] = {}
-    constraint_report = ConstraintReport(
-        schema_version="1.0",
-        ok=True,
-        hard_fail=False,
-        constraint_mode=lowered_ir.constraint_mode,
-        total_constraints=0,
-        violations=[],
-        penalty_total=None,
-        notes=[],
-    )
+    constraint_reports: list[ConstraintReport] = []
 
     def _precision_state_values(
         state: Any,
@@ -4942,12 +5038,13 @@ def execute_program_graph(
             node_key = (
                 _treasury_node_key(root_key, treasury, node_id) if treasury is not None else key
             )
-            if patch_records and _depends_on_executed_mutation(
-                barrier_target,
-                incoming_dependencies=incoming_dependencies,
-                executed_mutating_nodes=executed_mutating_nodes,
-            ):
-                _flush_pending_records()
+            if patch_records:
+                dependencies = incoming_dependencies.get(barrier_target, ())
+                if barrier_target != node_id:
+                    # A mask reads its own predecessors as well as the paired apply node's.
+                    dependencies += ordering_dependencies.get(node_id, ())
+                if not executed_mutating_nodes.isdisjoint(dependencies):
+                    _flush_pending_records()
             missing_predecessors = tuple(
                 predecessor
                 for predecessor in required_predecessors.get(node_id, ())
@@ -5017,39 +5114,31 @@ def execute_program_graph(
                     _flush_pending_records()
                     continue
                 if node.op.op_kind == "check_constraints":
-                    ids = node.op.params.get("constraint_ids") or []
-                    if constraint_registry is not None:
-                        from polisyos.foundry.validation.constraints_engine import (
-                            check_constraints as evaluate_lowered_constraints,
-                        )
+                    lowered_constraints = constraint_schedule[node_id]
+                    if not lowered_constraints:
+                        continue
+                    from polisyos.foundry.validation.constraints_engine import (
+                        check_constraints as evaluate_lowered_constraints,
+                    )
 
-                        constraint_ids = [item for item in ids if isinstance(item, str)]
-                        lowered_constraints = [
-                            item
-                            for item in lowered_ir.constraints
-                            if item.constraint_id in constraint_ids
-                        ]
-                        if (
-                            units_registry is None
-                            and registry_bundle_ref is not None
-                            and any(
-                                isinstance(item.expected, Mapping) for item in lowered_constraints
+                    if (
+                        units_registry is None
+                        and registry_bundle_ref is not None
+                        and any(isinstance(item.expected, Mapping) for item in lowered_constraints)
+                    ):
+                        registry_payload = load_registry_bundle_payload(store, registry_bundle_ref)
+                        if registry_payload.units_registry is not None:
+                            units_registry = load_model(
+                                store, registry_payload.units_registry, UnitsRegistry
                             )
-                        ):
-                            registry_payload = load_registry_bundle_payload(
-                                store, registry_bundle_ref
-                            )
-                            if registry_payload.units_registry is not None:
-                                units_registry = load_model(
-                                    store, registry_payload.units_registry, UnitsRegistry
-                                )
-                        checked_constraints += len(lowered_constraints)
-                        constraint_report = evaluate_lowered_constraints(
+                    constraint_reports.append(
+                        evaluate_lowered_constraints(
                             constraints=lowered_constraints,
                             slot_registry=slot_registry,
                             state=visible_state,
                             units_registry=units_registry,
                         )
+                    )
                     continue
                 raise ProgramNodeValidationError(
                     f"Unsupported program op '{node.op.op_kind}'",
@@ -5575,7 +5664,12 @@ def execute_program_graph(
                 )
                 else None
             )
-            if isinstance(exc, _ProgramGraphMethodDependencyBlockedError):
+            if refusal_code is None and (
+                node_id in constraint_nodes
+                or (node.op is not None and node.op.op_kind == "check_constraints")
+            ):
+                refusal_code = _CONSTRAINT_EVALUATION_NOT_ESTABLISHED
+            if isinstance(exc, _ProgramGraphMethodDependencyBlockedError) and refusal_code is None:
                 occurrence_status = "skipped"
                 skipped_nodes += 1
             elif (
@@ -5718,6 +5812,34 @@ def execute_program_graph(
             error = MethodExecutionAbortError(card, semantic_input_notes=closed_world_inputs.notes)
             error.method_execution_bundle_ref = persist_method_execution_capture(store, capture)
             raise error from exc
+
+    checked_constraints = sum(report.total_constraints for report in constraint_reports)
+    if checked_constraints != len(lowered_ir.constraints):
+        exc = ValueError("Not all scheduled constraints were evaluated")
+        error = MethodExecutionAbortError(
+            _build_failure_card(exc, node_id="check_constraints"),
+            semantic_input_notes=(*constraint_input_notes, _CONSTRAINT_EVALUATION_NOT_ESTABLISHED),
+        )
+        if capture is not None:
+            error.method_execution_bundle_ref = persist_method_execution_capture(store, capture)
+        raise error from exc
+    hard_fail = any(report.hard_fail for report in constraint_reports)
+    penalties = [
+        report.penalty_total for report in constraint_reports if report.penalty_total is not None
+    ]
+    constraint_report = ConstraintReport(
+        ok=not hard_fail,
+        hard_fail=hard_fail,
+        constraint_mode=(
+            constraint_reports[0].constraint_mode
+            if constraint_reports
+            else lowered_ir.constraint_mode
+        ),
+        total_constraints=checked_constraints,
+        violations=[verdict for report in constraint_reports for verdict in report.violations],
+        penalty_total=sum(penalties, start=Decimal("0")) if penalties else None,
+        notes=[note for report in constraint_reports for note in report.notes],
+    )
 
     try:
         if patch_records:
@@ -6194,10 +6316,13 @@ def _hash_traceback(exc: Exception) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _incoming_dependencies(program_graph: ProgramGraph) -> dict[str, tuple[str, ...]]:
+def _incoming_dependencies(
+    program_graph: ProgramGraph, *, relations: frozenset[str] | None = None
+) -> dict[str, tuple[str, ...]]:
     incoming: dict[str, list[str]] = {}
     for edge in program_graph.edges:
-        incoming.setdefault(edge.dst, []).append(edge.src)
+        if relations is None or edge.relation in relations:
+            incoming.setdefault(edge.dst, []).append(edge.src)
     return {node_id: tuple(sorted(srcs)) for node_id, srcs in incoming.items()}
 
 
@@ -6213,18 +6338,6 @@ def _mask_barrier_targets(program_graph: ProgramGraph) -> dict[str, str]:
         if isinstance(mask_id, str):
             targets[mask_id] = node.node_id
     return targets
-
-
-def _depends_on_executed_mutation(
-    node_id: str,
-    *,
-    incoming_dependencies: dict[str, tuple[str, ...]],
-    executed_mutating_nodes: set[str],
-) -> bool:
-    return any(
-        dependency in executed_mutating_nodes
-        for dependency in incoming_dependencies.get(node_id, ())
-    )
 
 
 def _append_failure_card(failure_cards: list[FailureCard], card: FailureCard) -> int:

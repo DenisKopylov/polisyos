@@ -1,11 +1,56 @@
-import { screen, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach } from "vitest";
 
 import MetricsPanel from "@/features/artifacts/components/simulation/MetricsPanel";
 import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
 import { normalizeSimulationPayload } from "@/shared/lib/domain/simulation";
 import type { SimulationMetric } from "@/shared/lib/domain/simulation";
-import { renderWithProviders } from "@/test/render";
+import { renderWithProviders, waitForObservedAuthMe } from "@/test/render";
+
+function metric(
+  key: string,
+  label: string,
+  value: number,
+  unit: string,
+  overrides: Partial<SimulationMetric> = {},
+): SimulationMetric {
+  return {
+    ciLevel: null,
+    ciLower: null,
+    ciUpper: null,
+    formatted: String(value),
+    key,
+    label,
+    unit,
+    value,
+    ...overrides,
+  };
+}
+
+const heterogeneousMetrics = [
+  metric("share", "Share", 0.42, "%"),
+  metric("income", "Income", 1300, "USD"),
+  metric("population", "Population", 75000, "people"),
+  metric("hours", "Hours", 8, "hours"),
+  metric("years", "Years", 40, "years"),
+  metric("points", "Points", -2.5, "points"),
+  metric("ratio", "Ratio", 0.01, "ratio"),
+  metric("units", "Units", 3, "units"),
+  metric("outlier", "Large cohort", 1_000_000, "people", {
+    ciLevel: 0.95,
+    ciLower: 900_000,
+    ciUpper: 1_100_000,
+  }),
+];
+
+const metricsProps = (metrics: SimulationMetric[]) => ({
+  metricComparisons: [],
+  metricValidationFamilyAdjustment: null,
+  metrics,
+  showUncertainty: true,
+  timeSeries: [],
+});
 
 describe("MetricsPanel", () => {
   beforeEach(() => {
@@ -68,6 +113,140 @@ describe("MetricsPanel", () => {
       /data-(interaction-purpose|severity|intent)=/u,
     );
   });
+
+  it("does not size unrelated metric quantities against a shared maximum", () => {
+    const view = renderWithProviders(
+      <MetricsPanel {...metricsProps(heterogeneousMetrics)} />,
+    );
+
+    expect(screen.getByText("0.42 %")).toBeVisible();
+    expect(screen.getByText("1300 USD")).toBeVisible();
+    expect(view.baseElement.innerHTML).not.toContain("bg-line");
+  });
+
+  it("reveals metric nine with a keyboard action and handles shrinking input", async () => {
+    const user = userEvent.setup();
+    const view = renderWithProviders(
+      <MetricsPanel {...metricsProps(heterogeneousMetrics)} />,
+    );
+    await waitForObservedAuthMe(view.queryClient);
+
+    expect(screen.getAllByRole("article")).toHaveLength(8);
+    expect(screen.queryByText("Large cohort")).not.toBeInTheDocument();
+    const showDetails = screen.getByRole("button", {
+      name: /show details.*1/iu,
+    });
+    await user.tab();
+    expect(showDetails).toHaveFocus();
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => expect(screen.getAllByRole("article")).toHaveLength(9));
+    expect(screen.getByText("1000000 people")).toBeVisible();
+    expect(screen.getByText(/900,000.*1,100,000/u)).toBeVisible();
+    expect(screen.queryByRole("button", { name: /show details/iu })).toBeNull();
+
+    view.rerender(
+      <MetricsPanel {...metricsProps(heterogeneousMetrics.slice(0, 2))} />,
+    );
+
+    expect(screen.getAllByRole("article")).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: /show details/iu })).toBeNull();
+  });
+
+  it("reveals large metric sets in bounded batches until all values are reachable", async () => {
+    const metrics = Array.from({ length: 25 }, (_, index) =>
+      metric(`metric-${index + 1}`, `Metric ${index + 1}`, index + 1, "items"),
+    );
+    const view = renderWithProviders(
+      <MetricsPanel {...metricsProps(metrics)} />,
+    );
+    await waitForObservedAuthMe(view.queryClient);
+
+    expect(screen.getAllByRole("article")).toHaveLength(8);
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /show details.*17/iu,
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getAllByRole("article")).toHaveLength(16),
+    );
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /show details.*9/iu,
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getAllByRole("article")).toHaveLength(24),
+    );
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /show details.*1/iu,
+      }),
+    );
+
+    await waitFor(() =>
+      expect(screen.getAllByRole("article")).toHaveLength(25),
+    );
+    expect(screen.getByText("Metric 25")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /show details/iu })).toBeNull();
+  });
+
+  it.each([
+    { assumptionWarnings: [] },
+    { assumptionWarnings: ["low_discordance"] },
+  ])(
+    "keeps the identification pattern unknown when warnings are $assumptionWarnings",
+    ({ assumptionWarnings }) => {
+      const model = normalizeSimulationPayload("foundry.metrics", {
+        ...(assumptionWarnings.length > 0
+          ? {
+              metric_significance: {
+                outcome: { assumption_warnings: assumptionWarnings },
+              },
+            }
+          : {}),
+        uncertainty: {
+          intervals_by_metric: {
+            outcome: {
+              lower: 0.1,
+              upper: 0.3,
+              point: 0.2,
+              confidence_level: 0.95,
+              interval_semantics: "confidence_interval",
+            },
+          },
+        },
+        values: { outcome: 0.2 },
+      });
+      if (!model) {
+        throw new Error("Expected a simulation metrics model");
+      }
+
+      renderWithProviders(
+        <MetricsPanel
+          metricComparisons={[]}
+          metricValidationFamilyAdjustment={null}
+          metrics={model.metrics}
+          showUncertainty
+          timeSeries={[]}
+        />,
+      );
+
+      const metricCard = screen.getByRole("article");
+      const patternRect = within(metricCard).getByText("", {
+        selector: 'rect[fill^="url(#"]',
+      });
+      expect(patternRect).toHaveAttribute(
+        "fill",
+        expect.stringMatching(/-unknown\)$/u),
+      );
+      const disputedMarkers = within(metricCard).queryAllByRole("button", {
+        name: /disputed/i,
+      });
+      expect(disputedMarkers).toHaveLength(assumptionWarnings.length);
+    },
+  );
 
   it.each([
     { locale: "en", point: -0.002, displayed: "-0.002" },

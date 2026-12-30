@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, date, timedelta
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
+from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, Self
 
 from pydantic import (
     AwareDatetime,
@@ -79,13 +79,25 @@ _PRODUCER_COMPONENT = "polisyos.runtime.quality.policy_trajectory"
 _PRODUCER_V1 = ProducerInfo(component=_PRODUCER_COMPONENT, version="1.0")
 _PRODUCER = ProducerInfo(component=_PRODUCER_COMPONENT, version="2.0")
 _CONTINGENT_PRODUCER = ProducerInfo(component=_PRODUCER_COMPONENT, version="3.0")
-_CONTINGENT_RULE = "policy-trajectory.v3"
+_CONTINGENT_RULE: Final = "policy-trajectory.v3"
 _CONTINGENT_SCHEMA = SchemaInfo(name=f"polisyos.{_PREFIX}", version="1.2")
 _CONTINGENT_HISTORY_SCHEMA = SchemaInfo(name=f"polisyos.{_HISTORY}", version="1.1")
-_LEGACY_RULE = "policy-trajectory.v1"
-_RULE = "policy-trajectory.v2"
+_LEGACY_RULE: Final = "policy-trajectory.v1"
+_RULE: Final = "policy-trajectory.v2"
+_REVIEWED_EXCEPTION_RULE: Final = "policy-trajectory.v4"
 _LEGACY_TRAJECTORY_SCHEMA = SchemaInfo(name=f"polisyos.{_PREFIX}", version="1.0")
 _TRAJECTORY_SCHEMA = SchemaInfo(name=f"polisyos.{_PREFIX}", version="1.1")
+_TRAJECTORY_PROFILES = {
+    _RULE: (_PRODUCER, _TRAJECTORY_SCHEMA),
+    _CONTINGENT_RULE: (_CONTINGENT_PRODUCER, _CONTINGENT_SCHEMA),
+    _REVIEWED_EXCEPTION_RULE: (
+        ProducerInfo(component=_PRODUCER_COMPONENT, version="4.0"),
+        SchemaInfo(name=f"polisyos.{_PREFIX}", version="1.3"),
+    ),
+}
+type _VersionedRule = Literal[
+    "policy-trajectory.v2", "policy-trajectory.v3", "policy-trajectory.v4"
+]
 _Name = Annotated[str, Field(min_length=1, max_length=160, pattern=r"\S")]
 _Quantity = Annotated[int, Field(strict=True, ge=0, le=1_000_000_000)]
 _RouteStatus = Literal["feasible", "infeasible", "conditional"]
@@ -510,11 +522,11 @@ class TrajectoryAlternativeComparison(_Record):
 class _VersionedProjection(_Projection):
     """A projection whose persisted rule version identifies its replay semantics."""
 
-    rule_version: Literal["policy-trajectory.v2", "policy-trajectory.v3"] = _RULE
+    rule_version: _VersionedRule = _RULE
 
 
 class _Receipt(_Record):
-    rule_version: Literal["policy-trajectory.v2", "policy-trajectory.v3"] = _RULE
+    rule_version: _VersionedRule = _RULE
     request: PolicyTrajectoryRequest
     effects: dict[str, SimulationResultRef]
     projection: _VersionedProjection
@@ -543,7 +555,7 @@ class PolicyTrajectoryRead(_Projection):
     capacity_basis: Literal["observed_local_ledger", "planned_capacity"]
     ledger_available_at: AwareDatetime
     audited_through: date
-    rule_version: Literal["policy-trajectory.v1", "policy-trajectory.v2", "policy-trajectory.v3"]
+    rule_version: Literal["policy-trajectory.v1"] | _VersionedRule
     alternative_comparison: TrajectoryAlternativeComparison
     authority_purpose: Literal["local_candidate_trajectory"] = "local_candidate_trajectory"
 
@@ -630,10 +642,7 @@ def _write(store: FileSystemCAS, record: _Record, kind: str, inputs: list[InputR
     if is_trajectory_receipt:
         if not isinstance(record, _Receipt):
             raise ValueError("trajectory_v2_receipt_model_required")
-        if record.rule_version == _CONTINGENT_RULE:
-            producer, schema = _CONTINGENT_PRODUCER, _CONTINGENT_SCHEMA
-        else:
-            producer, schema = _PRODUCER, _TRAJECTORY_SCHEMA
+        producer, schema = _TRAJECTORY_PROFILES[record.rule_version]
         payload = record.model_dump(mode="json", exclude_none=True)
         projection_payload = payload["projection"]
         plans = (*record.projection.plans, record.projection.selected_path)
@@ -1355,17 +1364,20 @@ def _legal_status(
     action_ids: tuple[str, ...],
     effective_on: date,
     trust: PolicyTrajectoryTrust,
-) -> tuple[bool, str | None]:
+    *,
+    allow_reviewed_exception: bool,
+) -> tuple[bool, str | None, bool]:
     if request.legal_ref is None:
-        return False, None
+        return False, None, False
     legal = read_legal_action_applicability(store, request.legal_ref, trust=trust.legal)
     if legal.request.as_of != effective_on or legal.request.known_at != request.as_of:
-        return False, None
+        return False, None, False
     # The jurisdiction/beneficiary scope is taken from the exact operating
     # ledger and compiled action. A sound Lex result for a neighboring release
     # is not a permission to cross this transition.
     known_actions = {row.intervention_id: row for row in target.actions}
     owners = set()
+    used_reviewed_exception = False
     for action in action_ids:
         candidate = known_actions.get(action)
         if (
@@ -1373,7 +1385,7 @@ def _legal_status(
             or len(candidate.target_region_ids) != 1
             or candidate.target_population_type is None
         ):
-            return False, None
+            return False, None, used_reviewed_exception
         matching = [
             row
             for row in legal.actions
@@ -1398,19 +1410,31 @@ def _legal_status(
             )
         ]
         if len(matching) != 1:
-            return False, None
+            return False, None, used_reviewed_exception
         finding = matching[0]
         owner = finding.external_owner
         if (
             finding.status != "admissible"
             or finding.effect_status != "effective"
             or finding.competence_status != "verified"
-            or not finding.act_refs
             or owner is None
         ):
-            return False, owner
+            return False, owner, used_reviewed_exception
+        if not finding.act_refs:
+            # Replay establishes the scoped rule and its applicable window.
+            # An empty set of acts can only qualify through that reviewed rule.
+            if (
+                not allow_reviewed_exception
+                or finding.rule_ref is None
+                or finding.relation_ref is None
+                or finding.transition is None
+                or finding.transition.requires_act
+                or finding.notice_status != "not_required"
+            ):
+                return False, owner, used_reviewed_exception
+            used_reviewed_exception = True
         owners.add(owner)
-    return bool(owners), ", ".join(sorted(owners)) if owners else None
+    return bool(owners), ", ".join(sorted(owners)) if owners else None, used_reviewed_exception
 
 
 def _same_frozen_case(before: PolicyTrajectoryRequest, after: PolicyTrajectoryRequest) -> bool:
@@ -1418,6 +1442,14 @@ def _same_frozen_case(before: PolicyTrajectoryRequest, after: PolicyTrajectoryRe
     return before.model_dump(mode="json", exclude=revision_fields) == after.model_dump(
         mode="json", exclude=revision_fields
     )
+
+
+@dataclass(frozen=True)
+class _TransitionOutcome:
+    strategy_id: str
+    plan: TrajectoryPlan
+    decision: TrajectoryDecision
+    used_reviewed_exception: bool = False
 
 
 def _transition(
@@ -1428,7 +1460,9 @@ def _transition(
     plans: dict[str, TrajectoryPlan],
     previous: _TrajectoryReceipt | None,
     trust: PolicyTrajectoryTrust,
-) -> tuple[str, TrajectoryPlan, TrajectoryDecision]:
+    *,
+    allow_reviewed_exception: bool,
+) -> _TransitionOutcome:
     history = basis.history
     incumbent = request.initial_id
     opening = plans[incumbent]
@@ -1442,8 +1476,9 @@ def _transition(
         *,
         state: Literal["conditional", "retained"] = "conditional",
         owner: str | None = None,
-    ) -> tuple[str, TrajectoryPlan, TrajectoryDecision]:
-        return (
+        used_reviewed_exception: bool = False,
+    ) -> _TransitionOutcome:
+        return _TransitionOutcome(
             incumbent,
             opening,
             TrajectoryDecision(
@@ -1455,10 +1490,13 @@ def _transition(
                 observation=row,
                 next_step=next_step,
             ),
+            used_reviewed_exception=used_reviewed_exception,
         )
 
     if rule is None:
-        return incumbent, opening, TrajectoryDecision(state="fixed", decision_at=request.as_of)
+        return _TransitionOutcome(
+            incumbent, opening, TrajectoryDecision(state="fixed", decision_at=request.as_of)
+        )
     if previous is not None and previous.projection.decision.effective_on is not None:
         fact = previous.projection.decision
         if (
@@ -1469,7 +1507,7 @@ def _transition(
             # effects. Replay preserves that edition and the already incurred
             # commitments. A current license for later action is a separate fact.
             old = previous.projection.selected_path
-            return (
+            return _TransitionOutcome(
                 old.strategy_id,
                 old.model_copy(
                     update={
@@ -1526,12 +1564,22 @@ def _transition(
     changed = _changed_actions(initial_program, target, history.start_on)
     if not changed or plans[rule.target_id].plan_status != "feasible":
         return retained("target_trajectory_unestablished", "resolve_future_resources_and_due_dates")
-    authorized, owner = _legal_status(store, request, history, target, changed, effective_on, trust)
+    authorized, owner, used_reviewed_exception = _legal_status(
+        store,
+        request,
+        history,
+        target,
+        changed,
+        effective_on,
+        trust,
+        allow_reviewed_exception=allow_reviewed_exception,
+    )
     if not authorized:
         return retained(
             "switching_authority_unestablished",
             f"obtain_qualified_act_from:{owner}" if owner else "obtain_qualified_transition_act",
             owner=owner,
+            used_reviewed_exception=used_reviewed_exception,
         )
     planned = _calendar(
         basis,
@@ -1552,7 +1600,7 @@ def _transition(
         if (incurred_on := row.incurred_on or releases.get(row.release_action or "")) is not None
         and incurred_on < effective_on <= row.due_on
     )
-    return (
+    return _TransitionOutcome(
         rule.target_id,
         planned,
         TrajectoryDecision(
@@ -1566,6 +1614,7 @@ def _transition(
             retained_commitments=retained_commitments,
             next_step="review_the_candidate_suffix_with_the_operating_owner",
         ),
+        used_reviewed_exception=used_reviewed_exception,
     )
 
 
@@ -1575,6 +1624,8 @@ def _project(
     effects: dict[str, SimulationResultRef],
     previous: _TrajectoryReceipt | None,
     trust: PolicyTrajectoryTrust,
+    *,
+    allow_reviewed_exception: bool,
 ) -> tuple[_VersionedProjection, str]:
     if set(effects) != {item.id for item in request.alternatives}:
         raise ValueError("trajectory_native_result_denominator_mismatch")
@@ -1595,13 +1646,24 @@ def _project(
         )
         for key, program in programs.items()
     }
-    identifier, selected, decision = _transition(
-        store, request, basis, programs, plans, previous, trust
+    transition = _transition(
+        store,
+        request,
+        basis,
+        programs,
+        plans,
+        previous,
+        trust,
+        allow_reviewed_exception=allow_reviewed_exception,
     )
+    rule_version: _VersionedRule = _CONTINGENT_RULE if basis.history.has_contingencies else _RULE
+    # A refusal can depend on the exception rule when a later action lacks evidence.
+    if transition.used_reviewed_exception:
+        rule_version = _REVIEWED_EXCEPTION_RULE
     incumbent = basis.incumbent
     return _VersionedProjection(
-        rule_version=_CONTINGENT_RULE if basis.history.has_contingencies else _RULE,
-        selected_id=identifier,
+        rule_version=rule_version,
+        selected_id=transition.strategy_id,
         incumbent_scope=incumbent.request.scope if incumbent is not None else None,
         incumbent_periods=tuple(
             (item.start_on, item.until_on, item.rule_edition.rule_ref) for item in incumbent.periods
@@ -1613,8 +1675,8 @@ def _project(
         if incumbent is not None
         else None,
         plans=tuple(plans.values()),
-        selected_path=selected,
-        decision=decision,
+        selected_path=transition.plan,
+        decision=transition.decision,
     ), basis.history.currency
 
 
@@ -1694,10 +1756,7 @@ def _read_trajectory_receipt(store: FileSystemCAS, ref: ArtifactRef) -> _Traject
         receipt = validate_core_model_json_artifact(_LegacyReceipt, store, ref)
         _require_v1_capacity(store, receipt)
         return receipt
-    for producer, schema, rule in (
-        (_PRODUCER, _TRAJECTORY_SCHEMA, _RULE),
-        (_CONTINGENT_PRODUCER, _CONTINGENT_SCHEMA, _CONTINGENT_RULE),
-    ):
+    for rule, (producer, schema) in _TRAJECTORY_PROFILES.items():
         if manifest.producer == producer and manifest.artifact_schema == schema:
             current = validate_core_model_json_artifact(_Receipt, store, ref)
             if current.rule_version != rule or current.projection.rule_version != rule:
@@ -1719,7 +1778,15 @@ def _replay(
     if list(store.get_manifest(ref).inputs) != _receipt_inputs(receipt.request, receipt.effects):
         raise ValueError("trajectory_receipt_selected_lineage_mismatch")
     previous = _previous(store, receipt.request, trust, checked | {identifier})
-    projection, currency = _project(store, receipt.request, receipt.effects, previous, trust)
+    projection, currency = _project(
+        store,
+        receipt.request,
+        receipt.effects,
+        previous,
+        trust,
+        allow_reviewed_exception=isinstance(receipt, _Receipt)
+        and receipt.rule_version == _REVIEWED_EXCEPTION_RULE,
+    )
     replayed_projection: _Projection | _VersionedProjection
     if isinstance(receipt, _LegacyReceipt):
         if projection.rule_version != _RULE:
@@ -1751,7 +1818,9 @@ def execute_policy_trajectory(
             if not result.ok or result.simulation_result_ref is None:
                 raise ValueError(f"trajectory_native_foundry_execution_refused:{variant.id}")
             effects[variant.id] = result.simulation_result_ref
-    projection, _ = _project(store, request, effects, previous, trust)
+    projection, _ = _project(
+        store, request, effects, previous, trust, allow_reviewed_exception=True
+    )
     receipt = _Receipt(
         rule_version=projection.rule_version,
         request=request,

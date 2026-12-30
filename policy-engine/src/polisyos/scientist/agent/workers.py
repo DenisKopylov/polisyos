@@ -649,7 +649,7 @@ def build_scholar_search_worker_handler(
 def build_reflexion_evaluator_worker_handler(
     evaluator: RubricReflexionEvaluator | None = None,
 ) -> WorkerToolHandler:
-    """Adapt `RubricReflexionEvaluator` to a worker tool handler."""
+    """Score candidate data using the rubric schema supplied in the input payload."""
     active_evaluator = evaluator or RubricReflexionEvaluator()
 
     async def _handler(task: WorkerTaskEnvelope) -> WorkerTaskResult:
@@ -657,17 +657,14 @@ def build_reflexion_evaluator_worker_handler(
         output_data = payload.get("output_data")
         citations = payload.get("citations")
         tool_results = payload.get("tool_results")
+        candidate_schema = payload.get("expected_output_schema")
         scorecard = active_evaluator.evaluate_candidate(
             objective=str(payload.get("objective") or task.objective),
             output_text=str(payload.get("output_text") or ""),
             output_data=output_data if isinstance(output_data, dict) else {},
             citations=citations if isinstance(citations, list) else [],
             tool_results=tool_results if isinstance(tool_results, list) else [],
-            expected_output_schema=(
-                payload.get("expected_output_schema")
-                if isinstance(payload.get("expected_output_schema"), dict)
-                else task.expected_output_schema
-            ),
+            expected_output_schema=candidate_schema if isinstance(candidate_schema, dict) else None,
         )
         return WorkerTaskResult(
             task_id=task.task_id,

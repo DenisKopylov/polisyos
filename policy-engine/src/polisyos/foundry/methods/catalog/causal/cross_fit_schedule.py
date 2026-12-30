@@ -363,34 +363,53 @@ class FoldAggregator:
     def pure_step(state: Mapping[str, Any], params: Mapping[str, Any]) -> dict[str, Any]:
         n_folds = int(params.get("n_folds", 5))
         fold_assignments = list(params.get("fold_assignments", []))
-        strategy = str(params.get("aggregation_strategy", "stack_predictions"))
+
+        if n_folds < 1:
+            raise ValueError("fold_aggregator requires n_folds >= 1")
 
         if not fold_assignments:
-            # No assignment info — return first available fold output as-is
-            for k in range(n_folds):
-                key = f"fold_{k}_output"
-                if key in state:
-                    return {"oof_predictions": np.asarray(state[key], dtype=float)}
+            # Without assignments, only one supplied fold can be routed safely.
+            available = [
+                state[f"fold_{k}_output"] for k in range(n_folds) if f"fold_{k}_output" in state
+            ]
+            if len(available) > 1:
+                raise ValueError(
+                    "fold_aggregator cannot choose among multiple fold outputs "
+                    "without fold_assignments"
+                )
+            if available:
+                return {"oof_predictions": np.asarray(available[0], dtype=float)}
             return {"oof_predictions": np.array([])}
 
         n_obs = len(fold_assignments)
-        fold_assignments_arr = np.asarray(fold_assignments, dtype=int)
-        oof = np.zeros(n_obs)
+        raw_assignments = np.asarray(fold_assignments, dtype=object)
+        if raw_assignments.ndim != 1:
+            raise ValueError(
+                "fold_aggregator fold_assignments must be one-dimensional; "
+                f"got shape {raw_assignments.shape}"
+            )
+        normalized_assignments: list[int] = []
+        for observation_index, value in enumerate(raw_assignments):
+            if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
+                raise ValueError(
+                    "fold_aggregator fold assignment at observation "
+                    f"{observation_index} must be an integer index; got {value!r}"
+                )
+            fold_index = int(value)
+            if fold_index < 0 or fold_index >= n_folds:
+                raise ValueError(
+                    "fold_aggregator fold assignment at observation "
+                    f"{observation_index} is out of range: {fold_index}"
+                )
+            normalized_assignments.append(fold_index)
+        fold_assignments_arr = np.asarray(normalized_assignments, dtype=int)
 
-        if strategy == "mean_scores":
-            # Average across all fold outputs (used for EIF score aggregation)
-            fold_outputs = []
-            for k in range(n_folds):
-                key = f"fold_{k}_output"
-                if key in state:
-                    fold_outputs.append(np.asarray(state[key], dtype=float))
-            if fold_outputs:
-                # Stack and mean: each fold output has length equal to that fold's size
-                # Simpler: just concatenate in fold order and assign
-                _build_oof_from_folds(oof, fold_assignments_arr, state, n_folds)
-            return {"oof_predictions": oof}
+        # Every observation is assigned to exactly one fold. Allocate without a
+        # default value so a missing/malformed fold cannot masquerade as a zero.
+        oof = np.empty(n_obs, dtype=float)
 
-        # Default: stack_predictions — assign each fold's output to its indices
+        # Both supported strategies preserve one held-out value per observation;
+        # score summaries happen after the row-aligned vector is consumed.
         _build_oof_from_folds(oof, fold_assignments_arr, state, n_folds)
         return {"oof_predictions": oof}
 
@@ -404,13 +423,26 @@ def _build_oof_from_folds(
     """In-place: assign fold_k outputs to indices where fold_assignments == k."""
     for k in range(n_folds):
         key = f"fold_{k}_output"
-        if key not in state:
-            continue
-        fold_pred = np.asarray(state[key], dtype=float)
         mask = fold_assignments == k
         fold_indices = np.where(mask)[0]
-        if len(fold_pred) >= len(fold_indices) and len(fold_indices) > 0:
-            oof[fold_indices] = fold_pred[: len(fold_indices)]
+        if key not in state:
+            if len(fold_indices) > 0:
+                raise ValueError(
+                    f"fold {k} has {len(fold_indices)} assigned observations but no output"
+                )
+            continue
+
+        fold_pred = np.asarray(state[key], dtype=float)
+        if fold_pred.ndim != 1:
+            raise ValueError(f"fold {k} output must be 1D; got shape {fold_pred.shape}")
+        if len(fold_pred) != len(fold_indices):
+            raise ValueError(
+                f"fold {k} output length {len(fold_pred)} does not match "
+                f"{len(fold_indices)} assigned observations"
+            )
+        if not np.all(np.isfinite(fold_pred)):
+            raise ValueError(f"fold {k} output contains non-finite predictions")
+        oof[fold_indices] = fold_pred
 
 
 __all__ = [

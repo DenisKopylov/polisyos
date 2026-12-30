@@ -11,6 +11,60 @@ import pytest
 from tools.research.benchmarks import run_parallel
 
 
+def _registered_job(suite_id: str) -> run_parallel.SuiteJob:
+    from benchmarks.suite_registry import spec_by_suite_id
+
+    spec = spec_by_suite_id(suite_id)
+    assert spec is not None and spec.suite_id == suite_id
+    return run_parallel.SuiteJob(
+        spec.suite_id,
+        spec.label,
+        str(spec.script_path),
+        spec.memory_gib_hint,
+    )
+
+
+def _capability_withheld_payload(suite_id: str) -> dict[str, Any]:
+    from benchmarks.reporting import WORKFLOW_LEVELS
+
+    payload = _standard_payload(suite_id)
+    payload.update(
+        {
+            "proof_class": "capability_gap",
+            "evidence_bundle_complete": False,
+            "public_claim_eligible": False,
+            "workflow_verdicts": dict.fromkeys(WORKFLOW_LEVELS, "UNKNOWN"),
+            "release_gate_results": {
+                "passes_all": False,
+                "checks": {
+                    "control_cases_passed": True,
+                    "claim_evidence_verified": False,
+                },
+            },
+        }
+    )
+    return payload
+
+
+def _single_pass_report(circuit_name: str, case_name: str) -> Any:
+    from benchmarks.harness import BenchmarkCircuit, BenchmarkReport, CaseResult, Verdict
+
+    circuit = BenchmarkCircuit(circuit_name)
+    return BenchmarkReport(
+        circuits=[circuit],
+        cases=[
+            CaseResult(
+                name=case_name,
+                circuit=circuit,
+                verdict=Verdict.PASS,
+                elapsed_s=0.01,
+                memory_delta_mb=0.0,
+            )
+        ],
+        circuit_scores={},
+    )
+
+
 class _ExitedProcess:
     def __init__(self, returncode: int) -> None:
         self.returncode = returncode
@@ -522,6 +576,193 @@ def test_parallel_runner_rejects_passed_status_with_failed_release_gate(
     report = _standard_payload()
     report["release_gate_results"] = {"passes_all": False}
     result, summary = _run_one_suite(tmp_path, monkeypatch, report=report)
+
+    assert result == 1
+    _assert_outcome(
+        summary,
+        status="error",
+        report_status="invalid",
+        suite_status=None,
+    )
+
+
+def test_parallel_runner_accepts_symbolic_execution_with_frontier_promotion_withheld(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from benchmarks.symbolic import run_symbolic_benchmark
+
+    report = _single_pass_report("symbolic", "registered-frontier-control")
+    case = report.cases[0]
+    monkeypatch.setattr(run_symbolic_benchmark, "_build_cases", lambda: [case])
+    monkeypatch.setattr(run_symbolic_benchmark, "_claim_replay_cases", lambda _cases: [case])
+    payload = run_symbolic_benchmark._report_to_dict(
+        report,
+        mode=run_symbolic_benchmark.BenchmarkMode.SMOKE,
+        preflight={"run_id": "unit-test", "data_source": "synthetic"},
+    )
+    job = _registered_job("symbolic")
+
+    result, summary = _run_one_suite(tmp_path, monkeypatch, report=payload, job=job)
+
+    assert payload["overall_status"] == "passed"
+    assert payload["release_gate_results"]["checks"] == {
+        "full_registered_selection": True,
+        "all_cases_passed_within_budget": True,
+        "native_frontier_obligations_resolved": False,
+    }
+    assert result == 0
+    _assert_outcome(
+        summary,
+        status="passed",
+        report_status="valid",
+        suite_status="passed",
+    )
+    assert summary["suite_results"][0]["release_gate_passes_all"] is False
+
+
+def test_parallel_runner_rejects_symbolic_withheld_gate_with_failed_execution_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = _registered_job("symbolic")
+    report = _standard_payload("symbolic")
+    report.update(
+        {
+            "proof_class": "frontier_correctness",
+            "release_gate_results": {
+                "passes_all": False,
+                "checks": {
+                    "full_registered_selection": False,
+                    "all_cases_passed_within_budget": True,
+                    "native_frontier_obligations_resolved": False,
+                },
+            },
+        }
+    )
+
+    result, summary = _run_one_suite(tmp_path, monkeypatch, report=report, job=job)
+
+    assert result == 1
+    _assert_outcome(
+        summary,
+        status="error",
+        report_status="invalid",
+        suite_status=None,
+    )
+
+
+def test_parallel_runner_accepts_registered_capability_execution_with_promotion_withheld(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from benchmarks.capability_wins import demo_fusion_plus_missingness
+
+    job = _registered_job("capability_fusion_missingness")
+    report = _single_pass_report("capability_wins", "missingness-control")
+    payload = demo_fusion_plus_missingness._report_to_dict(
+        report,
+        mode=run_parallel.MODE,
+        preflight={"run_id": "unit-test", "data_source": "synthetic"},
+    )
+
+    result, summary = _run_one_suite(tmp_path, monkeypatch, report=payload, job=job)
+
+    assert payload["overall_status"] == "passed"
+    assert payload["release_gate_results"]["checks"] == {
+        "control_cases_passed": True,
+        "claim_evidence_verified": False,
+    }
+    assert result == 0
+    _assert_outcome(
+        summary,
+        status="passed",
+        report_status="valid",
+        suite_status="passed",
+    )
+    assert summary["suite_results"][0]["release_gate_passes_all"] is False
+
+
+@pytest.mark.parametrize("mutation", ["eligible", "control_failed", "workflow_pass"])
+def test_parallel_runner_rejects_inconsistent_shared_capability_promotion_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutation: str
+) -> None:
+    job = _registered_job("capability_fusion_missingness")
+    report = _capability_withheld_payload(job.suite_id)
+    if mutation == "eligible":
+        report["public_claim_eligible"] = True
+    elif mutation == "control_failed":
+        report["release_gate_results"]["checks"]["control_cases_passed"] = False
+    else:
+        report["workflow_verdicts"]["identifiable"] = "PASS"
+
+    result, summary = _run_one_suite(tmp_path, monkeypatch, report=report, job=job)
+
+    assert result == 1
+    _assert_outcome(
+        summary,
+        status="error",
+        report_status="invalid",
+        suite_status=None,
+    )
+
+
+def test_parallel_runner_accepts_multi_source_diagnostic_execution_with_promotion_withheld(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from benchmarks.capability_wins import demo_multi_source_transport
+    from benchmarks.claim_gate import _evaluate_suite_report
+    from benchmarks.suite_registry import spec_by_suite_id
+
+    job = _registered_job("capability_multi_source")
+    report = _single_pass_report("capability_wins", "exact-trial-control")
+    payload = demo_multi_source_transport._report_to_dict(
+        report,
+        mode=run_parallel.MODE,
+        preflight={"run_id": "unit-test", "data_source": "synthetic"},
+    )
+
+    result, summary = _run_one_suite(tmp_path, monkeypatch, report=payload, job=job)
+
+    assert payload["overall_status"] == "passed"
+    assert payload["evidence_bundle_complete"] is False
+    assert payload["public_claim_eligible"] is False
+    assert payload["release_gate_results"]["checks"] == {
+        "symbolic_control_cases_passed": True,
+        "complementary_source_laws_verified": False,
+    }
+    assert result == 0
+    _assert_outcome(
+        summary,
+        status="passed",
+        report_status="valid",
+        suite_status="passed",
+    )
+    assert summary["suite_results"][0]["release_gate_passes_all"] is False
+
+    claim_dir = tmp_path / "claim_reports"
+    claim_dir.mkdir()
+    (claim_dir / f"{job.suite_id}.json").write_text(json.dumps(payload), encoding="utf-8")
+    spec = spec_by_suite_id(job.suite_id)
+    assert spec is not None
+    claim_result = _evaluate_suite_report(spec, json_dir=claim_dir)
+    assert claim_result["claim_ready"] is False
+    assert claim_result["status"] == "failed"
+
+
+@pytest.mark.parametrize(
+    ("suite_id", "script"),
+    [
+        ("suite-1", "suite.py"),
+        ("capability_fusion_missingness", "unregistered.py"),
+    ],
+)
+def test_parallel_runner_rejects_withheld_capability_shape_outside_registry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    suite_id: str,
+    script: str,
+) -> None:
+    job = run_parallel.SuiteJob(suite_id, suite_id, script, 1.0)
+    report = _capability_withheld_payload(suite_id)
+    result, summary = _run_one_suite(tmp_path, monkeypatch, report=report, job=job)
 
     assert result == 1
     _assert_outcome(

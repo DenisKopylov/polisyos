@@ -10,6 +10,7 @@ from hashlib import sha256
 from typing import TYPE_CHECKING
 
 import pytest
+from pydantic import ValidationError
 
 from polisyos.core.artifacts import (
     ArtifactID,
@@ -17,6 +18,7 @@ from polisyos.core.artifacts import (
     FileSystemCAS,
     InputRef,
     PutOptions,
+    SchemaInfo,
     input_ref_from_artifact_ref,
     load_core_json_artifact,
 )
@@ -67,8 +69,8 @@ def _request(ref: ArtifactRef) -> ConditionalModelDecisionRequest:
         ),
         measurement_version="controlled-trial-risk/1",
         strata=(
-            DecisionStratum(group="small-firms", hard_loss_ceiling=0.9),
-            DecisionStratum(group="other-firms", hard_loss_ceiling=0.85),
+            DecisionStratum(group="small-firms", hard_loss_ceiling=0.9, native_row_index=0),
+            DecisionStratum(group="other-firms", hard_loss_ceiling=0.85, native_row_index=1),
         ),
         decision_started_at=_day(1),
         as_of=_day(1),
@@ -120,6 +122,27 @@ def _fresh(
     )
     (path / f"{name}-reader.json").write_text(result.model_dump_json(indent=2), encoding="utf-8")
     return result
+
+
+def _save_decision_variant(
+    store: FileSystemCAS,
+    ref: ArtifactRef,
+    payload: dict[str, object],
+    *,
+    schema: SchemaInfo | None = None,
+) -> ArtifactRef:
+    manifest = store.get_manifest(ref)
+    return store.put_json(
+        payload,
+        PutOptions(
+            kind=ref.kind,
+            media_type=ref.media_type,
+            schema=schema if schema is not None else manifest.artifact_schema,
+            inputs=manifest.inputs,
+        ),
+        canon_spec=_CANON,
+        return_selected_profile=True,
+    )
 
 
 def _capture(
@@ -299,18 +322,7 @@ def test_contested_native_decision_retains_hard_limits_on_evidence_update(
     # A content-addressed, schema-correct saved result still has to match live computation.
     stored = load_core_json_artifact(store, successor)
     stored["result"]["effective_independent_observations"] += 1
-    original = store.get_manifest(successor)
-    overstated = store.put_json(
-        stored,
-        PutOptions(
-            kind=successor.kind,
-            media_type=successor.media_type,
-            schema=original.artifact_schema,
-            inputs=original.inputs,
-        ),
-        canon_spec=_CANON,
-        return_selected_profile=True,
-    )
+    overstated = _save_decision_variant(store, successor, stored)
     with pytest.raises(ValueError, match="conditional_model_decision_replay_mismatch"):
         read_conditional_model_decision(store, overstated)
 
@@ -357,7 +369,45 @@ def test_contested_native_decision_retains_hard_limits_on_evidence_update(
     assert disputed.result.support is ClaimSupportStatus.CONTESTED
     assert disputed.result.effective_independent_observations == 2
     assert disputed.result.conditional_options == initial.result.conditional_options
+    assert {row.signal for row in disputed.result.evidence} == {"at_or_above", "below"}
+    assert disputed.result.branches == initial.result.branches
+    assert disputed.newly_incompatible_models == ()
     assert "independent_observations_disagree" in disputed.result.limitations
+
+    # Reordering does not move the zero-outcome probe to the second native row.
+    reordered = case_update.model_copy(
+        update={"strata": tuple(reversed(request.strata)), "observations": (conflicting,)}
+    )
+    reordered_ref = execute_conditional_model_decision(store, reordered)
+    reordered_opened = _fresh(path, "reordered-strata", reordered_ref)
+    assert reordered_opened.previous_ref == initial.decision_ref
+    assert reordered_opened.previous_rule_version == initial.result.rule_version
+    assert reordered_opened.result.native_row_indexes == {"small-firms": 0, "other-firms": 1}
+    assert tuple(branch.probe_value for branch in reordered_opened.result.branches) == (0.5, 0.0)
+    assert reordered_opened.newly_incompatible_models == (left.model_ref,)
+    assert reordered_opened.result.conditional_options == ("alternative",)
+
+    small, other = request.strata
+    swapped = reordered.model_copy(
+        update={
+            "strata": (
+                small.model_copy(update={"native_row_index": 1}),
+                other.model_copy(update={"native_row_index": 0}),
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="conditional_model_decision_update_scope_mismatch"):
+        execute_conditional_model_decision(store, swapped)
+    for index, error in (
+        (None, "conditional_model_decision_native_strata_binding_mismatch"),
+        (0, "conditional_model_decision_native_strata_binding_mismatch"),
+        (2, "conditional_model_decision_comparison_scope_mismatch"),
+    ):
+        bad = request.model_copy(
+            update={"strata": (small, other.model_copy(update={"native_row_index": index}))}
+        )
+        with pytest.raises(ValueError, match=error):
+            execute_conditional_model_decision(store, bad)
 
     delayed_probe = request.probe.model_copy(update={"expected_by": _day(5)})
     delayed_case = request.model_copy(
@@ -370,3 +420,158 @@ def test_contested_native_decision_retains_hard_limits_on_evidence_update(
     assert delayed.result.probe.net_value == pytest.approx(-float(Fraction(1, 40)))
     assert delayed.result.next_step == "retain_conditional_comparison"
     assert delayed.result.branches == initial.result.branches
+
+
+def test_complete_probe_refuting_all_models_withholds_current_preference(
+    native_selection: _Selection,
+) -> None:
+    path, store, native, _ = native_selection
+    request = _request(execute_modelwise_program(store, native))
+    request = request.model_copy(
+        update={"probe": request.probe.model_copy(update={"threshold": 0.6})}
+    )
+    initial_ref = execute_conditional_model_decision(store, request)
+    initial = read_conditional_model_decision(store, initial_ref).result
+    assert tuple(branch.probe_value for branch in initial.branches) == (0.5, 0.0)
+    assert tuple(branch.predicted_signal for branch in initial.branches) == ("below", "below")
+    assert initial.conditional_options == ("alternative",)
+
+    # Keep an issued v1 predecessor with the same frozen scope and selection.
+    legacy_rule = "conditional_model_decision.v1"
+    legacy_schema = SchemaInfo(name=f"polisyos.{initial_ref.kind}", version="1")
+    declared_limitations = {
+        "native_stratum_group_mapping_declared",
+        "observation_population_roster_unverified",
+    }
+    legacy_baseline = initial.model_copy(
+        update={
+            "rule_version": legacy_rule,
+            "native_row_indexes": None,
+            "limitations": tuple(
+                row for row in initial.limitations if row not in declared_limitations
+            ),
+        }
+    )
+    legacy_initial = load_core_json_artifact(store, initial_ref)
+    legacy_initial["request"]["strata"] = [
+        {"group": row.group, "hard_loss_ceiling": row.hard_loss_ceiling} for row in request.strata
+    ]
+    legacy_initial["result"] = legacy_baseline.model_dump(mode="json", exclude_none=True)
+    previous_ref = _save_decision_variant(store, initial_ref, legacy_initial, schema=legacy_schema)
+
+    matching, _ = _capture(store, request, edition="matching", outcome_count=4, prefix="matching")
+    incomplete, _ = _capture(
+        store, request, edition="incomplete", outcome_count=4, prefix="incomplete", count=4
+    )
+    contradicting, _ = _capture(
+        store, request, edition="contradicting", outcome_count=6, prefix="contradicting"
+    )
+    update = request.model_copy(update={"as_of": _day(3), "previous_ref": previous_ref})
+    for ref, status, fraction, signal in (
+        (matching, "eligible", 0.5, "below"),
+        (incomplete, "incomplete_population", None, None),
+    ):
+        control = update.model_copy(update={"observations": (ref,)})
+        opened = _fresh(path, status, execute_conditional_model_decision(store, control))
+        row = opened.result.evidence[0]
+        assert (row.status, row.observed_fraction, row.signal) == (status, fraction, signal)
+        assert opened.newly_incompatible_models == ()
+        assert opened.result.branches == initial.branches
+        assert opened.result.conditional_options == initial.conditional_options
+        assert opened.result.support is ClaimSupportStatus.CONTESTED
+
+    update = update.model_copy(update={"observations": (contradicting,)})
+    current_ref = execute_conditional_model_decision(store, update)
+    opened = _fresh(path, "all-incompatible", current_ref, independent_process=True)
+    result = opened.result
+    assert opened.previous_ref == previous_ref
+    assert opened.previous_options == initial.conditional_options
+    assert opened.previous_rule_version == legacy_rule
+    assert opened.newly_incompatible_models == tuple(
+        branch.model_ref for branch in initial.branches
+    )
+    assert not opened.historical_rule
+    assert result.rule_version == "conditional_model_decision.v2"
+    assert result.effective_independent_observations == 1
+    row = result.evidence[0]
+    assert (row.observation_ref, row.status, row.observed_fraction, row.signal) == (
+        contradicting,
+        "eligible",
+        0.75,
+        "at_or_above",
+    )
+    assert result.branches == tuple(
+        branch.model_copy(
+            update={
+                "support": ClaimSupportStatus.REFUTED,
+                "reason": "incompatible_probe_signal",
+            }
+        )
+        for branch in initial.branches
+    )
+    assert result.hard_group_limits == initial.hard_group_limits
+    assert result.common_options == result.conditional_options == ()
+    assert result.support is ClaimSupportStatus.UNSUPPORTED
+    assert result.next_step == "retain_conditional_comparison"
+    assert result.probe.gross_value is result.probe.net_value is None
+    assert result.probe.signal_decisions == ()
+    assert result.native_row_indexes == {"small-firms": 0, "other-firms": 1}
+    assert declared_limitations.issubset(result.limitations)
+    assert "none_of_the_candidate_models_explains_the_signal" in result.limitations
+    assert "no_common_arm_within_all_hard_group_limits" not in result.limitations
+    assert result.authoritative_for == "candidate_analysis"
+    assert result.publishability is ClaimPublishability.BLOCKED
+
+    # Reopen what v1 issued for the same update. Its known fallback is historical.
+    legacy_updated = load_core_json_artifact(store, current_ref)
+    legacy_updated["request"]["strata"] = legacy_initial["request"]["strata"]
+    legacy_result = legacy_baseline.model_copy(
+        update={
+            "as_of": result.as_of,
+            "evidence": result.evidence,
+            "effective_independent_observations": 1,
+            "probe": initial.probe.model_copy(update={"timely_probability": 0.0}),
+            "limitations": (
+                *legacy_baseline.limitations,
+                "none_of_the_candidate_models_explains_the_signal",
+            ),
+        }
+    )
+    legacy_updated["result"] = legacy_result.model_dump(mode="json", exclude_none=True)
+    legacy_ref = _save_decision_variant(store, current_ref, legacy_updated, schema=legacy_schema)
+    historical = _fresh(path, "as-issued-v1", legacy_ref, independent_process=True)
+    assert historical.historical_rule
+    assert historical.result == legacy_result
+    assert historical.previous_options == initial.conditional_options
+
+    # A duplicate and an inadmissible capture cannot receive credit for prior incompatibility.
+    continued = update.model_copy(
+        update={
+            "as_of": _day(4),
+            "observations": (contradicting, contradicting, incomplete),
+            "previous_ref": legacy_ref,
+        }
+    )
+    continued_ref = execute_conditional_model_decision(store, continued)
+    continued_read = _fresh(path, "cross-rule-prior-incompatibility", continued_ref)
+    assert continued_read.previous_ref == legacy_ref
+    assert continued_read.previous_rule_version == legacy_rule
+    assert continued_read.previous_options == initial.conditional_options
+    assert continued_read.newly_incompatible_models == ()
+    assert continued_read.result.effective_independent_observations == 1
+    assert tuple(row.status for row in continued_read.result.evidence) == (
+        "eligible",
+        "dependent",
+        "incomplete_population",
+    )
+    assert continued_read.result.branches == result.branches
+    assert continued_read.result.support is ClaimSupportStatus.UNSUPPORTED
+    assert continued_read.result.common_options == continued_read.result.conditional_options == ()
+
+    wrong_rule = _save_decision_variant(store, current_ref, legacy_updated)
+    with pytest.raises(ValueError, match="conditional_model_decision_rule_mismatch"):
+        read_conditional_model_decision(store, wrong_rule)
+    del legacy_updated["result"]["rule_version"]
+    missing_rule = _save_decision_variant(store, current_ref, legacy_updated)
+    with pytest.raises(ValidationError, match=r"result\.rule_version"):
+        read_conditional_model_decision(store, missing_rule)

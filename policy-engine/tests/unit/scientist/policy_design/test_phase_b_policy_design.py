@@ -3,12 +3,16 @@ from __future__ import annotations
 from decimal import Decimal, localcontext
 from pathlib import Path
 
+import numpy as np
 import pytest
 
+from polisyos.core.artifacts import ensure_ir_artifact_store
 from polisyos.core.artifacts.canonical_profile import read_core_manifest_profile
 from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.foundry.methods.catalog.causal.did import StandardDifferenceInDifferences
+from polisyos.foundry.methods.catalog.causal.kernel_methods import KernelTransportEstimator
 from polisyos.foundry.methods.catalog.optimization.protocols import (
     AmbiguityCertificate,
     ConstraintCertificate,
@@ -42,6 +46,14 @@ from polisyos.ir.analytics.distributional import (
     WinnersLosersEntry,
     WinnersLosersTable,
 )
+from polisyos.ir.analytics.uncertainty import (
+    UncertaintyEnvelope as IRUncertaintyEnvelope,
+)
+from polisyos.ir.analytics.uncertainty import (
+    UncertaintySource,
+    load_uncertainty_envelope,
+    persist_uncertainty_envelope,
+)
 from polisyos.ir.governance.policy_spec import (
     InterventionSpec,
     ParameterSpec,
@@ -59,6 +71,7 @@ from polisyos.ir.kernel.values import MoneyValue
 from polisyos.ir.model_layer.model_spec import AssumptionSpec, AssumptionType, ModelSpec
 from polisyos.ir.model_layer.types import OptimizationDirection, SelectorOperator
 from polisyos.ir.trinity import TrinityBundle
+from polisyos.scientist.methods.search.judge_stack import to_search_uncertainty_envelope
 from polisyos.scientist.methods.search.uncertainty import (
     UncertaintyEnvelope,
     UncertaintyEstimate,
@@ -288,6 +301,14 @@ def _uncertainty(*, statistical: float, transport: float = 0.2) -> UncertaintyEn
             ),
         }
     )
+
+
+def _persisted_search_uncertainty(
+    tmp_path: Path, envelope: IRUncertaintyEnvelope
+) -> UncertaintyEnvelope:
+    store = ensure_ir_artifact_store(FileSystemCAS(tmp_path / "cas"))
+    ref = persist_uncertainty_envelope(store, envelope)
+    return to_search_uncertainty_envelope(load_uncertainty_envelope(store, ref))
 
 
 def test_policy_candidate_schema_roundtrip_and_hash() -> None:
@@ -1254,6 +1275,122 @@ def test_objective_stack_extracts_blockers_from_uncertainty_and_equity() -> None
     assert "equity_constraint" in vector.blocking_reasons
     assert "transport_constraint" in vector.blocking_reasons
     assert vector.secondary["evidence_depth"].value >= 0.0
+
+
+def test_objective_stack_excludes_a_transport_norm_interval_from_policy_uncertainty(
+    tmp_path: Path,
+) -> None:
+    report = KernelTransportEstimator.pure_step(
+        {
+            "outcome": [0.0, 0.0, 2.0, 2.0],
+            "treatment": [0, 0, 1, 1],
+            "covariates": [[-1.0], [1.0], [-1.0], [1.0]],
+            "target_covariates": [[1.0]],
+        },
+        {
+            "kernel_spec": {
+                "estimand_hash": "objective-transport",
+                "template": "transport_cme",
+                "target_representation": "mean_embedding",
+                "variable_roles": {"treatment": ("treatment",), "outcome": ("outcome",)},
+                "output_kernel": {"name": "rbf"},
+            }
+        },
+    )["report"]
+    assert report.status is EstimationStatus.SUCCESS
+    point = report.point_estimate
+    assert point is not None and point > 0.0
+    assert report.confidence_interval == (point, point)
+    report.refutation_results.append(
+        RefutationResult(
+            test_type=RefutationTestType.DATA_SUBSET,
+            original_estimate=point,
+            refuted_estimate=point,
+            passed=True,
+            p_value=1.0,
+            effect_ratio=1.0,
+            details={
+                "rule": "refuter_target.v2",
+                "effect_tolerance": 0.0,
+                "p_value_threshold": 0.05,
+                "reference_effect": point,
+            },
+        )
+    )
+
+    stack = ObjectiveStack()
+    fallback = stack.evaluate(PolicyEvaluationBundle(causal_effect_report=report))
+    assert fallback.hard_constraints["statistical_constraint"].status is ConstraintStatus.VIOLATED
+    assert fallback.hard_constraints["transport_constraint"].status is ConstraintStatus.VIOLATED
+    assert fallback.secondary["robustness"].value == 1.0
+
+    envelope = report.to_uncertainty_envelope()
+    assert envelope is not None
+    without_method = envelope.model_copy(
+        update={
+            "metadata": {
+                key: value for key, value in envelope.metadata.items() if key != "causal_method"
+            }
+        }
+    )
+    for report_interval in (envelope, without_method):
+        persisted = stack.evaluate(
+            PolicyEvaluationBundle(
+                causal_effect_report=report,
+                uncertainty_envelope=_persisted_search_uncertainty(tmp_path, report_interval),
+            )
+        )
+        assert (
+            persisted.hard_constraints["statistical_constraint"].status is ConstraintStatus.VIOLATED
+        )
+        assert (
+            persisted.hard_constraints["transport_constraint"].status is ConstraintStatus.VIOLATED
+        )
+        assert persisted.secondary["robustness"].value == 1.0
+
+    independent = IRUncertaintyEnvelope(
+        point_estimate=2.0, confidence_interval=(1.8, 2.2), source=UncertaintySource.MANUAL
+    )
+    supplied = stack.evaluate(
+        PolicyEvaluationBundle(
+            causal_effect_report=report,
+            uncertainty_envelope=_persisted_search_uncertainty(tmp_path, independent),
+        )
+    )
+    assert supplied.hard_constraints["statistical_constraint"].value == pytest.approx(0.2)
+    assert supplied.hard_constraints["transport_constraint"].value == pytest.approx(0.2)
+
+
+def test_objective_stack_uses_a_signed_did_interval_for_policy_uncertainty(tmp_path: Path) -> None:
+    panel = np.zeros((8, 10), dtype=float)
+    panel[:, 5:] = 3.0
+    panel[:3, 5:] -= np.array([[2.0], [2.1], [1.9]])
+    report = StandardDifferenceInDifferences.pure_step(
+        {"outcome": panel, "treatment": [1, 1, 1, 0, 0, 0, 0, 0], "time_treatment": 5}, {}
+    )["report"]
+    assert report.status is EstimationStatus.SUCCESS
+    assert report.point_estimate == pytest.approx(-2.0)
+    assert report.confidence_interval is not None
+    low, high = report.confidence_interval
+    expected_uncertainty = (high - low) / 2.0
+    assert 0.0 < expected_uncertainty < 0.4
+
+    envelope = report.to_uncertainty_envelope()
+    assert envelope is not None
+    persisted = _persisted_search_uncertainty(tmp_path, envelope)
+    for uncertainty in (None, persisted):
+        vector = ObjectiveStack().evaluate(
+            PolicyEvaluationBundle(causal_effect_report=report, uncertainty_envelope=uncertainty)
+        )
+        statistical = vector.hard_constraints["statistical_constraint"]
+        assert statistical.value == pytest.approx(expected_uncertainty)
+        assert statistical.status is ConstraintStatus.FEASIBLE
+
+    failed_report = report.model_copy(update={"status": EstimationStatus.ASSUMPTION_FAILED})
+    failure_envelope = failed_report.to_uncertainty_envelope()
+    assert failure_envelope is not None
+    failed = _persisted_search_uncertainty(tmp_path, failure_envelope)
+    assert failed.uncertainties[UncertaintyType.STATISTICAL].quantification_method == "not_assessed"
 
 
 def test_objective_stack_uses_ambiguity_certificate_for_budget_equity_and_robustness() -> None:

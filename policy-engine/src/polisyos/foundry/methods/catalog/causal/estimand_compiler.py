@@ -30,7 +30,6 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from polisyos.ir.analytics.estimand import (
     CounterfactualNode,
-    CrossWorldNode,
     DistributionDomain,
     DistributionRef,
     EdgeInterventionNode,
@@ -42,17 +41,16 @@ from polisyos.ir.analytics.estimand import (
     RatioNode,
     SideConditionKind,
     SumNode,
+    make_transport_reweight_estimand,
 )
 
 if TYPE_CHECKING:
+    from polisyos.foundry.methods.base import MethodSignature
     from polisyos.ir.analytics.knowledge_base import DataKnowledgeBase
 
 _logger = logging.getLogger(__name__)
 
-_COUNTERFACTUAL_QUERY_RE = re.compile(
-    r"P\((?P<outcome>[A-Za-z_][A-Za-z0-9_]*)_\{(?P<interventions>[^}]*)\}"
-    r"(?:\s*\|\s*(?P<evidence>[^)]+))?\)"
-)
+_TWIN_NETWORK_METHOD = "causal.structural.twin_network_query"
 _INCREMENTAL_POLICY_RE = re.compile(
     r"incremental(?:_odds)?\s*\(\s*(?:delta\s*=\s*)?([-+]?[0-9]*\.?[0-9]+)\s*\)",
     re.IGNORECASE,
@@ -90,6 +88,7 @@ class EstimandShape(str, Enum):
     STOCHASTIC_INTERVENTION = "stochastic_intervention"  # σ(X; π) soft policy
     SHIFT_INTERVENTION = "shift_intervention"  # do(X + δ) modified treatment
     CONDITIONAL_DO = "conditional_do"  # do(X | Z=z) subpopulation
+    CONDITIONAL_DISTRIBUTION = "conditional_distribution"  # P(Y | do(X), C)
     JOINT_INTERVENTION = "joint_intervention"  # P(Y1,Y2|do(X1,X2))
     MEASUREMENT_ERROR_PROXY = "measurement_error_proxy"  # Kuroki & Pearl 2014
     CYCLIC = "cyclic"  # Feedback-loop / fixed-point estimand
@@ -153,6 +152,99 @@ class EstimatorRecommendation:
     requires_density_ratio: bool
     confidence: float  # 0-1 confidence in recommendation
     notes: str = ""
+
+
+class _InterventionalDistributionRefusal(ValueError):
+    """An interventional factor cannot be executed from the available input."""
+
+
+def _interventional_distribution_refusal(
+    factor: DistributionRef, knowledge_base: DataKnowledgeBase | None
+) -> _InterventionalDistributionRefusal:
+    from polisyos.ir.analytics.knowledge_base import DistributionAvailability
+
+    availability, resolved_ref = (
+        knowledge_base.can_identify_distribution(factor)
+        if knowledge_base is not None
+        else (None, None)
+    )
+    detail = availability.value if availability is not None else "knowledge_base_missing"
+    if availability is DistributionAvailability.AVAILABLE:
+        reason = "interventional_distribution_execution_unavailable"
+        detail = "verified arm input required"
+    else:
+        reason = "interventional_distribution_unavailable"
+
+    return _InterventionalDistributionRefusal(
+        f"{reason}: {factor.to_latex()} from {factor.domain.value} dataset "
+        f"{(resolved_ref or factor.dataset_ref)!r} ({detail})"
+    )
+
+
+def _observational_transport_template(
+    ast: EstimandAST, factor: DistributionRef, knowledge_base: DataKnowledgeBase | None
+) -> EstimandAST | None:
+    """Interpret the legacy density-ratio outcome annotation in its complete formula."""
+    from polisyos.ir.analytics.knowledge_base import DistributionAvailability
+
+    root = ast.root
+    if (
+        ast.identification_method != "transport_reweight"
+        or not isinstance(root, SumNode)
+        or not isinstance(root.operand, ProductNode)
+        or len(root.operand.factors) != 2
+    ):
+        return None
+
+    outcome, weights = root.operand.factors
+    if (
+        outcome is not factor
+        or not isinstance(weights, RatioNode)
+        or not isinstance(weights.numerator, DistributionRef)
+    ):
+        return None
+    source_ref, target_ref = factor.dataset_ref, weights.numerator.dataset_ref
+    if not source_ref or not target_ref or source_ref == target_ref:
+        return None
+    template = make_transport_reweight_estimand(
+        treatment=ast.treatment,
+        outcome=ast.outcome,
+        reweighting_vars=root.summation_vars,
+        source_dataset_ref=source_ref,
+        target_dataset_ref=target_ref,
+    )
+    if root != template.root:
+        return None
+
+    observed = factor.model_copy(update={"intervention_set": ()})
+    if knowledge_base is not None:
+        availability, _ = knowledge_base.can_identify_distribution(observed)
+        if availability is not DistributionAvailability.AVAILABLE:
+            return None
+    product = root.operand.model_copy(update={"factors": (observed, weights)})
+    return ast.model_copy(update={"root": root.model_copy(update={"operand": product})})
+
+
+def _admit_compilation_inputs(
+    ast: EstimandAST,
+    knowledge_base: DataKnowledgeBase | None,
+    *,
+    allow_transport_template: bool,
+) -> EstimandAST:
+    """Require executable input semantics for the supplied estimand."""
+    from polisyos.foundry.methods.catalog.causal.ctf_calculus import ast_contains_counterfactual
+
+    if ast_contains_counterfactual(ast.root):
+        _counterfactual_assignment(ast)
+    for factor in ast.collect_distribution_refs():
+        if not factor.intervention_set:
+            continue
+        if allow_transport_template:
+            observed = _observational_transport_template(ast, factor, knowledge_base)
+            if observed is not None:
+                return observed
+        raise _interventional_distribution_refusal(factor, knowledge_base)
+    return ast
 
 
 # ---------------------------------------------------------------------------
@@ -247,6 +339,26 @@ class ExecutorGraph:
 # ---------------------------------------------------------------------------
 
 
+def _idc_law_refusal(ast: EstimandAST) -> EstimatorRecommendation | None:
+    """Keep the identified conditional law distinct from a marginal effect.
+
+    IDC with no conditions already delegates to ID. Other ratios, including
+    conditional counterfactuals, have their own producers and execution rules.
+    """
+    if ast.identification_method.casefold() != "idc":
+        return None
+    return EstimatorRecommendation(
+        shape=EstimandShape.CONDITIONAL_DISTRIBUTION,
+        strategy=EstimationStrategy.REFUSE,
+        primary_method_fqn="",
+        fallback_method_fqns=(),
+        requires_cross_fitting=False,
+        requires_density_ratio=False,
+        confidence=0.0,
+        notes="idc_conditional_law_execution_unavailable",
+    )
+
+
 def classify_estimand(ast: EstimandAST) -> EstimandShape:
     """Pattern-match EstimandAST tree to a known EstimandShape.
 
@@ -260,6 +372,9 @@ def classify_estimand(ast: EstimandAST) -> EstimandShape:
     """
     if not ast.root:
         return EstimandShape.UNKNOWN
+
+    if (refusal := _idc_law_refusal(ast)) is not None:
+        return refusal.shape
 
     # Phase-5: detect extended identification shapes via identification_method marker
     # These are set explicitly by the Phase-5 algorithms and take priority.
@@ -430,17 +545,39 @@ def _extract_benchmark_covariates(
     return sorted(cond_vars)[:3]
 
 
-def _parse_counterfactual_assignments(raw: str) -> dict[str, float]:
-    assignments: dict[str, float] = {}
-    for token in (item.strip() for item in raw.split(",")):
-        if not token or "=" not in token:
-            continue
-        name, value = token.split("=", 1)
-        try:
-            assignments[name.strip()] = float(value.strip())
-        except ValueError:
-            continue
-    return assignments
+def _counterfactual_assignment(ast: EstimandAST) -> tuple[CounterfactualNode, str, float]:
+    """Bind the single requested world to the scalar twin-network interface."""
+    from polisyos.foundry.methods.catalog.causal._numeric_inputs import lossless_float_array
+
+    root = ast.root
+    if not isinstance(root, CounterfactualNode):
+        raise ValueError("counterfactual_executor_requires_single_world")
+    if len(root.intervention) != 1:
+        raise ValueError("counterfactual_executor_requires_single_assignment")
+    treatment, value = next(iter(root.intervention.items()))
+    if (
+        (treatment, root.variable) != (ast.treatment, ast.outcome)
+        or not treatment
+        or not root.variable
+        or treatment != treatment.strip()
+        or root.variable != root.variable.strip()
+    ):
+        raise ValueError("counterfactual_executor_variable_binding_mismatch")
+    numeric = lossless_float_array(value, ndim=0) if type(value) in (int, float) else None
+    if numeric is None:
+        raise ValueError("counterfactual_executor_requires_exact_numeric_assignment")
+    return root, treatment, float(numeric.item())
+
+
+def _uses_counterfactual_template(
+    ast: EstimandAST, recommendation: EstimatorRecommendation
+) -> bool:
+    return (
+        isinstance(ast.root, CounterfactualNode)
+        or recommendation.shape is EstimandShape.COUNTERFACTUAL_IDENTIFIED
+        or recommendation.strategy is EstimationStrategy.TWIN_NETWORK_MC
+        or recommendation.primary_method_fqn.partition("@")[0] == _TWIN_NETWORK_METHOD
+    )
 
 
 def _extract_counterfactual_executor_params(
@@ -448,9 +585,13 @@ def _extract_counterfactual_executor_params(
     *,
     causal_graph: Any | None = None,
 ) -> dict[str, Any]:
-    """Recover twin-network execution params from a counterfactual estimand."""
+    """Bind executor parameters to the typed counterfactual estimand."""
+    world, treatment, value = _counterfactual_assignment(ast)
+    if world.conditioning:
+        raise ValueError("counterfactual_executor_requires_bound_factual_condition")
     params: dict[str, Any] = {
-        "treatment_variable": ast.treatment,
+        "treatment_variable": treatment,
+        "counterfactual_treatment_value": value,
         "outcome_variable": ast.outcome,
         "query_type": "counterfactual",
     }
@@ -459,41 +600,6 @@ def _extract_counterfactual_executor_params(
             params["graph"] = causal_graph.model_dump(mode="json")
         except Exception:
             params["graph"] = causal_graph
-
-    def _first_counterfactual_world(node: Any) -> CounterfactualNode | None:
-        if isinstance(node, CounterfactualNode):
-            return node
-        if isinstance(node, CrossWorldNode):
-            for world in node.worlds:
-                match = _first_counterfactual_world(world)
-                if match is not None:
-                    return match
-        return None
-
-    root = ast.root
-    first_world = _first_counterfactual_world(root)
-    if first_world is not None:
-        if len(first_world.intervention) == 1:
-            treatment_variable, treatment_value = next(iter(first_world.intervention.items()))
-            params["treatment_variable"] = treatment_variable
-            params["counterfactual_treatment_value"] = float(treatment_value)
-        params["conditioning"] = tuple(first_world.conditioning)
-
-    match = _COUNTERFACTUAL_QUERY_RE.search(ast.query_str)
-    if match:
-        interventions = _parse_counterfactual_assignments(match.group("interventions"))
-        if len(interventions) == 1:
-            treatment_variable, treatment_value = next(iter(interventions.items()))
-            params["treatment_variable"] = treatment_variable
-            params["counterfactual_treatment_value"] = float(treatment_value)
-        evidence = _parse_counterfactual_assignments(match.group("evidence") or "")
-        if evidence:
-            params["factual_condition"] = evidence
-            if params.get("treatment_variable") in evidence:
-                params["factual_treatment_value"] = float(evidence[params["treatment_variable"]])
-
-    params.setdefault("counterfactual_treatment_value", 1.0)
-    params.setdefault("factual_treatment_value", 0.0)
     return params
 
 
@@ -628,6 +734,11 @@ def _resolve_compilation_ast(
         isinstance(ast.root, PathSpecificNode)
         or "path_specific" in ast.identification_method.lower()
     ):
+        return ast
+
+    from polisyos.foundry.methods.catalog.causal.ctf_calculus import ast_contains_counterfactual
+
+    if ast_contains_counterfactual(ast.root):
         return ast
 
     for payload in candidate_payloads:
@@ -826,6 +937,9 @@ def recommend_estimator(
         has_recovery_context,
         select_recovery_strategy,
     )
+
+    if (refusal := _idc_law_refusal(ast)) is not None:
+        return refusal
 
     operator_rec = _operator_recommendation(ast)
     if operator_rec is not None:
@@ -1329,7 +1443,7 @@ def recommend_estimator(
         recommendation = EstimatorRecommendation(
             shape=shape,
             strategy=EstimationStrategy.TWIN_NETWORK_MC,
-            primary_method_fqn="causal.structural.twin_network_query@1.0.0",
+            primary_method_fqn=f"{_TWIN_NETWORK_METHOD}@1.0.0",
             fallback_method_fqns=("causal.counterfactual.ncm_engine@1.0.0",),
             requires_cross_fitting=False,
             requires_density_ratio=False,
@@ -1455,6 +1569,23 @@ def _parse_cyclic_signature(ast: EstimandAST) -> tuple[str, ...]:
     return tuple(sorted({ast.treatment, ast.outcome}))
 
 
+def _native_cv_folds(
+    signature: MethodSignature,
+    parameter_name: str,
+    *,
+    n_obs: int | None,
+    use_cross_fitting: bool,
+) -> int:
+    """Select a fold count, preserving the owner's default without a compiler override."""
+    from polisyos.foundry.methods.catalog.causal.cross_fit_schedule import recommend_n_folds
+
+    recommended = recommend_n_folds(n_obs) if use_cross_fitting else 1
+    if recommended > 1:
+        return recommended
+    parameter = next(item for item in signature.parameters if item.name == parameter_name)
+    return int(parameter.default)
+
+
 # ---------------------------------------------------------------------------
 # Step 3: compile_to_method_dag_nodes → ExecutorGraph
 # ---------------------------------------------------------------------------
@@ -1466,6 +1597,8 @@ def compile_to_method_dag_nodes(
     *,
     run_id: str,
     use_cross_fitting: bool = True,
+    n_obs: int | None = None,
+    cf_seed: int = 42,
     knowledge_base: DataKnowledgeBase | None = None,
     causal_graph: Any | None = None,
     identification_metadata: dict[str, Any] | None = None,
@@ -1476,10 +1609,30 @@ def compile_to_method_dag_nodes(
 
     Returns an ExecutorGraph containing ExecutorNodes and edges derived from
     depends_on relationships.  Callers can use ExecutorGraph.to_method_dag_dicts()
-    for backward-compatible list[dict] output.
+    for backward-compatible list[dict] output. The flag enables compiler-selected
+    fold controls; estimators with intrinsic CV retain it when the flag is false.
     """
+    ast = _admit_compilation_inputs(
+        ast,
+        knowledge_base,
+        allow_transport_template=recommendation.shape is EstimandShape.TRANSPORT_REWEIGHT,
+    )
+    if (refusal := _idc_law_refusal(ast)) is not None:
+        return ExecutorGraph(
+            nodes=(),
+            edges=(),
+            nuisance_schedule=(),
+            run_id=run_id,
+            warnings=(refusal.notes,),
+        )
+    cf_params = None
+    if _uses_counterfactual_template(ast, recommendation):
+        if recommendation.primary_method_fqn.partition("@")[0] != _TWIN_NETWORK_METHOD:
+            raise ValueError("counterfactual_executor_requires_twin_network")
+        cf_params = _extract_counterfactual_executor_params(ast, causal_graph=causal_graph)
     nodes_list: list[ExecutorNode] = []
     _warnings: list[str] = []
+    native_folds: int | None = None
 
     def _infer_executor_backend(
         method_fqn: str,
@@ -1551,13 +1704,10 @@ def compile_to_method_dag_nodes(
     # Always start with positivity / diagnostics check
     # ------------------------------------------------------------------
     diag_id: str | None = None
-    if not (
-        recommendation.shape is EstimandShape.COUNTERFACTUAL_IDENTIFIED
-        or strategy is EstimationStrategy.TWIN_NETWORK_MC
-    ):
+    if cf_params is None:
         diag_id = _node("causal.diagnostics.positivity_check@1.0.0")
 
-    if (
+    if cf_params is None and (
         recommendation.shape is EstimandShape.CYCLIC
         or strategy is EstimationStrategy.FIXED_POINT_SOLVER
     ):
@@ -1625,14 +1775,7 @@ def compile_to_method_dag_nodes(
             warnings=tuple(_warnings),
         )
 
-    if (
-        recommendation.shape is EstimandShape.COUNTERFACTUAL_IDENTIFIED
-        or strategy is EstimationStrategy.TWIN_NETWORK_MC
-    ):
-        cf_params = _extract_counterfactual_executor_params(
-            ast,
-            causal_graph=causal_graph,
-        )
+    if cf_params is not None:
         cf_node_id = _node(
             recommendation.primary_method_fqn,
             depends_on=[diag_id] if diag_id is not None else [],
@@ -1978,7 +2121,9 @@ def compile_to_method_dag_nodes(
         is_policy_tmle = recommendation.primary_method_fqn.startswith("causal.stochastic.policy_")
         is_missing_data_recovery = recommendation.shape is EstimandShape.MISSING_DATA_RECOVERY
         prev_tmle = diag_id
-        if use_cross_fitting and recommendation.requires_cross_fitting:
+        if use_cross_fitting and recommendation.requires_cross_fitting and is_missing_data_recovery:
+            _warnings.append("cross_fitting_unavailable_for_missing_data_recovery")
+        elif use_cross_fitting and recommendation.requires_cross_fitting:
             cf_tmle_id = _node(
                 "causal.treatment_effects.cross_fit@1.0.0",
                 depends_on=[diag_id],
@@ -2106,12 +2251,25 @@ def compile_to_method_dag_nodes(
         )
 
     elif strategy is EstimationStrategy.DML:
-        # Explicit nuisance nodes so inject_cross_fitting can replicate them K times
-        prop_dml_id = _node("causal.nuisance.propensity_model@1.0.0", depends_on=[diag_id])
-        out_dml_id = _node("causal.nuisance.outcome_model@1.0.0", depends_on=[diag_id])
+        dml_params: dict[str, int] = {}
+        if recommendation.primary_method_fqn == "causal.hte.double_ml@1.0.0":
+            from polisyos.foundry.methods.catalog.causal.dml import DoubleMachineLearning
+
+            native_folds = _native_cv_folds(
+                DoubleMachineLearning.signature,
+                "cv_folds",
+                n_obs=n_obs,
+                use_cross_fitting=use_cross_fitting,
+            )
+            dml_params["cv_folds"] = native_folds
+            if use_cross_fitting:
+                dml_params["random_state"] = cf_seed
+        elif use_cross_fitting and recommendation.requires_cross_fitting:
+            _warnings.append(f"cross_fitting_unavailable_for:{recommendation.primary_method_fqn}")
         est_id = _node(
             recommendation.primary_method_fqn,
-            depends_on=[prop_dml_id, out_dml_id],
+            depends_on=[diag_id],
+            **dml_params,
         )
         _ = _node(
             "causal.refutation.dowhy_refute@1.0.0", depends_on=[est_id], skip_if_failed=(est_id,)
@@ -2123,17 +2281,39 @@ def compile_to_method_dag_nodes(
             benchmark_covariates=_extract_benchmark_covariates(ast, knowledge_base),
         )
 
+    elif (
+        strategy is EstimationStrategy.AIPW and recommendation.shape is EstimandShape.CONDITIONAL_DO
+    ):
+        _warnings.append("conditional_aipw_requires_bound_stratum")
+
     elif strategy is EstimationStrategy.AIPW:
         is_policy_aipw = recommendation.primary_method_fqn.startswith("causal.stochastic.policy_")
         is_missing_data_recovery = recommendation.shape is EstimandShape.MISSING_DATA_RECOVERY
-        # Explicit nuisance nodes: propensity + outcome model
-        # inject_cross_fitting (called by compile_estimand) will replicate them K times
-        prop_id = _node("causal.nuisance.propensity_model@1.0.0", depends_on=[diag_id])
-        out_id = _node("causal.nuisance.outcome_model@1.0.0", depends_on=[diag_id])
+        aipw_params = dict(policy_params) if is_policy_aipw else {}
+        aipw_deps = [diag_id]
+        if recommendation.primary_method_fqn == "causal.treatment_effects.aipw@1.0.0":
+            from polisyos.foundry.methods.catalog.causal.treatment_effects import AIPWEstimator
+
+            native_folds = _native_cv_folds(
+                AIPWEstimator.signature,
+                "crossfit_folds",
+                n_obs=n_obs,
+                use_cross_fitting=use_cross_fitting,
+            )
+            aipw_params["crossfit_folds"] = native_folds
+            if use_cross_fitting:
+                aipw_params["random_seed"] = cf_seed
+        elif is_missing_data_recovery:
+            aipw_deps = [
+                _node("causal.nuisance.propensity_model@1.0.0", depends_on=[diag_id]),
+                _node("causal.nuisance.outcome_model@1.0.0", depends_on=[diag_id]),
+            ]
+            if use_cross_fitting and recommendation.requires_cross_fitting:
+                _warnings.append("cross_fitting_unavailable_for_missing_data_recovery")
         est_id = _node(
             recommendation.primary_method_fqn,
-            depends_on=[prop_id, out_id],
-            **(dict(policy_params) if is_policy_aipw else {}),
+            depends_on=aipw_deps,
+            **aipw_params,
         )
         if is_missing_data_recovery:
             _ = _node(
@@ -2238,15 +2418,10 @@ def compile_to_method_dag_nodes(
     # Nuisance schedule: nodes with is_nuisance=True, in order
     nuisance_schedule = tuple(n.node_id for n in nodes if n.is_nuisance)
 
-    # total_folds: check for n_folds in any node's params
-    total_folds = 1
-    for node in nodes:
-        if "n_folds" in node.params:
-            total_folds = node.params["n_folds"]
-            break
-    # If cross-fitting nodes exist but no n_folds found, default to 5
-    cross_fit_nodes = [n for n in nodes if "cross_fit" in n.method_fqn]
-    if cross_fit_nodes and total_folds == 1:
+    total_folds = native_folds or next(
+        (node.params["n_folds"] for node in nodes if "n_folds" in node.params), 1
+    )
+    if total_folds == 1 and any("cross_fit" in node.method_fqn for node in nodes):
         total_folds = 5
 
     return ExecutorGraph(
@@ -2295,12 +2470,10 @@ def compile_estimand(
     3. **Graph compilation**: template compiler for known shapes, recursive descent
        for ``EstimandShape.UNKNOWN`` or when *force_recursive=True*.
 
-    4. **Cross-fitting injection** (automatic): if the recommendation
-       ``requires_cross_fitting=True`` and ``n_obs`` supports it,
-       :func:`~polisyos.foundry.methods.catalog.causal.cross_fit_schedule.inject_cross_fitting`
-       rewrites the ``ExecutorGraph`` by replicating every ``is_nuisance=True`` node
-       K times and inserting :class:`~...FoldAggregator` nodes.  K is chosen by
-       :func:`~...recommend_n_folds`.
+    4. **Cross-fitting controls**: ordinary AIPW and DML bind the fold count and
+       seed on the selected estimator. Its native fit owns partitioning and
+       held-out prediction. The flag controls compiler overrides and wrappers
+       while preserving native CV when disabled.
 
     Usage::
 
@@ -2316,14 +2489,33 @@ def compile_estimand(
     # Step 1 — do-calculus pre-pass (simplify AST before classification)
     # ------------------------------------------------------------------
     accumulated_proof_steps: list = list(proof_steps)
+    # A method hint, symbolic rewrite or recursive fallback cannot change the
+    # requested law. Retain the ID proof with an explicit execution limitation.
+    if (refusal := _idc_law_refusal(ast)) is not None:
+        stopped = compile_to_method_dag_nodes(
+            ast, refusal, run_id=run_id, knowledge_base=knowledge_base
+        )
+        return refusal, dataclasses.replace(stopped, proof_steps=tuple(proof_steps))
     working_ast = _resolve_compilation_ast(ast, identification_metadata)
     formula_lowering = _requires_formula_lowering(working_ast)
     operator_lowering = _is_operator_ast(working_ast)
+    # A symbolic rewrite can remove the do() without changing the selected arm source.
+    working_ast = _admit_compilation_inputs(
+        working_ast,
+        knowledge_base,
+        allow_transport_template=not (force_recursive or formula_lowering or operator_lowering),
+    )
     if causal_graph is not None and not formula_lowering:
         try:
             from polisyos.foundry.methods.catalog.causal.do_calculus import rewrite_estimand
 
-            working_ast, dc_steps = rewrite_estimand(working_ast, causal_graph)
+            rewritten_ast, dc_steps = rewrite_estimand(working_ast, causal_graph)
+            # An observational reduction is proof of the requested world's law.
+            # The twin simulator still needs the original intervention.
+            if not isinstance(working_ast.root, CounterfactualNode) or isinstance(
+                rewritten_ast.root, CounterfactualNode
+            ):
+                working_ast = rewritten_ast
             accumulated_proof_steps = list(dc_steps) + accumulated_proof_steps
         except Exception:
             pass  # do-calculus unavailable or graph incompatible — continue with original AST
@@ -2374,7 +2566,7 @@ def compile_estimand(
         EstimationStrategy.KIV,
         EstimationStrategy.PROXIMAL_MINIMAX,
     }
-    if (
+    if not _uses_counterfactual_template(working_ast, recommendation) and (
         force_recursive
         or recommendation.shape is EstimandShape.OBSERVED_CONDITIONAL
         or (
@@ -2393,15 +2585,17 @@ def compile_estimand(
                 knowledge_base=knowledge_base,
                 proof_steps=accumulated_proof_steps,
             )
-            # inject cross-fitting even for recursive path
-            executor_graph = _maybe_inject_cross_fitting(
-                executor_graph,
-                recommendation,
-                n_obs=n_obs,
-                seed=cf_seed,
-                use_cross_fitting=use_cross_fitting,
-            )
+            if use_cross_fitting and recommendation.requires_cross_fitting:
+                executor_graph = dataclasses.replace(
+                    executor_graph,
+                    warnings=(
+                        *executor_graph.warnings,
+                        "cross_fitting_unavailable_for_recursive_plan",
+                    ),
+                )
             return recommendation, executor_graph
+        except _InterventionalDistributionRefusal:
+            raise
         except Exception:
             pass  # fall through to template compiler on error
 
@@ -2410,21 +2604,12 @@ def compile_estimand(
         recommendation,
         run_id=run_id,
         use_cross_fitting=use_cross_fitting,
+        n_obs=n_obs,
+        cf_seed=cf_seed,
         knowledge_base=knowledge_base,
         causal_graph=causal_graph,
         identification_metadata=identification_metadata,
         data_readiness=data_readiness,
-    )
-
-    # ------------------------------------------------------------------
-    # Step 4 — inject cross-fitting graph transform
-    # ------------------------------------------------------------------
-    executor_graph = _maybe_inject_cross_fitting(
-        executor_graph,
-        recommendation,
-        n_obs=n_obs,
-        seed=cf_seed,
-        use_cross_fitting=use_cross_fitting,
     )
 
     # Attach proof steps from the identification phase + do-calculus pre-pass
@@ -2433,53 +2618,6 @@ def compile_estimand(
             executor_graph, proof_steps=tuple(accumulated_proof_steps)
         )
     return recommendation, executor_graph
-
-
-def _maybe_inject_cross_fitting(
-    graph: ExecutorGraph,
-    recommendation: EstimatorRecommendation,
-    *,
-    n_obs: int | None,
-    seed: int,
-    use_cross_fitting: bool,
-) -> ExecutorGraph:
-    """Inject K-fold cross-fitting into *graph* if the recommendation requires it.
-
-    Calls :func:`~polisyos.foundry.methods.catalog.causal.cross_fit_schedule.recommend_n_folds`
-    to determine K, then
-    :func:`~polisyos.foundry.methods.catalog.causal.cross_fit_schedule.build_cross_fit_schedule`
-    and :func:`~polisyos.foundry.methods.catalog.causal.cross_fit_schedule.inject_cross_fitting`
-    to transform the graph.
-
-    Returns the original graph unchanged if:
-    - ``use_cross_fitting=False``
-    - ``recommendation.requires_cross_fitting=False``
-    - ``n_folds < 2``
-    - the graph has no nuisance nodes
-    - any import or transform error occurs
-    """
-    if not use_cross_fitting or not recommendation.requires_cross_fitting:
-        return graph
-    if not graph.nuisance_schedule:
-        return graph  # nothing to cross-fit
-    try:
-        from polisyos.foundry.methods.catalog.causal.cross_fit_schedule import (
-            build_cross_fit_schedule,
-            inject_cross_fitting,
-            recommend_n_folds,
-        )
-
-        n_folds = recommend_n_folds(n_obs)
-        if n_folds < 2:
-            return graph
-        schedule = build_cross_fit_schedule(
-            n_obs=n_obs if n_obs is not None else 500,
-            n_folds=n_folds,
-            seed=seed,
-        )
-        return inject_cross_fitting(graph, schedule)
-    except Exception:
-        return graph  # cross-fitting unavailable — return original graph
 
 
 __all__ = [
@@ -2493,7 +2631,6 @@ __all__ = [
     "recommend_estimator",
     "compile_to_method_dag_nodes",
     "compile_estimand",
-    "_maybe_inject_cross_fitting",
     # re-exported for convenience
     "DistributionDomain",
 ]

@@ -646,6 +646,182 @@ describe("Decision packet coverage and replay", () => {
     return document;
   }
 
+  it("keeps complete packet lists visible without attaching gaps to prose positions", () => {
+    const missingEvidence = [
+      "The archive omits the licensing register.",
+      "The route schedule has no regional breakdown.",
+      "The service inventory has no verified edition.",
+      "The accessible fleet count is not current.",
+      "The current evening accessible departure count after 21:00 is missing.",
+      "No owner attestation covers the current timetable.",
+      "The late service count remains unresolved.",
+    ];
+    const findings = Array.from(
+      { length: 6 },
+      (_, index) => `Verified finding ${index + 1}.`,
+    );
+    const hypotheses = Array.from(
+      { length: 6 },
+      (_, index) => `Open hypothesis ${index + 1}.`,
+    );
+    const notes = Array.from(
+      { length: 6 },
+      (_, index) => `Packet note ${index + 1}.`,
+    );
+    const narrativeBlocks = [
+      { author: "human", content: "The first reviewed statement." },
+      { author: "human", content: "The second reviewed statement." },
+    ];
+    const variants = [
+      { missingEvidence, narrativeBlocks },
+      {
+        missingEvidence: [
+          missingEvidence[4],
+          ...missingEvidence.slice(0, 4),
+          ...missingEvidence.slice(5),
+        ],
+        narrativeBlocks: [...narrativeBlocks].reverse(),
+      },
+    ];
+
+    for (const variant of variants) {
+      const document = buildDecisionPacketDocument({
+        ...packetPreview,
+        hypotheses,
+        narrative_blocks: variant.narrativeBlocks,
+        notes,
+        policy_answer: {
+          ...packetPreview.policy_answer,
+          missing_evidence: variant.missingEvidence,
+        },
+        verified_findings: findings,
+      });
+      expect(document).not.toBeNull();
+
+      const section = (id: string) =>
+        document?.sections.find((candidate) => candidate.id === id);
+      const recommendation = section("policy_answer");
+      expect(recommendation?.footnotes).toBeUndefined();
+      expect(section("governance")?.highlights).toEqual(findings);
+      expect(section("analysis_limits")?.highlights).toEqual(notes);
+      const rendered = render(<MonographLayout document={document!} />);
+      const list = screen.getByRole("list", {
+        name: "Missing evidence for this decision",
+      });
+      const hypothesisList = screen.getByRole("list", {
+        name: "Hypotheses to check",
+      });
+      expect(
+        within(hypothesisList)
+          .getAllByRole("listitem")
+          .map((item) => item.textContent),
+      ).toEqual(hypotheses);
+      const items = within(list).getAllByRole("listitem");
+      expect(items.map((item) => item.textContent)).toEqual(
+        variant.missingEvidence,
+      );
+      for (const item of items) {
+        expect(item).toBeVisible();
+      }
+      expect(within(list).queryByRole("link")).toBeNull();
+
+      const recommendationRegion = screen.getByRole("region", {
+        name: "Recommendation",
+      });
+      expect(within(recommendationRegion).queryByRole("link")).toBeNull();
+      rendered.unmount();
+    }
+  });
+
+  it("retains all assumptions, limits and failures as section notes without inventing claim links", () => {
+    const labels = Array.from({ length: 9 }, (_, i) => `restriction_${i}`);
+    const warnings = Array.from({ length: 7 }, (_, i) => `assumption ${i}`);
+    const degraded = Array.from({ length: 8 }, (_, i) => ({
+      reason: `offline store ${i}`,
+    }));
+    const doc = renderPacket({
+      analysis_limits: { labels, decision_packet_degraded: true },
+      degraded_paths: degraded,
+      metric_validation_comparisons: [
+        {
+          ...packetPreview.metric_validation_comparisons[0],
+          assumption_warnings: warnings,
+        },
+      ],
+    });
+    const section = (id: string) => doc?.sections.find((s) => s.id === id);
+    expect(
+      section("analysis_limits")?.footnotes?.map((note) => note.body),
+    ).toEqual(degraded.map((row) => row.reason));
+    for (const row of degraded)
+      expect(screen.getByText(row.reason)).toBeVisible();
+    for (const warning of warnings) {
+      expect(
+        screen.getByText(new RegExp(`accuracy.*${warning}`, "i")),
+      ).toBeVisible();
+    }
+    expect(screen.getByText(/restriction 8/i)).toBeVisible();
+    expect(screen.queryByRole("link", { name: /^Footnote / })).toBeNull();
+  });
+
+  it("keeps owner review visible next to authored prose and preserves all modeled groups", () => {
+    const cohorts = Array.from({ length: 7 }, (_, i) => ({
+      cohort_label: `Visitor ${i}`,
+      delta: i === 6 ? -0.000001 : i,
+      population_share: 0.1,
+    }));
+    const doc = renderPacket({
+      run_timeline: null,
+      narrative_blocks: [
+        { id: "one", author: "human", content: "Reviewed background." },
+      ],
+      policy_answer: {
+        executive_summary: "Check the transport option.",
+        needs_expert_review: true,
+      },
+      source_coverage: null,
+      governance: null,
+      legal_verification: null,
+      verified_findings: [],
+      distributional: {
+        breakdowns: [
+          {
+            dimension_label: "Age",
+            primary_metric: "waiting",
+            primary_metric_unit: "min",
+            cohorts,
+          },
+          {
+            dimension_label: "Area",
+            primary_metric: "distance",
+            primary_metric_unit: "km",
+            cohorts: [
+              {
+                cohort_label: "Remote site",
+                delta: -12,
+                population_share: 0.3,
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const policy = screen.getByRole("region", { name: "Recommendation" });
+    expect(within(policy).getByText("Reviewed background.")).toBeVisible();
+    expect(
+      within(policy).getByText(/requirement for expert review/),
+    ).toBeVisible();
+    expect(screen.getByText(/Visitor 6.*0\.000001 min/)).toBeVisible();
+    expect(screen.getByText(/Remote site.*12 km/)).toBeVisible();
+    expect(screen.queryByText(/largest negative delta/)).toBeNull();
+    expect(screen.queryByText(/ · 0 ms/)).toBeNull();
+    expect(
+      doc?.sections
+        .flatMap((section) => section.marginNotes ?? [])
+        .some((n) => /-p[0-9]+$/.test(n.anchorId)),
+    ).toBe(false);
+  });
+
   it("shows the coverage limitation on a packet without governance or source assessment", () => {
     const document = buildDecisionPacketDocument({
       governance: null,
@@ -762,6 +938,97 @@ describe("Decision packet coverage and replay", () => {
     for (const { description } of gaps) {
       expect(screen.getByText(description)).toBeVisible();
     }
+  });
+
+  it("preserves uncertainty if one review signal is missing and a limitation is malformed", () => {
+    const doc = renderPacket({
+      legal_verification: { needs_expert_review: false },
+      policy_answer: {
+        missing_evidence: ["Missing service data", {}, "Missing fare tables"],
+      },
+      analysis_limits: { labels: ["old_data"] },
+    });
+    const paragraphs = doc?.sections.find(
+      (item) => item.id === "policy_answer",
+    )?.paragraphs;
+    expect(
+      paragraphs?.some((item) =>
+        item.content.includes("does not establish whether expert review"),
+      ),
+    ).toBe(true);
+    expect(screen.getByText("Missing service data")).toBeVisible();
+    expect(
+      screen.getByText("A limitation in this packet could not be read."),
+    ).toBeVisible();
+    expect(screen.getByText("Missing fare tables")).toBeVisible();
+    expect(
+      screen.getByText("The packet’s overall degradation status is unknown."),
+    ).toBeVisible();
+  });
+
+  it.each([true, false])(
+    "keeps human and expert obligations distinct in authored packets (expert %s)",
+    (expert) => {
+      const doc = renderPacket({
+        narrative_blocks: [
+          { id: "one", author: "human", content: "Background note." },
+        ],
+        diagnostics_summary: {
+          requires_expert_review: expert,
+          human_review_needed: true,
+        },
+        legal_verification: { needs_expert_review: false },
+        policy_answer: { needs_expert_review: false },
+      });
+      const rows =
+        doc?.sections.find((section) => section.id === "policy_answer")
+          ?.paragraphs ?? [];
+      const review = rows.find((row) => row.id === "policy_answer-review");
+      expect(review?.author).toBeNull();
+      expect(review?.content).toMatch(
+        expert
+          ? /requirement for expert review/
+          : /human review and records no separate requirement for expert review/,
+      );
+      expect(rows[0]?.content).toMatch(/Recorded governance verdict/);
+      expect(rows.at(-1)?.content).toBe("Background note.");
+      expect(
+        screen.queryByText(/do not indicate that expert review/),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("preserves an explicit expert warning in the recommendation text", () => {
+    const doc = renderPacket({
+      policy_answer: { needs_expert_review: false },
+      legal_verification: { needs_expert_review: false },
+      diagnostics_summary: {
+        requires_expert_review: false,
+        human_review_needed: true,
+      },
+      diagnostic_badges: [{ label: "expert-review:required", kind: "warn" }],
+    });
+    const rows =
+      doc?.sections.find((section) => section.id === "policy_answer")
+        ?.paragraphs ?? [];
+    const review = rows.find((row) => row.id === "policy_answer-review");
+    expect(review?.content).toContain("Complete that review");
+    expect(review?.content).not.toContain("no separate requirement");
+    expect(review?.author).toBeNull();
+  });
+
+  it("keeps unknown expert review distinct when human review is required", () => {
+    const doc = renderPacket({
+      diagnostics_summary: { human_review_needed: true },
+      policy_answer: { needs_expert_review: undefined },
+      legal_verification: { needs_expert_review: false },
+    });
+    const rows =
+      doc?.sections.find((section) => section.id === "policy_answer")
+        ?.paragraphs ?? [];
+    expect(
+      rows.find((row) => row.id === "policy_answer-review")?.content,
+    ).toMatch(/A separate requirement for expert review is not established/);
   });
 
   it("keeps missing expert-review fields unestablished", () => {

@@ -2722,7 +2722,7 @@ security
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
 | `polisyos.ir` | `src/polisyos/ir/__init__.py` | `lazy_facade` | 556 |
-| `polisyos.ir.analytics` | `src/polisyos/ir/analytics/__init__.py` | `lazy_facade` | 354 |
+| `polisyos.ir.analytics` | `src/polisyos/ir/analytics/__init__.py` | `lazy_facade` | 357 |
 | `polisyos.ir.analytics.calibration_diagnostics` | `src/polisyos/ir/analytics/calibration_diagnostics.py` | `eager_exports` | 6 |
 | `polisyos.ir.analytics.intervention_query` | `src/polisyos/ir/analytics/intervention_query.py` | `eager_exports` | 3 |
 | `polisyos.ir.api` | `src/polisyos/ir/api.py` | `eager_exports` | 14 |
@@ -3312,7 +3312,7 @@ transportability_proof_review_grade
 - Facade: `lazy_facade`
 - Summary: Curated lazy facade for analytics IR contracts.
 
-<details><summary>Entrypoint exports (354)</summary>
+<details><summary>Entrypoint exports (357)</summary>
 
 ```text
 ABMBifurcationReport
@@ -3642,6 +3642,8 @@ load_hte_point_result
 load_hte_refusal_diagnostic
 load_hte_result_v2
 load_sensitivity_result
+load_strategic_closure_summary
+load_strategic_selection_evidence
 modeled_cohort_denominator_metadata
 parse_truthfulness_scope
 parse_truthfulness_status
@@ -3659,6 +3661,7 @@ project_backtest_pooling
 read_selected_inputs
 reconcile_modeled_cohort_denominator
 reconcile_truthfulness_tiers
+scope_strategic_diagnostics
 to_causalnex_graph_bridge
 to_dowhy_graph_bridge
 to_econml_design_bridge

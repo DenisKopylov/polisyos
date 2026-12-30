@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import hashlib
 
+from polisyos.core.artifacts import input_ref_from_artifact_ref
 from polisyos.core.artifacts.ids import ArtifactID
-from polisyos.core.artifacts.manifest import ArtifactRef, InputRef, SchemaInfo
+from polisyos.core.artifacts.manifest import ArtifactRef, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.canon import CanonSpec
 from polisyos.ir.analytics.abstraction import (
@@ -16,7 +17,11 @@ from polisyos.ir.analytics.strategic import (
     StrategicSCM,
     encode_action_profile,
 )
+from polisyos.ir.governance.policy_spec import PolicySpec
+from polisyos.ir.governance.problem_frame import ProblemDomain, ProblemFrame
+from polisyos.ir.model_layer.model_spec import ModelSpec
 from polisyos.ir.registry.refs import FiniteStateAbstractionMapRef, StrategicPayoffTableRef
+from polisyos.ir.trinity import TrinityBundle
 from polisyos.scientist.methods.autotune.models import (
     BenchmarkSplit,
     persist_benchmark_evaluation,
@@ -34,6 +39,10 @@ from polisyos.scientist.methods.doe.stress_report import (
     resolve_stress_score_components,
 )
 from polisyos.scientist.orchestration.kernel.budgets import ComputeBudget
+from polisyos.scientist.policy_design.schema import (
+    PolicyCandidateSchema,
+    persist_policy_candidate_schema,
+)
 
 
 def _ref(seed: str, *, kind: str = "scientist.test") -> ArtifactRef:
@@ -235,7 +244,7 @@ def test_multiplicity_summary_audit_passes_with_explicit_disclosure() -> None:
     assert multiplicity.benchmark_evaluation.promotable is True
 
 
-def test_abstraction_suite_passes_for_exact_certificate_backed_macro_use() -> None:
+def test_abstraction_suite_requires_game_transfer_beyond_exact_causal_certificate() -> None:
     certificate, abstraction_map_ref = _exact_certificate()
     result, warnings = run_abstraction_challenge_suite(
         candidate_ref=_ref("s"),
@@ -250,11 +259,11 @@ def test_abstraction_suite_passes_for_exact_certificate_backed_macro_use() -> No
 
     assert warnings == ()
     assert result is not None
-    assert result.benchmark_evaluation.selection_metrics["abstraction_leakage_rate"] == 0.0
-    assert result.benchmark_evaluation.promotable is True
+    assert result.benchmark_evaluation.selection_metrics["abstraction_leakage_rate"] == 0.5
+    assert result.benchmark_evaluation.promotable is False
 
 
-def test_abstraction_suite_passes_for_bounded_approximate_certificate_macro_use() -> None:
+def test_abstraction_suite_requires_game_transfer_beyond_approximate_causal_certificate() -> None:
     certificate, abstraction_map_ref = _approximate_certificate()
     result, warnings = run_abstraction_challenge_suite(
         candidate_ref=_ref("sa"),
@@ -269,8 +278,8 @@ def test_abstraction_suite_passes_for_bounded_approximate_certificate_macro_use(
 
     assert warnings == ()
     assert result is not None
-    assert result.benchmark_evaluation.selection_metrics["abstraction_leakage_rate"] == 0.0
-    assert result.benchmark_evaluation.promotable is True
+    assert result.benchmark_evaluation.selection_metrics["abstraction_leakage_rate"] == 0.5
+    assert result.benchmark_evaluation.promotable is False
 
 
 def test_abstraction_suite_requires_heuristic_disclaimer_without_certificate() -> None:
@@ -312,14 +321,17 @@ def test_abstraction_suite_fails_macro_shortcut_without_supported_certificate() 
 
 def test_challenge_suite_keeps_duplicate_occurrences_as_distinct_outcomes(tmp_path) -> None:
     store = FileSystemCAS(tmp_path / "cas")
-    candidate_ref = store.put_json(
-        {"candidate_id": "duplicate-cases"},
-        PutOptions(
-            kind="scientist.policy_candidate_schema",
-            media_type="application/json",
-            schema=SchemaInfo(name="candidate", version="1.0"),
+    candidate = PolicyCandidateSchema.from_trinity_bundle(
+        TrinityBundle(
+            problem_frame=ProblemFrame(problem_id="duplicate_cases", domain=ProblemDomain.FISCAL),
+            policy_spec=PolicySpec(policy_id="duplicate_cases"),
+            model_spec=ModelSpec(
+                model_id="duplicate_cases", data_snapshot_ref="sha256:" + "3" * 64
+            ),
         ),
+        candidate_id="duplicate-cases",
     )
+    candidate_ref = persist_policy_candidate_schema(store, candidate, return_selected_profile=True)
     case = ChallengeCase(
         case_id="same-case-id",
         challenge_family="strategic_gaming",
@@ -346,10 +358,13 @@ def test_challenge_suite_keeps_duplicate_occurrences_as_distinct_outcomes(tmp_pa
     ]
     assert suite.stress_outcome_basis.complete is True
     assert suite.benchmark_evaluation.sample_counts[BenchmarkSplit.ROTATING_CHALLENGE.value] == 2
+    assert suite.benchmark_evaluation.selection_metrics["challenge_pass_rate"] == 0.5
     assert suite.stress_test_report is not None
     assert suite.stress_test_report.robustness_score is None
 
-    evaluation_ref = persist_benchmark_evaluation(store, suite.benchmark_evaluation)
+    evaluation_ref = persist_benchmark_evaluation(
+        store, suite.benchmark_evaluation, return_selected_profile=True
+    )
     persisted_basis = suite.stress_outcome_basis.model_copy(
         update={"benchmark_evaluation_ref": evaluation_ref}
     )
@@ -358,13 +373,16 @@ def test_challenge_suite_keeps_duplicate_occurrences_as_distinct_outcomes(tmp_pa
         PutOptions(
             kind="scientist.stress_outcome_basis",
             media_type="application/json",
-            schema=SchemaInfo(name="polisyos.scientist.StressOutcomeBasis", version="1.0"),
+            schema=SchemaInfo(
+                name="polisyos.scientist.StressOutcomeBasis", version=persisted_basis.schema_version
+            ),
             inputs=[
-                InputRef(artifact_id=evaluation_ref.artifact_id, role="benchmark_evaluation"),
-                InputRef(artifact_id=candidate_ref.artifact_id, role="candidate"),
+                input_ref_from_artifact_ref(evaluation_ref, role="benchmark_evaluation"),
+                input_ref_from_artifact_ref(candidate_ref, role="candidate"),
             ],
         ),
         canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
     )
     resolution = resolve_stress_score_components(
         store,

@@ -28,6 +28,7 @@ from polisyos.core.contracts import (
     ExecuteRequest,
     FoundryExecConfig,
     FoundryInputBindingsRef,
+    ModelStateResourceLimits,
     ProgramGraphRef,
 )
 from polisyos.core.contracts.execution_plan import ExecutionPlan, MethodDagNode
@@ -427,6 +428,112 @@ def _execute_and_read(
     """Run the frozen request through native Foundry and reopen its result."""
     ref = owner.execute_policy_target(store, request)
     return owner.read_policy_target(store, ref)
+
+
+def test_native_target_continues_after_pair_refusal_within_attempt_budget(
+    target_case: tuple[FileSystemCAS, owner.PolicyTargetRequest],
+    tmp_path: Path,
+) -> None:
+    """Replay independent witnesses without treating a refused program as covered."""
+    store, request = target_case
+    reader = FileSystemCAS(tmp_path / "cas")
+    programs = {program.program_id: program for program in request.space.programs}
+    reserve = programs["reserve"]
+    held = reserve.runs["held"]
+    unavailable = reserve.model_copy(
+        update={
+            "runs": {
+                **reserve.runs,
+                "held": held.model_copy(
+                    update={"exec_config": held.exec_config.model_copy(update={"max_steps": 0})}
+                ),
+            },
+        }
+    )
+    witness = programs["office"]
+
+    def run(
+        order: tuple[owner.PolicyTargetProgram, ...],
+        max_programs: int,
+        *,
+        limits: ModelStateResourceLimits | None = None,
+    ) -> owner.PolicyTargetRead:
+        selected = request.model_copy(
+            update={
+                "space": request.space.model_copy(update={"programs": order}),
+                "target": Decimal(".7"),
+                "max_programs": max_programs,
+            }
+        )
+        ref = owner.execute_policy_target(store, selected, limits=limits)
+        return owner.read_policy_target(reader, ref)
+
+    orders = ((unavailable, witness), (witness, unavailable))
+    readings = [run(order, 2) for order in orders]
+    assert [reading.target_status for reading in readings] == ["witnessed_reachable"] * 2
+    for reading, order in zip(readings, orders, strict=True):
+        assert reading.total_program_ids == tuple(program.program_id for program in order)
+        assert reading.remaining_program_ids == ("reserve",)
+        assert reading.frontier_status == "open"
+        assert reading.closure_ref is None
+        assert reading.confirmed_ceiling is None
+        assert reading.stop_reason == "native_execution_unavailable"
+        assert tuple(row.program_id for row in reading.readings) == ("office",)
+        assert reading.outcome_overlaps == ()
+        assert reading.least_spend == Decimal(20)
+        assert reading.least_spend_scope == "best_found_over_observed_programs"
+
+    limited = run(orders[0], 1)
+    assert limited.stop_reason == "trial_budget"
+    assert limited.target_status == "unresolved"
+    assert limited.frontier_status == "open"
+    assert limited.readings == ()
+    assert limited.remaining_program_ids == ("reserve", "office")
+    assert "native_execution_unavailable" in limited.proof_limitations
+
+    receipt = owner._read(reader, readings[0].result_ref, owner._RESULT, owner._RunReceipt)
+    failed, succeeded = receipt.trials
+    assert failed.program_id == "reserve" and set(failed.results) == {"base"}
+    assert failed.refusal is not None and failed.refusal.world_id == "held"
+    assert failed.refusal.notes[-1] == "max_steps_reached:0>=0"
+    limited_receipt = owner._read(reader, limited.result_ref, owner._RESULT, owner._RunReceipt)
+    (limited_trial,) = limited_receipt.trials
+    assert limited_trial.program_id == failed.program_id
+    assert limited_trial.results.keys() == failed.results.keys()
+    assert limited_trial.refusal == failed.refusal
+
+    wrong_prefix = failed.model_copy(update={"results": {"base": succeeded.results["base"]}})
+    substituted = receipt.model_copy(update={"trials": (wrong_prefix, succeeded)})
+    wrong_ref = owner._persist(
+        store, substituted, owner._RESULT, owner._receipt_inputs(substituted)
+    )
+    with pytest.raises(ValueError, match="policy_target_reopened_execution_basis_mismatch"):
+        owner.read_policy_target(reader, wrong_ref)
+
+    # An older receipt stopped on the refusal and only contained complete trials.
+    witness_first = owner._read(reader, readings[1].result_ref, owner._RESULT, owner._RunReceipt)
+    historical = witness_first.model_copy(update={"trials": witness_first.trials[:1]})
+    historical_ref = owner._persist(
+        store, historical, owner._RESULT, owner._receipt_inputs(historical)
+    )
+    payload = load_core_json_artifact(reader, historical_ref)
+    assert "refusal" not in payload["trials"][0]
+    previous = owner.read_policy_target(reader, historical_ref)
+    assert previous.target_status == "witnessed_reachable"
+    assert previous.frontier_status == "open"
+
+    with pytest.raises(ValueError, match="policy_target_context_result_not_current"):
+        pin_policy_target_context(
+            cas=reader,
+            result_ref=readings[0].result_ref,
+            program_id="office",
+            tenant_id="tenant",
+            cell_id="cell",
+            subject="reviewer",
+        )
+
+    with pytest.raises(ValueError, match="state_snapshot_bounded_read_refused"):
+        run(orders[0], 2, limits=ModelStateResourceLimits(max_snapshot_payload_bytes=1))
 
 
 def test_native_target_bound_and_false_closure(

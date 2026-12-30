@@ -1984,7 +1984,11 @@ def _resolve_uncertainties(
             for uncertainty_type, estimate in envelope.uncertainties.items()
         }
     ir_envelope = envelope
-    if ir_envelope is None and causal_report is not None:
+    if (
+        ir_envelope is None
+        and causal_report is not None
+        and causal_report.signed_effect_estimate is not None
+    ):
         ir_envelope = causal_report.to_uncertainty_envelope()
     if isinstance(ir_envelope, IRUncertaintyEnvelope):
         relative = ir_envelope.relative_uncertainty

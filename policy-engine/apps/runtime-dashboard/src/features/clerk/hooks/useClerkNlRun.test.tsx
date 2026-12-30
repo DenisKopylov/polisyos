@@ -114,10 +114,13 @@ function streamHandlers(index: number): RealtimeSubscriptionHandlers {
 
 function deliver(
   handlers: RealtimeSubscriptionHandlers,
+  runId: string,
   update: { status: string; finished_at?: string },
 ) {
   handlers.onMessage?.(
-    new MessageEvent("snapshot", { data: JSON.stringify(update) }),
+    new MessageEvent("snapshot", {
+      data: JSON.stringify({ run_id: runId, cursor: finishedAt, ...update }),
+    }),
   );
 }
 
@@ -138,6 +141,7 @@ function resetStore() {
     activeSessionId: null,
     currentRunId: null,
     isStreaming: false,
+    streamInterruption: null,
     messages: [],
     sessions: [],
   });
@@ -339,6 +343,39 @@ describe("useClerkNlRun", () => {
     );
   });
 
+  it("retains an accepted run when opening its stream throws", async () => {
+    launchMutationMock.mockResolvedValue(accepted("accepted-run"));
+    subscribeMock.mockImplementationOnce(() => {
+      throw new Error("stream unavailable");
+    });
+    const { result } = renderHook(() => useClerkNlRun());
+
+    await expect(beginSubmit(result, "accepted question")).resolves.toBe(true);
+    expect(useChatStore.getState()).toMatchObject({
+      currentRunId: "accepted-run",
+      isStreaming: true,
+      streamInterruption: "disconnected",
+    });
+    await act(async () => {
+      expect(await result.current.submit("replacement before stopping")).toBe(
+        false,
+      );
+    });
+    expect(launchMutationMock).toHaveBeenCalledTimes(1);
+    act(() => result.current.stopTracking());
+    expect(useChatStore.getState()).toMatchObject({
+      currentRunId: null,
+      isStreaming: false,
+      streamInterruption: null,
+    });
+    expect(useChatStore.getState().messages.at(-1)).toMatchObject({
+      runId: "accepted-run",
+    });
+    expect(useChatStore.getState().messages.at(-1)).not.toHaveProperty(
+      "runFinishedAt",
+    );
+  });
+
   it("novel SSE status cannot finish without finished_at", async () => {
     launchMutationMock.mockResolvedValue({
       job_id: "job-stream",
@@ -353,14 +390,9 @@ describe("useClerkNlRun", () => {
       "runStatus",
     );
 
-    const handlers = subscribeMock.mock.calls[0]?.[1] as {
-      onMessage: (event: { data: string }) => void;
-    };
-    act(() => {
-      handlers.onMessage({
-        data: JSON.stringify({ status: "completed_future" }),
-      });
-    });
+    act(() =>
+      deliver(streamHandlers(0), "run-stream", { status: "completed_future" }),
+    );
 
     expect(useChatStore.getState().messages.at(-1)).toMatchObject({
       runStatus: "completed_future",
@@ -380,15 +412,10 @@ describe("useClerkNlRun", () => {
     const { result } = renderHook(() => useClerkNlRun());
 
     await beginSubmit(result, "stream question");
-    const handlers = subscribeMock.mock.calls[0]?.[1] as {
-      onMessage: (event: { data: string }) => void;
-    };
     act(() => {
-      handlers.onMessage({
-        data: JSON.stringify({
-          finished_at: "   ",
-          status: "completed_future",
-        }),
+      deliver(streamHandlers(0), "run-stream", {
+        finished_at: "   ",
+        status: "completed_future",
       });
     });
 
@@ -467,10 +494,16 @@ describe("useClerkNlRun", () => {
           oldStream.onError?.(new Event("error"));
         }
       });
+      if (conversation === "same") {
+        act(() => result.current.stopTracking());
+      }
       const newLaunch = beginSubmit(result, "new question");
       act(() => {
         oldStream.onError?.(new Event("error"));
-        deliver(oldStream, { status: "completed", finished_at: finishedAt });
+        deliver(oldStream, "old-run", {
+          status: "completed",
+          finished_at: finishedAt,
+        });
       });
       expect(closeOld).toHaveBeenCalledTimes(1);
       expect(useChatStore.getState()).toMatchObject({
@@ -483,19 +516,31 @@ describe("useClerkNlRun", () => {
         await newLaunch;
       });
       act(() => {
-        deliver(oldStream, { status: "completed", finished_at: finishedAt });
+        deliver(oldStream, "old-run", {
+          status: "completed",
+          finished_at: finishedAt,
+        });
       });
       expect(closeNew).not.toHaveBeenCalled();
       expect(useChatStore.getState().currentRunId).toBe("new-run");
 
       const newStream = streamHandlers(1);
       act(() => newStream.onError?.(new Event("error")));
-      expect(useChatStore.getState().isStreaming).toBe(false);
+      expect(useChatStore.getState()).toMatchObject({
+        isStreaming: true,
+        streamInterruption: "disconnected",
+      });
       expect(useChatStore.getState().currentRunId).toBe("new-run");
       act(() => newStream.onOpen?.(new Event("open")));
-      expect(useChatStore.getState().isStreaming).toBe(true);
+      expect(useChatStore.getState()).toMatchObject({
+        isStreaming: true,
+        streamInterruption: "awaiting_snapshot",
+      });
       act(() => {
-        deliver(newStream, { status: "completed", finished_at: finishedAt });
+        deliver(newStream, "new-run", {
+          status: "completed",
+          finished_at: finishedAt,
+        });
       });
       expect(useChatStore.getState()).toMatchObject({
         currentRunId: null,
@@ -531,7 +576,7 @@ describe("useClerkNlRun", () => {
       });
       expect(useChatStore.getState().currentRunId).toBe("current-run");
       expect(closeMock).not.toHaveBeenCalled();
-      act(() => deliver(currentStream, { status: "running" }));
+      act(() => deliver(currentStream, "current-run", { status: "running" }));
       expect(useChatStore.getState().messages.at(-1)?.runStatus).toBe(
         "running",
       );
@@ -543,7 +588,10 @@ describe("useClerkNlRun", () => {
     expect(closeMock).toHaveBeenCalledTimes(1);
     expect(result.current.selectedProfile).toBeNull();
     act(() =>
-      deliver(currentStream, { status: "failed", finished_at: finishedAt }),
+      deliver(currentStream, "current-run", {
+        status: "failed",
+        finished_at: finishedAt,
+      }),
     );
     expect(useChatStore.getState()).toMatchObject({
       currentRunId: null,
@@ -563,11 +611,15 @@ describe("useClerkNlRun", () => {
     live.unmount();
     const beforeOldEvent = useChatStore.getState();
     act(() =>
-      deliver(handlers, { status: "completed", finished_at: finishedAt }),
+      deliver(handlers, "stream-before-unmount", {
+        status: "completed",
+        finished_at: finishedAt,
+      }),
     );
     expect(closeMock).toHaveBeenCalledTimes(1);
     expect(useChatStore.getState()).toBe(beforeOldEvent);
 
+    resetStore();
     const pending = renderHook(() => useClerkNlRun());
     const launch = beginSubmit(pending.result, "pending before unmount");
     pending.unmount();

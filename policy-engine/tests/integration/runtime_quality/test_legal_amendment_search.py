@@ -1020,7 +1020,11 @@ def test_selected_legal_paths_match_independent_oracle_and_cutoff(
             if not hidden:
                 from ortools.linear_solver import pywraplp
 
-                def stop_before_optimum(solver: pywraplp.Solver) -> int:
+                def stop_before_optimum(
+                    solver: pywraplp.Solver, parameters: pywraplp.MPSolverParameters
+                ) -> int:
+                    gap = parameters.GetDoubleParam(pywraplp.MPSolverParameters.RELATIVE_MIP_GAP)
+                    assert gap == 0.0
                     stops.append(solver.InterruptSolve())
                     return pywraplp.Solver.NOT_SOLVED
 

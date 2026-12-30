@@ -13,6 +13,50 @@ const supportStatus = z.enum([
   "unsupported_claims_present",
   "selected_claims_supported",
 ]);
+// The Python producer also treats the four information separators as whitespace.
+function isProducerWhitespace(character: string): boolean {
+  const code = character.charCodeAt(0);
+  return (code >= 28 && code <= 31) || /\p{White_Space}/u.test(character);
+}
+
+function trimProducerWhitespace(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && isProducerWhitespace(value.charAt(start))) start++;
+  while (end > start && isProducerWhitespace(value.charAt(end - 1))) end--;
+  return value.slice(start, end);
+}
+
+// Fold one scalar at a time so final sigma does not depend on its neighbours.
+function foldProducerCharacter(character: string): string {
+  if (character === "\u0131") return character;
+  if (character === "\u1e9e") return "ss";
+  if (/\p{Script=Cherokee}/u.test(character)) return character.toUpperCase();
+  return character.toUpperCase().toLowerCase();
+}
+
+function producerSignature(value: string): string {
+  let signature = "";
+  let pendingSpace = false;
+  for (const character of value) {
+    if (isProducerWhitespace(character)) {
+      pendingSpace = signature.length > 0;
+    } else {
+      if (pendingSpace) signature += " ";
+      signature += foldProducerCharacter(character);
+      pendingSpace = false;
+    }
+  }
+  return signature;
+}
+
+const comparisonSignature = z
+  .string()
+  .refine((value) => trimProducerWhitespace(value).length > 0);
+const majorRecommendation = z.object({
+  signature: comparisonSignature,
+  policy_action: z.unknown().optional(),
+});
 const variant = z.object({
   model_variant_id: id,
   model: id,
@@ -20,7 +64,7 @@ const variant = z.object({
     model_variant_id: id,
     trinity_bundle_ref: id.optional(),
   }),
-  major_recommendations: z.array(z.object({ signature: id })),
+  major_recommendations: z.array(majorRecommendation),
   status: id,
   verdict: id.nullable(),
   completion_status: z.enum(["complete", "incomplete"]).optional(),
@@ -97,6 +141,16 @@ const report = z
       ),
     },
   }));
+
+/** Keep a display action only when it reproduces the producer comparison key. */
+function producerBoundCandidateAction(
+  recommendation: z.infer<typeof majorRecommendation>,
+): string | null {
+  if (typeof recommendation.policy_action !== "string") return null;
+  const action = trimProducerWhitespace(recommendation.policy_action);
+  if (!action) return null;
+  return producerSignature(action) === recommendation.signature ? action : null;
+}
 
 /** Read the recorded comparison as a candidate diagnostic, never as approval. */
 function comparisonFrom(value: unknown) {
@@ -297,6 +351,10 @@ function comparisonFrom(value: unknown) {
   const seen = new Set<string>();
   const accountedClaims = new Set<(typeof claims)[number]>();
   const evaluatorOutcomes = new Set<string>();
+  const recommendationsByProfileId = new Map<
+    (typeof comparison.profiles)[number]["profile_id"],
+    (typeof claims)[number]["major_recommendations"]
+  >();
   let incomplete = false;
   for (const profile of comparison.profiles) {
     if (profiles.has(profile.profile_id) || models.has(profile.model_id))
@@ -344,6 +402,12 @@ function comparisonFrom(value: unknown) {
         profile.evaluatorOutcome
     )
       return null;
+    if (rosterBindingStatus !== "not_established") {
+      recommendationsByProfileId.set(
+        profile.profile_id,
+        claim.major_recommendations,
+      );
+    }
     if (seen.has(claim.model_variant_id)) incomplete = true;
     seen.add(claim.model_variant_id);
     accountedClaims.add(claim);
@@ -392,6 +456,14 @@ function comparisonFrom(value: unknown) {
   }
   return {
     ...comparison,
+    profiles: comparison.profiles.map((profile) => ({
+      ...profile,
+      majorRecommendations: (
+        recommendationsByProfileId.get(profile.profile_id) ?? []
+      ).map((recommendation) => ({
+        policyAction: producerBoundCandidateAction(recommendation),
+      })),
+    })),
     adjudicationStatus: parsed.data.status,
     adjudicationCompositionStatus,
     variantCompletionStatus,
@@ -401,6 +473,7 @@ function comparisonFrom(value: unknown) {
     selectedEvaluatorOutcome,
     selectedVariantId,
     decisionStatus: decision?.status ?? null,
+    hasMajorRecommendationDisagreement: disagreements.length > 0,
     blocked:
       supportBlocks ||
       (parsed.data.status === "fail" &&
@@ -464,13 +537,48 @@ export function ProfileComparisonView({ preview }: { preview: unknown }) {
       ) : null}
       <ol className="list-decimal space-y-2 pl-5">
         {comparison.profiles.map((profile) => (
-          <li key={profile.profile_id} className="text-sm break-all">
+          <li
+            key={profile.profile_id}
+            className="text-sm break-all"
+            data-testid="artifact-profile-comparison-row"
+          >
             <span className="font-semibold">{profile.profile_id}</span> ·{" "}
             {profile.model_id}
             <p>
               {profile.outcome}
               {profile.evaluatorOutcome ? ` · ${profile.evaluatorOutcome}` : ""}
             </p>
+            {profile.majorRecommendations.length > 0 ? (
+              <div className="mt-1 space-y-1">
+                {profile.majorRecommendations.map((recommendation, index) => (
+                  <p key={`${profile.profile_id}-recommendation-${index}`}>
+                    {recommendation.policyAction ? (
+                      <>
+                        <span className="font-semibold">
+                          {t(
+                            "pages.artifacts.profileComparison.candidateAction",
+                          )}
+                          :
+                        </span>{" "}
+                        {recommendation.policyAction}
+                      </>
+                    ) : (
+                      <span className="text-muted">
+                        {t(
+                          "pages.artifacts.profileComparison.candidateActionUnavailable",
+                        )}
+                      </span>
+                    )}
+                  </p>
+                ))}
+              </div>
+            ) : (
+              <p className="text-muted">
+                {t(
+                  "pages.artifacts.profileComparison.candidateActionUnavailable",
+                )}
+              </p>
+            )}
             {profile.outcome !== "completed" ||
             profile.bundle_readback !== "matched" ? (
               <p className="text-muted">
@@ -480,6 +588,11 @@ export function ProfileComparisonView({ preview }: { preview: unknown }) {
           </li>
         ))}
       </ol>
+      {comparison.hasMajorRecommendationDisagreement ? (
+        <p className="text-muted text-sm">
+          {t("pages.artifacts.profileComparison.disagreementReason")}
+        </p>
+      ) : null}
     </section>
   );
 }

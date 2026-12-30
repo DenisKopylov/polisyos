@@ -352,12 +352,7 @@ def _load_single_fallback_effect(
         report = load_causal_effect_report(_ensure_ir_artifact_store(ctx.store), report_ref)
     except _ABM_CONSISTENCY_RUNTIME_ERRORS:
         return None
-    if report.point_estimate is None:
-        return None
-    point = float(report.point_estimate)
-    if not math.isfinite(point):
-        return None
-    return point
+    return report.signed_effect_estimate
 
 
 def _append_warning(warnings: list[str], message: str) -> None:

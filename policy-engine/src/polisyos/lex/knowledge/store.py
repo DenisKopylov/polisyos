@@ -282,19 +282,7 @@ class LegalKnowledgeStore:
             return []
         return self._con.execute(
             """
-            WITH amendment_windows AS (
-                SELECT
-                    amendment_id,
-                    amended_doc_id,
-                    target_anchor,
-                    effective_from,
-                    created_at,
-                    LEAD(effective_from) OVER (
-                        PARTITION BY amended_doc_id, target_anchor
-                        ORDER BY effective_from, amendment_id
-                    ) AS effective_to
-                FROM lex_amendments
-            ), scopes AS (
+            WITH scopes AS (
                 SELECT
                     doc_id,
                     LIST(DISTINCT STRUCT_PACK(
@@ -311,23 +299,13 @@ class LegalKnowledgeStore:
                 a.amended_doc_id,
                 a.target_anchor,
                 a.effective_from,
-                a.effective_to,
                 a.created_at,
                 s.scope_rows
-            FROM amendment_windows AS a
+            FROM lex_amendments AS a
             LEFT JOIN scopes AS s ON s.doc_id = a.amended_doc_id
             ORDER BY a.amendment_id
             """
         ).fetchall()
-
-    @staticmethod
-    def _parse_amendment_date(value: object) -> date | None:
-        if value in {None, ""}:
-            return None
-        try:
-            return date.fromisoformat(str(value)[:10])
-        except ValueError:
-            return None
 
     @staticmethod
     def _parse_amendment_datetime(value: object) -> datetime | None:
@@ -342,33 +320,30 @@ class LegalKnowledgeStore:
 
     @classmethod
     def _amendment_source_mapping(cls, row: tuple[object, ...]) -> dict[str, object]:
-        effective_from = cls._parse_amendment_date(row[3])
-        effective_to = cls._parse_amendment_date(row[4])
-        created_datetime = cls._parse_amendment_datetime(row[5])
+        amendment_id, document_id, target_anchor, effective_from, created_at, scope_rows = row
+        created_datetime = cls._parse_amendment_datetime(created_at)
         scope_values = tuple(
             sorted(
                 {
                     (str(value.get("jurisdiction") or ""), str(value.get("domain") or ""))
-                    for value in (row[6] or ())
+                    for value in (scope_rows or ())
                 }
             )
         )
         return {
-            "amendment_id": str(row[0]),
-            "amended_doc_id": str(row[1] or ""),
-            "target_anchor": str(row[2] or ""),
+            "amendment_id": str(amendment_id),
+            "amended_doc_id": str(document_id or ""),
+            "target_anchor": str(target_anchor or ""),
             "effective_from": (
-                effective_from.isoformat() if effective_from is not None else str(row[3] or "")
+                effective_from.isoformat()[:10]
+                if isinstance(effective_from, date)
+                else str(effective_from or "")
             ),
-            "effective_to": (
-                effective_to.isoformat()
-                if effective_to is not None
-                else (None if row[4] is None else str(row[4]))
-            ),
+            "effective_to": None,
             "created_at": (
                 created_datetime.isoformat()
                 if created_datetime is not None
-                else (None if row[5] is None else str(row[5]))
+                else (None if created_at is None else str(created_at))
             ),
             "scope_values": [list(value) for value in scope_values],
         }
@@ -401,7 +376,7 @@ class LegalKnowledgeStore:
     def resolve_amendment_window_denominator(
         self, *, query: epoch_contract.LegalAmendmentWindowResolutionQuery
     ) -> epoch_contract.LegalAmendmentWindowDenominatorReceipt:
-        """Assess the complete amendment table before applying query filters."""
+        """Assess the complete amendment table at the requested time coordinates."""
 
         owner_failure_code = (
             None
@@ -410,9 +385,11 @@ class LegalKnowledgeStore:
         )
         rows = self._amendment_window_rows()
         source_snapshot_rows = [self._amendment_source_mapping(row) for row in rows]
+        applicability_rule_version = epoch_contract.LEX_AMENDMENT_WINDOW_RULE_VERSION
         assessments = epoch_contract.recompute_legal_amendment_window_assessments(
             source_rows=source_snapshot_rows,
             query=query,
+            applicability_rule_version=applicability_rule_version,
         )
         snapshot_raw = epoch_contract.canonical_epoch_bytes(
             {
@@ -429,7 +406,6 @@ class LegalKnowledgeStore:
                 }
             )
         )
-        applicability_rule_version = epoch_contract.LEX_AMENDMENT_WINDOW_RULE_VERSION
         denominator_hash = epoch_contract.epoch_semantic_content_hash(
             domain=epoch_contract.LEX_AMENDMENT_WINDOW_DENOMINATOR_DOMAIN,
             value={
@@ -477,12 +453,10 @@ class LegalKnowledgeStore:
             or str(receipt.owner_source_snapshot_ref.artifact_id) != snapshot_hash
         ):
             raise ValueError("Lex owner snapshot hash differs from frozen source rows")
-        if receipt.applicability_rule_version != epoch_contract.LEX_AMENDMENT_WINDOW_RULE_VERSION:
-            raise ValueError("Lex applicability rule version is not supported")
-
         expected_assessments = epoch_contract.recompute_legal_amendment_window_assessments(
             source_rows=source_rows,
             query=receipt.query,
+            applicability_rule_version=receipt.applicability_rule_version,
         )
         if receipt.assessments != expected_assessments:
             raise ValueError("Lex receipt differs from recomputed frozen source decisions")

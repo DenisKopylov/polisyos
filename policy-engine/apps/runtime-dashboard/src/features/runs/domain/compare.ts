@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 import type { RunTimelinePayload, RunErrorsPayload } from "@/api/validators";
 import { governanceBlockerStatusMessage } from "./governanceStatusPresentation";
 import {
@@ -316,6 +318,27 @@ export function buildRunComparison(
   ];
 }
 
+const auditTimestampSchema = z.iso.datetime({ offset: true });
+
+function parseAuditInstant(timestamp: string | null) {
+  if (
+    timestamp === null ||
+    !auditTimestampSchema.safeParse(timestamp).success
+  ) {
+    return null;
+  }
+
+  const milliseconds = Date.parse(timestamp);
+  if (!Number.isFinite(milliseconds)) return null;
+
+  // Keep the fraction that Date drops, ignoring trailing zeros on equal instants.
+  const subMillisecondDigits = timestamp.match(/\.\d{3}(\d+)/u)?.[1] ?? "";
+  return {
+    milliseconds,
+    subMillisecond: subMillisecondDigits.replace(/0+$/u, ""),
+  };
+}
+
 export function buildAuditTrail({
   errors,
   governanceIssues,
@@ -357,20 +380,18 @@ export function buildAuditTrail({
     timestamp: event.timestamp ?? null,
   }));
 
-  return [...errorEntries, ...governanceEntries, ...timelineEntries].sort(
-    (left, right) => {
-      if (!left.timestamp && !right.timestamp) {
-        return 0;
-      }
-      if (!left.timestamp) {
-        return 1;
-      }
-      if (!right.timestamp) {
-        return -1;
-      }
-      return right.timestamp.localeCompare(left.timestamp);
-    },
-  );
+  return [...errorEntries, ...governanceEntries, ...timelineEntries]
+    .map((entry) => ({ entry, instant: parseAuditInstant(entry.timestamp) }))
+    .sort(({ instant: left }, { instant: right }) => {
+      if (left === null) return right === null ? 0 : 1;
+      if (right === null) return -1;
+
+      const byMilliseconds = right.milliseconds - left.milliseconds;
+      if (byMilliseconds !== 0) return byMilliseconds;
+      if (left.subMillisecond === right.subMillisecond) return 0;
+      return left.subMillisecond < right.subMillisecond ? 1 : -1;
+    })
+    .map(({ entry }) => entry);
 }
 
 export function buildRunReportSnapshot(

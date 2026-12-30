@@ -25,6 +25,8 @@ from polisyos.ir.observation.contract_compilers import BoundsEstimationInput
 from polisyos.ir.observation.contracts import IdentificationMode
 from polisyos.method_requirement import MethodValidityRequirementSpec
 
+_BASE_BOUNDS_PARAMS = {"use_auto_bounds": False, "y_lower": 0.0, "y_upper": 1.0}
+
 
 def _requirement(mode=IdentificationMode.BOUNDS_ONLY, *, scientific=False):
     return MethodValidityRequirementSpec(
@@ -62,7 +64,7 @@ def bound_result():
             method_class=registry.get(BoundsEngineMethod.signature.fqn),
             signature=BoundsEngineMethod.signature,
             state=BoundsEstimationInput(outcome=[0.1, 0.3, 0.8, 0.9], treatment=[0, 0, 1, 1]),
-            params={"use_auto_bounds": False},
+            params=_BASE_BOUNDS_PARAMS,
             seed=3,
         )
         yield registry, result
@@ -90,6 +92,27 @@ def test_registered_bounds_call_supports_only_bounds_representation(bound_result
     for mode in IdentificationMode:
         if mode is not IdentificationMode.BOUNDS_ONLY:
             assert _select(candidate, _requirement(mode))["status"] == "fail"
+
+
+def test_bounds_without_declared_outcome_support_cannot_satisfy_mode(bound_result):
+    registry, supported_result = bound_result
+    result = MethodDispatcher().dispatch(
+        method_class=registry.get(BoundsEngineMethod.signature.fqn),
+        signature=BoundsEngineMethod.signature,
+        state=BoundsEstimationInput(outcome=[0.1, 0.3, 0.8, 0.9], treatment=[0, 0, 1, 1]),
+        params={"use_auto_bounds": False},
+        seed=3,
+    )
+
+    bounds = result.output["bounds_report"]
+    supported_bounds = supported_result.output["bounds_report"]
+    for endpoint in ("lower_bound", "upper_bound"):
+        assert bounds[endpoint] is not None
+        assert bounds[endpoint] == supported_bounds[endpoint]
+    assert resolved_execution_representation_modes(result) == ()
+    report = _select(_candidate(result))
+    assert report["status"] == "fail"
+    assert report["rejected_methods"][0]["reason_code"] == "identification_mode_unsupported"
 
 
 def test_representation_support_does_not_satisfy_instance_identification(bound_result):
@@ -212,6 +235,7 @@ def test_profile_preconditions_are_checked_before_compatibility_projection():
         registry.register(BoundsEngineMethod)
         signature = BoundsEngineMethod.signature
         params = {item.name: item.default for item in signature.parameters}
+        bounds_params = {**params, **_BASE_BOUNDS_PARAMS}
         state = BoundsEstimationInput(outcome=[0.1, 0.9], treatment=[0, 1])
 
         def begin(input_state, input_params):
@@ -224,19 +248,19 @@ def test_profile_preconditions_are_checked_before_compatibility_projection():
                 params=input_params,
             )
 
-        assert begin(state, {**params, "use_auto_bounds": False})
-        assert not begin(state, params)
+        assert begin(state, bounds_params)
+        assert not begin(state, {**bounds_params, "use_auto_bounds": True})
         assert not begin(
             BoundsEstimationInput(outcome=[0.1, 0.9], treatment=[0.3, 1]),
-            {**params, "use_auto_bounds": False},
+            bounds_params,
         )
         assert not begin(
             BoundsEstimationInput(outcome=[0.1, 1.1], treatment=[0, 1]),
-            {**params, "use_auto_bounds": False},
+            bounds_params,
         )
         entry = registry.get_entry(signature.fqn)
         entry.signature = replace(signature, representation_profiles=())
-        assert not begin(state, {**params, "use_auto_bounds": False})
+        assert not begin(state, bounds_params)
 
 
 def test_registry_snapshot_binding_includes_representation_semantics():
@@ -347,7 +371,7 @@ def test_invalid_native_input_instance_cannot_gain_representation_support(invali
             method_class=BoundsEngineMethod,
             signature=BoundsEngineMethod.signature,
             state=state,
-            params={"use_auto_bounds": False},
+            params=_BASE_BOUNDS_PARAMS,
             seed=3,
         )
         assert "bounds_report" in result.output

@@ -187,6 +187,35 @@ class CausalMethod(str, Enum):
     CAUSAL_BANDIT = "causal_bandit"
 
 
+_SIGNED_CONTRAST_METHODS = frozenset(
+    {
+        CausalMethod.AIPW,
+        CausalMethod.CAUSAL_BANDIT,
+        CausalMethod.CAUSAL_BCF,
+        CausalMethod.CAUSAL_FOREST,
+        CausalMethod.DIFFERENCE_IN_DIFFERENCES,
+        CausalMethod.DISTRIBUTIONAL_TREATMENT_EFFECT,
+        CausalMethod.DOUBLE_ML,
+        CausalMethod.DOWHY_BACKDOOR,
+        CausalMethod.DOWHY_FRONTDOOR,
+        CausalMethod.DOWHY_IV,
+        CausalMethod.FOREST_DR,
+        CausalMethod.INTERFERENCE_CATE,
+        CausalMethod.PROXIMAL_BRIDGE,
+        CausalMethod.REGRESSION_DISCONTINUITY,
+        CausalMethod.S_LEARNER,
+        CausalMethod.STRUCTURAL_TIME_SERIES,
+        CausalMethod.SYNTHETIC_CONTROL,
+        CausalMethod.T_LEARNER,
+        CausalMethod.TMLE,
+        CausalMethod.X_LEARNER,
+    }
+)
+_UNSIGNED_EFFECT_ESTIMANDS = frozenset(
+    {"kernel_distributional_effect", "operator-valued causal effect"}
+)
+
+
 class EstimationStatus(str, Enum):
     """Report whether a causal run produced decision-grade output or failed a gate.
 
@@ -752,6 +781,40 @@ class CausalEffectReport(BaseModel):
         if self.effect_size_cohen_d is not None:
             ensure_finite_numeric(self.effect_size_cohen_d, field_name="effect_size_cohen_d")
         return self
+
+    @staticmethod
+    def is_successful_signed_contrast(*, method: object, estimand: object, status: object) -> bool:
+        """Check effect semantics on a report or its persisted interval metadata."""
+        return (
+            isinstance(status, str)
+            and status == EstimationStatus.SUCCESS.value
+            and isinstance(method, str)
+            and method in _SIGNED_CONTRAST_METHODS
+            and isinstance(estimand, str)
+            and bool(estimand.strip())
+            and estimand.strip().casefold() not in _UNSIGNED_EFFECT_ESTIMANDS
+        )
+
+    @property
+    def signed_effect_estimate(self) -> float | None:
+        """Return a numerical signed outcome contrast when the report supports one.
+
+        This projection leaves causal identification and policy authority to their
+        respective evidence gates.
+        """
+        point = self.point_estimate
+        if (
+            isinstance(self.status, EstimationStatus)
+            and isinstance(self.method, CausalMethod)
+            and self.is_successful_signed_contrast(
+                method=self.method, estimand=self.estimand, status=self.status
+            )
+            and isinstance(point, (float, int))
+            and not isinstance(point, bool)
+            and math.isfinite(point)
+        ):
+            return float(point)
+        return None
 
     def to_uncertainty_envelope(self) -> UncertaintyEnvelope | None:
         if self.status is not EstimationStatus.SUCCESS:

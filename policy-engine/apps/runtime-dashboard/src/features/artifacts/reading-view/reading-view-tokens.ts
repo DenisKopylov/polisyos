@@ -58,10 +58,12 @@ export type ReadingViewSection = {
   paragraphs: ReadingViewParagraph[];
   highlights?: string[];
   highlightsTitle?: string;
+  supportingLists?: { title: string; items: string[] }[];
   pullQuote?: string;
   definitions?: ReadingViewDefinition[];
   marginNotes?: ReadingViewMarginNote[];
   footnotes?: ReadingViewFootnote[];
+  footnotesTitle?: string;
   provenanceItems?: ReadingViewProvenanceItem[];
   hteProjection?:
     | { status: "invalid" }

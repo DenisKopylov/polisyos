@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import time
-from collections.abc import Mapping
-from typing import Any, ClassVar
+from collections.abc import Iterable, Mapping
+from fractions import Fraction
+from typing import Any, ClassVar, TypedDict
 
-from polisyos.common.logger import get_logger
 from polisyos.foundry.methods.backends.protocol import SolverStatus
 from polisyos.foundry.methods.base import (
     ComplexityClass,
@@ -32,13 +33,30 @@ from polisyos.ir.analytics.uncertainty import (
 from .protocols import (
     OptimizationProblem,
     OptimizationResult,
+    ResourceConstraint,
     emit_optimization_metrics,
     parse_optimization_problem,
 )
 
-logger = get_logger(__name__)
-
 _ORTOOLS_AVAILABLE: bool | None = None
+_OBJECTIVE_TOLERANCE = 1e-9
+
+type _ExactNumber = int | Fraction
+
+
+class _EqualityResidual(TypedDict):
+    """Declared-decimal activity minus the equality bound."""
+
+    constraint_index: int
+    constraint_id: str
+    signed_residual: str
+
+
+class _UnverifiedCandidate(TypedDict):
+    """Solver values for diagnostic review of failed continuous equalities."""
+
+    reported_values: dict[str, float]
+    equality_residuals: list[_EqualityResidual]
 
 
 def _check_ortools() -> bool:
@@ -53,12 +71,112 @@ def _check_ortools() -> bool:
     return _ORTOOLS_AVAILABLE
 
 
-def _constraint_ok(lhs: float, sense: str, rhs: float, eps: float = 1e-9) -> bool:
+def _decimal_value(value: int | float) -> _ExactNumber:
+    if isinstance(value, int):
+        return value
+    # Common integer coefficients need no fraction. Larger floats use their decimal spelling.
+    if abs(value) <= 2**53 and value.is_integer():
+        return int(value)
+    return Fraction(str(value))
+
+
+def _linear_activity(
+    terms: Iterable[tuple[str, float]], values: Mapping[str, _ExactNumber]
+) -> _ExactNumber:
+    return sum(
+        _decimal_value(coefficient) * values[item_id]
+        for item_id, coefficient in terms
+        if values[item_id]
+    )
+
+
+def _constraint_ok(activity: _ExactNumber, sense: str, bound: float) -> bool:
+    limit = _decimal_value(bound)
     if sense == "<=":
-        return lhs <= rhs + eps
+        return activity <= limit
     if sense == ">=":
-        return lhs >= rhs - eps
-    return abs(lhs - rhs) <= eps
+        return activity >= limit
+    return activity == limit
+
+
+def _verify_incumbent(
+    problem: OptimizationProblem, values: Mapping[str, float], objective_value: float
+) -> tuple[dict[str, bool], bool, _UnverifiedCandidate | None]:
+    if not all(math.isfinite(value) for value in values.values()):
+        return {}, False, None
+
+    decimal_values = {name: _decimal_value(value) for name, value in values.items()}
+    constraints_ok: dict[str, bool] = {}
+    if problem.budget is not None:
+        spent = _linear_activity(
+            ((item.item_id, item.cost) for item in problem.items), decimal_values
+        )
+        constraints_ok["budget"] = _constraint_ok(spent, "<=", problem.budget)
+
+    diagnostic_possible = constraints_ok.get("budget", True)
+    failed_equalities: list[tuple[int, ResourceConstraint, _ExactNumber]] = []
+    for index, constraint in enumerate(problem.constraints):
+        activity = _linear_activity(constraint.coefficients.items(), decimal_values)
+        constraint_id = constraint.constraint_id
+        satisfied = _constraint_ok(activity, constraint.sense, constraint.bound)
+        constraints_ok[constraint_id] = constraints_ok.get(constraint_id, True) and satisfied
+        if not satisfied:
+            if constraint.sense == "==":
+                residual = activity - _decimal_value(constraint.bound)
+                failed_equalities.append((index, constraint, residual))
+            else:
+                diagnostic_possible = False
+
+    if not diagnostic_possible:
+        return constraints_ok, False, None
+
+    for item in problem.items:
+        units = decimal_values[item.item_id]
+        if not _decimal_value(item.min_units) <= units <= _decimal_value(item.max_units) or (
+            item.is_integer and units.denominator != 1
+        ):
+            return constraints_ok, False, None
+
+    recomputed = sum(item.benefit * values[item.item_id] for item in problem.items)
+    if not math.isfinite(objective_value) or not math.isclose(
+        objective_value, recomputed, rel_tol=_OBJECTIVE_TOLERANCE, abs_tol=_OBJECTIVE_TOLERANCE
+    ):
+        return constraints_ok, False, None
+
+    if all(constraints_ok.values()):
+        return constraints_ok, True, None
+
+    # Preserve a continuous equality mismatch for diagnosis after the other checks pass.
+    continuous_ids = {
+        item.item_id
+        for item in problem.items
+        if not item.is_integer and item.min_units < item.max_units
+    }
+    residuals: list[_EqualityResidual] = []
+    for index, constraint, residual in failed_equalities:
+        if not any(
+            item_id in continuous_ids and coefficient != 0
+            for item_id, coefficient in constraint.coefficients.items()
+        ):
+            return constraints_ok, False, None
+        residuals.append(
+            {
+                "constraint_index": index,
+                "constraint_id": constraint.constraint_id,
+                "signed_residual": str(residual),
+            }
+        )
+    return constraints_ok, False, {"reported_values": dict(values), "equality_residuals": residuals}
+
+
+def _read_objective_bound(objective: Any, incumbent: float, *, maximize: bool) -> float | None:
+    try:
+        bound = float(objective.BestBound())
+    except Exception:
+        return None
+    if not math.isfinite(bound) or (bound < incumbent if maximize else bound > incumbent):
+        return None
+    return bound
 
 
 def _problem_fingerprint(problem: OptimizationProblem) -> str:
@@ -114,9 +232,10 @@ def _result_metadata(
     status: SolverStatus,
     objective_value: float | None = None,
     best_bound: float | None = None,
+    unverified_candidate: _UnverifiedCandidate | None = None,
 ) -> dict[str, Any]:
     """Preserve exact task identity, limits, incumbent and open solver bound."""
-    return {
+    metadata: dict[str, Any] = {
         "method_fqn": BudgetMILP.signature.fqn,
         "method_version": BudgetMILP.signature.version,
         "problem_id": problem.problem_id,
@@ -145,6 +264,9 @@ def _result_metadata(
         "num_variables": len(problem.items),
         "num_constraints": len(problem.constraints) + (1 if problem.budget is not None else 0),
     }
+    if unverified_candidate is not None:
+        metadata["unverified_candidate"] = unverified_candidate
+    return metadata
 
 
 @foundry_method(
@@ -209,7 +331,10 @@ class BudgetMILP:
         },
         when_to_use="Integer/binary decisions (facility location, portfolio, assignment); combinatorial policy design",
         when_not_to_use="Continuous relaxation acceptable; very large problem that can't be solved in time budget",
-        output_interpretation="Optimal integer solution + objective. Duality gap = distance from LP relaxation bound. MIP gap % reported.",
+        output_interpretation=(
+            "Feasible allocation and objective. The relative gap measures distance to the solver's "
+            "objective bound when available. Optimality is scoped to the solver's numerical guarantees."
+        ),
     )
 
     @staticmethod
@@ -289,11 +414,9 @@ class BudgetMILP:
             return result, {"status": result.status.value, "error": result.metadata["error"]}
 
         solver.SetTimeLimit(int(max(0.0, time_limit_seconds) * 1000))
-        if relative_gap > 0:
-            try:
-                solver.SetSolverSpecificParametersAsString(f"limits/gap={relative_gap}")
-            except Exception as exc:
-                logger.debug("Ignored exception: %s", exc)
+        # Zero is an explicit request. An unparameterized solve uses a positive MIP gap.
+        parameters = pywraplp.MPSolverParameters()
+        parameters.SetDoubleParam(pywraplp.MPSolverParameters.RELATIVE_MIP_GAP, relative_gap)
 
         variables: dict[str, Any] = {}
         for item in problem.items:
@@ -345,7 +468,7 @@ class BudgetMILP:
             for item_id, coefficient in constraint.coefficients.items():
                 ct.SetCoefficient(variables[item_id], float(coefficient))
 
-        status_code = solver.Solve()
+        status_code = solver.Solve(parameters)
         elapsed = time.perf_counter() - t0
 
         status_map = {
@@ -363,37 +486,35 @@ class BudgetMILP:
         objective_value: float | None = None
         gap: float | None = None
         best_bound: float | None = None
+        unverified_candidate: _UnverifiedCandidate | None = None
 
         if status in {SolverStatus.OPTIMAL, SolverStatus.FEASIBLE}:
-            objective_value = float(solver.Objective().Value())
+            objective_value = float(objective.Value())
             solved_values = {name: float(var.solution_value()) for name, var in variables.items()}
+            constraints_ok, incumbent_verified, unverified_candidate = _verify_incumbent(
+                problem,
+                solved_values,
+                objective_value,
+            )
 
-            if problem.budget is not None:
-                spent = sum(item.cost * solved_values[item.item_id] for item in problem.items)
-                constraints_ok["budget"] = spent <= float(problem.budget) + 1e-9
-
-            for constraint in problem.constraints:
-                lhs = 0.0
-                for item_id, coefficient in constraint.coefficients.items():
-                    lhs += float(coefficient) * solved_values[item_id]
-                constraints_ok[constraint.constraint_id] = _constraint_ok(
-                    lhs,
-                    constraint.sense,
-                    float(constraint.bound),
+            if incumbent_verified:
+                best_bound = _read_objective_bound(
+                    objective, objective_value, maximize=problem.objective == "maximize"
                 )
+                if best_bound is not None:
+                    relative_difference = abs(objective_value - best_bound) / max(
+                        abs(objective_value), 1e-12
+                    )
+                    if math.isfinite(relative_difference):
+                        gap = relative_difference
 
-            obj = solver.Objective()
-            if hasattr(obj, "BestBound"):
-                try:
-                    best_bound = float(obj.BestBound())
-                except Exception:
-                    best_bound = None
-
-            if status is SolverStatus.OPTIMAL:
-                gap = 0.0
-            elif best_bound is not None and objective_value is not None:
-                denom = max(abs(objective_value), 1e-12)
-                gap = abs(objective_value - best_bound) / denom
+                # OR-Tools maps SCIP's gap-limit stop to OPTIMAL. Require a closed bound.
+                if status is SolverStatus.OPTIMAL and best_bound != objective_value:
+                    status = SolverStatus.FEASIBLE
+            else:
+                status = SolverStatus.UNKNOWN
+                objective_value = None
+                solved_values = {}
 
         uncertainty: UncertaintyEnvelope | None = None
         if objective_value is not None and status is SolverStatus.OPTIMAL:
@@ -431,6 +552,7 @@ class BudgetMILP:
                     status=status,
                     objective_value=objective_value,
                     best_bound=best_bound,
+                    unverified_candidate=unverified_candidate,
                 ),
                 "wall_time_ms": int(getattr(solver, "wall_time", lambda: 0)()),
             },

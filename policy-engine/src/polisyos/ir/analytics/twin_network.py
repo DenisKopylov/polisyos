@@ -226,7 +226,8 @@ class TwinNetworkResult(BaseModel):
                 "outcome_variable": self.outcome_variable,
                 "ite_std": self.ite_std,
                 "po_correlation": self.po_correlation,
-                **dict(self.metadata),
+                # The observed unit belongs to the retained audit result.
+                **{key: value for key, value in self.metadata.items() if key != "execution_query"},
             },
         )
 

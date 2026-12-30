@@ -391,34 +391,41 @@ async def test_scholar_search_worker_handler_adapts_web_evidence_bundle() -> Non
 
 
 @pytest.mark.asyncio
-async def test_reflexion_evaluator_worker_handler_returns_scorecard() -> None:
-    handler = build_reflexion_evaluator_worker_handler()
-    result = await handler(
-        WorkerTaskEnvelope(
-            task_id="eval-task",
-            worker_name="reflexion_eval",
-            objective="Evaluate a policy answer",
-            input_payload={
-                "objective": "Explain subsidy tradeoffs",
-                "output_text": "A subsidy can shift investment but needs fiscal caps.",
-                "output_data": {"answer": "ok"},
-                "citations": [
-                    {
-                        "url": "https://example.org/policy",
-                        "snippet": "Fiscal caps matter.",
-                    }
-                ],
-                "expected_output_schema": {
-                    "type": "object",
-                    "required": ["answer"],
-                },
-            },
-        )
+@pytest.mark.parametrize(
+    ("output_data", "candidate_schema", "schema_score"),
+    [
+        pytest.param({"answer": "ok"}, {"required": ["answer"]}, 1.0, id="valid"),
+        pytest.param({"scorecard": {}}, {"required": ["answer"]}, 0.3, id="missing-answer"),
+        pytest.param({"answer": "ok"}, None, 1.0, id="reply-schema-only"),
+    ],
+)
+async def test_reflexion_worker_separates_candidate_and_reply_schemas(
+    output_data, candidate_schema, schema_score
+) -> None:
+    from polisyos.scientist.agent.reflexion_evaluator import RubricReflexionEvaluator
+
+    evaluator = RubricReflexionEvaluator()
+    payload = {
+        "objective": "Explain subsidy tradeoffs",
+        "output_text": "A subsidy can shift investment but needs fiscal caps.",
+        "output_data": output_data,
+        "citations": [{"url": "https://example.org/policy", "snippet": "Fiscal caps matter."}],
+    }
+    if candidate_schema is not None:
+        payload["expected_output_schema"] = candidate_schema
+    task = WorkerTaskEnvelope(
+        task_id="eval-task",
+        worker_name="reflexion_eval",
+        objective="Evaluate a policy answer",
+        expected_output_schema={"type": "object", "required": ["scorecard"]},
+        input_payload=payload,
     )
+    result = (await build_reflexion_evaluator_worker_handler(evaluator)(task)).bound_to(task)
+    expected = evaluator.evaluate_candidate(**payload)
 
     assert result.success is True
-    assert result.confidence == result.output_data["scorecard"]["overall_score"]
-    assert "grounding_score" in result.output_data["scorecard"]
+    assert result.output_data == {"scorecard": expected.model_dump(mode="json")}
+    assert expected.schema_score == pytest.approx(schema_score)
 
 
 @pytest.mark.asyncio

@@ -10,7 +10,7 @@ from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.scholar.search.models import FetchResult, SearchConstraints, WebSearchHit
 from polisyos.scholar.search.providers import ProviderFailoverPolicy
 from polisyos.scholar.search.service import ScholarDeepSearchService
-from polisyos.scientist.agent.critic import MockCriticAgent
+from polisyos.scientist.agent.critic import MockCriticAgent, _reviewed_bundle_ref
 from polisyos.scientist.agent.drafter_clients import MockDrafterAgent
 from polisyos.scientist.agent.fabric import (
     ScientistAgentFabric,
@@ -19,6 +19,15 @@ from polisyos.scientist.agent.fabric import (
 )
 from polisyos.scientist.agent.formalizer import MockFormalizerAgent
 from polisyos.scientist.agent.pi import MockPIAgent
+from polisyos.scientist.agent.protocols import (
+    CritiqueCategory,
+    CritiqueIssue,
+    CritiqueReport,
+    CritiqueSeverity,
+    DraftResult,
+    ProblemFrame,
+    UnresolvedDraftCheck,
+)
 
 
 class _StaticProvider:
@@ -136,6 +145,50 @@ async def test_scientist_agent_fabric_runs_with_web_swarm_and_reflexion(
     assert "memory_index_ref" in result.traces
     assert result.draft.citations
     assert result.critique.citations
+
+
+@pytest.mark.asyncio
+async def test_reflexion_delegation_scores_the_same_reviewed_draft() -> None:
+    from polisyos.scientist.agent.reflexion import ReflexionOrchestrator
+    from polisyos.scientist.agent.reflexion_evaluator import RubricReflexionEvaluator
+    from polisyos.scientist.agent.workers import build_reflexion_evaluator_worker_handler
+
+    frame = await MockPIAgent().create_problem_frame("Reduce poverty with targeted transfers")
+    draft = await MockDrafterAgent().draft_policy(frame)
+    bundle = await MockFormalizerAgent().formalize(draft)
+    critique = await MockCriticAgent(default_verdict="NEEDS_REVISION").critique(bundle, frame)
+    assert critique.ir_ref == _reviewed_bundle_ref(bundle)
+    assert critique.problem_frame_ref == draft.problem_frame_ref == frame.frame_id
+
+    fabric = ScientistAgentFabric(config=ScientistAgentFabricConfig())
+    evaluator = RubricReflexionEvaluator()
+    supervisor = fabric._make_supervisor(
+        {"reflexion_evaluator_worker": build_reflexion_evaluator_worker_handler(evaluator)}
+    )
+    traces = {}
+    evaluation = {
+        "evaluator": evaluator,
+        "objective": frame.problem_statement,
+        "draft": draft,
+        "critique": critique,
+        "iteration": 0,
+        "traces": traces,
+    }
+    direct = await fabric._evaluate_iteration(
+        supervisor=None, reflexion=ReflexionOrchestrator(evaluator=evaluator), **evaluation
+    )
+    delegated = await fabric._evaluate_iteration(
+        supervisor=supervisor, reflexion=ReflexionOrchestrator(evaluator=evaluator), **evaluation
+    )
+
+    assert delegated == direct
+    assert delegated.schema_score == 1.0
+    (worker,) = traces["supervisor"]["evaluation"]
+    assert worker["output_data"] == {"scorecard": direct.model_dump(mode="json")}
+    assert worker["metadata"]["draft_id"] == draft.draft_id
+    assert worker["metadata"]["problem_frame_ref"] == critique.problem_frame_ref
+    assert worker["metadata"]["reviewed_ir_ref"] == critique.ir_ref
+    assert worker["metadata"]["critique_report_id"] == critique.report_id
 
 
 @pytest.mark.asyncio
@@ -865,3 +918,224 @@ def test_invalid_execution_budget_is_rejected_before_grounding(monkeypatch, amou
     monkeypatch.setenv("POLISYOS_SCIENTIST_SWARM_MAX_BUDGET_USD", amount)
     with pytest.raises(ValueError, match="invalid_swarm_budget"):
         ScientistAgentFabricConfig.from_env()
+
+
+class _FabricCycleDrafter:
+    def __init__(self, *, hold_narrative_review: bool = False) -> None:
+        self.drafts: list[DraftResult] = []
+        self.hold_narrative_review = hold_narrative_review
+
+    async def draft_policy(self, problem_frame, **kwargs):
+        from polisyos.scientist.agent.formalizer import create_mock_draft
+
+        del kwargs
+        index = len(self.drafts) + 1
+        draft = create_mock_draft(
+            draft_id=f"cycle_draft_{index}",
+            problem_frame_ref=problem_frame.frame_id,
+            narrative=f"Candidate revision {index} for {problem_frame.problem_statement}",
+            interventions=[
+                {
+                    "kind": "tax_subsidy",
+                    "target": {
+                        "kind": "predicate",
+                        "field": "region",
+                        "operator": "==",
+                        "value": "north",
+                    },
+                    "schedule": {"start_step": 0, "duration_steps": 1},
+                    "params": {"rate": f"0.{index}"},
+                }
+            ],
+        )
+        if self.hold_narrative_review:
+            draft.unresolved_checks = [
+                UnresolvedDraftCheck(
+                    stage="consolidation",
+                    reason="narrative_equivalence_unverified",
+                )
+            ]
+        self.drafts.append(draft)
+        return draft
+
+
+class _FabricCycleCritic:
+    def __init__(
+        self,
+        *,
+        ir_ref_override: str | None = None,
+        problem_frame_ref_override: str | None = None,
+    ) -> None:
+        self.reports: list[CritiqueReport] = []
+        self.ir_ref_override = ir_ref_override
+        self.problem_frame_ref_override = problem_frame_ref_override
+
+    async def critique(self, trinity_bundle, problem_frame, *, depth="standard"):
+        del depth
+        index = len(self.reports) + 1
+        report = CritiqueReport(
+            report_id=f"cycle_review_{index}",
+            ir_ref=self.ir_ref_override or _reviewed_bundle_ref(trinity_bundle),
+            problem_frame_ref=self.problem_frame_ref_override or problem_frame.frame_id,
+            verdict="NEEDS_REVISION",
+            issues=[
+                CritiqueIssue(
+                    issue_id=f"open_placement_evidence_{index}",
+                    category=CritiqueCategory.COMPLETENESS,
+                    severity=CritiqueSeverity.WARNING,
+                    message="The candidate placement count still needs current evidence.",
+                    location="policy_spec.interventions",
+                )
+            ],
+            reflexion_hint="Keep the placement evidence obligation open.",
+        )
+        self.reports.append(report)
+        return report
+
+
+def _fabric_cycle_frame() -> ProblemFrame:
+    return ProblemFrame(
+        frame_id="fabric-cycle-frame",
+        domain="social_policy",
+        problem_statement="Increase verified accessible overnight placements.",
+        goals=("Provide at least twelve verified placements.",),
+        constraints=("Keep the declared candidate scope fixed.",),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    (
+        "configured_limit",
+        "requested_limit",
+        "forced_stop_reason",
+        "hold_narrative_review",
+        "expected_drafts",
+        "expected_stop_reason",
+    ),
+    [
+        pytest.param(1, 2, None, False, 1, "iteration_limit_reached", id="configured-cap"),
+        pytest.param(2, 2, None, False, 2, "iteration_limit_reached", id="two-reviewed-editions"),
+        pytest.param(3, 1, None, False, 1, "iteration_limit_reached", id="requested-cap"),
+        pytest.param(3, 2, "score_plateau", False, 1, "score_plateau", id="score-stop"),
+        pytest.param(3, 2, None, True, 1, "narrative_review_required", id="narrative-hold"),
+    ],
+)
+async def test_fabric_returns_the_candidate_bound_to_its_last_review(
+    monkeypatch,
+    tmp_path,
+    configured_limit,
+    requested_limit,
+    forced_stop_reason,
+    hold_narrative_review,
+    expected_drafts,
+    expected_stop_reason,
+):
+    from polisyos.scientist.agent.reflexion import ReflexionOrchestrator
+
+    if forced_stop_reason:
+        monkeypatch.setattr(
+            ReflexionOrchestrator,
+            "should_stop_optimization",
+            lambda _self, _scorecard: (True, forced_stop_reason),
+        )
+    else:
+        monkeypatch.setattr(
+            ReflexionOrchestrator,
+            "should_stop_optimization",
+            lambda _self, _scorecard: (False, ""),
+        )
+
+    drafter = _FabricCycleDrafter(hold_narrative_review=hold_narrative_review)
+    critic = _FabricCycleCritic()
+    fabric = ScientistAgentFabric(
+        config=ScientistAgentFabricConfig(
+            max_reflexion_iterations=configured_limit,
+            reflexion_enabled=False,
+        )
+    )
+    response = await fabric.run(
+        ScientistAgentFabricRequest(
+            run_id="fabric-cycle",
+            variant_id="candidate",
+            model_name=None,
+            llm_client=None,
+            problem_frame=_fabric_cycle_frame(),
+            data_context={},
+            drafter=drafter,
+            formalizer=MockFormalizerAgent(),
+            critic=critic,
+            artifact_store=FileSystemCAS(tmp_path / "cas"),
+            max_iterations=requested_limit,
+        )
+    )
+
+    effective_limit = max(1, min(configured_limit, requested_limit))
+    assert len(drafter.drafts) == len(critic.reports) == len(response.traces["reflexion"])
+    assert len(drafter.drafts) == expected_drafts
+    assert response.draft is drafter.drafts[-1]
+    assert response.critique.report_id == critic.reports[-1].report_id
+    assert response.critique.verdict == "NEEDS_REVISION"
+    assert response.result["verdict"] == "NEEDS_REVISION"
+    assert response.critique.problem_frame_ref == _fabric_cycle_frame().frame_id
+    assert response.critique.ir_ref == _reviewed_bundle_ref(response.trinity_bundle)
+    assert response.critique.ir_ref == critic.reports[-1].ir_ref
+    assert response.traces["reflexion"][-1]["draft_id"] == response.draft.draft_id
+    assert (
+        response.traces["reflexion"][-1]["problem_frame_ref"] == response.critique.problem_frame_ref
+    )
+    assert response.traces["reflexion"][-1]["reviewed_ir_ref"] == response.critique.ir_ref
+    assert response.traces["reflexion"][-1]["effective_iteration_limit"] == effective_limit
+    assert response.traces["reflexion"][-1]["stop_reason"] == expected_stop_reason
+    if expected_drafts == 2:
+        assert critic.reports[0].ir_ref != critic.reports[1].ir_ref
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mismatched_field", ["ir_ref", "problem_frame_ref"])
+async def test_fabric_rejects_a_critique_bound_to_another_subject(
+    tmp_path,
+    mismatched_field,
+):
+    from polisyos.scientist.agent.formalizer import create_mock_draft
+
+    class MismatchedCritic(_FabricCycleCritic):
+        async def critique(self, trinity_bundle, problem_frame, *, depth="standard"):
+            del depth
+            draft_ref = "sha256:" + "0" * 64 if mismatched_field == "ir_ref" else None
+            frame_ref = "another-frame" if mismatched_field == "problem_frame_ref" else None
+            report = CritiqueReport(
+                report_id="mismatched_review",
+                ir_ref=draft_ref or _reviewed_bundle_ref(trinity_bundle),
+                problem_frame_ref=frame_ref or problem_frame.frame_id,
+                verdict="NEEDS_REVISION",
+            )
+            self.reports.append(report)
+            return report
+
+    frame = _fabric_cycle_frame()
+
+    class OneDraftAgent:
+        async def draft_policy(self, problem_frame, **kwargs):
+            del kwargs
+            return create_mock_draft(problem_frame_ref=problem_frame.frame_id)
+
+    fabric = ScientistAgentFabric(
+        config=ScientistAgentFabricConfig(reflexion_enabled=False, max_reflexion_iterations=1)
+    )
+    request = ScientistAgentFabricRequest(
+        run_id="fabric-mismatched-review",
+        variant_id="candidate",
+        model_name=None,
+        llm_client=None,
+        problem_frame=frame,
+        data_context={},
+        drafter=OneDraftAgent(),
+        formalizer=MockFormalizerAgent(),
+        critic=MismatchedCritic(),
+        artifact_store=FileSystemCAS(tmp_path / "cas"),
+        max_iterations=1,
+    )
+
+    with pytest.raises(ValueError, match="^inconsistent_worker_critique$"):
+        await fabric.run(request)

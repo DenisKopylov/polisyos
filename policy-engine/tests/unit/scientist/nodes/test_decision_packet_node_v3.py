@@ -114,6 +114,8 @@ from polisyos.ir.analytics.strategic import (
     FiniteStrategicPayoffTable,
     MeanFieldEquilibriumCertificate,
     MeanFieldMacroSimulationConfig,
+    MeanFieldMassConservationReport,
+    MeanFieldSolverResidualReport,
     PerformativeLoopAnalysisScope,
     PerformativeLoopProofFamily,
     PerformativeLoopRecommendedAction,
@@ -133,7 +135,9 @@ from polisyos.ir.analytics.strategic import (
     persist_equilibrium_set_summary,
     persist_mean_field_equilibrium_certificate,
     persist_mean_field_macro_simulation_config,
+    persist_mean_field_mass_conservation_report,
     persist_mean_field_perturbation_spec,
+    persist_mean_field_solver_residual_report,
     persist_performative_shift_summary,
     persist_post_adaptation_policy_value_summary,
     persist_strategic_closure_summary,
@@ -209,6 +213,9 @@ from polisyos.scientist.methods.search.voi_models import (
 )
 from polisyos.scientist.methods.search.voi_scheduler import persist_voi_run_report
 from polisyos.scientist.nodes.builtins.decide.build_decision_packet import BuildDecisionPacketNode
+from polisyos.scientist.nodes.builtins.decide.decision_packet.strategic_sections import (
+    _build_strategic_section,
+)
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_ABM_ALIGNMENT_REPORT_REF,
     ARTIFACT_ABSTRACTION_CERTIFICATE_REF,
@@ -2124,6 +2131,10 @@ def test_build_decision_packet_includes_abm_alignment_section(tmp_path) -> None:
     assert payload["abstraction_certificate"]["abstraction_map_ref"] == str(
         abstraction_map_ref.artifact_id
     )
+    assert payload["abstraction_certificate"]["indexed_abstraction_map_ref"] == str(
+        abstraction_map_ref.artifact_id
+    )
+    assert payload["abstraction_certificate"]["abstraction_map_binding_status"] == "matched"
     assert payload["abstraction_certificate"]["preservation_type"] == "exact"
     assert payload["artifacts"]["abm_alignment_report_ref"] == str(abm_ref.artifact_id)
     assert payload["artifacts"]["abstraction_certificate_ref"] == str(
@@ -2154,6 +2165,18 @@ def test_build_decision_packet_includes_approximate_abstraction_metadata(tmp_pat
                     micro_variable="X_m",
                     macro_variable="X",
                     state_map={"0": "0", "1": "1"},
+                ),
+            )
+        ),
+    )
+    indexed_abstraction_map_ref = persist_finite_state_abstraction_map(
+        _ensure_ir_artifact_store(store),
+        FiniteStateAbstractionMap(
+            variable_maps=(
+                VariableStateAbstraction(
+                    micro_variable="X_m",
+                    macro_variable="X",
+                    state_map={"0": "1", "1": "0"},
                 ),
             )
         ),
@@ -2204,7 +2227,7 @@ def test_build_decision_packet_includes_approximate_abstraction_metadata(tmp_pat
             INPUT_DATA_SNAPSHOT_REF: data_snapshot_ref,
         },
         artifacts_index={
-            ARTIFACT_FINITE_STATE_ABSTRACTION_MAP_REF: abstraction_map_ref,
+            ARTIFACT_FINITE_STATE_ABSTRACTION_MAP_REF: indexed_abstraction_map_ref,
             ARTIFACT_ABSTRACTION_CERTIFICATE_REF: abstraction_certificate_ref,
         },
     )
@@ -2213,6 +2236,13 @@ def test_build_decision_packet_includes_approximate_abstraction_metadata(tmp_pat
     packet_ref = outcome.artifacts[0]
     payload = from_canonical_bytes(store.get_bytes(packet_ref.artifact_id))
 
+    assert payload["abstraction_certificate"]["abstraction_map_ref"] == str(
+        abstraction_map_ref.artifact_id
+    )
+    assert payload["abstraction_certificate"]["indexed_abstraction_map_ref"] == str(
+        indexed_abstraction_map_ref.artifact_id
+    )
+    assert payload["abstraction_certificate"]["abstraction_map_binding_status"] == "mismatch"
     assert payload["abstraction_certificate"]["preservation_type"] == "approximate"
     assert payload["abstraction_certificate"]["error_bound"] == 0.05
     assert payload["abstraction_certificate"]["metadata"]["abstraction_family"] == (
@@ -3073,6 +3103,30 @@ def test_build_decision_packet_surfaces_strategic_runtime_artifacts(tmp_path) ->
             state_grid_shape=(32, 16),
         ),
     )
+    mfg_solver_residual_ref = persist_mean_field_solver_residual_report(
+        _ensure_ir_artifact_store(store),
+        MeanFieldSolverResidualReport(
+            converged=True,
+            iterations=8,
+            tolerance=1e-3,
+            value_residual_max_abs=0.0,
+            policy_fixed_point_residual_max_abs=0.0,
+            residual_threshold=1e-3,
+            within_tolerance=True,
+        ),
+    )
+    mfg_mass_conservation_ref = persist_mean_field_mass_conservation_report(
+        _ensure_ir_artifact_store(store),
+        MeanFieldMassConservationReport(
+            mass_sum=1.0,
+            mass_sum_error=0.0,
+            min_mass=0.0,
+            stationary_distribution_residual_max_abs=0.0,
+            residual_threshold=1e-3,
+            mass_threshold=1e-3,
+            within_tolerance=True,
+        ),
+    )
     mfg_equilibrium_ref = persist_mean_field_equilibrium_certificate(
         _ensure_ir_artifact_store(store),
         MeanFieldEquilibriumCertificate(
@@ -3106,16 +3160,8 @@ def test_build_decision_packet_surfaces_strategic_runtime_artifacts(tmp_path) ->
                 "metric": "W1",
             },
             equilibrium_solution={
-                "solver_residual_ref": ArtifactRefModel(
-                    artifact_id=policy_rule_ref.artifact_id,
-                    kind="ir.solver_residual",
-                    media_type="application/json",
-                ),
-                "mass_conservation_ref": ArtifactRefModel(
-                    artifact_id=policy_rule_ref.artifact_id,
-                    kind="ir.mass_conservation_report",
-                    media_type="application/json",
-                ),
+                "solver_residual_ref": mfg_solver_residual_ref,
+                "mass_conservation_ref": mfg_mass_conservation_ref,
             },
             provenance={
                 "numerics_config_ref": mfg_numerics_ref,
@@ -3191,6 +3237,353 @@ def test_build_decision_packet_surfaces_strategic_runtime_artifacts(tmp_path) ->
         "initial_distribution",
     ]
     assert payload["strategic"]["mfg_policy_kernel_overlap_required"] is True
+
+    macro_closure_ref = persist_strategic_closure_summary(
+        _ensure_ir_artifact_store(store),
+        StrategicClosureSummary(
+            fallback_mode=StrategicFallbackMode.MACRO_ABSTRACTED,
+            equilibrium_concept=StrategicEquilibriumConcept.STACKELBERG,
+            equilibrium_selection_dependence="follower_best_response_tie_breaking",
+            profile_count=4,
+            equilibrium_count=2,
+            metadata={"abstraction_target_transfer_scope": "equilibrium"},
+        ),
+    )
+    legacy_macro_bundle_ref = persist_strategic_response_bundle(
+        _ensure_ir_artifact_store(store),
+        StrategicResponseBundle(
+            causal_component_ref=ArtifactRefModel.model_validate(
+                policy_rule_ref.model_dump(mode="json")
+            ),
+            strategic_closure_ref=macro_closure_ref,
+            equilibrium_selection_dependence="follower_best_response_tie_breaking",
+            equilibrium_set_ref=equilibrium_set_ref,
+            multiplicity_note="multiple_stackelberg_equilibria",
+            mfg_equilibrium_ref=mfg_equilibrium_ref,
+            performative_shift_ref=performative_shift_ref,
+            post_adaptation_policy_value_ref=post_value_ref,
+            decomposition_status=StrategicDecompositionStatus.EXACT,
+            decomposition_certificate_ref=ArtifactRefModel(
+                artifact_id=policy_rule_ref.artifact_id,
+                kind="ir.strategic_decomposition_certificate",
+                media_type="application/json",
+            ),
+            anchor_equilibrium_ref=selected_equilibrium_ref,
+            fallback_mode=StrategicFallbackMode.EXACT_EQUILIBRIUM,
+        ),
+    )
+    macro_state = ExperimentState(
+        run_id="R_packet_strategic_macro_legacy_bundle",
+        inputs=state.inputs,
+        artifacts_index={ARTIFACT_STRATEGIC_RESPONSE_BUNDLE_REF: legacy_macro_bundle_ref},
+    )
+    macro_outcome = BuildDecisionPacketNode().execute(ctx, macro_state)
+    macro_packet_ref = macro_outcome.artifacts[0]
+    macro_packet = from_canonical_bytes(store.get_bytes(macro_packet_ref.artifact_id))
+    macro_strategic = macro_packet["strategic"]
+    macro_diagnostic = macro_strategic["macro_game_diagnostic"]
+
+    assert macro_strategic["fallback_mode"] == "macro_abstracted"
+    mode_conflict = macro_strategic["fallback_mode_conflict"]["declared_modes"]
+    assert mode_conflict["packet.fallback_mode"] == "exact_equilibrium"
+    assert mode_conflict["strategic_response_bundle.fallback_mode"] == "exact_equilibrium"
+    assert mode_conflict["strategic_closure.fallback_mode"] == "macro_abstracted"
+    assert macro_strategic["abstraction_target_transfer_scope"] == "equilibrium"
+    assert macro_strategic["abstraction_transfer_status"] == "not_established"
+    assert macro_strategic["closure_summary"]["abstraction_transfer_status"] == ("not_established")
+    assert macro_diagnostic["scope"] == "macro_game_only"
+    assert macro_diagnostic["equilibrium_set_ref"] == str(equilibrium_set_ref.artifact_id)
+    assert macro_diagnostic["anchor_equilibrium_ref"] == str(selected_equilibrium_ref.artifact_id)
+    assert macro_diagnostic["performative_loop"]["recommended_action"] == ("allow_auto_iteration")
+    assert macro_diagnostic["decomposition_status"] == "exact"
+    assert "performative_loop" not in macro_strategic
+    assert "post_adaptation_policy_value" not in macro_strategic
+    assert "decomposition_status" not in macro_strategic
+    assert macro_strategic["mfg_uniqueness_status"] == "local_stable_branch"
+    assert macro_strategic["mfg_diagnostics_scope"] == "macro_game_only"
+
+    macro_value_ref = persist_post_adaptation_policy_value_summary(
+        _ensure_ir_artifact_store(store),
+        PostAdaptationPolicyValueSummary(
+            fallback_mode=StrategicFallbackMode.EXACT_EQUILIBRIUM,
+            baseline_policy_value=1.0,
+            point_value=1.3,
+            metadata={"mode": "macro_abstracted"},
+        ),
+    )
+    exact_bundle_with_macro_value_ref = persist_strategic_response_bundle(
+        _ensure_ir_artifact_store(store),
+        StrategicResponseBundle(
+            causal_component_ref=ArtifactRefModel.model_validate(
+                policy_rule_ref.model_dump(mode="json")
+            ),
+            strategic_closure_ref=strategic_closure_ref,
+            equilibrium_selection_dependence="follower_best_response_tie_breaking",
+            equilibrium_set_ref=equilibrium_set_ref,
+            mfg_equilibrium_ref=mfg_equilibrium_ref,
+            performative_shift_ref=performative_shift_ref,
+            post_adaptation_policy_value_ref=macro_value_ref,
+            decomposition_status=StrategicDecompositionStatus.EXACT,
+            decomposition_certificate_ref=ArtifactRefModel(
+                artifact_id=policy_rule_ref.artifact_id,
+                kind="ir.strategic_decomposition_certificate",
+                media_type="application/json",
+            ),
+            anchor_equilibrium_ref=selected_equilibrium_ref,
+            fallback_mode=StrategicFallbackMode.EXACT_EQUILIBRIUM,
+        ),
+    )
+    macro_value_state = ExperimentState(
+        run_id="R_packet_strategic_macro_value",
+        inputs=state.inputs,
+        artifacts_index={ARTIFACT_STRATEGIC_RESPONSE_BUNDLE_REF: exact_bundle_with_macro_value_ref},
+    )
+    macro_value_outcome = BuildDecisionPacketNode().execute(ctx, macro_value_state)
+    macro_value_packet_ref = macro_value_outcome.artifacts[0]
+    macro_value_packet = from_canonical_bytes(store.get_bytes(macro_value_packet_ref.artifact_id))
+    macro_value_strategic = macro_value_packet["strategic"]
+    macro_value_diagnostic = macro_value_strategic["macro_game_diagnostic"]
+    assert macro_value_strategic["fallback_mode"] == "macro_abstracted"
+    assert (
+        macro_value_strategic["fallback_mode_conflict"]["declared_modes"][
+            "post_adaptation_policy_value.metadata.mode"
+        ]
+        == "macro_abstracted"
+    )
+    assert (
+        macro_value_strategic["fallback_mode_conflict"]["declared_modes"][
+            "post_adaptation_policy_value.fallback_mode"
+        ]
+        == "exact_equilibrium"
+    )
+    assert macro_value_strategic["abstraction_transfer_status"] == "not_established"
+    assert macro_value_diagnostic["post_adaptation_policy_value"] == 1.3
+    assert macro_value_diagnostic["post_adaptation_policy_value_fallback_mode"] == (
+        "exact_equilibrium"
+    )
+    assert "post_adaptation_policy_value" not in macro_value_strategic
+
+    for mode_owner in ("exact", "selected_equilibrium", "equilibrium_set"):
+        equilibrium_set_metadata = (
+            {"mode": "macro_abstracted"} if mode_owner == "equilibrium_set" else {}
+        )
+        selected_equilibrium_metadata = (
+            {"mode": "macro_abstracted"} if mode_owner == "selected_equilibrium" else {}
+        )
+        finite_equilibrium_set_ref = persist_equilibrium_set_summary(
+            _ensure_ir_artifact_store(store),
+            EquilibriumSetSummary(
+                equilibrium_profiles=(
+                    {"leader": "A", "follower": "X"},
+                    {"leader": "A", "follower": "Y"},
+                ),
+                equilibrium_count=2,
+                metadata=equilibrium_set_metadata,
+            ),
+        )
+        finite_selected_equilibrium_ref = persist_equilibrium_selection_summary(
+            _ensure_ir_artifact_store(store),
+            EquilibriumSelectionSummary(
+                selected_equilibrium={"leader": "A", "follower": "X"},
+                equilibrium_selection_dependence="follower_best_response_tie_breaking",
+                metadata=selected_equilibrium_metadata,
+            ),
+        )
+        finite_bundle_ref = persist_strategic_response_bundle(
+            _ensure_ir_artifact_store(store),
+            StrategicResponseBundle(
+                causal_component_ref=ArtifactRefModel.model_validate(
+                    policy_rule_ref.model_dump(mode="json")
+                ),
+                strategic_closure_ref=strategic_closure_ref,
+                equilibrium_selection_dependence="follower_best_response_tie_breaking",
+                equilibrium_set_ref=finite_equilibrium_set_ref,
+                selected_equilibrium_ref=finite_selected_equilibrium_ref,
+                performative_shift_ref=performative_shift_ref,
+                post_adaptation_policy_value_ref=post_value_ref,
+                decomposition_status=StrategicDecompositionStatus.EXACT,
+                decomposition_certificate_ref=ArtifactRefModel(
+                    artifact_id=policy_rule_ref.artifact_id,
+                    kind="ir.strategic_decomposition_certificate",
+                    media_type="application/json",
+                ),
+                anchor_equilibrium_ref=finite_selected_equilibrium_ref,
+                fallback_mode=StrategicFallbackMode.EXACT_EQUILIBRIUM,
+            ),
+        )
+        finite_state = ExperimentState(
+            run_id=f"R_packet_strategic_selection_{mode_owner}",
+            inputs=state.inputs,
+            artifacts_index={ARTIFACT_STRATEGIC_RESPONSE_BUNDLE_REF: finite_bundle_ref},
+        )
+        finite_outcome = BuildDecisionPacketNode().execute(ctx, finite_state)
+        finite_packet_ref = finite_outcome.artifacts[0]
+        finite_packet = from_canonical_bytes(store.get_bytes(finite_packet_ref.artifact_id))
+        finite_strategic = finite_packet["strategic"]
+
+        if mode_owner == "exact":
+            assert finite_strategic["fallback_mode"] == "exact_equilibrium"
+            assert finite_strategic["post_adaptation_policy_value"] == 1.3
+            assert "macro_game_diagnostic" not in finite_strategic
+            continue
+
+        finite_diagnostic = finite_strategic["macro_game_diagnostic"]
+        assert finite_strategic["fallback_mode"] == "macro_abstracted"
+        assert finite_strategic["abstraction_transfer_status"] == "not_established"
+        assert finite_diagnostic["scope"] == "macro_game_only"
+        assert finite_diagnostic["post_adaptation_policy_value"] == 1.3
+        assert finite_diagnostic["selected_equilibrium"] == {
+            "leader": "A",
+            "follower": "X",
+        }
+        assert finite_diagnostic["equilibrium_profiles"] == [
+            {"leader": "A", "follower": "X"},
+            {"leader": "A", "follower": "Y"},
+        ]
+        assert "post_adaptation_policy_value" not in finite_strategic
+        assert "selected_equilibrium" not in finite_strategic
+        mode_source = (
+            "equilibrium_set.metadata.mode"
+            if mode_owner == "equilibrium_set"
+            else "selected_equilibrium.metadata.mode"
+        )
+        assert (
+            finite_strategic["fallback_mode_conflict"]["declared_modes"][mode_source]
+            == "macro_abstracted"
+        )
+
+    invalid_set_ref = persist_equilibrium_set_summary(
+        _ensure_ir_artifact_store(store),
+        EquilibriumSetSummary(
+            equilibrium_profiles=(
+                {"leader": "A", "follower": "X"},
+                {"leader": "A", "follower": "Y"},
+            ),
+            equilibrium_count=2,
+            metadata={"mode": "macro_abstracted"},
+        ),
+    )
+    invalid_selected_ref = persist_equilibrium_selection_summary(
+        _ensure_ir_artifact_store(store),
+        EquilibriumSelectionSummary(
+            selected_equilibrium={"leader": "B", "follower": "X"},
+            equilibrium_selection_dependence="follower_best_response_tie_breaking",
+            metadata={"mode": "macro_abstracted"},
+        ),
+    )
+    invalid_selection_bundle_ref = persist_strategic_response_bundle(
+        _ensure_ir_artifact_store(store),
+        StrategicResponseBundle(
+            causal_component_ref=ArtifactRefModel.model_validate(
+                policy_rule_ref.model_dump(mode="json")
+            ),
+            strategic_closure_ref=strategic_closure_ref,
+            equilibrium_selection_dependence="follower_best_response_tie_breaking",
+            equilibrium_set_ref=invalid_set_ref,
+            selected_equilibrium_ref=invalid_selected_ref,
+            performative_shift_ref=performative_shift_ref,
+            post_adaptation_policy_value_ref=post_value_ref,
+            decomposition_status=StrategicDecompositionStatus.EXACT,
+            decomposition_certificate_ref=ArtifactRefModel(
+                artifact_id=policy_rule_ref.artifact_id,
+                kind="ir.strategic_decomposition_certificate",
+                media_type="application/json",
+            ),
+            anchor_equilibrium_ref=invalid_selected_ref,
+            fallback_mode=StrategicFallbackMode.EXACT_EQUILIBRIUM,
+        ),
+    )
+    invalid_selection_state = ExperimentState(
+        run_id="R_packet_strategic_selection_invalid",
+        inputs=state.inputs,
+        artifacts_index={ARTIFACT_STRATEGIC_RESPONSE_BUNDLE_REF: invalid_selection_bundle_ref},
+    )
+    invalid_selection_outcome = BuildDecisionPacketNode().execute(ctx, invalid_selection_state)
+    invalid_selection_packet_ref = invalid_selection_outcome.artifacts[0]
+    invalid_selection_packet = from_canonical_bytes(
+        store.get_bytes(invalid_selection_packet_ref.artifact_id)
+    )
+    invalid_selection_strategic = invalid_selection_packet["strategic"]
+    assert invalid_selection_strategic["fallback_mode"] == "exact_equilibrium"
+    assert invalid_selection_strategic["strategic_selection_parse_warning"] == (
+        "strategic_selection_evidence_load_failed"
+    )
+    assert invalid_selection_strategic["strategic_selection_evidence_status"] == ("not_established")
+    assert "macro_game_diagnostic" not in invalid_selection_strategic
+    assert "post_adaptation_policy_value" not in invalid_selection_strategic
+    assert "performative_shift" not in invalid_selection_strategic
+    assert "performative_loop" not in invalid_selection_strategic
+    assert "decomposition_status" not in invalid_selection_strategic
+
+
+@pytest.mark.parametrize(
+    ("raw_transfer_status", "raw_transfer_scope"),
+    [(None, None), ("established", None), (None, "policy_value")],
+)
+def test_decision_packet_scopes_raw_macro_summary_without_transfer_proof(
+    tmp_path,
+    raw_transfer_status: str | None,
+    raw_transfer_scope: str | None,
+) -> None:
+    store = FileSystemCAS(tmp_path)
+    registry_bundle = build_default_registry_bundle(store).bundle_ref
+    run = RunContext.start(
+        store=store,
+        registry_bundle=registry_bundle,
+        run_id="R_packet_strategic_macro_raw",
+    )
+    ctx = ExecutionContext(store=store, run=run, logger=logging.getLogger("test.packet"))
+    closure_summary = {"mode": "macro_abstracted"}
+    if raw_transfer_status is not None:
+        closure_summary["abstraction_transfer_status"] = raw_transfer_status
+    if raw_transfer_scope is not None:
+        closure_summary["abstraction_transfer_scope"] = raw_transfer_scope
+    state = ExperimentState(
+        run_id="R_packet_strategic_macro_raw",
+        params={
+            "strategic_response": {
+                "fallback_mode": "exact_equilibrium",
+                "closure_summary": closure_summary,
+                "macro_game_diagnostic": {"scope": "macro_game_only", "iterations": 3},
+                "selected_equilibrium": {"agent": "macro-action"},
+                "selected_mean_payoff": 2.5,
+                "equilibrium_profiles": [{"agent": "macro-action"}],
+                "performative_shift": 0.4,
+                "performative_loop": {"recommended_action": "allow_auto_iteration"},
+                "post_adaptation_policy_value": 8.0,
+                "bounds": [7.0, 9.0],
+                "mfg_equilibrium": {"mean_field_model_class": "second_order"},
+            }
+        },
+    )
+
+    strategic = _build_strategic_section(ctx, state)
+
+    assert strategic is not None
+    diagnostic = strategic["macro_game_diagnostic"]
+    assert strategic["fallback_mode"] == "macro_abstracted"
+    mode_conflict = strategic["fallback_mode_conflict"]["declared_modes"]
+    assert mode_conflict["packet.fallback_mode"] == "exact_equilibrium"
+    assert mode_conflict["packet.closure_summary.mode"] == "macro_abstracted"
+    assert mode_conflict["raw_strategic_response.fallback_mode"] == "exact_equilibrium"
+    if raw_transfer_scope is None:
+        assert "abstraction_target_transfer_scope" not in strategic
+    else:
+        assert strategic["abstraction_target_transfer_scope"] == raw_transfer_scope
+    assert strategic["abstraction_transfer_status"] == "not_established"
+    assert diagnostic["scope"] == "macro_game_only"
+    assert diagnostic["iterations"] == 3
+    assert diagnostic["selected_equilibrium"] == {"agent": "macro-action"}
+    assert diagnostic["selected_mean_payoff"] == 2.5
+    assert diagnostic["equilibrium_profiles"] == [{"agent": "macro-action"}]
+    assert diagnostic["performative_loop"]["recommended_action"] == "allow_auto_iteration"
+    assert diagnostic["post_adaptation_policy_value"] == 8.0
+    assert diagnostic["post_adaptation_policy_value_bounds"] == [7.0, 9.0]
+    assert "selected_equilibrium" not in strategic
+    assert "performative_loop" not in strategic
+    assert "post_adaptation_policy_value" not in strategic
+    assert strategic["mfg_equilibrium"]["mean_field_model_class"] == "second_order"
+    assert strategic["mfg_diagnostics_scope"] == "macro_game_only"
 
 
 def test_build_decision_packet_includes_blocked_decomposition_failure_card(tmp_path) -> None:

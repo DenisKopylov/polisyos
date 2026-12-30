@@ -2,6 +2,7 @@ import { useMemo, useRef } from "react";
 
 import {
   parseDecisionCardPayload,
+  readPacketReviewSignals,
   type DecisionMetric,
 } from "@/shared/lib/domain/decision";
 import {
@@ -20,7 +21,6 @@ import {
 } from "@/shared/lib/parsing";
 import {
   formatDate,
-  formatDuration,
   formatNumber,
   formatPercent,
   cn,
@@ -40,7 +40,7 @@ import {
 import "@/styles/print.css";
 
 import { DefinitionList } from "./DefinitionList";
-import { FootnoteList, FootnoteReference } from "./Footnote";
+import { FootnoteList } from "./Footnote";
 import { MarginNotes } from "./MarginNotes";
 import { PullQuote } from "./PullQuote";
 import { TableOfContentsGlyphed } from "./TableOfContentsGlyphed";
@@ -230,7 +230,7 @@ function intervalSentence(metric: DecisionMetric): string | undefined {
 function metricSentence(metric: DecisionMetric) {
   const unit = metric.unit ? ` ${metric.unit}` : "";
   const interval = intervalSentence(metric);
-  return `${metric.name} is estimated at ${metric.formatted}${unit}${interval ? ` (${interval})` : ""}`;
+  return `${metric.name} · ${metric.formatted}${unit}${interval ? ` (${interval})` : ""}`;
 }
 
 function buildDocumentSection(
@@ -248,40 +248,28 @@ function buildDocumentSection(
   };
 }
 
-function normalizeStrings(value: unknown, limit = 4) {
-  return asArray(value)
+function normalizeStrings(value: unknown, limit?: number) {
+  const strings = asArray(value)
     .map((item) => asString(item))
-    .filter((item): item is string => Boolean(item))
-    .slice(0, limit);
+    .filter((item): item is string => Boolean(item));
+  return limit === undefined ? strings : strings.slice(0, limit);
 }
 
-function normalizeDescriptions(
+function readDegradedPaths(
   value: unknown,
-  limit = 4,
+  unavailable: string,
 ): ReadingViewFootnote[] {
-  return asArray(value)
-    .map((item, index) => {
-      const record = asRecord(item);
-      if (record) {
-        const message =
-          asString(record.description) ??
-          asString(record.message) ??
-          asString(record.reason);
-        if (!message) {
-          return null;
-        }
-        return {
-          body: message,
-          id: `issue-${index + 1}`,
-        } satisfies ReadingViewFootnote;
-      }
-      const body = asString(item);
-      return body
-        ? ({ body, id: `issue-${index + 1}` } satisfies ReadingViewFootnote)
-        : null;
-    })
-    .filter((item): item is ReadingViewFootnote => item !== null)
-    .slice(0, limit);
+  if (value == null) return [];
+  return (Array.isArray(value) ? value : [null]).map((item, index) => {
+    const record = asRecord(item);
+    const body =
+      readText(record?.description) ??
+      readText(record?.message) ??
+      readText(record?.reason) ??
+      readText(item) ??
+      unavailable;
+    return { body, id: `issue-${index + 1}` };
+  });
 }
 
 function readText(value: unknown): string | null {
@@ -347,7 +335,7 @@ function readMissingReplayFields(value: unknown): string[] | null {
 function toReadingParagraph(
   id: string,
   content: string,
-  author: ReadingViewParagraph["author"] = "human",
+  author: ReadingViewParagraph["author"] = null,
 ): ReadingViewParagraph {
   return {
     author,
@@ -497,9 +485,20 @@ export function buildDecisionPacketDocument(
   const distributional = packet.distributional;
   const verifiedFindings = normalizeStrings(record.verified_findings);
   const hypotheses = normalizeStrings(record.hypotheses);
-  const missingEvidence = normalizeStrings(policyAnswer?.missing_evidence);
+  const unreadable = packetMessage(
+    i18n,
+    "pages.artifacts.monograph.invalidLimitation",
+    "A limitation in this packet could not be read.",
+  );
+  const rawMissingEvidence = policyAnswer?.missing_evidence;
+  const missingEvidence =
+    rawMissingEvidence == null
+      ? []
+      : Array.isArray(rawMissingEvidence)
+        ? rawMissingEvidence.map((entry) => readText(entry) ?? unreadable)
+        : [unreadable];
   const notes = normalizeStrings(record.notes);
-  const degradedPaths = normalizeDescriptions(record.degraded_paths, 6);
+  const degradedPaths = readDegradedPaths(record.degraded_paths, unreadable);
   const sourceReportLoadFailed = asArray(record.degraded_paths).some(
     (entry) => {
       const path = asRecord(entry);
@@ -524,34 +523,84 @@ export function buildDecisionPacketDocument(
     : undefined;
 
   const executiveSummary =
-    asString(policyAnswer?.executive_summary) ?? packet.policySummary;
-  const reviewSignals = [
-    asBoolean(policyAnswer?.needs_expert_review),
-    asBoolean(legalVerification?.needs_expert_review),
-  ];
-  const reviewRequired = reviewSignals.includes(true);
-  const reviewNotEstablished = reviewSignals.every((signal) => signal === null);
-  const reviewSignalAvailable = reviewSignals.some((signal) => signal !== null);
-  const reviewMessage = reviewRequired
-    ? packetMessage(
-        i18n,
-        "pages.artifacts.monograph.reviewRequired",
-        "The packet records a requirement for expert review. Complete that review before relying on this recommendation.",
-      )
-    : reviewNotEstablished
+    asString(policyAnswer?.executive_summary) ??
+    (packet.policySummary === "N/A" ? undefined : packet.policySummary);
+  const { expert, human } = readPacketReviewSignals(record);
+  const reviewSignalAvailable = expert !== null || human !== null;
+  const reviewMessage =
+    expert === true
       ? packetMessage(
           i18n,
-          "pages.artifacts.monograph.reviewNotEstablished",
-          "This preview does not establish whether expert review is required.",
+          "pages.artifacts.monograph.reviewRequired",
+          "The packet records a requirement for expert review. Complete that review before relying on this recommendation.",
         )
-      : packetMessage(
-          i18n,
-          "pages.artifacts.monograph.reviewNotRecorded",
-          "The available packet fields do not indicate that expert review is required.",
-        );
+      : human === true && expert === false
+        ? packetMessage(
+            i18n,
+            "pages.artifacts.monograph.humanReviewOnly",
+            "The packet requires human review and records no separate requirement for expert review.",
+          )
+        : human === true
+          ? packetMessage(
+              i18n,
+              "pages.artifacts.monograph.humanReviewRequired",
+              "The packet requires human review. A separate requirement for expert review is not established.",
+            )
+          : expert === null
+            ? packetMessage(
+                i18n,
+                "pages.artifacts.monograph.reviewNotEstablished",
+                "This preview does not establish whether expert review is required.",
+              )
+            : packetMessage(
+                i18n,
+                "pages.artifacts.monograph.reviewNotRecorded",
+                "The available packet fields do not indicate that expert review is required.",
+              );
 
+  const narrative = normalizeParagraphs(
+    record.narrative_blocks ?? record.blocks,
+    [],
+    "policy_answer",
+  );
+  const unknown = packetMessage(i18n, "common.unknown", "Unknown");
+  const decisionLabel = packetMessage(
+    i18n,
+    "pages.artifacts.monograph.decisionLabel",
+    "Recorded governance verdict",
+  );
+  const confidenceLabel = packetMessage(
+    i18n,
+    "pages.artifacts.monograph.confidenceLabel",
+    "Owner confidence",
+  );
+  const policyAnswerParagraphs = [
+    toReadingParagraph(
+      "policy_answer-disposition",
+      `${decisionLabel} · ${packet.verdict || unknown}. ${confidenceLabel} · ${packet.confidence ?? unknown}.`,
+      null,
+    ),
+    toReadingParagraph("policy_answer-review", reviewMessage, null),
+    ...(packet.diagnosticsBadges.length
+      ? [
+          toReadingParagraph(
+            "policy_answer-diagnostics",
+            packetMessage(
+              i18n,
+              "pages.artifacts.monograph.diagnosticScope",
+              "Diagnostics describe processing. A recorded check does not establish legal authority or approval.",
+            ),
+            null,
+          ),
+        ]
+      : []),
+    ...narrative,
+  ];
   if (
     executiveSummary ||
+    packet.verdict ||
+    narrative.length > 0 ||
+    packet.diagnosticsBadges.length > 0 ||
     verifiedFindings.length > 0 ||
     missingEvidence.length > 0 ||
     hypotheses.length > 0 ||
@@ -561,47 +610,39 @@ export function buildDecisionPacketDocument(
       buildDocumentSection(outline, {
         fallbackTitle: "Recommendation",
         fallbackType: "policy",
-        footnotes: missingEvidence.map((body, index) => ({
-          body,
-          id: `policy-answer-missing-${index + 1}`,
-        })),
         highlights: causalLimits,
         highlightsTitle: causalLimits ? "Causal limitations" : undefined,
         id: "policy_answer",
         lede: executiveSummary ?? undefined,
-        marginNotes: [
+        supportingLists: [
           {
-            anchorId: "policy_answer-lede",
-            body: [
-              `Run ${packet.runId}`,
-              packet.generatedAt ? formatDate(packet.generatedAt) : null,
-              formatDuration(packet.totalDurationMs),
-            ]
-              .filter(Boolean)
-              .join(" · "),
-            id: "policy-answer-packet",
-            label: "Packet",
+            title: packetMessage(
+              i18n,
+              "pages.artifacts.monograph.diagnostics",
+              "Packet diagnostics",
+            ),
+            items: packet.diagnosticsBadges.map((badge) => badge.label),
           },
           {
-            anchorId: "policy_answer-p1",
-            body: `${packet.confidence ?? "Unknown"} owner confidence; blocker and warning counts remain owner-recorded fields.`,
-            id: "policy-answer-confidence",
-            label: "Confidence",
+            title: packetMessage(
+              i18n,
+              "pages.artifacts.monograph.missingEvidence",
+              "Missing evidence for this decision",
+            ),
+            items: missingEvidence,
+          },
+          {
+            title: packetMessage(
+              i18n,
+              "pages.artifacts.monograph.hypotheses",
+              "Hypotheses to check",
+            ),
+            items: hypotheses,
           },
         ],
-        paragraphs: normalizeParagraphs(
-          record.narrative_blocks ?? record.blocks,
-          [
-            `The packet carries owner decision grade ${packet.verdict || "Unknown"} across ${pluralize(packet.interventionCount, "intervention")} and owner confidence ${packet.confidence ?? "Unknown"}.`,
-            reviewMessage,
-            hypotheses.length > 0
-              ? `Open hypotheses remain active: ${joinClauses(hypotheses)}.`
-              : "No additional policy hypotheses are attached to the decision packet.",
-          ],
-          "policy_answer",
-        ),
+        paragraphs: policyAnswerParagraphs,
         provenanceItems: buildSectionProvenance("policy", packet),
-        pullQuote: verifiedFindings[0] ?? executiveSummary ?? undefined,
+        pullQuote: verifiedFindings[0],
       }),
     );
   }
@@ -698,15 +739,18 @@ export function buildDecisionPacketDocument(
     causalReport ||
     asRecord(record.uncertainty)
   ) {
-    const metricWarnings = packet.keyMetrics.flatMap(
-      (metric) => metric.assumptionWarnings ?? [],
-    );
-    const comparisonWarnings = packet.metricComparisons.flatMap(
-      (comparison) => comparison.assumptionWarnings,
-    );
-    const evidenceFootnotes = joinClauses(
-      [...metricWarnings, ...comparisonWarnings].slice(0, 3),
-    );
+    const evidenceFootnotes = [
+      ...packet.keyMetrics.flatMap((metric) =>
+        (metric.assumptionWarnings ?? []).map(
+          (note) => `${metric.name} · ${note}`,
+        ),
+      ),
+      ...packet.metricComparisons.flatMap((comparison) =>
+        comparison.assumptionWarnings.map(
+          (note) => `${comparison.metricId} · ${note}`,
+        ),
+      ),
+    ].map((body, index) => ({ body, id: `assumption-${index + 1}` }));
     const reportedIntervals = packet.reportedIntervals ?? [];
     const intervalHighlights = reportedIntervals.map(
       ({ metricId, interval }) =>
@@ -744,9 +788,12 @@ export function buildDecisionPacketDocument(
           intervalSourceDefinitions.length > 0
             ? intervalSourceDefinitions
             : undefined,
-        footnotes: evidenceFootnotes
-          ? [{ body: evidenceFootnotes, id: "evidence-assumptions" }]
-          : undefined,
+        footnotes: evidenceFootnotes,
+        footnotesTitle: packetMessage(
+          i18n,
+          "pages.artifacts.monograph.assumptions",
+          "Assumptions to check by metric",
+        ),
         highlights:
           causalReport || intervalHighlights.length > 0
             ? [
@@ -773,6 +820,16 @@ export function buildDecisionPacketDocument(
             ? "Reported intervals"
             : undefined,
         id: "evidence",
+        supportingLists: [
+          {
+            title: packetMessage(
+              i18n,
+              "pages.artifacts.monograph.otherMetrics",
+              "Additional selected metrics",
+            ),
+            items: packet.keyMetrics.slice(1).map(metricSentence),
+          },
+        ],
         lede: packet.keyMetrics[0]
           ? `${metricSentence(packet.keyMetrics[0])}.`
           : undefined,
@@ -785,28 +842,10 @@ export function buildDecisionPacketDocument(
                 label: "Interval",
               }
             : null,
-          {
-            anchorId: "evidence-p2",
-            body:
-              packet.metricComparisons.length > 0
-                ? `${pluralize(packet.metricComparisons.length, "comparison")} in the validation family.`
-                : "No metric-validation comparisons are attached to this packet.",
-            id: "evidence-validation",
-            label: "Validation",
-          },
         ].filter(isDefined),
         paragraphs: normalizeParagraphs(
           record.evidence_summary_blocks,
           [
-            packet.keyMetrics.length > 1
-              ? `${joinClauses(
-                  packet.keyMetrics
-                    .slice(1, 3)
-                    .map((metric) => metricSentence(metric)),
-                )}.`
-              : packet.keyMetrics.length === 1
-                ? "Only one primary metric is currently surfaced above the fold."
-                : "No primary metric is currently surfaced above the fold.",
             packet.metricComparisons.length > 0
               ? `The packet carries ${pluralize(packet.metricComparisons.length, "metric comparison")} under ${
                   packet.metricValidationFamilyAdjustment?.method
@@ -823,19 +862,11 @@ export function buildDecisionPacketDocument(
           "evidence",
         ),
         provenanceItems: buildSectionProvenance("evidence", packet),
-        pullQuote: packet.keyMetrics[0]
-          ? metricSentence(packet.keyMetrics[0])
-          : undefined,
       }),
     );
   }
 
   if (distributional) {
-    const firstBreakdown = distributional.breakdowns[0];
-    const exposedRows = firstBreakdown?.rows.slice(0, 4) ?? [];
-    const [largestNegativeDelta] = exposedRows
-      .filter((row) => row.primaryDelta < 0)
-      .sort((left, right) => left.primaryDelta - right.primaryDelta);
     const {
       winnersCount,
       losersCount,
@@ -878,6 +909,38 @@ export function buildDecisionPacketDocument(
       i18n?.t("pages.artifacts.readingView.cohortCounts", counts) ??
       `Modeled cohort counts. Winner count ${counts.winners}. Loser count ${counts.losers}.`;
 
+    const cohortLists = distributional.breakdowns.map((breakdown) => ({
+      title: [breakdown.dimensionLabel, breakdown.primaryMetric]
+        .filter(Boolean)
+        .join(" · "),
+      items: breakdown.rows.map((row) => {
+        const rowShare = modeledShare(row.populationShare);
+        const rowHasBasis =
+          row.memberCount !== undefined && row.denominator !== undefined;
+        const shareKey = rowHasBasis
+          ? "pages.artifacts.readingView.cohortShareBasis"
+          : "pages.artifacts.readingView.cohortShareBasisUnknown";
+        const shareCopy =
+          i18n?.t(shareKey, {
+            cohort: row.cohortLabel,
+            members: rowHasBasis
+              ? cohortCount(row.memberCount ?? null)
+              : unavailable,
+            denominator: row.denominator
+              ? cohortCount(row.denominator.count)
+              : unavailable,
+            share: rowShare,
+          }) ??
+          (rowHasBasis
+            ? `${row.cohortLabel}: ${cohortCount(row.memberCount ?? null)}/${cohortCount(row.denominator?.count ?? null)} selected modeled rows (${rowShare}).`
+            : `${row.cohortLabel}: modeled share ${rowShare}; selected-row denominator unavailable.`);
+        return `${row.cohortLabel} — ${formatNumber(row.primaryDelta, {
+          maximumSignificantDigits: 5,
+          signDisplay: "always",
+        })}${breakdown.primaryMetricUnit ? ` ${breakdown.primaryMetricUnit}` : ""} · ${shareCopy}`;
+      }),
+    }));
+
     documentSections.push(
       buildDocumentSection(outline, {
         definitions: [
@@ -912,35 +975,9 @@ export function buildDecisionPacketDocument(
         ],
         fallbackTitle: "Distributional effects",
         fallbackType: "evidence",
-        highlights: exposedRows.map((row) => {
-          const rowShare = modeledShare(row.populationShare);
-          const rowHasBasis =
-            row.memberCount !== undefined && row.denominator !== undefined;
-          const shareKey = rowHasBasis
-            ? "pages.artifacts.readingView.cohortShareBasis"
-            : "pages.artifacts.readingView.cohortShareBasisUnknown";
-          const shareCopy =
-            i18n?.t(shareKey, {
-              cohort: row.cohortLabel,
-              members: rowHasBasis
-                ? cohortCount(row.memberCount ?? null)
-                : unavailable,
-              denominator: row.denominator
-                ? cohortCount(row.denominator.count)
-                : unavailable,
-              share: rowShare,
-            }) ??
-            (rowHasBasis
-              ? `${row.cohortLabel}: ${cohortCount(row.memberCount ?? null)}/${cohortCount(row.denominator?.count ?? null)} selected modeled rows (${rowShare}).`
-              : `${row.cohortLabel}: modeled share ${rowShare}; selected-row denominator unavailable.`);
-          return `${row.cohortLabel} — ${formatNumber(row.primaryDelta, {
-            maximumFractionDigits: 2,
-            signDisplay: "always",
-          })}${firstBreakdown?.primaryMetricUnit ? ` ${firstBreakdown.primaryMetricUnit}` : ""} · ${shareCopy}`;
-        }),
-        highlightsTitle: firstBreakdown
-          ? `${firstBreakdown.dimensionLabel} cohorts`
-          : undefined,
+        highlights: cohortLists[0]?.items,
+        highlightsTitle: cohortLists[0]?.title,
+        supportingLists: cohortLists.slice(1),
         id: "distributional",
         lede: populationShares,
         marginNotes: [
@@ -953,20 +990,6 @@ export function buildDecisionPacketDocument(
             id: "distributional-vulnerable",
             label: "Vulnerability",
           },
-          largestNegativeDelta
-            ? {
-                anchorId: "distributional-p1",
-                body: `${largestNegativeDelta.cohortLabel} has the largest negative delta in the preview at ${formatNumber(
-                  largestNegativeDelta.primaryDelta,
-                  {
-                    maximumFractionDigits: 2,
-                    signDisplay: "always",
-                  },
-                )}.`,
-                id: "distributional-hardest-hit",
-                label: "Reported delta",
-              }
-            : null,
         ].filter(isDefined),
         paragraphs: normalizeParagraphs(
           undefined,
@@ -1078,6 +1101,11 @@ export function buildDecisionPacketDocument(
       buildDocumentSection(outline, {
         fallbackTitle: "Governance and legal basis",
         fallbackType: "governance",
+        footnotesTitle: packetMessage(
+          i18n,
+          "pages.artifacts.monograph.unresolvedGaps",
+          "Unresolved gaps in source coverage",
+        ),
         footnotes: unresolvedGaps ?? undefined,
         highlights: verifiedFindings,
         highlightsTitle:
@@ -1166,6 +1194,11 @@ export function buildDecisionPacketDocument(
       ],
       fallbackTitle: "Replay and runtime contracts",
       fallbackType: "reproducibility",
+      footnotesTitle: packetMessage(
+        i18n,
+        "pages.artifacts.monograph.missingReplay",
+        "Missing references for replay",
+      ),
       footnotes: missingRefs?.map((body, index) => ({
         body,
         id: `replay-missing-${index + 1}`,
@@ -1188,12 +1221,36 @@ export function buildDecisionPacketDocument(
   );
 
   if (analysisLimits || degradedPaths.length > 0 || notes.length > 0) {
-    const labels = normalizeStrings(analysisLimits?.labels, 6);
+    const labels = normalizeStrings(analysisLimits?.labels);
+    const degraded = asBoolean(analysisLimits?.decision_packet_degraded);
+    const status =
+      degraded === null
+        ? packetMessage(
+            i18n,
+            "pages.artifacts.monograph.degradedUnknown",
+            "The packet’s overall degradation status is unknown.",
+          )
+        : degraded
+          ? packetMessage(
+              i18n,
+              "pages.artifacts.monograph.degradedTrue",
+              "The packet reports degraded processing. Treat the findings as conditional.",
+            )
+          : packetMessage(
+              i18n,
+              "pages.artifacts.monograph.degradedFalse",
+              "The packet reports no overall degradation. Check individual limitations separately.",
+            );
 
     documentSections.push(
       buildDocumentSection(outline, {
         fallbackTitle: "Limits and degraded paths",
         fallbackType: "problem",
+        footnotesTitle: packetMessage(
+          i18n,
+          "pages.artifacts.monograph.degradedPaths",
+          "Reported limitations in processing",
+        ),
         footnotes: degradedPaths,
         highlights: notes,
         highlightsTitle: notes.length > 0 ? "Packet notes" : undefined,
@@ -1202,32 +1259,9 @@ export function buildDecisionPacketDocument(
           labels.length > 0
             ? `Current analysis limits include ${joinClauses(labels.map((label) => formatEnum(label)))}.`
             : "The packet does not enumerate named analysis-limit labels in the current preview.",
-        marginNotes: [
-          {
-            anchorId: "analysis_limits-lede",
-            body:
-              degradedPaths.length > 0
-                ? `${pluralize(degradedPaths.length, "degraded path")} are still recorded.`
-                : "No degraded paths are listed in the current preview.",
-            id: "analysis-limits-degraded",
-            label: "Degraded",
-          },
+        paragraphs: [
+          toReadingParagraph("analysis_limits-status", status, null),
         ],
-        paragraphs: normalizeParagraphs(
-          undefined,
-          [
-            asBoolean(analysisLimits?.decision_packet_degraded) === true
-              ? "The packet explicitly marks itself as degraded, so all downstream reading should be framed as conditional rather than final."
-              : "No global degraded flag is attached to the packet-level analysis limits.",
-            degradedPaths.length > 0
-              ? "Degraded paths remain concentrated in supporting sections rather than in the UI shell, which is exactly why they should stay visible in the prose surface."
-              : "The packet preview exposes no degraded-path envelopes, although reviewers should still scan the supporting artifacts when decisions are consequential.",
-            notes.length > 0
-              ? "Editorial notes remain attached to the packet and should be preserved in any exported or printed rendering."
-              : "No free-form packet notes are attached to the current preview.",
-          ],
-          "analysis_limits",
-        ),
         provenanceItems: buildSectionProvenance("problem", packet),
       }),
     );
@@ -1279,7 +1313,8 @@ export function buildDecisionPacketDocument(
     ]
       .filter(Boolean)
       .join(" · "),
-    summary: executiveSummary ?? packet.policySummary,
+    summary:
+      executiveSummary === packet.policySummary ? executiveSummary : undefined,
     title:
       executiveSummary && executiveSummary !== packet.policySummary
         ? executiveSummary
@@ -1295,26 +1330,21 @@ function SectionBody({
   section: ReadingViewSection;
 }) {
   const { t } = useOptionalI18n();
-  const footnotes = section.footnotes ?? [];
-  let footnoteCursor = 0;
-  const ledeAuthor = section.paragraphs[0]?.author ?? "human";
+  const lists = [
+    { title: section.highlightsTitle, items: section.highlights ?? [] },
+    ...(section.supportingLists ?? []),
+  ];
 
   return (
     <div className="reading-section-body">
       {section.lede ? (
         <AuthoredText
           as="p"
-          author={ledeAuthor}
+          author={null}
           className="text-[1.18rem] leading-[1.75] text-[color:color-mix(in_srgb,var(--ink)_92%,transparent)]"
         >
           <span data-margin-anchor={`${section.id}-lede`} />
-          {section.lede}{" "}
-          {footnotes[footnoteCursor] ? (
-            <FootnoteReference
-              noteId={footnotes[footnoteCursor++].id}
-              label={String(footnoteCursor)}
-            />
-          ) : null}
+          {section.lede}
         </AuthoredText>
       ) : null}
 
@@ -1328,25 +1358,6 @@ function SectionBody({
 
       {section.definitions?.length ? (
         <DefinitionList items={section.definitions} />
-      ) : null}
-
-      {section.highlights?.length ? (
-        <div>
-          {section.highlightsTitle ? (
-            <p
-              className="text-muted mb-3 text-[0.72rem] font-semibold tracking-[0.18em] uppercase"
-              data-authored-exempt="true"
-              data-authored-exempt-reason="Reading-view highlight title is structural chrome, not authored prose."
-            >
-              {section.highlightsTitle}
-            </p>
-          ) : null}
-          <ul className="reading-inline-list">
-            {section.highlights.map((item) => (
-              <li key={item}>{item}</li>
-            ))}
-          </ul>
-        </div>
       ) : null}
 
       {section.paragraphs.map((paragraph, index) => (
@@ -1365,15 +1376,26 @@ function SectionBody({
             <span lang={paragraph.citationLanguage}>{paragraph.content}</span>
           ) : (
             paragraph.content
-          )}{" "}
-          {footnotes[footnoteCursor] ? (
-            <FootnoteReference
-              noteId={footnotes[footnoteCursor++].id}
-              label={String(footnoteCursor)}
-            />
-          ) : null}
+          )}
         </AuthoredText>
       ))}
+
+      {lists.map(({ title, items }, groupIndex) =>
+        items.length ? (
+          <div key={groupIndex}>
+            {title ? (
+              <h4 className="text-muted mb-3 text-[0.72rem] font-semibold tracking-[0.18em] uppercase">
+                {title}
+              </h4>
+            ) : null}
+            <ul className="reading-inline-list" aria-label={title}>
+              {items.map((item, index) => (
+                <li key={index}>{item}</li>
+              ))}
+            </ul>
+          </div>
+        ) : null,
+      )}
 
       {section.provenanceItems?.length ? (
         <ProvenanceStrip
@@ -1389,7 +1411,17 @@ function SectionBody({
       ) : null}
 
       {section.footnotes?.length ? (
-        <FootnoteList notes={section.footnotes} />
+        <div>
+          {section.footnotesTitle ? (
+            <h4 className="text-muted mt-6 text-sm font-semibold">
+              {section.footnotesTitle}
+            </h4>
+          ) : null}
+          <FootnoteList
+            notes={section.footnotes}
+            aria-label={section.footnotesTitle}
+          />
+        </div>
       ) : null}
     </div>
   );
@@ -1456,7 +1488,7 @@ export function MonographLayout({ document, className }: MonographLayoutProps) {
               {document.summary ? (
                 <AuthoredText
                   as="p"
-                  author="human"
+                  author={null}
                   className="text-xl leading-[1.7] text-[color:color-mix(in_srgb,var(--ink)_94%,transparent)]"
                 >
                   {document.summary}
@@ -1469,6 +1501,7 @@ export function MonographLayout({ document, className }: MonographLayoutProps) {
                 <section
                   key={section.id}
                   id={section.id}
+                  aria-labelledby={`reading-title-${section.id}`}
                   className="monograph-section scroll-mt-24"
                   data-reading-section-id={section.id}
                 >
@@ -1481,7 +1514,7 @@ export function MonographLayout({ document, className }: MonographLayoutProps) {
                       <JanusGlyph decorative size={16} variant="line" />
                       {sectionLabelForType(section.sectionType)}
                     </p>
-                    <h2>{section.title}</h2>
+                    <h2 id={`reading-title-${section.id}`}>{section.title}</h2>
                   </header>
                   <SectionBody inlineMarginNotes={isInline} section={section} />
                 </section>

@@ -144,13 +144,16 @@ class StatusRetirementInventoryTests(unittest.TestCase):
             "semantic_retirement_debt": 0,
         }
 
-    def test_question_progress_and_paper_fixture_have_distinct_non_authority_owners(self) -> None:
+    def test_live_status_definitions_keep_distinct_non_authority_owners(self) -> None:
         """Bind each new status to its real owner and catch an omitted live definition."""
         inventory, _ = _artifacts()
         scan = checker._scan()
+        assert checker._validate_live_scan(inventory, scan) == []
         for symbol, classification, kind in (
             ("FramingState", "interaction_transport_status", "local_declaration"),
             ("runPaperBasisBindingFixture", "test_fixture_status", "test_fixture"),
+            ("PreviewRequestState", "interaction_transport_status", "local_declaration"),
+            ("RunReportSnapshot", "status_projection", "presentation_projection"),
         ):
             reduced = copy.deepcopy(inventory)
             rows = reduced["live_status_definitions"]
@@ -160,9 +163,24 @@ class StatusRetirementInventoryTests(unittest.TestCase):
             assert actual["does_not_change_ds1_denominator"] is True
             assert actual["source_span"]["field_name"] == "status"
             rows.remove(actual)
-            assert "live_status_observation_unregistered:status" in (
-                checker._validate_live_observations(reduced, scan)
-            )
+            errors = checker._validate_live_scan(reduced, scan)
+            assert "live_status_observation_unregistered:status" in errors
+            if symbol == "RunReportSnapshot":
+                assert "semantic_candidate_members_unresolved:status" in errors
+
+        reduced = copy.deepcopy(inventory)
+        (authz,) = [
+            row for row in reduced["entries"] if row["unit_id"] == "status-inline-authz-provider"
+        ]
+        (preview_consumer,) = [
+            row
+            for row in authz["consumers"]
+            if Path(row["path"]).name == "DataIntelligencePanel.tsx"
+        ]
+        authz["consumers"].remove(preview_consumer)
+        assert checker._validate_live_scan(reduced, scan) == [
+            "status_consumers_drift:status-inline-authz-provider"
+        ]
 
     def test_authoritative_json_loader_rejects_duplicate_keys(self) -> None:
         """Duplicate governed keys cannot collapse to Python's final value."""

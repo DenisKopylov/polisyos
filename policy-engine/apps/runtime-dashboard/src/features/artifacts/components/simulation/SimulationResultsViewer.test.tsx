@@ -103,6 +103,13 @@ describe("SimulationResultsViewer", () => {
     );
     expect(within(chart).getByText("0,001")).toBeVisible();
     expect(within(chart).getByText("0,004")).toBeVisible();
+    const patternRect = within(chart).getByText("", {
+      selector: 'rect[fill^="url(#"]',
+    });
+    expect(patternRect).toHaveAttribute(
+      "fill",
+      expect.stringMatching(/-unknown\)$/u),
+    );
     expect(within(chart).queryByText("0,00")).not.toBeInTheDocument();
     expect(screen.queryByText(/95\s*%/u)).not.toBeInTheDocument();
   });

@@ -6,9 +6,8 @@ Implements two key results:
    adjustment set that minimises asymptotic variance among all valid backdoor
    adjustment sets.
 
-2. **Minimum-cost identification (Bareinboim, Brito & Pearl 2012)**: greedy
-   algorithm for finding the cheapest set of experimental interventions that
-   renders the target causal query identifiable.
+2. **Experiment planning** checks observational identification before
+   proposing a directly randomized treatment within the supported designs.
 
 Additional utilities:
 - ``optimal_instrument_selection``: select IVs with maximum first-stage strength
@@ -27,8 +26,8 @@ Bareinboim, E., Brito, C. & Pearl, J. (2012). Local characterizations of
 
 from __future__ import annotations
 
-import itertools
 import logging
+import math
 from collections.abc import Mapping, Sequence
 from typing import Any, ClassVar
 
@@ -323,32 +322,18 @@ def propose_identification_experiment(
     outcome: str,
     available_interventions: dict[str, float],
 ) -> ExperimentPlan:
-    """Find the cheapest set of interventions to identify P(Y|do(X)).
+    """Propose an experiment only for a supported identification argument.
 
-    Algorithm (greedy, based on Bareinboim, Brito & Pearl 2012):
+    Args:
+        graph: Graph shared by the proposed trial and target population.
+        treatment: Requested intervention variable.
+        outcome: Response to measure.
+        available_interventions: Offered variables and their nonnegative costs.
 
-    1. Check observational identifiability via ``id_algorithm``.
-       If identified, return immediately (cost = 0).
-    2. Greedily try each single intervention by increasing cost.
-       Run ``z_id_algorithm`` with that Z; return on first success.
-    3. If no singleton works, try all pairs (again cheapest-first).
-    4. Fall back to the full intervention set if no subset works.
-
-    Parameters
-    ----------
-    graph:
-        Causal DAG.
-    treatment:
-        Treatment variable X.
-    outcome:
-        Outcome variable Y.
-    available_interventions:
-        Mapping variable_name → cost of intervening on that variable.
-
-    Returns
-    -------
-    ExperimentPlan
-        Recommended intervention set and total cost estimate.
+    Returns:
+        A proposal, a zero-stage observational result, or an unresolved
+        query with no spending recommendation. The experimental proof covers
+        the exact treatment regime. Global cost optimality is unverified.
     """
     from polisyos.foundry.methods.catalog.causal.id_engine import (
         IdentificationStatus,
@@ -358,92 +343,48 @@ def propose_identification_experiment(
 
     tx = frozenset({treatment})
     oy = frozenset({outcome})
-
-    # Step 1: check observational identifiability
+    query = f"P({outcome}|do({treatment}))"
     base = id_algorithm(treatment=tx, outcome=oy, graph=graph)
     if base.status == IdentificationStatus.IDENTIFIED:
         return ExperimentPlan(
-            query=f"P({outcome}|do({treatment}))",
-            recommended_interventions=(),
+            query=query,
             cost_estimate=0.0,
             already_identified_observationally=True,
-            rationale="Query is identifiable from observational data alone; no experiment needed.",
+            rationale="The graph permits identification from observations alone.",
             n_stages=0,
         )
 
-    if not available_interventions:
-        return ExperimentPlan(
-            query=f"P({outcome}|do({treatment}))",
-            recommended_interventions=(),
-            cost_estimate=None,
-            already_identified_observationally=False,
-            rationale="No experimental interventions available; query may not be identifiable.",
-        )
-
-    sorted_by_cost = sorted(available_interventions.items(), key=lambda x: x[1])
-
-    # Step 2: single intervention
-    for var, cost in sorted_by_cost:
-        result = z_id_algorithm(
+    if treatment in available_interventions:
+        cost = available_interventions[treatment]
+        if isinstance(cost, bool) or not math.isfinite(cost) or cost < 0:
+            raise ValueError("A proposed intervention needs a finite nonnegative cost")
+        # This local symbol represents a requested future law. No proof or
+        # dataset reference from this hypothetical run leaves the planner.
+        trial = z_id_algorithm(
             treatment=tx,
             outcome=oy,
-            z_interventions=frozenset({var}),
+            z_interventions=tx,
             graph=graph,
+            experimental_dataset_ref="hypothetical:proposed-direct-trial",
         )
-        if result.status == IdentificationStatus.IDENTIFIED:
-            _logger.debug(
-                "propose_identification_experiment: single intervention %r (cost=%.2f) sufficient.",
-                var,
-                cost,
-            )
+        if trial.status == IdentificationStatus.IDENTIFIED and trial.estimand_ast is not None:
             return ExperimentPlan(
-                query=f"P({outcome}|do({treatment}))",
-                recommended_interventions=(var,),
+                query=query,
+                recommended_interventions=(treatment,),
                 cost_estimate=cost,
-                already_identified_observationally=False,
                 rationale=(
-                    f"Single intervention on {var!r} (cost={cost}) is sufficient "
-                    "to identify the target query via Z-transport."
+                    f"The proposed direct trial on {treatment!r} must measure {outcome!r} "
+                    "in the target population with support for the requested arms. "
+                    "Data availability and global cost optimality remain unverified."
                 ),
             )
 
-    # Step 3: pairs
-    all_vars_sorted = [v for v, _ in sorted_by_cost]
-    for pair in itertools.combinations(all_vars_sorted, 2):
-        pair_cost = sum(available_interventions[v] for v in pair)
-        result = z_id_algorithm(
-            treatment=tx,
-            outcome=oy,
-            z_interventions=frozenset(pair),
-            graph=graph,
-        )
-        if result.status == IdentificationStatus.IDENTIFIED:
-            _logger.debug(
-                "propose_identification_experiment: pair %r (cost=%.2f) sufficient.",
-                pair,
-                pair_cost,
-            )
-            return ExperimentPlan(
-                query=f"P({outcome}|do({treatment}))",
-                recommended_interventions=tuple(pair),
-                cost_estimate=pair_cost,
-                already_identified_observationally=False,
-                rationale=(
-                    f"Pair of interventions {pair} (total cost={pair_cost}) "
-                    "sufficient to identify the target query."
-                ),
-            )
-
-    # Fallback: recommend all interventions
-    total_cost = sum(available_interventions.values())
     return ExperimentPlan(
-        query=f"P({outcome}|do({treatment}))",
-        recommended_interventions=tuple(all_vars_sorted),
-        cost_estimate=total_cost,
-        already_identified_observationally=False,
+        query=query,
+        n_stages=0,
         rationale=(
-            "No single intervention or pair was sufficient; "
-            "all available interventions are recommended as a conservative plan."
+            "Identification remains unresolved under the supported designs. "
+            "Further evidence is needed before recommending an experiment."
         ),
     )
 
@@ -722,8 +663,7 @@ class CausalExperimentDesigner:
         Requires: ``graph``, ``treatment``, ``outcome``.
 
     ``"minimum_cost"``
-        Greedy minimum-cost intervention plan to achieve identifiability
-        (Bareinboim, Brito & Pearl 2012).
+        Costed proposal for supported identification designs.
         Requires: ``graph``, ``treatment``, ``outcome``,
         ``available_interventions`` (dict var → cost).
 
@@ -787,7 +727,7 @@ class CausalExperimentDesigner:
         description=(
             "Optimal experimental design for causal inference. "
             "Computes O-set (Henckel et al. 2022), optimal IVs, "
-            "minimum-cost identification plan, adaptive experiment stages, "
+            "costed identification proposal, adaptive experiment stages, "
             "adaptive Bayesian Thompson sampling, and D-optimal covariate selection."
         ),
         tags=frozenset(
@@ -830,7 +770,7 @@ class CausalExperimentDesigner:
         ),
         output_interpretation=(
             "optimal_adjustment: o_set is the theoretically optimal conditioning set. "
-            "minimum_cost: recommended_interventions is the cheapest set to run. "
+            "minimum_cost: bounded design proposal, with no global optimality claim. "
             "adaptive: list of stage plans with per-stage budget allocation."
         ),
     )

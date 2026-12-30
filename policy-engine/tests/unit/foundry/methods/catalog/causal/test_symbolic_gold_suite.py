@@ -16,6 +16,7 @@ from polisyos.foundry.methods.catalog.causal.ctf_transport import (
 from polisyos.foundry.methods.catalog.causal.cyclic_id import cyclic_id_algorithm
 from polisyos.foundry.methods.catalog.causal.id_engine import (
     CtfQuery,
+    IdentificationResult,
     IdentificationStatus,
     SourceDomain,
     id_algorithm,
@@ -48,7 +49,6 @@ from polisyos.ir.analytics.causal_graph import (
 from polisyos.ir.analytics.context import ContextProfile, IncomeLevel
 from polisyos.ir.analytics.estimand import (
     CounterfactualNode,
-    CrossWorldNode,
     DistributionDomain,
     DistributionRef,
     EstimandAST,
@@ -356,6 +356,23 @@ ID_STAR_CASES = (
         CounterfactualNode,
     ),
     (
+        "stable_covariate_and_independent_affected_evidence",
+        lambda: id_star_algorithm(
+            CtfQuery(
+                outcome="Y",
+                intervention=(("X", 1.0),),
+                evidence=(("W", 1.0), ("Z", 1.0)),
+            ),
+            _admg(
+                ["W", "X", "Y", "Z"],
+                [_edge("X", "Y"), _edge("X", "W"), _edge("Y", "Z", bidirected=True)],
+            ),
+        ),
+        IdentificationStatus.IDENTIFIED,
+        "P(Y_{X=1} | W=1, Z=1)",
+        CounterfactualNode,
+    ),
+    (
         "ett",
         lambda: id_star_algorithm(
             CtfQuery(
@@ -399,9 +416,9 @@ ID_STAR_CASES = (
             ),
             _admg(["X", "Y"], [_edge("X", "Y")]),
         ),
-        IdentificationStatus.IDENTIFIED,
+        IdentificationStatus.ORACLE_NEEDED,
         "P(Y_{X=0} | X=1, Y=1)",
-        CounterfactualNode,
+        None,
     ),
     (
         "pns",
@@ -414,9 +431,9 @@ ID_STAR_CASES = (
             ),
             _admg(["X", "Y"], [_edge("X", "Y")]),
         ),
-        IdentificationStatus.IDENTIFIED,
+        IdentificationStatus.ORACLE_NEEDED,
         "P(Y_{X=1}, Y_{X=0})",
-        CrossWorldNode,
+        None,
     ),
     (
         "nested",
@@ -450,6 +467,17 @@ def test_symbolic_gold_id_star_cases(
     result = runner()
     assert result.status is expected_status
     assert _canon(result.query_str) == _canon(expected_query)
+    if expected_status is IdentificationStatus.ORACLE_NEEDED:
+        assert result.estimand_ast is None
+        assert result.hedge_certificate is None
+        assert result.required_distributions == []
+        assert result.metadata["limitation"] == "joint_counterfactual_coupling_unverified"
+        assert [step.rule_name for step in result.proof_steps] == [
+            "ID_STAR_STEP1",
+            "ID_STAR_STEP2",
+            "ID_STAR_JOINT_COUPLING_ORACLE_REQUIRED",
+        ]
+        return
     assert result.estimand_ast is not None
     assert isinstance(result.estimand_ast.root, expected_root)
     if _name in {"ett", "bow_arc_same_world_ett"}:
@@ -504,8 +532,10 @@ def test_symbolic_gold_id_star_negative_cases(
         assert result.hedge_certificate is not None
         assert result.hedge_certificate.hedge_root == frozenset({"Y"})
     else:
+        assert result.estimand_ast is None
         assert result.hedge_certificate is None
-        assert any("treatment/outcome overlap" in item for item in result.trace)
+        assert result.metadata["limitation"] == "joint_counterfactual_coupling_unverified"
+        assert result.proof_steps[-1].rule_name == "ID_STAR_JOINT_COUPLING_ORACLE_REQUIRED"
 
 
 IDC_STAR_CASES = (
@@ -539,8 +569,8 @@ IDC_STAR_CASES = (
             ),
             _admg(["X", "Y"], [_edge("X", "Y")]),
         ),
-        IdentificationStatus.IDENTIFIED,
-        "P(Y_{X=0} | Y=1, X)",
+        IdentificationStatus.ORACLE_NEEDED,
+        "P(Y_{X=0} | X=1, Y=1, X)",
     ),
     (
         "idc_star_same_world_bow_arc",
@@ -592,6 +622,9 @@ def test_symbolic_gold_idc_star_cases(
         assert result.estimand_ast is None
         assert result.metadata["limitation"] == "conflicting_event_joint_binding_unavailable"
         assert result.proof_steps[0].rule_name == "IDC_STAR_CONFLICTING_EVENT_ORACLE_REQUIRED"
+    if _name == "idc_star_pn_with_x":
+        assert result.metadata["limitation"] == "joint_counterfactual_coupling_unverified"
+        assert result.proof_steps[-1].rule_name == "ID_STAR_JOINT_COUPLING_ORACLE_REQUIRED"
     if expected_status is IdentificationStatus.IDENTIFIED:
         assert result.estimand_ast is not None
         if _name in {"idc_star_ett_with_z", "idc_star_same_world_bow_arc"}:
@@ -614,16 +647,18 @@ def test_symbolic_gold_idc_star_cases(
 
 Z_ID_CASES = (
     (
-        "direct_z_transport",
+        "mediator_experiment_uses_observational_g_formula",
         lambda: z_id_algorithm(
             treatment=frozenset({"X"}),
             outcome=frozenset({"Y"}),
             z_interventions=frozenset({"Z"}),
             graph=_dag([("X", "Z"), ("Z", "Y")]),
+            dataset_ref="ds:observation",
+            experimental_dataset_ref="ds:proxy-trial",
         ),
         IdentificationStatus.IDENTIFIED,
-        r"\sum_{Z} P(Y \mid do(X), X, Z) \cdot P^*(Z)",
-        ("Z_TRANSPORT",),
+        r"\sum_{Z} P(Z \mid X) \cdot P(Y \mid Z)",
+        ("G_FORMULA",),
     ),
     (
         "z_equals_treatment",
@@ -631,11 +666,48 @@ Z_ID_CASES = (
             treatment=frozenset({"X"}),
             outcome=frozenset({"Y"}),
             z_interventions=frozenset({"X"}),
-            graph=_dag([("X", "Y")]),
+            graph=_admg(["X", "Y"], [_edge("X", "Y"), _edge("X", "Y", bidirected=True)]),
+            dataset_ref="ds:observation",
+            experimental_dataset_ref="ds:trial",
         ),
         IdentificationStatus.IDENTIFIED,
-        r"\sum_{X} P(Y \mid do(X), X, X) \cdot P^*(X)",
-        ("Z_TRANSPORT",),
+        r"P(Y \mid do(X))",
+        ("Z_EXACT_TRIAL",),
+    ),
+    (
+        "z_equals_treatment_with_no_trial_ref_has_no_experimental_law",
+        lambda: z_id_algorithm(
+            treatment=frozenset({"X"}),
+            outcome=frozenset({"Y"}),
+            z_interventions=frozenset({"X"}),
+            graph=_admg(["X", "Y"], [_edge("X", "Y"), _edge("X", "Y", bidirected=True)]),
+            dataset_ref="ds:observation",
+        ),
+        IdentificationStatus.ORACLE_NEEDED,
+        None,
+        ("ORACLE",),
+    ),
+    (
+        "joint_intervention_does_not_supply_treatment_only",
+        lambda: z_id_algorithm(
+            treatment=frozenset({"X"}),
+            outcome=frozenset({"Y"}),
+            z_interventions=frozenset({"X", "M"}),
+            graph=_admg(
+                ["X", "M", "Y"],
+                [
+                    _edge("X", "M"),
+                    _edge("M", "Y"),
+                    _edge("X", "Y"),
+                    _edge("X", "Y", bidirected=True),
+                ],
+            ),
+            dataset_ref="ds:observation",
+            experimental_dataset_ref="ds:joint-trial",
+        ),
+        IdentificationStatus.ORACLE_NEEDED,
+        None,
+        ("ORACLE",),
     ),
     (
         "no_z_falls_back_to_dag_id",
@@ -650,6 +722,8 @@ Z_ID_CASES = (
         ("G_FORMULA",),
     ),
     (
+        # The isolated surrogate leaves the bow unchanged after intervention.
+        # The hedge survives in G_barZ (Bareinboim & Pearl 2012, Theorem 2).
         "bow_arc_with_irrelevant_z_is_not_false_positive",
         lambda: z_id_algorithm(
             treatment=frozenset({"X"}),
@@ -660,9 +734,9 @@ Z_ID_CASES = (
                 [_edge("X", "Y"), _edge("X", "Y", bidirected=True)],
             ),
         ),
-        IdentificationStatus.ORACLE_NEEDED,
+        IdentificationStatus.HEDGE_FOUND,
         None,
-        (),
+        ("ANCESTRAL_COLLAPSE", "HEDGE"),
     ),
 )
 
@@ -681,6 +755,20 @@ def test_symbolic_gold_z_id_cases(
 ) -> None:
     result = runner()
     assert result.status is expected_status
+    if expected_status is IdentificationStatus.HEDGE_FOUND:
+        assert result.estimand_ast is None
+        assert not result.required_distributions
+        certificate = result.hedge_certificate
+        assert certificate is not None
+        assert certificate.treatment == frozenset({"X"})
+        assert certificate.outcome == frozenset({"Y"})
+        assert certificate.hedge_forest == frozenset({"X", "Y"})
+        assert certificate.hedge_root == certificate.c_component_witness == frozenset({"Y"})
+    else:
+        assert result.hedge_certificate is None
+    if expected_status is IdentificationStatus.ORACLE_NEEDED:
+        assert result.estimand_ast is None
+        assert not result.required_distributions
     if expected_formula is not None:
         assert result.estimand_ast is not None
         assert _canon(result.estimand_ast.to_latex()) == _canon(expected_formula)
@@ -694,12 +782,18 @@ MZ_ID_CASES = (
         lambda: mz_id_algorithm(
             treatment=frozenset({"X"}),
             outcome=frozenset({"Y"}),
-            source_domains=[SourceDomain(domain_id="d1", z_interventions=frozenset({"X"}))],
+            source_domains=[
+                SourceDomain(
+                    domain_id="d1",
+                    z_interventions=frozenset({"X"}),
+                    dataset_ref="ds:trial",
+                )
+            ],
             graph=_dag([("X", "Y")]),
         ),
         IdentificationStatus.IDENTIFIED,
-        r"\sum_{X} P(Y \mid do(X), X, X) \cdot P^*(X)",
-        ("Z_TRANSPORT",),
+        r"P(Y \mid do(X))",
+        ("Z_EXACT_TRIAL",),
     ),
     (
         "single_selection_domain",
@@ -917,9 +1011,13 @@ CTF_TRANSPORT_CASES = (
                 ],
             ),
         ),
-        "identified",
-        "P(Y_{X=0} | Y=1)",
-        ("CTF_TRANSPORT_START",),
+        "oracle_needed",
+        "P(Y_{X=0} | X=1, Y=1)",
+        (
+            "CTF_TRANSPORT_START",
+            "CTF_TRANSPORT_AUGMENT",
+            "ID_STAR_JOINT_COUPLING_ORACLE_REQUIRED",
+        ),
     ),
     (
         "ctf_transport_exact_reduction",
@@ -941,7 +1039,12 @@ CTF_TRANSPORT_CASES = (
         ),
         "identified",
         "P(Y_{X=1})",
-        ("CTF_TRANSPORT_START", "CTF_TRANSPORT_AUGMENT", "CTF_R3", "CTF_TRANSPORT_EXACT"),
+        (
+            "CTF_TRANSPORT_START",
+            "CTF_TRANSPORT_AUGMENT",
+            "CTF_R3",
+            "CTF_TARGET_OBSERVATION_REQUIRED",
+        ),
     ),
     (
         "ctf_transport_bow_arc_negative",
@@ -990,9 +1093,14 @@ def test_symbolic_gold_ctf_transport_cases(
         assert result.partial_bounds is not None
         return
 
-    assert result.status is IdentificationStatus.IDENTIFIED
+    assert isinstance(result, IdentificationResult)
+    assert result.status is IdentificationStatus(kind)
     assert _canon(result.query_str) == _canon(expected_query)
     _assert_rule_subsequence(result, expected_trace)
+    if result.status is IdentificationStatus.ORACLE_NEEDED:
+        assert result.estimand_ast is None
+        assert result.hedge_certificate is None
+        assert result.metadata["limitation"] == "joint_counterfactual_coupling_unverified"
 
 
 CYCLIC_CASES = (
@@ -1362,7 +1470,7 @@ PROOF_TRACE_CASES = (
             ),
             _admg(["X", "Y"], [_edge("X", "Y")]),
         ),
-        ("ID_STAR_STEP1", "ID_STAR_STEP2", "ID_STAR_STEP3", "ID_STAR_STEP5"),
+        ("ID_STAR_STEP1", "ID_STAR_STEP2", "ID_STAR_JOINT_COUPLING_ORACLE_REQUIRED"),
     ),
     (
         "ctf_transport_trace",
@@ -1382,7 +1490,12 @@ PROOF_TRACE_CASES = (
                 ],
             ),
         ),
-        ("CTF_TRANSPORT_START", "CTF_TRANSPORT_AUGMENT", "CTF_R3", "CTF_TRANSPORT_EXACT"),
+        (
+            "CTF_TRANSPORT_START",
+            "CTF_TRANSPORT_AUGMENT",
+            "CTF_R3",
+            "CTF_TARGET_OBSERVATION_REQUIRED",
+        ),
     ),
     (
         "cyclic_trace",

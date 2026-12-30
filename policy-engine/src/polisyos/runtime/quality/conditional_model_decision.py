@@ -30,7 +30,7 @@ from polisyos.scientist.policy_design import (
 )
 
 if TYPE_CHECKING:
-    from polisyos.core.artifacts import ArtifactStore, InputRef
+    from polisyos.core.artifacts import ArtifactManifest, ArtifactStore, InputRef
     from polisyos.runtime.quality.n5_modelwise_program_comparison import ModelwiseComparisonRead
 
 _DECISION_KIND = "runtime.quality.conditional_model_decision"
@@ -42,6 +42,7 @@ _EPSILON = 1e-9
 
 type _Arm = Literal["enacted", "alternative"]
 type _Signal = Literal["below", "at_or_above"]
+type _DecisionRule = Literal["conditional_model_decision.v1", "conditional_model_decision.v2"]
 type _Name = Annotated[str, Field(pattern=r"\S")]
 type _Probability = Annotated[FiniteFloat, Field(ge=0, le=1)]
 type _ObservationState = Literal[
@@ -54,6 +55,10 @@ type _ObservationState = Literal[
     "incomplete_population",
     "cyclic_or_unresolved",
 ]
+_DECISION_SCHEMA_VERSIONS: dict[_DecisionRule, str] = {
+    "conditional_model_decision.v1": "1",
+    "conditional_model_decision.v2": "2",
+}
 
 
 class _Model(BaseModel):
@@ -61,10 +66,13 @@ class _Model(BaseModel):
 
 
 class DecisionStratum(_Model):
-    """Population and hard candidate loss limit for a native comparison row."""
+    """Declared group binding and hard loss limit for a native comparison row."""
 
     group: _Name
     hard_loss_ceiling: _Probability
+    native_row_index: Annotated[int, Field(ge=0, le=31, strict=True)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class DiscriminatingProbe(_Model):
@@ -82,7 +90,7 @@ class DiscriminatingProbe(_Model):
 
 
 class FiniteTrialObservation(_Model):
-    """Captured complete-population binary observations for one candidate probe."""
+    """Captured binary outcomes for a declared finite population and candidate probe."""
 
     schema_version: Literal["1"] = "1"
     case_id: _Name
@@ -171,15 +179,16 @@ class ConditionalProbeRead(_Model):
     cost: float
     cost_unit: str
     timely_probability: float
-    gross_value: float | None
-    net_value: float | None
+    # Core JSON omits None-valued fields when storing a model.
+    gross_value: float | None = None
+    net_value: float | None = None
     signal_decisions: tuple[SignalDecision, ...]
 
 
 class ConditionalModelDecision(_Model):
     """Recomputed candidate decision and its independent ceilings."""
 
-    rule_version: Literal["conditional_model_decision.v1"] = "conditional_model_decision.v1"
+    rule_version: _DecisionRule
     case_id: str
     comparison_ref: ArtifactRef
     as_of: datetime
@@ -190,6 +199,9 @@ class ConditionalModelDecision(_Model):
     tx_time_scope: str
     comparison_horizon: Literal["one_static_step"] = "one_static_step"
     hard_group_limits: dict[str, float]
+    native_row_indexes: dict[str, int] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     branch_weights: Literal["equal_over_remaining_models_for_voi_only"] = (
         "equal_over_remaining_models_for_voi_only"
     )
@@ -231,13 +243,17 @@ class _EvidenceCandidate:
 
 
 class ConditionalModelDecisionRead(_Model):
-    """Fresh analysis reader surface including the outcome of a bound update."""
+    """Replay of an issued decision with its predecessor's rule and options as issued."""
 
     decision_ref: ArtifactRef
     previous_ref: ArtifactRef | None = None
     result: ConditionalModelDecision
     newly_incompatible_models: tuple[ArtifactRef, ...] = ()
     previous_options: tuple[_Arm, ...] | None = None
+    previous_rule_version: _DecisionRule | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    historical_rule: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 def persist_finite_trial_observation(
@@ -256,13 +272,14 @@ def execute_conditional_model_decision(
 ) -> ArtifactRef:
     """Calculate and retain a historical candidate decision for later replay."""
     request = ConditionalModelDecisionRequest.model_validate(request)
-    result = _recompute(store, request)
-    _previous(store, request)
+    result = _recompute(store, request, rule_version="conditional_model_decision.v2")
+    _previous(store, request, rule_version=result.rule_version)
     return _put(
         store,
         _DECISION_KIND,
         _DecisionArtifact(request=request, result=result),
         _decision_inputs(request),
+        schema_version=_DECISION_SCHEMA_VERSIONS[result.rule_version],
     )
 
 
@@ -271,12 +288,20 @@ def read_conditional_model_decision(
 ) -> ConditionalModelDecisionRead:
     """Open the selected result, replay inputs, and derive any branch-specific change."""
     value = _read_decision(store, ref)
-    previous = _previous(store, value.request)
+    rule_version = value.result.rule_version
+    previous = _previous(store, value.request, rule_version=rule_version)
+    # Reuse the predecessor's replayed evidence when the current rule evaluates compatibility.
+    previous_signals = (
+        _eligible_signals(previous.evidence)
+        if previous is not None and rule_version == "conditional_model_decision.v2"
+        else set()
+    )
     refuted = (
         {
             str(branch.model_ref.artifact_id)
             for branch in previous.branches
             if branch.support is ClaimSupportStatus.REFUTED
+            or _incompatible_signal(branch.predicted_signal, previous_signals)
         }
         if previous is not None
         else set()
@@ -293,31 +318,50 @@ def read_conditional_model_decision(
             and str(branch.model_ref.artifact_id) not in refuted
         ),
         previous_options=previous.conditional_options if previous is not None else None,
+        previous_rule_version=previous.rule_version if previous is not None else None,
+        historical_rule=rule_version == "conditional_model_decision.v1",
     )
 
 
 def _put(
-    store: ArtifactStore, kind: str, payload: BaseModel, inputs: list[InputRef]
+    store: ArtifactStore,
+    kind: str,
+    payload: BaseModel,
+    inputs: list[InputRef],
+    *,
+    schema_version: str = "1",
 ) -> ArtifactRef:
     return store.put_json(
         payload,
-        PutOptions(kind=kind, media_type="application/json", schema=_schema(kind), inputs=inputs),
+        PutOptions(
+            kind=kind,
+            media_type="application/json",
+            schema=_schema(kind, schema_version),
+            inputs=inputs,
+        ),
         canon_spec=_CANON,
         return_selected_profile=True,
     )
 
 
-def _schema(kind: str) -> SchemaInfo:
-    return SchemaInfo(name=f"polisyos.{kind}", version="1")
+def _schema(kind: str, version: str) -> SchemaInfo:
+    return SchemaInfo(name=f"polisyos.{kind}", version=version)
 
 
-def _load[T: BaseModel](store: ArtifactStore, ref: ArtifactRef, kind: str, model: type[T]) -> T:
+def _load[T: BaseModel](
+    store: ArtifactStore,
+    ref: ArtifactRef,
+    kind: str,
+    model: type[T],
+    *,
+    schema_versions: tuple[str, ...] = ("1",),
+) -> tuple[T, ArtifactManifest]:
     if not ref.manifest_profile_sha256 or ref.kind != kind or not store.verify(ref).ok:
         raise ValueError("conditional_model_decision_selected_artifact_required")
     manifest = store.get_manifest(ref)
-    if manifest.artifact_schema != _schema(kind):
+    if manifest.artifact_schema not in tuple(_schema(kind, version) for version in schema_versions):
         raise ValueError("conditional_model_decision_wrong_schema")
-    return model.model_validate(load_core_json_artifact(store, ref))
+    return model.model_validate(load_core_json_artifact(store, ref)), manifest
 
 
 def _observation_inputs(value: FiniteTrialObservation) -> list[InputRef]:
@@ -346,24 +390,36 @@ def _decision_inputs(request: ConditionalModelDecisionRequest) -> list[InputRef]
 
 
 def _read_decision(store: ArtifactStore, ref: ArtifactRef) -> _DecisionArtifact:
-    value = _load(store, ref, _DECISION_KIND, _DecisionArtifact)
-    if store.get_manifest(ref).inputs != _decision_inputs(value.request):
+    value, manifest = _load(
+        store,
+        ref,
+        _DECISION_KIND,
+        _DecisionArtifact,
+        schema_versions=tuple(_DECISION_SCHEMA_VERSIONS.values()),
+    )
+    rule_version = value.result.rule_version
+    if manifest.artifact_schema != _schema(_DECISION_KIND, _DECISION_SCHEMA_VERSIONS[rule_version]):
+        raise ValueError("conditional_model_decision_rule_mismatch")
+    if manifest.inputs != _decision_inputs(value.request):
         raise ValueError("conditional_model_decision_manifest_mismatch")
-    if _recompute(store, value.request) != value.result:
+    if _recompute(store, value.request, rule_version=rule_version) != value.result:
         raise ValueError("conditional_model_decision_replay_mismatch")
     return value
 
 
 def _previous(
-    store: ArtifactStore, request: ConditionalModelDecisionRequest
+    store: ArtifactStore, request: ConditionalModelDecisionRequest, *, rule_version: _DecisionRule
 ) -> ConditionalModelDecision | None:
     if request.previous_ref is None:
         return None
     previous = _read_decision(store, request.previous_ref)
-    changing = {"as_of", "observations", "previous_ref"}
+    changing = {"as_of", "observations", "previous_ref", "strata"}
     old = previous.request
     if (
         old.model_dump(exclude=changing) != request.model_dump(exclude=changing)
+        or _stratum_rows(old, previous.result.rule_version) != _stratum_rows(request, rule_version)
+        or {row.group: row.hard_loss_ceiling for row in old.strata}
+        != {row.group: row.hard_loss_ceiling for row in request.strata}
         or old.as_of >= request.as_of
         or request.observations[: len(old.observations)] != old.observations
         or len(request.observations) <= len(old.observations)
@@ -373,25 +429,32 @@ def _previous(
 
 
 def _recompute(
-    store: ArtifactStore, request: ConditionalModelDecisionRequest
+    store: ArtifactStore, request: ConditionalModelDecisionRequest, *, rule_version: _DecisionRule
 ) -> ConditionalModelDecision:
+    row_indexes = _stratum_rows(request, rule_version)
     native = read_modelwise_program(store, request.comparison_ref)
-    _require_comparison_scope(request, native)
+    _require_comparison_scope(request, native, row_indexes)
     evidence = _read_evidence(store, request, native.region)
-    signals = {row.signal for row in evidence if row.status == "eligible"}
-    branches = _branches(request, native, signals)
+    signals = _eligible_signals(evidence)
+    branches = _branches(request, native, row_indexes, signals)
     remaining = tuple(
         branch for branch in branches if branch.support is not ClaimSupportStatus.REFUTED
     )
-    if not remaining:
-        branches = _branches(request, native, set())
+    if not remaining and rule_version == "conditional_model_decision.v1":
+        # Replay the issued v1 result. New decisions retain the incompatible evidence.
+        branches = _branches(request, native, row_indexes, set())
         remaining = branches
     _, options = _best_options(remaining)
-    common = tuple(arm for arm in _ARMS if all(arm in row.preferred_options for row in remaining))
-    probe = _assess_probe(request, remaining)
-    support = (
-        ClaimSupportStatus.WEAKLY_SUPPORTED if len(remaining) == 1 else ClaimSupportStatus.CONTESTED
+    common = tuple(
+        arm for arm in _ARMS if remaining and all(arm in row.preferred_options for row in remaining)
     )
+    probe = _assess_probe(request, remaining)
+    if not remaining:
+        support = ClaimSupportStatus.UNSUPPORTED
+    elif len(remaining) == 1:
+        support = ClaimSupportStatus.WEAKLY_SUPPORTED
+    else:
+        support = ClaimSupportStatus.CONTESTED
     if common:
         next_step = "compare_common_options"
     elif probe.net_value is not None and probe.net_value > _EPSILON:
@@ -403,15 +466,20 @@ def _recompute(
         "legal_authority_unestablished",
         "mandate_unestablished",
     ]
+    if rule_version == "conditional_model_decision.v2":
+        limitations.extend(
+            ("native_stratum_group_mapping_declared", "observation_population_roster_unverified")
+        )
     if len(signals) > 1:
         limitations.append("independent_observations_disagree")
     if any(row.status == "dependent_conflict" for row in evidence):
         limitations.append("dependent_observations_disagree")
     if signals and not any(branch.predicted_signal in signals for branch in branches):
         limitations.append("none_of_the_candidate_models_explains_the_signal")
-    if not options:
+    if remaining and not options:
         limitations.append("no_common_arm_within_all_hard_group_limits")
     return ConditionalModelDecision(
+        rule_version=rule_version,
         case_id=request.case_id,
         comparison_ref=request.comparison_ref,
         as_of=request.as_of,
@@ -422,6 +490,7 @@ def _recompute(
         tx_time_scope=native.tx_time_scope,
         comparison_horizon=native.horizon,
         hard_group_limits={row.group: row.hard_loss_ceiling for row in request.strata},
+        native_row_indexes=row_indexes if rule_version == "conditional_model_decision.v2" else None,
         branches=branches,
         evidence=evidence,
         effective_independent_observations=sum(row.status == "eligible" for row in evidence),
@@ -434,11 +503,31 @@ def _recompute(
     )
 
 
+def _stratum_rows(
+    request: ConditionalModelDecisionRequest, rule_version: _DecisionRule
+) -> dict[str, int]:
+    indexes = {
+        row.group: row.native_row_index
+        for row in request.strata
+        if row.native_row_index is not None
+    }
+    if rule_version == "conditional_model_decision.v1":
+        if indexes:
+            raise ValueError("conditional_model_decision_native_strata_binding_mismatch")
+        return {row.group: index for index, row in enumerate(request.strata)}
+    if len(indexes) != len(request.strata) or len(set(indexes.values())) != len(indexes):
+        raise ValueError("conditional_model_decision_native_strata_binding_mismatch")
+    return indexes
+
+
 def _require_comparison_scope(
-    request: ConditionalModelDecisionRequest, native: ModelwiseComparisonRead
+    request: ConditionalModelDecisionRequest,
+    native: ModelwiseComparisonRead,
+    row_indexes: dict[str, int],
 ) -> None:
     start, end = (date.fromisoformat(part) for part in native.valid_time_scope.split("/"))
     tx_time = datetime.fromisoformat(native.tx_time_scope)
+    expected_rows = set(row_indexes.values())
     if (
         (native.population_scope, native.outcome, native.outcome_unit)
         != (request.scope.population, request.scope.measure, request.scope.unit)
@@ -447,7 +536,11 @@ def _require_comparison_scope(
         or tx_time.tzinfo is None
         or tx_time > request.decision_started_at
         or len(native.contrasts) < 2
-        or any(len(row.strata) != len(request.strata) for row in native.contrasts)
+        or any(
+            len(row.strata) != len(expected_rows)
+            or {stratum.row_index for stratum in row.strata} != expected_rows
+            for row in native.contrasts
+        )
     ):
         raise ValueError("conditional_model_decision_comparison_scope_mismatch")
 
@@ -459,8 +552,8 @@ def _read_evidence(
     candidates = []
     for index, ref in enumerate(request.observations):
         try:
-            observation = _load(store, ref, _OBSERVATION_KIND, FiniteTrialObservation)
-            if store.get_manifest(ref).inputs != _observation_inputs(observation):
+            observation, manifest = _load(store, ref, _OBSERVATION_KIND, FiniteTrialObservation)
+            if manifest.inputs != _observation_inputs(observation):
                 raise ValueError("finite_trial_observation_manifest_mismatch")
             _require_capture(store, observation)
             lineage = resolve_measurement_source_ancestry(store, (ref,))
@@ -574,13 +667,22 @@ def _signal(value: float, threshold: float) -> _Signal:
     return "at_or_above" if value >= threshold else "below"
 
 
+def _eligible_signals(evidence: tuple[ProbeEvidenceRead, ...]) -> set[_Signal]:
+    return {row.signal for row in evidence if row.status == "eligible" and row.signal is not None}
+
+
+def _incompatible_signal(predicted: _Signal, signals: set[_Signal]) -> bool:
+    return len(signals) == 1 and predicted not in signals
+
+
 def _branches(
     request: ConditionalModelDecisionRequest,
     comparison: ModelwiseComparisonRead,
-    signals: set[_Signal | None],
+    row_indexes: dict[str, int],
+    signals: set[_Signal],
 ) -> tuple[ConditionalModelBranch, ...]:
     result = []
-    groups = request.strata
+    groups = sorted(request.strata, key=lambda row: row_indexes[row.group])
     counts = request.scope.denominator
     metric = "outcome_probability"
     caps = {
@@ -593,11 +695,9 @@ def _branches(
         for index, row in enumerate(groups)
     }
     for contrast in comparison.contrasts:
+        rows = {row.row_index: row for row in contrast.strata}
         group_losses = {
-            arm: {
-                group.group: getattr(row, arm)
-                for group, row in zip(groups, contrast.strata, strict=True)
-            }
+            arm: {group.group: getattr(rows[row_indexes[group.group]], arm) for group in groups}
             for arm in _ARMS
         }
         losses = {
@@ -625,7 +725,7 @@ def _branches(
             raise ValueError("conditional_model_decision_non_probability_loss")
         probe_value = group_losses[request.probe.arm][request.probe.group]
         predicted = _signal(probe_value, request.probe.threshold)
-        incompatible = len(signals) == 1 and predicted not in signals
+        incompatible = _incompatible_signal(predicted, signals)
         ranked = {arm: value for arm, value in losses.items() if not violations[arm]}
         result.append(
             ConditionalModelBranch(
@@ -648,6 +748,8 @@ def _branches(
 def _best_options(
     branches: tuple[ConditionalModelBranch, ...],
 ) -> tuple[float | None, tuple[_Arm, ...]]:
+    if not branches:
+        return None, ()
     return _best(
         {
             arm: fsum(branch.losses[arm] for branch in branches) / len(branches)

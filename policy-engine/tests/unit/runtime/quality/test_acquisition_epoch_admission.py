@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -14,6 +15,7 @@ import pytest
 from polisyos.core import artifacts
 from polisyos.core.contracts import epoch as epoch_contract
 from polisyos.runtime.quality import semantic_epoch, substrate_registry
+from tests._helpers.catalog_source_admission import _write_substrate_catalog_fixture
 from tests._helpers.semantic_epoch_native import _fixture
 
 
@@ -35,6 +37,12 @@ def admission_request(tmp_path: Path) -> tuple[Path, artifacts.FileSystemCAS]:
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source_root / relative, destination)
     l5_paths = substrate_registry.default_substrate_catalog_paths(root)
+    # Build the root manifest separately from the authority's bound measurement registry.
+    catalog_metadata_root = tmp_path / "catalog-metadata"
+    _write_substrate_catalog_fixture(catalog_metadata_root, include_graphs=False)
+    (catalog_metadata_root / substrate_registry.DEFAULT_ROOT_MANIFEST_PATH).rename(
+        l5_paths.root_manifest_path
+    )
     l5_paths.identification_mode_registry_path.write_text("{}", encoding="utf-8")
     l5_paths.schema_regime_registry_path.write_text("{}", encoding="utf-8")
     lex_path = root / substrate_registry.DEFAULT_L3_LEX_KG_PATH
@@ -146,8 +154,6 @@ def test_production_admission_uses_active_split_catalog_owner(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The real L5 loader uses the active data owner and rejects a foreign code root."""
-    import hashlib
-
     from polisyos.runtime.quality import acquisition_epoch_admission as cli
     from polisyos.runtime.quality.acquisition_executor import (
         SemanticEpochAdmissionResolutionError,
@@ -207,11 +213,18 @@ def test_production_admission_uses_active_split_catalog_owner(
     ] = []
     load_l5_catalog_authority = substrate_registry.load_l5_catalog_authority
 
-    def record_real_l5_load(paths, *, repo_root, source_owner_root=None):
+    def record_real_l5_load(
+        paths: substrate_registry.SubstrateCatalogPaths,
+        *,
+        repo_root: Path,
+        source_owner_root: Path | None = None,
+        scope_relation_artifacts: artifacts.ArtifactStore | None = None,
+    ) -> substrate_registry.L5CatalogAuthority:
         owner = load_l5_catalog_authority(
             paths,
             repo_root=repo_root,
             source_owner_root=source_owner_root,
+            scope_relation_artifacts=scope_relation_artifacts,
         )
         observed_hashes = {
             "root_manifest": hashlib.sha256(paths.root_manifest_path.read_bytes()).hexdigest(),
@@ -374,11 +387,15 @@ def test_cli_rejects_corrupt_persisted_receipt(admission_request, capsys, monkey
 
     request_path, store = admission_request
     original = acquisition_executor.admit_acquisition_with_production_semantic_epoch
+    corrupted_payload = b"present-but-fake"
+    corrupted_ids: list[artifacts.ArtifactID] = []
 
     def corrupt_after_production(**kwargs):
         receipt = original(**kwargs)
-        blob_path, _ = store._paths(receipt.receipt_ref.artifact_id)
-        blob_path.write_bytes(b"present-but-fake")
+        artifact_id = receipt.receipt_ref.artifact_id
+        blob_path, _ = store._paths(artifact_id)
+        blob_path.write_bytes(corrupted_payload)
+        corrupted_ids.append(artifact_id)
         return receipt
 
     monkeypatch.setattr(
@@ -389,7 +406,14 @@ def test_cli_rejects_corrupt_persisted_receipt(admission_request, capsys, monkey
     assert cli.main(["--request", str(request_path)]) == 2
     output = capsys.readouterr()
     assert output.out == ""
-    assert json.loads(output.err)["error"]
+    assert len(corrupted_ids) == 1
+    assert json.loads(output.err) == {
+        "error": (
+            f"Blob sha256 mismatch for {corrupted_ids[0]}: "
+            f"{hashlib.sha256(corrupted_payload).hexdigest()}"
+        ),
+        "error_type": "ArtifactIntegrityError",
+    }
 
 
 def test_cli_refuses_profileless_legacy_receipt_without_retagging(

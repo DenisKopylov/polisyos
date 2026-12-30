@@ -1156,3 +1156,29 @@ the producer. Carry the reason for an unavailable result through storage and
 both claim projections. Compare a missing premise with an explicit one and
 with a changed one. Read the persisted decision and verify that an undefined
 comparison cannot promote a candidate, even when a neighboring control passes.
+
+### P10/P37/P38/P40 — A selected proof can disappear behind a summary
+
+**Diagnostic.** Keep a favorable earlier summary and remove one selected
+child at a time. Can any sibling evaluation still infer a unique equilibrium,
+a stable response or a transferable payoff from a missing observation?
+Can the same causal abstraction support two games with opposite best actions?
+
+**Repair.** Resolve the selected evidence before deriving a verdict. Preserve
+the difference between an optional unselected input and a selected input
+that could not be verified. Check each consuming evaluation independently,
+including the unconditional ones. Keep macro-game diagnostics scoped through
+persistence, projection and historical readback. Require separate evidence
+before transferring to another game. Pair each removal with a supported
+control and verify the operative values as well as the displayed status.
+
+**Adjacent checks.** Keep the response fixed and vary which population,
+intervention, observed group and joint outcome the reader asked about.
+Does a selected trial become an observation, a shifted source become a
+target, or a marginal answer silently stand for two potential outcomes?
+Require the same law through dispatch, compilation, formula and summary.
+Compare two mechanisms with every supplied law in common and different
+answers to the requested question. A correct refusal can pass its test
+while the capability and the release claim remain unestablished. Replay
+the opposite signal direction as well, including a warning badge next to
+explicit negative fields on a reading surface.

@@ -1006,6 +1006,18 @@ ANALYTICS_FACADE_EXPORTS: dict[str, tuple[str, str]] = {
         "polisyos.ir.analytics.strategic",
         "StrategicFallbackMode",
     ),
+    "load_strategic_closure_summary": (
+        "polisyos.ir.analytics.strategic",
+        "load_strategic_closure_summary",
+    ),
+    "load_strategic_selection_evidence": (
+        "polisyos.ir.analytics.strategic",
+        "load_strategic_selection_evidence",
+    ),
+    "scope_strategic_diagnostics": (
+        "polisyos.ir.analytics.strategic",
+        "scope_strategic_diagnostics",
+    ),
     "StrategicGameClass": (
         "polisyos.ir.analytics.strategic",
         "StrategicGameClass",

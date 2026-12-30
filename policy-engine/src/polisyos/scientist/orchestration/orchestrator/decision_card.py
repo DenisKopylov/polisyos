@@ -336,7 +336,7 @@ class DecisionCard:
             confidence=Confidence.from_blocker_count(blocker_count, warning_count),
             policy_summary=policy_summary,
             intervention_count=0,
-            diagnostic_badges=badges[:5],
+            diagnostic_badges=badges,
             issues=issues,
             trust_provenance=trust,
             generated_at=generated_at,
@@ -1318,6 +1318,10 @@ def _extract_issues_summary(feedback: Any) -> IssuesSummary:
 
 
 def _extract_diagnostic_badges(packet: Any) -> list[DiagnosticBadge]:
+    summary_value = _read(packet, "diagnostics_summary", None)
+    summary = summary_value if isinstance(summary_value, dict) else None
+    expert_review_needed, human_review_needed = _packet_review_signals(packet, summary)
+
     badges_payload = _read(packet, "diagnostic_badges", None)
     if isinstance(badges_payload, list):
         badges: list[DiagnosticBadge] = []
@@ -1333,43 +1337,142 @@ def _extract_diagnostic_badges(packet: Any) -> list[DiagnosticBadge]:
                         )
                     )
         if badges:
-            return badges[:5]
+            return _preserve_positive_review_badges(
+                badges,
+                human_review_needed=human_review_needed,
+                expert_review_needed=expert_review_needed,
+            )
 
-    summary = _read(packet, "diagnostics_summary", None)
-    if not isinstance(summary, dict):
-        return []
+    if summary is None:
+        badges = []
+    else:
+        legal_executed = _diagnostic_boolean(summary.get("legal_executed"))
+        uncertainty_available = _diagnostic_boolean(summary.get("uncertainty_available"))
+        badges = [
+            DiagnosticBadge(
+                label=f"transport:{summary.get('transport_status', 'not_available')}",
+                kind=_badge_kind_for_transport(summary.get("transport_status")),
+            ),
+            DiagnosticBadge(
+                label={
+                    True: "legal:checked",
+                    False: "legal:not_run",
+                    None: "legal:unknown",
+                }[legal_executed],
+                kind="ok" if legal_executed is True else "warn",
+            ),
+            DiagnosticBadge(
+                label=f"replay:{summary.get('replay_readiness', 'not_available')}",
+                kind=_badge_kind_for_replay(summary.get("replay_readiness")),
+            ),
+            DiagnosticBadge(
+                label={
+                    True: "human-review:required",
+                    False: "human-review:not_required",
+                    None: "human-review:unknown",
+                }[human_review_needed],
+                kind="warn" if human_review_needed is not False else "ok",
+            ),
+            DiagnosticBadge(
+                label={
+                    True: "uncertainty:available",
+                    False: "uncertainty:not_available",
+                    None: "uncertainty:unknown",
+                }[uncertainty_available],
+                kind="ok" if uncertainty_available is True else "warn",
+            ),
+        ]
 
-    badges = [
-        DiagnosticBadge(
-            label=f"transport:{summary.get('transport_status', 'not_available')}",
-            kind=_badge_kind_for_transport(summary.get("transport_status")),
-        ),
-        DiagnosticBadge(
-            label=("legal:checked" if summary.get("legal_executed") is True else "legal:not_run"),
-            kind="ok" if summary.get("legal_executed") is True else "warn",
-        ),
-        DiagnosticBadge(
-            label=f"replay:{summary.get('replay_readiness', 'not_available')}",
-            kind=_badge_kind_for_replay(summary.get("replay_readiness")),
-        ),
-        DiagnosticBadge(
-            label=(
-                "human-review:required"
-                if summary.get("human_review_needed") is True
-                else "human-review:not_required"
-            ),
-            kind="warn" if summary.get("human_review_needed") is True else "ok",
-        ),
-        DiagnosticBadge(
-            label=(
-                "uncertainty:available"
-                if summary.get("uncertainty_available") is True
-                else "uncertainty:not_available"
-            ),
-            kind="ok" if summary.get("uncertainty_available") is True else "warn",
-        ),
-    ]
-    return badges[:5]
+    return _preserve_positive_review_badges(
+        badges,
+        human_review_needed=human_review_needed,
+        expert_review_needed=expert_review_needed,
+    )
+
+
+def _packet_review_signals(
+    packet: Any, summary: dict[str, Any] | None
+) -> tuple[bool | None, bool | None]:
+    """Collect expert and human review requirements from packet producers."""
+    policy_answer = _read(packet, "policy_answer", None)
+    legal_verification = _read(packet, "legal_verification", None)
+    policy_expert_review = _diagnostic_boolean(_read(policy_answer, "needs_expert_review", None))
+    legal_expert_review = _diagnostic_boolean(
+        _read(legal_verification, "needs_expert_review", None)
+    )
+    summary_requires_expert = (
+        _diagnostic_boolean(summary.get("requires_expert_review")) if summary is not None else None
+    )
+    summary_expert_field_present = summary is not None and "requires_expert_review" in summary
+
+    if any(
+        signal is True
+        for signal in (
+            policy_expert_review,
+            legal_expert_review,
+            summary_requires_expert,
+        )
+    ):
+        expert_review_needed = True
+    elif (
+        policy_expert_review is False
+        and legal_expert_review is False
+        and (not summary_expert_field_present or summary_requires_expert is False)
+    ):
+        expert_review_needed = False
+    else:
+        expert_review_needed = None
+
+    summary_human_review = (
+        _diagnostic_boolean(summary.get("human_review_needed")) if summary is not None else None
+    )
+    human_review_needed = True if expert_review_needed is True else summary_human_review
+    return expert_review_needed, human_review_needed
+
+
+def _preserve_positive_review_badges(
+    badges: list[DiagnosticBadge],
+    *,
+    human_review_needed: bool | None,
+    expert_review_needed: bool | None,
+) -> list[DiagnosticBadge]:
+    # An explicit warning can add caution on this reading surface.
+    # A negative label cannot clear a producer requirement.
+    warnings = {badge.label for badge in badges}
+    if "expert-review:required" in warnings:
+        expert_review_needed = True
+    if expert_review_needed is True or "human-review:required" in warnings:
+        human_review_needed = True
+    if human_review_needed is True:
+        badges = [
+            badge
+            for badge in badges
+            if badge.label not in {"human-review:not_required", "human-review:unknown"}
+        ]
+        if not any(badge.label == "human-review:required" for badge in badges):
+            badges.append(DiagnosticBadge(label="human-review:required", kind="warn"))
+
+    if expert_review_needed is True:
+        badges = [
+            badge
+            for badge in badges
+            if badge.label not in {"expert-review:not_required", "expert-review:unknown"}
+        ]
+        if not any(badge.label == "expert-review:required" for badge in badges):
+            badges.append(DiagnosticBadge(label="expert-review:required", kind="warn"))
+
+    return badges
+
+
+def _diagnostic_boolean(value: Any) -> bool | None:
+    """Read only recognized boolean wire values from a diagnostic summary."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"true", "false"}:
+            return normalized == "true"
+    return None
 
 
 _MAX_SAFE_DISTRIBUTION_COUNT = (1 << 53) - 1

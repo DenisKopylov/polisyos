@@ -45,7 +45,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 from collections.abc import Mapping, Sequence
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from polisyos.core.observability import DeterminismTier
 from polisyos.foundry.methods.base import (
@@ -60,6 +60,7 @@ from polisyos.foundry.methods.base import (
     Unit,
     foundry_method,
 )
+from polisyos.ir import DistributionDomain, EstimandAST
 from polisyos.ir.analytics.causal_graph import CausalGraphModel
 from polisyos.ir.analytics.context import ContextProfile
 from polisyos.ir.analytics.data_fusion import (
@@ -69,6 +70,10 @@ from polisyos.ir.analytics.data_fusion import (
     ValidityReport,
 )
 from polisyos.ir.analytics.transportability import SelectionDiagram, SNode
+
+if TYPE_CHECKING:
+    from polisyos.foundry.methods.catalog.causal.id_engine import IdentificationResult
+
 
 _logger = logging.getLogger(__name__)
 
@@ -87,72 +92,137 @@ def fuse_experimental_observational(
     obs_data_ref: str = "obs",
     exp_data_ref: str = "rct",
 ) -> FusionResult:
-    """Fuse one observational dataset with one RCT via Z-transport.
+    """Derive a same-population formula from the laws actually used.
 
-    Implements the Z-ID algorithm (Bareinboim & Pearl 2013): given an
-    observational distribution P(V) and experimental distributions
-    P(V | do(Z_i)) for Z_i ∈ ``exp_interventions``, identifies
-    P*(Y | do(X)) in the target population.
-
-    Parameters
-    ----------
-    graph:
-        Causal DAG (no S-nodes required; only the base causal structure).
-    treatment:
-        Treatment variable X.
-    outcome:
-        Outcome variable Y.
-    exp_interventions:
-        Variables Z for which P(V|do(Z)) is available from the RCT.
-    obs_data_ref:
-        Reference key for the observational dataset.
-    exp_data_ref:
-        Reference key for the experimental (RCT) dataset.
-
-    Returns
-    -------
-    FusionResult
-        ``is_identified=True`` when Z-transport succeeds.
+    The experimental source declares an exact intervention regime. Symbolic
+    identification says nothing about the availability of measured arms.
+    A supported observational derivation is independent of an unused trial.
     """
-    from polisyos.foundry.methods.catalog.causal.id_engine import (
-        IdentificationStatus,
-        z_id_algorithm,
-    )
+    from polisyos.foundry.methods.catalog.causal.id_engine import z_id_algorithm
 
-    z_set = frozenset(exp_interventions)
+    regime = frozenset(exp_interventions)
     result = z_id_algorithm(
         treatment=frozenset({treatment}),
         outcome=frozenset({outcome}),
-        z_interventions=z_set,
+        z_interventions=regime,
         graph=graph,
         dataset_ref=obs_data_ref,
+        experimental_dataset_ref=exp_data_ref,
+    )
+    offered: set[_Law] = {(obs_data_ref, frozenset())}
+    if regime:
+        offered.add((exp_data_ref, regime))
+    return _project_identification(
+        result, treatment=treatment, outcome=outcome, algorithm="z-id", offered=offered
     )
 
-    identified = result.status == IdentificationStatus.IDENTIFIED
-    latex = None
-    if identified and result.estimand_ast is not None:
-        try:
-            latex = result.estimand_ast.to_latex()
-        except Exception:  # pragma: no cover
-            pass
 
-    warnings: list[str] = []
-    if not identified:
-        warnings.append(
-            f"Z-transport failed (status={result.status.value}). "
-            "Check that the experimental interventions are sufficient to "
-            "identify the target query."
-        )
+_Law = tuple[str, frozenset[str]]
+
+
+def _selected_laws(
+    metadata: Mapping[str, Any], datasets: Sequence[FusionDataset]
+) -> set[_Law] | None:
+    """Resolve each mZ selection to the source and regime offered together."""
+    single = "mz_source_domain_selection"
+    joint = "mz_factorized_domain_selections"
+    if (single in metadata) == (joint in metadata):
+        return None
+    selections = [metadata[single]] if single in metadata else metadata[joint]
+    if not isinstance(selections, (list, tuple)) or not selections:
+        return None
+    offered = {
+        (ds.domain_id, ds.dataset_ref, frozenset(ds.available_interventions)) for ds in datasets
+    }
+    laws: set[_Law] = set()
+    for row in selections:
+        if not isinstance(row, Mapping):
+            return None
+        domain = row.get("selected_domain_id" if single in metadata else "domain_id")
+        ref = row.get("dataset_ref")
+        names = row.get("z_interventions")
+        if (
+            not isinstance(domain, str)
+            or not domain.strip()
+            or not isinstance(ref, str)
+            or not ref.strip()
+            or not isinstance(names, (list, tuple))
+            or not all(isinstance(name, str) and name.strip() for name in names)
+        ):
+            return None
+        regime = frozenset(names)
+        if (domain, ref, regime) not in offered:
+            return None
+        laws.add((ref, regime))
+    return laws
+
+
+def _formula_laws(ast: EstimandAST) -> set[_Law] | None:
+    """Read assignments from do-sets. Conditioning does not establish a trial."""
+    laws: set[_Law] = set()
+    for leaf in ast.collect_distribution_refs():
+        ref = leaf.dataset_ref
+        regime = frozenset(leaf.intervention_set)
+        if not ref or not ref.strip():
+            return None
+        if bool(regime) != (leaf.domain == DistributionDomain.EXPERIMENTAL):
+            return None
+        laws.add((ref, regime))
+    return laws or None
+
+
+def _project_identification(
+    result: IdentificationResult,
+    *,
+    treatment: str,
+    outcome: str,
+    algorithm: str,
+    offered: set[_Law] | None,
+    query: str | None = None,
+) -> FusionResult:
+    """Only publish symbolic requirements supported by the selected laws."""
+    from polisyos.foundry.methods.catalog.causal.id_engine import IdentificationStatus
+
+    ast = result.estimand_ast
+    refs: tuple[str, ...] = ()
+    interventions: tuple[str, ...] = ()
+    latex = None
+    warnings: tuple[str, ...] = ()
+    if result.status != IdentificationStatus.IDENTIFIED:
+        warnings = (f"{algorithm} unresolved (status={result.status.value}).",)
+    elif ast is None or ast.treatment != treatment or ast.outcome != outcome:
+        warnings = ("The requested query has no matching identification formula.",)
+    else:
+        laws = _formula_laws(ast)
+        if (
+            not laws
+            or not offered
+            or not laws <= offered
+            or (algorithm == "mz-id" and laws != offered)
+            or (
+                algorithm == "ctf_transport"
+                and any(
+                    leaf.domain == DistributionDomain.TARGET
+                    for leaf in ast.collect_distribution_refs()
+                )
+            )
+            or {ref for ref, _ in laws} != set(ast.required_datasets())
+        ):
+            warnings = ("The formula's exact dataset and intervention roles are unverified.",)
+        else:
+            refs = tuple(dict.fromkeys(ast.required_datasets()))
+            interventions = tuple(sorted({var for _, regime in laws for var in regime}))
+            latex = ast.to_latex()
 
     return FusionResult(
-        query=f"P*({outcome}|do({treatment}))",
-        is_identified=identified,
+        query=query or f"P*({outcome}|do({treatment}))",
+        is_identified=bool(refs),
         fusion_formula_latex=latex,
-        required_datasets=(obs_data_ref, exp_data_ref),
-        required_interventions=tuple(sorted(z_set)),
-        identification_algorithm="z-id",
+        required_datasets=refs,
+        required_interventions=interventions,
+        identification_algorithm=algorithm,
         proof_steps=tuple(ps.rule_name for ps in result.proof_steps),
-        warnings=tuple(warnings),
+        warnings=warnings,
     )
 
 
@@ -163,38 +233,12 @@ def multi_study_fusion(
     treatment: str,
     outcome: str,
 ) -> FusionResult:
-    """Fuse K studies with heterogeneous selection biases via mZ-ID.
+    """Identify a query only from the regimes offered by selected studies.
 
-    Implements Bareinboim & Pearl (2016) Theorem 1: generalised
-    meta-transportability combining observational and experimental
-    distributions across K domains with different S-node structures.
-
-    Each ``FusionDataset`` maps directly to a ``SourceDomain`` in the
-    mZ-ID algorithm:
-    - ``selection_bias_vars`` → S-nodes (mechanism shifts)
-    - ``available_interventions`` → Z-interventional distributions
-
-    Parameters
-    ----------
-    datasets:
-        Sequence of FusionDataset descriptors for each source domain.
-    graph:
-        Base causal DAG shared by all domains (structural assumptions).
-    treatment:
-        Treatment variable X in the target query.
-    outcome:
-        Outcome variable Y in the target query.
-
-    Returns
-    -------
-    FusionResult
-        ``is_identified=True`` when mZ-ID succeeds across the K domains.
+    The formula must use the selected dataset and intervention pairs. This
+    is a symbolic prerequisite for later verification of measured support.
     """
-    from polisyos.foundry.methods.catalog.causal.id_engine import (
-        IdentificationStatus,
-        SourceDomain,
-        mz_id_algorithm,
-    )
+    from polisyos.foundry.methods.catalog.causal.id_engine import SourceDomain, mz_id_algorithm
 
     source_domains = [
         SourceDomain(
@@ -213,33 +257,12 @@ def multi_study_fusion(
         graph=graph,
     )
 
-    identified = result.status == IdentificationStatus.IDENTIFIED
-    latex = None
-    if identified and result.estimand_ast is not None:
-        try:
-            latex = result.estimand_ast.to_latex()
-        except Exception:  # pragma: no cover
-            pass
-
-    required_refs = tuple(ds.dataset_ref for ds in datasets if ds.dataset_ref)
-    required_ivs = tuple(iv for ds in datasets for iv in ds.available_interventions)
-
-    warnings: list[str] = []
-    if not identified:
-        warnings.append(
-            f"mZ-ID failed (status={result.status.value}). "
-            "Additional experimental data or fewer selection biases may be needed."
-        )
-
-    return FusionResult(
-        query=f"P*({outcome}|do({treatment}))",
-        is_identified=identified,
-        fusion_formula_latex=latex,
-        required_datasets=required_refs,
-        required_interventions=required_ivs,
-        identification_algorithm="mz-id",
-        proof_steps=tuple(ps.rule_name for ps in result.proof_steps),
-        warnings=tuple(warnings),
+    return _project_identification(
+        result,
+        treatment=treatment,
+        outcome=outcome,
+        algorithm="mz-id",
+        offered=_selected_laws(result.metadata, datasets),
     )
 
 
@@ -421,10 +444,7 @@ def counterfactual_fusion(
         build_ctf_selection_diagram,
         ctf_transportability,
     )
-    from polisyos.foundry.methods.catalog.causal.id_engine import (
-        IdentificationStatus,
-        SourceDomain,
-    )
+    from polisyos.foundry.methods.catalog.causal.id_engine import SourceDomain
     from polisyos.ir.analytics.negative_certificate import NegativeCertificate
 
     ctf_query = _coerce_ctf_query(counterfactual_query)
@@ -447,8 +467,6 @@ def counterfactual_fusion(
         source_domains=source_domains,
     )
 
-    required_refs = tuple(ds.dataset_ref for ds in datasets if ds.dataset_ref)
-    required_ivs = tuple(iv for ds in datasets for iv in ds.available_interventions)
     query_str = getattr(result, "query_str", "") or f"CTF[{ctf_query.kind}:{ctf_query.outcome}]"
 
     if isinstance(result, NegativeCertificate):
@@ -456,37 +474,21 @@ def counterfactual_fusion(
             query=query_str,
             is_identified=False,
             fusion_formula_latex=None,
-            required_datasets=required_refs,
-            required_interventions=required_ivs,
             identification_algorithm="ctf_transport",
             proof_steps=(),
             warnings=(result.to_summary(),),
         )
 
-    identified = result.status == IdentificationStatus.IDENTIFIED
-    latex = None
-    if identified and result.estimand_ast is not None:
-        try:
-            latex = result.estimand_ast.to_latex()
-        except Exception:  # pragma: no cover
-            pass
-
-    warnings: list[str] = []
-    if not identified:
-        warnings.append(
-            f"Counterfactual transport failed (status={result.status.value}). "
-            "Additional target-domain data or transport-resolving experiments may be needed."
-        )
-
-    return FusionResult(
+    # A supplied study is a source. Only its bound contribution to the
+    # reduced formula may appear in the requirements for this query.
+    assignments = (*ctf_query.intervention, *ctf_query.reference_intervention)
+    return _project_identification(
+        result,
+        treatment=",".join(sorted({name for name, _ in assignments})) or "counterfactual",
+        outcome=ctf_query.outcome,
+        algorithm="ctf_transport",
+        offered={(ds.dataset_ref, frozenset(ds.available_interventions)) for ds in datasets},
         query=query_str,
-        is_identified=identified,
-        fusion_formula_latex=latex,
-        required_datasets=required_refs,
-        required_interventions=required_ivs,
-        identification_algorithm="ctf_transport",
-        proof_steps=tuple(ps.rule_name for ps in result.proof_steps),
-        warnings=tuple(warnings),
     )
 
 

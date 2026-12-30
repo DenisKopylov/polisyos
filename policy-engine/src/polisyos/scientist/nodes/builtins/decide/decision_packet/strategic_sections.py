@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from polisyos.core.artifacts import ArtifactRef
@@ -19,6 +20,12 @@ from polisyos.ir import (
     load_strategic_decomposition_failure_card,
     load_strategic_response_bundle,
     load_strategic_scm,
+)
+from polisyos.ir.analytics import (
+    StrategicFallbackMode,
+    load_strategic_closure_summary,
+    load_strategic_selection_evidence,
+    scope_strategic_diagnostics,
 )
 from polisyos.scientist.nodes.builtins.decide.decision_packet.validation import (
     _DECISION_PACKET_LOAD_ERRORS,
@@ -42,6 +49,9 @@ def _build_strategic_section(
     strategic_scm_ref = artifacts_index.get(ARTIFACT_STRATEGIC_SCM_REF)
     bundle_ref = artifacts_index.get(ARTIFACT_STRATEGIC_RESPONSE_BUNDLE_REF)
     strategic_summary = state.params.get("strategic_response")
+    transfer_records: list[tuple[str, object]] = []
+    if isinstance(strategic_summary, dict):
+        transfer_records.append(("raw_strategic_response", strategic_summary))
     if strategic_scm_ref is None and bundle_ref is None and not isinstance(strategic_summary, dict):
         return None
 
@@ -57,11 +67,13 @@ def _build_strategic_section(
     _populate_strategic_scm(ctx, strategic_scm_ref, payload, packet_payload)
 
     if bundle_ref is not None:
+        selection_evidence_loaded = False
         try:
             bundle = load_strategic_response_bundle(
                 _ensure_ir_artifact_store(ctx.store),
                 StrategicResponseBundleRef(artifact_id=bundle_ref.artifact_id),
             )
+            transfer_records.append(("strategic_response_bundle", bundle))
             payload.update(
                 {
                     "fallback_mode": bundle.fallback_mode.value,
@@ -108,10 +120,30 @@ def _build_strategic_section(
                     ),
                 }
             )
-            _populate_strategic_mfg_details(ctx, bundle, payload, packet_payload)
-            _populate_performative_shift(ctx, bundle, payload, packet_payload)
-            _populate_post_adaptation_value(ctx, bundle, payload, packet_payload)
+            closure_summary = _populate_strategic_closure(ctx, bundle, payload, packet_payload)
+            if closure_summary is not None:
+                transfer_records.append(("strategic_closure", closure_summary))
+            selection_records = _populate_strategic_selection_evidence(
+                ctx, bundle, payload, packet_payload
+            )
+            if selection_records is not None:
+                transfer_records.extend(selection_records)
+                selection_evidence_loaded = True
+            transfer_records.extend(
+                _populate_strategic_mfg_details(ctx, bundle, payload, packet_payload)
+            )
+            shift_summary = _populate_performative_shift(ctx, bundle, payload, packet_payload)
+            if shift_summary is not None:
+                transfer_records.append(("performative_shift", shift_summary))
+            value_summary = _populate_post_adaptation_value(ctx, bundle, payload, packet_payload)
+            if value_summary is not None:
+                transfer_records.append(("post_adaptation_policy_value", value_summary))
             _populate_decomposition_failure_card(ctx, bundle, payload, packet_payload)
+            if (
+                not selection_evidence_loaded
+                and bundle.fallback_mode is StrategicFallbackMode.EXACT_EQUILIBRIUM
+            ):
+                _withhold_unverified_selected_results(payload)
         except _DECISION_PACKET_LOAD_ERRORS as exc:
             payload["strategic_bundle_parse_warning"] = "strategic_response_bundle_parse_failed"
             _record_decision_packet_section_degraded(
@@ -125,13 +157,22 @@ def _build_strategic_section(
     elif isinstance(strategic_summary, dict):
         for key in (
             "fallback_mode",
+            "closure_summary",
             "equilibrium_selection_dependence",
             "multiplicity_note",
             "blocked_reason",
             "selected_equilibrium",
+            "selected_mean_payoff",
+            "equilibrium_profiles",
             "performative_shift",
             "performative_loop",
             "post_adaptation_policy_value",
+            "post_adaptation_policy_value_fallback_mode",
+            "macro_game_diagnostic",
+            "mfg_equilibrium",
+            "abstraction_target_transfer_scope",
+            "abstraction_transfer_scope",
+            "abstraction_transfer_status",
             "warnings",
             "causal_component_ref",
             "strategic_closure_ref",
@@ -152,7 +193,194 @@ def _build_strategic_section(
         if strategic_summary.get("bounds") is not None:
             payload["post_adaptation_policy_value_bounds"] = strategic_summary["bounds"]
 
-    return payload
+    return _scope_strategic_projection(payload, transfer_records=transfer_records)
+
+
+def _populate_strategic_selection_evidence(
+    ctx: ExecutionContext,
+    bundle: Any,
+    payload: dict[str, object],
+    packet_payload: dict[str, object] | None,
+) -> list[tuple[str, object]] | None:
+    """Resolve selected equilibrium evidence as one complete validation unit."""
+    try:
+        equilibrium_set, selected_equilibrium, mfg_certificate = load_strategic_selection_evidence(
+            _ensure_ir_artifact_store(ctx.store), bundle
+        )
+    except _DECISION_PACKET_LOAD_ERRORS as exc:
+        payload["strategic_selection_parse_warning"] = "strategic_selection_evidence_load_failed"
+        _record_decision_packet_section_degraded(
+            packet_payload,
+            operation="load_strategic_selection_evidence",
+            reason="strategic_selection_evidence_load_failed",
+            exc=exc,
+            ref=bundle.selected_equilibrium_ref or bundle.equilibrium_set_ref,
+            artifact_key=ARTIFACT_STRATEGIC_RESPONSE_BUNDLE_REF,
+        )
+        return None
+
+    records: list[tuple[str, object]] = [("equilibrium_set", equilibrium_set)]
+    if selected_equilibrium is not None:
+        records.append(("selected_equilibrium", selected_equilibrium))
+    if mfg_certificate is not None:
+        records.append(("selected_mean_field_equilibrium", mfg_certificate))
+
+    if StrategicFallbackMode.requires_game_transfer_proof(
+        payload, bundle, *(record for _source, record in records)
+    ):
+        payload["equilibrium_profiles"] = list(equilibrium_set.equilibrium_profiles)
+        if selected_equilibrium is not None:
+            payload["selected_equilibrium"] = dict(selected_equilibrium.selected_equilibrium)
+    return records
+
+
+def _withhold_unverified_selected_results(payload: dict[str, object]) -> None:
+    """Remove operative values when an exact bundle's selected proof did not resolve."""
+    for name in (
+        "post_adaptation_policy_value",
+        "post_adaptation_policy_value_bounds",
+        "post_adaptation_policy_value_fallback_mode",
+        "bounds",
+        "selected_equilibrium",
+        "selected_mean_payoff",
+        "equilibrium_profiles",
+        "performative_shift",
+        "performative_loop",
+        "decomposition_status",
+        "decomposition_semantics",
+        "decomposition_certificate_ref",
+        "decomposition_failure_code",
+        "decomposition_failure_card_ref",
+        "decomposition_message",
+        "anchor_equilibrium_ref",
+    ):
+        payload.pop(name, None)
+    for name in tuple(payload):
+        if name.startswith("mfg_"):
+            payload.pop(name, None)
+    payload["strategic_selection_evidence_status"] = "not_established"
+
+
+def _populate_strategic_closure(
+    ctx: ExecutionContext,
+    bundle: Any,
+    payload: dict[str, object],
+    packet_payload: dict[str, object] | None,
+) -> Any | None:
+    """Project the selected closure mode and transfer limitation from its artifact."""
+    try:
+        closure = load_strategic_closure_summary(
+            _ensure_ir_artifact_store(ctx.store), bundle.strategic_closure_ref
+        )
+        closure_payload: dict[str, object] = {
+            "fallback_mode": closure.fallback_mode.value,
+            "mode": closure.fallback_mode.value,
+            "equilibrium_selection_dependence": closure.equilibrium_selection_dependence,
+            "profile_count": closure.profile_count,
+            "equilibrium_count": closure.equilibrium_count,
+            "blocked_reason": closure.blocked_reason,
+            "warnings": list(closure.warnings),
+            "metadata": dict(closure.metadata),
+        }
+        for key in (
+            "abstraction_target_transfer_scope",
+            "abstraction_transfer_scope",
+            "abstraction_transfer_status",
+        ):
+            if closure.metadata.get(key) is not None:
+                closure_payload[key] = closure.metadata[key]
+        metadata_mode = closure.metadata.get("mode")
+        if metadata_mode is not None and metadata_mode != closure.fallback_mode.value:
+            closure_payload["metadata_mode"] = metadata_mode
+        payload["closure_summary"] = closure_payload
+        return closure
+    except _DECISION_PACKET_LOAD_ERRORS as exc:
+        payload["strategic_closure_parse_warning"] = "strategic_closure_summary_parse_failed"
+        _record_decision_packet_section_degraded(
+            packet_payload,
+            operation="load_strategic_closure_summary",
+            reason="strategic_closure_summary_load_failed",
+            exc=exc,
+            ref=bundle.strategic_closure_ref,
+            artifact_key=ARTIFACT_STRATEGIC_RESPONSE_BUNDLE_REF,
+        )
+        return None
+
+
+def _scope_strategic_projection(
+    payload: dict[str, object],
+    *,
+    transfer_records: Sequence[tuple[str, object]] = (),
+) -> dict[str, object]:
+    """Keep macro-game diagnostics visible while withholding transfer authority."""
+    records = (("packet", payload), *transfer_records)
+    requires_transfer_proof = StrategicFallbackMode.requires_game_transfer_proof(
+        payload, *(record for _source, record in transfer_records)
+    )
+    if requires_transfer_proof:
+        mode_sources = _declared_strategic_mode_sources(records)
+        if len({mode.strip().lower() for mode in mode_sources.values()}) > 1:
+            payload["fallback_mode_conflict"] = {"declared_modes": mode_sources}
+
+    scope_input = payload
+    if requires_transfer_proof and not StrategicFallbackMode.requires_game_transfer_proof(payload):
+        scope_input = {
+            **payload,
+            "fallback_mode": StrategicFallbackMode.MACRO_ABSTRACTED.value,
+        }
+    scoped = scope_strategic_diagnostics(scope_input)
+    macro_diagnostic = scoped.get("macro_game_diagnostic")
+    if not isinstance(macro_diagnostic, dict) or macro_diagnostic.get("scope") != "macro_game_only":
+        return scoped
+
+    for name in (
+        "decomposition_status",
+        "decomposition_semantics",
+        "decomposition_certificate_ref",
+        "decomposition_failure_code",
+        "decomposition_failure_card_ref",
+        "decomposition_message",
+        "anchor_equilibrium_ref",
+        "post_adaptation_policy_value_fallback_mode",
+    ):
+        if name in scoped:
+            macro_diagnostic[name] = scoped.pop(name)
+    return scoped
+
+
+def _declared_strategic_mode_sources(
+    records: Sequence[tuple[str, object]],
+) -> dict[str, str]:
+    """Retain declared strategic modes with the selected record that supplied them."""
+    sources: dict[str, str] = {}
+
+    def visit(source: str, candidate: object) -> None:
+        if isinstance(candidate, Mapping):
+            record = candidate
+        else:
+            try:
+                record = vars(candidate)
+            except TypeError:
+                return
+            if not isinstance(record, Mapping):
+                return
+        for name in (
+            "mode",
+            "fallback_mode",
+            "metadata_mode",
+            "post_adaptation_policy_value_fallback_mode",
+        ):
+            value = record.get(name)
+            if isinstance(value, str):
+                sources[f"{source}.{name}"] = value
+        for name in ("closure_summary", "metadata"):
+            nested = record.get(name)
+            if isinstance(nested, Mapping):
+                visit(f"{source}.{name}", nested)
+
+    for source, record in records:
+        visit(source, record)
+    return sources
 
 
 def _populate_strategic_scm(
@@ -200,7 +428,7 @@ def _populate_strategic_mfg_details(
     bundle: Any,
     payload: dict[str, object],
     packet_payload: dict[str, object] | None,
-) -> None:
+) -> list[tuple[str, object]]:
     if bundle.mfg_equilibrium_ref is not None:
         try:
             mfg_certificate = load_mean_field_equilibrium_certificate(
@@ -244,8 +472,18 @@ def _populate_strategic_mfg_details(
                     ),
                 }
             )
-            _populate_mfg_numerics_config(ctx, bundle, mfg_certificate, payload, packet_payload)
-            _populate_mfg_perturbation_spec(ctx, bundle, mfg_certificate, payload, packet_payload)
+            records: list[tuple[str, object]] = [("mean_field_equilibrium", mfg_certificate)]
+            numerics_config = _populate_mfg_numerics_config(
+                ctx, bundle, mfg_certificate, payload, packet_payload
+            )
+            if numerics_config is not None:
+                records.append(("mean_field_macro_simulation_config", numerics_config))
+            perturbation_spec = _populate_mfg_perturbation_spec(
+                ctx, bundle, mfg_certificate, payload, packet_payload
+            )
+            if perturbation_spec is not None:
+                records.append(("mean_field_perturbation_spec", perturbation_spec))
+            return records
         except _DECISION_PACKET_LOAD_ERRORS as exc:
             payload["mfg_parse_warning"] = "mean_field_equilibrium_certificate_load_failed"
             _record_decision_packet_section_degraded(
@@ -256,6 +494,7 @@ def _populate_strategic_mfg_details(
                 ref=bundle.mfg_equilibrium_ref,
                 artifact_key=ARTIFACT_STRATEGIC_RESPONSE_BUNDLE_REF,
             )
+    return []
 
 
 def _populate_performative_shift(
@@ -263,7 +502,7 @@ def _populate_performative_shift(
     bundle: Any,
     payload: dict[str, object],
     packet_payload: dict[str, object] | None,
-) -> None:
+) -> Any | None:
     if bundle.performative_shift_ref is not None:
         try:
             shift_summary = load_performative_shift_summary(
@@ -273,6 +512,7 @@ def _populate_performative_shift(
             if shift_summary.performative_shift is not None:
                 payload["performative_shift"] = shift_summary.performative_shift
             payload["performative_loop"] = _performative_loop_payload(shift_summary)
+            return shift_summary
         except _DECISION_PACKET_LOAD_ERRORS as exc:
             payload["performative_shift_parse_warning"] = "performative_shift_summary_parse_failed"
             _record_decision_packet_section_degraded(
@@ -282,6 +522,7 @@ def _populate_performative_shift(
                 exc=exc,
                 ref=bundle.performative_shift_ref,
             )
+    return None
 
 
 def _populate_decomposition_failure_card(
@@ -316,18 +557,20 @@ def _populate_post_adaptation_value(
     bundle: Any,
     payload: dict[str, object],
     packet_payload: dict[str, object] | None,
-) -> None:
+) -> Any | None:
     try:
         value_summary = load_post_adaptation_policy_value_summary(
             _ensure_ir_artifact_store(ctx.store),
             bundle.post_adaptation_policy_value_ref,
         )
+        payload["post_adaptation_policy_value_fallback_mode"] = value_summary.fallback_mode.value
         payload["post_adaptation_policy_value"] = value_summary.point_value
         if value_summary.lower_bound is not None and value_summary.upper_bound is not None:
             payload["post_adaptation_policy_value_bounds"] = [
                 value_summary.lower_bound,
                 value_summary.upper_bound,
             ]
+        return value_summary
     except _DECISION_PACKET_LOAD_ERRORS as exc:
         payload["post_adaptation_value_parse_warning"] = "post_adaptation_policy_value_parse_failed"
         _record_decision_packet_section_degraded(
@@ -337,6 +580,7 @@ def _populate_post_adaptation_value(
             exc=exc,
             ref=bundle.post_adaptation_policy_value_ref,
         )
+        return None
 
 
 def _populate_mfg_numerics_config(
@@ -345,7 +589,7 @@ def _populate_mfg_numerics_config(
     mfg_certificate: Any,
     payload: dict[str, object],
     packet_payload: dict[str, object] | None,
-) -> None:
+) -> Any | None:
     if (
         mfg_certificate.provenance is not None
         and mfg_certificate.provenance.numerics_config_ref is not None
@@ -364,6 +608,7 @@ def _populate_mfg_numerics_config(
                     "mfg_runtime_mode": numerics_config.runtime_mode.value,
                 }
             )
+            return numerics_config
         except _DECISION_PACKET_LOAD_ERRORS as exc:
             payload["mfg_numerics_parse_warning"] = "mean_field_macro_simulation_config_load_failed"
             _record_decision_packet_section_degraded(
@@ -374,6 +619,7 @@ def _populate_mfg_numerics_config(
                 ref=mfg_certificate.provenance.numerics_config_ref,
                 artifact_key=ARTIFACT_STRATEGIC_RESPONSE_BUNDLE_REF,
             )
+    return None
 
 
 def _populate_mfg_perturbation_spec(
@@ -382,7 +628,7 @@ def _populate_mfg_perturbation_spec(
     mfg_certificate: Any,
     payload: dict[str, object],
     packet_payload: dict[str, object] | None,
-) -> None:
+) -> Any | None:
     if (
         bundle.mfg_equilibrium_ref.kind == "ir.mean_field_equilibrium_certificate"
         and mfg_certificate.intervention_spec_ref.kind == "ir.mean_field_perturbation_spec"
@@ -405,6 +651,7 @@ def _populate_mfg_perturbation_spec(
                     ),
                 }
             )
+            return perturbation_spec
         except _DECISION_PACKET_LOAD_ERRORS as exc:
             payload["mfg_perturbation_parse_warning"] = "mean_field_perturbation_spec_load_failed"
             _record_decision_packet_section_degraded(
@@ -415,6 +662,7 @@ def _populate_mfg_perturbation_spec(
                 ref=mfg_certificate.intervention_spec_ref,
                 artifact_key=ARTIFACT_STRATEGIC_RESPONSE_BUNDLE_REF,
             )
+    return None
 
 
 def _performative_loop_payload(summary: Any) -> dict[str, object]:

@@ -19,7 +19,7 @@ def _method(**overrides: object) -> dict[str, object]:
             "data_snapshot_ref": _sha("1"),
             "input_bindings_ref": _sha("2"),
         },
-        "assumptions": ["parallel_trends", "stable_composition"],
+        "assumptions": {"parallel_trends": "pass", "stable_composition": "pass"},
         "identification_requirements": {
             "estimand": "ATT",
             "requirements": ["parallel_trends", "overlap"],
@@ -100,6 +100,7 @@ def test_method_report_emits_runtime_assumption_and_uncertainty_surfaces() -> No
     selected = report["selected_methods"][0]
 
     assert report["status"] == "pass"
+    assert selected["assumptions"] == ["parallel_trends", "stable_composition"]
     assert selected["method_output_refs"] == {"method_result_ref": _sha("3")}
     assert selected["assumption_gate_refs"] == {
         "parallel_trends": (
@@ -130,6 +131,147 @@ def test_method_report_emits_runtime_assumption_and_uncertainty_surfaces() -> No
     assert report["summary"]["assumption_gate_ref_count"] == 2
     assert report["summary"]["method_output_ref_count"] == 1
     assert report["summary"]["uncertainty_envelope_ref_count"] == 1
+
+
+def test_method_report_reader_fails_unestablished_and_unknown_assumption_gates() -> None:
+    for gate_status in ("not_established", "invented_status"):
+        report = normalize_foundry_method_report(
+            {
+                "status": "pass",
+                "selected_methods": [
+                    _method(
+                        assumptions=["parallel_trends", "stable_composition"],
+                        runtime_assumption_gates=[
+                            {
+                                "gate_ref": "gate://parallel-trends",
+                                "assumption": "parallel_trends",
+                                "status": "pass",
+                            },
+                            {
+                                "gate_ref": "gate://stable-composition",
+                                "assumption": "stable_composition",
+                                "status": gate_status,
+                            },
+                        ],
+                    )
+                ],
+            },
+            expected_method_expectations=["causal_effect_estimation"],
+            canary_kind="production",
+        )
+
+        selected = report["selected_methods"][0]
+        issue_codes = {issue["code"] for issue in report["issues"]}
+        assert report["status"] == "fail"
+        assert [gate["status"] for gate in selected["runtime_assumption_gates"]] == [
+            "pass",
+            "not_established",
+        ]
+        assert "method_assumption_gate_not_established" in issue_codes
+
+
+def test_method_report_does_not_promote_assumption_names_without_gate_status() -> None:
+    report = build_foundry_method_report(
+        selected_methods=[_method(assumptions=["parallel_trends", "stable_composition"])],
+        expected_method_expectations=["causal_effect_estimation"],
+        canary_kind="production",
+    )
+
+    assert report["status"] == "fail"
+    assert [
+        gate["status"] for gate in report["selected_methods"][0]["runtime_assumption_gates"]
+    ] == [
+        "not_established",
+        "not_established",
+    ]
+    assert "method_assumption_gate_not_established" in {issue["code"] for issue in report["issues"]}
+
+
+def test_method_report_preserves_assumption_statuses_from_execution_output() -> None:
+    method_output = _method()
+    method_output["method_result"] = {
+        "report": {
+            "method": "difference_in_differences",
+            "assumptions": {"parallel_trends": "not_established", "stable_composition": "pass"},
+        }
+    }
+
+    report = build_foundry_method_report_from_execution_outputs(
+        method_outputs=[method_output],
+        expected_method_expectations=["causal_effect_estimation"],
+        canary_kind="production",
+    )
+
+    assert report["status"] == "fail"
+    assert report["selected_methods"][0]["assumptions"] == [
+        "parallel_trends",
+        "stable_composition",
+    ]
+    assert [
+        gate["status"] for gate in report["selected_methods"][0]["runtime_assumption_gates"]
+    ] == ["not_established", "pass"]
+    assert "method_assumption_gate_not_established" in {issue["code"] for issue in report["issues"]}
+
+
+def test_method_report_does_not_promote_a_partial_assumption_gate_list() -> None:
+    gate_ref = "foundry-assumption-gate:causal.difference_in_differences:"
+    passing_gate = {
+        "gate_ref": gate_ref + "parallel_trends",
+        "assumption": "parallel_trends",
+        "status": "pass",
+    }
+    failing_gate = {
+        "gate_ref": gate_ref + "stable_composition",
+        "assumption": "stable_composition",
+        "status": "fail",
+    }
+    expected_assumptions = ["parallel_trends", "stable_composition"]
+
+    for gates, expected_statuses, expected_report_status in (
+        ([passing_gate, failing_gate], ["pass", "fail"], "fail"),
+        ([passing_gate], ["pass", "not_established"], "fail"),
+    ):
+        report = build_foundry_method_report(
+            selected_methods=[
+                _method(
+                    assumptions=expected_assumptions,
+                    runtime_assumption_gates=gates,
+                )
+            ],
+            expected_method_expectations=["causal_effect_estimation"],
+            canary_kind="production",
+        )
+
+        selected = report["selected_methods"][0]
+        assert report["status"] == expected_report_status
+        assert [gate["assumption"] for gate in selected["runtime_assumption_gates"]] == (
+            expected_assumptions
+        )
+        assert [gate["gate_ref"] for gate in selected["runtime_assumption_gates"]] == [
+            gate_ref + assumption for assumption in expected_assumptions
+        ]
+        assert [gate["status"] for gate in selected["runtime_assumption_gates"]] == (
+            expected_statuses
+        )
+
+
+def test_method_report_preserves_positive_and_limited_assumption_gate_statuses() -> None:
+    report = build_foundry_method_report(
+        selected_methods=[
+            _method(assumptions={"parallel_trends": "pass", "stable_composition": "limited"})
+        ],
+        expected_method_expectations=["causal_effect_estimation"],
+        canary_kind="production",
+    )
+
+    assert report["status"] == "warn"
+    assert [
+        gate["status"] for gate in report["selected_methods"][0]["runtime_assumption_gates"]
+    ] == [
+        "pass",
+        "warn",
+    ]
+    assert "method_assumption_gate_limited" in {issue["code"] for issue in report["issues"]}
 
 
 def test_foundry_method_report_fails_point_estimate_without_uncertainty() -> None:

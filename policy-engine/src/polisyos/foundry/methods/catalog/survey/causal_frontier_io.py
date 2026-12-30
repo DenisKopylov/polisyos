@@ -107,7 +107,7 @@ def build_causal_frontier_state_from_frames(
     covariate_columns: list[str] | None,
     add_intercept: bool,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Normalize tabular bundle inputs into one estimator state payload."""
+    """Normalize bundle tables and align any supplied spillover by area ID."""
     areas_frame = areas.copy()
     edges_frame = edges.copy()
 
@@ -187,20 +187,32 @@ def build_causal_frontier_state_from_frames(
 
     spillover_exposure = None
     exposure_versions: list[str] = []
-    if exposure is not None and not exposure.empty:
-        if "area_id" not in exposure.columns:
-            raise ValueError("exposure.area_id column is required when exposure.parquet is present")
+    if exposure is not None:
+        if not exposure.empty or "spillover_exposure" in exposure.columns:
+            _require_columns(exposure, ("area_id",), label="exposure")
         if "spillover_exposure" in exposure.columns:
-            exposure_frame = exposure.copy()
-            exposure_frame["area_id"] = exposure_frame["area_id"].astype(str)
-            spillover_map = {
-                str(row["area_id"]): float(row["spillover_exposure"])
-                for row in exposure_frame.to_dict(orient="records")
-                if row.get("spillover_exposure") is not None
-            }
-            spillover_exposure = np.asarray(
-                [float(spillover_map.get(area_id, 0.0)) for area_id in area_ids],
-                dtype=float,
+            exposure_ids = exposure["area_id"]
+            if exposure_ids.isna().any():
+                raise ValueError("exposure.area_id must be present on every row")
+            exposure_ids = exposure_ids.astype(str)
+            if exposure_ids.duplicated().any():
+                raise ValueError("exposure.area_id must be unique")
+            observed_ids = set(exposure_ids)
+            missing_ids = area_lookup.keys() - observed_ids
+            unknown_ids = observed_ids - area_lookup.keys()
+            if missing_ids or unknown_ids:
+                raise ValueError(
+                    "exposure.area_id must match areas.area_id exactly "
+                    f"(missing={len(missing_ids)}, unknown={len(unknown_ids)})"
+                )
+
+            exposure_values = pd.to_numeric(exposure["spillover_exposure"], errors="coerce")
+            if np.iscomplexobj(exposure_values):
+                raise ValueError("exposure.spillover_exposure must be real and finite")
+            spillover_exposure = (
+                exposure_values.set_axis(exposure_ids)
+                .reindex(area_ids)
+                .to_numpy(dtype=float, na_value=np.nan)
             )
             if not np.all(np.isfinite(spillover_exposure)):
                 raise ValueError("exposure.spillover_exposure must be finite")

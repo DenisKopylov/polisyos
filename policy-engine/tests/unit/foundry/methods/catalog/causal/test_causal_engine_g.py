@@ -13,9 +13,11 @@ Tests cover:
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import numpy as np
 import pytest
 
 from polisyos.foundry.methods.catalog.causal.causal_engine import CausalEngine
@@ -30,8 +32,19 @@ from polisyos.foundry.methods.catalog.causal.id_engine import (
     IdentificationStatus,
     SourceDomain,
 )
+from polisyos.foundry.methods.selection.registry import registry_scope
+from polisyos.ir.analytics.causal import CausalMethod, EstimationStatus
 from polisyos.ir.analytics.causal_graph import CausalEdge, CausalGraphModel, EdgeMark, GraphType
+from polisyos.ir.analytics.estimand import make_backdoor_estimand
 from polisyos.ir.analytics.evidence_bundle import EvidenceBundle
+from polisyos.ir.analytics.interventions import (
+    InterventionQuery,
+    NodeIntervention,
+    QueryTarget,
+    QueryTargetKind,
+    TransportIntervention,
+    VariableAssignment,
+)
 from polisyos.ir.analytics.negative_certificate import (
     BlockingType,
     NegativeCertificate,
@@ -187,9 +200,234 @@ class TestG0EstimateReturnType:
         assert node_outputs["my_node"]["extra_key"] == 42
 
 
+@pytest.fixture
+def native_causal_engine() -> Iterator[CausalEngine]:
+    from polisyos.foundry.methods.catalog.causal.causal_engine.artifacts import (
+        _ensure_readiness_registry,
+    )
+
+    with registry_scope():
+        registry = _ensure_readiness_registry(None)
+        assert registry is not None
+        yield CausalEngine(registry=registry)
+
+
+def _native_backdoor_graph(
+    engine: CausalEngine, n_covariates: int
+) -> tuple[IdentificationResult, ExecutorGraph, ExecutorNode]:
+    ast = make_backdoor_estimand(
+        treatment="T",
+        outcome="Y",
+        adjustment_set=tuple(f"Z{i}" for i in range(n_covariates)),
+    )
+    identification = _minimal_ir(estimand_ast=ast)
+    graph = engine.compile(identification, n_obs=500)
+    node = next(
+        node
+        for node in graph.nodes
+        if node.method_fqn in {"causal.treatment_effects.aipw", "causal.hte.double_ml"}
+    )
+    return identification, graph, node
+
+
+def _native_backdoor_data(n_covariates: int) -> dict[str, np.ndarray]:
+    rng = np.random.default_rng(111)
+    covariates = rng.normal(size=(500, n_covariates))
+    treatment = (rng.random(500) < 1 / (1 + np.exp(-0.4 * covariates[:, 0]))).astype(float)
+    outcome = 1.3 * treatment + 0.7 * covariates[:, 0] + rng.normal(scale=0.5, size=500)
+    return {"X": covariates, "treatment": treatment, "outcome": outcome}
+
+
+def test_estimate_executes_native_aipw_with_held_out_nuisance_predictions(
+    native_causal_engine: CausalEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from polisyos.foundry.methods.catalog.causal import tmle_core
+
+    _, graph, estimator = _native_backdoor_graph(native_causal_engine, 1)
+    estimator.params.update(
+        propensity_backend="logistic",
+        outcome_backend="linear",
+        n_repeats=1,
+        calibration_mode="none",
+        ci_mode="wald",
+    )
+    data = _native_backdoor_data(1)
+    fit = tmle_core._fit_crossfit_fold
+    fitted: list[tuple[dict[str, Any], dict[str, Any]]] = []
+
+    def observe_fit(**kwargs: Any) -> dict[str, Any]:
+        result = fit(**kwargs)
+        fitted.append((kwargs, result))
+        return result
+
+    monkeypatch.setattr(tmle_core, "_fit_crossfit_fold", observe_fit)
+    report, outputs = native_causal_engine.estimate(graph, data)
+    native_output = outputs[estimator.node_id]
+    assert report is native_output["report"]
+    assert report.status is EstimationStatus.SUCCESS
+    assert report.method is CausalMethod.AIPW
+    assert report.point_estimate == pytest.approx(1.3, abs=0.25)
+    assert native_output["result"]["nuisance_contract"]["random_seed"] == 42
+    assert len(fitted) == graph.total_folds == 5
+    test_rows = np.concatenate([kwargs["test_idx"] for kwargs, _ in fitted])
+    np.testing.assert_array_equal(np.sort(test_rows), np.arange(500))
+    for kwargs, _ in fitted:
+        assert not np.intersect1d(kwargs["fit_idx"], kwargs["test_idx"]).size
+        assert not np.intersect1d(kwargs["calib_idx"], kwargs["test_idx"]).size
+
+    first_fold, first_result = fitted[0]
+    held_out_changed = data["outcome"].copy()
+    held_out_changed[first_fold["test_idx"]] += 15 * data["X"][first_fold["test_idx"], 0]
+    fitted.clear()
+    _, held_out_outputs = native_causal_engine.estimate(
+        graph, {**data, "outcome": held_out_changed}
+    )
+    assert estimator.node_id in held_out_outputs
+    held_out_fold, held_out_result = fitted[0]
+    np.testing.assert_array_equal(held_out_fold["test_idx"], first_fold["test_idx"])
+    for arm in ("mu0", "mu1"):
+        np.testing.assert_allclose(held_out_result[arm], first_result[arm], atol=1e-12, rtol=1e-12)
+
+    fit_changed = data["outcome"].copy()
+    fit_changed[first_fold["fit_idx"]] += 2 * data["X"][first_fold["fit_idx"], 0]
+    fitted.clear()
+    _, fit_outputs = native_causal_engine.estimate(graph, {**data, "outcome": fit_changed})
+    assert estimator.node_id in fit_outputs
+    assert np.max(np.abs(fitted[0][1]["mu1"] - first_result["mu1"])) > 0.1
+
+
+def test_estimate_returns_typed_failure_for_incomplete_native_aipw_input(
+    native_causal_engine: CausalEngine,
+) -> None:
+    identification, graph, estimator = _native_backdoor_graph(native_causal_engine, 1)
+    data = _native_backdoor_data(1)
+    del data["outcome"]
+    report, outputs = native_causal_engine.estimate(graph, data)
+
+    assert report.status is EstimationStatus.INPUT_INVALID
+    assert report.method is CausalMethod.AIPW
+    assert report.metadata["failed_node_id"] == estimator.node_id
+    assert report.point_estimate is None and report.confidence_interval is None
+    assert report.sample_size == 500
+    assert outputs[estimator.node_id]["report"] is report
+    assert outputs[estimator.node_id]["warnings"] == [report.status_reason]
+    assert set(outputs).isdisjoint(node.node_id for node in graph.nodes[2:])
+    bundle = native_causal_engine.audit(
+        identification, report, run_id="failed-fit", executor_graph=graph, node_outputs=outputs
+    )
+    failure = next(step for step in bundle.estimation_steps if step.node_id == estimator.node_id)
+    assert failure.warnings == (report.status_reason,)
+
+
+def test_estimate_delivers_strict_hte_data_to_native_dml(
+    native_causal_engine: CausalEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from polisyos.foundry.methods.catalog.causal._econml_adapter import ECONML_AVAILABLE
+    from polisyos.foundry.methods.catalog.causal.dml import DoubleMachineLearning
+    from polisyos.foundry.methods.catalog.causal.protocols import HTEObservationalData
+
+    _, graph, estimator = _native_backdoor_graph(native_causal_engine, 6)
+    data = _native_backdoor_data(6)
+    run_native = DoubleMachineLearning.pure_step
+    seen: list[HTEObservationalData] = []
+
+    def observe_input(state: HTEObservationalData, params: Any) -> dict[str, Any]:
+        seen.append(state)
+        assert params["cv_folds"] == graph.total_folds == 5
+        assert params["random_state"] == 42
+        return run_native(state, params)
+
+    monkeypatch.setattr(DoubleMachineLearning, "pure_step", staticmethod(observe_input))
+    report, outputs = native_causal_engine.estimate(graph, data)
+    assert len(seen) == 1
+    assert isinstance(seen[0], HTEObservationalData)
+    np.testing.assert_array_equal(seen[0].covariates, data["X"])
+    assert report is outputs[estimator.node_id]["report"]
+    assert report.method is CausalMethod.DOUBLE_ML
+    if ECONML_AVAILABLE:
+        assert report.status is EstimationStatus.SUCCESS
+        assert report.point_estimate == pytest.approx(1.3, abs=0.25)
+    else:
+        assert report.status is EstimationStatus.NUMERICAL_FAILURE
+        assert "Double ML backend unavailable" in report.status_reason
+        assert report.point_estimate is None and report.confidence_interval is None
+        assert set(outputs).isdisjoint(node.node_id for node in graph.nodes[2:])
+
+
+def test_estimate_refuses_misaligned_dml_input_without_falling_back_to_x(
+    native_causal_engine: CausalEngine,
+) -> None:
+    _, graph, estimator = _native_backdoor_graph(native_causal_engine, 6)
+    data = _native_backdoor_data(6)
+    report, outputs = native_causal_engine.estimate(graph, {**data, "covariates": data["X"][:-1]})
+
+    assert report.status is EstimationStatus.INPUT_INVALID
+    assert report.method is CausalMethod.DOUBLE_ML
+    assert report.metadata["failed_node_id"] == estimator.node_id
+    assert report.point_estimate is None and report.confidence_interval is None
+    assert outputs[estimator.node_id]["report"] is report
+    assert set(outputs).isdisjoint(node.node_id for node in graph.nodes[2:])
+
+
 # ---------------------------------------------------------------------------
 # G1: Multi-domain mz_id routing
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("extra_edge", [("X", "C"), ("C", "Y"), ("Y", "C"), ("C", "X")])
+def test_idc_distribution_is_not_a_population_effect(
+    native_causal_engine: CausalEngine, extra_edge: tuple[str, str]
+) -> None:
+    graph = _make_dag([("X", "Y"), extra_edge])
+    query = InterventionQuery(
+        target=QueryTarget(
+            target_kind=QueryTargetKind.CONDITIONAL_DISTRIBUTION,
+            outcome_variables=("Y",),
+            conditioning=("C",),
+        ),
+        intervention=NodeIntervention(assignments=(VariableAssignment(variable="X", value=1),)),
+    )
+    data = _native_backdoor_data(1)
+    data["X"] = (data["X"] > 0).astype(float)
+    data["outcome"] += 2 * data["treatment"] * (data["X"][:, 0] - 0.5)
+    report, audit, _ = native_causal_engine.run(
+        "X", "Y", graph, data, n_obs=500, intervention_query=query
+    )
+    assert report is None
+    assert audit.estimand_ast["identification_method"] == "idc"
+    (step,) = audit.compilation_steps
+    assert step.estimation_strategy == "refuse"
+    assert step.estimand_shape == "conditional_distribution"
+    assert "idc_conditional_law_execution_unavailable" in step.compiler_warnings
+    assert not audit.estimation_steps
+
+
+def test_idc_scope_survives_compiler_overrides(native_causal_engine: CausalEngine) -> None:
+    from polisyos.foundry.methods.catalog.causal.estimand_compiler import (
+        compile_estimand,
+        compile_to_method_dag_nodes,
+    )
+
+    graph = _make_dag([("X", "Y"), ("C", "X")])
+    identified = native_causal_engine.identify("X", "Y", graph, conditions=frozenset({"C"}))
+    assert isinstance(identified, IdentificationResult)
+    ast = identified.estimand_ast
+    assert ast is not None and ast.identification_method == "idc"
+    _, plan = compile_estimand(ast, run_id="idc", force_recursive=True)
+    assert "idc_conditional_law_execution_unavailable" in plan.warnings
+    ordinary = make_backdoor_estimand(treatment="X", outcome="Y", adjustment_set=("C",))
+    recommendation, allowed = compile_estimand(ordinary, run_id="ate", n_obs=500)
+    assert any(node.method_fqn == "causal.treatment_effects.aipw" for node in allowed.nodes)
+    rebound = compile_to_method_dag_nodes(ast, recommendation, run_id="rebound")
+    assert not rebound.nodes
+    assert rebound.warnings == plan.warnings
+
+    from polisyos.foundry.methods.catalog.causal.ast_lowerer import recursive_compile
+
+    direct = recursive_compile(ast, run_id="direct", proof_steps=list(identified.proof_steps))
+    assert not direct.nodes
+    assert direct.warnings == plan.warnings
+    assert direct.proof_steps == tuple(identified.proof_steps)
 
 
 class TestG1MultiDomainRouting:
@@ -210,8 +448,8 @@ class TestG1MultiDomainRouting:
         assert mock_mz.call_args.kwargs["source_domains"] == [d1, d2]
         assert isinstance(result, IdentificationResult)
 
-    def test_source_domains_len1_falls_through_to_standard(self):
-        """G1: source_domains with len==1 does not use the multi-domain branch."""
+    def test_single_unqualified_source_falls_through_to_standard(self):
+        """The legacy unqualified single-source call uses ordinary ID."""
         engine = CausalEngine()
         graph = _make_dag([("Z", "X"), ("X", "Y"), ("Z", "Y")])
         identified = _minimal_ir()
@@ -225,9 +463,286 @@ class TestG1MultiDomainRouting:
                 return_value=identified,
             ),
         ):
-            engine.identify("X", "Y", graph, source_domains=[MagicMock()])
+            engine.identify("X", "Y", graph, source_domains=[SourceDomain(domain_id="obs")])
 
         mock_mz.assert_not_called()
+
+    def test_single_experimental_source_preserves_its_declared_regime(self):
+        engine = CausalEngine()
+        graph = _make_dag([("X", "M"), ("M", "Y")])
+        exact = SourceDomain(
+            domain_id="trial", dataset_ref="ds:trial", z_interventions=frozenset({"X"})
+        )
+        surrogate = SourceDomain(
+            domain_id="trial", dataset_ref="ds:trial", z_interventions=frozenset({"M"})
+        )
+
+        identified = engine.identify("X", "Y", graph, source_domains=[exact])
+        assert isinstance(identified, IdentificationResult)
+        assert identified.status is IdentificationStatus.IDENTIFIED
+        assert identified.required_distributions[0].intervention_set == ("X",)
+
+        unresolved = engine.identify("X", "Y", graph, source_domains=[surrogate])
+        assert isinstance(unresolved, IdentificationResult)
+        assert unresolved.status is IdentificationStatus.ORACLE_NEEDED
+        assert unresolved.metadata["limitation_reason"] == "z_experimental_derivation_unsupported"
+        assert unresolved.estimand_ast is None
+        assert unresolved.hedge_certificate is None
+
+    def test_selection_on_experimental_outcome_preserves_oracle_needed(self):
+        engine = CausalEngine()
+        graph = _make_dag([("X", "Y")])
+
+        unresolved = engine.identify(
+            "X",
+            "Y",
+            graph,
+            s_nodes=["Y"],
+            z_interventions=frozenset({"X"}),
+            dataset_ref="ds:trial",
+        )
+
+        assert isinstance(unresolved, IdentificationResult)
+        assert unresolved.status is IdentificationStatus.ORACLE_NEEDED
+        assert unresolved.metadata["limitation_reason"] == "mz_experimental_transport_unsupported"
+        assert unresolved.hedge_certificate is None
+
+    @pytest.mark.parametrize("with_observations", [False, True])
+    def test_request_wide_selection_reaches_every_trial_and_observational_source(
+        self, with_observations: bool
+    ) -> None:
+        engine = CausalEngine()
+        graph = _make_dag([("X", "Y")])
+        domains = [
+            SourceDomain(
+                domain_id="trial", dataset_ref="ds:trial", z_interventions=frozenset({"X"})
+            )
+        ]
+        if with_observations:
+            domains.append(SourceDomain(domain_id="observations", dataset_ref="ds:obs"))
+
+        blocked = engine.identify("X", "Y", graph, source_domains=domains, s_nodes=["Y"])
+
+        assert isinstance(blocked, IdentificationResult)
+        assert blocked.status is IdentificationStatus.ORACLE_NEEDED
+        assert blocked.estimand_ast is None
+        assert blocked.hedge_certificate is None
+        assert not blocked.required_distributions
+        if with_observations:
+            assert blocked.metadata["limitation_reason"] == "mz_source_domain_failures_disagree"
+            assert blocked.metadata["candidate_domain_ids"] == ["observations", "trial"]
+        else:
+            assert blocked.metadata["limitation_reason"] == "mz_experimental_transport_unsupported"
+
+        unshifted = engine.identify("X", "Y", graph, source_domains=domains)
+
+        assert isinstance(unshifted, IdentificationResult)
+        assert unshifted.status is IdentificationStatus.IDENTIFIED
+        [leaf] = unshifted.required_distributions
+        assert leaf.dataset_ref == "ds:trial"
+        assert leaf.intervention_set == ("X",)
+
+    @pytest.mark.parametrize("domain_count", [1, 2])
+    def test_observational_sources_respect_request_wide_selection(self, domain_count: int) -> None:
+        engine = CausalEngine()
+        graph = _make_dag([("X", "Y")])
+        domains = [
+            SourceDomain(domain_id=f"obs-{number}", dataset_ref="ds:obs")
+            for number in range(domain_count)
+        ]
+
+        shifted_outcome = engine.identify("X", "Y", graph, source_domains=domains, s_nodes=["Y"])
+
+        if isinstance(shifted_outcome, NegativeCertificate):
+            assert domain_count == 2
+            assert shifted_outcome.blocking_type is BlockingType.S_NODE_UNRESOLVED
+        else:
+            assert isinstance(shifted_outcome, IdentificationResult)
+            assert domain_count == 1
+            assert shifted_outcome.status is IdentificationStatus.ORACLE_NEEDED
+            assert shifted_outcome.estimand_ast is None
+
+        shifted_treatment = engine.identify("X", "Y", graph, source_domains=domains, s_nodes=["X"])
+
+        assert isinstance(shifted_treatment, IdentificationResult)
+        assert shifted_treatment.status is IdentificationStatus.IDENTIFIED
+        assert shifted_treatment.required_distributions[0].dataset_ref == "ds:obs"
+        assert any(step.rule_name == "S_AUGMENT" for step in shifted_treatment.proof_steps)
+
+    def test_distinct_exact_trial_sources_preserve_oracle_needed(self):
+        engine = CausalEngine()
+        graph = _make_dag([("X", "Y")])
+        domains = [
+            SourceDomain(domain_id=label, dataset_ref=label, z_interventions=frozenset({"X"}))
+            for label in ("ds:trial-a", "ds:trial-b")
+        ]
+
+        unresolved = engine.identify("X", "Y", graph, source_domains=domains)
+
+        assert isinstance(unresolved, IdentificationResult)
+        assert unresolved.status is IdentificationStatus.ORACLE_NEEDED
+        assert (
+            unresolved.metadata["limitation_reason"]
+            == "mz_equal_information_domain_estimands_disagree"
+        )
+        assert unresolved.hedge_certificate is None
+
+    @pytest.mark.parametrize("context", ["trial", "z", "selection", "multi_study"])
+    def test_conditional_transport_requires_a_conditional_derivation(self, context: str) -> None:
+        engine = CausalEngine()
+        graph = _make_dag([("X", "Y"), ("C", "Y")])
+        contexts = {
+            "trial": {
+                "source_domains": [
+                    SourceDomain(
+                        domain_id="trial", dataset_ref="ds:trial", z_interventions=frozenset({"X"})
+                    )
+                ]
+            },
+            "z": {"z_interventions": frozenset({"X"})},
+            "selection": {"s_nodes": ["X"]},
+            "multi_study": {
+                "source_domains": [
+                    SourceDomain(domain_id="obs-a", dataset_ref="ds:obs"),
+                    SourceDomain(domain_id="obs-b", dataset_ref="ds:obs"),
+                ]
+            },
+        }
+        conditions = frozenset({"C"})
+
+        limited = engine.identify("X", "Y", graph, conditions=conditions, **contexts[context])
+
+        assert isinstance(limited, IdentificationResult)
+        assert limited.status is IdentificationStatus.ORACLE_NEEDED
+        assert limited.metadata["limitation_reason"] == "conditional_transport_unsupported"
+        assert limited.metadata["intervention_query"]["target"]["conditioning"] == ["C"]
+        assert limited.estimand_ast is None
+        assert limited.hedge_certificate is None
+        assert not limited.required_distributions
+
+        plain = engine.identify("X", "Y", graph, conditions=conditions)
+
+        assert isinstance(plain, IdentificationResult)
+        assert plain.status is IdentificationStatus.IDENTIFIED
+        assert any("C" in leaf.conditioning for leaf in plain.required_distributions)
+
+    def test_unqualified_experimental_ref_does_not_bind_an_observation_or_trial(self):
+        engine = CausalEngine()
+        graph = _make_dag([("X", "Y")])
+        intervention = frozenset({"X"})
+
+        unqualified = engine.identify(
+            "X", "Y", graph, z_interventions=intervention, dataset_ref="ds:trial"
+        )
+        assert isinstance(unqualified, IdentificationResult)
+        assert unqualified.status is IdentificationStatus.IDENTIFIED
+        assert unqualified.estimand_ast is not None
+        assert unqualified.estimand_ast.required_datasets() == []
+        assert unqualified.required_distributions[0].intervention_set == ()
+        assert unqualified.required_distributions[0].conditioning == ("X",)
+
+        descriptor = SourceDomain(domain_id="trial", z_interventions=intervention)
+        unbound_trial = engine.identify(
+            "X", "Y", graph, source_domains=[descriptor], dataset_ref="ds:trial"
+        )
+        assert isinstance(unbound_trial, IdentificationResult)
+        assert unbound_trial.status is IdentificationStatus.ORACLE_NEEDED
+        assert unbound_trial.metadata["limitation_reason"] == "z_exact_experimental_law_missing"
+
+        bound_trial = engine.identify(
+            "X",
+            "Y",
+            graph,
+            source_domains=[
+                SourceDomain(
+                    domain_id="trial", z_interventions=intervention, dataset_ref="ds:trial"
+                )
+            ],
+        )
+        assert isinstance(bound_trial, IdentificationResult)
+        assert bound_trial.status is IdentificationStatus.IDENTIFIED
+        assert bound_trial.required_distributions[0].intervention_set == ("X",)
+        assert bound_trial.required_distributions[0].dataset_ref == "ds:trial"
+
+        ctf = CtfQuery(outcome="Y", intervention=(("X", 1.0),), evidence=(("X", 1.0),), kind="ett")
+        unqualified_ctf = engine.identify(
+            "X",
+            "Y",
+            graph,
+            counterfactual_query=ctf,
+            z_interventions=intervention,
+            dataset_ref="ds:trial",
+        )
+        assert isinstance(unqualified_ctf, IdentificationResult)
+        assert unqualified_ctf.status is IdentificationStatus.ORACLE_NEEDED
+        assert unqualified_ctf.metadata["limitation_reason"] == "ctf_experimental_law_unresolved"
+        assert not unqualified_ctf.required_distributions
+
+    def test_typed_conditional_target_requires_idc_or_a_conditional_transport_proof(self) -> None:
+        engine = CausalEngine()
+        graph = _make_dag([("X", "Y"), ("C", "Y")])
+        intervention = NodeIntervention(assignments=(VariableAssignment(variable="X", value=1),))
+        transport = TransportIntervention(
+            source_domain="source",
+            target_domain="target",
+            selection_nodes=("X",),
+            base_intervention=intervention,
+        )
+        conditional = QueryTarget(
+            target_kind=QueryTargetKind.CONDITIONAL_DISTRIBUTION,
+            outcome_variables=("Y",),
+            conditioning=("C",),
+        )
+
+        limited = engine.identify(
+            "X",
+            "Y",
+            graph,
+            intervention_query=InterventionQuery(target=conditional, intervention=transport),
+        )
+        assert isinstance(limited, IdentificationResult)
+        assert limited.status is IdentificationStatus.ORACLE_NEEDED
+        assert limited.metadata["limitation_reason"] == "conditional_transport_unsupported"
+        assert limited.estimand_ast is None
+        assert limited.hedge_certificate is None
+        assert not limited.required_distributions
+
+        observed = engine.identify(
+            "X",
+            "Y",
+            graph,
+            intervention_query=InterventionQuery(target=conditional, intervention=intervention),
+        )
+        assert isinstance(observed, IdentificationResult)
+        assert observed.status is IdentificationStatus.IDENTIFIED
+        assert any("C" in leaf.conditioning for leaf in observed.required_distributions)
+
+        unconditional = QueryTarget(
+            target_kind=QueryTargetKind.DISTRIBUTION, outcome_variables=("Y",)
+        )
+        transported = engine.identify(
+            "X",
+            "Y",
+            graph,
+            intervention_query=InterventionQuery(target=unconditional, intervention=transport),
+        )
+        assert isinstance(transported, IdentificationResult)
+        assert transported.status is IdentificationStatus.IDENTIFIED
+        assert any(step.rule_name == "S_AUGMENT" for step in transported.proof_steps)
+
+    def test_selection_only_sources_keep_the_selection_diagnostic(self):
+        engine = CausalEngine()
+        graph = _make_dag([("X", "Y")])
+        domains = [
+            SourceDomain(domain_id=label, dataset_ref=label, s_nodes=frozenset({"Y"}))
+            for label in ("ds:source-a", "ds:source-b")
+        ]
+
+        unresolved = engine.identify("X", "Y", graph, source_domains=domains)
+
+        assert isinstance(unresolved, NegativeCertificate)
+        assert unresolved.blocking_type is BlockingType.S_NODE_UNRESOLVED
+        assert unresolved.quantitative_diagnostics["identification_status"] == "oracle_needed"
 
     def test_s_nodes_z_int_still_calls_mz_id_single_domain(self):
         """G1: existing s_nodes+z_int path → mz_id_algorithm with single SourceDomain."""

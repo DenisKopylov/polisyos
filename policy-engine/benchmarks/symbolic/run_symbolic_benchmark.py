@@ -27,10 +27,10 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections import Counter
+from fractions import Fraction
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-
-import numpy as np
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -54,29 +54,37 @@ for _p in [str(_SRC), str(_BENCH_ROOT.parent)]:
 
 def _install_runner_imports() -> None:
     """Load runner dependencies after the standalone path bootstrap."""
-    global BenchmarkCase, BenchmarkCircuit, BenchmarkHarness, BenchmarkReport
+    global BenchmarkCase, BenchmarkCircuit, BenchmarkHarness, BenchmarkReport, CaseResult
+    global build_mediator_trial_graph, check_joint_trial_reference
     global build_preflight, build_report_payload, print_preflight
     global BenchmarkMode, acceptance_gaps, dependency_status, resolve_mode
     global canon, is_rule_subsequence, latex_from_result, make_admg
     global make_bidirected_edge, make_dag, make_directed_edge, rule_names_from_result, y0_available
     global _build_amn_for_ast, apply_ctf_rule1, apply_ctf_rule2, apply_ctf_rule3
     global build_ctf_selection_diagram, ctf_transportability, cyclic_id_algorithm
-    global CtfQuery, IdentificationStatus, SourceDomain, id_algorithm, id_star_algorithm
+    global CtfQuery, IdentificationResult, IdentificationStatus, SourceDomain
+    global id_algorithm, id_star_algorithm
     global idc_algorithm, idc_star_algorithm, mz_id_algorithm, z_id_algorithm
     global _recanting_witness_check, RecoverabilityStatus, full_law_identify, recoverability_test
     global apply_sigma_rule1, apply_sigma_rule2, apply_sigma_rule3, CheckTransportability
     global CausalEdge, CausalGraphModel, EdgeMark, GraphType, ContextProfile, IncomeLevel
-    global CounterfactualNode, CrossWorldNode, DistributionDomain, DistributionRef, EstimandAST
+    global CounterfactualNode, DistributionDomain, DistributionRef, EstimandAST
+    global DynamicReductionStatus, DynamicSemanticsAttachment, ProofBundle, WellPosednessStatus
     global NestedCounterfactualNode, MissingnessKind, build_mgraph, extract_mgraph_metadata
     global BlockingType, NegativeCertificate, SNode, SNodeOrigin, TransportabilityResult
     global TransportabilityStatus, TransportMode, SelectionDiagram, IRProofStep
     global build_selection_diagram
 
+    from benchmarks.capability_wins.demo_multi_source_transport import (
+        build_mediator_trial_graph,
+        check_joint_trial_reference,
+    )
     from benchmarks.harness import (
         BenchmarkCase,
         BenchmarkCircuit,
         BenchmarkHarness,
         BenchmarkReport,
+        CaseResult,
     )
     from benchmarks.reporting import build_preflight, build_report_payload, print_preflight
     from benchmarks.runtime import BenchmarkMode, acceptance_gaps, dependency_status, resolve_mode
@@ -104,6 +112,7 @@ def _install_runner_imports() -> None:
     from polisyos.foundry.methods.catalog.causal.cyclic_id import cyclic_id_algorithm
     from polisyos.foundry.methods.catalog.causal.id_engine import (
         CtfQuery,
+        IdentificationResult,
         IdentificationStatus,
         SourceDomain,
         id_algorithm,
@@ -127,11 +136,16 @@ def _install_runner_imports() -> None:
         apply_sigma_rule3,
     )
     from polisyos.foundry.methods.catalog.causal.transport_check import CheckTransportability
+    from polisyos.ir.analytics.causal import ProofBundle
     from polisyos.ir.analytics.causal_graph import CausalEdge, CausalGraphModel, EdgeMark, GraphType
     from polisyos.ir.analytics.context import ContextProfile, IncomeLevel
+    from polisyos.ir.analytics.dynamic_causal_semantics import (
+        DynamicReductionStatus,
+        DynamicSemanticsAttachment,
+        WellPosednessStatus,
+    )
     from polisyos.ir.analytics.estimand import (
         CounterfactualNode,
-        CrossWorldNode,
         DistributionDomain,
         DistributionRef,
         EstimandAST,
@@ -205,7 +219,18 @@ def _transport_result(
     outcome: str,
     params: dict | None = None,
 ) -> TransportabilityResult:
-    payload = CheckTransportability.pure_step(
+    payload = _transport_payload(diagram, treatment=treatment, outcome=outcome, params=params)
+    return TransportabilityResult.model_validate(payload["transport_result"])
+
+
+def _transport_payload(
+    diagram: SelectionDiagram,
+    *,
+    treatment: str,
+    outcome: str,
+    params: dict | None = None,
+) -> dict[str, Any]:
+    return CheckTransportability.pure_step(
         {
             "selection_diagram": diagram.model_dump(mode="json"),
             "query_treatment": treatment,
@@ -213,7 +238,6 @@ def _transport_result(
         },
         params or {},
     )
-    return TransportabilityResult.model_validate(payload["transport_result"])
 
 
 # ---------------------------------------------------------------------------
@@ -353,105 +377,261 @@ def _id_star_case(
     )
 
 
-def _idc_star_case(
+def _check_bow_cross_world_oracle() -> None:
+    # U determines factual X. The two Y mechanisms permute the X=1 response
+    # across U strata while keeping both observed and all assigned laws equal.
+    thresholds = (
+        ((2, 2, 4), (1, 6, 7), (6, 6, 4)),
+        ((2, 2, 4), (7, 6, 1), (6, 6, 4)),
+    )
+
+    def joint_law(
+        table: tuple[tuple[int, ...], ...], x: int | None, y: int | None
+    ) -> Counter[tuple[int, int]]:
+        counts: Counter[tuple[int, int]] = Counter()
+        for u in range(3):
+            assigned_x = u if x is None else x
+            for v in range(1, 9):
+                outcome = int(v <= table[assigned_x][u]) if y is None else y
+                counts[assigned_x, outcome] += 1
+        return counts
+
+    for x in (None, 0, 1, 2):
+        for y in (None, 0, 1):
+            if joint_law(thresholds[0], x, y) != joint_law(thresholds[1], x, y):
+                raise AssertionError(f"bow oracle laws differ under the assignment {(x, y)}")
+
+    same_arm = []
+    opposite_arm = []
+    for table in thresholds:
+        observed = joint_law(table, None, None)
+        if Fraction(sum(observed[x, 1] for x in range(3)), 24) != Fraction(1, 2) or Fraction(
+            joint_law(table, 1, None)[1, 1], 24
+        ) != Fraction(7, 12):
+            raise AssertionError("bow oracle changed the common observed or assigned risk")
+        same_arm.append(Fraction(observed[1, 1], 8))
+        opposite_arm.append(Fraction(sum(v <= table[1][0] for v in range(1, 9)), 8))
+    if same_arm != [Fraction(3, 4)] * 2 or opposite_arm != [Fraction(1, 8), Fraction(7, 8)]:
+        raise AssertionError("bow oracle must agree on factual X=1 and disagree on Y(1) for X=0")
+
+
+def _check_unconfounded_joint_outcome_oracle() -> None:
+    # X is independent of four equally likely response types. Equal single-
+    # world laws allow different couplings, even when X causally affects Y.
+    models = (((1, 0, 0, 0), (1, 1, 1, 0)), ((1, 0, 0, 0), (0, 1, 1, 1)))
+
+    def joint_law(
+        model: tuple[tuple[int, ...], ...], assigned_x: int | None, assigned_y: int | None
+    ) -> Counter[tuple[int, int]]:
+        counts: Counter[tuple[int, int]] = Counter()
+        for natural_x in (0, 1):
+            x = natural_x if assigned_x is None else assigned_x
+            for response in model[x]:
+                y = response if assigned_y is None else assigned_y
+                counts[x, y] += 1
+        return counts
+
+    for x in (None, 0, 1):
+        for y in (None, 0, 1):
+            if joint_law(models[0], x, y) != joint_law(models[1], x, y):
+                raise AssertionError(f"joint-outcome oracle disagrees on the assigned law {(x, y)}")
+
+    # PNS is the (Y(1)=1, Y(0)=0) cell of the joint outcome law.
+    pns = [
+        Fraction(sum(y1 == 1 and y0 == 0 for y0, y1 in zip(ref, target, strict=True)), len(ref))
+        for ref, target in models
+    ]
+    if pns != [Fraction(1, 2), Fraction(3, 4)]:
+        raise AssertionError("joint-outcome oracle must distinguish the PNS cell")
+    pn = [
+        mass / Fraction(sum(target), len(target))
+        for mass, (_, target) in zip(pns, models, strict=True)
+    ]
+    if pn != [Fraction(2, 3), Fraction(1)]:
+        raise AssertionError("joint-outcome oracle must distinguish PN among treated respondents")
+
+
+def _joint_coupling_case(
     name: str,
-    runner: Callable[[], object],
-    expected_status: IdentificationStatus,
+    runner: Callable[[], IdentificationResult | NegativeCertificate],
     expected_query: str,
 ) -> BenchmarkCase:
-    gt_identifiable = expected_status is _IS_IDENTIFIED
-
-    def checker(result: object) -> bool:
-        if result.status is not expected_status:
-            raise AssertionError(
-                f"IDC* expected status={expected_status.value}, got={result.status.value}"
+    def checker(result: IdentificationResult | NegativeCertificate) -> bool:
+        _check_unconfounded_joint_outcome_oracle()
+        if (
+            not isinstance(result, IdentificationResult)
+            or result.status is not IdentificationStatus.ORACLE_NEEDED
+            or result.estimand_ast is not None
+            or result.hedge_certificate is not None
+            or result.required_distributions
+            or canon(result.query_str) != canon(expected_query)
+            or result.metadata.get("limitation") != "joint_counterfactual_coupling_unverified"
+            or not is_rule_subsequence(
+                result, ("ID_STAR_STEP1", "ID_STAR_STEP2", "ID_STAR_JOINT_COUPLING_ORACLE_REQUIRED")
             )
-        if canon(result.query_str) != canon(expected_query):
-            raise AssertionError(
-                f"IDC* query_str mismatch:\n  want: {canon(expected_query)}\n"
-                f"  got : {canon(result.query_str)}"
+        ):
+            status = (
+                result.status.value
+                if isinstance(result, IdentificationResult)
+                else type(result).__name__
             )
-        if expected_status is _IS_IDENTIFIED:
-            if result.estimand_ast is None:
-                raise AssertionError("IDC* IDENTIFIED but no estimand_ast")
-            if not is_rule_subsequence(result, ("IDC_STAR_RATIO",)):
-                raise AssertionError(
-                    f"missing IDC_STAR_RATIO step, got: {rule_names_from_result(result)}"
-                )
-        else:
-            if result.hedge_certificate is None:
-                raise AssertionError("IDC* non-identified but no hedge_certificate")
+            raise AssertionError(f"{name} requires a verified joint law (observed {status})")
         return True
 
     return BenchmarkCase(
-        name=f"idc_star::{name}",
+        name=name,
         circuit=CIRCUIT,
         runner=runner,
         checker=checker,
         proof_step_extractor=rule_names_from_result,
-        is_identifiable_ground_truth=gt_identifiable,
-        is_identifiable_extractor=lambda r: r.status is _IS_IDENTIFIED,
-        tags=("idc_star",),
+        is_identifiable_ground_truth=False,
+        is_identifiable_extractor=lambda result: (
+            isinstance(result, IdentificationResult) and result.status is _IS_IDENTIFIED
+        ),
+        tags=(name.split("::", 1)[0], "symbolic_frontier_control"),
     )
 
 
-def _z_id_case(
+def _ett_case(
+    family: str,
     name: str,
-    runner: Callable[[], object],
-    expected_status: IdentificationStatus,
-    expected_formula: str | None,
-    expected_trace: tuple[str, ...],
+    graph: CausalGraphModel,
+    *,
+    factual_x: int,
+    conditioning: tuple[str, ...] = (),
+    identifiable: bool,
 ) -> BenchmarkCase:
-    gt_identifiable = expected_status is _IS_IDENTIFIED
+    algorithm = id_star_algorithm if family == "id_star" else idc_star_algorithm
+    query = CtfQuery(
+        outcome="Y",
+        intervention=(("X", 1.0),),
+        evidence=(("X", float(factual_x)),),
+        conditioning=conditioning,
+        kind="ett",
+    )
+    same_arm = factual_x == 1
+    expected_status = _IS_IDENTIFIED if same_arm else IdentificationStatus.ORACLE_NEEDED
 
-    def checker(result: object) -> bool:
-        if result.status is not expected_status:
-            raise AssertionError(
-                f"Z-ID expected status={expected_status.value}, got={result.status.value}"
+    def checker(result: IdentificationResult) -> bool:
+        expected_query = f"P(Y_{{X=1}} | {', '.join((f'X={factual_x}', *conditioning))})"
+        if result.status is not expected_status or canon(result.query_str) != canon(expected_query):
+            raise AssertionError(f"{family} ETT changed the requested assignment or status")
+        if result.hedge_certificate is not None:
+            raise AssertionError(f"{family} ETT emitted an unsupported hedge")
+        rules = rule_names_from_result(result)
+        ast = result.estimand_ast
+        if same_arm:
+            if ast is None or not isinstance(ast.root, DistributionRef):
+                raise AssertionError(f"{family} consistency requires an observed distribution")
+            leaf = ast.root
+            if (
+                rules != ["CTF_CONSISTENCY"]
+                or leaf.domain is not DistributionDomain.SOURCE
+                or leaf.variables != ("Y",)
+                or leaf.conditioning != ("X", *conditioning)
+                or leaf.conditioning_values != (("X", 1.0),)
+                or leaf.intervention_set
+                or leaf.event is not None
+                or result.required_distributions != [leaf]
+                or [condition.kind.value for condition in ast.side_conditions]
+                != ["consistency", "positivity"]
+            ):
+                raise AssertionError(f"{family} consistency changed the factual condition X=1")
+            return True
+
+        if ast is not None or result.required_distributions or "CTF_CONSISTENCY" in rules:
+            raise AssertionError(f"{family} opposite-world query emitted a factual law")
+        if family == "id_star":
+            if (
+                rules
+                != ["ID_STAR_STEP1", "ID_STAR_STEP2", "ID_STAR_JOINT_COUPLING_ORACLE_REQUIRED"]
+                or result.metadata.get("limitation") != "joint_counterfactual_coupling_unverified"
+                or result.proof_steps[-1].antecedent_vars != ("X", "Y")
+                or result.proof_steps[-1].consequent_vars != ("Y",)
+            ):
+                raise AssertionError(
+                    "ID* must refuse the mixed-world district before Layer-2 reduction"
+                )
+        elif (
+            rules != ["IDC_STAR_CONFLICTING_EVENT_ORACLE_REQUIRED"]
+            or result.metadata.get("limitation") != "conflicting_event_joint_binding_unavailable"
+            or result.proof_steps[0].antecedent_vars != ("X",)
+        ):
+            raise AssertionError("IDC* must expose the missing joint-event binding for X")
+        if not identifiable:
+            _check_bow_cross_world_oracle()
+        else:
+            # With an unconfounded X→Y graph, exchangeability and positivity
+            # identify Y(1)|X=0 from the same observed law as Y(1).
+            observational = id_algorithm(
+                treatment=frozenset({"X"}), outcome=frozenset({"Y"}), graph=graph
             )
-        if expected_formula is not None:
-            got = canon(result.estimand_ast.to_latex()) if result.estimand_ast else None
-            want = canon(expected_formula)
-            if got != want:
-                raise AssertionError(f"Z-ID formula mismatch:\n  want: {want}\n  got : {got}")
-        if expected_trace and not is_rule_subsequence(result, expected_trace):
-            raise AssertionError(
-                f"Z-ID trace mismatch:\n  want: {expected_trace}\n"
-                f"  got : {rule_names_from_result(result)}"
-            )
+            if observational.status is not _IS_IDENTIFIED or canon(
+                latex_from_result(observational)
+            ) != canon(r"P(Y \mid X)"):
+                raise AssertionError("unconfounded oracle must identify the treatment response")
         return True
 
     return BenchmarkCase(
-        name=f"z_id::{name}",
+        name=f"{family}::{name}",
         circuit=CIRCUIT,
-        runner=runner,
+        runner=lambda: algorithm(query, graph),
         checker=checker,
         proof_step_extractor=rule_names_from_result,
-        is_identifiable_ground_truth=gt_identifiable,
-        is_identifiable_extractor=lambda r: r.status is _IS_IDENTIFIED,
-        tags=("z_id",),
+        is_identifiable_ground_truth=identifiable,
+        is_identifiable_extractor=lambda result: result.status is _IS_IDENTIFIED,
+        tags=(family, "symbolic_frontier_control"),
     )
 
 
-def _mz_id_case(
+def _transport_id_case(
+    family: str,
     name: str,
-    runner: Callable[[], object],
+    runner: Callable[[], IdentificationResult],
     expected_status: IdentificationStatus,
     expected_formula: str | None,
     expected_trace: tuple[str, ...] | tuple[tuple[str, ...], ...],
+    *,
+    expected_factors: tuple[DistributionRef, ...] = (),
+    identifiable_from_inputs: bool | None = None,
+    check_reference: Callable[[], None] | None = None,
+    expected_limitation: str | None = None,
 ) -> BenchmarkCase:
-    gt_identifiable = expected_status is _IS_IDENTIFIED
+    if identifiable_from_inputs is None:
+        identifiable_from_inputs = {_IS_IDENTIFIED: True, _IS_HEDGE: False}.get(expected_status)
 
-    def checker(result: object) -> bool:
+    def checker(result: IdentificationResult) -> bool:
+        if check_reference is not None:
+            check_reference()
         if result.status is not expected_status:
             raise AssertionError(
-                f"MZ-ID expected status={expected_status.value}, got={result.status.value}"
+                f"{family} expected status={expected_status.value}, got={result.status.value}"
             )
-        if expected_formula is not None:
-            got = canon(result.estimand_ast.to_latex()) if result.estimand_ast else None
-            want = canon(expected_formula)
-            if got != want:
-                raise AssertionError(f"MZ-ID formula mismatch:\n  want: {want}\n  got : {got}")
+        ast = result.estimand_ast
+        formula = latex_from_result(result)
+        if canon(formula) != canon(expected_formula):
+            raise AssertionError(f"{family} expected formula {expected_formula!r}, got {formula!r}")
+        if expected_status is _IS_IDENTIFIED:
+            if ast is None or result.hedge_certificate is not None:
+                raise AssertionError(f"{family} requires a positive estimand without a hedge")
+            if expected_factors:
+                factors = ast.collect_distribution_refs()
+                if result.required_distributions != factors:
+                    raise AssertionError(f"{family} required distributions disagree with the AST")
+                if (
+                    tuple(factor.model_copy(update={"side_conditions": ()}) for factor in factors)
+                    != expected_factors
+                ):
+                    raise AssertionError(
+                        f"{family} selected the wrong probability laws: {factors!r}"
+                    )
+        elif ast is not None or result.required_distributions:
+            raise AssertionError(f"{family} unresolved query emitted a positive distribution law")
+        if (result.hedge_certificate is not None) != (expected_status is _IS_HEDGE):
+            raise AssertionError(f"{family} hedge certificate disagrees with the expected status")
+        if expected_limitation and result.metadata.get("limitation_reason") != expected_limitation:
+            raise AssertionError(f"{family} unresolved joint law has the wrong limitation")
+
         expected_trace_options = (
             expected_trace
             if expected_trace and isinstance(expected_trace[0], tuple)
@@ -461,20 +641,20 @@ def _mz_id_case(
             is_rule_subsequence(result, trace_option) for trace_option in expected_trace_options
         ):
             raise AssertionError(
-                f"MZ-ID trace mismatch:\n  want: {expected_trace}\n"
+                f"{family} trace mismatch:\n  want: {expected_trace}\n"
                 f"  got : {rule_names_from_result(result)}"
             )
         return True
 
     return BenchmarkCase(
-        name=f"mz_id::{name}",
+        name=f"{family}::{name}",
         circuit=CIRCUIT,
         runner=runner,
         checker=checker,
         proof_step_extractor=rule_names_from_result,
-        is_identifiable_ground_truth=gt_identifiable,
+        is_identifiable_ground_truth=identifiable_from_inputs,
         is_identifiable_extractor=lambda r: r.status is _IS_IDENTIFIED,
-        tags=("mz_id",),
+        tags=(family,),
     )
 
 
@@ -484,7 +664,6 @@ def _transport_case(
     expected_status: TransportabilityStatus,
     expected_mode: TransportMode,
     expected_fragment: str | None,
-    extra_checks: dict[str, object] | None = None,
 ) -> BenchmarkCase:
     def checker(result: TransportabilityResult) -> bool:
         if result.status is not expected_status:
@@ -503,22 +682,6 @@ def _transport_case(
                     f"fragment '{expected_fragment}' not in formula "
                     f"'{result.transport_formula.formula_str}'"
                 )
-        extra = extra_checks or {}
-        if (
-            "unsupported_reason" in extra
-            and result.unsupported_reason != extra["unsupported_reason"]
-        ):
-            raise AssertionError(
-                f"unsupported_reason: want={extra['unsupported_reason']!r}, "
-                f"got={result.unsupported_reason!r}"
-            )
-        if extra.get("has_pag_confidence"):
-            if result.id_confidence_under_pag is None:
-                raise AssertionError("expected id_confidence_under_pag, got None")
-            if not (0.0 <= result.id_confidence_under_pag <= 1.0):
-                raise AssertionError(
-                    f"id_confidence_under_pag out of range: {result.id_confidence_under_pag}"
-                )
         return True
 
     # Transport cases are not directly comparable via IdentificationStatus
@@ -528,6 +691,111 @@ def _transport_case(
         runner=runner,
         checker=checker,
         tags=("transport",),
+    )
+
+
+def _partial_graph_case(graph_type: GraphType) -> BenchmarkCase:
+    is_pag = graph_type is GraphType.PAG
+    mark = EdgeMark.CIRCLE if is_pag else EdgeMark.TAIL
+    graph = CausalGraphModel(
+        graph_type=graph_type,
+        nodes=["X", "Y"],
+        edges=[CausalEdge(src="X", dst="Y", mark_src=mark, mark_dst=mark)],
+    )
+    source = _source_context()
+    params = (
+        {"pag_identification_policy": "probabilistic", "pag_max_dag_samples": 20} if is_pag else {}
+    )
+
+    def diagram(base_graph: CausalGraphModel) -> SelectionDiagram:
+        return SelectionDiagram(
+            base_graph=base_graph,
+            s_nodes=[],
+            source_context=source,
+            target_context=source.model_copy(deep=True),
+            context_distance=0.0,
+        )
+
+    def runner() -> dict[str, Any]:
+        return _transport_payload(diagram(graph), treatment="X", outcome="Y", params=params)
+
+    def checker(payload: dict[str, Any]) -> bool:
+        result = TransportabilityResult.model_validate(payload["transport_result"])
+        proof = ProofBundle.model_validate(payload["proof_bundle"])
+        reason = "partial_graph_completion_semantics_not_established"
+        policy_trace = (
+            "pag_policy_effective:probabilistic;origin:not_established"
+            if is_pag
+            else "pag_policy_input:absent"
+        )
+        if (
+            result.status is not TransportabilityStatus.UNSUPPORTED
+            or result.source_graph_type is not graph_type
+            or result.unsupported_reason != reason
+            or result.query != "P*(Y|do(X))"
+            or result.transport_mode is not TransportMode.NONE
+            or result.transport_formula is not None
+            or result.estimand_ast is not None
+            or result.final_confidence != 0.0
+            or any(
+                field is not None
+                for field in (
+                    result.pag_identification_policy,
+                    result.id_confidence_under_pag,
+                    result.pag_dag_sample_size,
+                    result.pag_transportable_count,
+                )
+            )
+            or policy_trace not in result.identification_trace
+            or proof.proof_status != "oracle_needed"
+            or proof.completeness_regime != "sound_incomplete"
+            or proof.query_ref != result.query
+            or proof.proof_trace != result.identification_trace
+            or proof.metadata.get("reason") != reason
+            or "negative_certificate" in payload
+            or "recovery_plan" in payload
+        ):
+            raise AssertionError(
+                f"{graph_type.value} must expose its typed graph-admission refusal"
+            )
+
+        # These two admitted DAG completions agree on the binary observed joint.
+        # Their emitted outcome factors give different treatment-arm risks.
+        observed_counts = ((4, 1), (1, 4))
+        marginal = Fraction(sum(row[1] for row in observed_counts), 10)
+        risks = []
+        for arrow, expected_conditions in ((("X", "Y"), ("X",)), (("Y", "X"), ())):
+            completion = _dag([arrow])
+            admitted = _transport_result(diagram(completion), treatment="X", outcome="Y")
+            resolved = id_algorithm(
+                treatment=frozenset({"X"}), outcome=frozenset({"Y"}), graph=completion
+            )
+            ast = resolved.estimand_ast
+            if (
+                admitted.status is not TransportabilityStatus.IDENTIFIED
+                or resolved.status is not _IS_IDENTIFIED
+                or ast is None
+                or not isinstance(ast.root, DistributionRef)
+                or ast.root.variables != ("Y",)
+                or ast.root.conditioning != expected_conditions
+                or ast.root.intervention_set
+            ):
+                raise AssertionError("resolved graph must yield its orientation-specific law")
+            risks.append(
+                tuple(Fraction(row[1], sum(row)) for row in observed_counts)
+                if ast.root.conditioning
+                else (marginal, marginal)
+            )
+        if risks != [(Fraction(1, 5), Fraction(4, 5)), (Fraction(1, 2), Fraction(1, 2))]:
+            raise AssertionError("graph completions must disagree on the target treatment law")
+        return True
+
+    return BenchmarkCase(
+        name=f"transport::{graph_type.value}_completion_unavailable",
+        circuit=CIRCUIT,
+        runner=runner,
+        checker=checker,
+        tags=("transport", "symbolic_frontier_control"),
     )
 
 
@@ -588,44 +856,161 @@ def _ctf_transport_case(
     )
 
 
-def _cyclic_case(
-    name: str,
-    runner: Callable[[], object],
-    expected_status: IdentificationStatus,
-    expected_formula: str | None,
-    expected_trace: tuple[str, ...],
-) -> BenchmarkCase:
-    gt_identifiable = expected_status is _IS_IDENTIFIED
+def _ctf_reduction_case(name: str, *, shift_outcome: bool) -> BenchmarkCase:
+    graph = _dag([], extra_nodes=("X", "Y"))
+    source_ref = "source-observations"
+    domains = [
+        SourceDomain(
+            domain_id="observations",
+            s_nodes=frozenset({"Y"}) if shift_outcome else frozenset(),
+            dataset_ref=source_ref,
+        )
+    ]
+    query = CtfQuery(outcome="Y", intervention=(("X", 1.0),), kind="single_world")
 
-    def checker(result: object) -> bool:
-        if result.status is not expected_status:
-            raise AssertionError(
-                f"cyclic expected status={expected_status.value}, got={result.status.value}"
-            )
-        if expected_formula is not None:
-            got = canon(result.estimand_ast.to_latex()) if result.estimand_ast else None
-            want = canon(expected_formula)
-            if got != want:
-                raise AssertionError(f"cyclic formula mismatch:\n  want: {want}\n  got : {got}")
-        else:
-            if result.hedge_certificate is None:
-                raise AssertionError("cyclic HEDGE_FOUND but no hedge_certificate")
-        if not is_rule_subsequence(result, expected_trace):
-            raise AssertionError(
-                f"cyclic trace mismatch:\n  want: {expected_trace}\n"
-                f"  got : {rule_names_from_result(result)}"
-            )
+    def runner() -> IdentificationResult | NegativeCertificate:
+        return ctf_transportability(
+            query, build_ctf_selection_diagram(graph=graph, source_domains=domains), domains
+        )
+
+    def checker(result: IdentificationResult | NegativeCertificate) -> bool:
+        if not isinstance(result, IdentificationResult) or result.status is not _IS_IDENTIFIED:
+            raise AssertionError("the disconnected action must reduce to an outcome law")
+        ast = result.estimand_ast
+        if ast is None or not isinstance(ast.root, DistributionRef):
+            raise AssertionError("the disconnected action requires a single observational leaf")
+        leaf = ast.root
+        expected_domain = DistributionDomain.TARGET if shift_outcome else DistributionDomain.SOURCE
+        rules = rule_names_from_result(result)
+        if (
+            leaf.domain is not expected_domain
+            or leaf.variables != ("Y",)
+            or leaf.conditioning
+            or leaf.intervention_set
+            or leaf.dataset_ref != (None if shift_outcome else source_ref)
+            or result.required_distributions != [leaf]
+            or ("CTF_TARGET_OBSERVATION_REQUIRED" in rules) != shift_outcome
+            or ("CTF_TRANSPORT_EXACT" in rules) == shift_outcome
+            or not is_rule_subsequence(result, ("CTF_TRANSPORT_START", "CTF_R3"))
+        ):
+            raise AssertionError("transport reduction must retain which population supplies Y")
         return True
 
     return BenchmarkCase(
-        name=f"cyclic::{name}",
+        name=name,
         circuit=CIRCUIT,
         runner=runner,
         checker=checker,
         proof_step_extractor=rule_names_from_result,
-        is_identifiable_ground_truth=gt_identifiable,
+        is_identifiable_ground_truth=None if shift_outcome else True,
+        is_identifiable_extractor=lambda result: (
+            isinstance(result, IdentificationResult) and result.status is _IS_IDENTIFIED
+        ),
+        tags=("ctf_transport", "symbolic_frontier_control"),
+    )
+
+
+def _cyclic_frontier_case(name: str, coefficient: Fraction | None) -> BenchmarkCase:
+    def feedback_update(value: float) -> float:
+        # The two-equation update A=B, B=clip(2A) reduces to this scalar map.
+        return min(1.0, max(-1.0, 2.0 * value))
+
+    matrix = [[0.0, 0.5], [float(coefficient), 0.0]] if coefficient is not None else None
+    spec = (
+        {"linear_system_variables": ["A", "B"], "linear_system_matrix": matrix}
+        if matrix is not None
+        else {"update_fn": feedback_update}
+    )
+    graph = _admg(
+        ["A", "B"], [_edge("A", "B"), _edge("B", "A")], metadata={"well_posedness_spec": spec}
+    )
+
+    def checker(result: IdentificationResult) -> bool:
+        if (
+            result.status is not IdentificationStatus.ORACLE_NEEDED
+            or result.estimand_ast is not None
+            or result.hedge_certificate is not None
+            or result.required_distributions
+        ):
+            raise AssertionError("a cyclic frontier must withhold the formula and the hedge")
+        dynamic = DynamicSemanticsAttachment.model_validate(result.metadata["dynamic_semantics"])
+        certificate = dynamic.markov_criterion_certificate
+        witness = dynamic.well_posedness_witness
+        evidence = witness.evidence
+        if (
+            dynamic.reduction_status is not DynamicReductionStatus.BLOCKED
+            or certificate.source_graph_ref is not None
+            or certificate.separation_claim.holds is not False
+            or certificate.separation_claim.x_set != ("A",)
+            or certificate.separation_claim.y_set != ("B",)
+            or witness.status is not WellPosednessStatus.HEURISTIC_BLOCKED
+            or dynamic.scope_statement.covered_families
+        ):
+            raise AssertionError("cyclic proof must bind the unresolved A→B reduction")
+
+        limitations = set(result.metadata["frontier_sketch"]["known_limitations"])
+        if (
+            not {"sigma_separation_failed", "source_graph_artifact_binding_unavailable"}
+            <= limitations
+        ):
+            raise AssertionError("cyclic frontier lost graph admission or sigma limitations")
+        specific_trace: tuple[str, ...] = ()
+        if coefficient is None:
+            if any(feedback_update(point) != point for point in (-1.0, 0.0, 1.0)):
+                raise AssertionError("nonlinear oracle must exhibit three distinct fixed points")
+            if (
+                witness.method != "numerical_sampling"
+                or witness.confidence != "approximate"
+                or evidence.get("proof_status") != "not_established"
+                or evidence.get("well_posed") is not False
+                or evidence.get("intervention_well_posed") is not None
+                or evidence.get("solver_spec_digest") is not None
+                or "solver_spec_content_identity_unavailable" not in limitations
+            ):
+                raise AssertionError("multiple numerical fixed points require a bounded witness")
+            specific_trace = ("CYCLIC_FIXED_POINT_UNCERTAIN",)
+        else:
+            unique = 1 - Fraction(1, 2) * coefficient != 0
+            if (
+                witness.method != "exact_linear"
+                or witness.confidence != "exact"
+                or evidence.get("proof_status") != ("proved" if unique else "refuted")
+                or evidence.get("well_posed") is not unique
+                or evidence.get("intervention_well_posed") is not True
+                or evidence.get("solver_spec_digest") is None
+                or evidence.get("linear_system_profile")
+                != {
+                    "variables": ["A", "B"],
+                    "matrix": matrix,
+                    "equation_convention": "row=target,column=parent",
+                }
+            ):
+                raise AssertionError(
+                    "linear witness disagrees with det(I−A) and residual uniqueness"
+                )
+            if not unique:
+                specific_trace = ("CYCLIC_NEGATIVE_IDENTITY_UNAVAILABLE",)
+
+        expected_trace = (
+            "CYCLIC_START",
+            "CYCLIC_SCC",
+            "CYCLIC_WELL_POSED",
+            "CYCLIC_SIGMA_WARN",
+            *specific_trace,
+            "CYCLIC_FRONTIER_BOUNDARY",
+        )
+        if not is_rule_subsequence(result, expected_trace):
+            raise AssertionError(f"cyclic trace does not support the witness: {result.proof_steps}")
+        return True
+
+    return BenchmarkCase(
+        name=name,
+        circuit=CIRCUIT,
+        runner=lambda: cyclic_id_algorithm(frozenset({"A"}), frozenset({"B"}), graph),
+        checker=checker,
+        proof_step_extractor=rule_names_from_result,
         is_identifiable_extractor=lambda r: r.status is _IS_IDENTIFIED,
-        tags=("cyclic",),
+        tags=("cyclic", "symbolic_frontier_control"),
     )
 
 
@@ -988,6 +1373,7 @@ def _build_idc_cases() -> list[BenchmarkCase]:
 
 
 def _build_id_star_cases() -> list[BenchmarkCase]:
+    bow = _admg(["X", "Y"], [_edge("X", "Y"), _edge("X", "Y", bidirected=True)])
     return [
         _id_star_case(
             "single_world_backdoor",
@@ -1007,26 +1393,15 @@ def _build_id_star_cases() -> list[BenchmarkCase]:
             "P(Y_{X=1} | Z)",
             CounterfactualNode,
         ),
-        _id_star_case(
-            "ett",
-            lambda: id_star_algorithm(
-                CtfQuery(
-                    outcome="Y",
-                    intervention=(("X", 1.0),),
-                    evidence=(("X", 1.0),),
-                    kind="ett",
-                ),
-                _admg(
-                    ["X", "Y", "Z"],
-                    [_edge("Z", "X"), _edge("Z", "Y"), _edge("X", "Y")],
-                ),
-            ),
-            _IS_IDENTIFIED,
-            "P(Y_{X=1} | X=1)",
-            CounterfactualNode,
+        _ett_case(
+            "id_star",
+            "same_arm_ett",
+            _admg(["X", "Y", "Z"], [_edge("Z", "X"), _edge("Z", "Y"), _edge("X", "Y")]),
+            factual_x=1,
+            identifiable=True,
         ),
-        _id_star_case(
-            "pn",
+        _joint_coupling_case(
+            "id_star::pn_without_coupling",
             lambda: id_star_algorithm(
                 CtfQuery(
                     outcome="Y",
@@ -1036,12 +1411,10 @@ def _build_id_star_cases() -> list[BenchmarkCase]:
                 ),
                 _admg(["X", "Y"], [_edge("X", "Y")]),
             ),
-            _IS_IDENTIFIED,
             "P(Y_{X=0} | X=1, Y=1)",
-            CounterfactualNode,
         ),
-        _id_star_case(
-            "pns",
+        _joint_coupling_case(
+            "id_star::joint_outcomes_without_coupling",
             lambda: id_star_algorithm(
                 CtfQuery(
                     outcome="Y",
@@ -1049,11 +1422,9 @@ def _build_id_star_cases() -> list[BenchmarkCase]:
                     reference_intervention=(("X", 0.0),),
                     kind="pns",
                 ),
-                _admg(["X", "Y"], [_edge("X", "Y")]),
+                _dag([("X", "Y")]),
             ),
-            _IS_IDENTIFIED,
             "P(Y_{X=1}, Y_{X=0})",
-            CrossWorldNode,
         ),
         _id_star_case(
             "nested",
@@ -1074,112 +1445,143 @@ def _build_id_star_cases() -> list[BenchmarkCase]:
             "bow_arc_single_world_negative",
             lambda: id_star_algorithm(
                 CtfQuery(outcome="Y", intervention=(("X", 1.0),), kind="single_world"),
-                _admg(["X", "Y"], [_edge("X", "Y"), _edge("X", "Y", bidirected=True)]),
+                bow,
             ),
             _IS_HEDGE,
             "P(Y_{X=1})",
             None,
             check_trace=False,
         ),
-        _id_star_case(
-            "bow_arc_ett_negative",
-            lambda: id_star_algorithm(
-                CtfQuery(
-                    outcome="Y",
-                    intervention=(("X", 1.0),),
-                    evidence=(("X", 1.0),),
-                    kind="ett",
-                ),
-                _admg(["X", "Y"], [_edge("X", "Y"), _edge("X", "Y", bidirected=True)]),
-            ),
-            _IS_HEDGE,
-            "P(Y_{X=1} | X=1)",
-            None,
-            check_trace=False,
-        ),
+        _ett_case("id_star", "bow_same_arm_ett", bow, factual_x=1, identifiable=True),
+        _ett_case("id_star", "bow_opposite_arm_ett", bow, factual_x=0, identifiable=False),
     ]
 
 
 def _build_idc_star_cases() -> list[BenchmarkCase]:
+    bow = _admg(["X", "Y"], [_edge("X", "Y"), _edge("X", "Y", bidirected=True)])
     return [
-        _idc_star_case(
-            "ett_with_z",
-            lambda: idc_star_algorithm(
-                CtfQuery(
-                    outcome="Y",
-                    intervention=(("X", 1.0),),
-                    conditioning=("Z",),
-                    evidence=(("X", 1.0),),
-                    kind="ett",
-                ),
-                _admg(
-                    ["X", "Y", "Z"],
-                    [_edge("Z", "X"), _edge("Z", "Y"), _edge("X", "Y")],
-                ),
-            ),
-            _IS_IDENTIFIED,
-            "P(Y_{X=1} | X=1, Z)",
+        _ett_case(
+            "idc_star",
+            "same_arm_ett_with_z",
+            _admg(["X", "Y", "Z"], [_edge("Z", "X"), _edge("Z", "Y"), _edge("X", "Y")]),
+            factual_x=1,
+            conditioning=("Z",),
+            identifiable=True,
         ),
-        _idc_star_case(
-            "pn_with_x",
+        _joint_coupling_case(
+            "idc_star::pn_without_coupling",
             lambda: idc_star_algorithm(
                 CtfQuery(
                     outcome="Y",
                     intervention=(("X", 1.0),),
-                    evidence=(("Y", 1.0),),
-                    conditioning=("X",),
+                    evidence=(("X", 1.0), ("Y", 1.0)),
                     kind="pn",
                 ),
                 _admg(["X", "Y"], [_edge("X", "Y")]),
             ),
-            _IS_IDENTIFIED,
-            "P(Y_{X=0} | Y=1, X)",
+            "P(Y_{X=0} | X=1, Y=1)",
         ),
-        _idc_star_case(
-            "bow_arc_negative",
-            lambda: idc_star_algorithm(
-                CtfQuery(
-                    outcome="Y",
-                    intervention=(("X", 1.0),),
-                    evidence=(("X", 1.0),),
-                    conditioning=("X",),
-                    kind="ett",
-                ),
-                _admg(["X", "Y"], [_edge("X", "Y"), _edge("X", "Y", bidirected=True)]),
-            ),
-            _IS_HEDGE,
-            "P(Y_{X=1} | X=1, X)",
+        _ett_case("idc_star", "bow_same_arm_ett", bow, factual_x=1, identifiable=True),
+        _ett_case("idc_star", "bow_opposite_arm_ett", bow, factual_x=0, identifiable=False),
+        _ett_case(
+            "idc_star",
+            "unconfounded_opposite_arm_ett",
+            _dag([("X", "Y")]),
+            factual_x=0,
+            identifiable=True,
         ),
     ]
 
 
 def _build_z_id_cases() -> list[BenchmarkCase]:
+    # The same observational bow holds across the exact, joint and proxy trials.
+    graph = build_mediator_trial_graph()
+
+    def run_trial(regime: frozenset[str], trial_ref: str | None = "trial") -> IdentificationResult:
+        return z_id_algorithm(
+            treatment=frozenset({"X"}),
+            outcome=frozenset({"Y"}),
+            z_interventions=regime,
+            graph=graph,
+            dataset_ref="observations",
+            experimental_dataset_ref=trial_ref,
+        )
+
     return [
-        _z_id_case(
-            "direct_z_transport",
+        _transport_id_case(
+            "z_id",
+            "mediator_uses_observations",
             lambda: z_id_algorithm(
                 treatment=frozenset({"X"}),
                 outcome=frozenset({"Y"}),
-                z_interventions=frozenset({"Z"}),
-                graph=_dag([("X", "Z"), ("Z", "Y")]),
+                z_interventions=frozenset({"M"}),
+                graph=_dag([("X", "M"), ("M", "Y")]),
+                dataset_ref="observations",
+                experimental_dataset_ref="trial",
             ),
             _IS_IDENTIFIED,
-            r"\sum_{Z} P(Y \mid do(X), X, Z) \cdot P^*(Z)",
-            ("Z_TRANSPORT",),
-        ),
-        _z_id_case(
-            "z_equals_treatment",
-            lambda: z_id_algorithm(
-                treatment=frozenset({"X"}),
-                outcome=frozenset({"Y"}),
-                z_interventions=frozenset({"X"}),
-                graph=_dag([("X", "Y")]),
+            r"\sum_{M} P(M \mid X) \cdot P(Y \mid M)",
+            ("G_FORMULA",),
+            expected_factors=(
+                DistributionRef(
+                    domain=DistributionDomain.SOURCE,
+                    variables=("M",),
+                    conditioning=("X",),
+                    dataset_ref="observations",
+                ),
+                DistributionRef(
+                    domain=DistributionDomain.SOURCE,
+                    variables=("Y",),
+                    conditioning=("M",),
+                    dataset_ref="observations",
+                ),
             ),
-            _IS_IDENTIFIED,
-            r"\sum_{X} P(Y \mid do(X), X, X) \cdot P^*(X)",
-            ("Z_TRANSPORT",),
         ),
-        _z_id_case(
+        _transport_id_case(
+            "z_id",
+            "exact_treatment_trial",
+            lambda: run_trial(frozenset({"X"})),
+            _IS_IDENTIFIED,
+            r"P(Y \mid do(X))",
+            ("Z_EXACT_TRIAL",),
+            expected_factors=(
+                DistributionRef(
+                    domain=DistributionDomain.EXPERIMENTAL,
+                    variables=("Y",),
+                    intervention_set=("X",),
+                    dataset_ref="trial",
+                ),
+            ),
+        ),
+        _transport_id_case(
+            "z_id",
+            "joint_trial_with_observations_needs_derivation",
+            lambda: run_trial(frozenset({"X", "M"})),
+            IdentificationStatus.ORACLE_NEEDED,
+            None,
+            ("ORACLE",),
+            identifiable_from_inputs=True,
+            check_reference=check_joint_trial_reference,
+            expected_limitation="z_experimental_derivation_unsupported",
+        ),
+        _transport_id_case(
+            "z_id",
+            "mediator_trial_cannot_supply_treatment_only_law",
+            lambda: run_trial(frozenset({"M"})),
+            IdentificationStatus.ORACLE_NEEDED,
+            None,
+            (),
+        ),
+        _transport_id_case(
+            "z_id",
+            "exact_trial_requires_its_ref",
+            lambda: run_trial(frozenset({"X"}), trial_ref=None),
+            IdentificationStatus.ORACLE_NEEDED,
+            None,
+            (),
+        ),
+        _transport_id_case(
+            "z_id",
             "no_z_falls_back_to_dag_id",
             lambda: z_id_algorithm(
                 treatment=frozenset({"X"}),
@@ -1191,7 +1593,8 @@ def _build_z_id_cases() -> list[BenchmarkCase]:
             r"P(Y \mid X)",
             ("G_FORMULA",),
         ),
-        _z_id_case(
+        _transport_id_case(
+            "z_id",
             "bow_arc_with_irrelevant_z_not_false_positive",
             lambda: z_id_algorithm(
                 treatment=frozenset({"X"}),
@@ -1202,28 +1605,42 @@ def _build_z_id_cases() -> list[BenchmarkCase]:
                     [_edge("X", "Y"), _edge("X", "Y", bidirected=True)],
                 ),
             ),
-            IdentificationStatus.ORACLE_NEEDED,
+            _IS_HEDGE,
             None,
-            (),
+            ("HEDGE",),
         ),
     ]
 
 
 def _build_mz_id_cases() -> list[BenchmarkCase]:
     return [
-        _mz_id_case(
-            "single_z_domain",
+        _transport_id_case(
+            "mz_id",
+            "single_exact_trial_domain",
             lambda: mz_id_algorithm(
                 treatment=frozenset({"X"}),
                 outcome=frozenset({"Y"}),
-                source_domains=[SourceDomain(domain_id="d1", z_interventions=frozenset({"X"}))],
+                source_domains=[
+                    SourceDomain(
+                        domain_id="d1", z_interventions=frozenset({"X"}), dataset_ref="trial"
+                    ),
+                ],
                 graph=_dag([("X", "Y")]),
             ),
             _IS_IDENTIFIED,
-            r"\sum_{X} P(Y \mid do(X), X, X) \cdot P^*(X)",
-            ("Z_TRANSPORT",),
+            r"P(Y \mid do(X))",
+            ("Z_EXACT_TRIAL",),
+            expected_factors=(
+                DistributionRef(
+                    domain=DistributionDomain.EXPERIMENTAL,
+                    variables=("Y",),
+                    intervention_set=("X",),
+                    dataset_ref="trial",
+                ),
+            ),
         ),
-        _mz_id_case(
+        _transport_id_case(
+            "mz_id",
             "single_selection_domain",
             lambda: mz_id_algorithm(
                 treatment=frozenset({"X"}),
@@ -1235,7 +1652,8 @@ def _build_mz_id_cases() -> list[BenchmarkCase]:
             r"P(Y \mid X)",
             (("S_AUGMENT", "C_COMPONENT"), ("S_AUGMENT", "G_FORMULA")),
         ),
-        _mz_id_case(
+        _transport_id_case(
+            "mz_id",
             "bow_arc_no_domains_hedge",
             lambda: mz_id_algorithm(
                 treatment=frozenset({"X"}),
@@ -1296,79 +1714,8 @@ def _build_transport_cases() -> list[BenchmarkCase]:
             TransportMode.TRANSPORT_FORMULA,
             "P*(gdp_growth|do(tax_rate))",
         ),
-        _transport_case(
-            "unresolved_cpdag",
-            lambda: _transport_result(
-                build_selection_diagram(
-                    _source_context(),
-                    _target_context(),
-                    CausalGraphModel(
-                        graph_type=GraphType.CPDAG,
-                        nodes=["tax_rate", "tax_compliance", "gdp_growth"],
-                        edges=[
-                            CausalEdge(src="tax_compliance", dst="tax_rate"),
-                            CausalEdge(src="tax_rate", dst="tax_compliance"),
-                            CausalEdge(src="tax_compliance", dst="gdp_growth"),
-                        ],
-                    ),
-                ),
-                treatment="tax_rate",
-                outcome="gdp_growth",
-            ),
-            TransportabilityStatus.UNSUPPORTED,
-            TransportMode.NONE,
-            None,
-            extra_checks={"unsupported_reason": "simplified_unresolved_s_nodes"},
-        ),
-        _transport_case(
-            "pag_probabilistic",
-            lambda: _transport_result(
-                build_selection_diagram(
-                    _source_context(),
-                    _target_context(),
-                    CausalGraphModel(
-                        graph_type=GraphType.PAG,
-                        nodes=["X", "Y", "Z"],
-                        edges=[
-                            CausalEdge(
-                                src="Z",
-                                dst="Y",
-                                mark_src=EdgeMark.CIRCLE,
-                                mark_dst=EdgeMark.CIRCLE,
-                            ),
-                            CausalEdge(src="Y", dst="X"),
-                        ],
-                    ),
-                ).model_copy(
-                    update={
-                        "s_nodes": [
-                            SNode(
-                                target_variable="Z",
-                                context_dimension="institutional_quality",
-                                source_value=0.9,
-                                target_value=0.2,
-                                delta=0.7,
-                                severity="high",
-                                origin=SNodeOrigin.CONTEXT_DELTA,
-                            )
-                        ],
-                        "context_distance": 0.4,
-                    }
-                ),
-                treatment="X",
-                outcome="Y",
-                params={
-                    "pag_identification_policy": "probabilistic",
-                    "pag_max_dag_samples": 20,
-                    "pag_threshold": 0.5,
-                    "pag_seed": 17,
-                },
-            ),
-            TransportabilityStatus.IDENTIFIED,
-            TransportMode.TRANSPORT_FORMULA,
-            None,
-            extra_checks={"has_pag_confidence": True},
-        ),
+        _partial_graph_case(GraphType.CPDAG),
+        _partial_graph_case(GraphType.PAG),
     ]
 
 
@@ -1382,8 +1729,8 @@ def _build_ctf_transport_cases() -> list[BenchmarkCase]:
         severity="medium",
     )
     return [
-        _ctf_transport_case(
-            "pn",
+        _joint_coupling_case(
+            "ctf_transport::pn_without_coupling",
             lambda: ctf_transportability(
                 CtfQuery(
                     outcome="Y",
@@ -1396,23 +1743,9 @@ def _build_ctf_transport_cases() -> list[BenchmarkCase]:
                     s_nodes=[_s_node_y],
                 ),
             ),
-            "identified",
-            "P(Y_{X=0} | Y=1)",
-            ("CTF_TRANSPORT_START",),
+            "P(Y_{X=0} | X=1, Y=1)",
         ),
-        _ctf_transport_case(
-            "exact_reduction",
-            lambda: ctf_transportability(
-                CtfQuery(outcome="Y", intervention=(("X", 1.0),), kind="single_world"),
-                build_ctf_selection_diagram(
-                    graph=_dag([], extra_nodes=("X", "Y")),
-                    s_nodes=[_s_node_y],
-                ),
-            ),
-            "identified",
-            "P(Y_{X=1})",
-            ("CTF_TRANSPORT_START", "CTF_TRANSPORT_AUGMENT", "CTF_R3", "CTF_TRANSPORT_EXACT"),
-        ),
+        _ctf_reduction_case("ctf_transport::target_observation_unbound", shift_outcome=True),
         _ctf_transport_case(
             "bow_arc_negative",
             lambda: ctf_transportability(
@@ -1434,58 +1767,8 @@ def _build_ctf_transport_cases() -> list[BenchmarkCase]:
 
 def _build_cyclic_cases() -> list[BenchmarkCase]:
     return [
-        _cyclic_case(
-            "well_posed",
-            lambda: cyclic_id_algorithm(
-                frozenset({"A"}),
-                frozenset({"B"}),
-                _admg(
-                    ["A", "B"],
-                    [_edge("A", "B"), _edge("B", "A")],
-                    metadata={
-                        "well_posedness_spec": {
-                            "linear_system_matrix": np.array([[0.1, 0.1], [0.1, 0.1]])
-                        }
-                    },
-                ),
-            ),
-            _IS_IDENTIFIED,
-            r"\mathbb{E}[B \mid do(A), A]",
-            (
-                "CYCLIC_START",
-                "CYCLIC_SCC",
-                "CYCLIC_WELL_POSED",
-                "CYCLIC_SIGMA_WARN",
-                "CYCLIC_SOLVER",
-            ),
-        ),
-        _cyclic_case(
-            "non_well_posed",
-            lambda: cyclic_id_algorithm(
-                frozenset({"A"}),
-                frozenset({"B"}),
-                _admg(
-                    ["A", "B"],
-                    [_edge("A", "B"), _edge("B", "A")],
-                    metadata={
-                        "well_posedness_spec": {
-                            "update_fn": lambda x: float(
-                                np.tanh(2.0 * float(np.asarray(x).reshape(-1)[0]))
-                            )
-                        }
-                    },
-                ),
-            ),
-            _IS_HEDGE,
-            None,
-            (
-                "CYCLIC_START",
-                "CYCLIC_SCC",
-                "CYCLIC_WELL_POSED",
-                "CYCLIC_SIGMA_WARN",
-                "CYCLIC_NON_WELL_POSED",
-            ),
-        ),
+        _cyclic_frontier_case("cyclic::exact_linear_unbound", Fraction(1, 4)),
+        _cyclic_frontier_case("cyclic::numerical_multiple_fixed_points", None),
     ]
 
 
@@ -1585,14 +1868,6 @@ def _build_mgraph_cases() -> list[BenchmarkCase]:
 
 
 def _build_proof_trace_cases() -> list[BenchmarkCase]:
-    _s_node_trace = SNode(
-        target_variable="Y",
-        context_dimension="mechanism_shift",
-        source_value=0.0,
-        target_value=1.0,
-        delta=1.0,
-        severity="medium",
-    )
     return [
         _proof_trace_case(
             "id_direct",
@@ -1626,52 +1901,19 @@ def _build_proof_trace_cases() -> list[BenchmarkCase]:
             ("IDC_DECOMPOSE", "IDC_POSITIVITY"),
         ),
         _proof_trace_case(
-            "id_star",
+            "id_star_single_world",
             lambda: id_star_algorithm(
                 CtfQuery(
                     outcome="Y",
                     intervention=(("X", 1.0),),
-                    reference_intervention=(("X", 0.0),),
-                    kind="pns",
+                    kind="single_world",
                 ),
                 _admg(["X", "Y"], [_edge("X", "Y")]),
             ),
             ("ID_STAR_STEP1", "ID_STAR_STEP2", "ID_STAR_STEP3", "ID_STAR_STEP5"),
         ),
-        _proof_trace_case(
-            "ctf_transport",
-            lambda: ctf_transportability(
-                CtfQuery(outcome="Y", intervention=(("X", 1.0),), kind="single_world"),
-                build_ctf_selection_diagram(
-                    graph=_dag([], extra_nodes=("X", "Y")),
-                    s_nodes=[_s_node_trace],
-                ),
-            ),
-            ("CTF_TRANSPORT_START", "CTF_TRANSPORT_AUGMENT", "CTF_R3", "CTF_TRANSPORT_EXACT"),
-        ),
-        _proof_trace_case(
-            "cyclic",
-            lambda: cyclic_id_algorithm(
-                frozenset({"A"}),
-                frozenset({"B"}),
-                _admg(
-                    ["A", "B"],
-                    [_edge("A", "B"), _edge("B", "A")],
-                    metadata={
-                        "well_posedness_spec": {
-                            "linear_system_matrix": np.array([[0.1, 0.1], [0.1, 0.1]])
-                        }
-                    },
-                ),
-            ),
-            (
-                "CYCLIC_START",
-                "CYCLIC_SCC",
-                "CYCLIC_WELL_POSED",
-                "CYCLIC_SIGMA_WARN",
-                "CYCLIC_SOLVER",
-            ),
-        ),
+        _ctf_reduction_case("trace::ctf_transport_source_reduction", shift_outcome=False),
+        _cyclic_frontier_case("trace::cyclic_singular_unbound", Fraction(2)),
     ]
 
 
@@ -2016,6 +2258,65 @@ def _y0_check_case(
 # ---------------------------------------------------------------------------
 
 
+def _symbolic_case_evidence(case: CaseResult) -> dict[str, Any]:
+    result = case.result_payload
+    if isinstance(result, dict) and "transport_result" in result:
+        transport = result["transport_result"]
+        proof = result.get("proof_bundle", {})
+        return {
+            "status": transport["status"],
+            "query": transport["query"],
+            "source_graph_type": transport["source_graph_type"],
+            "limitation": transport["unsupported_reason"],
+            "proof_status": proof.get("proof_status"),
+            "proof_completeness": proof.get("completeness_regime"),
+            "proof_trace": proof.get("proof_trace"),
+        }
+    if not isinstance(result, IdentificationResult):
+        return {}
+    ast = result.estimand_ast
+    hedge = result.hedge_certificate
+    return {
+        "status": result.status.value,
+        "query": result.query_str,
+        "algorithm_version": result.algorithm_version,
+        "estimand_ast": ast.model_dump(mode="json") if ast is not None else None,
+        "required_distributions": [
+            factor.model_dump(mode="json") for factor in result.required_distributions
+        ],
+        "proof_rules": case.proof_steps,
+        "hedge": (
+            {
+                "treatment": sorted(hedge.treatment),
+                "outcome": sorted(hedge.outcome),
+                "forest": sorted(hedge.hedge_forest),
+                "root": sorted(hedge.hedge_root),
+                "witness": sorted(hedge.c_component_witness),
+            }
+            if hedge is not None
+            else None
+        ),
+        "limitation": (
+            result.metadata.get("limitation")
+            or result.metadata.get("limitation_reason")
+            or result.metadata.get("frontier_reason")
+            or (
+                "CTF_TARGET_OBSERVATION_REQUIRED"
+                if "CTF_TARGET_OBSERVATION_REQUIRED" in case.proof_steps
+                else None
+            )
+        ),
+        "dynamic_semantics": result.metadata.get("dynamic_semantics"),
+        "frontier_limitations": result.metadata.get("frontier_sketch", {}).get("known_limitations"),
+    }
+
+
+def _symbolic_obligation_resolved(evidence: dict[str, Any]) -> bool:
+    return evidence.get("status") in {"identified", "hedge_found"} and not evidence.get(
+        "limitation"
+    )
+
+
 def _report_to_dict(
     report: BenchmarkReport,
     *,
@@ -2024,12 +2325,37 @@ def _report_to_dict(
     y0_summary: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     blockers = [b.name for b in report.blocker_cases()]
+    registered = _build_cases()
+    evidence_cases = {case.name for case in _claim_replay_cases(registered)}
+    selected_evidence = {
+        case.name: _symbolic_case_evidence(case)
+        for case in report.cases
+        if case.name in evidence_cases
+    }
+    release_checks = {
+        "full_registered_selection": Counter(case.name for case in report.cases)
+        == Counter(case.name for case in registered),
+        "all_cases_passed_within_budget": (
+            report.n_total() > 0
+            and report.n_passed() == report.n_total()
+            and not report.n_over_budget()
+        ),
+        "native_frontier_obligations_resolved": selected_evidence.keys() == evidence_cases
+        and all(_symbolic_obligation_resolved(evidence) for evidence in selected_evidence.values()),
+    }
     return build_report_payload(
         report,
         suite_id="symbolic",
         mode=mode.value,
         preflight=preflight,
         sub_circuit="symbolic",
+        proof_class="frontier_correctness",
+        release_gate_results={"checks": release_checks, "passes_all": all(release_checks.values())},
+        case_details_builder=lambda case: (
+            {"identification_evidence": selected_evidence[case.name]}
+            if case.name in selected_evidence
+            else {}
+        ),
         extra={
             "blocker_false_positives": blockers,
             "is_blocker": len(blockers) > 0,
@@ -2048,24 +2374,124 @@ def _write_stdout_line(line: str) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _build_transport_id_cases() -> list[BenchmarkCase]:
+    return [*_build_z_id_cases(), *_build_mz_id_cases()]
+
+
+def _build_cases() -> list[BenchmarkCase]:
+    return [
+        *_build_id_cases(),
+        *_build_idc_cases(),
+        *_build_id_star_cases(),
+        *_build_idc_star_cases(),
+        *_build_transport_id_cases(),
+        *_build_transport_cases(),
+        *_build_ctf_transport_cases(),
+        *_build_cyclic_cases(),
+        *_build_mgraph_cases(),
+        *_build_proof_trace_cases(),
+        *_build_sigma_calculus_cases(),
+        *_build_ctf_calculus_cases(),
+        *_build_recanting_witness_cases(),
+    ]
+
+
+def _claim_replay_cases(cases: list[BenchmarkCase]) -> list[BenchmarkCase]:
+    tags = {"z_id", "mz_id", "symbolic_frontier_control"}
+    return [case for case in cases if tags.intersection(case.tags)]
+
+
 def build_harness() -> BenchmarkHarness:
     """Build a BenchmarkHarness pre-loaded with all symbolic gold cases."""
     harness = BenchmarkHarness()
-    harness.register_many(_build_id_cases())
-    harness.register_many(_build_idc_cases())
-    harness.register_many(_build_id_star_cases())
-    harness.register_many(_build_idc_star_cases())
-    harness.register_many(_build_z_id_cases())
-    harness.register_many(_build_mz_id_cases())
-    harness.register_many(_build_transport_cases())
-    harness.register_many(_build_ctf_transport_cases())
-    harness.register_many(_build_cyclic_cases())
-    harness.register_many(_build_mgraph_cases())
-    harness.register_many(_build_proof_trace_cases())
-    harness.register_many(_build_sigma_calculus_cases())
-    harness.register_many(_build_ctf_calculus_cases())
-    harness.register_many(_build_recanting_witness_cases())
+    harness.register_many(_build_cases())
     return harness
+
+
+def check_symbolic_claim_report(payload: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+    """Reconcile the report and replay the registered experimental and frontier controls."""
+    verified_experimental_ids: list[str] = []
+    verified_frontier_ids: list[str] = []
+    limitations: list[dict[str, Any]] = []
+    verification = {
+        "verified_experimental_id_case_ids": verified_experimental_ids,
+        "verified_symbolic_frontier_case_ids": verified_frontier_ids,
+        "symbolic_frontier_limitations": limitations,
+    }
+    if payload.get("suite_id") != "symbolic":
+        return verification, "symbolic report identifies the wrong suite"
+    cases = _build_cases()
+    expected_ids = {case.name for case in cases}
+    rows = payload.get("cases")
+    if not isinstance(rows, list):
+        return verification, "symbolic claim requires the full registered case report"
+
+    reported: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        case_id = row.get("case_id") if isinstance(row, dict) else None
+        if not isinstance(case_id, str) or case_id != row.get("name") or case_id in reported:
+            return (
+                verification,
+                "symbolic case report contains a malformed or duplicate case identity",
+            )
+        reported[case_id] = row
+
+    if reported.keys() != expected_ids:
+        missing = sorted(expected_ids - reported.keys())
+        unexpected = sorted(reported.keys() - expected_ids)
+        return verification, (
+            "symbolic case selection differs from the registry "
+            f"(missing={missing}, extra={unexpected})"
+        )
+    passed = sum(row.get("verdict") == "PASS" for row in rows)
+    if payload.get("n_total") != len(rows) or payload.get("n_passed") != passed:
+        return verification, "symbolic report totals disagree with the full registered case report"
+
+    harness = BenchmarkHarness()
+    selected = _claim_replay_cases(cases)
+    selected_frontier_ids = {
+        case.name for case in selected if "symbolic_frontier_control" in case.tags
+    }
+    harness.register_many(selected)
+    for case in harness.run(circuit=CIRCUIT).cases:
+        if not case.passed or case.runtime_budget_exceeded:
+            error = case.error_msg or "over budget"
+            return verification, f"current symbolic replay failed for {case.name}: {error}"
+        row = reported[case.name]
+        evidence = _symbolic_case_evidence(case)
+        if (
+            not evidence
+            or row.get("status") != "passed"
+            or row.get("verdict") != "PASS"
+            or row.get("identification_evidence") != evidence
+            or row.get("is_identifiable_gt") is not case.is_identifiable_gt
+            or row.get("is_identifiable_pred") is not case.is_identifiable_pred
+        ):
+            return verification, (
+                f"reported identification evidence differs from current replay for {case.name}"
+            )
+        if case.name in selected_frontier_ids:
+            verified_frontier_ids.append(case.name)
+        else:
+            verified_experimental_ids.append(case.name)
+        if not _symbolic_obligation_resolved(evidence):
+            limitations.append(
+                {
+                    "case_id": case.name,
+                    "status": evidence["status"],
+                    "is_identifiable_ground_truth": case.is_identifiable_gt,
+                    "reason": evidence.get("limitation"),
+                    "proof_rules": case.proof_steps,
+                }
+            )
+    if any(row.get("status") != "passed" or row.get("verdict") != "PASS" for row in rows):
+        return verification, "symbolic case report requires an in-budget pass for every case"
+    if limitations:
+        return verification, "symbolic completeness requires verified resolution of frontier limits"
+    release_gate = payload.get("release_gate_results")
+    if not isinstance(release_gate, dict) or release_gate.get("passes_all") is not True:
+        return verification, "symbolic release gate requires an explicit pass"
+    return verification, None
 
 
 def main(argv: list[str] | None = None) -> int:

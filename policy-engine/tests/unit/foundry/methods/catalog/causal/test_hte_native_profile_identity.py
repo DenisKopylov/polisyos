@@ -35,6 +35,7 @@ from polisyos.foundry.methods.catalog.causal.hte_v2 import (
     CausalForestEstimatorV2,
     ForestDRLearnerEstimatorV2,
     HTEWriterReadyIntervalV1,
+    HTEWriterReadyRefusalV1,
     _capture_facts,
     _native_interval_candidate,
     build_hte_data,
@@ -175,6 +176,43 @@ def test_real_native_profile_identity_emits_limited_conditional_interval(
         "conditional_unconfoundedness_given_observed_covariates",
         "overlap_on_selected_covariate_support",
     )
+
+
+@pytest.mark.parametrize("method", [CausalForestEstimatorV2, ForestDRLearnerEstimatorV2])
+def test_unverified_native_profile_refuses_before_fit(
+    method: type, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("econml")
+    from econml.dml.causal_forest import CausalForestDML
+    from econml.dr._drlearner import ForestDRLearner
+
+    data = _data()
+    params = _params_for(method)
+    context = _context_for(method, params, data)
+    estimator_class = CausalForestDML if method is CausalForestEstimatorV2 else ForestDRLearner
+    fit_entered = False
+
+    def observe_fit(*_args: Any, **_kwargs: Any) -> None:
+        nonlocal fit_entered
+        fit_entered = True
+        raise AssertionError("an unverified profile must refuse before fit")
+
+    monkeypatch.setattr(estimator_class, "fit", observe_fit)
+    monkeypatch.setattr(hte_v2, "_installed_econml_distribution_root", lambda: None)
+    output = method.pure_step_with_runtime_context(data, params, runtime_context=context)
+    writer = validate_hte_writer_ready_json(output["hte_outcome_write_ready"])
+
+    assert not fit_entered
+    assert isinstance(writer, HTEWriterReadyRefusalV1)
+    assert writer.refusal_stage == "prepare"
+    assert writer.refusal_reason == "method_profile_unavailable"
+    assert writer.diagnostic_code == "resource_profile_invalid"
+    assert "method_resource_profile_not_qualified" in writer.limitations
+    assert writer.capture is not None
+    assert writer.capture.selected_input_sha256 == context.input_capture.selected_input_sha256
+    assert writer.resource_receipt.execution_status == "returned"
+    assert writer.resource_receipt.joblib_started and writer.resource_receipt.joblib_finished
+    assert writer.resource_receipt.estimator_before_class_fqn is None
 
 
 def test_native_profile_gate_uses_actual_class_and_rejects_wrong_class_params_and_source(

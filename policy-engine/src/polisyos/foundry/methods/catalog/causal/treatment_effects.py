@@ -100,6 +100,11 @@ def _is_supported_aipw_confidence_level(value: object) -> bool:
     return bool(np.isfinite(normalized)) and normalized == _AIPW_FIXED_CONFIDENCE_LEVEL
 
 
+def _weighted_gram(design: np.ndarray, weights: np.ndarray) -> np.ndarray:
+    """Accumulate the weighted cross-product without a dense observation diagonal."""
+    return design.T @ (weights[:, None] * design)
+
+
 def _logistic_propensity(X: np.ndarray, t: np.ndarray, max_iter: int = 50) -> np.ndarray:
     """Fit logistic regression for propensity scores."""
     n, k = X.shape
@@ -111,11 +116,15 @@ def _logistic_propensity(X: np.ndarray, t: np.ndarray, max_iter: int = 50) -> np
         W = p * (1 - p)
         W = np.maximum(W, 1e-12)
         grad = X_aug.T @ (t - p)
-        H = X_aug.T @ np.diag(W) @ X_aug
+        H = _weighted_gram(X_aug, W)
         try:
             delta = np.linalg.solve(H, grad)
         except np.linalg.LinAlgError:
-            break
+            # A redundant feature still leaves identifiable fitted odds.
+            root_weight = np.sqrt(W)
+            delta = np.linalg.lstsq(
+                root_weight[:, None] * X_aug, (t - p) / root_weight, rcond=None
+            )[0]
         beta += delta
         if np.max(np.abs(delta)) < 1e-8:
             break
@@ -884,7 +893,11 @@ class PropensityScoreMatchingEstimator:
         prerequisites=(),
         diagnostic_checks=("causal.validation.balance_check@1.0.0",),
         typical_min_obs=60,
-        output_interpretation="ATT: Average Treatment Effect on the Treated. Check post-matching covariate balance (SMD < 0.1).",
+        output_interpretation=(
+            "All-treated ATT when every treated unit is matched; otherwise a limited "
+            "matched-subset ATT with the all-treated ATT withheld. Check post-matching "
+            "covariate balance (SMD < 0.1)."
+        ),
     )
 
     @staticmethod
@@ -921,6 +934,7 @@ class PropensityScoreMatchingEstimator:
         control_idx = np.where(T <= 0.5)[0]
 
         matched_diffs = []
+        matched_control_indices: list[int] = []
         n_matched = 0
 
         for i in treated_idx:
@@ -932,6 +946,7 @@ class PropensityScoreMatchingEstimator:
             eligible_dists = dists[within_caliper]
             k = min(n_matches, len(eligible))
             best_k = eligible[np.argsort(eligible_dists)[:k]]
+            matched_control_indices.extend(int(index) for index in best_k)
             matched_diffs.append(Y[i] - float(np.mean(Y[best_k])))
             n_matched += 1
 
@@ -942,29 +957,99 @@ class PropensityScoreMatchingEstimator:
                     "n_matched": 0,
                     "n_obs": n,
                     "status": "blocked",
+                    "support_status": support_status,
+                    "n_unique_matched_controls": 0,
+                    "n_reused_control_matches": 0,
+                    "reused_control_indices": [],
                     "point_estimate_allowed": False,
                     "inference_limitations": ["no_matched_treated_units"],
                 }
             }
 
-        att = float(np.mean(matched_diffs))
-        se = float(np.std(matched_diffs) / np.sqrt(n_matched))
+        unique_control_ids, control_use_counts = np.unique(
+            np.asarray(matched_control_indices, dtype=int), return_counts=True
+        )
+        reused_control_mask = control_use_counts > 1
+        n_unique_matched_controls = int(unique_control_ids.size)
+        n_reused_control_matches = int(np.sum(control_use_counts[reused_control_mask] - 1))
+        reused_control_indices = unique_control_ids[reused_control_mask].astype(int).tolist()
+        inference_available = (
+            n_matched > 1 and n_unique_matched_controls > 1 and n_reused_control_matches == 0
+        )
+        matched_subset_att = float(np.mean(matched_diffs))
+        matched_subset_standard_error = (
+            float(np.std(matched_diffs) / np.sqrt(n_matched)) if inference_available else None
+        )
+        n_unmatched = len(treated_idx) - n_matched
+        inference_limitations = []
+        if n_unmatched:
+            inference_limitations.extend(
+                ["caliper_excluded_treated_units", "all_treated_att_not_established"]
+            )
+        if support_status == "weak_positive":
+            inference_limitations.append("weak_positive_overlap")
+        if n_matched < 2:
+            inference_limitations.append("insufficient_matched_treated_units_for_inference")
+        if n_unique_matched_controls < 2:
+            inference_limitations.append("fewer_than_two_unique_matched_controls_for_inference")
+        if n_reused_control_matches:
+            inference_limitations.append("matched_control_reuse")
+
+        if n_unmatched:
+            return {
+                "result": {
+                    "att": None,
+                    "standard_error": None,
+                    "ci_lower": None,
+                    "ci_upper": None,
+                    "matched_subset_att": matched_subset_att,
+                    "matched_subset_standard_error": matched_subset_standard_error,
+                    "matched_subset_ci_lower": (
+                        matched_subset_att - 1.96 * matched_subset_standard_error
+                        if matched_subset_standard_error is not None
+                        else None
+                    ),
+                    "matched_subset_ci_upper": (
+                        matched_subset_att + 1.96 * matched_subset_standard_error
+                        if matched_subset_standard_error is not None
+                        else None
+                    ),
+                    "n_matched": n_matched,
+                    "n_unmatched": n_unmatched,
+                    "n_obs": n,
+                    "n_unique_matched_controls": n_unique_matched_controls,
+                    "n_reused_control_matches": n_reused_control_matches,
+                    "reused_control_indices": reused_control_indices,
+                    "status": "limited",
+                    "support_status": support_status,
+                    "point_estimate_allowed": False,
+                    "inference_limitations": inference_limitations,
+                }
+            }
+
+        att = matched_subset_att
+        se = matched_subset_standard_error
 
         return {
             "result": {
                 "att": att,
                 "standard_error": se,
-                "ci_lower": att - 1.96 * se,
-                "ci_upper": att + 1.96 * se,
+                "ci_lower": att - 1.96 * se if se is not None else None,
+                "ci_upper": att + 1.96 * se if se is not None else None,
                 "n_matched": n_matched,
-                "n_unmatched": len(treated_idx) - n_matched,
+                "n_unmatched": n_unmatched,
                 "n_obs": n,
-                "status": "limited" if support_status == "weak_positive" else "candidate",
+                "n_unique_matched_controls": n_unique_matched_controls,
+                "n_reused_control_matches": n_reused_control_matches,
+                "reused_control_indices": reused_control_indices,
+                "status": (
+                    "limited"
+                    if support_status == "weak_positive" or not inference_available
+                    else "candidate"
+                ),
                 "support_status": support_status,
                 "point_estimate_allowed": True,
-                "inference_limitations": (
-                    ["weak_positive_overlap"] if support_status == "weak_positive" else []
-                ),
+                "inference_limitations": inference_limitations,
             }
         }
 
@@ -1046,7 +1131,7 @@ class EntropyBalancingEstimator:
                 break
 
             # Newton update
-            H = X_c.T @ np.diag(w) @ X_c
+            H = _weighted_gram(X_c, w)
             try:
                 delta = np.linalg.solve(H, gap)
             except np.linalg.LinAlgError:
@@ -1152,10 +1237,10 @@ class CBPSEstimator:
 
             # Jacobian
             W = e * (1 - e)
-            J_score = -X_aug.T @ np.diag(W) @ X_aug / n
+            J_score = -_weighted_gram(X_aug, W) / n
             dw1 = -T * W / (e**2)
             dw0 = -(1 - T) * W / ((1 - e) ** 2)
-            J_balance = X_aug.T @ np.diag(dw1 - dw0) @ X_aug / n
+            J_balance = _weighted_gram(X_aug, dw1 - dw0) / n
             J = np.vstack([J_score, J_balance])
 
             # GMM-style update

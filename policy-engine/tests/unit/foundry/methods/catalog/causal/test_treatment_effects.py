@@ -29,6 +29,8 @@ from polisyos.foundry.methods.catalog.causal.tmle_core import (
 )
 from polisyos.foundry.methods.catalog.causal.treatment_effects import (
     AIPWEstimator,
+    CBPSEstimator,
+    EntropyBalancingEstimator,
     IPWEstimator,
     PropensityScoreMatchingEstimator,
     TMLEEstimator,
@@ -369,6 +371,148 @@ def test_propensity_estimators_declare_typed_positivity_precondition(method) -> 
     assert precondition.violated_disposition == "blocked"
 
 
+def test_psm_caliper_keeps_partial_match_separate_from_all_treated_att() -> None:
+    # The known untreated outcome is zero for every row. One treated unit overlaps
+    # controls at X=0; four treated units at X=1 have no control within the caliper.
+    x = np.concatenate([np.zeros(11), np.ones(4), np.full(1, 2.0)])
+    treatment = np.asarray([0.0] * 10 + [1.0] + [1.0] * 4 + [0.0])
+    outcome = np.asarray([0.0] * 10 + [1.0] + [-5.25] * 4 + [0.0])
+    state = {"X": x[:, None], "treatment": treatment, "outcome": outcome}
+
+    output = PropensityScoreMatchingEstimator.pure_step(state, {"caliper": 0.01})
+    result = output["result"]
+    all_treated_att = float(np.mean([1.0, -5.25, -5.25, -5.25, -5.25]))
+
+    assert all_treated_att == pytest.approx(-4.0)
+    assert result["n_matched"] == 1
+    assert result["n_unmatched"] == 4
+    assert result["support_status"] == "supported"
+    assert result["att"] is None
+    assert result["matched_subset_att"] == pytest.approx(1.0)
+    assert result["standard_error"] is None
+    assert result["ci_lower"] is None
+    assert result["ci_upper"] is None
+    assert result["matched_subset_standard_error"] is None
+    assert result["matched_subset_ci_lower"] is None
+    assert result["matched_subset_ci_upper"] is None
+    assert result["status"] == "limited"
+    assert result["point_estimate_allowed"] is False
+    assert "caliper_excluded_treated_units" in result["inference_limitations"]
+    assert "insufficient_matched_treated_units_for_inference" in result["inference_limitations"]
+
+
+def test_psm_one_full_match_withholds_standard_error_and_confidence_interval() -> None:
+    state = {
+        "X": np.zeros((2, 1), dtype=float),
+        "treatment": np.asarray([0.0, 1.0]),
+        "outcome": np.asarray([0.0, 2.0]),
+    }
+
+    result = PropensityScoreMatchingEstimator.pure_step(state, {})["result"]
+
+    assert result["n_matched"] == 1
+    assert result["n_unmatched"] == 0
+    assert result["att"] == pytest.approx(2.0)
+    assert result["standard_error"] is None
+    assert result["ci_lower"] is None
+    assert result["ci_upper"] is None
+    assert result["status"] == "limited"
+    assert result["point_estimate_allowed"] is True
+    assert "insufficient_matched_treated_units_for_inference" in result["inference_limitations"]
+
+
+def test_psm_full_match_preserves_positive_support_att() -> None:
+    state = {
+        "X": np.asarray([[0.0], [0.0], [0.0], [1.0], [1.0]]),
+        "treatment": np.asarray([0.0, 0.0, 1.0, 0.0, 1.0]),
+        "outcome": np.asarray([0.0, 0.0, 2.0, 0.0, 2.0]),
+    }
+
+    result = PropensityScoreMatchingEstimator.pure_step(state, {})["result"]
+
+    assert result["support_status"] == "supported"
+    assert result["n_matched"] == 2
+    assert result["n_unmatched"] == 0
+    assert result["att"] == pytest.approx(2.0)
+    assert result["n_unique_matched_controls"] == 2
+    assert result["n_reused_control_matches"] == 0
+    assert result["status"] == "candidate"
+    assert result["point_estimate_allowed"] is True
+
+
+def test_psm_full_match_preserves_weak_positive_support_limit() -> None:
+    x = np.concatenate([np.zeros(101), np.ones(2)])
+    treatment = np.asarray([1.0] + [0.0] * 100 + [0.0, 1.0])
+    state = {
+        "X": x[:, None],
+        "treatment": treatment,
+        "outcome": x + (2.0 + 2.0 * x) * treatment,
+    }
+
+    result = PropensityScoreMatchingEstimator.pure_step(state, {})["result"]
+
+    assert result["support_status"] == "weak_positive"
+    assert result["n_matched"] == int(np.sum(treatment))
+    assert result["n_unmatched"] == 0
+    assert result["att"] == pytest.approx(3.0)
+    assert result["n_unique_matched_controls"] == 2
+    assert result["n_reused_control_matches"] == 0
+    assert result["standard_error"] is not None
+    assert result["ci_lower"] is not None
+    assert result["ci_upper"] is not None
+    assert result["status"] == "limited"
+    assert result["point_estimate_allowed"] is True
+    assert "weak_positive_overlap" in result["inference_limitations"]
+
+
+def test_psm_reused_control_with_distinct_control_withholds_full_match_inference() -> None:
+    state = {
+        "X": np.asarray([[0.0], [0.0], [0.0], [1.0], [1.0]]),
+        "treatment": np.asarray([0.0, 1.0, 1.0, 0.0, 1.0]),
+        "outcome": np.asarray([0.0, 1.0, 3.0, 10.0, 12.0]),
+    }
+
+    result = PropensityScoreMatchingEstimator.pure_step(state, {})["result"]
+
+    assert result["n_matched"] == 3
+    assert result["n_unmatched"] == 0
+    assert result["att"] == pytest.approx(2.0)
+    assert result["standard_error"] is None
+    assert result["ci_lower"] is None
+    assert result["ci_upper"] is None
+    assert result["n_unique_matched_controls"] == 2
+    assert result["n_reused_control_matches"] == 1
+    assert result["reused_control_indices"] == [0]
+    assert result["status"] == "limited"
+    assert result["point_estimate_allowed"] is True
+    assert "matched_control_reuse" in result["inference_limitations"]
+
+
+def test_psm_reused_control_with_distinct_control_withholds_subset_interval() -> None:
+    state = {
+        "X": np.asarray([[0.0], [0.0], [0.0], [1.0], [1.0], [2.0], [3.0], [3.0], [3.0]]),
+        "treatment": np.asarray([0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0]),
+        "outcome": np.asarray([0.0, 1.0, 3.0, 10.0, 12.0, 50.0, 0.0, 0.0, 0.0]),
+    }
+
+    result = PropensityScoreMatchingEstimator.pure_step(state, {"caliper": 0.01})["result"]
+
+    assert result["n_matched"] == 3
+    assert result["n_unmatched"] == 1
+    assert result["att"] is None
+    assert result["matched_subset_att"] == pytest.approx(2.0)
+    assert result["matched_subset_standard_error"] is None
+    assert result["matched_subset_ci_lower"] is None
+    assert result["matched_subset_ci_upper"] is None
+    assert result["n_unique_matched_controls"] == 2
+    assert result["n_reused_control_matches"] == 1
+    assert result["reused_control_indices"] == [0]
+    assert result["status"] == "limited"
+    assert result["point_estimate_allowed"] is False
+    assert "caliper_excluded_treated_units" in result["inference_limitations"]
+    assert "matched_control_reuse" in result["inference_limitations"]
+
+
 @pytest.mark.parametrize("method", [AIPWEstimator, TMLEEstimator])
 def test_native_causal_report_slot_resolves_its_owner_capability(method) -> None:
     capabilities = resolve_method_value_projection_capabilities(
@@ -694,3 +838,31 @@ def test_aipw_report_projection_keeps_unsupported_profile_point_free() -> None:
     assert unsupported_interval.status.value == "assumption_failed"
     assert unsupported_interval.point_estimate is None
     assert unsupported_interval.confidence_interval is None
+
+
+@pytest.mark.parametrize("method", [CBPSEstimator, EntropyBalancingEstimator])
+def test_balance_estimates_match_the_dense_reference_without_quadratic_storage(
+    method, monkeypatch
+) -> None:
+    state = {
+        "X": np.asarray([[-1.0], [0.0], [1.0], [-1.0], [0.0], [0.5]]),
+        "treatment": np.asarray([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+        "outcome": np.asarray([1.0, 3.0, 7.0, 9.0, 2.0, 4.0]),
+    }
+
+    def dense_product(design, weights):
+        return design.T @ np.diag(weights) @ design
+
+    with patch(
+        "polisyos.foundry.methods.catalog.causal.treatment_effects._weighted_gram",
+        side_effect=dense_product,
+    ) as dense:
+        expected = method.pure_step(state, {})["result"]
+        assert dense.called
+
+    def reject_diagonal(*args, **kwargs):
+        pytest.fail("dense observation diagonal")
+
+    monkeypatch.setattr(np, "diag", reject_diagonal)
+    actual = method.pure_step(state, {})["result"]
+    assert actual == pytest.approx(expected, abs=1e-10)

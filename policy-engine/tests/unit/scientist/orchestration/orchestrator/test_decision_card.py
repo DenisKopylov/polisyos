@@ -26,6 +26,8 @@ from polisyos.scientist.orchestration.orchestrator.decision_card import (
     _extract_key_metrics,
 )
 
+_DIAGNOSTIC_BOOLEAN_MISSING = object()
+
 
 class TestDecisionCard:
     def test_from_packet_deterministic_core_fields(self) -> None:
@@ -147,6 +149,233 @@ class TestDecisionCard:
             run_timeline=None,
             validation_trace=None,
         )
+
+
+@pytest.mark.parametrize(
+    ("value", "state"),
+    [
+        pytest.param(True, "true", id="boolean-true"),
+        pytest.param(False, "false", id="boolean-false"),
+        pytest.param(" TRUE ", "true", id="string-true"),
+        pytest.param("false", "false", id="string-false"),
+        pytest.param(None, "unknown", id="null"),
+        pytest.param(0, "unknown", id="integer-is-not-a-boolean"),
+        pytest.param("partial", "unknown", id="partial-is-not-a-boolean"),
+        pytest.param("not_established", "unknown", id="not-established-is-not-a-boolean"),
+        pytest.param("not_required", "unknown", id="status-text-is-not-a-boolean"),
+        pytest.param(_DIAGNOSTIC_BOOLEAN_MISSING, "unknown", id="missing"),
+    ],
+)
+@pytest.mark.parametrize(
+    (
+        "field",
+        "badge_prefix",
+        "true_label",
+        "false_label",
+        "unknown_label",
+        "true_kind",
+        "false_kind",
+    ),
+    [
+        (
+            "legal_executed",
+            "legal:",
+            "legal:checked",
+            "legal:not_run",
+            "legal:unknown",
+            "ok",
+            "warn",
+        ),
+        (
+            "human_review_needed",
+            "human-review:",
+            "human-review:required",
+            "human-review:not_required",
+            "human-review:unknown",
+            "warn",
+            "ok",
+        ),
+        (
+            "uncertainty_available",
+            "uncertainty:",
+            "uncertainty:available",
+            "uncertainty:not_available",
+            "uncertainty:unknown",
+            "ok",
+            "warn",
+        ),
+    ],
+)
+def test_diagnostic_boolean_badges_preserve_known_values_and_limit_unknowns(
+    value: object,
+    state: str,
+    field: str,
+    badge_prefix: str,
+    true_label: str,
+    false_label: str,
+    unknown_label: str,
+    true_kind: str,
+    false_kind: str,
+) -> None:
+    summary: dict[str, object] = {}
+    if value is not _DIAGNOSTIC_BOOLEAN_MISSING:
+        summary[field] = value
+
+    card = DecisionCard.from_packet(
+        {"run_id": "R_diagnostic_boolean", "diagnostics_summary": summary}
+    )
+
+    expected_label = {
+        "true": true_label,
+        "false": false_label,
+        "unknown": unknown_label,
+    }[state]
+    expected_kind = {"true": true_kind, "false": false_kind, "unknown": "warn"}[state]
+    badge = next(item for item in card.diagnostic_badges if item.label.startswith(badge_prefix))
+    assert badge == DiagnosticBadge(label=expected_label, kind=expected_kind)
+
+
+def test_packet_diagnostic_badges_keep_all_mixed_badges_in_rendered_text() -> None:
+    supplied = [
+        {"label": "signal:transport", "kind": "ok"},
+        {"label": "signal:legal", "kind": "warn"},
+        {"label": "signal:replay", "kind": "fail"},
+        {"label": "signal:review", "kind": "info"},
+        {"label": "signal:uncertainty", "kind": "ok"},
+        {"label": "signal:provenance", "kind": "warn"},
+        {"label": "signal:closeout", "kind": "fail"},
+    ]
+    card = DecisionCard.from_packet(
+        {"run_id": "R_all_diagnostic_badges", "diagnostic_badges": supplied}
+    )
+
+    expected = [DiagnosticBadge(label=item["label"], kind=item["kind"]) for item in supplied]
+    assert card.diagnostic_badges == expected
+    rendered = card.render_markdown()
+    assert " | ".join(f"`{badge.kind}` {badge.label}" for badge in expected) in rendered
+
+
+@pytest.mark.parametrize(
+    "producer_fields",
+    [
+        pytest.param(
+            {"policy_answer": {"needs_expert_review": True}},
+            id="policy-answer-without-summary",
+        ),
+        pytest.param(
+            {"legal_verification": {"needs_expert_review": " TRUE "}},
+            id="legal-verification-without-summary",
+        ),
+        pytest.param(
+            {
+                "diagnostics_summary": {
+                    "requires_expert_review": True,
+                    "human_review_needed": False,
+                }
+            },
+            id="diagnostics-summary",
+        ),
+    ],
+)
+def test_expert_review_from_any_producer_survives_card_projection(
+    producer_fields: dict[str, object],
+) -> None:
+    card = DecisionCard.from_packet({"run_id": "R_expert_review", **producer_fields})
+    labels = [badge.label for badge in card.diagnostic_badges]
+
+    assert "human-review:required" in labels
+    assert "expert-review:required" in labels
+    assert "human-review:not_required" not in labels
+    assert "expert-review:not_required" not in labels
+
+
+def test_human_review_does_not_infer_expert_review() -> None:
+    card = DecisionCard.from_packet(
+        {
+            "run_id": "R_human_review_only",
+            "policy_answer": {"needs_expert_review": False},
+            "legal_verification": {"needs_expert_review": False},
+            "diagnostics_summary": {
+                "requires_expert_review": False,
+                "human_review_needed": True,
+            },
+        }
+    )
+    labels = [badge.label for badge in card.diagnostic_badges]
+
+    assert "human-review:required" in labels
+    assert "expert-review:required" not in labels
+
+
+def test_explicit_review_badges_cannot_suppress_positive_expert_review() -> None:
+    card = DecisionCard.from_packet(
+        {
+            "run_id": "R_explicit_review_conflict",
+            "policy_answer": {"needs_expert_review": True},
+            "diagnostic_badges": [
+                {"label": "custom:keep", "kind": "info"},
+                {"label": "human-review:not_required", "kind": "ok"},
+                {"label": "human-review:unknown", "kind": "info"},
+                {"label": "human-review:required", "kind": "warn"},
+                {"label": "expert-review:not_required", "kind": "ok"},
+                {"label": "expert-review:unknown", "kind": "info"},
+            ],
+        }
+    )
+
+    assert card.diagnostic_badges == [
+        DiagnosticBadge(label="custom:keep", kind="info"),
+        DiagnosticBadge(label="human-review:required", kind="warn"),
+        DiagnosticBadge(label="expert-review:required", kind="warn"),
+    ]
+
+
+def test_explicit_expert_warning_survives_negative_fields_and_requires_human_review() -> None:
+    card = DecisionCard.from_packet(
+        {
+            "run_id": "R_explicit_warning",
+            "policy_answer": {"needs_expert_review": False},
+            "legal_verification": {"needs_expert_review": False},
+            "diagnostics_summary": {
+                "human_review_needed": False,
+                "requires_expert_review": False,
+            },
+            "diagnostic_badges": [
+                {"label": "custom:keep", "kind": "info"},
+                {"label": "expert-review:required", "kind": "warn"},
+                {"label": "expert-review:not_required", "kind": "ok"},
+                {"label": "human-review:not_required", "kind": "ok"},
+            ],
+        }
+    )
+    assert card.diagnostic_badges == [
+        DiagnosticBadge(label="custom:keep", kind="info"),
+        DiagnosticBadge(label="expert-review:required", kind="warn"),
+        DiagnosticBadge(label="human-review:required", kind="warn"),
+    ]
+
+
+def test_malformed_review_fields_do_not_promote_explicit_unknowns() -> None:
+    card = DecisionCard.from_packet(
+        {
+            "run_id": "R_malformed_review_signals",
+            "policy_answer": {"needs_expert_review": "not_required"},
+            "legal_verification": {"needs_expert_review": 1},
+            "diagnostics_summary": {
+                "requires_expert_review": "partial",
+                "human_review_needed": "not_required",
+            },
+            "diagnostic_badges": [
+                {"label": "human-review:unknown", "kind": "info"},
+                {"label": "expert-review:unknown", "kind": "warn"},
+            ],
+        }
+    )
+
+    assert card.diagnostic_badges == [
+        DiagnosticBadge(label="human-review:unknown", kind="info"),
+        DiagnosticBadge(label="expert-review:unknown", kind="warn"),
+    ]
 
 
 @pytest.mark.parametrize(

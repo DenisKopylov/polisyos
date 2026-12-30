@@ -9,8 +9,9 @@ Lowering rules
 --------------
 Each ``EstimandNode`` type is lowered to one or more ``ExecutorNode`` entries:
 
-- ``DistributionRef`` → ``causal.data.distribution_read`` (DataKB hit) or
-  ``causal.nuisance.empirical_density`` (DataKB miss / no KB).
+- Observational ``DistributionRef`` → ``causal.data.distribution_read`` (DataKB hit) or
+  ``causal.nuisance.empirical_density`` (DataKB miss / no KB). Assigned conditions use
+  the empirical conditional law reader. Interventional leaves require a verified arm reader.
 - ``NuisanceNode`` → routed by ``nuisance_type`` to the appropriate
   ``causal.nuisance.*`` foundry method (is_nuisance=True).
 - ``SumNode`` → ``causal.compiler.marginalizer`` after lowering operand.
@@ -36,6 +37,9 @@ from typing import TYPE_CHECKING
 from polisyos.foundry.methods.catalog.causal.estimand_compiler import (
     ExecutorGraph,
     ExecutorNode,
+    _idc_law_refusal,
+    _interventional_distribution_refusal,
+    compile_to_method_dag_nodes,
 )
 from polisyos.ir.analytics.estimand import (
     DistributionDomain,
@@ -203,27 +207,18 @@ def _observed_law_binding(
     selected = node.dataset_ref
     if knowledge_base is None:
         return selected, ()
-    if selected is None:
-        availability, selected = knowledge_base.can_identify_distribution(node)
-        if availability != DistributionAvailability.AVAILABLE:
-            return None, ()
-    matches = [row for row in knowledge_base.datasets if row.dataset_ref == selected]
-    if len(matches) != 1:
+    availability, resolved = knowledge_base.can_identify_distribution(node)
+    if availability is not DistributionAvailability.AVAILABLE:
         return selected, ()
-    entry = matches[0]
-    if (
-        not selected
-        or entry.domain != node.domain
-        or entry.availability != DistributionAvailability.AVAILABLE
-        or len(set(entry.variables)) != len(entry.variables)
-        or not (set(node.variables) | set(node.conditioning)) <= set(entry.variables)
-    ):
-        return selected, ()
-    return selected, tuple(name for name in entry.variables if name in node.conditioning)
+    entry = next(row for row in knowledge_base.datasets if row.dataset_ref == resolved)
+    return resolved, tuple(name for name in entry.variables if name in node.conditioning)
 
 
 def lower_distribution_ref(node: DistributionRef, ctx: LoweringContext) -> str:
     """Lower a leaf, preserving assigned values until empirical support is checked."""
+    if node.intervention_set:
+        raise _interventional_distribution_refusal(node, ctx.knowledge_base)
+
     if node.conditioning_values:
         if node.event is not None:
             raise ValueError("point-conditioned event predicates require a separate event consumer")
@@ -248,7 +243,7 @@ def lower_distribution_ref(node: DistributionRef, ctx: LoweringContext) -> str:
             if avail == DistributionAvailability.AVAILABLE:
                 return ctx.emit(
                     "causal.data.distribution_read@1.0.0",
-                    dataset_ref=dataset_ref or node.dataset_ref,
+                    dataset_ref=dataset_ref,
                     variables=list(node.variables),
                     conditioning=list(node.conditioning),
                     intervention_set=list(node.intervention_set),
@@ -509,6 +504,12 @@ def recursive_compile(
     -------
     ExecutorGraph with fully wired nodes, edges, nuisance_schedule, and proof_steps.
     """
+    if (refusal := _idc_law_refusal(ast)) is not None:
+        stopped = compile_to_method_dag_nodes(
+            ast, refusal, run_id=run_id, knowledge_base=knowledge_base
+        )
+        return dataclasses.replace(stopped, proof_steps=tuple(proof_steps or ()))
+
     ctx = LoweringContext(
         run_id=run_id,
         knowledge_base=knowledge_base,

@@ -644,7 +644,7 @@
     "census_id": "ds5-c17b-storage-construction",
     "captured_at": "2026-12-28T15:02:16+00:00",
     "scanner_rule_version": "c17b-declaration-resolver-v3-direct-only",
-    "production_source_count": 697,
+    "production_source_count": 698,
     "production_file_count": 18,
     "site_count": 48,
     "api_counts": {
@@ -653,7 +653,7 @@
       "zustand": 4
     },
     "authority_factory_count": 10,
-    "authority_factory_receipts_sha256": "sha256:bb962fb5575cd3354f6fc2c00fbd7507da8d7b92106c0b7ae485056ff7bedc74",
+    "authority_factory_receipts_sha256": "sha256:756c8a7505bcba2e18ee6c89f3ca528b5fb9be229ca3628744ca99704116440a",
     "authority_factory_receipts": [
       {
         "factory_site_id": "authority-factory-19024dff84297253b16d0b1a33f0ea66b7c88f862437c163ed7c28e96a771cdf",
@@ -668,7 +668,7 @@
         "path": "apps/runtime-dashboard/src/features/clerk/state/useChatStore.ts",
         "factory": "createAuthorityLocalStateEnvelopeFamily",
         "declaration_chain": "variable:chatEnvelopeOwner",
-        "source_fingerprint": "sha256:de55ef23ba21e1d356ac26c407da5b52104fb1fb4b19e0711aea47e8eaa91717",
+        "source_fingerprint": "sha256:ba6b2eda89a3ffe8b4afe50bf72313dcbd604a9dee61db955d1dd579c25810e3",
         "site_fingerprint": "sha256:318e63f61ef87348f94e036f9984756d0814332b9d01bc7c26b746afdc4b3aeb"
       },
       {
@@ -743,7 +743,7 @@
     "authority_flow_falsifier": "const storage = provider(); storage.setItem(...) preserves a resolved Storage.setItem site while changing the unproved owner-instance flow",
     "authority_flow_required_capability": "sound whole-program interprocedural data/control-flow with reaching definitions and owner-instance identity",
     "authority_flow_capability_status": "absent/unallocated",
-    "rows_sha256": "sha256:1d5d19be7f5dd494d366221d6748f32910e9dfda60077a66cfeaabb4661eec54",
+    "rows_sha256": "sha256:1ab9f708b89763860096172b08936cbd0062bd3766174b1b2fee37fb401495cb",
     "sites": [
       {
         "site_id": "storage-site-456f7b3402faaee2504acd71969e6664fe8065094707645cf0e94ea40aa5eb1b",
@@ -1104,7 +1104,7 @@
         "path": "apps/runtime-dashboard/src/features/clerk/state/useChatStore.ts",
         "resolved_api_declaration": "typescript/lib/lib.dom.d.ts::Window.localStorage",
         "operation": "acquire",
-        "source_fingerprint": "sha256:de55ef23ba21e1d356ac26c407da5b52104fb1fb4b19e0711aea47e8eaa91717",
+        "source_fingerprint": "sha256:ba6b2eda89a3ffe8b4afe50bf72313dcbd604a9dee61db955d1dd579c25810e3",
         "site_fingerprint": "sha256:4e4aa80870626f85f381cfa9514c013c663ad6dc49eb920c2d306a60b79b7b3e",
         "store_owner": "apps/runtime-dashboard/src/features/clerk/state/useChatStore.ts",
         "classification": "scoped_authority",
@@ -1116,7 +1116,7 @@
         "path": "apps/runtime-dashboard/src/features/clerk/state/useChatStore.ts",
         "resolved_api_declaration": "typescript/lib/lib.dom.d.ts::Storage.getItem",
         "operation": "getItem",
-        "source_fingerprint": "sha256:de55ef23ba21e1d356ac26c407da5b52104fb1fb4b19e0711aea47e8eaa91717",
+        "source_fingerprint": "sha256:ba6b2eda89a3ffe8b4afe50bf72313dcbd604a9dee61db955d1dd579c25810e3",
         "site_fingerprint": "sha256:41673351af3b2983f5563f7c1066b7b913bebd4acbcfd643234190d8fe353dfa",
         "store_owner": "apps/runtime-dashboard/src/features/clerk/state/useChatStore.ts",
         "classification": "scoped_authority",
@@ -1128,7 +1128,7 @@
         "path": "apps/runtime-dashboard/src/features/clerk/state/useChatStore.ts",
         "resolved_api_declaration": "typescript/lib/lib.dom.d.ts::Storage.setItem",
         "operation": "setItem",
-        "source_fingerprint": "sha256:de55ef23ba21e1d356ac26c407da5b52104fb1fb4b19e0711aea47e8eaa91717",
+        "source_fingerprint": "sha256:ba6b2eda89a3ffe8b4afe50bf72313dcbd604a9dee61db955d1dd579c25810e3",
         "site_fingerprint": "sha256:9254211607da4b2524418337da2199efc4ec24963bb3b9616b2609d3bb826242",
         "store_owner": "apps/runtime-dashboard/src/features/clerk/state/useChatStore.ts",
         "classification": "scoped_authority",
@@ -1140,8 +1140,8 @@
         "path": "apps/runtime-dashboard/src/features/clerk/state/useChatStore.ts",
         "resolved_api_declaration": "zustand/middleware::persist",
         "operation": "persist",
-        "source_fingerprint": "sha256:de55ef23ba21e1d356ac26c407da5b52104fb1fb4b19e0711aea47e8eaa91717",
-        "site_fingerprint": "sha256:2d2ef15706f62a4163ba8728e142be55cd22f1a5625458923251def5b9039ec4",
+        "source_fingerprint": "sha256:ba6b2eda89a3ffe8b4afe50bf72313dcbd604a9dee61db955d1dd579c25810e3",
+        "site_fingerprint": "sha256:f1af71c05395738b20dd22088df7608f4f90118a8ca33d576ab381cc4a93ba3c",
         "store_owner": "apps/runtime-dashboard/src/features/clerk/state/useChatStore.ts",
         "classification": "scoped_authority",
         "scoped_envelope_owner": "apps/runtime-dashboard/src/app/offline/authorityLocalState.ts",

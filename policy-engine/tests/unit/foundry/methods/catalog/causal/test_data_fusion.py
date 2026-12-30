@@ -77,7 +77,7 @@ class TestFuseExperimentalObservational:
     """Z-transport: combine RCT + observational via z_id_algorithm."""
 
     def test_simple_mediated_structure(self):
-        """Z→X→Y (IV-like): RCT on Z makes X identifiable even without Z→Y confounding."""
+        """A target DAG proof does not consume the additional Z trial."""
         from polisyos.foundry.methods.catalog.causal.data_fusion import (
             fuse_experimental_observational,
         )
@@ -92,12 +92,13 @@ class TestFuseExperimentalObservational:
 
         assert isinstance(result, FusionResult)
         assert result.identification_algorithm == "z-id"
-        assert "obs" in result.required_datasets
-        assert "rct" in result.required_datasets
-        assert "Z" in result.required_interventions
+        assert result.is_identified
+        assert result.required_datasets == ("obs",)
+        assert result.required_interventions == ()
+        assert "do(" not in result.fusion_formula_latex
 
     def test_identified_with_z_interventions(self):
-        """When Z-interventions enable identification, is_identified=True and formula set."""
+        """A measured common cause permits target adjustment with an unused trial."""
         from polisyos.foundry.methods.catalog.causal.data_fusion import (
             fuse_experimental_observational,
         )
@@ -111,7 +112,8 @@ class TestFuseExperimentalObservational:
             exp_interventions=["Z"],
         )
 
-        # The algorithm should run and return a FusionResult
+        assert result.is_identified
+        assert result.required_datasets == ("obs",)
         assert isinstance(result, FusionResult)
         assert result.identification_algorithm == "z-id"
 
@@ -134,7 +136,7 @@ class TestFuseExperimentalObservational:
         assert result.required_interventions == ()
 
     def test_custom_data_refs(self):
-        """Custom obs_data_ref and exp_data_ref are reflected in output."""
+        """An exact randomized treatment needs its own named trial."""
         from polisyos.foundry.methods.catalog.causal.data_fusion import (
             fuse_experimental_observational,
         )
@@ -144,13 +146,118 @@ class TestFuseExperimentalObservational:
             graph=graph,
             treatment="X",
             outcome="Y",
-            exp_interventions=["Z"],
+            exp_interventions=["X"],
             obs_data_ref="my_obs",
             exp_data_ref="my_rct",
         )
 
-        assert "my_obs" in result.required_datasets
-        assert "my_rct" in result.required_datasets
+        assert result.is_identified
+        assert result.required_datasets == ("my_rct",)
+        assert result.required_interventions == ("X",)
+        assert "do(X)" in result.fusion_formula_latex
+        assert "sum" not in result.fusion_formula_latex
+
+    def test_mediator_trial_cannot_be_substituted_for_assigning_treatment(self):
+        """The consumer retains the target mediator law under both regimes."""
+        from polisyos.foundry.methods.catalog.causal.data_fusion import DataFusionEngine
+
+        graph = _dag([("X", "M"), ("M", "Y")])
+        params = {
+            "mode": "rct_plus_obs",
+            "treatment": "X",
+            "outcome": "Y",
+            "obs_data_ref": "population",
+            "exp_data_ref": "trial",
+        }
+
+        def run(regime):
+            return DataFusionEngine.pure_step(
+                {"graph": graph}, {**params, "exp_interventions": regime}
+            )["fusion_result"]
+
+        for regime in (["M"], ["X", "M"], []):
+            reading = run(regime)
+            assert reading["is_identified"]
+            assert reading["required_interventions"] == ()
+            assert reading["required_datasets"] == ("population",)
+            assert "P(M" in reading["fusion_formula_latex"]
+            assert "do(X)" not in reading["fusion_formula_latex"]
+        trial = run(["X"])
+        assert trial["required_datasets"] == ("trial",)
+        assert trial["required_interventions"] == ("X",)
+        assert "do(X)" in trial["fusion_formula_latex"]
+        assert "sum" not in trial["fusion_formula_latex"]
+
+    def test_binary_response_from_selected_laws_preserves_the_assigned_arm(self):
+        """Evaluate returned expressions with an independent finite probability table."""
+        from fractions import Fraction
+        from math import prod
+
+        from polisyos.foundry.methods.catalog.causal.id_engine import z_id_algorithm
+        from polisyos.ir.analytics.estimand import (
+            DistributionDomain,
+            DistributionRef,
+            ProductNode,
+            SumNode,
+        )
+
+        def identify(graph, regime):
+            result = z_id_algorithm(
+                graph=graph,
+                treatment=frozenset({"X"}),
+                outcome=frozenset({"Y"}),
+                z_interventions=frozenset(regime),
+                dataset_ref="population",
+                experimental_dataset_ref="trial",
+            )
+            assert result.estimand_ast is not None
+            return result.estimand_ast.root
+
+        def evaluate(node, assignment, tables):
+            if isinstance(node, SumNode):
+                (key,) = node.summation_vars
+                assert key not in assignment, "The treatment must stay fixed"
+                return sum(evaluate(node.operand, {**assignment, key: v}, tables) for v in (0, 1))
+            if isinstance(node, ProductNode):
+                return prod(evaluate(x, assignment, tables) for x in node.factors)
+            assert isinstance(node, DistributionRef)
+            (observable,) = node.variables
+            key = (
+                node.dataset_ref,
+                node.domain,
+                observable,
+                node.conditioning,
+                node.intervention_set,
+            )
+            parents = node.conditioning + node.intervention_set
+            risk = tables[key][assignment[parents[0]] if parents else 0]
+            return risk if assignment[observable] else 1 - risk
+
+        def risks(root, tables):
+            return tuple(evaluate(root, {"X": arm, "Y": 1}, tables) for arm in (0, 1))
+
+        direct = identify(_dag([("X", "Y")]), {"X"})
+        for prevalence in (Fraction(1, 4), Fraction(3, 4)):
+            tables = {
+                ("trial", DistributionDomain.EXPERIMENTAL, "Y", (), ("X",)): (0, 1),
+                ("population", DistributionDomain.SOURCE, "X", (), ()): (prevalence,),
+            }
+            assert risks(direct, tables) == (0, 1)
+
+        for regime in ({"M"}, {"X", "M"}):
+            formula = identify(_dag([("X", "M"), ("M", "Y")]), regime)
+            for low, expected in [(1, (13, 37)), (2, (21, 29))]:
+                tables = {
+                    ("population", DistributionDomain.SOURCE, "M", ("X",), ()): (
+                        Fraction(low, 5),
+                        Fraction(5 - low, 5),
+                    ),
+                    ("population", DistributionDomain.SOURCE, "Y", ("M",), ()): (
+                        Fraction(1, 10),
+                        Fraction(9, 10),
+                    ),
+                }
+                assert risks(formula, tables) == tuple(Fraction(y, 50) for y in expected)
 
     def test_proof_steps_nonempty_on_success(self):
         """Successful identification should produce proof steps."""
@@ -206,7 +313,7 @@ class TestMultiStudyFusion:
         assert "study_obs" in result.required_datasets
 
     def test_single_study_with_z_interventions(self):
-        """Single study with z_interventions routes through mZ-ID."""
+        """An experiment on Z alone does not declare a separate observational law."""
         from polisyos.foundry.methods.catalog.causal.data_fusion import multi_study_fusion
 
         graph = _dag([("Z", "X"), ("X", "Y")])
@@ -214,7 +321,10 @@ class TestMultiStudyFusion:
         result = multi_study_fusion(datasets=[ds], graph=graph, treatment="X", outcome="Y")
 
         assert isinstance(result, FusionResult)
-        assert "Z" in result.required_interventions
+        assert not result.is_identified
+        assert result.required_datasets == ()
+        assert result.required_interventions == ()
+        assert result.fusion_formula_latex is None
 
     def test_two_studies_combined(self):
         """Two studies with complementary selection bias information."""
@@ -229,17 +339,160 @@ class TestMultiStudyFusion:
         assert isinstance(result, FusionResult)
         assert result.identification_algorithm == "mz-id"
 
-    def test_result_required_datasets(self):
-        """required_datasets lists all non-None dataset refs."""
+    def test_result_required_datasets_follow_selected_ast_support(self):
+        """The observational source remains usable when the experiment is irrelevant."""
         from polisyos.foundry.methods.catalog.causal.data_fusion import multi_study_fusion
 
-        graph = _dag([("X", "Y")])
-        ds1 = self._make_dataset("d1", "ref_a")
+        graph = _dag([("Z", "X"), ("X", "Y")])
+        ds1 = self._make_dataset("d1", "ref_a", available_interventions=("Z",))
         ds2 = self._make_dataset("d2", "ref_b")
         result = multi_study_fusion(datasets=[ds1, ds2], graph=graph, treatment="X", outcome="Y")
 
-        assert "ref_a" in result.required_datasets
-        assert "ref_b" in result.required_datasets
+        assert result.is_identified is True
+        assert result.required_datasets == ("ref_b",)
+        assert "ref_a" not in result.required_datasets
+        assert result.required_interventions == ()
+        assert "X" not in result.required_interventions
+
+    def _run_engine_fusion(self, graph: CausalGraphModel, datasets: list[FusionDataset]):
+        from polisyos.foundry.methods.catalog.causal.data_fusion import DataFusionEngine
+
+        return DataFusionEngine.pure_step(
+            {"graph": graph},
+            {
+                "mode": "multi_study",
+                "treatment": "X",
+                "outcome": "Y",
+                "datasets": [dataset.model_dump(mode="json") for dataset in datasets],
+            },
+        )["fusion_result"]
+
+    def test_engine_pure_step_support_is_permutation_and_unused_input_stable(self):
+        """Selected support ignores a lower-ranked distinct source and exact duplicate."""
+        graph = _dag([("Z", "X"), ("W", "X"), ("U", "Y"), ("X", "Y")])
+        selected = self._make_dataset("source_x", "selected_ref", available_interventions=("X",))
+        lower_ranked = self._make_dataset(
+            "source_u", "lower_ranked_ref", available_interventions=("U",)
+        )
+        renamed_unused = lower_ranked.model_copy(update={"dataset_ref": "renamed_unused_ref"})
+
+        forward = self._run_engine_fusion(graph, [selected, lower_ranked])
+        reversed_order = self._run_engine_fusion(graph, [lower_ranked, selected])
+        with_duplicate = self._run_engine_fusion(graph, [selected, selected, lower_ranked])
+        with_changed_unused = self._run_engine_fusion(graph, [selected, renamed_unused])
+
+        assert forward["is_identified"] is True
+        assert forward["required_datasets"] == ("selected_ref",)
+        assert forward["required_interventions"] == ("X",)
+        assert "U" not in forward["required_interventions"]
+        assert "sum" not in forward["fusion_formula_latex"]
+        assert "lower_ranked_ref" not in forward["required_datasets"]
+        assert reversed_order == forward
+        assert with_duplicate == forward
+        assert with_changed_unused == forward
+        for different in (("Z", "W"), ("X", "Z")):
+            wrong = selected.model_copy(update={"available_interventions": different})
+            unsupported = self._run_engine_fusion(graph, [wrong, lower_ranked])
+            assert not unsupported["is_identified"]
+            assert unsupported["required_datasets"] == ()
+            assert unsupported["required_interventions"] == ()
+
+    def test_engine_pure_step_withholds_refs_for_ambiguous_result(self):
+        """Ambiguous equal-information sources do not become required refs."""
+        graph = _dag([("Z", "X"), ("X", "Y")])
+        result = self._run_engine_fusion(
+            graph,
+            [
+                self._make_dataset("source_a", "ref_a", available_interventions=("X",)),
+                self._make_dataset("source_b", "ref_b", available_interventions=("X",)),
+            ],
+        )
+
+        assert result["is_identified"] is False
+        assert result["required_datasets"] == ()
+        assert result["required_interventions"] == ()
+        assert result["fusion_formula_latex"] is None
+        assert "oracle_needed" in result["warnings"][0]
+
+    def test_engine_pure_step_uses_factorized_selection_provenance(self, monkeypatch):
+        """Conditioning on Z cannot substitute for randomizing Z."""
+        from polisyos.foundry.methods.catalog.causal import id_engine
+        from polisyos.foundry.methods.catalog.causal._id_contracts import (
+            IdentificationResult,
+            IdentificationStatus,
+        )
+        from polisyos.ir.analytics.estimand import (
+            DistributionDomain,
+            DistributionRef,
+            EstimandAST,
+            ProductNode,
+        )
+
+        graph = _dag([("X", "Y")])
+        first = DistributionRef(
+            domain=DistributionDomain.EXPERIMENTAL,
+            variables=("Y",),
+            conditioning=("X", "Z", "W"),
+            intervention_set=("X",),
+            dataset_ref="selected_ref_a",
+        )
+        second = DistributionRef(
+            domain=DistributionDomain.EXPERIMENTAL,
+            variables=("Y",),
+            conditioning=("X", "U", "W"),
+            intervention_set=("X",),
+            dataset_ref="selected_ref_b",
+        )
+        ast = EstimandAST(
+            query_str="P*(Y|do(X))",
+            root=ProductNode(factors=(first, second)),
+            treatment="X",
+            outcome="Y",
+            all_variables=("U", "W", "X", "Y", "Z"),
+            identification_method="mz_id_factorization",
+        )
+        identified = IdentificationResult(
+            status=IdentificationStatus.IDENTIFIED,
+            estimand_ast=ast,
+            hedge_certificate=None,
+            trace=[],
+            required_distributions=[first, second],
+            metadata={
+                "mz_factorized_domain_selections": [
+                    {
+                        "domain_id": "source_a",
+                        "dataset_ref": "selected_ref_a",
+                        "c_component": ["X", "Y", "Z", "W"],
+                        "z_interventions": ["Z", "W"],
+                    },
+                    {
+                        "domain_id": "source_b",
+                        "dataset_ref": "selected_ref_b",
+                        "c_component": ["X", "Y", "U", "W"],
+                        "z_interventions": ["W", "U"],
+                    },
+                ]
+            },
+        )
+        monkeypatch.setattr(id_engine, "mz_id_algorithm", lambda **_: identified)
+
+        result = self._run_engine_fusion(
+            graph,
+            [
+                self._make_dataset(
+                    "source_a", "selected_ref_a", available_interventions=("Z", "W")
+                ),
+                self._make_dataset(
+                    "source_b", "selected_ref_b", available_interventions=("U", "W")
+                ),
+            ],
+        )
+
+        assert not result["is_identified"]
+        assert result["required_datasets"] == ()
+        assert result["required_interventions"] == ()
+        assert result["fusion_formula_latex"] is None
+        assert "unverified" in result["warnings"][0]
 
     def test_query_string_format(self):
         """Query string includes treatment and outcome names."""
@@ -479,7 +732,7 @@ class TestCounterfactualFusion:
         graph = _dag([], extra_nodes=["X", "Y"])
         query = CtfQuery(outcome="Y", intervention=(("X", 1.0),), kind="single_world")
         datasets = [
-            self._make_dataset("d1", "study_obs", selection_bias_vars=("Y",)),
+            self._make_dataset("d1", "study_obs"),
             self._make_dataset("d2", "study_rct", available_interventions=("X",)),
         ]
 
@@ -492,9 +745,23 @@ class TestCounterfactualFusion:
         assert isinstance(result, FusionResult)
         assert result.is_identified is True
         assert result.identification_algorithm == "ctf_transport"
-        assert "study_obs" in result.required_datasets
-        assert "study_rct" in result.required_datasets
-        assert "CTF_TRANSPORT_MZ" in result.proof_steps
+        assert result.required_datasets == ("study_obs",)
+        assert result.required_interventions == ()
+        assert result.fusion_formula_latex
+        assert result.proof_steps
+
+        shifted = counterfactual_fusion(
+            datasets=[
+                self._make_dataset("d1", "study_obs", selection_bias_vars=("Y",)),
+                self._make_dataset("d2", "study_rct", available_interventions=("X",)),
+            ],
+            graph=graph,
+            counterfactual_query=query,
+        )
+        assert shifted.is_identified is False
+        assert shifted.fusion_formula_latex is None
+        assert shifted.required_datasets == shifted.required_interventions == ()
+        assert shifted.warnings
 
     def test_counterfactual_fusion_failure_returns_warning(self) -> None:
         from polisyos.foundry.methods.catalog.causal.data_fusion import counterfactual_fusion
@@ -514,6 +781,7 @@ class TestCounterfactualFusion:
         assert result.is_identified is False
         assert result.identification_algorithm == "ctf_transport"
         assert result.warnings
+        assert result.required_datasets == result.required_interventions == ()
 
     def test_engine_ctf_fusion_mode(self) -> None:
         from polisyos.foundry.methods.catalog.causal.data_fusion import DataFusionEngine
@@ -542,4 +810,9 @@ class TestCounterfactualFusion:
         result = DataFusionEngine.pure_step(state, params)
 
         assert "fusion_result" in result
-        assert result["fusion_result"]["identification_algorithm"] == "ctf_transport"
+        projected = result["fusion_result"]
+        assert projected["identification_algorithm"] == "ctf_transport"
+        assert projected["is_identified"] is False
+        assert not projected["required_datasets"]
+        assert not projected["required_interventions"]
+        assert projected["warnings"]

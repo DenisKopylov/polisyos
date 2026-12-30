@@ -1615,7 +1615,7 @@ CONTROL_PRE_ADMISSION_RECOVERY_STORE_NAME = "control-pre-admission-recovery"
 COMPOSER_DRAFT_ADAPTER_PATH = (
     "apps/runtime-dashboard/src/features/composer/state/composerDraftRepository.ts"
 )
-OFFLINE_QUEUE_PRODUCTION_SOURCE_COUNT = 743
+OFFLINE_QUEUE_PRODUCTION_SOURCE_COUNT = 744
 COMPOSER_DRAFT_DB_BINDINGS = [
     "ComposerDraftStorageDecision",
     "deleteComposerDraftRecord",

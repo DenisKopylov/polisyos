@@ -7,8 +7,10 @@ import pytest
 
 from polisyos.core.artifacts import ensure_ir_artifact_store as _ensure_ir_artifact_store
 from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.core.governance.passes.base import PassContext
+from polisyos.core.governance.profiles import ValidationProfile
 from polisyos.foundry.methods.catalog.causal.id_engine import IdentificationStatus
-from polisyos.foundry.methods.catalog.causal.strategic import StrategicFallbackMode
+from polisyos.ir.analytics.abstraction import AbstractionCertificate, AbstractionPreservationType
 from polisyos.ir.analytics.causal_graph import (
     CausalEdge,
     CausalGraphModel,
@@ -26,7 +28,12 @@ from polisyos.ir.analytics.privacy_transportability import (
     ValidityPredicateKind,
     load_privacy_aware_transport_certificate,
 )
-from polisyos.ir.analytics.strategic import FiniteStrategicPayoffTable, StrategicSCM
+from polisyos.ir.analytics.strategic import (
+    FiniteStrategicPayoffTable,
+    StrategicFallbackMode,
+    StrategicSCM,
+    load_strategic_response_bundle,
+)
 from polisyos.ir.analytics.transportability import (
     SNodeOrigin,
     TransportabilityStatus,
@@ -40,11 +47,20 @@ from polisyos.ir.observation.bundles import (
     StrategicResponseSpecsBundle,
     TransportabilityCheckBundle,
 )
+from polisyos.ir.observation.causal_readiness import (
+    CausalReadinessBundle,
+    load_causal_readiness_bundle,
+    persist_causal_readiness_bundle,
+)
 from polisyos.ir.registry.refs import (
     ArtifactRefModel,
+    CausalReadinessBundleRef,
+    FiniteStateAbstractionMapRef,
     PrivacyAwareTransportCertificateRef,
+    StrategicResponseBundleRef,
     TransportabilityResultRef,
 )
+from polisyos.scientist.governance.passes.strategic_response_pass import StrategicResponsePass
 from polisyos.scientist.methods.causal.readiness import (
     CounterfactualQueryRunner,
     ProxyIdentificationRunner,
@@ -204,6 +220,54 @@ def _payoff_tables() -> dict[str, FiniteStrategicPayoffTable]:
             },
         ),
     }
+
+
+def _payoff_tables_for_action_spaces(
+    leader_actions: tuple[str, ...], follower_actions: tuple[str, ...]
+) -> dict[str, FiniteStrategicPayoffTable]:
+    action_spaces = {"leader": leader_actions, "follower": follower_actions}
+    leader_payoffs = {
+        f"leader={leader_action}|follower={follower_action}": float(i + j)
+        for i, leader_action in enumerate(leader_actions)
+        for j, follower_action in enumerate(follower_actions)
+    }
+    follower_payoffs = {
+        f"leader={leader_action}|follower={follower_action}": float((2 * i) - j)
+        for i, leader_action in enumerate(leader_actions)
+        for j, follower_action in enumerate(follower_actions)
+    }
+    return {
+        "leader": FiniteStrategicPayoffTable(
+            agent="leader",
+            strategic_agents=("leader", "follower"),
+            action_spaces=action_spaces,
+            payoffs=leader_payoffs,
+        ),
+        "follower": FiniteStrategicPayoffTable(
+            agent="follower",
+            strategic_agents=("leader", "follower"),
+            action_spaces=action_spaces,
+            payoffs=follower_payoffs,
+        ),
+    }
+
+
+def _exact_abstraction_certificate() -> AbstractionCertificate:
+    return AbstractionCertificate(
+        micro_graph_ref=_artifact_ref("micro-graph", kind="ir.causal_graph_model"),
+        macro_graph_ref=_artifact_ref("macro-graph", kind="ir.causal_graph_model"),
+        abstraction_map_ref=FiniteStateAbstractionMapRef.model_validate(
+            {
+                "artifact_id": _artifact_ref(
+                    "abstraction-map", kind="ir.finite_state_abstraction_map"
+                ).artifact_id,
+                "kind": "ir.finite_state_abstraction_map",
+                "media_type": "application/json",
+            }
+        ),
+        preservation_type=AbstractionPreservationType.EXACT,
+        preserved_queries=("observational", "interventional"),
+    )
 
 
 def test_proxy_identification_runner_returns_identified_and_oracle_needed() -> None:
@@ -439,6 +503,112 @@ def test_strategic_response_runner_returns_performative_shift(tmp_path) -> None:
     assert entries[0].fallback_mode == StrategicFallbackMode.EXACT_EQUILIBRIUM.value
     assert entries[0].performative_shift == 3.0
     assert entries[0].strategic_response_bundle_ref is not None
+    assert entries[0].summary["metadata"]["run_id"] == "R_test"
+
+
+def test_strategic_response_runner_blocks_macro_transfer_and_keeps_diagnostics(tmp_path) -> None:
+    store = FileSystemCAS(tmp_path)
+    causal_component_ref = _artifact_ref("causal", kind="ir.causal_effect_report")
+    bundle = StrategicResponseSpecsBundle(
+        expectations=[
+            {
+                "intervention_kind": "procurement_threshold_change",
+                "channels": ["procurement_channel"],
+            }
+        ]
+    )
+    runner = StrategicResponseRunner(
+        store=store,
+        causal_component_ref=causal_component_ref,
+        run_metadata={"run_id": "R_macro_transfer"},
+    )
+    macro_certificate = _exact_abstraction_certificate()
+    entries = runner.run(
+        bundle,
+        channel_payloads={
+            "procurement_channel": {
+                "baseline_policy_value": 1.0,
+                "strategic_scm": _strategic_contract()
+                .model_copy(
+                    update={
+                        "compute_budget": ComputeBudget(
+                            max_llm_calls=0.0,
+                            max_sim_runs=4.0,
+                            max_wall_time_s=30.0,
+                        )
+                    }
+                )
+                .model_dump(mode="json"),
+                "strategic_payoff_tables": {
+                    key: table.model_dump(mode="json")
+                    for key, table in _payoff_tables_for_action_spaces(
+                        ("micro_low", "micro_mid", "micro_high"),
+                        ("micro_stay", "micro_switch", "micro_exit"),
+                    ).items()
+                },
+                "macro_strategic_payoff_tables": {
+                    key: table.model_dump(mode="json")
+                    for key, table in _payoff_tables_for_action_spaces(
+                        ("macro_low", "macro_high"), ("stay", "switch")
+                    ).items()
+                },
+                "abstraction_certificate": macro_certificate.model_dump(mode="json"),
+            }
+        },
+    )
+
+    readiness_ref = persist_causal_readiness_bundle(
+        _ensure_ir_artifact_store(store),
+        CausalReadinessBundle(
+            schema_version=CausalReadinessBundle.SCHEMA_VERSION,
+            strategic_results=entries,
+            metadata={"run_id": "R_macro_transfer"},
+        ),
+    )
+    persisted_readiness = load_causal_readiness_bundle(
+        _ensure_ir_artifact_store(FileSystemCAS(tmp_path)),
+        CausalReadinessBundleRef.model_validate(readiness_ref.model_dump(mode="json")),
+    )
+    assert len(persisted_readiness.strategic_results) == 1
+    entry = persisted_readiness.strategic_results[0]
+    assert entry.status == "blocked"
+    assert entry.fallback_mode == StrategicFallbackMode.MACRO_ABSTRACTED.value
+    assert entry.blocked_reason == "macro_game_transfer_proof_not_established"
+    assert entry.performative_shift is None
+    assert entry.strategic_response_bundle_ref is not None
+    assert entry.summary["game_transfer_proof_status"] == "not_established"
+    assert entry.summary["readiness_blocked_reason"] == entry.blocked_reason
+    assert entry.summary["metadata"] == {}
+    macro_diagnostic = entry.summary["macro_game_diagnostic"]
+    assert macro_diagnostic["selected_equilibrium"]
+    assert macro_diagnostic["post_adaptation_policy_value"] is not None
+    assert macro_diagnostic["performative_shift"] is not None
+
+    response_ref = StrategicResponseBundleRef.model_validate(
+        entry.strategic_response_bundle_ref.model_dump(mode="json")
+    )
+    persisted_response = load_strategic_response_bundle(
+        _ensure_ir_artifact_store(FileSystemCAS(tmp_path)), response_ref
+    )
+    assert persisted_response.fallback_mode is StrategicFallbackMode.MACRO_ABSTRACTED
+    assert persisted_response.blocked_reason is None
+    assert persisted_response.metadata["abstraction_transfer_status"] == "not_established"
+
+    issues = StrategicResponsePass().validate(
+        PassContext(
+            ir=None,
+            state={
+                "artifacts_index": {
+                    "strategic_response_bundle_ref": response_ref.model_dump(mode="json")
+                },
+                "_store": store,
+            },
+            registry_bundle=None,
+            profile=ValidationProfile.mvp(),
+            run_id="R_macro_transfer",
+        )
+    )
+    assert "STRATEGIC_DECOMPOSITION_BLOCKED" in {issue.code for issue in issues}
 
 
 def test_counterfactual_query_runner_reports_identified_and_blocked() -> None:

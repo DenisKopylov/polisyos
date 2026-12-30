@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from functools import cache
+from typing import TYPE_CHECKING, get_args
 
 from polisyos.foundry.methods.catalog.causal.admg_ops import (
     _validate_static_admg,
@@ -26,7 +27,12 @@ from polisyos.ir.analytics.estimand import (
 from polisyos.ir.analytics.evidence_bundle import ProofStep as IRProofStep
 
 if TYPE_CHECKING:
+    from pydantic import BaseModel
+
     from polisyos.ir.analytics.causal_graph import CausalGraphModel
+
+
+_ESTIMAND_NODE_TYPES = get_args(EstimandAST.model_fields["root"].annotation)
 
 
 def _world_label(world_index: int) -> str:
@@ -51,22 +57,34 @@ def _merge_world_intervention(
         bucket.setdefault(variable, _coerce_intervention_value(value))
 
 
+def _includes_estimand_node(annotation: object) -> bool:
+    return annotation in _ESTIMAND_NODE_TYPES or any(
+        _includes_estimand_node(argument) for argument in get_args(annotation)
+    )
+
+
+@cache
+def _estimand_child_fields(node_type: type[BaseModel]) -> tuple[str, ...]:
+    return tuple(
+        name
+        for name, field in node_type.model_fields.items()
+        if _includes_estimand_node(field.annotation)
+    )
+
+
 def ast_contains_counterfactual(node: object) -> bool:
-    """Return True when an AST node tree contains any Layer-3 node."""
+    """Return True when any child in the typed estimand tree is a Layer-3 node."""
     if isinstance(
         node, (CounterfactualNode, NestedCounterfactualNode, CrossWorldNode, CtfInterventionNode)
     ):
         return True
-    if isinstance(node, SumNode):
-        return ast_contains_counterfactual(node.operand)
-    if isinstance(node, IntegralNode):
-        return ast_contains_counterfactual(node.operand)
-    if isinstance(node, ProductNode):
-        return any(ast_contains_counterfactual(factor) for factor in node.factors)
-    if isinstance(node, RatioNode):
-        return ast_contains_counterfactual(node.numerator) or ast_contains_counterfactual(
-            node.denominator
-        )
+    if not isinstance(node, _ESTIMAND_NODE_TYPES):
+        return False
+    for field_name in _estimand_child_fields(type(node)):
+        value = getattr(node, field_name)
+        children = value if isinstance(value, (tuple, list)) else (value,)
+        if any(ast_contains_counterfactual(child) for child in children):
+            return True
     return False
 
 

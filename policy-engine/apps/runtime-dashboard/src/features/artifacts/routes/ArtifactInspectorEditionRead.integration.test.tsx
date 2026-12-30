@@ -1,8 +1,9 @@
+import type { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { Link } from "react-router-dom";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { queryKeys } from "@/api/queryKeys";
 import { buildArtifactHref } from "@/features/artifacts/domain/searchParams";
@@ -185,6 +186,12 @@ function mountEditionReader(initialRef = historical) {
   });
 }
 
+function historicalContent(client: QueryClient) {
+  return client
+    .getQueriesData({ queryKey: queryKeys.artifactContent(historical, 65536) })
+    .map(([, data]) => data);
+}
+
 async function expectEdition(expected: typeof historical) {
   expect(await screen.findByText(/"rows": 120/)).toBeVisible();
   await waitFor(() =>
@@ -198,6 +205,11 @@ async function expectEdition(expected: typeof historical) {
 }
 
 describe("Artifact Inspector edition read", () => {
+  beforeAll(async () => {
+    // Compile the lazy route before measuring the selected edition's response.
+    await import("@/features/artifacts/routes/ArtifactInspectorPage");
+  });
+
   it("opens coincident versions only when their full references are selected", async () => {
     const { requests } = installEditionReaders();
     const user = userEvent.setup();
@@ -246,6 +258,7 @@ describe("Artifact Inspector edition read", () => {
     const reader = installEditionReaders();
     const { queryClient } = mountEditionReader();
     await expectEdition(historical);
+    expect(historicalContent(queryClient)).toEqual([expect.anything()]);
     reader.setHistoricalState("missing");
 
     await act(async () => {
@@ -267,10 +280,7 @@ describe("Artifact Inspector edition read", () => {
     await waitFor(() =>
       expect(screen.queryByText(/"rows": 120/)).not.toBeInTheDocument(),
     );
-    const [read] = queryClient.getQueriesData({
-      queryKey: queryKeys.artifactContent(historical, 65536),
-    });
-    expect(read?.[1]).toBeUndefined();
+    expect(historicalContent(queryClient)).toEqual([undefined]);
     expect(
       reader.requests.every(
         ({ profile }) => profile === historical.manifest_profile_sha256,
@@ -305,16 +315,20 @@ describe("Artifact Inspector edition read", () => {
   it("refuses V2 returned under a V1 selector and opens V2 only by explicit request", async () => {
     const { requests } = installEditionReaders("substituted");
     const user = userEvent.setup();
-    mountEditionReader();
+    const { queryClient } = mountEditionReader();
 
     expect(
       await screen.findByTestId("artifact-profile-mismatch-manifest"),
     ).toHaveTextContent(
       "The resolved artifact view does not match the selected full reference.",
     );
+    // The rejected manifest must prevent a content read in the first place.
+    expect(requests).toEqual([
+      { leaf: "manifest", profile: historical.manifest_profile_sha256 },
+    ]);
     expect(
-      await screen.findByTestId("artifact-profile-mismatch-content"),
-    ).toBeVisible();
+      historicalContent(queryClient).filter((value) => value !== undefined),
+    ).toEqual([]);
     expect(screen.getByTestId("artifact-resolved-profile")).toHaveTextContent(
       "Unavailable",
     );
@@ -331,10 +345,25 @@ describe("Artifact Inspector edition read", () => {
     await expectEdition(current);
   });
 
+  it("rejects V2 content on the first read after a matching V1 manifest", async () => {
+    const reader = installEditionReaders("substituted_content");
+    const { queryClient } = mountEditionReader();
+    expect(
+      await screen.findByTestId("artifact-profile-mismatch-content"),
+    ).toBeVisible();
+    expect(reader.requests).toEqual([
+      { leaf: "manifest", profile: historical.manifest_profile_sha256 },
+      { leaf: "content", profile: historical.manifest_profile_sha256 },
+    ]);
+    expect(historicalContent(queryClient)).toEqual([undefined]);
+    expect(screen.queryByText(/"rows": 120/)).not.toBeInTheDocument();
+  });
+
   it("withdraws cached V1 content when the refreshed content claims V2", async () => {
     const reader = installEditionReaders();
     const { queryClient } = mountEditionReader();
     await expectEdition(historical);
+    expect(historicalContent(queryClient)).toEqual([expect.anything()]);
     reader.setHistoricalState("substituted_content");
     const contentKey = queryKeys.artifactContent(historical, 65536);
 
@@ -348,8 +377,7 @@ describe("Artifact Inspector edition read", () => {
     expect(screen.getByTestId("artifact-resolved-profile")).toHaveTextContent(
       historical.manifest_profile_sha256,
     );
-    const [read] = queryClient.getQueriesData({ queryKey: contentKey });
-    expect(read?.[1]).toBeUndefined();
+    expect(historicalContent(queryClient)).toEqual([undefined]);
     expect(screen.queryByText(/"rows": 120/)).not.toBeInTheDocument();
     expect(reader.requests.at(-1)).toEqual({
       leaf: "content",

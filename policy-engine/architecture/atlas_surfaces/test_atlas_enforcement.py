@@ -670,14 +670,14 @@ class AtlasEnforcementTests(unittest.TestCase):
         live_facts = live_scan["offlineQueueFacts"]
         test_source_delta = test_source_scan["offlineQueueFacts"]["productionFiles"]
         production_source_delta = production_source_scan["offlineQueueFacts"]["productionFiles"]
-        assert live_facts["productionFiles"] == 743
-        assert live_facts["definitionFiles"] == 765
+        assert live_facts["productionFiles"] == 744
+        assert live_facts["definitionFiles"] == 766
         assert live_facts["definitionFiles"] - live_facts["productionFiles"] == len(
             live_facts["nonTypeScriptDefinitionFiles"]
         )
         assert set(locale_json_paths).issubset(set(live_facts["nonTypeScriptDefinitionFiles"]))
-        assert test_source_delta == 743
-        assert production_source_delta == 744
+        assert test_source_delta == 744
+        assert production_source_delta == 745
         self.assertEqual(  # noqa: PT009 - the virtual test retains the live denominator.
             checker.OFFLINE_QUEUE_PRODUCTION_SOURCE_COUNT,
             test_source_delta,
@@ -2165,7 +2165,7 @@ class AtlasEnforcementTests(unittest.TestCase):
             validate_override_diagnostics=False,
         )
         facts = live_scan["persistenceConstructionFacts"]
-        assert facts["productionSourceCount"] == 697
+        assert facts["productionSourceCount"] == 698
         assert len(facts["sites"]) == 48
         assert len({row["path"] for row in facts["sites"]}) == 18
         assert facts["apiCounts"] == {"indexed_db": 11, "web_storage": 33, "zustand": 4}

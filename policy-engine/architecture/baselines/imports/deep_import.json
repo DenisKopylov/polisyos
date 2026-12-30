@@ -7153,13 +7153,6 @@
       "source_module": "polisyos.foundry.methods.catalog.optimization.milp",
       "source_root": "foundry",
       "source_file": "src/polisyos/foundry/methods/catalog/optimization/milp.py",
-      "target_module": "polisyos.common.logger",
-      "target_root": "common"
-    },
-    {
-      "source_module": "polisyos.foundry.methods.catalog.optimization.milp",
-      "source_root": "foundry",
-      "source_file": "src/polisyos/foundry/methods/catalog/optimization/milp.py",
       "target_module": "polisyos.ir.analytics.uncertainty",
       "target_root": "ir"
     },

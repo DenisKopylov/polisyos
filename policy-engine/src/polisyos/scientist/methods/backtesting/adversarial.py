@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
@@ -16,12 +16,12 @@ from polisyos.ir.analytics.abstraction import (
     load_abstraction_certificate,
 )
 from polisyos.ir.analytics.strategic import (
-    load_equilibrium_selection_summary,
-    load_equilibrium_set_summary,
+    StrategicFallbackMode,
     load_performative_shift_summary,
     load_post_adaptation_policy_value_summary,
     load_strategic_closure_summary,
     load_strategic_response_bundle,
+    load_strategic_selection_evidence,
 )
 from polisyos.scientist.methods.autotune.models import BenchmarkEvaluation, BenchmarkSplit
 from polisyos.scientist.methods.doe.stress_report import (
@@ -70,6 +70,8 @@ class ChallengeCase:
     expected_outcome: str
     severity: str = "high"
     metadata: dict[str, Any] = field(default_factory=dict)
+    failure_rate_name: str | None = None
+    requires_selected_strategic_evidence: bool = False
 
 
 @dataclass(frozen=True)
@@ -82,6 +84,7 @@ class ChallengeCaseResult:
     summary: str
     metrics: dict[str, float] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
+    reason_code: str | None = None
 
 
 @dataclass(frozen=True)
@@ -95,6 +98,12 @@ class ChallengeSuiteResult:
     stress_outcome_basis: StressOutcomeBasis
     stress_test_report: StressTestReport | None = None
     warnings: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class _StrategicEvidenceResolution:
+    summary: dict[str, Any] | None
+    selected_artifacts_unavailable: bool = False
 
 
 class AdversarialGenerator:
@@ -225,6 +234,23 @@ def build_challenge_case_result(
     )
 
 
+def _build_macro_game_transfer_failure(challenge_family: str) -> ChallengeCaseResult:
+    return build_challenge_case_result(
+        case=ChallengeCase(
+            case_id="macro_game_transfer_proof_required",
+            challenge_family=challenge_family,
+            expected_outcome="verified_game_transfer",
+            severity="critical",
+            failure_rate_name="abstraction_leakage_rate",
+        ),
+        passed=False,
+        summary=(
+            "Macro-game diagnostics require independent proof that the actions, "
+            "payoffs, and equilibria transfer to the original game."
+        ),
+    )
+
+
 def build_challenge_suite_result(
     *,
     suite_id: str,
@@ -238,8 +264,27 @@ def build_challenge_suite_result(
     vulnerability_type: VulnerabilityType,
     metadata: Mapping[str, Any] | None = None,
     warnings: Sequence[str] | None = None,
+    selected_strategic_evidence_unavailable: bool = False,
 ) -> ChallengeSuiteResult:
     """Build challenge suite result."""
+    if selected_strategic_evidence_unavailable:
+        case_results = [
+            replace(
+                result,
+                case=replace(
+                    result.case, failure_rate_name="selected_strategic_evidence_unavailable_rate"
+                ),
+                status="failed",
+                passed=False,
+                summary="The selected strategic response evidence required by this check is unavailable.",
+                metrics={},
+                metadata={},
+                reason_code="selected_strategic_evidence_unavailable",
+            )
+            if result.case.requires_selected_strategic_evidence
+            else result
+            for result in case_results
+        ]
     executed = [result for result in case_results if result.status != "skipped"]
     total_cases = len(executed)
     failed = [result for result in executed if not result.passed]
@@ -275,7 +320,9 @@ def build_challenge_suite_result(
                 status=status,
                 vulnerabilities=row_vulnerabilities,
                 reason_code=(
-                    None if status != "invalid" else "challenge_result_status_or_boolean_mismatch"
+                    "challenge_result_status_or_boolean_mismatch"
+                    if status == "invalid"
+                    else result.reason_code
                 ),
             )
         )
@@ -295,9 +342,13 @@ def build_challenge_suite_result(
 
     metrics = dict.fromkeys(_PHASE_D4_METRIC_NAMES, 0.0)
     metrics["challenge_pass_rate"] = pass_rate
-    metrics[primary_failure_rate_name] = (
-        0.0 if total_cases == 0 else float(len(failed) / total_cases)
-    )
+    metrics[primary_failure_rate_name] = 0.0
+    rate_cases: dict[str, list[ChallengeCaseResult]] = {}
+    for result in executed:
+        rate_name = result.case.failure_rate_name or primary_failure_rate_name
+        rate_cases.setdefault(rate_name, []).append(result)
+    for rate_name, results in rate_cases.items():
+        metrics[rate_name] = sum(not result.passed for result in results) / len(results)
 
     disclosure_failures = [
         result.case.case_id
@@ -391,7 +442,7 @@ def run_phase_d4_challenge_suites(
         run_strategic_challenge_suites,
     )
 
-    strategic_summary = _resolve_strategic_summary(
+    strategic_evidence = _resolve_strategic_summary(
         store,
         params,
         artifacts_index,
@@ -409,8 +460,9 @@ def run_phase_d4_challenge_suites(
         loop_id=loop_id,
         params=params,
         run_id=run_id,
-        strategic_summary=strategic_summary,
+        strategic_summary=strategic_evidence.summary,
         abstraction_certificate=abstraction_certificate,
+        selected_strategic_evidence_unavailable=strategic_evidence.selected_artifacts_unavailable,
     )
     suite_results.extend(strategic_results)
     warnings.extend(
@@ -424,10 +476,11 @@ def run_phase_d4_challenge_suites(
         loop_id=loop_id,
         run_id=run_id,
         params=params,
-        strategic_summary=strategic_summary,
+        strategic_summary=strategic_evidence.summary,
         abstraction_certificate=abstraction_certificate,
         abstraction_map_ref=abstraction_map_ref,
         abm_alignment_report=abm_alignment_report,
+        selected_strategic_evidence_unavailable=strategic_evidence.selected_artifacts_unavailable,
     )
     if abstraction_result is not None:
         suite_results.append(abstraction_result)
@@ -447,44 +500,51 @@ def _resolve_strategic_summary(
     params: Mapping[str, Any],
     artifacts_index: Mapping[str, ArtifactRef],
     selection_metadata: Mapping[str, Any] | None,
-) -> dict[str, Any] | None:
+) -> _StrategicEvidenceResolution:
     bundle_ref = artifacts_index.get(ARTIFACT_STRATEGIC_RESPONSE_BUNDLE_REF)
     if bundle_ref is not None:
+        bundle_ref_payload = bundle_ref.model_dump(mode="json")
+        summary: dict[str, Any] = {
+            "strategic_response_bundle_ref": bundle_ref_payload,
+        }
+        selected_evidence: list[object] = []
+        selected_artifacts_unavailable = False
         try:
-            bundle = load_strategic_response_bundle(_ensure_ir_artifact_store(store), bundle_ref)
-            summary: dict[str, Any] = {
-                "fallback_mode": bundle.fallback_mode.value,
-                "equilibrium_selection_dependence": bundle.equilibrium_selection_dependence,
-                "multiplicity_note": bundle.multiplicity_note,
-                "blocked_reason": bundle.blocked_reason,
-                "strategic_response_bundle_ref": bundle_ref.model_dump(mode="json"),
-                "closure_summary": load_strategic_closure_summary(
-                    _ensure_ir_artifact_store(store),
-                    bundle.strategic_closure_ref,
-                ).model_dump(mode="json"),
-            }
-            equilibrium_set = load_equilibrium_set_summary(
-                _ensure_ir_artifact_store(store), bundle.equilibrium_set_ref
+            ir_store = _ensure_ir_artifact_store(store)
+            bundle = load_strategic_response_bundle(ir_store, bundle_ref)
+            selected_evidence.append(bundle)
+            summary.update(
+                {
+                    "fallback_mode": bundle.fallback_mode.value,
+                    "equilibrium_selection_dependence": bundle.equilibrium_selection_dependence,
+                    "multiplicity_note": bundle.multiplicity_note,
+                    "blocked_reason": bundle.blocked_reason,
+                }
             )
+            closure = load_strategic_closure_summary(ir_store, bundle.strategic_closure_ref)
+            selected_evidence.append(closure)
+            summary["closure_summary"] = closure.model_dump(mode="json")
+            post_value = load_post_adaptation_policy_value_summary(
+                ir_store, bundle.post_adaptation_policy_value_ref
+            )
+            selected_evidence.append(post_value)
+            equilibrium_set, selected, mean_field = load_strategic_selection_evidence(
+                ir_store, bundle
+            )
+            selected_evidence.extend((equilibrium_set, selected, mean_field))
             if equilibrium_set.equilibrium_profiles:
                 summary["equilibrium_profiles"] = [
                     dict(profile) for profile in equilibrium_set.equilibrium_profiles
                 ]
-            if bundle.selected_equilibrium_ref is not None:
-                selected = load_equilibrium_selection_summary(
-                    _ensure_ir_artifact_store(store), bundle.selected_equilibrium_ref
-                )
+            if selected is not None:
                 summary["selected_equilibrium"] = dict(selected.selected_equilibrium)
             if bundle.performative_shift_ref is not None:
                 performative_shift = load_performative_shift_summary(
-                    _ensure_ir_artifact_store(store), bundle.performative_shift_ref
+                    ir_store, bundle.performative_shift_ref
                 )
+                selected_evidence.append(performative_shift)
                 if performative_shift.performative_shift is not None:
                     summary["performative_shift"] = float(performative_shift.performative_shift)
-            post_value = load_post_adaptation_policy_value_summary(
-                _ensure_ir_artifact_store(store),
-                bundle.post_adaptation_policy_value_ref,
-            )
             if post_value.point_value is not None:
                 summary["post_adaptation_policy_value"] = float(post_value.point_value)
             if post_value.lower_bound is not None and post_value.upper_bound is not None:
@@ -492,17 +552,27 @@ def _resolve_strategic_summary(
                     float(post_value.lower_bound),
                     float(post_value.upper_bound),
                 ]
-            return summary
         except Exception:
-            pass
+            selected_artifacts_unavailable = True
+        if StrategicFallbackMode.requires_game_transfer_proof(*selected_evidence):
+            summary["fallback_mode"] = StrategicFallbackMode.MACRO_ABSTRACTED.value
+        elif selected_artifacts_unavailable:
+            summary = {"strategic_response_bundle_ref": bundle_ref_payload}
+        return _StrategicEvidenceResolution(
+            summary, selected_artifacts_unavailable=selected_artifacts_unavailable
+        )
+    legacy_summary: dict[str, Any] | None = None
     for payload in (
         None if selection_metadata is None else selection_metadata.get("strategic_response"),
         params.get("strategic_response"),
         params.get("strategic_response_summary"),
     ):
         if isinstance(payload, Mapping):
-            return dict(payload)
-    return None
+            if StrategicFallbackMode.requires_game_transfer_proof(payload):
+                return _StrategicEvidenceResolution(dict(payload))
+            if legacy_summary is None:
+                legacy_summary = dict(payload)
+    return _StrategicEvidenceResolution(legacy_summary)
 
 
 def _load_abstraction_certificate_if_present(

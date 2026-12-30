@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import duckdb
 import pytest
@@ -767,6 +767,269 @@ def test_retroactive_row_differs_before_and_after_knowledge_cutoff(
     assert before.denominator_hash != after.denominator_hash
 
 
+@pytest.mark.parametrize(
+    ("successor_start", "known_dispositions", "known_end"),
+    [
+        ("2025-01-10", ["not_applicable", "applicable"], date(2025, 1, 10)),
+        ("2025-01-01", ["unresolved", "unresolved"], None),
+    ],
+)
+def test_amendment_successor_only_closes_predecessor_once_visible_at_both_cutoffs(
+    tmp_path: Path,
+    successor_start: str,
+    known_dispositions: list[str],
+    known_end: date | None,
+) -> None:
+    db_path = tmp_path / "late-amendment-successor.duckdb"
+    with duckdb.connect(str(db_path)) as con:
+        con.execute(
+            """
+            CREATE TABLE lex_amendments (
+                amendment_id VARCHAR,
+                amended_doc_id VARCHAR,
+                target_anchor VARCHAR,
+                effective_from DATE,
+                created_at TIMESTAMPTZ
+            )
+            """
+        )
+        con.execute(
+            "CREATE TABLE lex_facts (doc_id VARCHAR, jurisdiction VARCHAR, top_domain VARCHAR)"
+        )
+        con.execute(
+            "INSERT INTO lex_amendments VALUES "
+            "('a-1', 'doc-1', 'article-1', '2025-01-01', '2025-01-02T00:00:00Z')"
+        )
+        con.execute("INSERT INTO lex_facts VALUES ('doc-1', 'UA', 'fiscal')")
+
+    before = b"2025-01-20T00:00:00Z"
+    after = b"2025-02-01T00:00:00Z"
+    original_query = _amendment_query(knowledge_cutoff=before, admission_cutoff=before)
+    store = LegalKnowledgeStore(db_path=db_path, index_dir=tmp_path)
+    try:
+        original = store.resolve_amendment_window_denominator(query=original_query)
+        original_snapshot = store.load_amendment_owner_snapshot(
+            ref=original.owner_source_snapshot_ref
+        )
+    finally:
+        store.close()
+
+    assert original.declared_amendment_count == 1
+    assert original.assessments[0].disposition == "applicable"
+    assert original.assessments[0].effective_to is None
+
+    with duckdb.connect(str(db_path)) as con:
+        con.execute(
+            "INSERT INTO lex_amendments VALUES "
+            "('b-1', 'doc-1', 'article-1', ?, '2025-02-01T00:00:00Z')",
+            [successor_start],
+        )
+
+    store = LegalKnowledgeStore(db_path=db_path, index_dir=tmp_path)
+    try:
+        semantic_epoch._verify_lex_snapshot(
+            owner=store, payload=original_snapshot, receipt=original, expected_query=original_query
+        )
+        hidden_cutoffs = ((before, before), (before, after), (after, before))
+        for knowledge_cutoff, admission_cutoff in hidden_cutoffs:
+            query = _amendment_query(
+                knowledge_cutoff=knowledge_cutoff, admission_cutoff=admission_cutoff
+            )
+            receipt = store.resolve_amendment_window_denominator(query=query)
+            assert receipt.declared_amendment_count == 2
+            assert [row.disposition for row in receipt.assessments] == [
+                "applicable",
+                "not_applicable",
+            ]
+            assert receipt.assessments[0] == original.assessments[0]
+            snapshot = store.load_amendment_owner_snapshot(ref=receipt.owner_source_snapshot_ref)
+            semantic_epoch._verify_lex_snapshot(
+                owner=store, payload=snapshot, receipt=receipt, expected_query=query
+            )
+
+        query = _amendment_query(knowledge_cutoff=after, admission_cutoff=after)
+        receipt = store.resolve_amendment_window_denominator(query=query)
+        assert [row.disposition for row in receipt.assessments] == known_dispositions
+        assert receipt.assessments[0].effective_to == known_end
+        snapshot = store.load_amendment_owner_snapshot(ref=receipt.owner_source_snapshot_ref)
+        assert all(row["effective_to"] is None for row in json.loads(snapshot)["rows"])
+        artifacts = FileSystemCAS(tmp_path / "cas")
+        adapter = semantic_epoch.LexEpochBoundaryOwnerAdapter(owner=store, artifacts=artifacts)
+        batch = adapter.resolve_complete_batch(
+            registration=semantic_epoch.EpochBoundarySourceRegistration(
+                registration_id="late-amendment-successor",
+                owner_kind="lex_amendment_window",
+                owner_source_ref="sha256:" + "2" * 64,
+                opaque_scope_binding_ref="sha256:" + "3" * 64,
+            ),
+            owner_query=query,
+        )
+        assert [row.disposition for row in batch.assessments] == known_dispositions
+        _, persisted = semantic_epoch._load_owner_projection_mapping(
+            artifacts, batch.denominator_receipt_ref
+        )
+        assert (
+            epoch_contract.LegalAmendmentWindowDenominatorReceipt.model_validate(persisted)
+            == receipt
+        )
+    finally:
+        store.close()
+
+
+def test_issued_lex_v1_replays_and_refuses_current_admission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Snapshot rows and hashes captured from the v1 DuckDB producer.
+    legacy_rule: Final = "polisyos.lex.amendment-window-decision.v1"
+    snapshot_hash = "sha256:fc517b56197dac8644cc03f8b222a72a16595bd5ac6512198880e40cb92293e0"
+    rows = [
+        {
+            "amendment_id": "a-1",
+            "amended_doc_id": "doc-1",
+            "target_anchor": "article-1",
+            "effective_from": "2025-01-01",
+            "effective_to": "2025-01-10",
+            "created_at": "2025-01-02T02:00:00+02:00",
+            "scope_values": [["UA", "fiscal"]],
+        },
+        {
+            "amendment_id": "b-1",
+            "amended_doc_id": "doc-1",
+            "target_anchor": "article-1",
+            "effective_from": "2025-01-10",
+            "effective_to": None,
+            "created_at": "2025-02-01T02:00:00+02:00",
+            "scope_values": [["UA", "fiscal"]],
+        },
+    ]
+    snapshot = epoch_contract.canonical_epoch_bytes({"owner_failure_code": None, "rows": rows})
+    cutoff = b"2025-01-20T00:00:00Z"
+    query = _amendment_query(knowledge_cutoff=cutoff, admission_cutoff=cutoff)
+    document_ref = ArtifactRef(
+        artifact_id=epoch_contract.ArtifactID.model_validate(
+            semantic_epoch._raw_cas_hash(b"doc-1")
+        ),
+        kind="lex.document",
+        media_type="text/plain",
+    )
+    scope_ref = semantic_epoch._raw_cas_hash(
+        epoch_contract.canonical_epoch_bytes({"jurisdiction": "UA", "domain": "fiscal"})
+    )
+    row_payloads = tuple(epoch_contract.canonical_epoch_bytes(row) for row in rows)
+    assessments = tuple(
+        epoch_contract.LegalAmendmentWindowAssessment(
+            amendment_ref=ArtifactRef(
+                artifact_id=epoch_contract.ArtifactID.model_validate(digest),
+                kind="lex.amendment",
+                media_type="application/json",
+            ),
+            amendment_content_hash=digest,
+            amended_doc_ref=document_ref,
+            resolved_scope_ref=scope_ref,
+            effective_from=effective_from,
+            effective_to=effective_to,
+            disposition="not_applicable",
+            failure_code=None,
+        )
+        for (effective_from, effective_to), digest in zip(
+            ((date(2025, 1, 1), date(2025, 1, 10)), (date(2025, 1, 10), None)),
+            map(semantic_epoch._raw_cas_hash, row_payloads),
+            strict=True,
+        )
+    )
+    receipt = epoch_contract.LegalAmendmentWindowDenominatorReceipt(
+        query=query,
+        owner_source_snapshot_ref=ArtifactRef(
+            artifact_id=epoch_contract.ArtifactID.model_validate(snapshot_hash),
+            kind="lex.amendment_owner_snapshot",
+            media_type="application/json",
+        ),
+        owner_source_snapshot_content_hash=snapshot_hash,
+        declared_amendment_count=2,
+        assessments=assessments,
+        denominator_hash="sha256:dc3882da1f4eb515ca17f2982354c267bf9c5d0abb69bb2ff6d8d41f76832cfc",
+        status="resolved",
+        failure_codes=(),
+        applicability_rule_version=legacy_rule,
+        predicate_class="recomputed",
+    )
+    replay_store = FileSystemCAS(tmp_path / "replay-cas")
+    semantic_epoch._persist_owner_artifact_bytes(
+        artifacts=replay_store,
+        ref=receipt.owner_source_snapshot_ref,
+        payload=snapshot,
+        expected_kind="lex.amendment_owner_snapshot",
+    )
+    for row, payload in zip(assessments, row_payloads, strict=True):
+        semantic_epoch._persist_owner_artifact_bytes(
+            artifacts=replay_store,
+            ref=row.amendment_ref,
+            payload=payload,
+            expected_kind="lex.amendment",
+        )
+    receipt_ref, _ = semantic_epoch._persist_model(
+        store=replay_store,
+        value=receipt,
+        kind="epoch.lex_amendment_window_denominator",
+        return_selected_profile=True,
+    )
+    assert semantic_epoch._resolve_selected_reference_graph(replay_store, receipt_ref) is not None
+
+    db_path = tmp_path / "archived-owner.duckdb"
+    with duckdb.connect(str(db_path)):
+        pass
+    store = LegalKnowledgeStore(db_path=db_path, index_dir=tmp_path)
+    try:
+        semantic_epoch._verify_lex_snapshot(
+            owner=store, payload=snapshot, receipt=receipt, expected_query=query
+        )
+
+        current_rule = epoch_contract.LEX_AMENDMENT_WINDOW_RULE_VERSION
+        version_only_rehash = epoch_contract.epoch_semantic_content_hash(
+            domain=epoch_contract.LEX_AMENDMENT_WINDOW_DENOMINATOR_DOMAIN,
+            value={
+                "query": query.model_dump(mode="json"),
+                "snapshot_hash": snapshot_hash,
+                "assessments": [row.model_dump(mode="json") for row in assessments],
+                "applicability_rule_version": current_rule,
+            },
+        )
+        relabeled = epoch_contract.LegalAmendmentWindowDenominatorReceipt.model_validate(
+            {
+                **receipt.model_dump(mode="python"),
+                "applicability_rule_version": current_rule,
+                "denominator_hash": version_only_rehash,
+            }
+        )
+        with pytest.raises(ValueError, match="cannot carry a materialized amendment end"):
+            semantic_epoch._verify_lex_snapshot(
+                owner=store, payload=snapshot, receipt=relabeled, expected_query=query
+            )
+        relabeled_ref, _ = semantic_epoch._persist_model(
+            store=replay_store,
+            value=relabeled,
+            kind="epoch.lex_amendment_window_denominator",
+            return_selected_profile=True,
+        )
+        assert semantic_epoch._resolve_selected_reference_graph(replay_store, relabeled_ref) is None
+
+        monkeypatch.setattr(store, "resolve_amendment_window_denominator", lambda *, query: receipt)
+        monkeypatch.setattr(store, "load_amendment_owner_snapshot", lambda *, ref: snapshot)
+        artifacts = FileSystemCAS(tmp_path / "cas")
+        adapter = semantic_epoch.LexEpochBoundaryOwnerAdapter(owner=store, artifacts=artifacts)
+        registration = semantic_epoch.EpochBoundarySourceRegistration(
+            registration_id="issued-lex-v1",
+            owner_kind="lex_amendment_window",
+            owner_source_ref="sha256:" + "2" * 64,
+            opaque_scope_binding_ref="sha256:" + "3" * 64,
+        )
+        with pytest.raises(ValueError, match="current admission requires the current"):
+            adapter.resolve_complete_batch(registration=registration, owner_query=query)
+        assert not artifacts.has(receipt.owner_source_snapshot_ref.artifact_id)
+    finally:
+        store.close()
+
+
 def test_lex_replay_normalizes_explicit_offsets_and_rejects_naive_instants() -> None:
     """Offset-aware source/query instants compare in UTC; absent zones stay unknown."""
     source_row: dict[str, object] = {
@@ -781,7 +1044,9 @@ def test_lex_replay_normalizes_explicit_offsets_and_rejects_naive_instants() -> 
 
     def disposition(cutoff: bytes, row: dict[str, object] = source_row) -> Any:
         assessments = epoch_contract.recompute_legal_amendment_window_assessments(
-            source_rows=[row], query=_amendment_query(knowledge_cutoff=cutoff)
+            source_rows=[row],
+            query=_amendment_query(knowledge_cutoff=cutoff),
+            applicability_rule_version=epoch_contract.LEX_AMENDMENT_WINDOW_RULE_VERSION,
         )
         return assessments[0]
 
@@ -805,6 +1070,18 @@ def test_lex_replay_normalizes_explicit_offsets_and_rejects_naive_instants() -> 
         == naive_query_result.failure_code
         == ("amendment_knowledge_cutoff_unresolved")
     )
+    uncertain_successor = dict(
+        naive_source, amendment_id="unknown-clock", effective_from="2025-01-10"
+    )
+    mixed = epoch_contract.recompute_legal_amendment_window_assessments(
+        source_rows=[source_row, uncertain_successor],
+        query=_amendment_query(knowledge_cutoff=b"2025-02-02T00:30:00+02:00"),
+        applicability_rule_version=epoch_contract.LEX_AMENDMENT_WINDOW_RULE_VERSION,
+    )
+    assert [(row.disposition, row.failure_code) for row in mixed] == [
+        ("unresolved", "amendment_knowledge_cutoff_unresolved"),
+        ("unresolved", "amendment_knowledge_cutoff_unresolved"),
+    ]
 
 
 def test_missing_amendment_effective_window_stays_in_complete_denominator(
@@ -933,8 +1210,7 @@ def test_unresolved_lex_window_partition_is_typed_and_verified(tmp_path: Path) -
     assert inverted.effective_to is None
     assert inverted.failure_code == "amendment_valid_effect_window_unresolved"
     assert inverted.disposition == "unresolved"
-    # The LEAD successor would otherwise be applicable at the query date. The
-    # source chain is uncertain, so the whole partition remains unresolved.
+    # A visible chain with a non-calendar date cannot support either member.
     successor = receipt.assessments[1]
     assert successor.effective_from is None
     assert successor.effective_to is None
@@ -943,6 +1219,7 @@ def test_unresolved_lex_window_partition_is_typed_and_verified(tmp_path: Path) -
     assert receipt.assessments[2].failure_code == "amendment_valid_effect_window_unresolved"
     assert receipt.assessments[3].failure_code == "amendment_knowledge_cutoff_unresolved"
     assert receipt.assessments[4].disposition == "applicable"
+    assert receipt.assessments[4].effective_to == date(2025, 6, 1)
     assert receipt.assessments[4].failure_code is None
     assert receipt.assessments[5].disposition == "not_applicable"
     assert receipt.assessments[6].effective_from is None

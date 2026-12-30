@@ -678,10 +678,12 @@ class ScientistAgentFabric:
             traces=state.traces,
         )
         trinity_bundle = await _formalize_fabric_draft(request, draft)
+        effective_iteration_limit = max(
+            1,
+            min(self._config.max_reflexion_iterations, request.max_iterations),
+        )
 
-        for iteration in range(
-            max(1, min(self._config.max_reflexion_iterations, request.max_iterations))
-        ):
+        for iteration in range(effective_iteration_limit):
             critique = await self._critique_policy(
                 request=request,
                 supervisor=state.supervisor,
@@ -689,6 +691,11 @@ class ScientistAgentFabric:
                 trinity_bundle=trinity_bundle,
                 traces=state.traces,
                 iteration=iteration,
+            )
+            _validate_critique_reviewed_subject(
+                critique,
+                problem_frame=state.problem_frame,
+                trinity_bundle=trinity_bundle,
             )
             narrative_review = any(
                 check.reason == "narrative_equivalence_unverified"
@@ -723,19 +730,34 @@ class ScientistAgentFabric:
                 run_id=f"{request.run_id}.{request.variant_id}.evaluation.{iteration + 1}",
             )
             should_stop, stop_reason = state.reflexion.should_stop_optimization(scorecard)
+            iteration_limit_reached = iteration + 1 >= effective_iteration_limit
+            terminal_stop_reason = stop_reason
+            if not terminal_stop_reason:
+                if critique.verdict == "APPROVE":
+                    terminal_stop_reason = "critic_approved"
+                elif narrative_review:
+                    terminal_stop_reason = "narrative_review_required"
+                elif should_stop:
+                    terminal_stop_reason = "reflexion_stop"
+                elif iteration_limit_reached:
+                    terminal_stop_reason = "iteration_limit_reached"
             state.traces.setdefault("reflexion", []).append(
                 {
                     "iteration": iteration + 1,
+                    "draft_id": draft.draft_id,
+                    "problem_frame_ref": critique.problem_frame_ref,
+                    "reviewed_ir_ref": critique.ir_ref,
+                    "effective_iteration_limit": effective_iteration_limit,
                     "scorecard": scorecard.model_dump(mode="json"),
                     "verdict": critique.verdict,
-                    "stop_reason": stop_reason,
+                    "stop_reason": terminal_stop_reason,
                 }
             )
             if (
                 critique.verdict == "APPROVE"
                 or narrative_review
                 or should_stop
-                or iteration + 1 >= request.max_iterations
+                or iteration_limit_reached
             ):
                 state.metrics["final_score"] = scorecard.overall_score
                 break
@@ -765,6 +787,11 @@ class ScientistAgentFabric:
                 traces=state.traces,
                 iteration=0,
             )
+        _validate_critique_reviewed_subject(
+            critique,
+            problem_frame=state.problem_frame,
+            trinity_bundle=trinity_bundle,
+        )
         return draft, trinity_bundle, critique, scorecard
 
     def _persist_reflexion_memory(
@@ -965,13 +992,13 @@ class ScientistAgentFabric:
         evaluator: RubricReflexionEvaluator,
         objective: str,
         draft: DraftResult,
-        critique: Any,
+        critique: CritiqueReport,
         traces: dict[str, Any],
         iteration: int,
         reflexion: ReflexionOrchestrator,
         run_id: str | None = None,
     ) -> ReflexionScorecard:
-        payload = {
+        payload: dict[str, Any] = {
             "objective": objective,
             "output_text": draft.narrative,
             "output_data": {
@@ -981,25 +1008,40 @@ class ScientistAgentFabric:
                 "issues": [issue.message for issue in critique.issues],
             },
             "citations": list(draft.citations),
+            "expected_output_schema": {
+                "type": "object",
+                "required": ["claim_supports", "citations", "verdict", "issues"],
+            },
         }
         if supervisor is None:
-            return reflexion.evaluate_candidate(
-                objective=objective,
-                output_text=draft.narrative,
-                output_data=payload["output_data"],
-                citations=list(draft.citations),
-            )
+            return reflexion.evaluate_candidate(**payload)
 
+        (task,) = build_sectioned_worker_envelopes(
+            worker_name="reflexion_evaluator_worker",
+            objective=objective,
+            sections={"evaluation": objective},
+            expected_output_schema={
+                "type": "object",
+                "required": ["scorecard"],
+                "properties": {"scorecard": {"type": "object"}},
+            },
+            source_policy=WorkerSourcePolicy(),
+            budget_hints=WorkerBudgetHints(max_cost_usd=Decimal("0.001")),
+            shared_input_payload=payload,
+        )
         worker_result = await supervisor.delegate_worker(
-            build_sectioned_worker_envelopes(
-                worker_name="reflexion_evaluator_worker",
-                objective=objective,
-                sections={"evaluation": objective},
-                expected_output_schema={"type": "object", "required": ["scorecard"]},
-                source_policy=WorkerSourcePolicy(),
-                budget_hints=WorkerBudgetHints(max_cost_usd=Decimal("0.001")),
-                shared_input_payload=payload,
-            )[0].model_copy(update={"task_id": f"reflexion_eval_{iteration + 1}"}),
+            task.model_copy(
+                update={
+                    "task_id": f"reflexion_eval_{iteration + 1}",
+                    "metadata": {
+                        **task.metadata,
+                        "draft_id": draft.draft_id,
+                        "problem_frame_ref": critique.problem_frame_ref,
+                        "reviewed_ir_ref": critique.ir_ref,
+                        "critique_report_id": critique.report_id,
+                    },
+                }
+            ),
             run_id=run_id,
         )
         traces.setdefault("supervisor", {})["evaluation"] = traces.setdefault("supervisor", {}).get(
@@ -1009,14 +1051,9 @@ class ScientistAgentFabric:
         if worker_result.error_type == "worker_skipped":
             raise ValueError("supervised_evaluation_skipped")
         score_payload = worker_result.output_data.get("scorecard")
-        if isinstance(score_payload, dict):
+        if worker_result.success and isinstance(score_payload, dict):
             return ReflexionScorecard.model_validate(score_payload)
-        return evaluator.evaluate_candidate(
-            objective=objective,
-            output_text=draft.narrative,
-            output_data=payload["output_data"],
-            citations=list(draft.citations),
-        )
+        return evaluator.evaluate_candidate(**payload)
 
     def _supervisor_config(self) -> ScientistSupervisorConfig:
         return ScientistSupervisorConfig(
@@ -1143,8 +1180,6 @@ def _read_worker_critique(
     output_data: dict[str, Any], problem_frame: ProblemFrame, trinity_bundle: TrinityBundle
 ) -> CritiqueReport:
     """Verify the selected review against its envelope and the actual subject."""
-    from polisyos.scientist.agent.critic import _check_structure, _reviewed_bundle_ref
-
     payload = output_data.get("critique")
     if not isinstance(payload, dict) or "issues" not in payload:
         raise ValueError("missing_worker_critique")
@@ -1154,12 +1189,31 @@ def _read_worker_critique(
         type(count) is not int
         or count != len(report.issues)
         or output_data.get("verdict") != report.verdict
-        or report.problem_frame_ref != problem_frame.frame_id
+    ):
+        raise ValueError("inconsistent_worker_critique")
+    _validate_critique_reviewed_subject(
+        report,
+        problem_frame=problem_frame,
+        trinity_bundle=trinity_bundle,
+    )
+    return report
+
+
+def _validate_critique_reviewed_subject(
+    report: CritiqueReport,
+    *,
+    problem_frame: ProblemFrame,
+    trinity_bundle: TrinityBundle,
+) -> None:
+    """Require a critique to name the exact frame and Trinity bundle it reviewed."""
+    from polisyos.scientist.agent.critic import _check_structure, _reviewed_bundle_ref
+
+    if (
+        report.problem_frame_ref != problem_frame.frame_id
         or report.ir_ref != _reviewed_bundle_ref(trinity_bundle)
         or (report.verdict == "APPROVE" and _check_structure(trinity_bundle))
     ):
         raise ValueError("inconsistent_worker_critique")
-    return report
 
 
 def _default_search_service(artifact_store: ArtifactStore) -> ScholarDeepSearchService:

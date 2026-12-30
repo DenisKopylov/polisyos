@@ -9,7 +9,7 @@ import {
   type EpochSemantics,
   useEpochSemantics,
 } from "@/shared/ui/temporal/TimeSemanticsLabel";
-import { renderWithProviders } from "@/test/render";
+import { renderWithProviders, waitForObservedAuthMe } from "@/test/render";
 import {
   legacyLimitedProjection,
   pointSummary,
@@ -64,7 +64,91 @@ function decisionPacketWithHTE(hte: unknown) {
 }
 
 describe("DecisionCardView", () => {
+  it("renders explicit labels in source order and appends positive review requirements", () => {
+    const labels = [
+      "transport:direct",
+      "custom:opaque-kind",
+      "replay:ready",
+      "legal:checked",
+      "owner-supplied-sixth-label",
+      "human-review:required",
+      "expert-review:required",
+    ] as const;
+    renderWithProviders(
+      <DecisionCardView
+        artifactKind="scientist.decision_packet"
+        payload={{
+          diagnostic_badges: [
+            { kind: "ok", label: labels[0] },
+            { kind: "??", label: labels[1] },
+            null,
+            { kind: "ok", label: labels[2] },
+            { kind: "warn", label: "human-review:not_required" },
+            { kind: "ok", label: "expert-review:not_required" },
+            { kind: "ok", label: labels[3] },
+            { kind: "custom", label: labels[4] },
+          ],
+          legal_verification: { needs_expert_review: false },
+          policy_answer: { needs_expert_review: true },
+          feedback: { issues: [], verdict: "review" },
+          simulation_results: {},
+        }}
+      />,
+    );
+
+    const target = screen.getByTestId("decision-packet-print-target");
+    const renderedLabels = Array.from(
+      within(target).getAllByText(/./, {
+        selector: "[data-owner-diagnostic-kind]",
+      }),
+      (badge) => badge.textContent,
+    );
+    expect(renderedLabels).toEqual(labels);
+    const renderedKinds = Array.from(
+      within(target).getAllByText(/./, {
+        selector: "[data-owner-diagnostic-kind]",
+      }),
+      (badge) => badge.getAttribute("data-owner-diagnostic-kind"),
+    );
+    expect(renderedKinds).toEqual(labels.map(() => "neutral"));
+  });
+
+  it("shows unknown summary booleans without inferring review or legal states", () => {
+    renderWithProviders(
+      <DecisionCardView
+        artifactKind="scientist.decision_packet"
+        payload={{
+          diagnostics_summary: {
+            human_review_needed: "unconfirmed",
+            uncertainty_available: 1,
+          },
+          feedback: { issues: [], verdict: "review" },
+          simulation_results: {},
+        }}
+      />,
+    );
+
+    const target = screen.getByTestId("decision-packet-print-target");
+    const renderedLabels = Array.from(
+      within(target).getAllByText(/./, {
+        selector: "[data-owner-diagnostic-kind]",
+      }),
+      (badge) => badge.textContent,
+    );
+    expect(renderedLabels).toEqual([
+      "transport:not_available",
+      "legal:unknown",
+      "replay:not_available",
+      "human-review:unknown",
+      "uncertainty:unknown",
+    ]);
+    expect(target).not.toHaveTextContent("legal:checked");
+    expect(target).not.toHaveTextContent("legal:not_run");
+    expect(target).not.toHaveTextContent("human-review:not_required");
+  });
+
   it("rejects the same live assessment if its only limitation is removed", async () => {
+    const limitation = "claim_ledger_export.claims[0].support_status=contested";
     const mixed = {
       confidence: "MEDIUM",
       decision_authority_scope: "internal_export_assessment_only",
@@ -78,9 +162,7 @@ describe("DecisionCardView", () => {
         "payload.claim_current_head.head_generation+head_content_hash",
       decision_suitability: "limited",
       decision_version: `generation=0 sha256:${"a".repeat(64)}`,
-      decision_warnings: [
-        "claim_ledger_export.claims[0].support_status=contested",
-      ],
+      decision_warnings: [limitation],
       issues: { blocker_count: 0, warning_count: 1 },
       key_metrics: [],
       policy_summary: "A disputed estimate",
@@ -96,14 +178,15 @@ describe("DecisionCardView", () => {
         payload={payload}
       />
     );
-    const rendered = renderWithProviders(renderCard(mixed));
-    await screen.findByTestId("decision-grade-export-metadata");
-    const metadata = screen.getByTestId("decision-grade-export-metadata");
-    expect(
-      within(metadata).getByText(
-        "claim_ledger_export.claims[0].support_status=contested",
-      ),
-    ).toBeVisible();
+    const rendered = renderWithProviders(<></>);
+    // The feature flag provider remounts its children when identity is verified.
+    await waitForObservedAuthMe(rendered.queryClient);
+    rendered.rerender(renderCard(mixed));
+    const metadata = await screen.findByTestId(
+      "decision-grade-export-metadata",
+    );
+    expect(within(metadata).getByText(limitation)).toBeVisible();
+
     rendered.rerender(
       renderCard({
         ...mixed,
@@ -114,10 +197,20 @@ describe("DecisionCardView", () => {
       }),
     );
     expect(
+      screen.queryByTestId("decision-card-candidate"),
+    ).not.toBeInTheDocument();
+    expect(
       await screen.findByText(/Unable to parse decision payload/u),
     ).toBeVisible();
     expect(screen.queryByText("APPROVE")).not.toBeInTheDocument();
+
+    rendered.rerender(renderCard(mixed));
+    const restored = await screen.findByTestId(
+      "decision-grade-export-metadata",
+    );
+    expect(within(restored).getByText(limitation)).toBeVisible();
     rendered.rerender(renderCard({ ...mixed, decision_warnings: [] }));
+    expect(screen.getByText(/Unable to parse decision payload/u)).toBeVisible();
     expect(
       screen.queryByTestId("decision-grade-export-metadata"),
     ).not.toBeInTheDocument();
@@ -168,7 +261,7 @@ describe("DecisionCardView", () => {
     "shows the live export metadata in $locale without promoting its internal verdict",
     async ({ locale, labels }) => {
       window.localStorage.setItem(LOCALE_STORAGE_KEY, locale);
-      const rendered = renderWithProviders(
+      const decisionView = (
         <DecisionCardView
           artifactKind="scientist.decision_grade_export"
           payload={{
@@ -196,12 +289,16 @@ describe("DecisionCardView", () => {
             run_id: "current-export-run",
             verdict: "APPROVE",
           }}
-        />,
+        />
       );
 
+      const rendered = renderWithProviders(<></>);
       try {
-        await screen.findByTestId("decision-grade-export-metadata");
-        const metadata = screen.getByTestId("decision-grade-export-metadata");
+        await waitForObservedAuthMe(rendered.queryClient);
+        rendered.rerender(decisionView);
+        const metadata = await screen.findByTestId(
+          "decision-grade-export-metadata",
+        );
         expect(within(metadata).getByText(labels.internalStatus)).toBeVisible();
         expect(within(metadata).getByText("valid")).toBeVisible();
         expect(within(metadata).getByText(labels.statusSource)).toBeVisible();

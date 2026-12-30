@@ -531,6 +531,61 @@ describe("CommandPalette", () => {
     ).toHaveAttribute("data-value", expect.stringContaining("source lag"));
   });
 
+  it("selects the coverage alias at its registered run destination", async () => {
+    const user = userEvent.setup();
+    renderCommandPalette();
+    openCommandPalette();
+    await user.type(screen.getByRole("combobox"), "geography evidence");
+
+    const coverageMap = await screen.findByRole("option", {
+      name: /surfaceRegistry\.panels\.coverageMap\.label/i,
+    });
+    expect(coverageMap).toHaveAttribute(
+      "data-value",
+      expect.stringContaining("geography evidence"),
+    );
+
+    await user.click(coverageMap);
+
+    expect(navigateMock).toHaveBeenCalledExactlyOnceWith(
+      "/runs/run-1/overview?surface=coverage-map",
+    );
+  });
+
+  it("withdraws a run-panel alias when its ancestor permission is revoked while open", () => {
+    const view = renderCommandPalette();
+    openCommandPalette();
+    expect(
+      screen.getByRole("option", {
+        name: /surfaceRegistry\.panels\.coverageMap\.label/i,
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("option", {
+        name: /pages\.runs\.tabs\.overview/i,
+      }),
+    ).toBeInTheDocument();
+
+    useAuthzDecisionMock.mockReturnValue({
+      can: (permission: string) => permission !== "evidence.review",
+      isWorkspaceAllowed: () => true,
+      kind: "verified",
+    });
+    view.rerender(<CommandPalette />);
+
+    expect(
+      screen.queryByRole("option", {
+        name: /surfaceRegistry\.panels\.coverageMap\.label/i,
+      }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("option", {
+        name: /pages\.runs\.tabs\.overview/i,
+      }),
+    ).toBeInTheDocument();
+    expect(navigateMock).not.toHaveBeenCalled();
+  });
+
   it("hides contextual run surfaces outside a run route", () => {
     locationPathnameMock.mockReturnValue("/runs");
 

@@ -10,6 +10,8 @@ from .conditional_law import _estimate_observed_law, _observed_law_node
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactRef
+    from polisyos.foundry.methods.catalog.causal.protocols import HTEObservationalData
+    from polisyos.ir.analytics.causal import CausalEffectReport
 
     from .artifacts import (
         Any,
@@ -44,6 +46,61 @@ if TYPE_CHECKING:
     )
 
 globals().update({name: getattr(_artifacts, name) for name in _artifacts.__all__})
+
+
+_NATIVE_DML_METHOD = "causal.hte.double_ml"
+_POSITIVITY_METHODS = {"causal.diagnostics.positivity_check", "causal.diagnostics.positivity"}
+_NATIVE_SCALAR_ESTIMANDS = {
+    "causal.treatment_effects.aipw": ("aipw", "ATE"),
+    _NATIVE_DML_METHOD: ("double_ml", "ATE_from_CATE"),
+}
+
+
+def _native_scalar_estimator(executor_graph: ExecutorGraph) -> ExecutorNode | None:
+    return next(
+        (node for node in executor_graph.nodes if node.method_fqn in _NATIVE_SCALAR_ESTIMANDS),
+        None,
+    )
+
+
+def _native_estimation_failure(
+    estimator: ExecutorNode,
+    failed_node: ExecutorNode,
+    data: dict[str, Any],
+    error: Exception,
+) -> CausalEffectReport:
+    """Project an execution failure with the selected estimator's method and target."""
+    from pydantic import ValidationError
+
+    from polisyos.foundry.methods.catalog.causal._common import build_failure_report
+    from polisyos.ir.analytics.causal import CausalMethod, EstimationStatus
+
+    method, estimand = _NATIVE_SCALAR_ESTIMANDS[estimator.method_fqn]
+    if estimator.method_fqn == _NATIVE_DML_METHOD:
+        data = _artifacts._dml_observational_fields(data)
+    treatment = _artifacts._coerce_aligned_vector(data.get("treatment"))
+    outcome = _artifacts._coerce_aligned_vector(data.get("outcome"))
+    n_treated = 0 if treatment is None else int(np.count_nonzero(treatment == 1))
+    n_control = 0 if treatment is None else int(np.count_nonzero(treatment == 0))
+    invalid_input = isinstance(error, (KeyError, ValidationError))
+    reason = "invalid estimator input" if invalid_input else str(error)
+    failed_fqn = f"{failed_node.method_fqn}@{failed_node.method_version}"
+    return build_failure_report(
+        method=CausalMethod(method),
+        status=(
+            EstimationStatus.INPUT_INVALID if invalid_input else EstimationStatus.NUMERICAL_FAILURE
+        ),
+        reason=f"{failed_fqn}: {reason}",
+        estimand=estimand,
+        sample_size=len(outcome) if outcome is not None else n_treated + n_control,
+        n_treated=n_treated,
+        n_control=n_control,
+        pre_periods=0,
+        post_periods=0,
+        assumptions={},
+        confidence_level=None,
+        metadata={"failed_node_id": failed_node.node_id, "gate_eligible": False},
+    )
 
 
 class CausalEngineEstimationMixin:
@@ -243,8 +300,8 @@ class CausalEngineEstimationMixin:
         Returns
         -------
         (CausalEffectReport | None, node_outputs)
-            node_outputs contains the raw dict output of every executed node,
-            including sensitivity and diagnostic results.
+            node_outputs contains method outputs, including sensitivity and
+            diagnostic results and execution failures for the native scalar paths.
         """
         from polisyos.ir.analytics.causal import CausalEffectReport, EstimationStatus
 
@@ -274,6 +331,8 @@ class CausalEngineEstimationMixin:
         node_map = {n.node_id: n for n in executor_graph.nodes}
         last_report: Any = None
         failed_nodes: set[str] = set()
+        native_estimator = _native_scalar_estimator(executor_graph)
+        dml_input: HTEObservationalData | None = None
 
         for node_id in ordered_ids:
             node = node_map.get(node_id)
@@ -315,14 +374,44 @@ class CausalEngineEstimationMixin:
                         break
                 continue
 
+            if (
+                dml_input is None
+                and native_estimator is not None
+                and native_estimator.method_fqn == _NATIVE_DML_METHOD
+                and node.method_fqn in _POSITIVITY_METHODS
+            ):
+                try:
+                    dml_input = _prepare_executor_state(native_estimator, state)
+                except Exception as exc:
+                    report = _native_estimation_failure(
+                        native_estimator, native_estimator, state, exc
+                    )
+                    node_outputs[native_estimator.node_id] = {
+                        "report": report,
+                        "warnings": [report.status_reason],
+                    }
+                    return report, node_outputs
+
             fqn_full = f"{node.method_fqn}@{node.method_version}"
             try:
                 method_cls = _resolve_method_class(self._registry, fqn_full)
-                method_state = _prepare_executor_state(node, state)
+                if dml_input is not None and node.method_fqn in _POSITIVITY_METHODS:
+                    method_state = _artifacts._dml_positivity_payload(dml_input)
+                elif dml_input is not None and node is native_estimator:
+                    method_state = dml_input
+                else:
+                    method_state = _prepare_executor_state(node, state)
                 output = method_cls.pure_step(method_state, node.params)
                 node_outputs[node_id] = output
                 if "report" in output:
-                    last_report = output["report"]
+                    report = output["report"]
+                    if native_estimator is None or node_id == native_estimator.node_id:
+                        last_report = report
+                    if (
+                        isinstance(report, CausalEffectReport)
+                        and report.status is not EstimationStatus.SUCCESS
+                    ):
+                        failed_nodes.add(node_id)
                 elif "twin_network_result" in output:
                     last_report = output["twin_network_result"]
                     if report_dependencies is not None and isinstance(method_state, dict):
@@ -336,27 +425,23 @@ class CausalEngineEstimationMixin:
                     _SelectedGCMGraphRefusal,
                 )
 
-                if isinstance(exc, _SelectedGCMGraphRefusal):
+                if isinstance(exc, (_SelectedGCMGraphRefusal, _artifacts._TwinBindingError)):
                     raise
                 failed_nodes.add(node_id)
-                if not getattr(node, "is_nuisance", False):
-                    # Main estimator failure → build report and stop
-                    try:
-                        from polisyos.ir.analytics.causal import CausalMethod
-
-                        last_report = CausalEffectReport(
-                            method=getattr(CausalMethod, "AIPW", "unknown"),
-                            status=EstimationStatus.NUMERICAL_FAILURE,
-                            estimand="unknown",
-                            point_estimate=float("nan"),
-                            confidence_interval=(-1e12, 1e12),
-                            inference_method="none",
-                            notes=f"Node {node_id} failed: {exc}",
-                        )
-                    except Exception:
-                        pass
+                if node.is_nuisance:
+                    continue
+                if native_estimator is None:
                     break
-                # Nuisance failure → continue; downstream nodes skip via skip_if_failed
+                if node_id == native_estimator.node_id or node_id in native_estimator.depends_on:
+                    last_report = _native_estimation_failure(native_estimator, node, data_dict, exc)
+                    node_outputs[node_id] = {
+                        "report": last_report,
+                        "warnings": [last_report.status_reason],
+                    }
+                    break
+                if last_report is None:
+                    break
+                node_outputs[node_id] = {"warnings": [f"{fqn_full} failed ({type(exc).__name__})"]}
 
         return last_report, node_outputs
 
@@ -430,7 +515,14 @@ class CausalEngineEstimationMixin:
                 {},
             )
         try:
-            _, diagnostic_outputs = self.estimate(diagnostic_graph, data_dict)
+            diagnostic_data = data_dict
+            native_estimator = _native_scalar_estimator(executor_graph)
+            if native_estimator is not None and native_estimator.method_fqn == _NATIVE_DML_METHOD:
+                sample_size = None
+                dml_input = _prepare_executor_state(native_estimator, data_dict)
+                sample_size = len(dml_input.outcome)
+                diagnostic_data = {**data_dict, **_artifacts._dml_positivity_payload(dml_input)}
+            _, diagnostic_outputs = self.estimate(diagnostic_graph, diagnostic_data)
         except Exception:
             return (
                 _unknown_data_readiness_report(

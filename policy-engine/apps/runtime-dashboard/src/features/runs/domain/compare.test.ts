@@ -10,6 +10,13 @@ import { resolveGovernanceBlockerProjection } from "@/shared/lib/domain/governan
 const score = (point: number | null) =>
   untracedDecisionQuantity({ metricId: "test.decision_score", point });
 
+const traceError = (message: string, timestamp: string | null) => ({
+  code: "trace.error",
+  message,
+  source: "trace" as const,
+  timestamp,
+});
+
 describe("run comparison helpers", () => {
   it("builds comparison rows from two summaries", () => {
     const baseSummary = {
@@ -37,6 +44,104 @@ describe("run comparison helpers", () => {
         expect.objectContaining({ label: "Governance blockers", delta: "-1" }),
       ]),
     );
+  });
+
+  it.each([
+    {
+      encoding: "a later wall time for the earlier instant",
+      timestamp: "2026-03-09T10:05:00+02:00",
+      diagnosticOrder: ["Provider timeout", "Data warning"],
+    },
+    {
+      encoding: "the same earlier instant in UTC",
+      timestamp: "2026-03-09T08:05:00Z",
+      diagnosticOrder: ["Provider timeout", "Data warning"],
+    },
+    {
+      encoding: "a later instant with an earlier wall time",
+      timestamp: "2026-03-09T03:20:00-05:00",
+      diagnosticOrder: ["Data warning", "Provider timeout"],
+    },
+  ])(
+    "orders the audit and selects the deck fallback with $encoding",
+    ({ timestamp, diagnosticOrder }) => {
+      const auditTrail = buildAuditTrail({
+        errors: [
+          traceError("Data warning", timestamp),
+          traceError("Provider timeout", "2026-03-09T08:15:00Z"),
+        ],
+        governanceIssues: [],
+        timelineEvents: [
+          {
+            index: 1,
+            event: "finished",
+            phase: "evaluate",
+            timestamp: "2026-03-09T08:25:00Z",
+          },
+        ],
+      });
+      const summary = {
+        artifactRefs: [],
+        decisionScore: score(null),
+        governanceIssues: [],
+        transportStatus: "live",
+      } as never;
+      const deck = buildRunDeckSnapshot(summary, auditTrail, (key) => key);
+      const uncertainty = `${diagnosticOrder[0]}: trace`;
+
+      expect(deck.report.mainUncertainty).toBe(uncertainty);
+      expect(deck.tradeoff.reviewContext).toContain(
+        `Main uncertainty: ${uncertainty}`,
+      );
+      expect(auditTrail.map((entry) => entry.title)).toEqual([
+        "finished",
+        ...diagnosticOrder,
+      ]);
+      expect(
+        auditTrail.find((entry) => entry.title === "Data warning")?.timestamp,
+      ).toBe(timestamp);
+    },
+  );
+
+  it("orders sub-millisecond events and preserves source order for equal instants", () => {
+    const entries = buildAuditTrail({
+      errors: [
+        traceError("Earlier", "2026-03-09T08:15:00.123400Z"),
+        traceError("First at instant", "2026-03-09T08:15:00.123450Z"),
+        traceError("Second at instant", "2026-03-09T10:15:00.12345+02:00"),
+      ],
+      governanceIssues: [],
+      timelineEvents: [],
+    });
+
+    expect(entries.map((entry) => entry.title)).toEqual([
+      "First at instant",
+      "Second at instant",
+      "Earlier",
+    ]);
+  });
+
+  it("preserves undated entry order after entries with established instants", () => {
+    const errors = [
+      traceError("Naive", "2026-03-09T23:15:00"),
+      traceError("Missing", null),
+      traceError("Invalid", "2026-02-30T08:20:00Z"),
+      traceError("Unknown", "unknown"),
+      traceError("Dated", "2026-02-01T08:15:00Z"),
+    ];
+    const entries = buildAuditTrail({
+      errors,
+      governanceIssues: [],
+      timelineEvents: [],
+    });
+
+    expect(entries.map((entry) => [entry.title, entry.timestamp])).toEqual([
+      ["Dated", "2026-02-01T08:15:00Z"],
+      ["Naive", "2026-03-09T23:15:00"],
+      ["Missing", null],
+      ["Invalid", "2026-02-30T08:20:00Z"],
+      ["Unknown", "unknown"],
+    ]);
   });
 
   it("orders audit entries while keeping local presentation out of recorded state", () => {
@@ -162,8 +267,13 @@ describe("run comparison helpers", () => {
       transportStatus: "live",
     } as never;
 
-    const report = buildRunReportSnapshot(summary, []);
-    const deck = buildRunDeckSnapshot(summary, [], (key) => key);
+    const auditTrail = buildAuditTrail({
+      errors: [traceError("Runtime diagnostic", "2026-03-09T10:00:00Z")],
+      governanceIssues: [],
+      timelineEvents: [],
+    });
+    const report = buildRunReportSnapshot(summary, auditTrail);
+    const deck = buildRunDeckSnapshot(summary, auditTrail, (key) => key);
 
     expect(report).toMatchObject({
       decisionConfidence: "HIGH",

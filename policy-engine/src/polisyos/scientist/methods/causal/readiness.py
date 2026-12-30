@@ -38,6 +38,7 @@ from polisyos.ir.analytics.privacy_transportability import (
 )
 from polisyos.ir.analytics.strategic import (
     FiniteStrategicPayoffTable,
+    StrategicFallbackMode,
     StrategicSCM,
     persist_strategic_payoff_table,
     persist_strategic_scm,
@@ -668,6 +669,17 @@ class StrategicResponseRunner:
                     performative_loop_spec=params.get("performative_loop_spec"),
                     mean_field_inputs=params.get("mean_field_game"),
                 )
+                requires_game_transfer_proof = StrategicFallbackMode.requires_game_transfer_proof(
+                    result.fallback_mode
+                )
+                readiness_blocked_reason = (
+                    "macro_game_transfer_proof_not_established"
+                    if requires_game_transfer_proof
+                    else result.blocked_reason
+                )
+                readiness_performative_shift = (
+                    None if requires_game_transfer_proof else result.performative_shift
+                )
                 bundle, bundle_ref = persist_strategic_solve_artifacts(
                     self.store,
                     causal_component_ref=self.causal_component_ref,
@@ -701,11 +713,15 @@ class StrategicResponseRunner:
                         ),
                     }
                 )
+                if requires_game_transfer_proof:
+                    summary["game_transfer_proof_status"] = "not_established"
+                    summary["readiness_blocked_reason"] = readiness_blocked_reason
+                readiness_metadata = {} if requires_game_transfer_proof else dict(bundle.metadata)
                 entries.append(
                     StrategicResponseEntry(
                         channel=channel,
                         intervention_kind=intervention_kind,
-                        status="ready" if result.blocked_reason is None else "blocked",
+                        status="blocked" if readiness_blocked_reason is not None else "ready",
                         fallback_mode=result.fallback_mode.value,
                         strategic_scm_ref=ArtifactRefModel.model_validate(
                             strategic_scm_ref.model_dump(mode="json")
@@ -713,12 +729,12 @@ class StrategicResponseRunner:
                         strategic_response_bundle_ref=ArtifactRefModel.model_validate(
                             bundle_ref.model_dump(mode="json")
                         ),
-                        performative_shift=result.performative_shift,
+                        performative_shift=readiness_performative_shift,
                         warnings=[str(item) for item in result.warnings],
-                        blocked_reason=result.blocked_reason,
+                        blocked_reason=readiness_blocked_reason,
                         summary={
                             **summary,
-                            "metadata": dict(bundle.metadata),
+                            "metadata": readiness_metadata,
                         },
                     )
                 )

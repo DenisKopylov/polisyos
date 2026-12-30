@@ -1,9 +1,185 @@
 import {
   metricIdentifiability,
   parseDecisionCardPayload,
+  readPacketReviewSignals,
 } from "@/shared/lib/domain/decision";
 
 describe("decision domain", () => {
+  it("promotes every positive expert signal to human review", () => {
+    const records = [
+      {
+        policy_answer: { needs_expert_review: true },
+        legal_verification: { needs_expert_review: false },
+        diagnostics_summary: {
+          requires_expert_review: false,
+          human_review_needed: false,
+        },
+      },
+      {
+        legal_verification: { needs_expert_review: " TRUE " },
+        diagnostics_summary: {
+          requires_expert_review: "false",
+          human_review_needed: false,
+        },
+      },
+      {
+        diagnostics_summary: {
+          requires_expert_review: true,
+          human_review_needed: false,
+        },
+      },
+    ];
+
+    for (const record of records) {
+      expect(readPacketReviewSignals(record)).toEqual({
+        expert: true,
+        human: true,
+      });
+    }
+  });
+
+  it("does not infer expert review from a human-review signal", () => {
+    expect(
+      readPacketReviewSignals({
+        diagnostics_summary: { human_review_needed: true },
+      }),
+    ).toEqual({ expert: null, human: true });
+    expect(
+      readPacketReviewSignals({
+        diagnostics_summary: { human_review_needed: false },
+      }),
+    ).toEqual({ expert: null, human: false });
+  });
+
+  it("establishes no expert review only from two nested false signals and no conflicting diagnostic", () => {
+    const nestedFalse = {
+      policy_answer: { needs_expert_review: false },
+      legal_verification: { needs_expert_review: false },
+    };
+
+    expect(readPacketReviewSignals(nestedFalse)).toEqual({
+      expert: false,
+      human: null,
+    });
+    expect(
+      readPacketReviewSignals({
+        ...nestedFalse,
+        diagnostics_summary: {
+          requires_expert_review: " false ",
+          human_review_needed: false,
+        },
+      }),
+    ).toEqual({ expert: false, human: false });
+  });
+
+  it("keeps partial or invalid expert signals unknown unless another source is positive", () => {
+    expect(
+      readPacketReviewSignals({
+        policy_answer: { needs_expert_review: false },
+        legal_verification: { needs_expert_review: false },
+        diagnostics_summary: { requires_expert_review: "unconfirmed" },
+      }),
+    ).toEqual({ expert: null, human: null });
+    expect(
+      readPacketReviewSignals({
+        policy_answer: { needs_expert_review: false },
+        diagnostics_summary: {
+          requires_expert_review: false,
+          human_review_needed: false,
+        },
+      }),
+    ).toEqual({ expert: null, human: false });
+    expect(
+      readPacketReviewSignals({
+        policy_answer: { needs_expert_review: false },
+        legal_verification: { needs_expert_review: false },
+        diagnostics_summary: { requires_expert_review: null },
+      }),
+    ).toEqual({ expert: null, human: null });
+    expect(
+      readPacketReviewSignals({
+        policy_answer: { needs_expert_review: false },
+        legal_verification: { needs_expert_review: false },
+        diagnostics_summary: "malformed-summary",
+      }),
+    ).toEqual({ expert: null, human: null });
+  });
+
+  it("keeps positive review badges when the summary is absent", () => {
+    const parsed = parseDecisionCardPayload({
+      policy_answer: { needs_expert_review: true },
+      simulation_results: {},
+    });
+
+    expect(parsed?.diagnosticsBadges).toEqual([
+      { label: "human-review:required", ownerKind: "warn" },
+      { label: "expert-review:required", ownerKind: "warn" },
+    ]);
+  });
+
+  it("retains a required badge when structured fields disagree", () => {
+    const record = {
+      policy_answer: { needs_expert_review: false },
+      legal_verification: { needs_expert_review: false },
+      diagnostics_summary: {
+        requires_expert_review: false,
+        human_review_needed: false,
+      },
+      diagnostic_badges: [
+        { kind: "warn", label: "expert-review:required" },
+        { kind: "ok", label: "expert-review:not_required" },
+        { kind: "ok", label: "human-review:not_required" },
+      ],
+      simulation_results: {},
+    };
+
+    expect(readPacketReviewSignals(record)).toEqual({
+      expert: true,
+      human: true,
+    });
+    expect(parseDecisionCardPayload(record)?.diagnosticsBadges).toEqual([
+      { label: "expert-review:required", ownerKind: "warn" },
+      { label: "human-review:required", ownerKind: "warn" },
+    ]);
+    expect(
+      readPacketReviewSignals({
+        ...record,
+        diagnostic_badges: [{ label: "human-review:required" }],
+      }),
+    ).toEqual({ expert: false, human: true });
+    expect(
+      readPacketReviewSignals({
+        diagnostic_badges: [{ label: "expert-review:not_required" }],
+      }),
+    ).toEqual({ expert: null, human: null });
+  });
+
+  it("withholds explicit review labels contradicted by positive packet signals", () => {
+    const parsed = parseDecisionCardPayload({
+      diagnostic_badges: [
+        { kind: "warn", label: "human-review:not_required" },
+        { kind: "info", label: "human-review:unknown" },
+        { kind: "ok", label: "expert-review:not_required" },
+        { kind: "info", label: "expert-review:unknown" },
+        { kind: "info", label: "owner:preserved" },
+      ],
+      policy_answer: { needs_expert_review: true },
+      legal_verification: { needs_expert_review: false },
+      diagnostics_summary: {
+        human_review_needed: false,
+        requires_expert_review: false,
+      },
+      feedback: { issues: [], verdict: "review" },
+      simulation_results: {},
+    });
+
+    expect(parsed?.diagnosticsBadges).toEqual([
+      { label: "owner:preserved", ownerKind: "info" },
+      { label: "human-review:required", ownerKind: "warn" },
+      { label: "expert-review:required", ownerKind: "warn" },
+    ]);
+  });
+
   it.each([
     "decision_admissible",
     " decision_admissible ",
@@ -799,17 +975,24 @@ describe("decision domain", () => {
     );
   });
 
-  it("parses decision-card payloads with explicit badges and distributional tuples", () => {
+  it("preserves explicit badges without truncation or summary inference", () => {
     const parsed = parseDecisionCardPayload({
       confidence: "medium",
       diagnostic_badges: [
         { kind: "ok", label: "transport:direct" },
         { kind: "??", label: "custom:unknown" },
+        null,
         { kind: "warn", label: "warn" },
+        { kind: "fail", label: null },
         { kind: "fail", label: "fail" },
         { kind: "unknown", label: "unknown" },
-        { kind: "ok", label: "trimmed-away" },
+        { kind: "ok", label: "sixth-supplied" },
       ],
+      diagnostics_summary: {
+        human_review_needed: false,
+        legal_executed: false,
+        uncertainty_available: false,
+      },
       distributional: {
         breakdowns: [
           [
@@ -875,6 +1058,7 @@ describe("decision domain", () => {
         { label: "warn", ownerKind: "warn" },
         { label: "fail", ownerKind: "fail" },
         { label: "unknown", ownerKind: "unknown" },
+        { label: "sixth-supplied", ownerKind: "ok" },
       ],
       distributional: {
         breakdowns: [
@@ -935,6 +1119,49 @@ describe("decision domain", () => {
       totalDurationMs: 1200,
       verdict: "approved",
     });
+  });
+
+  it("preserves partial summary values and leaves missing or invalid booleans unknown", () => {
+    const mixed = parseDecisionCardPayload({
+      diagnostics_summary: {
+        transport_status: "owner_transport_variant",
+        legal_executed: "false",
+        replay_readiness: "candidate-replay-state",
+        human_review_needed: null,
+        uncertainty_available: "not established",
+      },
+      simulation_results: {},
+    });
+
+    expect(mixed?.diagnosticsBadges).toEqual([
+      { label: "transport:owner_transport_variant", ownerKind: null },
+      { label: "legal:not_run", ownerKind: null },
+      { label: "replay:candidate-replay-state", ownerKind: null },
+      { label: "human-review:unknown", ownerKind: null },
+      { label: "uncertainty:unknown", ownerKind: null },
+    ]);
+
+    const missing = parseDecisionCardPayload({
+      diagnostics_summary: {
+        transport_status: "direct",
+        replay_readiness: "ready",
+      },
+      simulation_results: {},
+    });
+    expect(missing?.diagnosticsBadges).toEqual([
+      { label: "transport:direct", ownerKind: null },
+      { label: "legal:unknown", ownerKind: null },
+      { label: "replay:ready", ownerKind: null },
+      { label: "human-review:unknown", ownerKind: null },
+      { label: "uncertainty:unknown", ownerKind: null },
+    ]);
+
+    expect(
+      parseDecisionCardPayload({
+        diagnostics_summary: null,
+        simulation_results: {},
+      })?.diagnosticsBadges,
+    ).toEqual([]);
   });
 
   it("preserves opaque packet diagnostics without deriving confidence or severity", () => {
@@ -1060,7 +1287,7 @@ describe("decision domain", () => {
         { label: "transport:non_transportable", ownerKind: null },
         { label: "legal:not_run", ownerKind: null },
         { label: "replay:incomplete", ownerKind: null },
-        { label: "human-review:required", ownerKind: null },
+        { label: "human-review:required", ownerKind: "warn" },
         { label: "uncertainty:not_available", ownerKind: null },
         { label: "transport", ownerKind: "blocker" },
         { label: "Owner issue 2", ownerKind: "warning" },

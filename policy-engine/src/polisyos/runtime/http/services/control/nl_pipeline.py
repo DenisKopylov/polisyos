@@ -242,6 +242,7 @@ if TYPE_CHECKING:
     from polisyos.scientist import DraftResult
     from polisyos.scientist.agent import (
         CriticAgent,
+        CritiqueReport,
         DataNeedExtractorAgent,
         DataNeedSpec,
         DrafterAgent,
@@ -2139,6 +2140,23 @@ def _is_serious_execution_profile(value: str | None) -> bool:
     return str(value or "").strip().lower() in _SERIOUS_EXECUTION_PROFILES
 
 
+def _run_budget_stops_before_model(
+    budget_usd: float | None,
+    spent_usd: float,
+    *,
+    cost_unknown: bool,
+    allow_zero_cost_simulation: bool,
+) -> bool:
+    """Stop before a model when the known run budget is exhausted."""
+    if budget_usd is None:
+        return False
+    if cost_unknown or spent_usd > budget_usd:
+        return True
+    return spent_usd >= budget_usd and not (
+        allow_zero_cost_simulation and budget_usd == 0.0 and spent_usd == 0.0
+    )
+
+
 def _copy_promotable_param(value: object) -> object:
     if isinstance(value, Mapping):
         return {str(key): deepcopy(item) for key, item in value.items()}
@@ -2464,6 +2482,43 @@ def _select_nl_model_variant(
 ) -> dict[str, Any] | None:
     """Select the first usable completed row, preserving explicit mock-test fallback."""
 
+    def _fabric_candidate_is_check_eligible(item: Mapping[str, Any]) -> bool:
+        eligibility = item.get("candidate_check_eligibility")
+        if not isinstance(eligibility, Mapping):
+            return False
+        predicates = eligibility.get("predicates")
+        authoritative_for = eligibility.get("authoritative_for")
+        may_not_use_for = eligibility.get("may_not_use_for")
+        reviewed_ir_ref = item.get("reviewed_ir_ref")
+        bundle_ref = item.get("trinity_bundle_selected_ref")
+        evaluator_ref = item.get("evaluator_report_selected_ref")
+        return bool(
+            eligibility.get("status") == "eligible_for_follow_on_checks"
+            and eligibility.get("purpose") == "follow_on_checks_only"
+            and eligibility.get("basis") == "shared_deterministic_evaluate_iteration"
+            and eligibility.get("independent_scientific_evaluation") == "not_established"
+            and isinstance(authoritative_for, list | tuple)
+            and "candidate_follow_on_check_selection" in authoritative_for
+            and isinstance(may_not_use_for, list | tuple)
+            and "scientific_approval" in may_not_use_for
+            and "publication" in may_not_use_for
+            and isinstance(predicates, Mapping)
+            and predicates.get("terminal_review_binding") == "verified"
+            and isinstance(reviewed_ir_ref, str)
+            and bool(reviewed_ir_ref)
+            and predicates.get("reviewed_ir_ref") == reviewed_ir_ref
+            and isinstance(bundle_ref, Mapping)
+            and predicates.get("trinity_bundle_ref") == bundle_ref
+            and isinstance(evaluator_ref, Mapping)
+            and predicates.get("evaluator_report_ref") == evaluator_ref
+            and predicates.get("preflight_ready") is True
+            and predicates.get("evaluator_verdict") == "APPROVE"
+            and predicates.get("per_model_budget_status") in ("not_configured", "within_limit")
+            and predicates.get("run_budget_status") in ("not_configured", "within_limit")
+            and str(item.get("run_budget_status") or "").casefold()
+            in {"not_configured", "within_limit"}
+        )
+
     # A competing single bundle cannot silently resolve a source-bound
     # declaration of alternatives, a mandatory group, or an open condition.
     if any(
@@ -2478,6 +2533,10 @@ def _select_nl_model_variant(
         if item.get("_bundle") is not None
         and str(item.get("budget_status") or "").casefold() in {"not_configured", "within_limit"}
         and (
+            item.get("iteration_count_source") != "scientist_v2_reflexion"
+            or _fabric_candidate_is_check_eligible(item)
+        )
+        and (
             str(item.get("status") or "").casefold() == "completed"
             or (allow_mock_fallback and str(item.get("status") or "").casefold() == "fallback_mock")
         )
@@ -2489,6 +2548,27 @@ def _select_nl_model_variant(
 def _model_variants_failure_envelope(
     variants: list[Mapping[str, Any]],
 ) -> dict[str, Any]:
+    def _fabric_review_fields(variant: Mapping[str, Any]) -> dict[str, Any]:
+        if variant.get("iteration_count_source") != "scientist_v2_reflexion":
+            return {}
+        summary = variant.get("fabric_iteration_summary")
+        return {
+            "iteration_limit_reached": variant.get("iteration_limit_reached"),
+            "budget_stop": variant.get("budget_stop"),
+            "run_budget_status": variant.get("run_budget_status"),
+            "iteration_count_source": variant.get("iteration_count_source"),
+            "fabric_iteration_summary": summary,
+            "candidate_check_eligibility": variant.get("candidate_check_eligibility"),
+            "evaluator_iterations_completed": variant.get("evaluator_iterations_completed"),
+            "evaluator_report_selected_ref": variant.get("evaluator_report_selected_ref"),
+            "iteration_state_selected_ref": variant.get("iteration_state_selected_ref"),
+            "reviewed_ir_ref": (
+                summary.get("reviewed_ir_ref") if isinstance(summary, Mapping) else None
+            ),
+            "critic": variant.get("critic"),
+            "trinity_bundle_selected_ref": variant.get("trinity_bundle_selected_ref"),
+        }
+
     iteration_limited = [
         {
             "model_variant_id": variant.get("model_variant_id"),
@@ -2504,22 +2584,32 @@ def _model_variants_failure_envelope(
             "iterations_completed": variant.get("iterations_completed"),
             "iteration_state_ref": variant.get("iteration_state_selected_ref"),
             "iteration_resume_assessment": variant.get("iteration_resume_assessment"),
+            **_fabric_review_fields(variant),
         }
         for variant in variants
         if str(variant.get("status") or "").casefold() == "limited"
         and variant.get("iteration_limit_reached") is True
     ]
     if iteration_limited:
+        fabric_iteration_limited = any(
+            item.get("iteration_count_source") == "scientist_v2_reflexion"
+            for item in iteration_limited
+        )
         return {
             "code": "nl_iteration_limit_reached",
             "layer": "nl_pipeline",
             "phase": "model_variants",
             "message": (
-                "The effective iteration limit was reached with unresolved evaluator findings."
+                "Scientist v2 stopped at its effective limit with the critique unresolved."
+                if fabric_iteration_limited
+                else "The effective iteration limit was reached with unresolved evaluator findings."
             ),
             "retryable": False,
             "next_action": (
-                "Review the retained evaluator report and resume from the recorded iteration."
+                "Review the critique against its bound Trinity bundle before "
+                "starting another revision."
+                if fabric_iteration_limited
+                else "Review the retained evaluator report and resume from the recorded iteration."
             ),
             "variants": iteration_limited,
         }
@@ -2537,21 +2627,32 @@ def _model_variants_failure_envelope(
             "iterations_completed": variant.get("iterations_completed"),
             "iteration_state_ref": variant.get("iteration_state_selected_ref"),
             "iteration_resume_assessment": variant.get("iteration_resume_assessment"),
+            **_fabric_review_fields(variant),
         }
         for variant in variants
         if str(variant.get("status") or "").casefold() == "budget_limited"
     ]
     if budget_limited:
+        fabric_budget_limited = any(
+            item.get("iteration_count_source") == "scientist_v2_reflexion"
+            for item in budget_limited
+        )
         return {
             "code": "nl_iteration_budget_exhausted",
             "layer": "nl_pipeline",
             "phase": "model_variants",
             "message": (
-                "The evaluator stopped the iteration because the available budget was exhausted."
+                "The budget guard blocked the Scientist v2 candidate from follow-on checks."
+                if fabric_budget_limited
+                else "The evaluator stopped the iteration because the available budget "
+                "was exhausted."
             ),
             "retryable": False,
             "next_action": (
-                "Review the retained evaluator report and resume only with an admitted budget."
+                "Review the critique against its bound Trinity bundle before resuming "
+                "with an admitted budget."
+                if fabric_budget_limited
+                else "Review the retained evaluator report and resume only with an admitted budget."
             ),
             "variants": budget_limited,
         }
@@ -2562,18 +2663,32 @@ def _model_variants_failure_envelope(
             "provider": variant.get("provider"),
             "verdict": variant.get("verdict"),
             "iteration_state_ref": variant.get("iteration_state_selected_ref"),
+            **_fabric_review_fields(variant),
         }
         for variant in variants
         if str(variant.get("status") or "").casefold() == "limited"
     ]
     if decision_limited:
+        fabric_decision_limited = any(
+            item.get("iteration_count_source") == "scientist_v2_reflexion"
+            for item in decision_limited
+        )
         return {
             "code": "nl_evaluator_verdict_unresolved",
             "layer": "nl_pipeline",
             "phase": "model_variants",
-            "message": "No candidate variant received an approving evaluator verdict.",
+            "message": (
+                "No Scientist v2 candidate met the follow-on check gates."
+                if fabric_decision_limited
+                else "No candidate variant received an approving evaluator verdict."
+            ),
             "retryable": False,
-            "next_action": "Review the retained decision state before starting a new revision.",
+            "next_action": (
+                "Review the critique against its bound Trinity bundle before "
+                "starting another revision."
+                if fabric_decision_limited
+                else "Review the retained decision state before starting a new revision."
+            ),
             "variants": decision_limited,
         }
 
@@ -4763,6 +4878,7 @@ def _serialize_critique_report(critique: object) -> dict[str, Any]:
             }
         )
     return {
+        "ir_ref": getattr(critique, "ir_ref", None),
         "verdict": getattr(critique, "verdict", None),
         "issue_count": len(issues),
         "issues": issues,
@@ -4770,6 +4886,82 @@ def _serialize_critique_report(critique: object) -> dict[str, Any]:
         "completeness_score": getattr(critique, "completeness_score", None),
         "overall_quality": getattr(critique, "overall_quality", None),
         "reflexion_hint": getattr(critique, "reflexion_hint", ""),
+    }
+
+
+def _fabric_iteration_summary(fabric_result: object) -> dict[str, Any]:
+    """Read back the completed Fabric loop and its exact terminal review."""
+    traces = getattr(fabric_result, "traces", None)
+    rows = traces.get("reflexion") if isinstance(traces, Mapping) else None
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("nl_fabric_iteration_trace_missing")
+
+    draft = getattr(fabric_result, "draft", None)
+    critique = getattr(fabric_result, "critique", None)
+    bundle = getattr(fabric_result, "trinity_bundle", None)
+    draft_id = getattr(draft, "draft_id", None)
+    draft_frame_ref = getattr(draft, "problem_frame_ref", None)
+    report_ir_ref = getattr(critique, "ir_ref", None)
+    frame_ref = getattr(critique, "problem_frame_ref", None)
+    if bundle is None or not all(
+        isinstance(value, str) and value
+        for value in (draft_id, draft_frame_ref, report_ir_ref, frame_ref)
+    ):
+        raise ValueError("nl_fabric_terminal_review_binding_missing")
+    if draft_frame_ref != frame_ref:
+        raise ValueError("nl_fabric_terminal_review_frame_mismatch")
+
+    from polisyos.scientist.agent.critic import _reviewed_bundle_ref
+
+    if report_ir_ref != _reviewed_bundle_ref(bundle):
+        raise ValueError("nl_fabric_terminal_review_bundle_mismatch")
+
+    effective_limit: int | None = None
+    for index, row in enumerate(rows, start=1):
+        if not isinstance(row, Mapping) or type(row.get("iteration")) is not int:
+            raise ValueError("nl_fabric_iteration_trace_invalid")
+        limit = row.get("effective_iteration_limit")
+        if (
+            row["iteration"] != index
+            or type(limit) is not int
+            or limit < 1
+            or index > limit
+            or row.get("problem_frame_ref") != frame_ref
+            or not isinstance(row.get("draft_id"), str)
+            or not row["draft_id"]
+            or not isinstance(row.get("reviewed_ir_ref"), str)
+            or not row["reviewed_ir_ref"]
+            or (effective_limit is not None and limit != effective_limit)
+            or (index < len(rows) and row.get("stop_reason"))
+        ):
+            raise ValueError("nl_fabric_iteration_trace_invalid")
+        effective_limit = limit
+
+    terminal = rows[-1]
+    stop_reason = terminal.get("stop_reason")
+    if (
+        not isinstance(stop_reason, str)
+        or not stop_reason
+        or terminal.get("draft_id") != draft_id
+        or terminal.get("reviewed_ir_ref") != report_ir_ref
+    ):
+        raise ValueError("nl_fabric_terminal_review_binding_mismatch")
+
+    iterations_completed = len(rows)
+    iteration_limit_reached = stop_reason == "iteration_limit_reached"
+    if effective_limit is None or (
+        iteration_limit_reached and iterations_completed != effective_limit
+    ):
+        raise ValueError("nl_fabric_iteration_limit_mismatch")
+
+    return {
+        "iterations_completed": iterations_completed,
+        "effective_iteration_limit": effective_limit,
+        "stop_reason": stop_reason,
+        "iteration_limit_reached": iteration_limit_reached,
+        "draft_id": draft_id,
+        "problem_frame_ref": frame_ref,
+        "reviewed_ir_ref": report_ir_ref,
     }
 
 
@@ -9928,6 +10120,7 @@ class NaturalLanguageRunMixin:
                 method_catalog_snapshot_ref_str: str | None = None
                 preflight_report_ref_str: str | None = None
                 evaluator_report_ref_str: str | None = None
+                evaluator_report_ref: ArtifactRef | None = None
                 iteration_state_ref_str: str | None = None
                 iteration_state_ref = None
                 iteration_state: IterationState | None = None
@@ -9940,6 +10133,11 @@ class NaturalLanguageRunMixin:
                 final_policy_claims_ref_str: str | None = None
                 claim_extraction_failure: dict[str, Any] | None = None
                 fabric_result = None
+                fabric_iteration_summary: dict[str, Any] | None = None
+                fabric_evaluator_report: Any | None = None
+                evaluator_iterations_completed = 0
+                trinity_selected_ref: ArtifactRef | None = None
+                candidate_check_eligibility: dict[str, Any] | None = None
                 fabric_shadow_result = None
                 fabric_shadow_task = None
                 fabric_shadow_comparison = None
@@ -10784,6 +10982,247 @@ class NaturalLanguageRunMixin:
                             formalizer=formalizer,
                         )
 
+                    async def _record_evaluator_decision(
+                        critique: CritiqueReport,
+                        *,
+                        iteration_number: int,
+                        reviewed_bundle_ref: ArtifactRef | None = None,
+                        effective_iteration_limit: int | None = None,
+                        scoped_candidate_checks_only: bool = False,
+                    ) -> tuple[Any, bool]:
+                        nonlocal evaluator_report_ref
+                        nonlocal evaluator_report_ref_str, evaluator_payload
+                        nonlocal iteration_state, iteration_state_ref, iteration_state_ref_str
+
+                        if iteration_state is None or iteration_state_ref is None:
+                            raise RuntimeError("nl_iteration_state_unavailable_for_evaluator")
+                        iteration_cap = effective_iteration_limit or effective_max_iterations
+                        issue_count_for_report = len(critique.issues)
+                        usage_snapshot = _sum_call_events(call_events)
+                        budget_remaining_ratio = None
+                        snapshot_cost = _cost_number(usage_snapshot["cost_usd"])
+                        if (
+                            per_model_budget_usd is not None
+                            and float(per_model_budget_usd) > 0
+                            and snapshot_cost is not None
+                        ):
+                            budget_remaining_ratio = max(
+                                0.0,
+                                (float(per_model_budget_usd) - snapshot_cost)
+                                / float(per_model_budget_usd),
+                            )
+                        retrieval_quality = (
+                            1.0
+                            if retrieval_candidates_filtered == 0
+                            else max(
+                                0.0,
+                                1.0
+                                - (
+                                    float(retrieval_candidates_filtered)
+                                    / float(
+                                        max(
+                                            1,
+                                            retrieval_candidates_filtered
+                                            + len(data_context_payload.get("metrics", [])),
+                                        )
+                                    )
+                                ),
+                            )
+                        )
+                        evaluator_report = evaluate_iteration(
+                            issue_count=issue_count_for_report,
+                            verdict=critique.verdict,
+                            retrieval_quality=retrieval_quality,
+                            budget_remaining_ratio=budget_remaining_ratio,
+                        )
+                        objection_ids: set[str] = set()
+                        objections: list[EvaluatorObjection] = []
+                        for issue_index, issue in enumerate(critique.issues, start=1):
+                            category = str(_enum_value(getattr(issue, "category", None)))
+                            severity = str(_enum_value(getattr(issue, "severity", None)))
+                            message = str(getattr(issue, "message", ""))
+                            location = str(getattr(issue, "location", ""))
+                            suggestion = str(getattr(issue, "suggestion", ""))
+                            issue_id = str(getattr(issue, "issue_id", "") or "").strip()
+                            if not issue_id:
+                                issue_id = hashlib.sha256(
+                                    f"{category}\0{location}\0{message}\0{issue_index}".encode()
+                                ).hexdigest()
+                            if issue_id in objection_ids:
+                                issue_id = f"{issue_id}:{issue_index}"
+                            objection_ids.add(issue_id)
+                            objections.append(
+                                EvaluatorObjection(
+                                    objection_id=issue_id,
+                                    category=category,
+                                    severity=severity,
+                                    message=message or "Critique issue text was unavailable.",
+                                    location=location,
+                                    suggestion=suggestion,
+                                )
+                            )
+                        evaluator_report = evaluator_report.model_copy(
+                            update={
+                                "objections": objections,
+                                "run_id": run_id,
+                                "iteration": iteration_number,
+                                "objective_fingerprint": _nl_objective_fingerprint(
+                                    nl_request,
+                                    domain_hint,
+                                ),
+                                "budget_snapshot": BudgetSpec(
+                                    max_iterations=iteration_cap,
+                                    run_budget_usd=run_budget_usd,
+                                    per_model_budget_usd=per_model_budget_usd,
+                                ),
+                            }
+                        )
+                        evaluator_inputs: list[InputRef] = []
+                        if reviewed_bundle_ref is not None:
+                            evaluator_inputs.append(
+                                input_ref_from_artifact_ref(
+                                    reviewed_bundle_ref,
+                                    role="reviewed_trinity_bundle",
+                                )
+                            )
+                            evaluator_inputs.append(
+                                input_ref_from_artifact_ref(
+                                    _selected_nl_execution_artifact_ref(
+                                        execution_plan_ref_str,
+                                        kind="scientist.execution_plan",
+                                    ),
+                                    role="execution_plan",
+                                )
+                            )
+                            evaluator_inputs.append(
+                                input_ref_from_artifact_ref(
+                                    _selected_nl_execution_artifact_ref(
+                                        method_catalog_snapshot_ref_str,
+                                        kind="foundry.method_catalog_snapshot",
+                                    ),
+                                    role="method_catalog_snapshot",
+                                )
+                            )
+                            evaluator_inputs.append(
+                                input_ref_from_artifact_ref(
+                                    _selected_nl_execution_artifact_ref(
+                                        preflight_report_ref_str,
+                                        kind="scientist.preflight_report",
+                                    ),
+                                    role="preflight_report",
+                                )
+                            )
+                        evaluator_report_ref = await _persist_nl_execution_artifact(
+                            persist_evaluator_report,
+                            evaluator_report,
+                            inputs=evaluator_inputs,
+                        )
+                        evaluator_report_ref_str = str(evaluator_report_ref.artifact_id)
+                        evaluator_payload = evaluator_report.model_dump(mode="json")
+                        _append_step(
+                            agent="evaluator",
+                            action="score_iteration",
+                            summary=f"Evaluator verdict: {evaluator_report.verdict}",
+                            status="ok" if evaluator_report.verdict == "APPROVE" else "warn",
+                            details={
+                                "iteration": iteration_number,
+                                "verdict": evaluator_report.verdict,
+                                "scores": evaluator_payload.get("scores"),
+                                "evaluator_report_ref": evaluator_report_ref_str,
+                            },
+                        )
+                        at_iteration_limit = iteration_number >= iteration_cap
+                        if scoped_candidate_checks_only and evaluator_report.verdict == "APPROVE":
+                            return evaluator_report, at_iteration_limit
+                        if evaluator_report.verdict == "APPROVE":
+                            disposition = "approved"
+                        elif evaluator_report.verdict == "STOP_BUDGET":
+                            disposition = "budget_stopped"
+                        elif at_iteration_limit:
+                            disposition = "iteration_limit_reached"
+                        else:
+                            disposition = "replan_required"
+                        decision_record = IterationDecisionRecord(
+                            iteration=iteration_number,
+                            evaluator_report_ref=evaluator_report_ref,
+                            verdict=evaluator_report.verdict,
+                            issue_count=issue_count_for_report,
+                            objection_ids=[item.objection_id for item in objections],
+                            disposition=disposition,
+                        )
+                        iteration_state = iteration_state.model_copy(
+                            update={
+                                "iteration": iteration_number,
+                                "evaluator_report_ref": evaluator_report_ref,
+                                "last_verdict": evaluator_report.verdict,
+                                "decision_history": [
+                                    *iteration_state.decision_history,
+                                    decision_record,
+                                ],
+                                "requested_max_iterations": requested_max_iterations,
+                                "plan_max_iterations": plan_max_iterations,
+                                "effective_max_iterations": iteration_cap,
+                                "requested_max_parallel_models": requested_max_parallel_models,
+                                "effective_max_parallel_models": max_parallel_models,
+                                "resume_iteration": (
+                                    iteration_number + 1
+                                    if evaluator_report.verdict == "STOP_BUDGET"
+                                    or (
+                                        at_iteration_limit and evaluator_report.verdict != "APPROVE"
+                                    )
+                                    else None
+                                ),
+                            }
+                        )
+                        try:
+                            if evaluator_report.verdict == "APPROVE":
+                                iteration_state = transition(
+                                    iteration_state,
+                                    "approve",
+                                    verdict=evaluator_report.verdict,
+                                    stop_reason="approved",
+                                    notes=["approved_by_evaluator"],
+                                )
+                            elif evaluator_report.verdict == "STOP_BUDGET":
+                                iteration_state = transition(
+                                    iteration_state,
+                                    "stop_budget",
+                                    verdict=evaluator_report.verdict,
+                                    stop_reason="budget_exhausted",
+                                    notes=["stopped_by_budget_guard"],
+                                )
+                            elif at_iteration_limit:
+                                iteration_state = transition(
+                                    iteration_state,
+                                    "stop_iteration_limit",
+                                    verdict=evaluator_report.verdict,
+                                    stop_reason="iteration_limit",
+                                    notes=["stopped_with_unresolved_evaluator_verdict"],
+                                )
+                            else:
+                                iteration_state = transition(
+                                    iteration_state,
+                                    "replan",
+                                    verdict=evaluator_report.verdict,
+                                    notes=[f"replanning_due_to:{evaluator_report.verdict}"],
+                                )
+                        except ValueError as exc:
+                            logger.debug(
+                                "Iteration state evaluator transition failed for run %s: %s",
+                                run_id,
+                                exc,
+                            )
+                            notes.append("iteration_state_evaluator_transition_failed")
+
+                        iteration_state_ref = await _persist_nl_execution_artifact(
+                            persist_iteration_state,
+                            iteration_state.model_copy(
+                                update={"parent_state_ref": iteration_state_ref}
+                            ),
+                        )
+                        iteration_state_ref_str = str(iteration_state_ref.artifact_id)
+                        return evaluator_report, at_iteration_limit
+
                     fabric_flags_active = _is_scientist_v2_enabled() or _is_scientist_shadow_mode()
                     if fabric_flags_active:
                         from polisyos.scientist.agent.fabric import (
@@ -10820,12 +11259,18 @@ class NaturalLanguageRunMixin:
                     verdict = "NEEDS_REVISION"
                     issue_count = 0
                     if fabric_result is not None:
+                        fabric_iteration_summary = _fabric_iteration_summary(fabric_result)
+                        if (
+                            fabric_iteration_summary["effective_iteration_limit"]
+                            > effective_max_iterations
+                        ):
+                            raise ValueError("nl_fabric_iteration_limit_exceeds_request")
                         draft = fabric_result.draft
                         trinity_bundle = fabric_result.trinity_bundle
-                        verdict = fabric_result.critique.verdict
+                        critique = fabric_result.critique
+                        verdict = critique.verdict
                         issue_count = len(fabric_result.critique.issues)
                         critique_payload = _serialize_critique_report(fabric_result.critique)
-                        evaluator_payload = dict(fabric_result.metrics or {})
                         _append_step(
                             agent="scientist_v2",
                             action="fabric_summary",
@@ -10836,6 +11281,48 @@ class NaturalLanguageRunMixin:
                                 "metrics": dict(fabric_result.metrics or {}),
                             },
                         )
+                        if preflight_ready:
+                            try:
+                                iteration_state = transition(
+                                    iteration_state,
+                                    "start_execute",
+                                    notes=["fabric_candidate_evaluation_started"],
+                                )
+                                iteration_state = transition(
+                                    iteration_state,
+                                    "execute_done",
+                                    notes=["fabric_candidate_evaluation_ready"],
+                                )
+                            except ValueError as exc:
+                                logger.debug(
+                                    "Iteration state Fabric execute transition failed for run %s: "
+                                    "%s",
+                                    run_id,
+                                    exc,
+                                )
+                                notes.append("iteration_state_execute_transition_failed")
+                            preflight_selected_ref = _selected_nl_execution_artifact_ref(
+                                preflight_report_ref_str,
+                                kind="scientist.preflight_report",
+                            )
+                            trinity_selected_ref = await _store_bundle(
+                                trinity_bundle,
+                                variant_id=variant_id,
+                                preflight_report_ref=preflight_selected_ref,
+                            )
+                            fabric_evaluator_report, _ = await _record_evaluator_decision(
+                                critique,
+                                iteration_number=int(
+                                    fabric_iteration_summary["iterations_completed"]
+                                ),
+                                reviewed_bundle_ref=trinity_selected_ref,
+                                effective_iteration_limit=int(
+                                    fabric_iteration_summary["effective_iteration_limit"]
+                                ),
+                                scoped_candidate_checks_only=True,
+                            )
+                            evaluator_iterations_completed += 1
+                            verdict = fabric_evaluator_report.verdict
                     else:
                         draft = await _capture_step(
                             agent="drafter",
@@ -10891,195 +11378,12 @@ class NaturalLanguageRunMixin:
                             issue_count = len(critique.issues)
                             critique_payload = _serialize_critique_report(critique)
 
-                            usage_snapshot = _sum_call_events(call_events)
-                            budget_remaining_ratio = None
-                            snapshot_cost = _cost_number(usage_snapshot["cost_usd"])
-                            if (
-                                per_model_budget_usd is not None
-                                and float(per_model_budget_usd) > 0
-                                and snapshot_cost is not None
-                            ):
-                                budget_remaining_ratio = max(
-                                    0.0,
-                                    (float(per_model_budget_usd) - snapshot_cost)
-                                    / float(per_model_budget_usd),
-                                )
-                            retrieval_quality = (
-                                1.0
-                                if retrieval_candidates_filtered == 0
-                                else max(
-                                    0.0,
-                                    1.0
-                                    - (
-                                        float(retrieval_candidates_filtered)
-                                        / float(
-                                            max(
-                                                1,
-                                                retrieval_candidates_filtered
-                                                + len(data_context_payload.get("metrics", [])),
-                                            )
-                                        )
-                                    ),
-                                )
+                            evaluator_report, at_iteration_limit = await _record_evaluator_decision(
+                                critique,
+                                iteration_number=iteration + 1,
                             )
-                            evaluator_report = evaluate_iteration(
-                                issue_count=issue_count,
-                                verdict=critique.verdict,
-                                retrieval_quality=retrieval_quality,
-                                budget_remaining_ratio=budget_remaining_ratio,
-                            )
-                            objection_ids: set[str] = set()
-                            objections: list[EvaluatorObjection] = []
-                            for issue_index, issue in enumerate(critique.issues, start=1):
-                                category = str(_enum_value(getattr(issue, "category", None)))
-                                severity = str(_enum_value(getattr(issue, "severity", None)))
-                                message = str(getattr(issue, "message", ""))
-                                location = str(getattr(issue, "location", ""))
-                                suggestion = str(getattr(issue, "suggestion", ""))
-                                issue_id = str(getattr(issue, "issue_id", "") or "").strip()
-                                if not issue_id:
-                                    issue_id = hashlib.sha256(
-                                        f"{category}\0{location}\0{message}\0{issue_index}".encode()
-                                    ).hexdigest()
-                                if issue_id in objection_ids:
-                                    issue_id = f"{issue_id}:{issue_index}"
-                                objection_ids.add(issue_id)
-                                objections.append(
-                                    EvaluatorObjection(
-                                        objection_id=issue_id,
-                                        category=category,
-                                        severity=severity,
-                                        message=message or "Critique issue text was unavailable.",
-                                        location=location,
-                                        suggestion=suggestion,
-                                    )
-                                )
-                            evaluator_report = evaluator_report.model_copy(
-                                update={
-                                    "objections": objections,
-                                    "run_id": run_id,
-                                    "iteration": iteration + 1,
-                                    "objective_fingerprint": _nl_objective_fingerprint(
-                                        nl_request,
-                                        domain_hint,
-                                    ),
-                                    "budget_snapshot": BudgetSpec(
-                                        max_iterations=effective_max_iterations,
-                                        run_budget_usd=run_budget_usd,
-                                        per_model_budget_usd=per_model_budget_usd,
-                                    ),
-                                }
-                            )
-                            evaluator_report_ref = await _persist_nl_execution_artifact(
-                                persist_evaluator_report,
-                                evaluator_report,
-                            )
-                            evaluator_report_ref_str = str(evaluator_report_ref.artifact_id)
-                            evaluator_payload = evaluator_report.model_dump(mode="json")
-                            _append_step(
-                                agent="evaluator",
-                                action="score_iteration",
-                                summary=f"Evaluator verdict: {evaluator_report.verdict}",
-                                status="ok" if evaluator_report.verdict == "APPROVE" else "warn",
-                                details={
-                                    "iteration": iteration + 1,
-                                    "verdict": evaluator_report.verdict,
-                                    "scores": evaluator_payload.get("scores"),
-                                    "evaluator_report_ref": evaluator_report_ref_str,
-                                },
-                            )
-                            iteration_number = iteration + 1
-                            at_iteration_limit = iteration_number >= effective_max_iterations
-                            if evaluator_report.verdict == "APPROVE":
-                                disposition = "approved"
-                            elif evaluator_report.verdict == "STOP_BUDGET":
-                                disposition = "budget_stopped"
-                            elif at_iteration_limit:
-                                disposition = "iteration_limit_reached"
-                            else:
-                                disposition = "replan_required"
-                            decision_record = IterationDecisionRecord(
-                                iteration=iteration_number,
-                                evaluator_report_ref=evaluator_report_ref,
-                                verdict=evaluator_report.verdict,
-                                issue_count=issue_count,
-                                objection_ids=[item.objection_id for item in objections],
-                                disposition=disposition,
-                            )
-                            iteration_state = iteration_state.model_copy(
-                                update={
-                                    "iteration": iteration_number,
-                                    "evaluator_report_ref": evaluator_report_ref,
-                                    "last_verdict": evaluator_report.verdict,
-                                    "decision_history": [
-                                        *iteration_state.decision_history,
-                                        decision_record,
-                                    ],
-                                    "requested_max_iterations": requested_max_iterations,
-                                    "plan_max_iterations": plan_max_iterations,
-                                    "effective_max_iterations": effective_max_iterations,
-                                    "requested_max_parallel_models": (
-                                        requested_max_parallel_models
-                                    ),
-                                    "effective_max_parallel_models": max_parallel_models,
-                                    "resume_iteration": (
-                                        iteration_number + 1
-                                        if evaluator_report.verdict == "STOP_BUDGET"
-                                        or (
-                                            at_iteration_limit
-                                            and evaluator_report.verdict != "APPROVE"
-                                        )
-                                        else None
-                                    ),
-                                }
-                            )
-                            try:
-                                if evaluator_report.verdict == "APPROVE":
-                                    iteration_state = transition(
-                                        iteration_state,
-                                        "approve",
-                                        verdict=evaluator_report.verdict,
-                                        stop_reason="approved",
-                                        notes=["approved_by_evaluator"],
-                                    )
-                                elif evaluator_report.verdict == "STOP_BUDGET":
-                                    iteration_state = transition(
-                                        iteration_state,
-                                        "stop_budget",
-                                        verdict=evaluator_report.verdict,
-                                        stop_reason="budget_exhausted",
-                                        notes=["stopped_by_budget_guard"],
-                                    )
-                                elif at_iteration_limit:
-                                    iteration_state = transition(
-                                        iteration_state,
-                                        "stop_iteration_limit",
-                                        verdict=evaluator_report.verdict,
-                                        stop_reason="iteration_limit",
-                                        notes=["stopped_with_unresolved_evaluator_verdict"],
-                                    )
-                                else:
-                                    iteration_state = transition(
-                                        iteration_state,
-                                        "replan",
-                                        verdict=evaluator_report.verdict,
-                                        notes=[f"replanning_due_to:{evaluator_report.verdict}"],
-                                    )
-                            except ValueError as exc:
-                                logger.debug(
-                                    "Iteration state evaluator transition failed for run %s: %s",
-                                    run_id,
-                                    exc,
-                                )
-                                notes.append("iteration_state_evaluator_transition_failed")
-
-                            iteration_state_ref = await _persist_nl_execution_artifact(
-                                persist_iteration_state,
-                                iteration_state.model_copy(
-                                    update={"parent_state_ref": iteration_state_ref}
-                                ),
-                            )
-                            iteration_state_ref_str = str(iteration_state_ref.artifact_id)
+                            evaluator_iterations_completed += 1
+                            verdict = evaluator_report.verdict
 
                             if evaluator_report.verdict == "APPROVE":
                                 verdict = "APPROVE"
@@ -11299,9 +11603,45 @@ class NaturalLanguageRunMixin:
                         "preflight_ready": preflight_ready,
                         "preflight_diagnostics": preflight_diagnostics,
                         "evaluator_report_ref": evaluator_report_ref_str,
+                        "evaluator_report_selected_ref": (
+                            evaluator_report_ref.model_dump(mode="json")
+                            if evaluator_report_ref is not None
+                            else None
+                        ),
+                        "evaluator_iterations_completed": evaluator_iterations_completed,
+                        "iteration_count_source": (
+                            "scientist_v2_reflexion"
+                            if fabric_iteration_summary is not None
+                            else "nl_evaluator_decision_history"
+                        ),
+                        "iterations_completed": (
+                            int(fabric_iteration_summary["iterations_completed"])
+                            if fabric_iteration_summary is not None
+                            else len(iteration_state.decision_history)
+                            if iteration_state is not None
+                            else 0
+                        ),
+                        "iteration_limit_reached": (
+                            bool(fabric_iteration_summary["iteration_limit_reached"])
+                            if fabric_iteration_summary is not None
+                            else iteration_state is not None
+                            and iteration_state.lifecycle_state == "stopped_iteration_limit"
+                        ),
+                        "fabric_iteration_summary": fabric_iteration_summary,
                         "evaluator": evaluator_payload,
                         "critic": critique_payload,
+                        "candidate_check_eligibility": candidate_check_eligibility,
+                        "reviewed_ir_ref": (
+                            fabric_iteration_summary["reviewed_ir_ref"]
+                            if fabric_iteration_summary is not None
+                            else None
+                        ),
                         "iteration_state_ref": iteration_state_ref_str,
+                        "iteration_state_selected_ref": (
+                            iteration_state_ref.model_dump(mode="json")
+                            if iteration_state_ref is not None
+                            else None
+                        ),
                         "auto_data_source_refs": auto_data_source_refs,
                         "reproducibility_manifest_ref": reproducibility_manifest_ref_str,
                         "retrieval_context": retrieval_context_payload,
@@ -11342,28 +11682,15 @@ class NaturalLanguageRunMixin:
                     round(variant_cost_value, 8) if variant_cost_value is not None else None
                 )
                 iteration_limit_reached = (
-                    iteration_state.lifecycle_state == "stopped_iteration_limit"
+                    bool(fabric_iteration_summary["iteration_limit_reached"])
+                    if fabric_iteration_summary is not None
+                    else iteration_state.lifecycle_state == "stopped_iteration_limit"
                 )
-                budget_stop = iteration_state.lifecycle_state == "stopped_budget"
-                last_evaluator_verdict = iteration_state.last_verdict
-                candidate_approved = (
-                    last_evaluator_verdict == "APPROVE"
-                    if last_evaluator_verdict is not None
-                    else str(verdict).upper() == "APPROVE"
+                budget_stop = (
+                    iteration_state.lifecycle_state == "stopped_budget"
+                    if iteration_state is not None
+                    else False
                 )
-                status = (
-                    "limited"
-                    if iteration_limit_reached
-                    else "budget_limited"
-                    if budget_stop
-                    else "limited"
-                    if not candidate_approved
-                    else "completed"
-                )
-                if iteration_limit_reached:
-                    notes.append("iteration_limit_reached_with_unresolved_verdict")
-                elif not candidate_approved:
-                    notes.append("evaluator_verdict_not_approved")
                 budget_status = "not_configured"
                 if per_model_budget_usd is not None:
                     if variant_cost is None:
@@ -11375,18 +11702,125 @@ class NaturalLanguageRunMixin:
                         notes.append("per_model_budget_exceeded")
                     else:
                         budget_status = "within_limit"
-                if llm_client is None and model_name and candidate_approved and not budget_stop:
+                run_budget_status = "not_configured"
+                if run_budget_usd is not None:
+                    if variant_cost is None:
+                        run_budget_status = "unknown"
+                    elif variant_cost > float(run_budget_usd):
+                        run_budget_status = "exceeded"
+                    else:
+                        run_budget_status = "within_limit"
+                if fabric_iteration_summary is not None:
+                    evaluator_verdict = (
+                        fabric_evaluator_report.verdict
+                        if fabric_evaluator_report is not None
+                        else None
+                    )
+                    budget_blocked = budget_status in {"unknown", "exceeded"} or (
+                        run_budget_status in {"unknown", "exceeded"}
+                    )
+                    budget_stop = budget_stop or budget_blocked
+                    candidate_check_eligible = (
+                        fabric_evaluator_report is not None
+                        and evaluator_verdict == "APPROVE"
+                        and preflight_ready
+                        and not budget_blocked
+                    )
+                    candidate_check_eligibility = {
+                        "schema_version": "polisyos.nl_candidate_check_eligibility.v1",
+                        "status": (
+                            "eligible_for_follow_on_checks"
+                            if candidate_check_eligible
+                            else "blocked"
+                        ),
+                        "purpose": "follow_on_checks_only",
+                        "basis": "shared_deterministic_evaluate_iteration",
+                        "candidate_verdict_source": "fabric_critic",
+                        "independent_scientific_evaluation": "not_established",
+                        "authoritative_for": (
+                            ["candidate_follow_on_check_selection"]
+                            if candidate_check_eligible
+                            else []
+                        ),
+                        "may_not_use_for": ["scientific_approval", "publication"],
+                        "predicates": {
+                            "terminal_review_binding": "verified",
+                            "reviewed_ir_ref": fabric_iteration_summary["reviewed_ir_ref"],
+                            "trinity_bundle_ref": (
+                                trinity_selected_ref.model_dump(mode="json")
+                                if trinity_selected_ref is not None
+                                else None
+                            ),
+                            "preflight_ready": preflight_ready,
+                            "evaluator_report_ref": (
+                                evaluator_report_ref.model_dump(mode="json")
+                                if evaluator_report_ref is not None
+                                else None
+                            ),
+                            "evaluator_verdict": evaluator_verdict,
+                            "per_model_budget_status": budget_status,
+                            "run_budget_status": run_budget_status,
+                        },
+                    }
+                    verdict = (
+                        "FOLLOW_ON_CHECKS_ELIGIBLE"
+                        if candidate_check_eligible
+                        else "FOLLOW_ON_CHECKS_BLOCKED"
+                    )
+                    status = (
+                        "completed"
+                        if candidate_check_eligible
+                        else "budget_limited"
+                        if budget_blocked
+                        else "limited"
+                    )
+                    if not candidate_check_eligible:
+                        notes.append("scientist_v2_candidate_blocked_from_follow_on_checks")
+                    if iteration_limit_reached:
+                        notes.append(
+                            "scientist_v2_iteration_limit_reached_with_unresolved_critique"
+                        )
+                else:
+                    last_evaluator_verdict = (
+                        iteration_state.last_verdict if iteration_state is not None else None
+                    )
+                    candidate_approved = (
+                        last_evaluator_verdict == "APPROVE"
+                        if last_evaluator_verdict is not None
+                        else str(verdict).upper() == "APPROVE"
+                    )
+                    status = (
+                        "limited"
+                        if iteration_limit_reached
+                        else "budget_limited"
+                        if budget_stop
+                        else "limited"
+                        if not candidate_approved
+                        else "completed"
+                    )
+                    if iteration_limit_reached:
+                        notes.append("iteration_limit_reached_with_unresolved_verdict")
+                    elif not candidate_approved:
+                        notes.append("evaluator_verdict_not_approved")
+                if (
+                    fabric_iteration_summary is None
+                    and llm_client is None
+                    and model_name
+                    and candidate_approved
+                    and not budget_stop
+                ):
                     status = "fallback_mock"
 
                 preflight_selected_ref = _selected_nl_execution_artifact_ref(
                     preflight_report_ref_str,
                     kind="scientist.preflight_report",
                 )
-                trinity_selected_ref = await _store_bundle(
-                    trinity_bundle,
-                    variant_id=variant_id,
-                    preflight_report_ref=preflight_selected_ref,
-                )
+                if trinity_selected_ref is None:
+                    trinity_selected_ref = await _store_bundle(
+                        trinity_bundle,
+                        variant_id=variant_id,
+                        preflight_report_ref=preflight_selected_ref,
+                    )
                 trinity_ref_str = str(trinity_selected_ref.artifact_id)
                 selected_trinity_refs_by_variant[variant_id] = trinity_selected_ref
                 final_policy_claims_report = build_final_policy_claims_report(
@@ -11498,9 +11932,47 @@ class NaturalLanguageRunMixin:
                         "preflight_ready": preflight_ready,
                         "preflight_diagnostics": preflight_diagnostics,
                         "evaluator_report_ref": evaluator_report_ref_str,
+                        "evaluator_report_selected_ref": (
+                            evaluator_report_ref.model_dump(mode="json")
+                            if evaluator_report_ref is not None
+                            else None
+                        ),
+                        "evaluator_iterations_completed": evaluator_iterations_completed,
+                        "iteration_count_source": (
+                            "scientist_v2_reflexion"
+                            if fabric_iteration_summary is not None
+                            else "nl_evaluator_decision_history"
+                        ),
+                        "iterations_completed": (
+                            int(fabric_iteration_summary["iterations_completed"])
+                            if fabric_iteration_summary is not None
+                            else len(iteration_state.decision_history)
+                            if iteration_state is not None
+                            else 0
+                        ),
+                        "iteration_limit_reached": (
+                            bool(fabric_iteration_summary["iteration_limit_reached"])
+                            if fabric_iteration_summary is not None
+                            else iteration_state is not None
+                            and iteration_state.lifecycle_state == "stopped_iteration_limit"
+                        ),
+                        "run_budget_status": run_budget_status,
+                        "budget_stop": budget_stop,
+                        "fabric_iteration_summary": fabric_iteration_summary,
                         "evaluator": evaluator_payload,
                         "critic": critique_payload,
+                        "candidate_check_eligibility": candidate_check_eligibility,
+                        "reviewed_ir_ref": (
+                            fabric_iteration_summary["reviewed_ir_ref"]
+                            if fabric_iteration_summary is not None
+                            else None
+                        ),
                         "iteration_state_ref": iteration_state_ref_str,
+                        "iteration_state_selected_ref": (
+                            iteration_state_ref.model_dump(mode="json")
+                            if iteration_state_ref is not None
+                            else None
+                        ),
                         "auto_data_source_refs": auto_data_source_refs,
                         "reproducibility_manifest_ref": reproducibility_manifest_ref_str,
                         "retrieval_context": retrieval_context_payload,
@@ -11594,9 +12066,26 @@ class NaturalLanguageRunMixin:
                     "parallel_models_limit_profile": (
                         parallel_models_limit_profile.model_dump(mode="json")
                     ),
-                    "iterations_completed": len(iteration_state.decision_history),
+                    "iterations_completed": (
+                        int(fabric_iteration_summary["iterations_completed"])
+                        if fabric_iteration_summary is not None
+                        else len(iteration_state.decision_history)
+                    ),
+                    "evaluator_iterations_completed": evaluator_iterations_completed,
                     "iteration_limit_reached": iteration_limit_reached,
                     "budget_stop": budget_stop,
+                    "iteration_count_source": (
+                        "scientist_v2_reflexion"
+                        if fabric_iteration_summary is not None
+                        else "nl_evaluator_decision_history"
+                    ),
+                    "fabric_iteration_summary": fabric_iteration_summary,
+                    "candidate_check_eligibility": candidate_check_eligibility,
+                    "reviewed_ir_ref": (
+                        fabric_iteration_summary["reviewed_ir_ref"]
+                        if fabric_iteration_summary is not None
+                        else None
+                    ),
                     "iteration_state_selected_ref": iteration_state_ref.model_dump(mode="json"),
                     "iteration_resume_assessment": iteration_resume_assessment_payload,
                     "issue_count": int(issue_count),
@@ -11609,6 +12098,7 @@ class NaturalLanguageRunMixin:
                     "cost_origin_counts": usage["cost_origin_counts"],
                     "settlement_status_counts": usage["settlement_status_counts"],
                     "budget_status": budget_status,
+                    "run_budget_status": run_budget_status,
                     "cost_reconciliation_delta_usd": (
                         round(float(usage["cost_delta_usd"]), 8)
                         if usage["cost_delta_usd"] is not None
@@ -11705,12 +12195,19 @@ class NaturalLanguageRunMixin:
             )
 
             variants: list[dict[str, Any]] = []
+            pre_variant_budget_usage = _sum_call_events(runtime_quality_cost_events)
+            pre_variant_cost = _cost_number(pre_variant_budget_usage["cost_usd"])
+            run_budget_spent = pre_variant_cost if pre_variant_cost is not None else 0.0
+            run_budget_uncertain = pre_variant_cost is None
+            run_budget_stop = _run_budget_stops_before_model(
+                run_budget_usd,
+                run_budget_spent,
+                cost_unknown=run_budget_uncertain,
+                allow_zero_cost_simulation=is_llm_simulation_mode_enabled(),
+            )
             if not models_to_run:
                 variants.append(await _run_variant(None, 0))
             else:
-                run_budget_spent = 0.0
-                run_budget_stop = False
-                run_budget_uncertain = False
                 sem = asyncio.Semaphore(max(1, min(max_parallel_models, len(models_to_run))))
                 budget_lock = asyncio.Lock()
 
@@ -11774,6 +12271,38 @@ class NaturalLanguageRunMixin:
                     for index, model_name in enumerate(models_to_run)
                 ]
                 variants = await asyncio.gather(*tasks)
+                if run_budget_usd is not None and (
+                    run_budget_uncertain or run_budget_spent > float(run_budget_usd)
+                ):
+                    aggregate_budget_status = "unknown" if run_budget_uncertain else "exceeded"
+                    for variant in variants:
+                        if variant.get("iteration_count_source") != "scientist_v2_reflexion":
+                            continue
+                        eligibility = variant.get("candidate_check_eligibility")
+                        if not isinstance(eligibility, dict):
+                            continue
+                        predicates = dict(eligibility.get("predicates") or {})
+                        predicates.update(
+                            {
+                                "run_budget_status": aggregate_budget_status,
+                                "run_budget_total_spent": round(run_budget_spent, 8),
+                                "run_budget_cap": float(run_budget_usd),
+                            }
+                        )
+                        variant["candidate_check_eligibility"] = {
+                            **eligibility,
+                            "status": "blocked",
+                            "authoritative_for": [],
+                            "predicates": predicates,
+                        }
+                        variant["verdict"] = "FOLLOW_ON_CHECKS_BLOCKED"
+                        variant["status"] = "budget_limited"
+                        variant["budget_status"] = aggregate_budget_status
+                        variant["budget_stop"] = True
+                        variant["run_budget_status"] = aggregate_budget_status
+                        variant.setdefault("notes", []).append(
+                            f"run_budget_{aggregate_budget_status}_blocked_follow_on_checks"
+                        )
 
             _validate_selected_variant_artifact_refs(variants)
 
@@ -11796,8 +12325,13 @@ class NaturalLanguageRunMixin:
                     "iteration_limit_profile": item.get("iteration_limit_profile"),
                     "parallel_models_limit_profile": item.get("parallel_models_limit_profile"),
                     "iterations_completed": item.get("iterations_completed"),
+                    "evaluator_iterations_completed": item.get("evaluator_iterations_completed"),
                     "iteration_limit_reached": item.get("iteration_limit_reached"),
                     "budget_stop": item.get("budget_stop"),
+                    "run_budget_status": item.get("run_budget_status"),
+                    "iteration_count_source": item.get("iteration_count_source"),
+                    "fabric_iteration_summary": item.get("fabric_iteration_summary"),
+                    "candidate_check_eligibility": item.get("candidate_check_eligibility"),
                     "iteration_state_ref": item.get("iteration_state_selected_ref"),
                     "steps_completed": len(item.get("steps") or []),
                     "cost_usd": _cost_number(item.get("cost_usd")),
@@ -11866,7 +12400,16 @@ class NaturalLanguageRunMixin:
                         "parallel_models_limit_profile"
                     ),
                     "iterations_completed": selected_variant.get("iterations_completed"),
+                    "evaluator_iterations_completed": selected_variant.get(
+                        "evaluator_iterations_completed"
+                    ),
                     "iteration_limit_reached": selected_variant.get("iteration_limit_reached"),
+                    "run_budget_status": selected_variant.get("run_budget_status"),
+                    "iteration_count_source": selected_variant.get("iteration_count_source"),
+                    "fabric_iteration_summary": selected_variant.get("fabric_iteration_summary"),
+                    "candidate_check_eligibility": selected_variant.get(
+                        "candidate_check_eligibility"
+                    ),
                     "selected_for_workflow": True,
                     "iteration_state_ref": selected_variant.get("iteration_state_selected_ref"),
                     "steps_completed": len(selected_variant.get("steps") or []),
@@ -12138,7 +12681,13 @@ class NaturalLanguageRunMixin:
                             )
                         else:
                             ref_value = variant.get(ref_key)
-                            if not isinstance(ref_value, str) or not ref_value:
+                            if ref_key == "evaluator_report_ref":
+                                exact_evaluator_ref = variant.get("evaluator_report_selected_ref")
+                                if isinstance(exact_evaluator_ref, Mapping):
+                                    ref_value = exact_evaluator_ref
+                            if (not isinstance(ref_value, str) or not ref_value) and not isinstance(
+                                ref_value, Mapping
+                            ):
                                 continue
                             ref_input = _quality_report_input_ref(
                                 role=role,
@@ -12748,6 +13297,14 @@ class NaturalLanguageRunMixin:
                         "iteration_limit_reached": bool(
                             selected_variant.get("iteration_limit_reached")
                         ),
+                        "iterations_completed": selected_variant.get("iterations_completed"),
+                        "evaluator_iterations_completed": selected_variant.get(
+                            "evaluator_iterations_completed"
+                        ),
+                        "iteration_count_source": selected_variant.get("iteration_count_source"),
+                        "candidate_check_eligibility": selected_variant.get(
+                            "candidate_check_eligibility"
+                        ),
                         "checkpoint_policy": checkpoint_policy,
                         "unified_dag_enabled": _is_unified_dag_enabled(),
                         "required_preflight_enabled": _is_required_preflight_enabled(),
@@ -12815,7 +13372,13 @@ class NaturalLanguageRunMixin:
                         "preflight_diagnostics": list(
                             selected_variant.get("preflight_diagnostics") or []
                         ),
-                        "evaluator_report_ref": selected_variant.get("evaluator_report_ref"),
+                        "evaluator_report_ref": (
+                            dict(selected_variant["evaluator_report_selected_ref"])
+                            if isinstance(
+                                selected_variant.get("evaluator_report_selected_ref"), Mapping
+                            )
+                            else selected_variant.get("evaluator_report_ref")
+                        ),
                         "evaluator": dict(selected_variant.get("evaluator") or {}),
                         "critic": dict(selected_variant.get("critic") or {}),
                         "iteration_state_ref": selected_variant.get("iteration_state_ref"),
@@ -12872,12 +13435,16 @@ class NaturalLanguageRunMixin:
                     preflight_ref_value,
                     kind="scientist.preflight_report",
                 )
-            evaluator_ref_value = selected_variant.get("evaluator_report_ref")
-            if isinstance(evaluator_ref_value, str) and evaluator_ref_value:
-                state_payload["evaluator_report_ref"] = _make_artifact_ref(
-                    evaluator_ref_value,
-                    kind="scientist.evaluator_report",
-                )
+            evaluator_selected_ref_value = selected_variant.get("evaluator_report_selected_ref")
+            if isinstance(evaluator_selected_ref_value, Mapping):
+                state_payload["evaluator_report_ref"] = dict(evaluator_selected_ref_value)
+            else:
+                evaluator_ref_value = selected_variant.get("evaluator_report_ref")
+                if isinstance(evaluator_ref_value, str) and evaluator_ref_value:
+                    state_payload["evaluator_report_ref"] = _make_artifact_ref(
+                        evaluator_ref_value,
+                        kind="scientist.evaluator_report",
+                    )
             iteration_ref_value = selected_variant.get("iteration_state_ref")
             iteration_selected_ref_value = selected_variant.get("iteration_state_selected_ref")
             if isinstance(iteration_selected_ref_value, Mapping):

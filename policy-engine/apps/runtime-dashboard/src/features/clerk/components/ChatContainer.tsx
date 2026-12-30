@@ -4,7 +4,7 @@ import { useFeatureFlags } from "@/app/providers/FeatureFlagProvider";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { JanusGlyph } from "@/shared/brand/JanusGlyph";
 import { Button } from "@polisyos/atlas-ui";
-import { useChatStore } from "../state/useChatStore";
+import { hasProducerFinishedAt, useChatStore } from "../state/useChatStore";
 import { useClerkNlRun } from "../hooks/useClerkNlRun";
 import { useClerkProblemFraming } from "../hooks/useClerkProblemFraming";
 import { useConversationContext } from "../hooks/useConversationContext";
@@ -19,15 +19,16 @@ import { ConversationHistorySearch } from "./ConversationHistorySearch";
 import { ControlPreAdmissionRecoveryNotice } from "@/features/runs";
 
 export function ChatContainer() {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const { flags } = useFeatureFlags();
-  const { messages, isStreaming } = useChatStore();
+  const { messages, streamInterruption } = useChatStore();
   const {
     profiles,
     profilesLoading,
     selectedProfile,
     setSelectedProfileId,
     submit,
+    stopTracking,
     isLoading,
     recovery,
   } = useClerkNlRun();
@@ -43,7 +44,7 @@ export function ChatContainer() {
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [framing.status, messages.length, isStreaming]);
+  }, [framing.status, messages.length, isLoading, streamInterruption]);
 
   useEffect(() => {
     if (!framing.restoreScope) {
@@ -129,6 +130,12 @@ export function ChatContainer() {
     label: s.length > 40 ? s.slice(0, 40) + "..." : s,
     value: s,
   }));
+  const latestResponse = [...messages]
+    .reverse()
+    .find((message) => message.role === "system");
+  const responseAllowsFollowUps =
+    !latestResponse?.runId ||
+    hasProducerFinishedAt(latestResponse.runFinishedAt);
 
   return (
     <div className="panel flex flex-1 flex-col overflow-hidden rounded-[var(--radius-panel)]">
@@ -190,9 +197,12 @@ export function ChatContainer() {
             key={msg.id}
             message={msg}
             isStreaming={
-              isStreaming && msg.role === "system" && i === messages.length - 1
+              isLoading &&
+              !streamInterruption &&
+              msg.role === "system" &&
+              i === messages.length - 1
             }
-            onSuggestionSelect={handleSuggestionSelect}
+            onSuggestionSelect={isLoading ? undefined : handleSuggestionSelect}
           />
         ))}
         <ClerkProblemFraming
@@ -226,13 +236,42 @@ export function ChatContainer() {
         error={recovery.error}
       />
 
-      {/* Follow-up bar (shown after completed responses) */}
-      {!isStreaming && messages.length > 0 && followUpActions.length > 0 && (
-        <ClerkFollowUpBar
-          actions={followUpActions}
-          onAction={handleSuggestionSelect}
-        />
+      {streamInterruption && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)] px-5 py-2">
+          <div role="status" className="text-sm text-[var(--ink)]">
+            <p>
+              {streamInterruption === "disconnected"
+                ? t("collaboration.toolbar.disconnected")
+                : locale === "uk"
+                  ? "Очікуємо на оновлення стану аналізу."
+                  : "Waiting for a run update."}
+            </p>
+            <p className="text-xs text-[var(--slate)]">
+              {locale === "uk"
+                ? "Аналіз може тривати після припинення відстеження."
+                : "The run may continue after you stop tracking it."}
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={stopTracking}
+          >
+            {locale === "uk" ? "Припинити відстеження" : "Stop tracking"}
+          </Button>
+        </div>
       )}
+
+      {!isLoading &&
+        responseAllowsFollowUps &&
+        messages.length > 0 &&
+        followUpActions.length > 0 && (
+          <ClerkFollowUpBar
+            actions={followUpActions}
+            onAction={handleSuggestionSelect}
+          />
+        )}
 
       <ChatInput
         draftQuestion={draftQuestion}
@@ -247,6 +286,7 @@ export function ChatContainer() {
         profiles={profiles}
         profilesLoading={profilesLoading}
         selectedProfile={selectedProfile}
+        streamInterrupted={Boolean(streamInterruption)}
         disabled={isLoading}
       />
     </div>

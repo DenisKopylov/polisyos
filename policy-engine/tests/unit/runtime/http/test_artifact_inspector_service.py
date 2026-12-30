@@ -330,6 +330,71 @@ def test_decision_packet_preview_adds_typed_sidecar(tmp_path) -> None:
     assert structured_effect.method == "analytic"
 
 
+def test_decision_packet_preview_scopes_legacy_macro_strategy_without_mutating_raw(
+    tmp_path,
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    strategy = {
+        "closure_summary": {
+            "mode": "macro_abstracted",
+            "abstraction_transfer_scope": "policy_value",
+        },
+        "abstraction_transfer_scope": "equilibrium",
+        "selected_equilibrium": {"agency": "increase_support"},
+        "performative_loop": {"recommended_action": "allow_auto_iteration"},
+        "post_adaptation_policy_value": 12.5,
+        "micro_positive_evidence": [
+            {"effect": "positive", "variable": "employment"},
+            {"effect": "positive", "variable": "retention"},
+        ],
+    }
+    payload = {
+        "authority_boundary": _authority_boundary(),
+        "strategic": strategy,
+    }
+    original_payload = deepcopy(payload)
+    ref = store.put_bytes(
+        to_canonical_bytes(payload, CanonSpec(forbid_floats=False)),
+        PutOptions(
+            kind="scientist.decision_packet",
+            media_type="application/json",
+            canon=CanonInfo(forbid_floats=False),
+        ),
+    )
+    service = ArtifactInspectorService(
+        store=store,
+        lineage_service=LineageService(store=store),
+    )
+
+    preview = service.get_content_preview(ref.artifact_id)
+
+    sidecar = preview.decision_packet_preview
+    assert sidecar is not None
+    assert preview.preview == original_payload
+    assert payload == original_payload
+    projected = sidecar.model_dump(mode="json")["strategic"]
+    assert projected["fallback_mode"] == "macro_abstracted"
+    assert projected["abstraction_transfer_status"] == "not_established"
+    assert "abstraction_transfer_scope" not in projected
+    assert projected["abstraction_target_transfer_scope"] == "equilibrium"
+    assert "selected_equilibrium" not in projected
+    assert "performative_loop" not in projected
+    assert "post_adaptation_policy_value" not in projected
+    assert projected["micro_positive_evidence"] == strategy["micro_positive_evidence"]
+
+    closure = projected["closure_summary"]
+    assert closure["mode"] == "macro_abstracted"
+    assert closure["abstraction_transfer_status"] == "not_established"
+    assert "abstraction_transfer_scope" not in closure
+    assert closure["abstraction_target_transfer_scope"] == "policy_value"
+
+    diagnostic = projected["macro_game_diagnostic"]
+    assert diagnostic["scope"] == "macro_game_only"
+    assert diagnostic["selected_equilibrium"] == strategy["selected_equilibrium"]
+    assert diagnostic["performative_loop"]["recommended_action"] == "allow_auto_iteration"
+    assert diagnostic["post_adaptation_policy_value"] == 12.5
+
+
 @pytest.mark.parametrize("mutation", ["unknown_number", "false_causal_authority", "foreign_report"])
 @pytest.mark.parametrize("selected_profile", [True, False], ids=["selected", "legacy_default"])
 def test_decision_packet_causal_preview_binds_the_selected_report(

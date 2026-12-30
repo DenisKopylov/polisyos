@@ -104,6 +104,18 @@ def test_producer_reports_consume_spine_context_and_emit_candidate_bindings() ->
                     "input_bindings_ref": _sha("b"),
                 },
                 "assumptions": ["parallel_trends", "stable_composition"],
+                "runtime_assumption_gates": [
+                    {
+                        "assumption": "parallel_trends",
+                        "gate_ref": _sha("d"),
+                        "status": "pass",
+                    },
+                    {
+                        "assumption": "stable_composition",
+                        "gate_ref": _sha("e"),
+                        "status": "pass",
+                    },
+                ],
                 "identification_requirements": {
                     "estimand": "ATT",
                     "requirements": ["parallel_trends", "overlap"],
@@ -202,10 +214,7 @@ def test_producer_reports_consume_spine_context_and_emit_candidate_bindings() ->
         assert binding["candidate_spine_binding_refs"] or binding["spine_blocker_refs"]
 
     foundry_binding = ledger["foundry"][0]  # type: ignore[index]
-    assert foundry_binding["assumption_gate_refs"] == [
-        "foundry-assumption-gate:causal.difference_in_differences:parallel_trends",
-        "foundry-assumption-gate:causal.difference_in_differences:stable_composition",
-    ]
+    assert foundry_binding["assumption_gate_refs"] == [_sha("d"), _sha("e")]
     assert foundry_binding["method_output_refs"] == [_sha("c")]
     assert foundry_binding["uncertainty_refs"]
     assert foundry_binding["limitation_refs"]

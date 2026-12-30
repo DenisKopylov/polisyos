@@ -174,9 +174,15 @@ class PolicyTargetRequest(_Record):
     wall_seconds: FiniteFloat | None = Field(default=None, gt=0, le=3600)
 
 
+class _PairRefusal(_Record):
+    world_id: str
+    notes: tuple[str, ...]
+
+
 class _Trial(_Record):
     program_id: str
     results: dict[str, SimulationResultRef]
+    refusal: _PairRefusal | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class _ClosureReceipt(_Record):
@@ -854,6 +860,32 @@ def _measure(
     )
 
 
+def _is_pair_local_refusal(notes: tuple[str, ...]) -> bool:
+    # Foundry's single-step result exposes these refusals through terminal notes.
+    # A generic abort cannot establish that another pair can safely proceed.
+    if not notes:
+        return False
+    if len(notes) == 2 and notes[0].startswith("missing_runtime_mechanism_support:"):
+        return True
+    terminal = notes[-1]
+    if terminal.startswith("max_steps_reached:") or terminal in {
+        "hard_constraint_violation",
+        "missing_required_welfare_bound_reports",
+    }:
+        return True
+    welfare_failures = tuple(
+        note for note in notes if note.startswith("required_welfare_bound_failed:")
+    )
+    return (
+        bool(welfare_failures)
+        and notes[-len(welfare_failures) :] == welfare_failures
+        and all(
+            note.rsplit(":", 1)[-1] in {"warning", "insufficient_observables"}
+            for note in welfare_failures
+        )
+    )
+
+
 def execute_policy_target(
     store: ArtifactStore,
     request: PolicyTargetRequest,
@@ -869,27 +901,35 @@ def execute_policy_target(
     basis = _basis(store, space)
     space_ref = _persist(store, space, _SPACE, _space_inputs(space))
     start = monotonic()
-    trials = []
+    trials: list[_Trial] = []
     stop: _Stop = "enumerated"
     for program in space.programs:
         if len(trials) >= request.max_programs:
             stop = "trial_budget"
             break
-        results = {}
+        results: dict[str, SimulationResultRef] = {}
+        refusal = None
         for world_id, native in sorted(program.runs.items()):
             if request.wall_seconds is not None and monotonic() - start >= request.wall_seconds:
                 stop = "wall_time"
                 break
             result = execute(store, native, limits=limits)
-            if not result.ok or result.simulation_result_ref is None:
-                stop = "native_execution_unavailable"
-                break
             ref = result.simulation_result_ref
+            if not result.ok:
+                notes = tuple(result.notes)
+                if ref is not None or not _is_pair_local_refusal(notes):
+                    raise ValueError(
+                        f"policy_target_native_execution_refused:{program.program_id}:{world_id}:{notes}"
+                    )
+                refusal = _PairRefusal(world_id=world_id, notes=notes)
+                break
+            if ref is None:
+                raise ValueError("policy_target_native_execution_result_missing")
             _measure(store, space, basis, native, world_id, ref, limits=limits)
             results[world_id] = ref
-        if stop != "enumerated":
+        if stop == "wall_time":
             break
-        trials.append(_Trial(program_id=program.program_id, results=results))
+        trials.append(_Trial(program_id=program.program_id, results=results, refusal=refusal))
     executed = tuple(trials)
     elapsed_seconds = monotonic() - start
     if (
@@ -898,6 +938,8 @@ def execute_policy_target(
         and elapsed_seconds >= request.wall_seconds
     ):
         stop = "wall_time"
+    if stop == "enumerated" and any(trial.refusal is not None for trial in executed):
+        stop = "native_execution_unavailable"
     closure = (
         _persist(
             store,
@@ -927,6 +969,10 @@ def _closure_limitations(
         limits.append("program_denominator_incomplete")
     if receipt.stop_reason != "enumerated":
         limits.append(receipt.stop_reason)
+    if receipt.stop_reason != "native_execution_unavailable" and any(
+        trial.refusal is not None for trial in receipt.trials
+    ):
+        limits.append("native_execution_unavailable")
     if len(receipt.trials) > receipt.request.max_programs:
         limits.append("trial_budget_inconsistent")
     if (
@@ -1077,15 +1123,20 @@ def read_policy_target(
     basis = _basis(store, space)
     options = {program.program_id: program for program in space.programs}
     readings = {}
+    seen = set()
     denominator = len(basis.cohorts[space.target_metric])
     masks: dict[str, dict[str, int]] = {world: {} for world in basis.worlds}
     for trial in receipt.trials:
         option = options.get(trial.program_id)
-        if (
-            option is None
-            or trial.program_id in readings
-            or trial.results.keys() != option.runs.keys()
-        ):
+        if option is None or trial.program_id in seen:
+            raise ValueError("policy_target_trial_denominator_invalid")
+        seen.add(trial.program_id)
+        expected_worlds = set(option.runs)
+        if (refusal := trial.refusal) is not None:
+            if refusal.world_id not in expected_worlds or not _is_pair_local_refusal(refusal.notes):
+                raise ValueError("policy_target_trial_refusal_invalid")
+            expected_worlds = {world for world in expected_worlds if world < refusal.world_id}
+        if trial.results.keys() != expected_worlds:
             raise ValueError("policy_target_trial_denominator_invalid")
         measured = []
         for world, result_ref in sorted(trial.results.items()):
@@ -1098,9 +1149,12 @@ def read_policy_target(
                 result_ref,
                 limits=limits,
             )
-            masks[world][trial.program_id] = mask
-            measured.append(model)
-        models = tuple(measured)
+            measured.append((model, mask))
+        if refusal is not None:
+            continue
+        for model, mask in measured:
+            masks[model.world_id][trial.program_id] = mask
+        models = tuple(model for model, _ in measured)
         range_lower = min(
             models,
             key=lambda row: (row.outcomes[space.target_metric].exact(), row.world_id),

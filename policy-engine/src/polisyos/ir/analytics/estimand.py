@@ -1946,35 +1946,27 @@ def make_z_transport_estimand(
     source_dataset_ref: str = "source",
     target_dataset_ref: str = "target",
 ) -> EstimandAST:
-    """Build the Z-transport estimand (Bareinboim & Pearl 2013, IJCAI).
+    """Build a candidate standardization of a treatment trial over covariates.
 
-    Represents: P*(Y|do(X)) = Σ_Z P_z(Y|X,Z) · P*(Z)
+    The formula sums P_source(Y | do(X), Z) P_target(Z) over measured Z.
+    Its use requires a valid treatment trial, pre-treatment covariates,
+    conditional transportability and support. Constructing the formula
+    establishes none of these conditions.
 
-    where ``P_z(Y|X,Z)`` is an experimental distribution from a Z-interventional
-    study (domain=EXPERIMENTAL) and ``P*(Z)`` is the target covariate distribution.
-
-    This is distinct from :func:`make_transport_reweight_estimand` which uses
-    observational source data with density-ratio reweighting.  Here the Z-factor
-    comes from an *experiment* (RCT or natural experiment), not from re-weighting.
-
-    Parameters
-    ----------
-    treatment          : treatment variable name X
-    outcome            : outcome variable name Y
-    z_vars             : tuple of variable names Z that are measured in both
-                         the experimental source and the target domain
-    source_dataset_ref : dataset reference key for the Z-interventional study
-    target_dataset_ref : dataset reference key for the target domain
-
-    Side conditions
-    ---------------
-    OVERLAP on z_vars: the experimental study must cover the same support as
-    the target distribution P*(Z).
+    Args:
+        treatment: Variable assigned in the source trial.
+        outcome: Measured response.
+        z_vars: Distinct covariates measured in the trial and target.
+        source_dataset_ref: Reference to the experiment on the treatment.
+        target_dataset_ref: Reference to the target covariate distribution.
     """
     if not z_vars:
         raise ValueError("make_z_transport_estimand requires at least one z_var")
+    if len(set(z_vars)) != len(z_vars) or {treatment, outcome}.intersection(z_vars):
+        raise ValueError("Standardization covariates must be unique and disjoint from the query")
+    if treatment == outcome:
+        raise ValueError("Treatment and outcome must be distinct")
 
-    # P_z(Y|X,Z): experimental distribution from Z-interventional study
     pz_factor = DistributionRef(
         domain=DistributionDomain.EXPERIMENTAL,
         variables=(outcome,),
@@ -2004,7 +1996,7 @@ def make_z_transport_estimand(
                 kind=SideConditionKind.OVERLAP,
                 variables=z_vars,
                 description=(
-                    "Z-interventional study and target must share overlapping "
+                    "Treatment trial and target must share overlapping "
                     "support for Z to allow density transfer"
                 ),
                 required=True,

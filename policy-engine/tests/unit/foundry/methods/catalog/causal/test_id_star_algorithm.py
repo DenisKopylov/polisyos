@@ -5,9 +5,12 @@ import json
 import os
 import subprocess
 import sys
+from collections import Counter
 from dataclasses import replace
+from typing import TYPE_CHECKING
 
 import numpy as np
+import pytest
 
 from polisyos.core.artifacts import artifact_manifest_profile_sha256, ensure_ir_artifact_store
 from polisyos.core.artifacts.manifest import SchemaInfo
@@ -17,6 +20,7 @@ from polisyos.foundry.methods.catalog.causal.causal_engine import CausalEngine
 from polisyos.foundry.methods.catalog.causal.estimand_compiler import compile_estimand
 from polisyos.foundry.methods.catalog.causal.id_engine import (
     CtfQuery,
+    IdentificationResult,
     IdentificationStatus,
     id_star_algorithm,
     idc_star_algorithm,
@@ -25,7 +29,7 @@ from polisyos.foundry.methods.catalog.causal.protocols import SCMFitData
 from polisyos.foundry.methods.registry import MethodRegistry
 from polisyos.ir.analytics.causal import load_proof_bundle
 from polisyos.ir.analytics.causal_graph import CausalEdge, CausalGraphModel, EdgeMark, GraphType
-from polisyos.ir.analytics.estimand import CrossWorldNode, DistributionRef, NestedCounterfactualNode
+from polisyos.ir.analytics.estimand import DistributionRef, NestedCounterfactualNode
 from polisyos.ir.analytics.evidence_bundle import load_causal_evidence_bundle
 from polisyos.ir.analytics.structural_causal_model import (
     MechanismFamily,
@@ -36,6 +40,9 @@ from polisyos.ir.analytics.structural_causal_model import (
 )
 from polisyos.ir.analytics.twin_network import TwinNetworkResult, load_twin_network_result
 from polisyos.ir.registry.refs import ArtifactRefModel
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def _edge(src: str, dst: str, *, bidirected: bool = False) -> CausalEdge:
@@ -87,7 +94,7 @@ def test_id_star_ett_query() -> None:
     assert result.status is IdentificationStatus.IDENTIFIED
 
 
-def test_id_star_pn_query() -> None:
+def test_id_star_pn_requires_coupling_to_factual_outcome() -> None:
     graph = _graph(["X", "Y"], [_edge("X", "Y")])
     query = CtfQuery(
         outcome="Y",
@@ -95,13 +102,26 @@ def test_id_star_pn_query() -> None:
         evidence=(("Y", 1.0),),
         kind="pn",
     )
-    result = id_star_algorithm(query, graph)
-    assert result.status is IdentificationStatus.IDENTIFIED
-    assert result.estimand_ast is not None
-    assert result.estimand_ast.query_str == "P(Y_{X=0} | X=1, Y=1)"
+    for identify in (id_star_algorithm, idc_star_algorithm):
+        result = identify(query, graph)
+        assert result.status is IdentificationStatus.ORACLE_NEEDED
+        assert result.metadata["limitation"] == "joint_counterfactual_coupling_unverified"
+        assert result.estimand_ast is None
+        assert result.hedge_certificate is None
+        assert result.query_str == "P(Y_{X=0} | X=1, Y=1)"
 
 
-def test_id_star_pns_query_uses_cross_world_ast() -> None:
+def test_pns_coupling_varies_while_all_single_world_laws_agree(tmp_path: Path) -> None:
+    # Each tuple gives (Y_0, Y_1) in one of four equiprobable exogenous states.
+    # X is randomized independently of the outcome response type in both models.
+    aligned = ((0, 0), (0, 1), (0, 1), (1, 1))
+    opposed = ((0, 1), (0, 1), (0, 1), (1, 0))
+    for arm in (0, 1):
+        assert Counter(row[arm] for row in aligned) == Counter(row[arm] for row in opposed)
+    observed_rows = [(arm, row[arm]) for row in aligned for arm in (0, 1)]
+    assert Counter(observed_rows) == Counter((arm, row[arm]) for row in opposed for arm in (0, 1))
+    assert (aligned.count((0, 1)), opposed.count((0, 1))) == (2, 3)
+
     graph = _graph(["X", "Y"], [_edge("X", "Y")])
     query = CtfQuery(
         outcome="Y",
@@ -109,15 +129,101 @@ def test_id_star_pns_query_uses_cross_world_ast() -> None:
         reference_intervention=(("X", 0.0),),
         kind="pns",
     )
+    for arm in (0.0, 1.0):
+        marginal = replace(
+            query, kind="single_world", intervention=(("X", arm),), reference_intervention=()
+        )
+        assert id_star_algorithm(marginal, graph).status is IdentificationStatus.IDENTIFIED
+
+    store = FileSystemCAS(tmp_path / "cas")
+    engine = CausalEngine(artifact_store=store)
+    result = engine.identify("X", "Y", graph, counterfactual_query=query)
+    assert isinstance(result, IdentificationResult)
+    assert result.status is IdentificationStatus.ORACLE_NEEDED
+    assert result.metadata["limitation"] == "joint_counterfactual_coupling_unverified"
+    assert result.estimand_ast is None
+    assert result.hedge_certificate is None
+    assert result.required_distributions == []
+    assert result.query_str == "P(Y_{X=1}, Y_{X=0})"
+    assert [step.rule_name for step in result.proof_steps] == [
+        "ID_STAR_STEP1",
+        "ID_STAR_STEP2",
+        "ID_STAR_JOINT_COUPLING_ORACLE_REQUIRED",
+    ]
+
+    x, y = np.asarray(observed_rows, dtype=float).T
+    report, bundle, certificate = engine.run(
+        "X", "Y", graph, data_dict={"X": x, "Y": y}, counterfactual_query=query
+    )
+    assert report is None
+    assert certificate is None
+    assert bundle.twin_network_result_ref is None
+    assert bundle.proof_bundle_ref is not None
+    proof = load_proof_bundle(ensure_ir_artifact_store(store), bundle.proof_bundle_ref)
+    assert proof.proof_status == "oracle_needed"
+    assert proof.estimand_ast is None
+    assert proof.metadata["limitation"] == "joint_counterfactual_coupling_unverified"
+
+
+def test_id_star_checks_unresolved_coupling_in_ancestral_districts() -> None:
+    graph = _graph(["X", "M", "Y"], [_edge("X", "M"), _edge("M", "Y")])
+    query = CtfQuery(outcome="Y", intervention=(("X", 1.0),), kind="pns")
+    result = id_star_algorithm(query, graph)
+    assert result.status is IdentificationStatus.ORACLE_NEEDED
+    assert result.metadata["limitation"] == "joint_counterfactual_coupling_unverified"
+    assert result.estimand_ast is None
+    assert result.hedge_certificate is None
+    assert result.proof_steps[-1].antecedent_vars == ("M",)
+
+
+def test_conditioning_on_affected_factual_variable_needs_a_mixed_world_law() -> None:
+    # The randomized arm selects both Y and Z from the same latent response row.
+    first = ((0, 0), (0, 1), (1, 0), (1, 1))
+    second = ((0, 1), (0, 1), (1, 0), (1, 0))
+    for arm in (0, 1):
+        assert Counter((row[arm], row[arm]) for row in first) == Counter(
+            (row[arm], row[arm]) for row in second
+        )
+    assert Counter((x, row[x], row[x]) for row in first for x in (0, 1)) == Counter(
+        (x, row[x], row[x]) for row in second for x in (0, 1)
+    )
+    for states, expected_successes in ((first, 3), (second, 2)):
+        selected_outcomes = [row[1] for row in states for x in (0, 1) if row[x] == 1]
+        assert len(selected_outcomes) == 4
+        assert sum(selected_outcomes) == expected_successes
+
+    graph = _graph(
+        ["X", "Y", "Z"], [_edge("X", "Y"), _edge("X", "Z"), _edge("Y", "Z", bidirected=True)]
+    )
+    query = CtfQuery(outcome="Y", intervention=(("X", 1.0),), evidence=(("Z", 1.0),))
+    for identify in (id_star_algorithm, idc_star_algorithm):
+        result = identify(query, graph)
+        assert result.status is IdentificationStatus.ORACLE_NEEDED
+        assert result.metadata["limitation"] == "joint_counterfactual_coupling_unverified"
+        assert result.estimand_ast is None
+        assert result.hedge_certificate is None
+        assert result.required_distributions == []
+        assert result.query_str == "P(Y_{X=1} | Z=1)"
+        assert result.proof_steps[-1].antecedent_vars == ("Y", "Z")
+
+
+def test_idc_star_can_condition_on_a_factual_variable_unchanged_by_treatment() -> None:
+    graph = _graph(["X", "Y", "Z"], [_edge("X", "Y"), _edge("Y", "Z", bidirected=True)])
+    query = CtfQuery(outcome="Y", intervention=(("X", 1.0),), evidence=(("Z", 1.0),))
+    result = idc_star_algorithm(query, graph)
+    assert result.status is IdentificationStatus.IDENTIFIED
+    assert result.estimand_ast is not None
+    assert result.query_str == "P(Y_{X=1} | Z=1)"
+
+
+def test_id_star_can_merge_worlds_when_treatment_cannot_change_outcome() -> None:
+    graph = _graph(["X", "Y", "Z"], [_edge("Z", "X"), _edge("Z", "Y")])
+    query = CtfQuery(outcome="Y", intervention=(("X", 1.0),), kind="pns")
     result = id_star_algorithm(query, graph)
     assert result.status is IdentificationStatus.IDENTIFIED
     assert result.estimand_ast is not None
-    assert result.estimand_ast.query_str == "P(Y_{X=1}, Y_{X=0})"
-    assert isinstance(result.estimand_ast.root, CrossWorldNode)
-    assert len(result.estimand_ast.root.worlds) == 2
-    interventions = [world.intervention for world in result.estimand_ast.root.worlds]
-    assert {"X": 1.0} in interventions
-    assert {"X": 0.0} in interventions
+    assert result.query_str == "P(Y_{X=1}, Y_{X=0})"
+    assert any(step.rule_name == "ID_STAR_STEP3" for step in result.proof_steps)
 
 
 def test_id_star_frontdoor_ctf() -> None:
@@ -293,6 +399,29 @@ def test_counterfactual_run_persists_and_reads_typed_twin_network_result(tmp_pat
     assert refused is None
     assert refused_bundle.twin_network_result_ref is None
 
+    other_graph = graph.model_copy(update={"metadata": {"edition": "other"}})
+    for key, value, reason in (
+        ("counterfactual_treatment_value", 0.0, "conflicting_counterfactual"),
+        ("counterfactual_treatment_value", True, "invalid_counterfactual"),
+        ("treatment_variable", "Y", "conflicting_treatment"),
+        ("outcome_variable", "X", "conflicting_outcome"),
+        ("factual_treatment_value", 1.0, "missing_or_conflicting_factual"),
+        ("factual_condition", {}, "missing_or_conflicting_factual"),
+        ("factual_condition", {"X": 0, "Z": 1}, "unknown_factual_variable"),
+        ("graph", other_graph, "conflicting_graph"),
+        ("scm_spec", {"graph": {}}, "invalid_model"),
+        ("scm_spec", scm_spec.model_copy(update={"graph": other_graph}), "conflicting_model_graph"),
+    ):
+        with pytest.raises(ValueError, match=f"twin_{reason}"):
+            engine.run(
+                "X",
+                "Y",
+                graph,
+                data_dict={**data, key: value},
+                counterfactual_query=query,
+                run_id=f"ctf-invalid-{reason}",
+            )
+
     report, bundle, cert = engine.run(
         "X",
         "Y",
@@ -305,6 +434,9 @@ def test_counterfactual_run_persists_and_reads_typed_twin_network_result(tmp_pat
     assert cert is None
     assert isinstance(report, TwinNetworkResult)
     assert np.isclose(report.ite_mean, 1.75)
+    assert report.metadata["treatment_variable"] == "X"
+    assert report.counterfactual_intervention.value == 1.0
+    assert report.factual_intervention.value == 0.0
     assert "X=1" in bundle.query_str
 
     assert bundle.proof_bundle_ref is not None
@@ -314,6 +446,41 @@ def test_counterfactual_run_persists_and_reads_typed_twin_network_result(tmp_pat
     ir_store = ensure_ir_artifact_store(store)
     reopened = load_twin_network_result(ir_store, result_ref)
     assert reopened.model_dump(mode="json") == report.model_dump(mode="json")
+    other = engine.identify(
+        "X", "Y", graph, counterfactual_query=replace(query, intervention=(("X", 0.0),))
+    )
+    with pytest.raises(ValueError, match="twin_result_query_mismatch"):
+        engine.audit(
+            other,
+            reopened,
+            graph=graph,
+            run_id="ctf-mismatched-readback",
+            report_dependencies={"scm_spec": scm_spec},
+        )
+    selected = engine.identify("X", "Y", graph, counterfactual_query=query)
+    changed = scm_spec.model_copy(deep=True)
+    changed.mechanisms[1].family_params["coefficients"]["X"] = 3.5
+    with pytest.raises(ValueError, match="twin_result_basis_mismatch"):
+        engine.audit(
+            selected,
+            reopened,
+            graph=graph,
+            run_id="ctf-swapped-mechanism",
+            report_dependencies={"scm_spec": changed},
+        )
+
+    assert reopened.metadata["execution_query"]["condition"] == data["factual_condition"]
+    assert "execution_query" not in reopened.to_uncertainty_envelope().metadata
+    changed_observation = reopened.model_copy(deep=True)
+    changed_observation.metadata["execution_query"]["condition"]["Y"] += 0.25
+    with pytest.raises(ValueError, match="twin_result_basis_mismatch"):
+        engine.audit(
+            selected,
+            changed_observation,
+            graph=graph,
+            run_id="ctf-swapped-observation",
+            report_dependencies={"scm_spec": scm_spec},
+        )
     assert result_ref.manifest_profile_sha256 is not None
     result_manifest = ir_store.get_manifest(result_ref)
     result_inputs = {item.role: item for item in result_manifest.inputs}

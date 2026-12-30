@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import UTC, date, datetime
+from itertools import pairwise
 from typing import TYPE_CHECKING, Annotated, Any, Literal, NamedTuple, Protocol, Self
 
 if TYPE_CHECKING:
@@ -36,7 +37,17 @@ Digest = Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$", strict=True)]
 L5_CANDIDATE_SCOPE_ASSUMPTION_KIND = "l5.schema_regime_scope_relation.candidate.v1"
 L5_CANDIDATE_SCOPE_ASSUMPTION_MEDIA = "application/vnd.polisyos.l5-scope-assumption+json"
 L5_CANDIDATE_SCOPE_ASSUMPTION_SCHEMA = "polisyos.l5.SchemaRegimeScopeAssumption"
-LEX_AMENDMENT_WINDOW_RULE_VERSION = "polisyos.lex.amendment-window-decision.v1"
+_LexAmendmentWindowRuleVersion = Literal[
+    "polisyos.lex.amendment-window-decision.v1",
+    "polisyos.lex.amendment-window-decision.v2",
+]
+_LEX_AMENDMENT_WINDOW_LEGACY_RULE_VERSION: _LexAmendmentWindowRuleVersion = (
+    "polisyos.lex.amendment-window-decision.v1"
+)
+_LEX_AMENDMENT_WINDOW_VISIBILITY_RULE_VERSION: _LexAmendmentWindowRuleVersion = (
+    "polisyos.lex.amendment-window-decision.v2"
+)
+LEX_AMENDMENT_WINDOW_RULE_VERSION = _LEX_AMENDMENT_WINDOW_VISIBILITY_RULE_VERSION
 LEX_AMENDMENT_WINDOW_DENOMINATOR_DOMAIN = "polisyos.epoch.lex-amendment-window-denominator.v1"
 
 _CANON = CanonSpec(
@@ -1098,8 +1109,13 @@ def recompute_legal_amendment_window_assessments(
     *,
     source_rows: list[dict[str, Any]],
     query: LegalAmendmentWindowResolutionQuery,
+    applicability_rule_version: _LexAmendmentWindowRuleVersion,
 ) -> tuple[LegalAmendmentWindowAssessment, ...]:
     """Recompute amendment-window decisions from an ordered frozen snapshot.
+
+    Version 1 replays the ends materialized in issued snapshots. Version 2
+    derives each end from the next start in the same chain visible at both
+    local cutoffs. Both versions retain the complete snapshot denominator.
 
     Timestamp semantics are strict: source creation times and both query cutoffs
     must carry an explicit UTC offset. The rule normalizes them to UTC before
@@ -1109,25 +1125,36 @@ def recompute_legal_amendment_window_assessments(
     Args:
         source_rows: Complete canonical amendment rows in snapshot order.
         query: The jurisdiction, purpose, effective date, and visibility cutoffs.
+        applicability_rule_version: The rule recorded in the receipt.
 
     Returns:
         Recomputed assessment for each source row in the same order.
 
     Raises:
-        ValueError: If a snapshot row or scope binding is malformed.
+        ValueError: If the rule is unsupported or a snapshot row or scope binding is malformed.
     """
+    if applicability_rule_version not in (
+        _LEX_AMENDMENT_WINDOW_LEGACY_RULE_VERSION,
+        _LEX_AMENDMENT_WINDOW_VISIBILITY_RULE_VERSION,
+    ):
+        raise ValueError("Lex applicability rule version is not supported")
+    infer_visible_ends = applicability_rule_version == _LEX_AMENDMENT_WINDOW_VISIBILITY_RULE_VERSION
     unresolved: set[int] = set()
-    groups: dict[tuple[str, str], list[tuple[int, date | None, bool]]] = {}
-    parsed_rows: list[tuple[date | None, date | None, datetime | None]] = []
+    groups: dict[tuple[str, str], list[int]] = {}
+    parsed_rows: list[tuple[date | None, date | None, bool | None]] = []
     scopes: list[tuple[tuple[str, str], ...]] = []
 
     def parse_date(value: object) -> date | None:
         if value is None or value == "":
             return None
+        token = str(value)[:10]
         try:
-            return date.fromisoformat(str(value)[:10])
+            parsed = date.fromisoformat(token)
         except ValueError:
             return None
+        if infer_visible_ends and token != parsed.isoformat():
+            return None
+        return parsed
 
     def parse_utc_instant(value: object) -> datetime | None:
         if value is None or value == "":
@@ -1145,13 +1172,29 @@ def recompute_legal_amendment_window_assessments(
             return None
         return parsed.astimezone(UTC)
 
+    try:
+        cutoff = parse_utc_instant(query.visibility_knowledge_cutoff_bytes.decode())
+    except UnicodeDecodeError:
+        cutoff = None
+    try:
+        admission_cutoff = parse_utc_instant(query.purpose_admission_cutoff_bytes.decode())
+    except UnicodeDecodeError:
+        admission_cutoff = None
+
     for index, source in enumerate(source_rows):
         if not isinstance(source, dict):
             raise ValueError("Lex amendment snapshot row is malformed")
-        effective_from = parse_date(source.get("effective_from"))
-        effective_to = parse_date(source.get("effective_to"))
-        created_at = parse_utc_instant(source.get("created_at"))
         raw_to = source.get("effective_to")
+        if infer_visible_ends and ("effective_to" not in source or raw_to is not None):
+            raise ValueError("Lex v2 snapshot rows cannot carry a materialized amendment end")
+        effective_from = parse_date(source.get("effective_from"))
+        effective_to = parse_date(raw_to)
+        created_at = parse_utc_instant(source.get("created_at"))
+        visible = (
+            None
+            if cutoff is None or admission_cutoff is None or created_at is None
+            else created_at <= cutoff and created_at <= admission_cutoff
+        )
         invalid_window = (
             effective_from is None
             or (raw_to is not None and raw_to != "" and effective_to is None)
@@ -1167,10 +1210,8 @@ def recompute_legal_amendment_window_assessments(
         target_anchor = str(source.get("target_anchor") or "")
         if not document_id or not target_anchor:
             unresolved.add(index)
-        else:
-            groups.setdefault((document_id, target_anchor), []).append(
-                (index, effective_from, invalid_window)
-            )
+        elif not infer_visible_ends or visible is not False:
+            groups.setdefault((document_id, target_anchor), []).append(index)
 
         raw_scopes = source.get("scope_values")
         if not isinstance(raw_scopes, list) or any(
@@ -1181,27 +1222,30 @@ def recompute_legal_amendment_window_assessments(
         if [list(value) for value in scope_values] != raw_scopes:
             raise ValueError("Lex amendment snapshot scope rows are not canonical")
         scopes.append(scope_values)
-        parsed_rows.append((effective_from, effective_to, created_at))
+        parsed_rows.append((effective_from, effective_to, visible))
 
+    inferred_ends: dict[int, date] = {}
+    knowledge_unresolved: set[int] = set()
     for members in groups.values():
-        starts = [start for _, start, _ in members if start is not None]
-        if len(starts) != len(set(starts)) or any(invalid for _, _, invalid in members):
-            unresolved.update(index for index, _, _ in members)
-
-    try:
-        cutoff = parse_utc_instant(query.visibility_knowledge_cutoff_bytes.decode())
-    except UnicodeDecodeError:
-        cutoff = None
-    try:
-        admission_cutoff = parse_utc_instant(query.purpose_admission_cutoff_bytes.decode())
-    except UnicodeDecodeError:
-        admission_cutoff = None
+        starts = [
+            (start, index) for index in members if (start := parsed_rows[index][0]) is not None
+        ]
+        if not unresolved.isdisjoint(members) or len(starts) != len({start for start, _ in starts}):
+            unresolved.update(members)
+        elif infer_visible_ends:
+            # An unresolved source clock leaves that member's chain membership unknown.
+            if any(parsed_rows[index][2] is None for index in members):
+                knowledge_unresolved.update(members)
+            else:
+                for (_, index), (next_start, _) in pairwise(sorted(starts)):
+                    inferred_ends[index] = next_start
 
     assessments: list[LegalAmendmentWindowAssessment] = []
     for index, (source, scope_values, dates) in enumerate(
         zip(source_rows, scopes, parsed_rows, strict=True)
     ):
-        effective_from, effective_to, created_at = dates
+        effective_from, effective_to, visible = dates
+        effective_to = inferred_ends.get(index, effective_to)
         failure_code: str | None = None
         resolved_scope_ref: Digest | None = None
         if not scope_values:
@@ -1215,7 +1259,7 @@ def recompute_legal_amendment_window_assessments(
                 )
             )
 
-        if cutoff is None or admission_cutoff is None or created_at is None:
+        if visible is None or index in knowledge_unresolved:
             failure_code = "amendment_knowledge_cutoff_unresolved"
 
         window_unresolved = index in unresolved
@@ -1225,13 +1269,6 @@ def recompute_legal_amendment_window_assessments(
             and effective_from is not None
             and effective_from <= query.valid_effect_value
             and (effective_to is None or query.valid_effect_value < effective_to)
-        )
-        visible = (
-            cutoff is not None
-            and admission_cutoff is not None
-            and created_at is not None
-            and created_at <= cutoff
-            and created_at <= admission_cutoff
         )
         if window_unresolved:
             failure_code = "amendment_valid_effect_window_unresolved"
@@ -1281,7 +1318,7 @@ class LegalAmendmentWindowDenominatorReceipt(_EpochModel):
     denominator_hash: Digest
     status: Literal["resolved", "unresolved"]
     failure_codes: tuple[str, ...]
-    applicability_rule_version: Literal["polisyos.lex.amendment-window-decision.v1"]
+    applicability_rule_version: _LexAmendmentWindowRuleVersion
     owner_failure_code: Literal["amendment_owner_table_not_established"] | None = None
     predicate_class: Literal["recomputed"]
 

@@ -123,6 +123,8 @@ RESOURCE_SETTINGS = {
     "POLISYOS_RUNTIME_NL_LIMIT_EDITION",
     "POLISYOS_RUNTIME_NL_APPROVED_MAX_ITERATIONS",
     "POLISYOS_RUNTIME_NL_APPROVED_MAX_PARALLEL_MODELS",
+    "POLISYOS_RUNTIME_NL_RESUME_HISTORY_WINDOW",
+    "POLISYOS_RUNTIME_NL_RESUME_PAGE_SIZE",
     "POLISYOS_RUNTIME_CONSTRAINT_STORE_MAX_RECORDS",
     "POLISYOS_RUNTIME_ARTIFACT_CENSUS_MANIFEST_BYTES",
     "POLISYOS_RUNTIME_ARTIFACT_CENSUS_TOTAL_BYTES",
@@ -488,8 +490,12 @@ def _pdf_setting_declarations(tree: ast.AST) -> list[str]:
 
 
 def _is_resource_setting(name: str) -> bool:
-    return name.startswith(RESOURCE_SETTING_PREFIXES) and bool(
-        set(name.split("_")).intersection(RESOURCE_SETTING_TOKENS)
+    return name in RESOURCE_SETTINGS or (
+        name.startswith(RESOURCE_SETTING_PREFIXES)
+        and (
+            bool(set(name.split("_")).intersection(RESOURCE_SETTING_TOKENS))
+            or "HISTORY_WINDOW" in name
+        )
     )
 
 
@@ -2684,6 +2690,8 @@ _BODY_SETTING = "POLISYOS_RUNTIME_AUTHZ_MAX_BODY_BYTES"
 _NL_EDITION_SETTING = "POLISYOS_RUNTIME_NL_LIMIT_EDITION"
 _NL_APPROVED_ITERATIONS_SETTING = "POLISYOS_RUNTIME_NL_APPROVED_MAX_ITERATIONS"
 _NL_APPROVED_PARALLEL_SETTING = "POLISYOS_RUNTIME_NL_APPROVED_MAX_PARALLEL_MODELS"
+_NL_RESUME_HISTORY_WINDOW_SETTING = "POLISYOS_RUNTIME_NL_RESUME_HISTORY_WINDOW"
+_NL_RESUME_PAGE_SIZE_SETTING = "POLISYOS_RUNTIME_NL_RESUME_PAGE_SIZE"
 _CONSTRAINT_STORE_CAPACITY_SETTING = "POLISYOS_RUNTIME_CONSTRAINT_STORE_MAX_RECORDS"
 def _required_nl_approval(setting): return int(os.environ[setting])
 def nl_resource_edition():
@@ -2720,6 +2728,10 @@ def nl_execution_profile(iterations, parallel):
 def nl_execution_limits(iterations, parallel):
     iteration_profile, parallel_profile = nl_execution_profile(iterations, parallel)
     return iteration_profile.effective, parallel_profile.effective
+def nl_resume_audit_read_profile():
+    history_window_size = _configured(_NL_RESUME_HISTORY_WINDOW_SETTING, 2)
+    page_size = _configured(_NL_RESUME_PAGE_SIZE_SETTING, 16)
+    return history_window_size, page_size
 def mutation_json_limits(): return (_configured("POLISYOS_RUNTIME_MUTATION_JSON_MAX_DEPTH", 128), _configured("POLISYOS_RUNTIME_MUTATION_JSON_MAX_ELEMENTS", 1000000))
 def mutation_record_limit(): return _configured("POLISYOS_RUNTIME_MUTATION_RECORD_BYTES", 67108864)
 def mutation_record_reservation(): return _configured("POLISYOS_RUNTIME_MUTATION_RESERVATION_BYTES", 1048576)

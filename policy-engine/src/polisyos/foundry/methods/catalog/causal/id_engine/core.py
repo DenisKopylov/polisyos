@@ -1438,104 +1438,50 @@ def _z_transport_direct_pass(
     outcome: frozenset[str],
     z_interventions: frozenset[str],
     graph: CausalGraphModel,
-    dataset_ref: str | None,
+    experimental_dataset_ref: str | None,
+    depth: int = 0,
 ) -> IdentificationResult | None:
-    """Check if the direct Z-transport formula applies.
-
-    The direct Z-transport formula (Bareinboim & Pearl 2013):
-
-        P*(Y|do(X)) = Σ_Z P_z(Y|X,Z) · P*(Z)
-
-    is valid when Z d-separates Y from all back-door paths in the mutilated
-    graph G_{do(X)}, i.e. when::
-
-        m_separation(G_{do(X)}, Y, ∅, Z)  holds
-
-    (meaning: conditioning on Z in G after removing incoming edges to X
-    blocks all non-causal paths from X to Y).
-
-    Parameters
-    ----------
-    treatment      : X — intervention variables
-    outcome        : Y — outcome variables
-    z_interventions: Z — variables with available experimental data P_z(·)
-    graph          : causal graph G
-    dataset_ref    : dataset reference tag for leaves
-
-    Returns
-    -------
-    IdentificationResult with status=IDENTIFIED if the formula applies, else None.
-    """
-    graph = _validate_static_admg(graph)
-    if not z_interventions:
+    """Bind a same-population outcome law from the exact treatment experiment."""
+    if (
+        not treatment
+        or treatment != z_interventions
+        or not experimental_dataset_ref
+        or not experimental_dataset_ref.strip()
+        or treatment & outcome
+        or not outcome
+        or not (treatment | outcome) <= frozenset(graph.nodes)
+    ):
         return None
 
-    # Be conservative: the simple closed-form direct Z-transport shortcut is
-    # not sound in the presence of latent confounding touching treatment or
-    # outcome outside the surrogate intervention set.
-    for pair in extract_bidirected_edges(graph):
-        if pair & (treatment | outcome) and not pair <= z_interventions:
-            return None
-
-    # Build mutilated graph G_{do(X)}
-    g_do_x = do_operator(graph, treatment)
-
-    # Full back-door criterion in G_{do(X)} (Bareinboim & Pearl 2013, Thm. 1):
-    # Z must d-separate Y from ALL non-descendants of X in G_{do(X)} that are
-    # NOT in Z ∪ X ∪ Y.  The previous implementation only checked the common
-    # ancestors of X and Y, which misses confounders that are non-ancestors of X
-    # but still reach Y through non-causal paths in the original graph.
-    #
-    # Correct condition: (Y ⊥⊥ W | Z) in G_{do(X)},
-    #   where W = V \ (desc(X, G_{do(X)}) ∪ X ∪ Y ∪ Z)
-    all_vars = frozenset(g_do_x.nodes)
-    desc_x = descendants(g_do_x, treatment, include_self=True)
-    # W = all non-descendant nodes that are not in treatment, outcome, or Z
-    non_desc_sources = all_vars - desc_x - outcome - z_interventions
-
-    if not non_desc_sources:
-        # No potential confounders exist → direct Z-transport applies trivially
-        pass
-    else:
-        # Check if Z m-separates Y from all potential confounders in G_{do(X)}
-        if not m_separation(g_do_x, outcome, non_desc_sources, z_interventions):
-            return None  # Z does not fully block non-causal paths
-
-    # Direct Z-transport formula applies
-    z_vars_tuple = tuple(sorted(z_interventions))
-    treatment_str = next(iter(sorted(treatment))) if len(treatment) == 1 else str(sorted(treatment))
-    outcome_str = next(iter(sorted(outcome))) if len(outcome) == 1 else str(sorted(outcome))
-
-    try:
-        estimand = make_z_transport_estimand(
-            treatment=treatment_str,
-            outcome=outcome_str,
-            z_vars=z_vars_tuple,
-            source_dataset_ref=dataset_ref or "source",
-            target_dataset_ref="target",
-        )
-    except (ValueError, TypeError):
-        return None
-
+    trial_law = DistributionRef(
+        domain=DistributionDomain.EXPERIMENTAL,
+        variables=tuple(sorted(outcome)),
+        intervention_set=tuple(sorted(treatment)),
+        dataset_ref=experimental_dataset_ref,
+    )
+    query = _query_text(treatment, outcome)
     return IdentificationResult(
         status=IdentificationStatus.IDENTIFIED,
-        estimand_ast=estimand,
+        estimand_ast=EstimandAST(
+            query_str=query,
+            root=trial_law,
+            treatment=_query_var_label(treatment),
+            outcome=_query_var_label(outcome),
+            all_variables=tuple(sorted(treatment | outcome)),
+            identification_method="z_exact_trial",
+        ),
         hedge_certificate=None,
-        trace=[
-            f"z_transport_direct_pass: Z={sorted(z_interventions)} "
-            f"blocks back-door paths to Y={sorted(outcome)}"
-        ],
-        required_distributions=estimand.collect_distribution_refs(),
+        trace=[f"[depth={depth}] z_id: bound {query} to the exact experimental regime"],
+        required_distributions=[trial_law],
+        algorithm_version="z_id_v1",
+        query_str=query,
         proof_steps=[
             ProofStep(
-                rule_name="Z_TRANSPORT",
-                antecedent_vars=tuple(sorted(z_interventions)),
+                rule_name="Z_EXACT_TRIAL",
+                antecedent_vars=tuple(sorted(treatment)),
                 consequent_vars=tuple(sorted(outcome)),
-                applied_to_graph_state=(
-                    f"Direct Z-transport: P*({outcome_str}|do({treatment_str})) "
-                    f"= Σ_Z P_z({outcome_str}|{treatment_str},Z)·P*(Z)"
-                ),
-                depth=0,
+                applied_to_graph_state=f"{query} is the supplied fixed-arm outcome law.",
+                depth=depth,
             )
         ],
     )
@@ -2282,9 +2228,13 @@ def _internal_proof_step_to_ir(step: ProofStep) -> Any:
             "Z-transport: P*(Y|do(X)) = Σ_Z P_z(Y|X,Z) · P*(Z)",
             "Bareinboim & Pearl (2013), IJCAI — Z-transportability",
         ),
+        "Z_EXACT_TRIAL": (
+            "Same-population outcome law under the exact treatment experiment",
+            "Bareinboim & Pearl (2012), UAI — z-identifiability input laws",
+        ),
         "MZ_FACTORIZE": (
-            "mz-ID c-component factorisation across multiple source domains",
-            "Bareinboim & Pearl (2014), AAAI — Theorem 2",
+            "mZ-ID factorization across independent ancestral components",
+            "Product of identified laws over disconnected causal components",
         ),
         # IDC-specific rule names
         "IDC_DECOMPOSE": (

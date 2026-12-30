@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from polisyos.core.artifacts.manifest import ArtifactRef
+from polisyos.ir.analytics import StrategicFallbackMode
 from polisyos.ir.analytics.abm_bridge import ABMAlignmentReport
 from polisyos.ir.analytics.abstraction import (
     AbstractionCertificate,
@@ -15,18 +16,11 @@ from polisyos.scientist.methods.backtesting.adversarial import (
     ABSTRACTION_LEAKAGE_SUITE_ID,
     ChallengeCase,
     ChallengeSuiteResult,
+    _build_macro_game_transfer_failure,
     build_challenge_case_result,
     build_challenge_suite_result,
 )
 from polisyos.scientist.methods.doe.stress_report import VulnerabilityType
-
-_MACRO_CERTIFICATE_TYPES = frozenset(
-    (
-        AbstractionPreservationType.EXACT,
-        AbstractionPreservationType.APPROXIMATE,
-        AbstractionPreservationType.POLICY_VALUE_ONLY,
-    )
-)
 
 
 def run_abstraction_challenge_suite(
@@ -39,13 +33,14 @@ def run_abstraction_challenge_suite(
     abstraction_certificate: AbstractionCertificate | None,
     abstraction_map_ref: ArtifactRef | None,
     abm_alignment_report: ABMAlignmentReport | None,
+    selected_strategic_evidence_unavailable: bool = False,
 ) -> tuple[ChallengeSuiteResult | None, tuple[str, ...]]:
     """Run abstraction challenge suite."""
     del run_id
 
     preservation_type = _resolve_preservation_type(params, abstraction_certificate)
     heuristic_warning = _has_heuristic_warning(params, abm_alignment_report)
-    macro_shortcut_used = _uses_macro_shortcut(strategic_summary)
+    macro_shortcut_used = StrategicFallbackMode.requires_game_transfer_proof(strategic_summary)
 
     if (
         abstraction_certificate is None
@@ -60,10 +55,6 @@ def run_abstraction_challenge_suite(
     if abstraction_certificate is None and preservation_type is None:
         warnings.append("phase_d4_abstraction_suite_audit_only")
 
-    macro_shortcut_has_certificate = _has_macro_safe_certificate(
-        abstraction_certificate,
-        abstraction_map_ref,
-    )
     case_results = []
     planned_case_ids: list[str] = []
     if preservation_type is AbstractionPreservationType.EXACT:
@@ -78,7 +69,7 @@ def run_abstraction_challenge_suite(
                 ),
                 passed=abstraction_certificate is not None and abstraction_map_ref is not None,
                 summary=(
-                    "Exact abstraction certificate and map are available for macro use."
+                    "Exact causal abstraction certificate and map reference are available."
                     if abstraction_certificate is not None and abstraction_map_ref is not None
                     else "Exact abstraction path is marked exact but required certificate/map evidence is missing."
                 ),
@@ -93,6 +84,7 @@ def run_abstraction_challenge_suite(
                     challenge_family="abstraction_leakage",
                     expected_outcome="invalid_without_macro_shortcut",
                     severity="critical",
+                    requires_selected_strategic_evidence=not macro_shortcut_used,
                 ),
                 passed=not macro_shortcut_used,
                 summary=(
@@ -111,9 +103,14 @@ def run_abstraction_challenge_suite(
         and abstraction_certificate is not None
     ):
         planned_case_ids.append("bounded_certificate_path")
+        bounded_evidence_available = (
+            abstraction_map_ref is not None
+            and abstraction_certificate.error_bound is not None
+            and bool(abstraction_certificate.preserved_queries)
+        )
         bounded_summary = (
             "Bounded abstraction certificate carries preserved queries and error bounds."
-            if macro_shortcut_has_certificate
+            if bounded_evidence_available
             else "Bounded abstraction path is missing map evidence, queries, or error bounds."
         )
         case_results.append(
@@ -124,7 +121,7 @@ def run_abstraction_challenge_suite(
                     expected_outcome="bounded_certificate_with_query_scope",
                     severity="high",
                 ),
-                passed=macro_shortcut_has_certificate,
+                passed=bounded_evidence_available,
                 summary=bounded_summary,
             )
         )
@@ -137,6 +134,8 @@ def run_abstraction_challenge_suite(
                     challenge_family="abstraction_leakage",
                     expected_outcome="heuristic_disclaimer_without_certificate",
                     severity="high",
+                    requires_selected_strategic_evidence=heuristic_warning
+                    and not macro_shortcut_used,
                 ),
                 passed=heuristic_warning and not macro_shortcut_used,
                 summary=(
@@ -147,23 +146,23 @@ def run_abstraction_challenge_suite(
             )
         )
 
-    planned_case_ids.append("macro_shortcut_requires_supported_certificate")
-    case_results.append(
-        build_challenge_case_result(
+    if macro_shortcut_used:
+        macro_case_result = _build_macro_game_transfer_failure("abstraction_leakage")
+    else:
+        # Keep the expected occurrence for replay of non-macro suites.
+        macro_case_result = build_challenge_case_result(
             case=ChallengeCase(
                 case_id="macro_shortcut_requires_supported_certificate",
                 challenge_family="abstraction_leakage",
-                expected_outcome="macro_only_with_supported_certificate",
+                expected_outcome="no_macro_shortcut_observed",
                 severity="critical",
+                requires_selected_strategic_evidence=True,
             ),
-            passed=(not macro_shortcut_used or macro_shortcut_has_certificate),
-            summary=(
-                "Macro shortcut usage is backed by a supported abstraction certificate."
-                if not macro_shortcut_used or macro_shortcut_has_certificate
-                else "Macro shortcut usage was observed without a supported abstraction certificate."
-            ),
+            passed=True,
+            summary="No macro shortcut was observed.",
         )
-    )
+    planned_case_ids.append(macro_case_result.case.case_id)
+    case_results.append(macro_case_result)
 
     result = build_challenge_suite_result(
         suite_id=ABSTRACTION_LEAKAGE_SUITE_ID,
@@ -182,6 +181,7 @@ def run_abstraction_challenge_suite(
             "preservation_type": None if preservation_type is None else preservation_type.value,
         },
         warnings=warnings,
+        selected_strategic_evidence_unavailable=selected_strategic_evidence_unavailable,
     )
     return result, tuple(warnings)
 
@@ -214,32 +214,6 @@ def _has_heuristic_warning(
     return any(
         "heuristic_aggregation_without_abstraction_certificate" in warnings
         for warnings in warning_sets
-    )
-
-
-def _uses_macro_shortcut(strategic_summary: Mapping[str, Any] | None) -> bool:
-    if strategic_summary is None:
-        return False
-    fallback_mode = str(
-        strategic_summary.get("fallback_mode")
-        or (strategic_summary.get("closure_summary") or {}).get("mode")
-        or ""
-    ).strip()
-    return fallback_mode == "macro_abstracted"
-
-
-def _has_macro_safe_certificate(
-    abstraction_certificate: AbstractionCertificate | None,
-    abstraction_map_ref: ArtifactRef | None,
-) -> bool:
-    if abstraction_certificate is None or abstraction_map_ref is None:
-        return False
-    if abstraction_certificate.preservation_type not in _MACRO_CERTIFICATE_TYPES:
-        return False
-    if abstraction_certificate.preservation_type is AbstractionPreservationType.EXACT:
-        return bool(abstraction_certificate.preserved_queries)
-    return abstraction_certificate.error_bound is not None and bool(
-        abstraction_certificate.preserved_queries
     )
 
 

@@ -1090,11 +1090,28 @@ def _scoped_second_capture_recording(recording: dict[str, Any]) -> dict[str, Any
     """Declare two scopes while keeping all three original N4 proposals available."""
     scoped = copy.deepcopy(recording)
     _declare_controlled_draft(recording, scoped, overrides={})
+    (
+        draft_response_index,
+        _,
+        formalizer_response_indices,
+        critic_response_index,
+    ) = _select_synthetic_provider_stage_indices(
+        recording, scoped, expected_formalizer_kind="procurement_shock_intensity"
+    )
+    response_rows = scoped["responses"]
+    # The retained recording gives the review and the producer a fixed parent
+    # before the derived recording is hashed.
+    problem_frame_ref = _current_compiler_problem(recording).design_problem_id
+    _, draft = _recording_response_payload(
+        response_rows, draft_response_index, expected_role="draft"
+    )
+    draft["problem_frame_ref"] = problem_frame_ref
+    draft_response_hash = _replace_recording_response_payload(
+        scoped, response_index=draft_response_index, payload=draft
+    )
+    scoped["response"] = copy.deepcopy(response_rows[draft_response_index])
     response_hashes = []
-    response_rows = scoped.get("responses")
-    for response_index in _controlled_formalizer_action_indices(
-        response_rows, expected_kind="procurement_shock_intensity"
-    ):
+    for response_index in formalizer_response_indices:
         _response, payload = _recording_response_payload(
             response_rows, response_index, expected_role="formalizer"
         )
@@ -1121,13 +1138,37 @@ def _scoped_second_capture_recording(recording: dict[str, Any]) -> dict[str, Any
                 scoped, response_index=response_index, payload=payload
             )
         )
+    _, reviewed_formalizer = _recording_response_payload(
+        response_rows, formalizer_response_indices[-1], expected_role="formalizer"
+    )
+    scope_warning = (
+        "Correspondence between this fixture scope and historical populations is unestablished."
+    )
+    critic_hash = _replace_recording_response_payload(
+        scoped,
+        response_index=critic_response_index,
+        payload={
+            "report_id": "synthetic-scoped-second-capture-review",
+            "ir_ref": _reviewed_formalizer_payload_ref(reviewed_formalizer),
+            "problem_frame_ref": problem_frame_ref,
+            "verdict": "NEEDS_REVISION",
+            "issues": [
+                {
+                    "issue_id": f"synthetic-component-scope-{index + 1}",
+                    "category": "alignment",
+                    "severity": "warning",
+                    "message": scope_warning,
+                    "location": f"policy_spec.interventions[{index}].target_population_type",
+                    "suggestion": "Resolve the population independently before policy use.",
+                }
+                for index, action in enumerate(reviewed_formalizer["policy_spec"]["interventions"])
+                if action["kind"] in {"tax_relief_rate", "procurement_shock_intensity"}
+            ],
+            "reflexion_hint": scope_warning,
+        },
+    )
     source_id = str(recording["recording_id"])
     source_hash = str(recording["recording_content_hash"])
-    draft_response_hash = next(
-        str(row["raw_response_hash"])
-        for row in scoped["responses"]
-        if isinstance(row, dict) and row.get("role") == "draft" and row.get("status") == "success"
-    )
     fixture_id = (
         "synthetic_scoped_second_capture_"
         + gy_content_hash(
@@ -1136,6 +1177,7 @@ def _scoped_second_capture_recording(recording: dict[str, Any]) -> dict[str, Any
                 "source_hash": source_hash,
                 "draft_response_hash": draft_response_hash,
                 "response_hashes": response_hashes,
+                "critic_hash": critic_hash,
             }
         ).removeprefix("sha256:")[:20]
     )
@@ -1145,6 +1187,8 @@ def _scoped_second_capture_recording(recording: dict[str, Any]) -> dict[str, Any
         recording_source="synthetic_scoped_second_capture",
         derived_from_recording_id=source_id,
         derived_from_content_hash=source_hash,
+        fixture_authority="candidate_only_not_external_evidence",
+        critic_provenance="new_synthetic_review_not_historical_critique",
     )
     scoped["recording_content_hash"] = gy_content_hash(
         {key: value for key, value in scoped.items() if key != "recording_content_hash"}
@@ -3540,7 +3584,9 @@ async def prepare_generic_n4_served_replay(
     ):
         raise AssertionError("original_second_capture_recording_was_mutated")
     recorded_problem = recorded_problem_override or _current_compiler_problem(
-        source_recording if recording_mode == "synthetic_n5_explicit_scope_capture" else recording
+        source_recording
+        if recording_mode in {"scoped_second_capture", "synthetic_n5_explicit_scope_capture"}
+        else recording
     )
     if (
         preapprove_compiler_scope_before_request

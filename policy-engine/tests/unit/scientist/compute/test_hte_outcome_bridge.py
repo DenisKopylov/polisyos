@@ -289,6 +289,7 @@ def test_portable_owner_refusal_finalizes_and_projection_is_load_bearing(
         with tenant_scope(None, tenant_id=env["tenant_a"], cell_id=env["cell_a"]):
             response = env["client"].post(
                 "/api/v1/control/runs",
+                headers={"Idempotency-Key": "portable-hte-owner-refusal"},
                 json={
                     "observational_input": {
                         "protocol": "method_input_envelope_v1",

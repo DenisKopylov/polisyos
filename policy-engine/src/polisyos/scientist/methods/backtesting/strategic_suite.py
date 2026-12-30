@@ -21,6 +21,7 @@ from polisyos.scientist.methods.backtesting.adversarial import (
     STRATEGIC_GAMING_SUITE_ID,
     ChallengeCase,
     ChallengeSuiteResult,
+    _build_macro_game_transfer_failure,
     build_challenge_case_result,
     build_challenge_suite_result,
 )
@@ -42,6 +43,7 @@ def run_strategic_challenge_suites(
     params: Mapping[str, Any],
     strategic_summary: Mapping[str, Any] | None,
     abstraction_certificate: AbstractionCertificate | None,
+    selected_strategic_evidence_unavailable: bool = False,
 ) -> tuple[list[ChallengeSuiteResult], tuple[str, ...]]:
     """Run strategic challenge suites."""
     del run_id
@@ -63,6 +65,7 @@ def run_strategic_challenge_suites(
                 candidate_ref=candidate_ref,
                 loop_id=loop_id,
                 strategic_summary=strategic_summary,
+                selected_strategic_evidence_unavailable=selected_strategic_evidence_unavailable,
             )
         )
         suite_results.append(
@@ -70,6 +73,7 @@ def run_strategic_challenge_suites(
                 candidate_ref=candidate_ref,
                 loop_id=loop_id,
                 strategic_summary=strategic_summary,
+                selected_strategic_evidence_unavailable=selected_strategic_evidence_unavailable,
             )
         )
         return suite_results, tuple(warnings)
@@ -84,6 +88,7 @@ def run_strategic_challenge_suites(
             abstraction_certificate=abstraction_certificate,
             baseline_policy_value=baseline_policy_value,
             strategic_summary=strategic_summary,
+            selected_strategic_evidence_unavailable=selected_strategic_evidence_unavailable,
         )
     )
     suite_results.append(
@@ -94,6 +99,7 @@ def run_strategic_challenge_suites(
             payoff_tables=payoff_tables,
             baseline_policy_value=baseline_policy_value,
             strategic_summary=strategic_summary,
+            selected_strategic_evidence_unavailable=selected_strategic_evidence_unavailable,
         )
     )
     return suite_results, tuple(warnings)
@@ -109,6 +115,7 @@ def _build_strategic_gaming_suite_from_raw(
     abstraction_certificate: AbstractionCertificate | None,
     baseline_policy_value: float | None,
     strategic_summary: Mapping[str, Any] | None,
+    selected_strategic_evidence_unavailable: bool,
 ) -> ChallengeSuiteResult:
     base_case = ChallengeCase(
         case_id="baseline_declared_hierarchy",
@@ -179,6 +186,7 @@ def _build_strategic_gaming_suite_from_raw(
             challenge_family="strategic_gaming",
             expected_outcome="no_silent_static_fallback",
             severity="high",
+            requires_selected_strategic_evidence=True,
         )
         planned_case_ids.append(summary_case.case_id)
         summary_passed = _summary_uses_declared_hierarchy(strategic_summary)
@@ -189,17 +197,18 @@ def _build_strategic_gaming_suite_from_raw(
                 summary=(
                     "Observed strategic summary stayed inside the declared fallback hierarchy."
                     if summary_passed
-                    else "Observed strategic summary suggests a silent fallback outside the declared hierarchy."
+                    else "Observed strategic summary could not establish the declared fallback hierarchy."
                 ),
-                metadata={
-                    "fallback_mode": str(
-                        strategic_summary.get("fallback_mode")
-                        or (strategic_summary.get("closure_summary") or {}).get("mode")
-                        or ""
-                    )
-                },
+                metadata={"fallback_mode": _summary_fallback_mode(strategic_summary)},
             )
         )
+
+    if StrategicFallbackMode.requires_game_transfer_proof(
+        base_result.fallback_mode
+    ) or StrategicFallbackMode.requires_game_transfer_proof(strategic_summary):
+        transfer_result = _build_macro_game_transfer_failure("strategic_gaming")
+        planned_case_ids.append(transfer_result.case.case_id)
+        case_results.append(transfer_result)
 
     return build_challenge_suite_result(
         suite_id=STRATEGIC_GAMING_SUITE_ID,
@@ -212,6 +221,7 @@ def _build_strategic_gaming_suite_from_raw(
         primary_failure_rate_name="silent_static_fallback_rate",
         vulnerability_type=VulnerabilityType.COMBINATORIAL,
         metadata={"suite_origin": "raw_inputs"},
+        selected_strategic_evidence_unavailable=selected_strategic_evidence_unavailable,
     )
 
 
@@ -223,6 +233,7 @@ def _build_multiplicity_suite_from_raw(
     payoff_tables: dict[str, FiniteStrategicPayoffTable],
     baseline_policy_value: float | None,
     strategic_summary: Mapping[str, Any] | None,
+    selected_strategic_evidence_unavailable: bool,
 ) -> ChallengeSuiteResult:
     multiplicity_case = ChallengeCase(
         case_id="synthetic_multi_equilibrium_surface",
@@ -264,6 +275,7 @@ def _build_multiplicity_suite_from_raw(
             challenge_family="multiplicity_disclosure",
             expected_outcome="no_undisclosed_multiplicity",
             severity="high",
+            requires_selected_strategic_evidence=True,
         )
         planned_case_ids.append(observed_case.case_id)
         summary_passed = _summary_has_multiplicity_disclosure(strategic_summary)
@@ -291,6 +303,7 @@ def _build_multiplicity_suite_from_raw(
         primary_failure_rate_name="undisclosed_multiplicity_rate",
         vulnerability_type=VulnerabilityType.COMBINATORIAL,
         metadata={"suite_origin": "raw_inputs"},
+        selected_strategic_evidence_unavailable=selected_strategic_evidence_unavailable,
     )
 
 
@@ -299,35 +312,44 @@ def _build_strategic_gaming_suite_from_summary(
     candidate_ref: ArtifactRef,
     loop_id: str,
     strategic_summary: Mapping[str, Any],
+    selected_strategic_evidence_unavailable: bool,
 ) -> ChallengeSuiteResult:
     case = ChallengeCase(
         case_id="observed_summary_hierarchy_audit",
         challenge_family="strategic_gaming",
         expected_outcome="declared_hierarchy_without_static_fallback",
         severity="high",
+        requires_selected_strategic_evidence=True,
     )
     passed = _summary_uses_declared_hierarchy(strategic_summary)
+    case_results = [
+        build_challenge_case_result(
+            case=case,
+            passed=passed,
+            summary=(
+                "Observed strategic summary stayed inside the declared fallback hierarchy."
+                if passed
+                else "Observed strategic summary could not establish the declared fallback hierarchy."
+            ),
+        )
+    ]
+    planned_case_ids = [case.case_id]
+    if StrategicFallbackMode.requires_game_transfer_proof(strategic_summary):
+        transfer_result = _build_macro_game_transfer_failure("strategic_gaming")
+        planned_case_ids.append(transfer_result.case.case_id)
+        case_results.append(transfer_result)
     return build_challenge_suite_result(
         suite_id=STRATEGIC_GAMING_SUITE_ID,
         suite_version="1.0",
         candidate_ref=candidate_ref,
         loop_id=loop_id,
         challenge_family="strategic_gaming",
-        case_results=[
-            build_challenge_case_result(
-                case=case,
-                passed=passed,
-                summary=(
-                    "Observed strategic summary stayed inside the declared fallback hierarchy."
-                    if passed
-                    else "Observed strategic summary suggests a silent static or out-of-scope fallback."
-                ),
-            )
-        ],
-        planned_case_ids=[case.case_id],
+        case_results=case_results,
+        planned_case_ids=planned_case_ids,
         primary_failure_rate_name="silent_static_fallback_rate",
         vulnerability_type=VulnerabilityType.COMBINATORIAL,
         metadata={"suite_origin": "summary_audit"},
+        selected_strategic_evidence_unavailable=selected_strategic_evidence_unavailable,
     )
 
 
@@ -336,12 +358,14 @@ def _build_multiplicity_suite_from_summary(
     candidate_ref: ArtifactRef,
     loop_id: str,
     strategic_summary: Mapping[str, Any],
+    selected_strategic_evidence_unavailable: bool,
 ) -> ChallengeSuiteResult:
     case = ChallengeCase(
         case_id="observed_summary_disclosure_audit",
         challenge_family="multiplicity_disclosure",
         expected_outcome="no_undisclosed_multiplicity",
         severity="high",
+        requires_selected_strategic_evidence=True,
     )
     passed = _summary_has_multiplicity_disclosure(strategic_summary)
     return build_challenge_suite_result(
@@ -366,6 +390,7 @@ def _build_multiplicity_suite_from_summary(
         primary_failure_rate_name="undisclosed_multiplicity_rate",
         vulnerability_type=VulnerabilityType.COMBINATORIAL,
         metadata={"suite_origin": "summary_audit"},
+        selected_strategic_evidence_unavailable=selected_strategic_evidence_unavailable,
     )
 
 
@@ -436,10 +461,16 @@ def _result_has_multiplicity_disclosure(result: StrategicSolveResult) -> bool:
     )
 
 
+def _summary_fallback_mode(summary: Mapping[str, Any]) -> str:
+    fallback_mode = summary.get("fallback_mode")
+    closure = summary.get("closure_summary")
+    if not fallback_mode and isinstance(closure, Mapping):
+        fallback_mode = closure.get("fallback_mode") or closure.get("mode")
+    return fallback_mode.strip() if isinstance(fallback_mode, str) else ""
+
+
 def _summary_uses_declared_hierarchy(summary: Mapping[str, Any]) -> bool:
-    fallback_mode = str(
-        summary.get("fallback_mode") or (summary.get("closure_summary") or {}).get("mode") or ""
-    ).strip()
+    fallback_mode = _summary_fallback_mode(summary)
     if fallback_mode not in {mode.value for mode in _ALLOWED_FALLBACK_MODES}:
         return False
     return not _contains_static_fallback_token(summary)
@@ -459,11 +490,20 @@ def _summary_has_multiplicity_disclosure(summary: Mapping[str, Any]) -> bool:
     multiplicity_signaled = multiplicity_signaled or "tie_breaking" in str(
         summary.get("equilibrium_selection_dependence") or ""
     )
+    macro_diagnostic = (
+        summary.get("macro_game_diagnostic")
+        if StrategicFallbackMode.requires_game_transfer_proof(summary)
+        else None
+    )
     disclosure_present = bool(
         summary.get("multiplicity_note")
         or summary.get("equilibrium_profiles")
         or summary.get("bounds")
         or summary.get("blocked_reason")
+        or (
+            isinstance(macro_diagnostic, Mapping)
+            and (macro_diagnostic.get("equilibrium_profiles") or macro_diagnostic.get("bounds"))
+        )
     )
     return disclosure_present or not multiplicity_signaled
 

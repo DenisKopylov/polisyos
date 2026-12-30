@@ -72,13 +72,11 @@ class OptimalIVResult(BaseModel):
 
 
 class ExperimentPlan(BaseModel):
-    """Minimum-cost experimental design plan.
+    """Experimental proposal with costs and an explanation of its scope.
 
-    Records the minimum-cost set of interventions needed to identify the
-    target causal query, along with graphical provenance.
-
-    Based on Bareinboim, Brito & Pearl (2012): minimum-cost identification
-    via greedy selection over Z-transport identification trials.
+    A zero-stage plan without observational identification records that
+    no supported design has been established. Costs refer to a proposed
+    design, with no claim of global optimality.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -88,11 +86,11 @@ class ExperimentPlan(BaseModel):
 
     recommended_interventions: tuple[str, ...] = ()
     """Variable names recommended for experimental intervention (do-calculus).
-    Empty when the query is already observationally identified."""
+    Empty for observational identification or an unresolved design."""
 
     cost_estimate: float | None = None
     """Total cost of the recommended intervention set (sum of individual costs).
-    None if cost information was not provided."""
+    None if costs are unavailable or the design is unresolved."""
 
     adjustment_set: frozenset[str] | None = None
     """Recommended adjustment set for the resulting identified estimand."""

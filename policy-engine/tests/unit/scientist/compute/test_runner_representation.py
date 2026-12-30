@@ -53,7 +53,7 @@ def test_backend_selected_registry_persists_fresh_readable_compatibility_audit(t
             method_fqn=BoundsEngineMethod.signature.fqn,
             method_version=None,
             input_state=BoundsEstimationInput(outcome=[0.1, 0.3, 0.8, 0.9], treatment=[0, 0, 1, 1]),
-            method_params={"use_auto_bounds": False},
+            method_params={"use_auto_bounds": False, "y_lower": 0.0, "y_upper": 1.0},
             seed=3,
             method_requirements=[requirement],
         )

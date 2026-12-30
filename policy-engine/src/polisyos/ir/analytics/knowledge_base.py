@@ -12,6 +12,7 @@ Design:
 
 from __future__ import annotations
 
+from collections import Counter
 from enum import Enum
 from typing import TYPE_CHECKING
 
@@ -42,6 +43,14 @@ class DistributionAvailability(str, Enum):
     UNAVAILABLE = "unavailable"  # no matching dataset
 
 
+_AVAILABILITY_RANK = {
+    DistributionAvailability.UNAVAILABLE: 0,
+    DistributionAvailability.PROXY_ONLY: 1,
+    DistributionAvailability.PARTIAL: 2,
+    DistributionAvailability.AVAILABLE: 3,
+}
+
+
 # ---------------------------------------------------------------------------
 # Dataset entry
 # ---------------------------------------------------------------------------
@@ -59,9 +68,9 @@ class DatasetEntry(BaseModel):
     n_obs: int | None = None  # sample size (None = unknown)
     quality_score: float = Field(default=1.0, ge=0.0, le=1.0)
 
-    # optional: which intervention sets are available in this dataset
+    # Regimes available in this dataset; () within the family denotes observation.
     available_interventions: tuple[tuple[str, ...], ...] = ()
-    # e.g. (("X",),) means P(·|do(X)) is available
+    # E.g. (("X",),) declares P(·|do(X)); an empty family supplies no experiment.
 
 
 # ---------------------------------------------------------------------------
@@ -89,53 +98,58 @@ class DataKnowledgeBase(BaseModel):
         self,
         dist_ref: DistributionRef,
     ) -> tuple[DistributionAvailability, str | None]:
-        """Find the best matching dataset entry for a DistributionRef.
+        """Resolve declared coverage for the requested domain and exact regime.
 
-        Matching rules (in priority order):
-        1. Exact match on domain + variables (superset of required vars) + interventions
-        2. Partial match on domain + some variables
-        3. UNAVAILABLE
+        An appointed dataset must resolve uniquely. Discovery for an unbound
+        factor requires a unique best match by availability and coverage-weighted
+        quality. Declared availability limits the status that columns can support.
 
-        Returns (availability, dataset_ref or None).
+        Returns:
+            The declared coverage and its dataset ref, or UNAVAILABLE and None.
         """
         req_vars = set(dist_ref.variables) | set(dist_ref.conditioning)
         req_interventions = set(dist_ref.intervention_set)
+        ref_counts = Counter(entry.dataset_ref for entry in self.datasets)
 
-        best: tuple[DistributionAvailability, str | None] = (
-            DistributionAvailability.UNAVAILABLE,
-            None,
-        )
-        best_score = -1.0
+        unavailable = (DistributionAvailability.UNAVAILABLE, None)
+        best: tuple[DistributionAvailability, str | None] = unavailable
+        best_score = (-1, -1.0)
 
         for entry in self.datasets:
-            if entry.domain is not dist_ref.domain:
+            if (
+                not entry.dataset_ref
+                or ref_counts[entry.dataset_ref] != 1
+                or (dist_ref.dataset_ref is not None and entry.dataset_ref != dist_ref.dataset_ref)
+                or entry.domain is not dist_ref.domain
+                or entry.availability is DistributionAvailability.UNAVAILABLE
+            ):
                 continue
+            regimes = entry.available_interventions or ((),)
+            if not any(req_interventions == set(regime) for regime in regimes):
+                continue
+
             entry_vars = set(entry.variables)
-            # Check intervention availability
-            if req_interventions:
-                has_intervention = any(
-                    req_interventions <= set(iv) for iv in entry.available_interventions
-                )
-                if not has_intervention:
-                    continue
-            # Coverage score
+            if len(entry_vars) != len(entry.variables):
+                continue
             covered = len(req_vars & entry_vars)
-            total = len(req_vars)
             if covered == 0:
                 continue
-            coverage = covered / total if total > 0 else 1.0
-            score = coverage * entry.quality_score
+            coverage = covered / len(req_vars)
 
             if coverage >= 1.0:
-                avail = DistributionAvailability.AVAILABLE
+                column_coverage = DistributionAvailability.AVAILABLE
             elif coverage >= 0.5:
-                avail = DistributionAvailability.PARTIAL
+                column_coverage = DistributionAvailability.PARTIAL
             else:
-                avail = DistributionAvailability.PROXY_ONLY
+                column_coverage = DistributionAvailability.PROXY_ONLY
 
+            avail = min(column_coverage, entry.availability, key=_AVAILABILITY_RANK.__getitem__)
+            score = (_AVAILABILITY_RANK[avail], coverage * entry.quality_score)
             if score > best_score:
                 best_score = score
                 best = (avail, entry.dataset_ref)
+            elif score == best_score:
+                best = unavailable
 
         return best
 

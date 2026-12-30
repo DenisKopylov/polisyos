@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -53,6 +54,10 @@ import {
   operationalRequestControl,
   type OperationalRequestControl,
 } from "@/shared/lib/domain/nonAuthorityNumeric";
+import {
+  isBoundedNumericValue,
+  useBoundedNumericDraft,
+} from "@/shared/lib/hooks/useBoundedNumericDraft";
 import {
   formatBytes,
   formatDate,
@@ -113,6 +118,15 @@ const CATALOG_RUN_PROFILE_LABEL_KEYS = {
 
 const NO_DISCOVERY_COST_BUDGET_USD: OperationalRequestControl =
   operationalRequestControl(0);
+const QUALITY_MIN_BOUNDS = { min: 0, max: 1 } as const;
+const MAX_SOURCES_BOUNDS = { min: 1, max: 50, integer: true } as const;
+const MAX_CALLS_PER_SOURCE_BOUNDS = {
+  min: 1,
+  max: 500,
+  integer: true,
+} as const;
+const MAX_CANDIDATES_BOUNDS = { min: 1, max: 500, integer: true } as const;
+const TIME_BUDGET_BOUNDS = { min: 100, max: 120_000, integer: true } as const;
 
 type DataIntelligencePanelProps = {
   mode?: "workspace" | "context";
@@ -126,6 +140,14 @@ type DataIntelligencePanelProps = {
   degradedMessages?: string[];
   onResetContext?: () => void;
 };
+
+function promotionReasonDraftKey(
+  mode: "workspace" | "context",
+  runId: string | null,
+  promotionId: string,
+): string {
+  return JSON.stringify([mode, runId, promotionId]);
+}
 
 function promotionCreatedAtUtc(createdAt: string | null): string | null {
   const sourceTimestamp =
@@ -143,9 +165,10 @@ function promotionCreatedAtUtc(createdAt: string | null): string | null {
 function toFetchPlan(plan: RunEvidencePlan): FetchPlan | null {
   const sourceLane = plan.sourceLane;
   if (
-    sourceLane !== "fastlane" &&
-    sourceLane !== "explorelane" &&
-    sourceLane !== "catalog"
+    !isBoundedNumericValue(plan.qualityMin, QUALITY_MIN_BOUNDS) ||
+    (sourceLane !== "fastlane" &&
+      sourceLane !== "explorelane" &&
+      sourceLane !== "catalog")
   ) {
     return null;
   }
@@ -217,7 +240,7 @@ export default function DataIntelligencePanel({
   degradedMessages = [],
   onResetContext,
 }: DataIntelligencePanelProps) {
-  const { t, label } = useI18n();
+  const { t, label, locale } = useI18n();
   const networkStatus = useMaybeNetworkStatus();
   const promotionDecisionOffline =
     networkStatus?.online === false || !readNetworkStatusSnapshot().online;
@@ -248,23 +271,45 @@ export default function DataIntelligencePanel({
   const [timeStart, setTimeStart] = useState("");
   const [timeEnd, setTimeEnd] = useState("");
   const [granularity, setGranularity] = useState("annual");
-  const [qualityMin, setQualityMin] = useState(0.6);
+  const qualityMinField = useBoundedNumericDraft(
+    0.6,
+    QUALITY_MIN_BOUNDS,
+    locale,
+  );
   const [modeSelection, setModeSelection] = useState<RetrievalMode>("hybrid");
   const [allowExploreFallback, setAllowExploreFallback] = useState(true);
   const [catalogRunProfile, setCatalogRunProfile] = useState<
     CatalogRunProfile | ""
   >("");
 
-  const [maxSourcesPerQuery, setMaxSourcesPerQuery] = useState(5);
-  const [maxDiscoveryCallsPerSource, setMaxDiscoveryCallsPerSource] =
-    useState(25);
-  const [maxCandidatesTotal, setMaxCandidatesTotal] = useState(50);
-  const [timeBudgetMs, setTimeBudgetMs] = useState(5000);
+  const maxSourcesPerQueryField = useBoundedNumericDraft(
+    5,
+    MAX_SOURCES_BOUNDS,
+    locale,
+  );
+  const maxDiscoveryCallsPerSourceField = useBoundedNumericDraft(
+    25,
+    MAX_CALLS_PER_SOURCE_BOUNDS,
+    locale,
+  );
+  const maxCandidatesTotalField = useBoundedNumericDraft(
+    50,
+    MAX_CANDIDATES_BOUNDS,
+    locale,
+  );
+  const timeBudgetMsField = useBoundedNumericDraft(
+    5000,
+    TIME_BUDGET_BOUNDS,
+    locale,
+  );
 
   const [previewState, setPreviewState] = useState<PreviewRequestState | null>(
     null,
   );
-  const [promotionReason, setPromotionReason] = useState("");
+  const [promotionReasonDrafts, setPromotionReasonDrafts] = useState<
+    Record<string, string>
+  >({});
+  const promotionReasonInputPrefix = useId();
   const allowExploreFallbackLabel = t(
     "panels.dataIntelligence.allowExploreFallback",
   );
@@ -308,7 +353,10 @@ export default function DataIntelligencePanel({
 
   const requestPlanPreview = useCallback(
     (plan: FetchPlan, placement: PreviewPlacement) => {
-      if (!canReviewEvidence) {
+      if (
+        !canReviewEvidence ||
+        !isBoundedNumericValue(plan.quality_min, QUALITY_MIN_BOUNDS)
+      ) {
         return;
       }
 
@@ -348,8 +396,8 @@ export default function DataIntelligencePanel({
     setTimeStart(selectedNeed.timeStart ?? "");
     setTimeEnd(selectedNeed.timeEnd ?? "");
     setGranularity(selectedNeed.granularity);
-    setQualityMin(selectedNeed.qualityMin);
-  }, [selectedNeed]);
+    qualityMinField.reset(selectedNeed.qualityMin);
+  }, [qualityMinField.reset, selectedNeed]);
 
   useEffect(() => {
     if (!selectedPlan) {
@@ -359,11 +407,11 @@ export default function DataIntelligencePanel({
     setGranularity(selectedPlan.granularity ?? "annual");
     setTimeStart(selectedPlan.dateStart ?? "");
     setTimeEnd(selectedPlan.dateEnd ?? "");
-    setQualityMin(selectedPlan.qualityMin);
+    qualityMinField.reset(selectedPlan.qualityMin);
     setModeSelection(
       selectedPlan.sourceLane === "explorelane" ? "explorelane" : "fastlane",
     );
-  }, [selectedPlan]);
+  }, [qualityMinField.reset, selectedPlan]);
 
   useEffect(() => {
     if (!contextPreview || !canReviewEvidence) {
@@ -377,7 +425,7 @@ export default function DataIntelligencePanel({
     requestPlanPreview(contextPreview.fetchPlan, contextPreview.placement);
   }, [canReviewEvidence, contextPreview, requestPlanPreview]);
 
-  const canRun = metric.trim().length > 0;
+  const canRun = metric.trim().length > 0 && qualityMinField.valid;
   const currentNeed = useMemo<DataNeed | null>(() => {
     if (!canRun) {
       return null;
@@ -388,7 +436,7 @@ export default function DataIntelligencePanel({
       time_start: timeStart.trim() || null,
       time_end: timeEnd.trim() || null,
       granularity: granularity.trim() || "annual",
-      quality_min: qualityMin,
+      quality_min: qualityMinField.acceptedValue,
       purpose: mode === "context" ? "run_context" : "data_intelligence_ui",
     };
   }, [
@@ -397,10 +445,17 @@ export default function DataIntelligencePanel({
     granularity,
     metric,
     mode,
-    qualityMin,
+    qualityMinField.acceptedValue,
     timeEnd,
     timeStart,
   ]);
+
+  const canDiscover =
+    currentNeed !== null &&
+    maxSourcesPerQueryField.valid &&
+    maxDiscoveryCallsPerSourceField.valid &&
+    maxCandidatesTotalField.valid &&
+    timeBudgetMsField.valid;
 
   const resolveRequest = useMemo<DataResolveRequest | null>(
     () =>
@@ -580,15 +635,16 @@ export default function DataIntelligencePanel({
   }
 
   function handleDiscover() {
-    if (!currentNeed || !canReviewEvidence) {
+    if (!currentNeed || !canDiscover || !canReviewEvidence) {
       return;
     }
     discoverMutation.mutate({
       data_needs: [currentNeed],
-      max_sources_per_query: maxSourcesPerQuery,
-      max_discovery_calls_per_source: maxDiscoveryCallsPerSource,
-      max_candidates_total: maxCandidatesTotal,
-      time_budget_ms: timeBudgetMs,
+      max_sources_per_query: maxSourcesPerQueryField.acceptedValue,
+      max_discovery_calls_per_source:
+        maxDiscoveryCallsPerSourceField.acceptedValue,
+      max_candidates_total: maxCandidatesTotalField.acceptedValue,
+      time_budget_ms: timeBudgetMsField.acceptedValue,
       cost_budget_usd: NO_DISCOVERY_COST_BUDGET_USD,
     });
   }
@@ -676,16 +732,27 @@ export default function DataIntelligencePanel({
       return;
     }
 
+    const submittedReason =
+      promotionReasonDrafts[
+        promotionReasonDraftKey(mode, runId, candidate.promotionId)
+      ]?.trim() || undefined;
+    const confirmationDescription = t(
+      "panels.dataIntelligence.confirmDecisionDescription",
+      {
+        connector: candidate.connectorId,
+        dataset: candidate.datasetId,
+        metric: candidate.metricId,
+      },
+    );
+
     const confirmed = await confirm({
       title:
         decision === "approve"
           ? t("panels.dataIntelligence.confirmApproveTitle")
           : t("panels.dataIntelligence.confirmRejectTitle"),
-      description: t("panels.dataIntelligence.confirmDecisionDescription", {
-        connector: candidate.connectorId,
-        dataset: candidate.datasetId,
-        metric: candidate.metricId,
-      }),
+      description: submittedReason
+        ? `${confirmationDescription} ${t("panels.dataIntelligence.decisionReason")}: ${submittedReason}`
+        : confirmationDescription,
       confirmLabel:
         decision === "approve"
           ? t("panels.dataIntelligence.approve")
@@ -707,7 +774,7 @@ export default function DataIntelligencePanel({
 
     mutation({
       promotionId: candidate.promotionId,
-      reason: promotionReason.trim() || undefined,
+      reason: submittedReason,
       ...(runId ? { runId } : {}),
     });
   }
@@ -1009,12 +1076,13 @@ export default function DataIntelligencePanel({
             </Label>
             <Input
               id="evidence-quality-min-input"
-              type="number"
-              min={0}
-              max={1}
-              step={0.05}
-              value={qualityMin}
-              onChange={(event) => setQualityMin(Number(event.target.value))}
+              type="text"
+              inputMode="decimal"
+              value={qualityMinField.draft}
+              onChange={(event) =>
+                qualityMinField.onDraftChange(event.currentTarget.value)
+              }
+              aria-invalid={!qualityMinField.valid}
               aria-label={t("panels.dataIntelligence.qualityMin")}
             />
           </div>
@@ -1121,7 +1189,7 @@ export default function DataIntelligencePanel({
           <Button
             type="button"
             disabled={
-              !canRun || discoverMutation.isPending || !canReviewEvidence
+              !canDiscover || discoverMutation.isPending || !canReviewEvidence
             }
             title={!canReviewEvidence ? t("common.accessDenied") : undefined}
             onClick={handleDiscover}
@@ -1232,13 +1300,15 @@ export default function DataIntelligencePanel({
               </Label>
               <Input
                 id="evidence-max-sources-input"
-                type="number"
-                min={1}
-                max={50}
-                value={maxSourcesPerQuery}
+                type="text"
+                inputMode="numeric"
+                value={maxSourcesPerQueryField.draft}
                 onChange={(event) =>
-                  setMaxSourcesPerQuery(Number(event.target.value))
+                  maxSourcesPerQueryField.onDraftChange(
+                    event.currentTarget.value,
+                  )
                 }
+                aria-invalid={!maxSourcesPerQueryField.valid}
                 aria-label={t("panels.dataIntelligence.maxSourcesPerQuery")}
               />
             </div>
@@ -1251,13 +1321,15 @@ export default function DataIntelligencePanel({
               </Label>
               <Input
                 id="evidence-max-calls-input"
-                type="number"
-                min={1}
-                max={500}
-                value={maxDiscoveryCallsPerSource}
+                type="text"
+                inputMode="numeric"
+                value={maxDiscoveryCallsPerSourceField.draft}
                 onChange={(event) =>
-                  setMaxDiscoveryCallsPerSource(Number(event.target.value))
+                  maxDiscoveryCallsPerSourceField.onDraftChange(
+                    event.currentTarget.value,
+                  )
                 }
+                aria-invalid={!maxDiscoveryCallsPerSourceField.valid}
                 aria-label={t("panels.dataIntelligence.maxCallsPerSource")}
               />
             </div>
@@ -1270,13 +1342,15 @@ export default function DataIntelligencePanel({
               </Label>
               <Input
                 id="evidence-max-candidates-input"
-                type="number"
-                min={1}
-                max={500}
-                value={maxCandidatesTotal}
+                type="text"
+                inputMode="numeric"
+                value={maxCandidatesTotalField.draft}
                 onChange={(event) =>
-                  setMaxCandidatesTotal(Number(event.target.value))
+                  maxCandidatesTotalField.onDraftChange(
+                    event.currentTarget.value,
+                  )
                 }
+                aria-invalid={!maxCandidatesTotalField.valid}
                 aria-label={t("panels.dataIntelligence.maxCandidatesTotal")}
               />
             </div>
@@ -1289,13 +1363,13 @@ export default function DataIntelligencePanel({
               </Label>
               <Input
                 id="evidence-time-budget-input"
-                type="number"
-                min={100}
-                max={120000}
-                value={timeBudgetMs}
+                type="text"
+                inputMode="numeric"
+                value={timeBudgetMsField.draft}
                 onChange={(event) =>
-                  setTimeBudgetMs(Number(event.target.value))
+                  timeBudgetMsField.onDraftChange(event.currentTarget.value)
                 }
+                aria-invalid={!timeBudgetMsField.valid}
                 aria-label={t("panels.dataIntelligence.timeBudgetMs")}
               />
             </div>
@@ -1385,7 +1459,14 @@ export default function DataIntelligencePanel({
                   <Button
                     type="button"
                     onClick={() => handlePreview(plan, { kind: "resolved" })}
-                    disabled={!canReviewEvidence || previewPending}
+                    disabled={
+                      !canReviewEvidence ||
+                      previewPending ||
+                      !isBoundedNumericValue(
+                        plan.quality_min,
+                        QUALITY_MIN_BOUNDS,
+                      )
+                    }
                     size="sm"
                     variant="ghost"
                   >
@@ -1515,25 +1596,6 @@ export default function DataIntelligencePanel({
           {promotionCandidatesQuery.error && mode !== "context" ? (
             <ApiErrorAlert error={promotionCandidatesQuery.error} />
           ) : null}
-          <div className="mb-3">
-            <Label
-              htmlFor="evidence-decision-reason-input"
-              className="text-muted mb-1 block text-xs"
-            >
-              {t("panels.dataIntelligence.decisionReason")}
-            </Label>
-            <Input
-              id="evidence-decision-reason-input"
-              type="text"
-              value={promotionReason}
-              onChange={(event) => setPromotionReason(event.target.value)}
-              disabled={!canReviewEvidence}
-              aria-label={t("panels.dataIntelligence.decisionReason")}
-              placeholder={t(
-                "panels.dataIntelligence.decisionReasonPlaceholder",
-              )}
-            />
-          </div>
           {promotionQueue.length === 0 ? (
             <p className="text-muted text-sm">
               {t("panels.dataIntelligence.noPromotionCandidates")}
@@ -1544,6 +1606,7 @@ export default function DataIntelligencePanel({
             (candidate) => (
               <div
                 key={candidate.promotionId}
+                data-testid={`promotion-row-${candidate.promotionId}`}
                 className={[
                   "bg-surface/50 border-line rounded-lg border p-2",
                   candidate.promotionId ===
@@ -1563,6 +1626,43 @@ export default function DataIntelligencePanel({
                     createdAt: formatDate(candidate.createdAt),
                   })}
                 </p>
+                <div className="mt-2">
+                  <Label
+                    htmlFor={`${promotionReasonInputPrefix}-reason-${encodeURIComponent(candidate.promotionId)}`}
+                    className="text-muted mb-1 block text-xs"
+                  >
+                    {t("panels.dataIntelligence.decisionReason")}
+                  </Label>
+                  <Input
+                    id={`${promotionReasonInputPrefix}-reason-${encodeURIComponent(candidate.promotionId)}`}
+                    type="text"
+                    value={
+                      promotionReasonDrafts[
+                        promotionReasonDraftKey(
+                          mode,
+                          runId,
+                          candidate.promotionId,
+                        )
+                      ] ?? ""
+                    }
+                    onChange={(event) => {
+                      const reasonDraft = event.currentTarget.value;
+                      const key = promotionReasonDraftKey(
+                        mode,
+                        runId,
+                        candidate.promotionId,
+                      );
+                      setPromotionReasonDrafts((current) => ({
+                        ...current,
+                        [key]: reasonDraft,
+                      }));
+                    }}
+                    disabled={!canReviewEvidence}
+                    placeholder={t(
+                      "panels.dataIntelligence.decisionReasonPlaceholder",
+                    )}
+                  />
+                </div>
                 <div className="mt-2 flex gap-2">
                   <Button
                     type="button"

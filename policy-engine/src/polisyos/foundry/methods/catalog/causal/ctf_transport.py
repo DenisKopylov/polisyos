@@ -8,9 +8,9 @@ transportability. The implementation deliberately reuses the existing:
 - ``rewrite_estimand_with_selection`` for σ-calculus under selection
 - ``SelectionDiagram`` / ``SourceDomain`` / ``NegativeCertificate`` contracts
 
-The main entrypoint is ``ctf_transportability()`` which returns either an
-``IdentificationResult`` (exact symbolic transport formula found) or a
-``NegativeCertificate`` with partial bounds when the transport path stalls.
+The main entrypoint is ``ctf_transportability()``. Its identification result may
+carry a symbolic formula or a limitation on the available derivation. The
+negative certificate path can supply partial bounds.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import dataclasses
 from collections.abc import Iterable
 from typing import Any
 
-from polisyos.foundry.methods.catalog.causal.admg_ops import augment_with_s_nodes
+from polisyos.foundry.methods.catalog.causal.admg_ops import augment_with_s_nodes, descendants
 from polisyos.foundry.methods.catalog.causal.ctf_calculus import (
     ast_contains_counterfactual,
     rewrite_ctf_estimand,
@@ -32,15 +32,16 @@ from polisyos.foundry.methods.catalog.causal.id_engine import (
     SourceDomain,
     _counterfactual_ast,
     _normalize_counterfactual_query,
+    counterfactual,
     id_star_algorithm,
     idc_star_algorithm,
     mz_id_algorithm,
     tr_algorithm,
-    z_id_algorithm,
 )
 from polisyos.foundry.methods.catalog.causal.sigma_calculus import (
     rewrite_estimand_with_selection,
 )
+from polisyos.ir import CausalGraphModel
 from polisyos.ir.analytics.context import ContextProfile
 from polisyos.ir.analytics.estimand import (
     CounterfactualNode,
@@ -170,26 +171,23 @@ def _pick_matching_source_domain(
     ref: DistributionRef,
     source_domains: list[SourceDomain],
 ) -> SourceDomain | None:
-    if not source_domains:
-        return None
-
-    intervention_set = frozenset(ref.intervention_set)
-    if intervention_set:
-        exact = [domain for domain in source_domains if intervention_set <= domain.z_interventions]
-        if exact:
-            return exact[0]
-        partial = [domain for domain in source_domains if intervention_set & domain.z_interventions]
-        if partial:
-            partial.sort(
-                key=lambda domain: len(intervention_set & domain.z_interventions), reverse=True
-            )
-            return partial[0]
+    regime = frozenset(ref.intervention_set)
+    candidates = [domain for domain in source_domains if domain.z_interventions == regime]
+    if regime:
+        trials = {
+            domain.dataset_ref: domain
+            for domain in candidates
+            if domain.dataset_ref and not domain.s_nodes
+        }
+        if ref.dataset_ref is not None:
+            return trials.get(ref.dataset_ref)
+        return next(iter(trials.values())) if len(trials) == 1 else None
 
     leaf_scope = frozenset(ref.variables) | frozenset(ref.conditioning)
-    structural = [domain for domain in source_domains if leaf_scope & domain.s_nodes]
-    if structural:
-        return structural[0]
-    return source_domains[0]
+    return next(
+        (domain for domain in candidates if leaf_scope & domain.s_nodes),
+        candidates[0] if candidates else None,
+    )
 
 
 def _rewrite_transport_node(
@@ -200,13 +198,16 @@ def _rewrite_transport_node(
     dataset_ref: str | None,
 ) -> Any:
     if isinstance(node, DistributionRef):
-        if (
-            node.conditioning_values
-            and not node.intervention_set
-            and (selection_vars or node.domain is DistributionDomain.TARGET)
+        leaf_scope = frozenset(node.variables) | frozenset(node.conditioning)
+        if not node.intervention_set and (
+            node.domain is DistributionDomain.TARGET
+            or (
+                selection_vars
+                and (not source_domains or node.conditioning_values or leaf_scope & selection_vars)
+            )
         ):
-            # The conditioning event needs its own joint support in the target
-            # population. Source selectors cannot establish that support.
+            # A target observation requires target evidence and, for a point
+            # condition, joint support at the retained assignment.
             source_refs = {source.dataset_ref for source in source_domains}
             source_refs.add(dataset_ref)
             target_ref = (
@@ -218,21 +219,13 @@ def _rewrite_transport_node(
                 update={"domain": DistributionDomain.TARGET, "dataset_ref": target_ref}
             )
 
-        leaf_scope = frozenset(node.variables) | frozenset(node.conditioning)
         matched_domain = _pick_matching_source_domain(node, source_domains)
         if node.intervention_set:
-            domain_kind = (
-                DistributionDomain.EXPERIMENTAL
-                if matched_domain is not None and matched_domain.z_interventions
-                else DistributionDomain.EXPERIMENTAL
-            )
-        elif selection_vars and leaf_scope & selection_vars:
-            domain_kind = DistributionDomain.TARGET
-        elif source_domains:
-            domain_kind = DistributionDomain.SOURCE
+            domain_kind = DistributionDomain.EXPERIMENTAL
+            resolved_dataset_ref = node.dataset_ref
         else:
-            domain_kind = DistributionDomain.TARGET if selection_vars else node.domain
-        resolved_dataset_ref = node.dataset_ref or dataset_ref
+            domain_kind = DistributionDomain.SOURCE if source_domains else node.domain
+            resolved_dataset_ref = node.dataset_ref or dataset_ref
         if matched_domain is not None and matched_domain.dataset_ref:
             resolved_dataset_ref = matched_domain.dataset_ref
         return node.model_copy(
@@ -335,13 +328,14 @@ def _rewrite_transport_node(
 def _annotate_transport_ast(
     ast: EstimandAST,
     *,
+    graph: CausalGraphModel,
     selection_vars: frozenset[str],
     source_domains: list[SourceDomain],
     dataset_ref: str | None,
 ) -> EstimandAST:
     rewritten_root = _rewrite_transport_node(
         ast.root,
-        selection_vars=selection_vars,
+        selection_vars=descendants(graph, selection_vars),
         source_domains=source_domains,
         dataset_ref=dataset_ref,
     )
@@ -370,7 +364,17 @@ def _delegate_layer2_transport(
     has_multi_domain = len(source_domains) > 1
     has_experiments = any(domain.z_interventions for domain in source_domains)
 
-    if has_multi_domain or (has_selection and has_experiments):
+    if has_multi_domain or has_experiments:
+        if has_experiments and selection_diagram.s_nodes:
+            selection_targets = frozenset(
+                node.target_variable for node in selection_diagram.s_nodes
+            )
+            source_domains = [
+                dataclasses.replace(domain, s_nodes=domain.s_nodes | selection_targets)
+                if domain.z_interventions
+                else domain
+                for domain in source_domains
+            ]
         return mz_id_algorithm(
             treatment=treatment,
             outcome=outcome,
@@ -383,15 +387,6 @@ def _delegate_layer2_transport(
             treatment=treatment,
             outcome=outcome,
             selection_diagram=selection_diagram,
-            dataset_ref=dataset_ref,
-        )
-    if has_experiments:
-        z_interventions = frozenset().union(*(domain.z_interventions for domain in source_domains))
-        return z_id_algorithm(
-            treatment=treatment,
-            outcome=outcome,
-            z_interventions=z_interventions,
-            graph=selection_diagram.base_graph,
             dataset_ref=dataset_ref,
         )
     return None
@@ -471,6 +466,64 @@ def _ctf_transport_failure_certificate(
     )
 
 
+def _ctf_experimental_laws_bound(
+    ast: EstimandAST, source_domains: list[SourceDomain], dataset_ref: str | None
+) -> bool:
+    """Check that the reduced formula can consume the offered source regimes."""
+    laws = {
+        (source.dataset_ref, source.z_interventions)
+        for source in source_domains
+        if source.dataset_ref and (not source.z_interventions or not source.s_nodes)
+    }
+    experimental_refs = {source.dataset_ref for source in source_domains if source.z_interventions}
+    if dataset_ref and dataset_ref not in experimental_refs:
+        laws.add((dataset_ref, frozenset()))
+    leaves = ast.collect_distribution_refs()
+    return bool(leaves) and all(
+        (leaf.dataset_ref, frozenset(leaf.intervention_set)) in laws
+        and bool(leaf.intervention_set) == (leaf.domain is DistributionDomain.EXPERIMENTAL)
+        for leaf in leaves
+    )
+
+
+def _ctf_experimental_limitation(
+    *, query_str: str, reason: str, trace: list[str], proof_steps: list[ProofStep]
+) -> IdentificationResult:
+    """Report an unresolved experimental reduction at the Layer-3 boundary."""
+    return IdentificationResult(
+        status=IdentificationStatus.ORACLE_NEEDED,
+        estimand_ast=None,
+        hedge_certificate=None,
+        trace=[*trace, f"ctf_transportability: ORACLE_NEEDED: {reason}"],
+        required_distributions=[],
+        algorithm_version="ctf_transport_v1",
+        proof_steps=proof_steps,
+        query_str=query_str,
+        metadata={"limitation_reason": reason},
+    )
+
+
+def _retain_joint_coupling_limitation(
+    result: IdentificationResult,
+    *,
+    trace: list[str],
+    proof_steps: list[ProofStep],
+) -> IdentificationResult | None:
+    """Preserve the ID* limit when transport has only single-world laws to offer."""
+    if (
+        result.status is IdentificationStatus.ORACLE_NEEDED
+        and result.metadata.get("limitation")
+        == counterfactual._JOINT_COUNTERFACTUAL_COUPLING_UNVERIFIED
+    ):
+        return dataclasses.replace(
+            result,
+            trace=[*trace, *result.trace],
+            proof_steps=[*proof_steps, *result.proof_steps],
+            algorithm_version="ctf_transport_v1",
+        )
+    return None
+
+
 def ctf_transportability(
     ctf_query: CtfQuery,
     selection_diagram: SelectionDiagram,
@@ -480,6 +533,7 @@ def ctf_transportability(
 ) -> IdentificationResult | NegativeCertificate:
     """Identify a Layer-3 counterfactual query under transport/fusion."""
     normalized_domains = _normalize_source_domains(source_domains, dataset_ref=dataset_ref)
+    has_experimental_sources = any(domain.z_interventions for domain in normalized_domains)
     selection_vars = _effective_selection_vars(selection_diagram, normalized_domains)
     graph = selection_diagram.base_graph
     trace = [
@@ -517,6 +571,12 @@ def ctf_transportability(
         if ctf_query.evidence
         else id_star_algorithm(ctf_query, graph)
     )
+    coupling_limitation = _retain_joint_coupling_limitation(
+        seed_result, trace=trace, proof_steps=proof_steps
+    )
+    if coupling_limitation is not None:
+        return coupling_limitation
+
     seed_ast = seed_result.estimand_ast
     if seed_ast is None:
         normalized_query = _normalize_counterfactual_query(ctf_query)
@@ -541,6 +601,7 @@ def ctf_transportability(
     )
     rewritten_ast = _annotate_transport_ast(
         sigma_ast,
+        graph=graph,
         selection_vars=selection_vars,
         source_domains=normalized_domains,
         dataset_ref=dataset_ref,
@@ -562,39 +623,75 @@ def ctf_transportability(
             delegated_ast = delegated.estimand_ast
             if delegated.status is not IdentificationStatus.IDENTIFIED or delegated_ast is None:
                 trace.append("ctf_transportability: Layer-2 delegate failed after ctf reduction")
+                if (
+                    has_experimental_sources
+                    and delegated.status is IdentificationStatus.ORACLE_NEEDED
+                ):
+                    return dataclasses.replace(
+                        delegated,
+                        trace=[*trace, *delegated.trace],
+                        proof_steps=[*proof_steps, *delegated.proof_steps],
+                        query_str=seed_ast.query_str,
+                        algorithm_version="ctf_transport_v1",
+                    )
                 return _ctf_transport_failure_certificate(
                     ctf_query=ctf_query,
                     selection_diagram=selection_diagram,
                     source_domains=normalized_domains,
                     fallback_result=delegated,
                 )
-            rewritten_ast = _annotate_transport_ast(
-                delegated_ast,
-                selection_vars=selection_vars,
-                source_domains=normalized_domains,
-                dataset_ref=dataset_ref,
+            rewritten_ast = (
+                delegated_ast
+                if has_experimental_sources
+                else _annotate_transport_ast(
+                    delegated_ast,
+                    graph=graph,
+                    selection_vars=selection_vars,
+                    source_domains=normalized_domains,
+                    dataset_ref=dataset_ref,
+                )
             )
             trace.append(
                 "ctf_transportability: reduced to Layer-2 and delegated to transport backend"
             )
             proof_steps.extend(getattr(delegated, "proof_steps", []))
 
-        if (
-            reduced_leaf is not None
-            and reduced_leaf.conditioning_values
-            and not reduced_leaf.intervention_set
-            and reduced_leaf.domain is DistributionDomain.TARGET
+        if has_experimental_sources and not _ctf_experimental_laws_bound(
+            rewritten_ast, normalized_domains, dataset_ref
         ):
-            proof_steps.append(
+            return _ctf_experimental_limitation(
+                query_str=seed_ast.query_str,
+                reason="ctf_experimental_law_unresolved",
+                proof_steps=proof_steps,
+                trace=trace,
+            )
+
+        if has_experimental_sources and any(
+            ref.intervention_set for ref in rewritten_ast.collect_distribution_refs()
+        ):
+            # The Layer-2 law key carries the do-set. This reduction has no
+            # typed binding from the counterfactual's values to an actual arm.
+            return _ctf_experimental_limitation(
+                query_str=seed_ast.query_str,
+                reason="ctf_fixed_arm_binding_unsupported",
+                proof_steps=proof_steps,
+                trace=trace,
+            )
+
+        unbound_target_laws = [
+            ref
+            for ref in rewritten_ast.collect_distribution_refs()
+            if ref.domain is DistributionDomain.TARGET and not ref.dataset_ref
+        ]
+        if unbound_target_laws:
+            proof_steps.extend(
                 ProofStep(
                     rule_name="CTF_TARGET_OBSERVATION_REQUIRED",
-                    antecedent_vars=reduced_leaf.conditioning,
-                    consequent_vars=reduced_leaf.variables,
-                    applied_to_graph_state=(
-                        "The reduced law requires target observations with joint support at "
-                        "the retained conditioning values."
-                    ),
+                    antecedent_vars=ref.conditioning,
+                    consequent_vars=ref.variables,
+                    applied_to_graph_state="The reduced law requires supported target observations.",
                 )
+                for ref in unbound_target_laws
             )
             trace.append("ctf_transportability: reduced law requires target observation support")
         else:
@@ -634,6 +731,14 @@ def ctf_transportability(
             query_str=rewritten_ast.query_str,
         )
 
+    if has_experimental_sources:
+        return _ctf_experimental_limitation(
+            query_str=seed_ast.query_str,
+            reason="ctf_experimental_reduction_unsupported",
+            proof_steps=proof_steps,
+            trace=trace,
+        )
+
     proof_steps.append(
         ProofStep(
             rule_name="CTF_TRANSPORT_FALLBACK",
@@ -650,12 +755,19 @@ def ctf_transportability(
         if ctf_query.evidence
         else id_star_algorithm(ctf_query, augmented_graph)
     )
+    coupling_limitation = _retain_joint_coupling_limitation(
+        fallback_result, trace=trace, proof_steps=proof_steps
+    )
+    if coupling_limitation is not None:
+        return coupling_limitation
+
     if (
         fallback_result.status is IdentificationStatus.IDENTIFIED
         and fallback_result.estimand_ast is not None
     ):
         fallback_ast = _annotate_transport_ast(
             fallback_result.estimand_ast,
+            graph=graph,
             selection_vars=selection_vars,
             source_domains=normalized_domains,
             dataset_ref=dataset_ref,

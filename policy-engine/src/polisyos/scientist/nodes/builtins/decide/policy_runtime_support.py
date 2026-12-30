@@ -944,10 +944,9 @@ class ProductionPolicyEvaluationBackend(_MethodMetricProjectionCapabilitySlot):
             source_components_list.append("completed_method_metric_observation_projection")
         promotable_source = (
             fidelity == "full"
-            and causal_effect_report is not None
+            and "causal_effect_report" in source_components
             and uncertainty is not None
             and governance_report is not None
-            and (bool(simulation_metrics) or "causal_effect_report" in source_components)
         )
         provenance = PolicyRuntimeProvenance(
             backend_kind=self.backend_kind,

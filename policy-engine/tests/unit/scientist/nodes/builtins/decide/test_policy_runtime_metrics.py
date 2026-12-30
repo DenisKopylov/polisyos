@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import math
 from decimal import Decimal
+from types import SimpleNamespace
+from typing import cast
 from unittest.mock import MagicMock
 
 import pytest
 
 from polisyos.ir import UncertaintyType
+from polisyos.ir.analytics.causal import CausalEffectReport, CausalMethod, EstimationStatus
+from polisyos.ir.analytics.distributional import DistributionalReport
 from polisyos.ir.governance.policy_spec import PolicySpec
 from polisyos.ir.governance.problem_frame import ProblemDomain, ProblemFrame
 from polisyos.ir.kernel.values import MoneyValue
@@ -142,6 +146,127 @@ def test_fiscal_aliases_are_retained_but_unavailable_without_source_unit() -> No
     assert objective.score_assessment.value is None
     assert objective.score_assessment.limitation == "objective_rule_unit_not_established"
     assert objective.is_satisfied is False
+
+
+@pytest.mark.parametrize(
+    ("method", "estimand", "status", "typed"),
+    [
+        (
+            CausalMethod.KERNEL_TRANSPORT,
+            "kernel_distributional_effect",
+            EstimationStatus.SUCCESS,
+            True,
+        ),
+        (CausalMethod.DOUBLE_ML, "operator-valued causal effect", EstimationStatus.SUCCESS, True),
+        (CausalMethod.POLICY_TREE, "Optimal_Policy_Value", EstimationStatus.SUCCESS, True),
+        (CausalMethod.AIPW, "ATE", EstimationStatus.ASSUMPTION_FAILED, True),
+        (CausalMethod.AIPW, "ATE", EstimationStatus.SUCCESS, False),
+    ],
+)
+def test_signed_policy_metrics_exclude_incompatible_or_unsuccessful_points(
+    method: CausalMethod, estimand: str, status: EstimationStatus, typed: bool
+) -> None:
+    report = CausalEffectReport(
+        method=method,
+        estimand=estimand,
+        status=status,
+        point_estimate=1.5,
+        confidence_interval=(1.0, 2.0),
+        inference_method="fixture",
+        sample_size=20,
+        n_treated=10,
+        n_control=10,
+        pre_periods=0,
+        post_periods=0,
+    )
+    causal_input = report if typed else cast("CausalEffectReport", SimpleNamespace(**dict(report)))
+    metrics, sources, notes = _build_evidence_driven_simulation_metrics(
+        _candidate(),
+        fidelity="full",
+        simulation_metrics={"ate": -0.4},
+        uncertainty=None,
+        distributional_report=None,
+        causal_effect_report=causal_input,
+        cross_graph_profile=None,
+        governance_report=None,
+    )
+
+    assert metrics["policy_value"] == metrics["ate"] == -0.4
+    assert "ci_width" not in metrics
+    assert sources == ("metrics_artifact",)
+    assert notes == ("Causal report does not supply a successful signed outcome contrast.",)
+
+
+def test_kernel_norm_leaves_independent_distributional_metrics_available() -> None:
+    distributional_report = DistributionalReport.model_validate(
+        {
+            "breakdowns": [
+                {
+                    "dimension": "geography",
+                    "dimension_label": "Region",
+                    "primary_metric": "employment",
+                    "cohorts": [
+                        {
+                            "cohort_id": "a",
+                            "cohort_label": "A",
+                            "population_share": 0.5,
+                            "metric_deltas": {"employment": 2.0},
+                        },
+                        {
+                            "cohort_id": "b",
+                            "cohort_label": "B",
+                            "population_share": 0.5,
+                            "metric_deltas": {"employment": -1.0},
+                        },
+                    ],
+                }
+            ],
+            "winners_losers": {
+                "winners": [
+                    {
+                        "cohort_id": "a",
+                        "cohort_label": "A",
+                        "dimension": "geography",
+                        "population_share": 0.5,
+                        "net_impact": 2.0,
+                        "impact_direction": "positive",
+                        "key_metric": "employment",
+                        "key_metric_delta": 2.0,
+                    }
+                ]
+            },
+            "overall_gini_before": 0.2,
+            "overall_gini_after": 0.3,
+        }
+    )
+    kernel_report = CausalEffectReport(
+        method=CausalMethod.KERNEL_TRANSPORT,
+        estimand="kernel_distributional_effect",
+        point_estimate=1.5,
+        confidence_interval=(1.0, 2.0),
+        inference_method="bootstrap_embedding_norm",
+        sample_size=20,
+        n_treated=10,
+        n_control=10,
+        pre_periods=0,
+        post_periods=0,
+    )
+
+    metrics, sources, _ = _build_evidence_driven_simulation_metrics(
+        _candidate(),
+        fidelity="full",
+        simulation_metrics=None,
+        uncertainty=None,
+        distributional_report=distributional_report,
+        causal_effect_report=kernel_report,
+        cross_graph_profile=None,
+        governance_report=None,
+    )
+
+    assert metrics["policy_value"] == 0.0
+    assert metrics["employment"] == 2.0
+    assert metrics["welfare"] == pytest.approx(0.6)
+    assert sources == ("distributional_report",)
 
 
 def test_runtime_projection_binds_configured_count_without_claiming_executed_draws() -> None:

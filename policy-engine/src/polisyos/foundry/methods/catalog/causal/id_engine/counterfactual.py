@@ -98,6 +98,8 @@ globals().update(
     {name: getattr(_transport, name) for name in dir(_transport) if not name.startswith("__")}
 )
 
+_JOINT_COUNTERFACTUAL_COUPLING_UNVERIFIED = "joint_counterfactual_coupling_unverified"
+
 
 def _has_bidirected_edge(graph: CausalGraphModel, left: str, right: str) -> bool:
     """Return True when the graph contains a latent-confounding edge left ↔ right."""
@@ -733,6 +735,39 @@ def _ctf_markov_pillow(
     return frozenset(parents)
 
 
+def _ctf_district_has_single_world(
+    base_graph: CausalGraphModel,
+    district: frozenset[str],
+    intervention_by_node: dict[str, tuple[tuple[str, float], ...]],
+) -> bool:
+    """Check that a single available world can realize every variable in the district."""
+    world_by_variable = {
+        _ctf_node_base(node): _ctf_node_intervention(node, intervention_by_node)
+        for node in district
+    }
+    if len(world_by_variable) != len(district):
+        return False
+    if len(set(world_by_variable.values())) == 1:
+        return True
+
+    shared_worlds = set(intervention_by_node.values())
+    for variable, intervention in world_by_variable.items():
+        ancestral_variables = ancestors(base_graph, frozenset({variable}))
+        # Interventions outside a variable's ancestry leave its value unchanged.
+        relevant_assignments = tuple(
+            pair for pair in intervention if pair[0] in ancestral_variables
+        )
+        shared_worlds = {
+            world
+            for world in shared_worlds
+            if tuple(pair for pair in world if pair[0] in ancestral_variables)
+            == relevant_assignments
+        }
+        if not shared_worlds:
+            return False
+    return True
+
+
 def _ctf_reduction_treatment(
     graph: CausalGraphModel,
     district: frozenset[str],
@@ -1187,13 +1222,6 @@ def id_star_algorithm(
             depth=_depth,
         )
     )
-    if not districts:
-        districts = [frozenset(focus_nodes)]
-
-    relevant_districts = [district for district in districts if district & focus_nodes]
-    if not relevant_districts:
-        relevant_districts = list(districts)
-
     conflicts = _counterfactual_conflicts(cf_graph, event_assignments, intervention_by_node)
     if conflicts:
         cert = _counterfactual_negative_certificate(
@@ -1230,6 +1258,52 @@ def id_star_algorithm(
                 normalized_query,
             ),
         )
+
+    event_worlds = set(normalized_query.outcome_worlds)
+    factual_variables = set(normalized_query.conditioning) | {
+        name for name, _ in normalized_query.evidence
+    }
+    if factual_variables and factual_variables & descendants(graph, treatment_vars):
+        event_worlds.add(())
+    # G* includes factual copies even when the requested event is entirely single-world.
+    for district in districts if len(event_worlds) > 1 else ():
+        if _ctf_district_has_single_world(graph, district, intervention_by_node):
+            continue
+        # A Layer-2 reduction would discard the world assignments needed by this factor.
+        district_nodes = sorted(district)
+        proof_steps.append(
+            ProofStep(
+                rule_name="ID_STAR_JOINT_COUPLING_ORACLE_REQUIRED",
+                antecedent_vars=tuple(sorted({_ctf_node_base(node) for node in district})),
+                consequent_vars=(counterfactual_query.outcome,),
+                applied_to_graph_state=(
+                    f"District {district_nodes} requires a joint law across worlds. "
+                    "The graph has no verified single-world reduction for this factor."
+                ),
+                depth=_depth,
+            )
+        )
+        return IdentificationResult(
+            status=IdentificationStatus.ORACLE_NEEDED,
+            estimand_ast=None,
+            hedge_certificate=None,
+            trace=[*trace, f"[ID* depth={_depth}] unverified joint coupling in {district_nodes}"],
+            required_distributions=[],
+            algorithm_version="id_star_v2",
+            proof_steps=proof_steps,
+            query_str=_normalized_counterfactual_query_str(
+                counterfactual_query.outcome,
+                normalized_query,
+            ),
+            metadata={"limitation": _JOINT_COUNTERFACTUAL_COUPLING_UNVERIFIED},
+        )
+
+    if not districts:
+        districts = [frozenset(focus_nodes)]
+
+    relevant_districts = [district for district in districts if district & focus_nodes]
+    if not relevant_districts:
+        relevant_districts = list(districts)
 
     if len(relevant_districts) > 1:
         trace.append(
@@ -1364,10 +1438,10 @@ def idc_star_algorithm(
         return multi_intervention_refusal
 
     if not counterfactual_query.evidence:
+        trace.append(f"[IDC* depth={_depth}] no evidence supplied; identical to ID*")
         return dataclasses.replace(
             id_star_algorithm(counterfactual_query, graph, _depth=_depth + 1, _trace=trace),
             algorithm_version="idc_star_v2",
-            trace=[*trace, "[IDC* depth=0] no evidence supplied; identical to ID*"],
         )
 
     cf_graph, intervention_by_node = _build_counterfactual_graph(graph, normalized_query)

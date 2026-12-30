@@ -409,7 +409,9 @@ def test_propagate_welfare_node_skips_default_operational_metrics_without_welfar
     assert outcome.status == "skip"
     assert ARTIFACT_WELFARE_BUNDLE_REF not in outcome.state.artifacts_index
     assert outcome.events
-    assert "welfare target" in outcome.events[0].message
+    assert outcome.events[0].message == (
+        "No welfare target or PE/GE uncertainty inputs supplied; skip welfare propagation"
+    )
 
 
 def test_propagate_welfare_node_feeds_feedback_multiplicity_into_welfare_bundle(
@@ -3868,10 +3870,15 @@ def test_hessian_disabled_producer_refuses_welfare_without_inventing_interval(
         from_canonical_bytes(fresh_store.get_bytes(config_inputs[0].artifact_id))
     )
     assert persisted_config.hessian.enabled is False
+    assert [target.model_metric_path for target in persisted_config.targets] == [
+        "government_balance"
+    ]
+    assert {trainable.node_id for trainable in persisted_config.trainables} == {"A", "B"}
     assert _manifest_has_input(fresh_store, report_ref, config_inputs[0], "calibration_config")
     persisted_report = CalibrationReport.model_validate(
         from_canonical_bytes(fresh_store.get_bytes(report_ref.artifact_id))
     )
+    assert {"A.rate", "B.rate"} <= set(persisted_report.calibrated_params)
     assert persisted_report.uncertainties is None
     assert persisted_report.coordinate_projection is None
     assert persisted_report.coordinate_projection_status == "not_established"
@@ -4008,7 +4015,18 @@ def test_welfare_withholds_mixed_marginal_pearson_covariance(
         calibration_distribution = calibration_envelope.distribution_payload
         assert isinstance(calibration_distribution, ParametricFitCarrier)
         calibration_std = float(calibration_distribution.parameters["std"])
-        expected_pairs = [("A.rate", "B.rate", 0.5 * calibration_std / math.sqrt(12.0), 1e-12)]
+        float32_projection_bound = (
+            float(np.finfo(np.float32).eps) * calibration_std / math.sqrt(12.0)
+        )
+        expected_pairs = [
+            (
+                "A.rate",
+                "B.rate",
+                0.5 * calibration_std / math.sqrt(12.0),
+                1e-12,
+                float32_projection_bound,
+            )
+        ]
     else:
         normal = UncertaintyEnvelope(
             point_estimate=0.5,
@@ -4042,14 +4060,17 @@ def test_welfare_withholds_mixed_marginal_pearson_covariance(
         )
         # The report-derived A.rate marginal is produced in JAX float32 and
         # later projected as float64; its source precision bounds this tiny pair.
+        calibration_std = float(
+            source_report.uncertainty_envelopes["A.rate"].distribution_payload.parameters["std"]
+        )
+        external_std = 1.0 / math.sqrt(12.0)
+        float32_projection_bound = float(np.finfo(np.float32).eps) * calibration_std * external_std
         expected_pairs = [
-            (
-                "A.rate",
-                "C.rate",
-                -3.2698671302839551e-18,
-                float(np.finfo(np.float32).eps),
-            ),
-            ("B.rate", "C.rate", 0.5 * 0.1 / math.sqrt(12.0), 1e-12),
+            # The declared A/C correlation is zero. The persisted calibration
+            # coordinate was projected from float32, so compare this roundoff
+            # against an absolute bound from the two marginal scales.
+            ("A.rate", "C.rate", 0.0, 0.0, float32_projection_bound),
+            ("B.rate", "C.rate", 0.5 * 0.1 / math.sqrt(12.0), 1e-12, 0.0),
         ]
     sim_ref = _b197_simulation_result(store)
 
@@ -4086,16 +4107,22 @@ def test_welfare_withholds_mixed_marginal_pearson_covariance(
         for pair in resolution["nonzero_covariance_pairs"]
     }
     expected_pair_map = {
-        (left, right): (covariance_value, relative_tolerance)
-        for left, right, covariance_value, relative_tolerance in expected_pairs
+        (left, right): (covariance_value, relative_tolerance, absolute_tolerance)
+        for left, right, covariance_value, relative_tolerance, absolute_tolerance in expected_pairs
     }
     assert set(observed_pairs) == set(expected_pair_map)
-    for pair, (covariance_value, relative_tolerance) in expected_pair_map.items():
+    for pair, (
+        covariance_value,
+        relative_tolerance,
+        absolute_tolerance,
+    ) in expected_pair_map.items():
         assert observed_pairs[pair] == pytest.approx(
             covariance_value,
             rel=relative_tolerance,
-            abs=0.0,
+            abs=absolute_tolerance,
         )
+    if correlation_profile == "calibration_to_external":
+        assert abs(observed_pairs[("A.rate", "B.rate")]) > float32_projection_bound
     assert resolution["dependence_structure_ref"] == str(dependence_ref.artifact_id)
 
     propagation_report_ref = ArtifactRef(

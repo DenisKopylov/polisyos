@@ -8,7 +8,8 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import ValidationError
 
-from polisyos.core.artifacts.manifest import ArtifactRef
+from polisyos.core.artifacts.manifest import ArtifactRef, SchemaInfo
+from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.canon import CanonSpec, to_canonical_bytes
 from polisyos.core.contracts.foundry import (
     ExecPlanRef,
@@ -18,6 +19,7 @@ from polisyos.core.contracts.foundry import (
     MethodExecutionOccurrence,
     MethodExecutionOutputSlot,
     MethodExecutionReturnedSlot,
+    MethodExecutionRuntimeSchedule,
     MethodMetricBindingSetRef,
     MethodOutputConsumptionRecord,
     MethodOutputRef,
@@ -262,6 +264,7 @@ def _bundle(
     schema_version: str,
     consumptions: tuple[MethodOutputConsumptionRecord, ...] | None = None,
     occurrences: list[MethodExecutionOccurrence] | None = None,
+    runtime_schedules: tuple[MethodExecutionRuntimeSchedule, ...] = (),
 ) -> MethodExecutionBundle:
     return MethodExecutionBundle(
         schema_version=schema_version,
@@ -277,6 +280,7 @@ def _bundle(
         ),
         occurrences=[] if occurrences is None else occurrences,
         method_output_consumptions=consumptions,
+        runtime_schedules=runtime_schedules,
     )
 
 
@@ -338,6 +342,47 @@ def test_v14_preserves_dataflow_capture_without_runtime_schedule() -> None:
 
     assert bundle.method_output_consumptions is None
     assert bundle.occurrences[0].returned_slots[0].retention_status == "selected_dataflow_output"
+
+
+def test_legacy_v11_and_current_v14_bundles_reopen_through_typed_cas(tmp_path) -> None:
+    from polisyos.core.artifacts.canonical_profile import validate_core_model_json_artifact
+
+    legacy = _bundle(schema_version="1.1")
+    occurrences = _occurrences()
+    current = _bundle(
+        schema_version="1.4",
+        occurrences=occurrences,
+        runtime_schedules=(
+            MethodExecutionRuntimeSchedule(
+                invocation_id="run.1",
+                mode="sequential",
+                waves=((occurrences[0].occurrence_id,), (occurrences[1].occurrence_id,)),
+                completion="completed",
+            ),
+        ),
+    )
+    store = FileSystemCAS(tmp_path)
+
+    for bundle in (legacy, current):
+        selected = store.put_json(
+            bundle.model_dump(mode="json"),
+            PutOptions(
+                kind=MethodExecutionBundle.ARTIFACT_KIND,
+                media_type=MethodExecutionBundle.ARTIFACT_MEDIA_TYPE,
+                schema=SchemaInfo(
+                    name=MethodExecutionBundle.ARTIFACT_SCHEMA_NAME,
+                    version=bundle.schema_version,
+                ),
+            ),
+            canon_spec=CanonSpec(),
+            return_selected_profile=True,
+        )
+        reopened = validate_core_model_json_artifact(
+            MethodExecutionBundle,
+            store.open_existing_read_only(tmp_path),
+            selected,
+        )
+        assert reopened == bundle
 
 
 def test_legacy_bundle_rejects_new_dataflow_capture_labels() -> None:

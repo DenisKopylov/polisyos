@@ -121,8 +121,16 @@ def test_node_persists_bundle_and_reader_recovers_selected_uncertainty_lineage(t
     state = ExperimentState(
         run_id="R_welfare_module_node_e2e",
         inputs={INPUT_DATA_SNAPSHOT_REF: _input_snapshot(store)},
-        artifacts_index={ARTIFACT_SIMULATION_RESULT_REF: _simulation_result(store)},
+        artifacts_index={
+            ARTIFACT_SIMULATION_RESULT_REF: _simulation_result(
+                store,
+                raw_metrics_payload={
+                    "values": {"policy_value": 10.0, "unselected_metric": 1_000.0}
+                },
+            )
+        },
         params={
+            "welfare_metric_order": ["policy_value"],
             "welfare_weights": {"policy_value": 1.0},
             "propagation_config": {"preferred_method": "delta"},
         },
@@ -150,6 +158,30 @@ def test_node_persists_bundle_and_reader_recovers_selected_uncertainty_lineage(t
     assert selected_envelope.point_estimate == 10.0
     bundle_manifest = fresh_store.get_manifest(bundle_ref)
     assert any(item.role == "pe_uncertainty.policy_value" for item in bundle_manifest.inputs)
+
+
+def test_node_refuses_missing_requested_metric_without_falling_back_to_another_metric(
+    tmp_path: Path,
+) -> None:
+    store = FileSystemCAS(tmp_path)
+    context = _execution_context(store, "R_welfare_module_node_missing_requested_metric")
+    state = ExperimentState(
+        run_id="R_welfare_module_node_missing_requested_metric",
+        inputs={INPUT_DATA_SNAPSHOT_REF: _input_snapshot(store)},
+        artifacts_index={ARTIFACT_SIMULATION_RESULT_REF: _simulation_result(store)},
+        params={
+            "welfare_metric_order": ["required_policy_value"],
+            "welfare_weights": {"required_policy_value": 1.0},
+        },
+    )
+
+    outcome = PropagateWelfareNode().execute(context, state)
+
+    assert outcome.status == "fail"
+    assert outcome.error is not None
+    assert outcome.error.code == "ERROR_WELFARE_DIMENSION_MISMATCH"
+    assert outcome.error.details["missing_metrics"] == ["required_policy_value"]
+    assert ARTIFACT_WELFARE_BUNDLE_REF not in outcome.state.artifacts_index
 
 
 def test_node_does_not_turn_a_target_request_without_uncertainty_into_a_bundle(tmp_path) -> None:

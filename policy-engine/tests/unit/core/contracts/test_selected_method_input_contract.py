@@ -6,7 +6,9 @@ from hashlib import sha256
 
 import pytest
 
-from polisyos.core.artifacts import ArtifactRef
+from polisyos.core.artifacts import ArtifactRef, validate_core_model_json_artifact
+from polisyos.core.artifacts.manifest import SchemaInfo
+from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.canon import CanonSpec, to_canonical_bytes
 from polisyos.core.contracts.entity_axis import (
     EntityAxisValueIdentity,
@@ -197,6 +199,65 @@ def test_method_input_binding_version_matrix() -> None:
             **fields,
             selected_method_input_steps=(),
         )
+
+
+def test_foundry_input_bindings_v11_and_v14_reopen_through_typed_cas(tmp_path) -> None:
+    fields = {
+        "data_snapshot_ref": _ref("fabric.data_snapshot"),
+        "registry_bundle_ref": _ref("core.registry_bundle"),
+        "bound_state_snapshot_ref": StateSnapshotRef.model_validate(
+            _ref("foundry.state_snapshot").model_dump()
+        ),
+    }
+    selected = FoundrySelectedMethodInput(
+        model_input_obligation_ref=_ref("runtime.quality.model_input_obligation"),
+        binding_id="binding",
+        port_id="port",
+        slot_id="slot",
+        canonical_value=Decimal(1),
+        dtype="float32",
+        shape=(),
+        npy_value_ref=_ref("foundry.selected_method_input_value", "application/x-npy"),
+        value_sha256="a" * 64,
+    )
+    manifest_ref = ResolvedInputBindingManifestRef.model_validate(
+        _ref("foundry.resolved_input_binding_manifest").model_dump()
+    )
+    versions = (
+        FoundryInputBindings(
+            **fields,
+            schema_version="1.1",
+            registered_sql_admission_ref=_ref("fabric.registered_sql_admission_binding"),
+        ),
+        FoundryInputBindings(
+            **fields,
+            schema_version="1.4",
+            resolved_binding_manifest_ref=manifest_ref,
+            selected_method_inputs=(selected,),
+        ),
+    )
+    store = FileSystemCAS(tmp_path)
+
+    for bindings in versions:
+        selected_ref = store.put_json(
+            bindings.model_dump(mode="json"),
+            PutOptions(
+                kind=FoundryInputBindings.ARTIFACT_KIND,
+                media_type=FoundryInputBindings.ARTIFACT_MEDIA_TYPE,
+                schema=SchemaInfo(
+                    name=FoundryInputBindings.ARTIFACT_SCHEMA_NAME,
+                    version=bindings.schema_version,
+                ),
+            ),
+            canon_spec=CanonSpec(),
+            return_selected_profile=True,
+        )
+        reopened = validate_core_model_json_artifact(
+            FoundryInputBindings,
+            store.open_existing_read_only(tmp_path),
+            selected_ref,
+        )
+        assert reopened == bindings
 
 
 def _input_scope(year: int = 2024) -> ModelInputScope:

@@ -746,9 +746,10 @@ def test_method_metric_owner_port_returns_one_typed_completed_source() -> None:
         CompletedMethodMetricSelectionOwner.resolve_completed_method_metric_selection
     )
     assert resolved["return"] == CompletedMethodMetricSource | None
+    selection_property = CompletedMethodMetricSource.selection
+    assert isinstance(selection_property, property)
     assert (
-        get_type_hints(CompletedMethodMetricSource)["selection"]
-        is CompletedOwnedMethodExecutionSelection
+        get_type_hints(selection_property.fget)["return"] is CompletedOwnedMethodExecutionSelection
     )
 
 

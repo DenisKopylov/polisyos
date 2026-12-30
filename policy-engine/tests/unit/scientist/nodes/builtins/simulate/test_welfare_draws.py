@@ -80,6 +80,48 @@ def test_transient_retry_reuses_one_sample_and_counts_every_attempt() -> None:
     _validate_monte_carlo_draw_set(draws)
 
 
+def test_monte_carlo_component_series_stay_paired_and_incomplete_pair_is_refused() -> None:
+    calls = 0
+
+    def evaluate(**params: float) -> dict[str, object]:
+        nonlocal calls
+        calls += 1
+        value = params["rate"]
+        outputs: dict[str, object] = {
+            "welfare": value,
+            "welfare_pe": value,
+            "welfare_ge": 0.0,
+            "welfare_pe_components": (value, value + 1.0),
+            "welfare_total_components": (value + 2.0, value + 3.0),
+        }
+        if calls == 1:
+            outputs.pop("welfare_total_components")
+        return outputs
+
+    draws = _run_draws(evaluate)
+
+    first = draws.terminal_outcomes[0]
+    assert first["outcome_code"] == "invalid_component_output"
+    assert first["component_output_ids"] == (
+        "welfare_pe_components",
+        "welfare_total_components",
+    )
+    assert len(draws.welfare) == 99
+    assert len(draws.welfare_pe_component_draws) == 99
+    assert len(draws.welfare_total_component_draws) == 99
+    assert all(len(row) == 2 for row in draws.welfare_pe_component_draws)
+    assert all(len(row) == 2 for row in draws.welfare_total_component_draws)
+    for value, pe, total in zip(
+        draws.welfare,
+        draws.welfare_pe_component_draws,
+        draws.welfare_total_component_draws,
+        strict=True,
+    ):
+        assert tuple(pe) == pytest.approx((value, value + 1.0))
+        assert tuple(total) == pytest.approx((value + 2.0, value + 3.0))
+    _validate_monte_carlo_draw_set(draws)
+
+
 def test_draw_set_validation_rejects_retry_with_changed_sample_digest() -> None:
     def evaluate(**params: float) -> dict[str, float]:
         value = params["rate"]

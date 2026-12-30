@@ -12,9 +12,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from polisyos.common import async_tools
-from polisyos.common.exception_metadata import _bounded_exception_cause_nodes
-from polisyos.common.job_execution_interrupt import raise_if_job_execution_interrupted
+from polisyos.common import async_tools, exception_metadata, job_execution_interrupt
 from polisyos.runtime.quality.acquisition_route_loop import AcquisitionRouteRecoveryRequired
 
 if TYPE_CHECKING:
@@ -109,7 +107,7 @@ class CandidateAcquisitionAttemptTime:
 
     def remaining(self) -> float:
         """Return the remaining budget and preserve any current lease interruption."""
-        raise_if_job_execution_interrupted()
+        job_execution_interrupt.raise_if_job_execution_interrupted()
         remaining = self._phase_deadline - time.monotonic()
         if remaining <= 0:
             raise AcquisitionDeadlineExceededError(self)
@@ -207,7 +205,7 @@ def candidate_acquisition_attempt_time(
     except AcquisitionRouteRecoveryRequired:
         raise
     except Exception as exc:
-        causes, _ = _bounded_exception_cause_nodes(exc)
+        causes, _ = exception_metadata._bounded_exception_cause_nodes(exc)
         for cause in causes:
             if type(cause.error) is AcquisitionDeadlineExceededError:
                 raise AcquisitionRouteRecoveryRequired(cause.error.code) from exc

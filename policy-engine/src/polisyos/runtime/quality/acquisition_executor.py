@@ -25,7 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 import polisyos.fabric.connectors as fabric_connectors
 import polisyos.fabric.data_plane as fabric_data_plane
 import polisyos.fabric.ingestion as fabric_ingestion
-from polisyos.common.exception_metadata import _bounded_exception_cause_nodes
+from polisyos.common import exception_metadata
 from polisyos.core import artifacts, canon, contracts, scan_secret_and_pii
 from polisyos.data_forge import read_api as data_forge_read_api
 from polisyos.fabric.connectors import (
@@ -1226,7 +1226,7 @@ def _execute_authorized_live_acquisition(
             ),
         )
     except Exception as exc:
-        causes, _ = _bounded_exception_cause_nodes(exc)
+        causes, _ = exception_metadata._bounded_exception_cause_nodes(exc)
         if any(type(cause.error) is TimeoutError for cause in causes):
             # The connector retry owner may wrap the HTTP timeout.
             require_candidate_acquisition_time()

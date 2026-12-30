@@ -387,7 +387,21 @@ def test_ncm_selected_outcome_missing_or_nonfinite_fails_closed(
         }
 
     monkeypatch.setattr(NCMEngineMethod, "pure_step", staticmethod(fake_pure_step))
-    request = _single_step_ncm_request().model_copy(update={"selected_outcomes": selected_outcomes})
+    base_request = _single_step_ncm_request()
+    baseline_state = dict(base_request.baseline_state)
+    for outcome in selected_outcomes:
+        baseline_state.setdefault(outcome, 0.0)
+    request = base_request.model_copy(
+        update={
+            "selected_outcomes": selected_outcomes,
+            # Keep the comparator available so this control reaches the producer
+            # and isolates its missing selected output.
+            "baseline_state": baseline_state,
+            # The legacy baseline also supplies NCM evidence. Keep evidence to
+            # the original model variables when the selected output is unknown.
+            "evidence_state": base_request.evidence_state or base_request.baseline_state,
+        }
+    )
 
     result = JointSimulationHorizonController().run(request)
     restored = _persist_and_read_result(result, tmp_path)
@@ -2727,6 +2741,7 @@ def test_native_final_summary_binds_only_reconciled_full_source_endpoint(
         left_target="exogenous_inflows.0",
         right_target="exogenous_inflows.1",
         right_value=1.0,
+        schedule=ScheduleSpec(start_step=7, end_step=11),
     ).model_copy(update={"horizon": HorizonSpec(start=7, end=11, step=2)})
     plan = request.engine_plan[0].model_copy(update={"system_dynamics_params": {"dt": 2.0}})
     request = request.model_copy(update={"engine_plan": (plan,)})
@@ -2785,6 +2800,7 @@ def test_native_final_summary_retains_unbound_value_without_claiming_prefix_endp
         left_target="exogenous_inflows.0",
         right_target="exogenous_inflows.1",
         right_value=1.0,
+        schedule=ScheduleSpec(start_step=7, end_step=11),
     ).model_copy(update={"horizon": HorizonSpec(start=7, end=11, step=2)})
     plan = request.engine_plan[0].model_copy(update={"system_dynamics_params": {"dt": 2.0}})
     request = request.model_copy(update={"engine_plan": (plan,)})

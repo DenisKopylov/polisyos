@@ -303,6 +303,74 @@ def test_unavailable_backend_is_unknown_instead_of_numerical_failure() -> None:
     )
 
 
+def test_runtime_availability_is_bound_into_backend_fingerprint() -> None:
+    available = capture_backend_runtime_fingerprint(
+        ComputeBackend.NUMPY,
+        available=True,
+    )
+    unavailable = capture_backend_runtime_fingerprint(
+        ComputeBackend.NUMPY,
+        available=False,
+    )
+
+    assert available.as_dict()["available"] is True
+    assert unavailable.as_dict()["available"] is False
+    assert available.compute_hash() != unavailable.compute_hash()
+
+
+def test_missing_runtime_availability_blocks_numerically_matching_pair() -> None:
+    source = _result(
+        backend=ComputeBackend.NUMPY,
+        output={"metric": 1.0},
+        runtime_fp="src-fp",
+        library_versions={"numpy": "2.1.0"},
+    )
+    target = _result(
+        backend=ComputeBackend.JAX,
+        output={"metric": 1.0},
+        runtime_fp="tgt-fp",
+        library_versions={"jax": "0.4.35"},
+    )
+    certificate = CrossBackendEquivalenceCertificate(
+        certificate_id="xbeq:test:missing-availability",
+        method_fqn="demo.metric@1.0.0",
+        runtime_envelope=runtime_envelope_from_results(
+            source_result=source,
+            target_result=target,
+        ),
+        field_specs=(
+            FieldToleranceSpec(
+                path="output.metric",
+                comparator=ComparatorKind.ABS_REL,
+                strict_atol=1.0e-6,
+                strict_rtol=1.0e-6,
+            ),
+        ),
+    )
+    missing_availability = _result(
+        backend=ComputeBackend.JAX,
+        output={"metric": 1.0},
+        runtime_fp="tgt-fp",
+        library_versions={"jax": "0.4.35"},
+        available=None,
+    )
+
+    report = verify_backend_equivalence(
+        result=source,
+        counterpart=missing_availability,
+        certificate=certificate,
+        method_fqn="demo.metric@1.0.0",
+    )
+
+    assert certificate.runtime_envelope.as_dict()["source_available"] is True
+    assert certificate.runtime_envelope.as_dict()["target_available"] is True
+    assert report.applicable is False
+    assert report.verdict is EquivalenceVerdict.UNKNOWN
+    assert report.field_reports == ()
+    assert "target backend availability not established" in report.notes
+    assert "target backend availability mismatch" in report.notes
+
+
 def test_fresh_out_of_tolerance_output_fails_equivalence() -> None:
     source = _result(
         backend=ComputeBackend.NUMPY,
@@ -461,6 +529,8 @@ def test_persist_load_and_attach_equivalence_certificate(tmp_path: Path) -> None
     )
 
     assert loaded.certificate_id == certificate.certificate_id
+    assert loaded.runtime_envelope.source_available is True
+    assert loaded.runtime_envelope.target_available is True
     assert attached.cross_backend_equivalence_ref == str(ref.artifact_id)
     assert attached.artifacts["cross_backend_equivalence"]["verdict"] == "pass_strict"
     assert (

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from collections import Counter
 from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import replace
@@ -74,6 +75,75 @@ def _make_signature() -> MethodSignature:
         supports_vmap=False,
         supports_grad=False,
     )
+
+
+def _assert_prometheus_dispatch_counts(
+    exposition: str,
+    *,
+    environment: str,
+    expected: Mapping[str, float],
+) -> None:
+    """Assert dispatch outcome totals while allowing exporter-added labels."""
+    from prometheus_client.parser import text_string_to_metric_families
+
+    observed: Counter[str] = Counter()
+    for family in text_string_to_metric_families(exposition):
+        for sample in family.samples:
+            if sample.name != "polisyos_foundry_method_dispatch_total":
+                continue
+            if sample.labels.get("env") != environment:
+                continue
+            status = sample.labels.get("status")
+            assert status is not None, sample
+            observed[status] += sample.value
+
+    assert observed == Counter(expected)
+
+
+def test_prometheus_dispatch_counter_assertion_detects_missing_and_wrong_values() -> None:
+    pytest.importorskip("prometheus_client")
+    exposition = "\n".join(
+        (
+            "# HELP polisyos_foundry_method_dispatch_total Dispatch outcomes",
+            "# TYPE polisyos_foundry_method_dispatch_total counter",
+            (
+                'polisyos_foundry_method_dispatch_total{env="s2d-parser",'
+                'status="success",code_function="dispatch_ok"} 2'
+            ),
+            (
+                'polisyos_foundry_method_dispatch_total{env="s2d-parser",'
+                'status="error",code_function="dispatch_failed"} 1'
+            ),
+        )
+    )
+    expected = {"success": 2.0, "error": 1.0}
+
+    _assert_prometheus_dispatch_counts(
+        exposition,
+        environment="s2d-parser",
+        expected=expected,
+    )
+    with pytest.raises(AssertionError):
+        _assert_prometheus_dispatch_counts(
+            exposition.replace(
+                'status="error",code_function="dispatch_failed"} 1',
+                'status="error",code_function="dispatch_failed"} 2',
+            ),
+            environment="s2d-parser",
+            expected=expected,
+        )
+    with pytest.raises(AssertionError):
+        _assert_prometheus_dispatch_counts(
+            exposition.replace(
+                (
+                    'polisyos_foundry_method_dispatch_total{env="s2d-parser",'
+                    'status="error",code_function="dispatch_failed"} 1'
+                ),
+                "",
+            ),
+            environment="s2d-parser",
+            expected=expected,
+        )
 
 
 class _DummyMethod:
@@ -1203,7 +1273,7 @@ def test_prometheus_exporter_emits_real_dispatch_counter_series(monkeypatch) -> 
         config = OTelConfig(
             enabled=True,
             metrics_exporter=MetricsExporterType.NONE,
-            environment="test",
+            environment="s2d-dispatch-exporter",
             service_name="dispatch-exporter-test",
             service_version="test",
         )
@@ -1280,16 +1350,11 @@ def test_prometheus_exporter_emits_real_dispatch_counter_series(monkeypatch) -> 
 
         exposition = prometheus_client.generate_latest(prometheus_client.REGISTRY).decode("utf-8")
 
-        def exported_count(status: str) -> float:
-            prefix = f'polisyos_foundry_method_dispatch_total{{env="test",status="{status}"}} '
-            matches = [
-                line[len(prefix) :] for line in exposition.splitlines() if line.startswith(prefix)
-            ]
-            assert len(matches) == 1, exposition
-            return float(matches[0])
-
-        assert exported_count("success") == 2.0
-        assert exported_count("error") == 1.0
+        _assert_prometheus_dispatch_counts(
+            exposition,
+            environment="s2d-dispatch-exporter",
+            expected={"success": 2.0, "error": 1.0},
+        )
     finally:
         if provider is not None:
             provider.shutdown()

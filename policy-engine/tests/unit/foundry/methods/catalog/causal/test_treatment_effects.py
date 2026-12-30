@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import sys
+from dataclasses import fields
 from fractions import Fraction
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -83,6 +84,29 @@ def _params() -> dict[str, object]:
         "overlap_guard": 0.1,
         "weak_overlap_mode": "trimmed_dr",
     }
+
+
+def test_aipw_declared_defaults_match_nuisance_contract_defaults() -> None:
+    expected = ATENuisanceContract.from_params({})
+    declared = {
+        parameter.name: parameter.default for parameter in AIPWEstimator.signature.parameters
+    }
+
+    for contract_field in fields(ATENuisanceContract):
+        assert declared[contract_field.name] == getattr(expected, contract_field.name)
+    assert declared["confidence_level"] == 0.95
+
+
+def test_aipw_default_execution_uses_computed_nuisance_defaults() -> None:
+    expected = ATENuisanceContract.from_params({})
+    result = AIPWEstimator.pure_step(_make_state(n=180), {})["result"]
+
+    assert result["nuisance_contract"] == expected.as_contract_payload()
+    assert result["confidence_level"] == next(
+        parameter.default
+        for parameter in AIPWEstimator.signature.parameters
+        if parameter.name == "confidence_level"
+    )
 
 
 def _estimated_zero_nuisance() -> tuple[ATENuisanceBundle, ATEFitResult]:

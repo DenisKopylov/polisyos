@@ -5,7 +5,10 @@ import pytest
 
 from polisyos.core.observability.determinism import DeterminismTier
 from polisyos.foundry.methods.backends.bayesian_runner import bayesian_backend_health
-from polisyos.foundry.methods.backends.dispatch import MethodDispatcher
+from polisyos.foundry.methods.backends.dispatch import (
+    MethodDependencyUnavailableError,
+    MethodDispatcher,
+)
 from polisyos.foundry.methods.base import ComputeBackend
 from polisyos.foundry.methods.bayesian import (
     PosteriorResult,
@@ -980,7 +983,7 @@ def test_sbi_methods_fail_closed_when_runtime_stack_unavailable(
     if health.default_runtime == "sbi":
         pytest.skip("SBI runtime stack is available in this environment")
 
-    with pytest.raises(RuntimeError, match=expected_variant):
+    with pytest.raises(MethodDependencyUnavailableError, match=expected_variant) as exc_info:
         dispatcher.dispatch(
             method_class=method_cls,
             signature=method_cls.signature,
@@ -988,6 +991,10 @@ def test_sbi_methods_fail_closed_when_runtime_stack_unavailable(
             params={},
             seed=323,
         )
+    assert exc_info.value.method_fqn == fqn
+    assert exc_info.value.code == "method_required_dependency_unavailable"
+    assert exc_info.value.missing_dependencies
+    assert exc_info.value.details["failure_scope"] == "method"
 
 
 def test_bart_method_fails_closed_when_pymc_bart_stack_unavailable() -> None:
@@ -1001,7 +1008,7 @@ def test_bart_method_fails_closed_when_pymc_bart_stack_unavailable() -> None:
     if health.default_runtime == "pymc_bart":
         pytest.skip("PyMC-BART runtime stack is available in this environment")
 
-    with pytest.raises(RuntimeError, match="bart"):
+    with pytest.raises(MethodDependencyUnavailableError, match="bart") as exc_info:
         dispatcher.dispatch(
             method_class=method_cls,
             signature=method_cls.signature,
@@ -1009,3 +1016,7 @@ def test_bart_method_fails_closed_when_pymc_bart_stack_unavailable() -> None:
             params={},
             seed=329,
         )
+    assert exc_info.value.method_fqn == method_cls.signature.fqn
+    assert exc_info.value.code == "method_required_dependency_unavailable"
+    assert exc_info.value.missing_dependencies
+    assert exc_info.value.details["failure_scope"] == "method"

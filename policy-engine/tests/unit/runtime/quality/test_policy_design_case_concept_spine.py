@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from jsonschema import Draft202012Validator
 
 from polisyos.core.canon import fingerprint
 from polisyos.runtime.quality import assurance_case
@@ -352,6 +353,9 @@ def test_concept_spine_projects_runtime_concepts_over_fabric_scientist_ir_and_wo
         "ir_registry",
         "ir_world",
     ]
+    # Concept identity does not depend on a legal action or an effective date.
+    assert "protected_action_id" not in validated_spine and "as_of" not in validated_spine
+    Draft202012Validator(policy_design_concept_spine_json_schema()).validate(validated_spine)
     assert validated_spine["canonical_concept_ids"] == ["concept.msme_survival_rate"]
     concept = validated_spine["canonical_concepts"][0]
     assert concept["canonical_concept_id"] == "concept.msme_survival_rate"

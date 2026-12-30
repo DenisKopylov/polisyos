@@ -47,6 +47,18 @@
       "type": "string",
       "minLength": 1
     },
+    "protected_action_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "as_of": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "runtime_authority_envelope": {
       "type": "object"
     },
@@ -183,6 +195,29 @@
         "pass",
         "blocked"
       ]
+    }
+  },
+  "if": {
+    "properties": {
+      "status": {
+        "const": "pass"
+      }
+    }
+  },
+  "then": {
+    "required": [
+      "protected_action_id",
+      "as_of"
+    ],
+    "properties": {
+      "protected_action_id": {
+        "type": "string",
+        "pattern": "\\S"
+      },
+      "as_of": {
+        "type": "string",
+        "format": "date"
+      }
     }
   },
   "additionalProperties": true

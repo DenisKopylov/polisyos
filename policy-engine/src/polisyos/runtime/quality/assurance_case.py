@@ -1173,8 +1173,6 @@ def policy_design_concept_spine_json_schema() -> dict[str, Any]:
             "job_id",
             "tenant_id",
             "policy_intent_ref",
-            "protected_action_id",
-            "as_of",
             "runtime_authority_envelope",
             "source_projection",
             "canonical_concept_ids",
@@ -1196,8 +1194,6 @@ def policy_design_concept_spine_json_schema() -> dict[str, Any]:
             "job_id": {"type": "string", "minLength": 1},
             "tenant_id": {"type": "string", "minLength": 1},
             "policy_intent_ref": {"type": "string", "minLength": 1},
-            "protected_action_id": {"type": ["string", "null"]},
-            "as_of": {"type": ["string", "null"], "format": "date"},
             "runtime_authority_envelope": {"type": "object"},
             "source_projection": {"type": "object"},
             "canonical_concept_ids": {"type": "array", "items": {"type": "string"}},
@@ -5417,6 +5413,8 @@ def policy_design_jurisdiction_spine_json_schema() -> dict[str, Any]:
             "job_id": {"type": "string", "minLength": 1},
             "tenant_id": {"type": "string", "minLength": 1},
             "policy_intent_ref": {"type": "string", "minLength": 1},
+            "protected_action_id": {"type": ["string", "null"]},
+            "as_of": {"type": ["string", "null"]},
             "runtime_authority_envelope": {"type": "object"},
             "authority_level_taxonomy": {
                 "type": "array",
@@ -5495,6 +5493,16 @@ def policy_design_jurisdiction_spine_json_schema() -> dict[str, Any]:
             "unresolved_conflicts": {"type": "array"},
             "blockers": {"type": "array"},
             "status": {"enum": ["pass", "blocked"]},
+        },
+        # An unresolved context can still explain a refusal. A positive
+        # projection must identify the action and date reviewed by its owner.
+        "if": {"properties": {"status": {"const": "pass"}}},
+        "then": {
+            "required": ["protected_action_id", "as_of"],
+            "properties": {
+                "protected_action_id": {"type": "string", "pattern": r"\S"},
+                "as_of": {"type": "string", "format": "date"},
+            },
         },
         "additionalProperties": True,
     }

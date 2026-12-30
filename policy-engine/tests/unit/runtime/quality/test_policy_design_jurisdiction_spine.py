@@ -6,6 +6,7 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
+from jsonschema import Draft202012Validator
 
 from polisyos.runtime.quality import assurance_case as ac
 from polisyos.runtime.quality.assurance_case import PolicyDesignCaseAuthorityError
@@ -329,6 +330,23 @@ def test_external_competence_verifier_can_close_only_its_exact_test_scope() -> N
     assert row["competence_verification"]["action_id"] == "test.local.issue_permit"
     assert row["competence_verification"]["jurisdiction_id"] == "TEST-LOCAL-01"
     assert row["competence_verification"]["as_of"] == "2026-05-17"
+    validator = Draft202012Validator(
+        ac.policy_design_jurisdiction_spine_json_schema(),
+        format_checker=Draft202012Validator.FORMAT_CHECKER,
+    )
+    validator.validate(spine)
+    for key in ("protected_action_id", "as_of"):
+        missing = dict(spine)
+        del missing[key]
+        assert not validator.is_valid(missing)
+        assert not validator.is_valid({**spine, key: None})
+        blocked = ac.validate_policy_design_jurisdiction_spine(
+            missing, competence_verifier=verifier
+        )
+        assert blocked["status"] == "blocked"
+        validator.validate(blocked)
+    assert not validator.is_valid({**spine, "as_of": "2026-02-30"})
+    assert not validator.is_valid({**spine, "protected_action_id": " "})
     # The serialized review is not authority. A later consumer must obtain a
     # fresh result from the verifier owner for the same exact scope.
     assert ac.validate_policy_design_jurisdiction_spine(spine)["status"] == "blocked"

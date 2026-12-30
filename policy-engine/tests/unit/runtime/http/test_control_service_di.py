@@ -3880,6 +3880,7 @@ async def _run_controlled_simulate_only_job_fixture(
             "expected_data_root": str(runtime_data_root),
             "kref": dict(kref_diagnostic),
             "job_state": None if completed is None else completed.state,
+            "job_error_message": None if completed is None else completed.error_message,
             "job_error_code": completed.progress["failure"].get("code")
             if completed is not None and isinstance(completed.progress.get("failure"), dict)
             else None,

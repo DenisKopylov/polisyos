@@ -72,6 +72,7 @@ _STOCK_ARTIFACT_PROFILE_CENSUS = FileSystemCAS.apply_if_unprotected_artifact
 _STOCK_ARTIFACT_PROFILE_CENSUS_WITH_DECLARED_DESTINATION = (
     FileSystemCAS._apply_if_unprotected_artifact_with_declared_destination
 )
+_STOCK_FOR_TENANT = FileSystemCAS.for_tenant
 _STOCK_MANIFEST_INVENTORY_SNAPSHOT = FileSystemCAS.manifest_inventory_snapshot
 _STOCK_OWNERSHIP_SCOPE_EVIDENCE = FileSystemCAS.ownership_scope_evidence
 _STOCK_OWNERSHIP_EVIDENCE = FileSystemCAS.ownership_evidence
@@ -1301,6 +1302,43 @@ def _require_runtime_filesystem_guard(
     ):
         raise ValueError("registered_sql_guard_binding_changed")
     return binding
+
+
+def _scoped_runtime_artifact_store(
+    store: ArtifactStore, *, tenant_id: str, cell_id: str | None
+) -> ArtifactStore:
+    """Select one writer view without detaching its timeout, breaker or inventory owner."""
+    selector = getattr(store, "for_tenant", None)
+    if not callable(selector):
+        raise RuntimeError("tenant_scoped_artifact_writer_unavailable")
+    if not isinstance(store, GuardedDependencyProxy):
+        return selector(tenant_id, cell_id)
+
+    try:
+        binding = _require_runtime_filesystem_guard(store)
+    except ValueError as exc:
+        raise ArtifactUnavailableError("tenant_scoped_artifact_guard_unavailable") from exc
+    backend = binding.backend
+    if (
+        type(backend) is not FileSystemCAS
+        or FileSystemCAS.for_tenant is not _STOCK_FOR_TENANT
+        or "for_tenant" in vars(backend)
+    ):
+        raise ArtifactUnavailableError("tenant_scoped_artifact_guard_unavailable")
+    selected = _run_blocking_snapshot(
+        binding.guard, binding.snapshot, _STOCK_FOR_TENANT, backend, tenant_id, cell_id
+    )
+    if (
+        type(selected) is not FileSystemCAS
+        or _require_runtime_filesystem_guard(store) is not binding
+    ):
+        raise ArtifactUnavailableError("tenant_scoped_artifact_guard_unavailable")
+    # A borrowed view never creates a new breaker or owns the executor. Keep
+    # inventory reads bound to this exact scoped backend and the parent snapshot.
+    view = GuardedDependencyProxy(target=selected, guard=binding.guard)
+    with _RUNTIME_FILESYSTEM_GUARDS_LOCK:
+        _RUNTIME_FILESYSTEM_GUARDS[view] = replace(binding, backend=selected)
+    return cast("ArtifactStore", view)
 
 
 def _apply_guarded_artifact_profile_census[T](

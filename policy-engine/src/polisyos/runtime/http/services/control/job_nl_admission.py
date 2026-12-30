@@ -1114,6 +1114,7 @@ class ControlNLJobAdmissionMixin:
             in {
                 ExecutionIntentBand.CANDIDATE_ONLY,
                 ExecutionIntentBand.SIMULATE_ONLY_ATTEMPT,
+                ExecutionIntentBand.DATA_TRUST_REQUIRED,
             }
             and execution_scope.status == "established"
             and execution_scope.tenant_id is not None

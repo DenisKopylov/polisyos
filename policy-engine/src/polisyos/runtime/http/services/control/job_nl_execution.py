@@ -2182,8 +2182,8 @@ class ControlNLJobExecutionMixin:
 
         def persist_producer_intent(source: _ControlJobProducerIntent) -> ArtifactRef:
             actual_binding = source.begin_receipt.run_binding
-            if actual_binding is None:
-                raise ValueError("producer_basis_actual_binding_missing")
+            if actual_binding is None or actual_binding != context.producer_run_binding:
+                raise ValueError("producer_basis_actual_binding_mismatch")
             return self._put_json_artifact_ref(
                 source.model_dump(mode="json"),
                 kind=source.ARTIFACT_KIND,
@@ -2988,35 +2988,46 @@ class ControlNLJobExecutionMixin:
                 progress=progress,
             )
             return
-        repository = GenerationSourceRepository(self._artifact_store)
+        from polisyos.runtime.http.resilience import run_guarded_dependency_operation
+
+        proposal_store = self._artifact_store_for_writer_scope(
+            ArtifactTenantContextInfo(tenant_id=tenant_id, cell_id=cell_id)
+        )
+        repository = GenerationSourceRepository(proposal_store)
         simulation_disposition = (
             N4CandidateProposalSimulationDisposition()
             if intent_band is ExecutionIntentBand.SIMULATE_ONLY_ATTEMPT
             else None
         )
-        proposal_ref = repository.persist_candidate_proposal(
-            job_id=job.job_id,
-            run_id=run_id,
-            tenant_id=tenant_id,
-            cell_id=cell_id,
-            raw_request=raw_request,
-            problem=compiled.design_problem,
-            proposal=proposal_result,
-            simulation_disposition=simulation_disposition,
-            nl_preflight_cost_events=compiled.nl_preflight_cost_events,
-            n4_generation_cost_events=compiled.n4_generation_cost_events,
-            core_run_id=core_run_id,
-            control_job_attempt=(job.attempt if core_run_id is not None else None),
-        )
-        proposal_locator = N4CandidateProposalLocator(artifact_ref=proposal_ref)
-        with repository.capture_read_provenance() as read_trace:
-            proposal_record = repository.load_candidate_proposal_for_served_job(
-                proposal_locator,
+        proposal_ref = run_guarded_dependency_operation(
+            self._artifact_store,
+            lambda: repository.persist_candidate_proposal(
                 job_id=job.job_id,
                 run_id=run_id,
                 tenant_id=tenant_id,
                 cell_id=cell_id,
                 raw_request=raw_request,
+                problem=compiled.design_problem,
+                proposal=proposal_result,
+                simulation_disposition=simulation_disposition,
+                nl_preflight_cost_events=compiled.nl_preflight_cost_events,
+                n4_generation_cost_events=compiled.n4_generation_cost_events,
+                core_run_id=core_run_id,
+                control_job_attempt=(job.attempt if core_run_id is not None else None),
+            ),
+        )
+        proposal_locator = N4CandidateProposalLocator(artifact_ref=proposal_ref)
+        with repository.capture_read_provenance() as read_trace:
+            proposal_record = run_guarded_dependency_operation(
+                self._artifact_store,
+                lambda: repository.load_candidate_proposal_for_served_job(
+                    proposal_locator,
+                    job_id=job.job_id,
+                    run_id=run_id,
+                    tenant_id=tenant_id,
+                    cell_id=cell_id,
+                    raw_request=raw_request,
+                ),
             )
         if type(proposal_record) is not N4CandidateProposalRecordV3:
             raise RuntimeError("n4_candidate_proposal_current_cost_source_missing")

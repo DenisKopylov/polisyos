@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from copy import copy
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -25,6 +26,7 @@ from polisyos.runtime.http.services.adapters.core_run import (
 from polisyos.runtime.http.services.control.artifacts import _make_artifact_ref
 from polisyos.runtime.http.services.control.evaluation_safety import (
     EvaluationSafetyAttemptAuthorities,
+    EvaluationSafetyDecisionEvidence,
     EvaluationSafetyPersistenceContext,
     EvaluationSafetyReplayMaterial,
     PersistedEvaluationSafetyAttempt,
@@ -52,6 +54,7 @@ from .job_attempt_publication import (
 if TYPE_CHECKING:
     from typing import NoReturn
 
+    from polisyos.runtime.quality.event_log import RuntimeDiagnosticEventLog
     from polisyos.scientist.orchestration.engine import BudgetMiddleware
 
     from ..control_plane_store import (
@@ -903,6 +906,42 @@ class ControlJobScopeAdmissionMixin:
             ),
         )
 
+    def _remember_evaluation_safety_decision_evidence(
+        self,
+        *,
+        tenant_id: str,
+        cell_id: str | None,
+        evidence: EvaluationSafetyDecisionEvidence,
+    ) -> tuple[EvaluationSafetyDecisionEvidence, ...]:
+        """Cache one exact scoped decision view and return its immutable scope snapshot."""
+
+        profile_sha256 = evidence.decision_ref.manifest_profile_sha256
+        if not tenant_id.strip() or not isinstance(cell_id, str) or not cell_id.strip():
+            raise ValueError("eval_safety_decision_evidence_scope_not_established")
+        if not isinstance(profile_sha256, str) or not profile_sha256.strip():
+            raise ValueError("eval_safety_decision_profile_not_established")
+        key = (
+            tenant_id,
+            cell_id,
+            str(evidence.decision_ref.artifact_id),
+            evidence.decision_ref.content_hash,
+            profile_sha256,
+        )
+        with self._evaluation_safety_decision_evidence_lock:
+            rows = self._evaluation_safety_decision_evidence.get(key, ())
+            if evidence not in rows:
+                self._evaluation_safety_decision_evidence[key] = (*rows, evidence)
+            return tuple(
+                row
+                for (
+                    cached_tenant_id,
+                    cached_cell_id,
+                    *_,
+                ), cached_rows in self._evaluation_safety_decision_evidence.items()
+                if cached_tenant_id == tenant_id and cached_cell_id == cell_id
+                for row in cached_rows
+            )
+
     def _admit_evaluation_safety_attempt(
         self,
         *,
@@ -922,6 +961,20 @@ class ControlJobScopeAdmissionMixin:
             payload=payload,
             execution_scope=execution_scope,
         )
+        scoped_store = self._artifact_store_for_writer_scope(
+            artifacts.ArtifactTenantContextInfo(
+                tenant_id=persistence_context.tenant_id,
+                cell_id=persistence_context.cell_id,
+            )
+        )
+        scoped_event_log = cast("RuntimeDiagnosticEventLog", copy(self._diagnostic_event_log))
+        if scoped_event_log is self._diagnostic_event_log:
+            raise ValueError("eval_safety_scoped_event_log_copy_not_established")
+        scoped_event_log._artifact_store = scoped_store
+        persistence_service = self._evaluation_safety_persistence_service.for_scoped_stores(
+            artifact_store=scoped_store,
+            event_log=scoped_event_log,
+        )
         selected_source = self._evaluation_safety_authorities_source
         selected_mode = intake.mode_resolution.canonical_mode
         if (
@@ -932,7 +985,7 @@ class ControlJobScopeAdmissionMixin:
             and intake.requested_rule_version is not None
         ):
             sourced_authorities = selected_source.resolve_for_attempt(
-                artifact_store=self._artifact_store,
+                artifact_store=scoped_store,
                 intake=intake,
             )
             authorities = _bind_evaluation_safety_authorities_source_result(
@@ -959,7 +1012,7 @@ class ControlJobScopeAdmissionMixin:
                 classification=None,
                 certificate_issue_cause_ref=None,
             )
-        persisted = self._evaluation_safety_persistence_service.compose_and_persist_attempt(
+        persisted = persistence_service.compose_and_persist_attempt(
             intake=intake,
             authorities=authorities,
             context=persistence_context,
@@ -982,15 +1035,14 @@ class ControlJobScopeAdmissionMixin:
                 },
                 artifact_refs=[persisted.promotion_source_resolution_ref],
             )
-        evidence_key = (
-            persisted.owner_evidence.decision_ref.artifact_id,
-            persisted.owner_evidence.decision_ref.content_hash,
+        reduction = persistence_service.reduce_decisions(
+            evidence=self._remember_evaluation_safety_decision_evidence(
+                tenant_id=persistence_context.tenant_id,
+                cell_id=persistence_context.cell_id,
+                evidence=persisted.owner_evidence,
+            )
         )
-        self._evaluation_safety_decision_evidence[evidence_key] = persisted.owner_evidence
-        reduction = self._evaluation_safety_persistence_service.reduce_decisions(
-            evidence=tuple(self._evaluation_safety_decision_evidence.values())
-        )
-        projection = self._evaluation_safety_persistence_service.persist_metrics_projection(
+        projection = persistence_service.persist_metrics_projection(
             reduction=reduction,
             context=persistence_context,
             generated_at=intake.requested_at,
@@ -1066,6 +1118,7 @@ class ControlJobScopeAdmissionMixin:
             ),
             kind=result.projection.projection_ref.artifact_type,
             media_type="application/json",
+            manifest_profile_sha256=result.projection.projection_ref.manifest_profile_sha256,
         )
         blocker_codes = list(result.persisted.decision.safety.blocker_codes)
         core_progress: dict[str, object] = {}
@@ -1270,12 +1323,16 @@ class ControlJobScopeAdmissionMixin:
             execution_scope=execution_scope,
         )
         if evaluation_safety is not None and evaluation_safety.blocked:
+            # A refusal still owns a Core attempt and must finish its own trace.
+            core_run_id, core_run_context = start_core_attempt_callback()
             self._finish_blocked_evaluation_safety_attempt(
                 result=evaluation_safety,
                 job=job,
                 payload=payload,
                 execution_scope=execution_scope,
                 capability_manifest_ref=capability_manifest_ref,
+                core_run_id=core_run_id,
+                core_run_context=core_run_context,
             )
             return
         if evaluation_safety is not None and evaluation_safety.execution_context is not None:

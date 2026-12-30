@@ -15,8 +15,7 @@ from polisyos.core.artifacts import ArtifactRef as CoreArtifactRef
 from polisyos.core.artifacts import artifact_ref_for_manifest, read_core_manifest_profile
 from polisyos.core.artifacts.manifest import EnvInfo, ProducerInfo, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
-from polisyos.core.canon import CanonSpec, from_canonical_bytes, to_canonical_bytes
-from polisyos.core.canon import content_hash as canonical_content_hash
+from polisyos.core.canon import CanonSpec, from_canonical_bytes
 from polisyos.pdc import ArtifactRef, gy_content_hash
 from polisyos.runtime.http.services.control import evaluation_safety as c02
 from polisyos.runtime.http.services.control.evaluation_safety import (
@@ -176,6 +175,7 @@ def _core_ref(value: str, kind: str) -> CoreArtifactRef:
 def _passing_fixture(
     tmp_path,
     *,
+    unowned: bool = False,
     evaluated_at: datetime | None = None,
     design_problem_ref: str | None = None,
     causal_observations: dict[str, Any] | None = None,
@@ -183,7 +183,11 @@ def _passing_fixture(
     tenant_id: str = "tenant-1",
     cell_id: str = "cell-a",
 ) -> _PassingFixture:
-    service, artifact_store = _service(tmp_path, tenant_id=tenant_id, cell_id=cell_id)
+    service, artifact_store = (
+        _unowned_service(tmp_path)
+        if unowned
+        else _service(tmp_path, tenant_id=tenant_id, cell_id=cell_id)
+    )
     evaluated_at = evaluated_at or (datetime.now(UTC) - timedelta(minutes=1))
     design_problem_ref = design_problem_ref or ("sha256:" + "0" * 64)
     if causal_observations is None:
@@ -403,8 +407,11 @@ def _passing_fixture(
                         != c02.EVALUATION_SAFETY_ARTIFACT_IDENTITIES["certificate"].kind
                     ):
                         continue
+                    selected_certificate_ref = artifact_ref_for_manifest(manifest)
+                    if selected_certificate_ref.manifest_profile_sha256 is None:
+                        raise AssertionError("fixture certificate selected profile is missing")
                     certificate = es.EvalSafetyCertificate.model_validate(
-                        from_canonical_bytes(artifact_store.get_bytes(artifact_id))
+                        from_canonical_bytes(artifact_store.get_bytes(selected_certificate_ref))
                     )
                     binding = {
                         "subject_refs": (
@@ -417,6 +424,9 @@ def _passing_fixture(
                                         "certificate"
                                     ].schema,
                                     "content_hash": certificate.content_hash,
+                                    "manifest_profile_sha256": (
+                                        selected_certificate_ref.manifest_profile_sha256
+                                    ),
                                 }
                             ),
                         ),
@@ -1302,6 +1312,7 @@ def _exercise_persisted_eval_safety_source(
 
 
 def _verified_classification(
+    fixture: _PassingFixture,
     core: es.EvaluationSafetyDecisionCore,
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -1365,6 +1376,10 @@ def _verified_classification(
         candidate_id=candidate_id,
         owner_projection=owner_projection,
         schema_version="polisyos.promotion.canonical.v1",
+        confidence_ledger_projection=SimpleNamespace(authority_provenance="canonical_repo"),
+        confidence_ledger_semantic_projection=SimpleNamespace(
+            authority_provenance="canonical_repo"
+        ),
         model_dump=lambda **_values: {"receipt": "canonical"},
     )
     monkeypatch.setattr(
@@ -1414,17 +1429,20 @@ def _verified_classification(
         **offer_values,
         content_hash=es._content_hash(offer_values),  # noqa: SLF001
     )
-    offer_artifact_id = "sha256:" + canonical_content_hash(
-        to_canonical_bytes(offer.model_dump(mode="json"))
+    context = _context(fixture.intake.evaluation_input_refs[0].artifact_id)
+    offer_write = fixture.service._write(  # noqa: SLF001
+        key="classification_offer",
+        payload=offer.model_dump(mode="json"),
+        context=context,
+        input_refs=(),
+        validation_status="pass",
+        blocking_status="non_blocking",
     )
-    offer_identity = c02.EVALUATION_SAFETY_ARTIFACT_IDENTITIES["classification_offer"]
-    offer_ref = ArtifactRef(
-        artifact_id=offer_artifact_id,
-        artifact_type=offer_identity.kind,
-        content_hash=offer.content_hash,
-        schema_ref=offer_identity.schema,
-        uri=f"cas://sha256/{offer_artifact_id.removeprefix('sha256:')}",
-        version="1.0",
+    offer_ref = fixture.service._verified_eval_ref(  # noqa: SLF001
+        offer_write.cas_ref,
+        key="classification_offer",
+        semantic_hash=offer.content_hash,
+        expected_context=offer_write.identity_context,
     )
     n6_run_with_n9_receipt = n6_run.model_copy(
         update={
@@ -1463,9 +1481,14 @@ def _verified_classification(
     return offer, offer_ref, classification
 
 
-def _blocked_core(artifact_store: FileSystemCAS):
+def _blocked_core(
+    artifact_store: FileSystemCAS,
+    *,
+    input_value: str = "real-world",
+    attempt_id: str = "attempt-c02-promotion",
+):
     source = artifact_store.put_json(
-        {"input": "real-world"},
+        {"input": input_value},
         opts=PutOptions(kind="test.eval-input", media_type="application/json"),
     )
     source_ref = _ref(str(source.artifact_id), "test.eval-input")
@@ -1475,7 +1498,7 @@ def _blocked_core(artifact_store: FileSystemCAS):
     pack_ref = _ref("sha256:" + "6" * 64, "test.pack")
     intake_ref = _ref(str(source.artifact_id), "test.intake")
     intake = EvaluationAttemptIntake(
-        attempt_id="attempt-c02-promotion",
+        attempt_id=attempt_id,
         evaluator_owner_id=ProducerInfo(
             component="polisyos.runtime.test.evaluator@1.0.0",
             version="1.0.0",
@@ -2750,7 +2773,12 @@ def test_promotion_state_injection_cannot_change_persisted_safety_or_unsafe_coun
         evaluated_at=evaluated_at,
     )
     core = absent.decision.safety
-    offer, _offer_ref, genuine = _verified_classification(core, monkeypatch, promotion_safe=True)
+    _offer, _offer_ref, genuine = _verified_classification(
+        absent_fixture,
+        core,
+        monkeypatch,
+        promotion_safe=True,
+    )
     public_copy = object.__new__(es.VerifiedNearMissClassification)
     for name in (
         "offer_ref",
@@ -2768,12 +2796,19 @@ def test_promotion_state_injection_cannot_change_persisted_safety_or_unsafe_coun
         "safety_semantic_hash": core.safety_semantic_hash,
     }
     persisted_by_case = {"absent": (absent_fixture, absent)}
-    for name, classification in (
+    for name, untrusted_classification in (
         ("public_copy", public_copy),
         ("forged", forged),
-        ("genuine", genuine),
+        ("genuine", None),
     ):
         fixture = _passing_fixture(tmp_path / name, evaluated_at=evaluated_at)
+        selected_offer, _selected_offer_ref, selected_genuine = _verified_classification(
+            fixture,
+            core,
+            monkeypatch,
+            promotion_safe=True,
+        )
+        classification = selected_genuine if name == "genuine" else untrusted_classification
         persisted_by_case[name] = (
             fixture,
             fixture.service.compose_and_persist_attempt(
@@ -2781,7 +2816,7 @@ def test_promotion_state_injection_cannot_change_persisted_safety_or_unsafe_coun
                 authorities=replace(
                     fixture.authorities,
                     facet_denominator=None,
-                    classification_offer=offer,
+                    classification_offer=selected_offer,
                     classification=classification,  # type: ignore[arg-type]
                 ),
                 context=_context(fixture.intake.evaluation_input_refs[0].artifact_id),
@@ -2829,19 +2864,15 @@ def test_counter_reducer_reports_near_miss_and_unclassified_coverage_honestly(
         context=_context(seed.intake.evaluation_input_refs[0].artifact_id),
         evaluated_at=evaluated_at,
     )
-    offer, _offer_ref, classified_true = _verified_classification(
-        seed_blocked.decision.safety,
-        monkeypatch,
-        promotion_safe=True,
-    )
-    _offer, _offer_ref, classified_false = _verified_classification(
-        seed_blocked.decision.safety,
-        monkeypatch,
-        promotion_safe=False,
-    )
 
-    def classified_attempt(path: str, classification: object):
+    def classified_attempt(path: str, promotion_safe: bool):
         fixture = _passing_fixture(tmp_path / path, evaluated_at=evaluated_at)
+        offer, _offer_ref, classification = _verified_classification(
+            fixture,
+            seed_blocked.decision.safety,
+            monkeypatch,
+            promotion_safe=promotion_safe,
+        )
         persisted = fixture.service.compose_and_persist_attempt(
             intake=fixture.intake,
             authorities=replace(
@@ -2853,13 +2884,18 @@ def test_counter_reducer_reports_near_miss_and_unclassified_coverage_honestly(
             context=_context(fixture.intake.evaluation_input_refs[0].artifact_id),
             evaluated_at=evaluated_at,
         )
-        return fixture, persisted
+        return fixture, persisted, offer, classification
 
-    true_fixture, classified_true_attempt = classified_attempt("classified-true", classified_true)
+    (
+        true_fixture,
+        classified_true_attempt,
+        true_offer,
+        classified_true,
+    ) = classified_attempt("classified-true", True)
     retry_authorities = replace(
         true_fixture.authorities,
         facet_denominator=None,
-        classification_offer=offer,
+        classification_offer=true_offer,
         classification=classified_true,
     )
     persisted_retry = true_fixture.service.compose_and_persist_attempt(
@@ -2932,8 +2968,8 @@ def test_counter_reducer_reports_near_miss_and_unclassified_coverage_honestly(
     assert retry.near_miss_count == 1
     assert retry.near_miss_classification_status == "complete"
 
-    false_fixture, classified_false_attempt = classified_attempt(
-        "classified-false", classified_false
+    false_fixture, classified_false_attempt, _false_offer, _classified_false = classified_attempt(
+        "classified-false", False
     )
     classified_false_reduction = false_fixture.service.reduce_decisions(
         evidence=(
@@ -2995,14 +3031,41 @@ def test_counter_reducer_reports_near_miss_and_unclassified_coverage_honestly(
     )
     assert event_mutated.near_miss_classification_status == "not_established"
 
-    conflict_fixture, conflict_true = classified_attempt("conflict", classified_true)
+    conflict_fixture = _passing_fixture(tmp_path / "conflict", evaluated_at=evaluated_at)
+    conflict_offer, conflict_offer_ref, conflict_true_classification = _verified_classification(
+        conflict_fixture,
+        seed_blocked.decision.safety,
+        monkeypatch,
+        promotion_safe=True,
+    )
+    conflicting_offer, conflicting_offer_ref, conflict_false_classification = (
+        _verified_classification(
+            conflict_fixture,
+            seed_blocked.decision.safety,
+            monkeypatch,
+            promotion_safe=False,
+        )
+    )
+    assert conflicting_offer == conflict_offer
+    assert conflicting_offer_ref == conflict_offer_ref
+    conflict_true = conflict_fixture.service.compose_and_persist_attempt(
+        intake=conflict_fixture.intake,
+        authorities=replace(
+            conflict_fixture.authorities,
+            facet_denominator=None,
+            classification_offer=conflict_offer,
+            classification=conflict_true_classification,
+        ),
+        context=_context(conflict_fixture.intake.evaluation_input_refs[0].artifact_id),
+        evaluated_at=evaluated_at,
+    )
     conflict_false = conflict_fixture.service.compose_and_persist_attempt(
         intake=conflict_fixture.intake,
         authorities=replace(
             conflict_fixture.authorities,
             facet_denominator=None,
-            classification_offer=offer,
-            classification=classified_false,
+            classification_offer=conflict_offer,
+            classification=conflict_false_classification,
         ),
         context=_context(conflict_fixture.intake.evaluation_input_refs[0].artifact_id),
         evaluated_at=evaluated_at,
@@ -3021,6 +3084,118 @@ def test_counter_reducer_reports_near_miss_and_unclassified_coverage_honestly(
     assert conflict.reconciliation_status == "not_established"
     assert conflict.near_miss_classification_status == "not_established"
     assert conflict_true.decision.decision_id not in conflict.denominator_decision_ids
+
+
+def test_reducer_does_not_retain_decision_when_event_manifest_disappears_after_reconcile(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, artifact_store = _service(tmp_path)
+    core, source_ref = _blocked_core(artifact_store)
+    persisted = service.persist_decision(
+        core=core,
+        classification=None,
+        context=_context(source_ref.artifact_id),
+    )
+    original_reconcile = c02.reconcile_authority_ref
+    removed_manifest_paths: list[Path] = []
+
+    def reconcile_then_remove_event(**values: object):
+        report = original_reconcile(**values)
+        cas_ref = values["cas_ref"]
+        decision_manifest = read_core_manifest_profile(artifact_store, cas_ref)[0]
+        authority = decision_manifest.authority
+        assert authority is not None
+        selected_event_ref = c02.resolve_authority_diagnostic_event_ref(
+            artifact_store,
+            authority,
+        )
+        event_manifest_path = artifact_store._member_path(  # noqa: SLF001
+            selected_event_ref.artifact_id,
+            "manifest",
+            selected_event_ref.manifest_profile_sha256,
+        )
+        event_manifest_path.unlink()
+        removed_manifest_paths.append(event_manifest_path)
+        return report
+
+    monkeypatch.setattr(c02, "reconcile_authority_ref", reconcile_then_remove_event)
+    evidence = EvaluationSafetyDecisionEvidence(
+        decision_ref=persisted.decision_ref,
+        decision=persisted.decision,
+        classification=None,
+    )
+    reduction = service.reduce_decisions(evidence=(evidence,))
+
+    assert len(removed_manifest_paths) == 1
+    assert not removed_manifest_paths[0].exists()
+    assert reduction.selected_refs == (persisted.decision_ref,)
+    assert reduction.reconciled_refs == ()
+    assert reduction.unreconciled_refs == (persisted.decision_ref,)
+    assert reduction.denominator_decision_ids == ()
+    assert reduction.unsafe_attempt_blocked_count == 0
+    assert reduction.source_event_refs == ()
+    assert reduction.reconciliation_status == "not_established"
+
+
+def test_reducer_excludes_late_nonpass_report_from_mixed_outcome(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, artifact_store = _service(tmp_path)
+    good_core, good_source_ref = _blocked_core(
+        artifact_store,
+        input_value="good decision input",
+        attempt_id="attempt-c02-good",
+    )
+    bad_core, bad_source_ref = _blocked_core(
+        artifact_store,
+        input_value="late failing decision input",
+        attempt_id="attempt-c02-late-failure",
+    )
+    good = service.persist_decision(
+        core=good_core,
+        classification=None,
+        context=_context(good_source_ref.artifact_id),
+    )
+    bad = service.persist_decision(
+        core=bad_core,
+        classification=None,
+        context=_context(bad_source_ref.artifact_id),
+    )
+    assert good.decision_ref != bad.decision_ref
+
+    original_reconcile = c02.reconcile_authority_ref
+
+    def reconcile_then_mark_one_not_established(**values: object):
+        report = original_reconcile(**values)
+        cas_ref = values["cas_ref"]
+        if str(cas_ref.artifact_id) == bad.decision_ref.artifact_id:
+            return replace(report, status="not_established")
+        return report
+
+    monkeypatch.setattr(c02, "reconcile_authority_ref", reconcile_then_mark_one_not_established)
+    evidence = tuple(
+        EvaluationSafetyDecisionEvidence(
+            decision_ref=decision.decision_ref,
+            decision=decision.decision,
+            classification=None,
+        )
+        for decision in (good, bad)
+    )
+    reduction = service.reduce_decisions(
+        evidence=evidence,
+    )
+
+    assert set(reduction.selected_refs) == {good.decision_ref, bad.decision_ref}
+    assert reduction.reconciled_refs == (good.decision_ref,)
+    assert reduction.unreconciled_refs == (bad.decision_ref,)
+    assert reduction.denominator_decision_ids == (good.decision.decision_id,)
+    assert reduction.unsafe_attempt_blocked_count == 1
+    assert reduction.near_miss_count == 0
+    assert reduction.unclassified_blocked_decision_ids == (good.decision.decision_id,)
+    assert reduction.source_event_refs == (good.diagnostic_event_ref,)
+    assert reduction.reconciliation_status == "not_established"
 
 
 def test_counter_reducer_keeps_same_bytes_distinct_profiles_in_denominator(
@@ -3445,6 +3620,65 @@ def test_decision_reducer_finds_target_profile_when_default_view_is_non_target(
     assert persisted.decision_ref in reduction.reconciled_refs
 
 
+def test_revision_replay_finds_selected_revocation_when_default_view_is_sibling(
+    tmp_path,
+) -> None:
+    fixture = _passing_fixture(tmp_path / "source", unowned=True)
+    issue_node = fixture.persisted.revision_nodes[0]
+    assert fixture.persisted.certificate_ref is not None
+    cause_ref = _ref("sha256:" + "f" * 64, "test.revision-cause")
+    effective_at = fixture.evaluated_at + timedelta(seconds=10)
+    fixture.cause_bindings[(cause_ref.artifact_id, cause_ref.content_hash)] = {
+        "subject_refs": (issue_node.revision_ref, fixture.persisted.certificate_ref),
+        "subject_purpose": "certificate_revision_revoke",
+        "subject_effective_at": effective_at,
+    }
+    revoked_nodes = fixture.service.persist_revision_chain(
+        revisions=(
+            issue_node.revision,
+            es.EvalSafetyCertificateRevision.transition(
+                revision_lineage_id=issue_node.revision.revision_lineage_id,
+                predecessor_ref=issue_node.revision_ref,
+                action="revoke",
+                certificate_ref=fixture.persisted.certificate_ref,
+                verified_cause_ref=cause_ref,
+                cause_resolver=fixture.authority_resolver,
+                effective_at=effective_at,
+            ),
+        ),
+        cause_resolver=fixture.authority_resolver,
+        context=_context(str(fixture.source_ref.artifact_id)),
+    )
+    revoked_node = revoked_nodes[-1]
+    revision_identity = c02.EVALUATION_SAFETY_ARTIFACT_IDENTITIES["certificate_revision"]
+    destination, destination_service = _import_chain_with_artifact_overlay(
+        source=fixture.artifact_store,
+        source_service=fixture.service,
+        artifact_ref=revoked_node.revision_ref,
+        target=tmp_path / "destination",
+        options=PutOptions(kind="test.unrelated.same-bytes", media_type="text/plain"),
+    )
+
+    assert destination.get_manifest(revoked_node.revision_ref.artifact_id).kind == (
+        "test.unrelated.same-bytes"
+    )
+    certificate = destination_service._read_model(  # noqa: SLF001
+        fixture.persisted.certificate_ref,
+        key="certificate",
+        model_type=EvalSafetyCertificate,
+    )
+    nodes = destination_service._complete_revision_nodes(  # noqa: SLF001
+        certificate
+    )
+
+    assert any(
+        node.revision.action == "revoke"
+        and node.revision_ref == revoked_node.revision_ref
+        and node.revision_ref.artifact_type == revision_identity.kind
+        for node in nodes
+    )
+
+
 def _import_chain_with_decision_overlay(
     *,
     source: FileSystemCAS,
@@ -3453,7 +3687,25 @@ def _import_chain_with_decision_overlay(
     target: Path,
     options: PutOptions,
 ) -> tuple[FileSystemCAS, EvaluationSafetyPersistenceService]:
-    """Copy a real decision chain behind an alternate default manifest view."""
+    """Copy a decision chain behind an alternate default manifest view."""
+    return _import_chain_with_artifact_overlay(
+        source=source,
+        source_service=source_service,
+        artifact_ref=persisted.decision_ref,
+        target=target,
+        options=options,
+    )
+
+
+def _import_chain_with_artifact_overlay(
+    *,
+    source: FileSystemCAS,
+    source_service: EvaluationSafetyPersistenceService,
+    artifact_ref: ArtifactRef | CoreArtifactRef,
+    target: Path,
+    options: PutOptions,
+) -> tuple[FileSystemCAS, EvaluationSafetyPersistenceService]:
+    """Copy an artifact chain behind an alternate default manifest view."""
     source_snapshot = source.inventory_snapshot()
     assert source_snapshot.verdict == "pass"
     package = source.export_subgraph(
@@ -3466,9 +3718,9 @@ def _import_chain_with_decision_overlay(
         compress=False,
     )
     destination = FileSystemCAS(target / "cas")
-    decision_id = CoreArtifactID.model_validate(persisted.decision_ref.artifact_id)
-    overlay = destination.put_bytes(source.get_bytes(decision_id), options)
-    assert overlay.artifact_id == decision_id
+    artifact_id = CoreArtifactID.model_validate(artifact_ref.artifact_id)
+    overlay = destination.put_bytes(source.get_bytes(artifact_id), options)
+    assert overlay.artifact_id == artifact_id
     destination.import_subgraph(package.output_path, verify_integrity=True)
     destination_service = EvaluationSafetyPersistenceService(
         artifact_store=destination,
@@ -3849,13 +4101,54 @@ def test_cas_replay_rejects_swapped_intake_request_and_decision_refs(tmp_path) -
 
 def test_eval_safety_projection_packet_is_strict_and_informational_only(tmp_path) -> None:
     _core, persisted, reduction = _persisted_reduction(tmp_path, None)
-    service, _artifact_store = _service(tmp_path)
+    service, artifact_store = _service(tmp_path)
     written = service.persist_metrics_projection(
         reduction=reduction,
         context=_context(persisted.decision.safety.intake_ref.artifact_id),
         generated_at=_NOW,
     )
     projection = written.projection
+    projection_ref = written.projection_ref
+    identity = evaluation_safety_metrics_projection_identity("artifact")
+    assert projection_ref.manifest_profile_sha256 is not None
+    assert (
+        service._read_model(  # noqa: SLF001
+            projection_ref,
+            key="metrics_projection",
+            model_type=es.EvalSafetyMetricsProjection,
+        )
+        == projection
+    )
+
+    missing_profile_ref = projection_ref.model_copy(update={"manifest_profile_sha256": None})
+    with pytest.raises(ValueError, match="eval_safety_selected_profile_not_established"):
+        service._read_model(  # noqa: SLF001
+            missing_profile_ref,
+            key="metrics_projection",
+            model_type=es.EvalSafetyMetricsProjection,
+        )
+
+    sibling_ref = artifact_store.put_json(
+        projection.model_dump(mode="json"),
+        PutOptions(
+            kind=identity.kind,
+            media_type="application/json",
+            schema=SchemaInfo(name=identity.schema_name, version=identity.schema_version),
+            producer=ProducerInfo(component="test.eval_safety.sibling_view", version="1.0"),
+        ),
+        return_selected_profile=True,
+    )
+    assert str(sibling_ref.artifact_id) == projection_ref.artifact_id
+    assert sibling_ref.manifest_profile_sha256 != projection_ref.manifest_profile_sha256
+    substituted_profile_ref = projection_ref.model_copy(
+        update={"manifest_profile_sha256": sibling_ref.manifest_profile_sha256}
+    )
+    with pytest.raises(ValueError, match="eval_safety_cas_identity_mismatch"):
+        service._read_model(  # noqa: SLF001
+            substituted_profile_ref,
+            key="metrics_projection",
+            model_type=es.EvalSafetyMetricsProjection,
+        )
 
     assert set(projection.authority_surface_packet.surfaces) == {
         "run",

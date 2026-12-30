@@ -32,6 +32,59 @@ from tests.unit.runtime.http.control_service_test_support import (
 from tests.unit.runtime.http.test_control_service_di import _fixture_claims
 
 
+@pytest.mark.parametrize("guarded", [False, True])
+def test_scoped_json_writer_binds_each_profile_before_returning_it(
+    tmp_path, monkeypatch, guarded: bool
+) -> None:
+    """Equal JSON for two owners must never make their selected views interchangeable."""
+    from polisyos.core.artifacts import FileSystemCAS
+    from polisyos.core.artifacts.manifest import ArtifactRef, ArtifactTenantContextInfo
+    from polisyos.core.security.tenant_context import clear_tenant_context
+    from polisyos.runtime.http.resilience import guard_runtime_cas
+
+    root = tmp_path / "cas"
+    backend = FileSystemCAS(root).with_ambient_ownership_enforcement()
+    store = guard_runtime_cas(backend) if guarded else backend
+    service = _build_control_service(tmp_path, artifact_store=store)
+
+    def write(cell_id: str) -> ArtifactRef:
+        return service._put_json_artifact_ref(
+            {"evidence": "same bytes"},
+            kind="runtime.control.owner_fixture",
+            schema_name="polisyos.runtime.OwnerFixture",
+            tenant_context=ArtifactTenantContextInfo(tenant_id="owner", cell_id=cell_id),
+        )
+
+    try:
+        with clear_tenant_context():
+            first, second = write("north"), write("south")
+            assert first.artifact_id == second.artifact_id
+            assert first.manifest_profile_sha256 != second.manifest_profile_sha256
+            reader = FileSystemCAS(root)
+            north = reader.for_tenant("owner", "north")
+            south = reader.for_tenant("owner", "south")
+            assert north.has(first) and not north.has(second)
+            assert south.has(second) and not south.has(first)
+            assert north.get_bytes(first) == south.get_bytes(second)
+            assert not reader.for_tenant("other", "north").has(first)
+            if guarded:
+
+                def unavailable(operation: object) -> None:
+                    raise RuntimeError("writer_guard_unavailable")
+
+                with monkeypatch.context() as context:
+                    context.setattr(store, "run_operation", unavailable)
+                    with pytest.raises(RuntimeError, match="writer_guard_unavailable"):
+                        write("denied")
+                    assert not reader.for_tenant("owner", "denied").has(first.artifact_id)
+            monkeypatch.setattr(backend, "for_tenant", None)
+            with pytest.raises(RuntimeError, match="tenant_scoped_artifact_writer_unavailable"):
+                write("unbound")
+            assert not reader.for_tenant("owner", "unbound").has(first.artifact_id)
+    finally:
+        service.close()
+
+
 def _create_legacy_workflow_job(
     service: ControlPlaneService,
     *,
@@ -74,6 +127,20 @@ def _create_legacy_workflow_job(
         },
     )
     return payload_ref
+
+
+def _bind_local_producer_settlement_store(service, tmp_path) -> None:
+    """Bind the same durable producer owner used by served control jobs."""
+    from polisyos.scientist.orchestration.engine.budget import BudgetState
+    from polisyos.scientist.orchestration.engine.budget_ledger import FileBudgetLedger
+    from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
+
+    service.bind_llm_producer_settlement_store(
+        BudgetMiddleware(
+            BudgetState(),
+            ledger=FileBudgetLedger(tmp_path / "producer-ledger.json"),
+        )
+    )
 
 
 def test_unknown_scope_payload_identity_is_cleared_before_transition_stub(
@@ -232,19 +299,42 @@ def test_unknown_scope_cannot_use_matching_ambient_tenant_for_owned_payload(
     # Keep the runtime-supplied GuardedDependencyProxy; unwrapping this method
     # returns its raw CAS and would bypass the executor/context boundary under test.
     guarded_store = service._artifact_store  # noqa: SLF001
+    launch_body = {
+        "data_source": {"data_snapshot_ref": runtime_api_env["root_artifact_id"]},
+        "params": {
+            "slice0_fixture_id": "ua_msme_credit_worldbank_measurement",
+            "tenant_id": runtime_api_env["tenant_a"],
+            "cell_id": runtime_api_env["cell_a"],
+        },
+    }
+    missing_key = runtime_api_env["client"].post(
+        "/api/v1/control/runs",
+        json=launch_body,
+    )
+    assert missing_key.status_code == 422, missing_key.text
+    assert missing_key.json()["code"] == "operation_intent_key_required"
     response = runtime_api_env["client"].post(
         "/api/v1/control/runs",
-        json={
-            "data_source": {"data_snapshot_ref": runtime_api_env["root_artifact_id"]},
-            "params": {
-                "slice0_fixture_id": "ua_msme_credit_worldbank_measurement",
-                "tenant_id": runtime_api_env["tenant_a"],
-                "cell_id": runtime_api_env["cell_a"],
-            },
+        headers={"Idempotency-Key": "unknown-scope-owner-candidate"},
+        json=launch_body,
+    )
+    assert response.status_code == 403, response.text
+    assert response.json()["code"] == "workflow_launch_authorization_not_established"
+    # Current route admission refuses this unbound principal. Exercise the
+    # historical row at the worker boundary directly, where ambient scope must
+    # never repair the missing persisted owner scope.
+    job_id = "job-r14-legacy-unscoped-owned-payload"
+    run_id = "run-r14-legacy-unscoped-owned-payload"
+    _create_legacy_workflow_job(
+        service,
+        job_id=job_id,
+        run_id=run_id,
+        payload={
+            "run_id": run_id,
+            "state_payload": {"run_id": run_id, "inputs": {}, "params": {}},
+            "checkpoint_policy": None,
         },
     )
-    assert response.status_code == 200, response.text
-    job_id = response.json()["job_id"]
     job = service._control_store.get_job(job_id)  # noqa: SLF001
     assert job is not None and job.payload_ref is not None
     try:
@@ -1160,6 +1250,8 @@ async def test_plain_nl_job_persists_candidate_intent_and_reaches_candidate_comp
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service = _build_control_service(tmp_path)
+    _bind_local_producer_settlement_store(service, tmp_path)
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
     try:
         request = NaturalLanguageRunRequest(
             request="Explore a policy option as a candidate.",
@@ -1174,6 +1266,7 @@ async def test_plain_nl_job_persists_candidate_intent_and_reaches_candidate_comp
             request,
             principal=RuntimePrincipal.from_user_claims(_fixture_claims()),
             authorization_proof=bound_nl_authorization_proof(_fixture_claims(), request),
+            idempotency_key="candidate-intent-persistence",
         )
         record = service._control_store.get_job(launch.job_id)  # noqa: SLF001
         assert record is not None
@@ -1231,7 +1324,11 @@ async def test_plain_nl_job_persists_candidate_intent_and_reaches_candidate_comp
 
         completed = service._control_store.get_job(launch.job_id)  # noqa: SLF001
         assert completed is not None
-        assert compiler_intents == ["candidate_only"]
+        assert compiler_intents == ["candidate_only"], (
+            completed.state,
+            completed.error_message,
+            completed.progress,
+        )
         assert completed.error_message == "candidate_control_reached_compiler"
     finally:
         service.close()
@@ -1270,8 +1367,37 @@ async def test_nl_launch_requires_served_proof_for_candidate_and_protected_reque
 
 
 @pytest.mark.asyncio
-async def test_served_authorization_proof_binds_exact_body_and_query_bytes(tmp_path) -> None:
+async def test_live_nl_launch_requires_exact_enabled_profile(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     service = _build_control_service(tmp_path)
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "0")
+    claims = _fixture_claims()
+    request = NaturalLanguageRunRequest(
+        request="Refuse a live launch without a selected enabled provider profile.",
+        llm_model="simulated-qwen",
+    )
+    try:
+        with pytest.raises(RuntimeHTTPError) as error:
+            await service.launch_nl_run(
+                request,
+                principal=RuntimePrincipal.from_user_claims(claims),
+                authorization_proof=bound_nl_authorization_proof(claims, request),
+            )
+
+        assert error.value.code == "llm_profile_selection_required"
+    finally:
+        service.close()
+
+
+@pytest.mark.asyncio
+async def test_served_authorization_proof_binds_exact_body_and_query_bytes(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = _build_control_service(tmp_path)
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
     claims = _fixture_claims()
     principal = RuntimePrincipal.from_user_claims(claims)
     request = NaturalLanguageRunRequest(
@@ -1285,6 +1411,7 @@ async def test_served_authorization_proof_binds_exact_body_and_query_bytes(tmp_p
                 request.model_copy(update={"request": "A substituted request."}),
                 principal=principal,
                 authorization_proof=proof,
+                idempotency_key="authorization-proof-body",
             )
 
         with pytest.raises(ValueError, match="nl_route_authorization_resource_digest_mismatch"):
@@ -1293,6 +1420,7 @@ async def test_served_authorization_proof_binds_exact_body_and_query_bytes(tmp_p
                 principal=principal,
                 authorization_proof=proof,
                 authorization_request_body=b"",
+                idempotency_key="authorization-proof-raw-body",
             )
 
         with pytest.raises(ValueError, match="nl_route_authorization_resource_digest_mismatch"):
@@ -1301,6 +1429,7 @@ async def test_served_authorization_proof_binds_exact_body_and_query_bytes(tmp_p
                 principal=principal,
                 authorization_proof=proof,
                 authorization_query_bytes=b"tenant_id=foreign",
+                idempotency_key="authorization-proof-query",
             )
 
         foreign_principal = RuntimePrincipal(
@@ -1315,6 +1444,7 @@ async def test_served_authorization_proof_binds_exact_body_and_query_bytes(tmp_p
                 request,
                 principal=foreign_principal,
                 authorization_proof=proof,
+                idempotency_key="authorization-proof-foreign-actor",
             )
 
         foreign_tenant_principal = RuntimePrincipal(
@@ -1329,6 +1459,7 @@ async def test_served_authorization_proof_binds_exact_body_and_query_bytes(tmp_p
                 request,
                 principal=foreign_tenant_principal,
                 authorization_proof=proof,
+                idempotency_key="authorization-proof-foreign-tenant",
             )
     finally:
         service.close()
@@ -1459,6 +1590,7 @@ async def test_served_launch_rejects_nonfinite_context_before_enqueue(
     nonfinite_value: float,
 ) -> None:
     service = _build_control_service(tmp_path)
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
     claims = _fixture_claims()
     principal = RuntimePrincipal.from_user_claims(claims)
     compiler_calls: list[str] = []
@@ -1510,6 +1642,7 @@ async def test_float_snapshot_tamper_fails_before_worker_with_markers_intact(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service = _build_control_service(tmp_path)
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
     claims = _fixture_claims()
     request = NaturalLanguageRunRequest(
         request="Keep the exact numeric request bound to its served authorization proof.",
@@ -1525,6 +1658,7 @@ async def test_float_snapshot_tamper_fails_before_worker_with_markers_intact(
             request,
             principal=RuntimePrincipal.from_user_claims(claims),
             authorization_proof=bound_nl_authorization_proof(claims, request),
+            idempotency_key="float-snapshot-tamper",
         )
         record = service._control_store.get_job(launch.job_id)  # noqa: SLF001
         assert record is not None
@@ -1585,6 +1719,7 @@ async def test_protected_intent_event_tamper_blocks_before_evaluation_safety_or_
     tamper: str,
 ) -> None:
     service = _build_control_service(tmp_path)
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
     try:
         request = NaturalLanguageRunRequest(
             request="Evaluate this candidate for a field pilot.",
@@ -1595,6 +1730,7 @@ async def test_protected_intent_event_tamper_blocks_before_evaluation_safety_or_
             request,
             principal=RuntimePrincipal.from_user_claims(_fixture_claims()),
             authorization_proof=bound_nl_authorization_proof(_fixture_claims(), request),
+            idempotency_key=f"protected-intent-tamper-{tamper}",
         )
         record = service._control_store.get_job(launch.job_id)  # noqa: SLF001
         assert record is not None
@@ -1725,6 +1861,7 @@ async def test_unestablished_attempt_band_refuses_before_evaluation_safety_or_n4
     expected_band: str,
 ) -> None:
     service = _build_control_service(tmp_path)
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
     try:
         request = NaturalLanguageRunRequest(
             request="Keep an incomplete protected intent from becoming a candidate run.",
@@ -1735,6 +1872,7 @@ async def test_unestablished_attempt_band_refuses_before_evaluation_safety_or_n4
             request,
             principal=RuntimePrincipal.from_user_claims(_fixture_claims()),
             authorization_proof=bound_nl_authorization_proof(_fixture_claims(), request),
+            idempotency_key=f"unestablished-attempt-band-{expected_band}",
         )
         record = service._control_store.get_job(launch.job_id)  # noqa: SLF001
         assert record is not None
@@ -1858,11 +1996,14 @@ async def test_data_trust_band_keeps_candidate_compute_and_persists_bridge_limit
         },
     )
     service = _build_control_service(tmp_path)
+    _bind_local_producer_settlement_store(service, tmp_path)
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
     try:
         launch = await service.launch_nl_run(
             request,
             principal=RuntimePrincipal.from_user_claims(_fixture_claims()),
             authorization_proof=bound_nl_authorization_proof(_fixture_claims(), request),
+            idempotency_key="data-trust-candidate-dispatch",
         )
         record = service._control_store.get_job(launch.job_id)  # noqa: SLF001
         assert record is not None
@@ -1896,7 +2037,10 @@ async def test_data_trust_band_keeps_candidate_compute_and_persists_bridge_limit
 
         completed = service._control_store.get_job(launch.job_id)  # noqa: SLF001
         assert completed is not None
-        assert completed.state == "completed"
+        assert completed.state == "completed", (
+            completed.error_message,
+            completed.progress,
+        )
         assert compiler_intents == ["candidate_only"]
         assert completed.progress["status"] == "not_established"
         assert completed.progress["execution_band"] == "candidate"
@@ -1927,6 +2071,7 @@ async def test_simulate_only_served_worker_persists_computation_without_s8_or_pu
     )
     from polisyos.core.artifacts.manifest import ArtifactRef
     from polisyos.core.canon import content_hash
+    from polisyos.core.security.tenant_context import tenant_scope
     from polisyos.runtime.http.services.control import nl_pipeline
     from polisyos.runtime.quality.generation_source import (
         GenerationSourceRepository,
@@ -1981,7 +2126,7 @@ async def test_simulate_only_served_worker_persists_computation_without_s8_or_pu
         default_provider="offline_text_fixture",
         enable_prompt_sanitizer=False,
     )
-    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "0")
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
     monkeypatch.setattr(
         GatewayLLMConfig,
         "from_env",
@@ -1995,7 +2140,12 @@ async def test_simulate_only_served_worker_persists_computation_without_s8_or_pu
         ledger=FileBudgetLedger(tmp_path / "producer-ledger.json"),
     )
     service.bind_llm_producer_settlement_store(settlement_store)
-    context = _intent_context(as_of="2026-05-15")
+    claims = _fixture_claims()
+    context = _intent_context(
+        as_of="2026-05-15",
+        tenant_id=claims.tenant_id,
+        cell_id=claims.cell_id,
+    )
     context["evaluation_safety_attempt"] = _valid_intake_for_mode("simulate_only").model_dump(
         mode="json"
     )
@@ -2007,11 +2157,13 @@ async def test_simulate_only_served_worker_persists_computation_without_s8_or_pu
         context=context,
     )
     try:
-        launch = await service.launch_nl_run(
-            request,
-            principal=RuntimePrincipal.from_user_claims(_fixture_claims()),
-            authorization_proof=bound_nl_authorization_proof(_fixture_claims(), request),
-        )
+        with tenant_scope(None, tenant_id=claims.tenant_id, cell_id=claims.cell_id):
+            launch = await service.launch_nl_run(
+                request,
+                principal=RuntimePrincipal.from_user_claims(claims),
+                authorization_proof=bound_nl_authorization_proof(claims, request),
+                idempotency_key="simulate-only-served-replay",
+            )
         job = service._control_store.get_job(launch.job_id)  # noqa: SLF001
         assert job is not None and job.run_id is not None
 
@@ -2069,7 +2221,8 @@ async def test_simulate_only_served_worker_persists_computation_without_s8_or_pu
         )
 
         completed = service._control_store.get_job(launch.job_id)  # noqa: SLF001
-        assert completed is not None and completed.state == "completed"
+        assert completed is not None
+        assert completed.state == "completed", completed.error_message
         progress = completed.progress
         assert compiler_calls == [("simulate_only", True, None, None)]
         assert progress["execution_intent_band"] == "simulate_only_attempt"
@@ -2283,6 +2436,8 @@ async def test_simulate_only_n4_terminal_failure_is_not_simulation_unavailable(
     )
 
     service = _build_control_service(tmp_path)
+    _bind_local_producer_settlement_store(service, tmp_path)
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
     problem = _test_design_problem()
     result = n4.GenerationUnderAResult(
         status="generation_unavailable",
@@ -2317,6 +2472,7 @@ async def test_simulate_only_n4_terminal_failure_is_not_simulation_unavailable(
             request,
             principal=RuntimePrincipal.from_user_claims(_fixture_claims()),
             authorization_proof=bound_nl_authorization_proof(_fixture_claims(), request),
+            idempotency_key="simulate-only-n4-terminal-failure",
         )
         job = service._control_store.get_job(launch.job_id)  # noqa: SLF001
         assert job is not None
@@ -2347,8 +2503,12 @@ async def test_simulate_only_n4_terminal_failure_is_not_simulation_unavailable(
 
 
 @pytest.mark.asyncio
-async def test_authenticated_launch_binds_all_five_intent_bands_and_actor_scope(tmp_path) -> None:
+async def test_authenticated_launch_binds_all_five_intent_bands_and_actor_scope(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     service = _build_control_service(tmp_path)
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
     assert isinstance(service._control_store, GuardedDependencyProxy)  # noqa: SLF001
     cases = (
         ("candidate", {}, "candidate_only", "established", None),
@@ -2411,6 +2571,7 @@ async def test_authenticated_launch_binds_all_five_intent_bands_and_actor_scope(
                 request,
                 principal=RuntimePrincipal.from_user_claims(_fixture_claims()),
                 authorization_proof=bound_nl_authorization_proof(_fixture_claims(), request),
+                idempotency_key=f"intent-band-{name}",
             )
             job = service._control_store.get_job(launch.job_id)  # noqa: SLF001
             assert job is not None
@@ -2457,12 +2618,23 @@ async def test_authenticated_launch_binds_all_five_intent_bands_and_actor_scope(
 
 
 @pytest.mark.asyncio
-async def test_blocked_evaluation_safety_run_reopens_selected_registry_profiles(tmp_path) -> None:
+async def test_blocked_evaluation_safety_run_reopens_selected_registry_profiles(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A real blocked attempt retains the exact selected registry graph in its run owner."""
     from datetime import UTC, datetime
 
     from polisyos.core import components as core_components
+    from polisyos.core.artifacts import (
+        ArtifactRef as CoreArtifactRef,
+    )
+    from polisyos.core.artifacts import (
+        SchemaInfo,
+        input_ref_from_artifact_ref,
+    )
     from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
+    from polisyos.core.contracts.fabric import DataSnapshot, DataSnapshotRef
     from polisyos.core.registry import load_registry_bundle, load_registry_bundle_content
     from polisyos.core.security.tenant_context import tenant_scope
     from polisyos.pdc import ArtifactRef as EvalSafetyArtifactRef
@@ -2475,24 +2647,54 @@ async def test_blocked_evaluation_safety_run_reopens_selected_registry_profiles(
 
     service = _build_control_service(tmp_path)
     principal = RuntimePrincipal.from_user_claims(_fixture_claims())
+    issuer_store = service._artifact_store.for_tenant(  # noqa: SLF001
+        principal.tenant_id,
+        principal.cell_id,
+    )
     try:
         with tenant_scope(None, tenant_id=principal.tenant_id, cell_id=principal.cell_id):
-            source = service._artifact_store.put_json(
-                {"observed": "real-world"},
-                ArtifactWriteOptions(kind="test.eval-input", media_type="application/json"),
-            )
 
-            def ref(value: str, kind: str) -> EvalSafetyArtifactRef:
-                return EvalSafetyArtifactRef(
-                    artifact_id=value,
-                    artifact_type=kind,
-                    content_hash=value,
-                    schema_ref=f"{kind}.v1",
-                    uri=f"cas://sha256/{value.removeprefix('sha256:')}",
-                    version="1.0",
+            def store_payload(payload: dict[str, str], kind: str):
+                return issuer_store.put_json(
+                    payload,
+                    ArtifactWriteOptions(kind=kind, media_type="application/json"),
+                    return_selected_profile=True,
                 )
 
-            source_ref = ref(str(source.artifact_id), source.kind)
+            def eval_ref(stored: CoreArtifactRef, kind: str) -> EvalSafetyArtifactRef:
+                artifact_id = str(stored.artifact_id)
+                assert stored.manifest_profile_sha256 is not None
+                return EvalSafetyArtifactRef(
+                    artifact_id=artifact_id,
+                    artifact_type=kind,
+                    content_hash=artifact_id,
+                    schema_ref=f"{kind}.v1",
+                    uri=f"cas://sha256/{artifact_id.removeprefix('sha256:')}",
+                    version="1.0",
+                    manifest_profile_sha256=stored.manifest_profile_sha256,
+                )
+
+            def ref(payload: dict[str, str], kind: str) -> EvalSafetyArtifactRef:
+                return eval_ref(store_payload(payload, kind), kind)
+
+            source_payload = {"observed": "real-world"}
+            source_data_ref = store_payload(source_payload, "test.eval-input")
+            source_ref = eval_ref(source_data_ref, "test.eval-input")
+            snapshot = DataSnapshot(data_ref=source_data_ref)
+            snapshot_ref = issuer_store.put_json(
+                snapshot.model_dump(mode="json"),
+                ArtifactWriteOptions(
+                    kind=DataSnapshot.ARTIFACT_KIND,
+                    media_type=DataSnapshot.ARTIFACT_MEDIA_TYPE,
+                    schema=SchemaInfo(
+                        name=DataSnapshot.ARTIFACT_SCHEMA_NAME,
+                        version=DataSnapshot.ARTIFACT_SCHEMA_VERSION,
+                    ),
+                    inputs=[input_ref_from_artifact_ref(source_data_ref, role="source_data")],
+                ),
+                return_selected_profile=True,
+            )
+            design_problem_ref = ref({"problem": "blocked test fixture"}, "test.design-problem")
             now = datetime.now(UTC)
             requested_mode = "field_pilot"
             intake = EvaluationAttemptIntake(
@@ -2500,14 +2702,16 @@ async def test_blocked_evaluation_safety_run_reopens_selected_registry_profiles(
                 evaluator_owner_id=core_components.ComponentId(
                     "polisyos.runtime.quality.foundry_value_port@1.0.0"
                 ),
-                design_problem_ref="sha256:" + "0" * 64,
-                candidate_ref=ref("sha256:" + "1" * 64, "test.candidate"),
-                world_model_record_ref=ref("sha256:" + "2" * 64, "test.world-model"),
+                design_problem_ref=design_problem_ref.artifact_id,
+                candidate_ref=ref({"candidate": "blocked test fixture"}, "test.candidate"),
+                world_model_record_ref=ref({"world": "blocked test fixture"}, "test.world-model"),
                 requested_mode_token=requested_mode,
                 mode_resolution=resolve_evaluation_mode(requested_mode),
                 domain_hint="unseen-domain",
-                domain_pack_ref=ref("sha256:" + "9" * 64, "test.eval-safety-pack"),
-                target_population_scope_ref=ref("sha256:" + "3" * 64, "test.population"),
+                domain_pack_ref=ref({"domain": "unseen-domain"}, "test.eval-safety-pack"),
+                target_population_scope_ref=ref(
+                    {"population": "blocked test fixture"}, "test.population"
+                ),
                 evaluation_input_refs=(source_ref,),
                 evaluation_input_provenance=(
                     EvaluationInputProvenance(
@@ -2522,13 +2726,18 @@ async def test_blocked_evaluation_safety_run_reopens_selected_registry_profiles(
                 requested_rule_version="policyos.runtime.eval-safety.v1",
                 external_executor_identity_ref=None,
             )
-            launch = service.launch_workflow_run(
-                WorkflowRunRequest(
-                    data_source={"data_snapshot_ref": str(source.artifact_id)},
-                    params={"evaluation_safety_attempt": intake.model_dump(mode="json")},
-                ),
-                principal=principal,
-            )
+            with tenant_scope(None, tenant_id=principal.tenant_id, cell_id=principal.cell_id):
+                launch = service.launch_workflow_run(
+                    WorkflowRunRequest(
+                        data_source={
+                            "data_snapshot_ref": DataSnapshotRef.model_validate(
+                                snapshot_ref.model_dump(mode="json")
+                            )
+                        },
+                        params={"evaluation_safety_attempt": intake.model_dump(mode="json")},
+                    ),
+                    principal=principal,
+                )
 
         dispatch_one_control_job(
             store=service._control_store,  # noqa: SLF001
@@ -2536,18 +2745,26 @@ async def test_blocked_evaluation_safety_run_reopens_selected_registry_profiles(
             expected_job_id=launch.job_id,
         )
         blocked = service._control_store.get_job(launch.job_id)  # noqa: SLF001
-        assert blocked is not None and blocked.state == "failed"
+        assert blocked is not None and blocked.state == "failed", (
+            None if blocked is None else blocked.error_message,
+            None if blocked is None else blocked.progress,
+        )
         assert blocked.run_id is not None
-        assert blocked.progress["authority_path"] == "evaluation_safety"
+        assert blocked.progress.get("authority_path") == "evaluation_safety", (
+            blocked.error_message,
+            blocked.progress,
+        )
         assert blocked.progress["authority_result"] == "blocked"
         assert blocked.progress["eval_safety_disposition"] == "blocked"
 
+        core_run_id = blocked.progress.get("core_run_id")
+        assert isinstance(core_run_id, str) and core_run_id
         terminal = load_terminal_core_run_source(
             store=service._artifact_store,
             core_runs_root=service._core_runs_root,  # noqa: SLF001
-            run_id=str(blocked.run_id),
+            run_id=core_run_id,
         )
-        assert terminal.run_id == str(blocked.run_id)
+        assert terminal.run_id == core_run_id
         assert terminal.tenant_id == principal.tenant_id
         assert terminal.cell_id == principal.cell_id
         assert blocked.progress["manifest_ref"] == str(terminal.manifest_ref.artifact_id)
@@ -2692,6 +2909,9 @@ async def test_candidate_only_budget_scope_is_replayed_under_actual_worker_lease
     from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
 
     service = _build_control_service(tmp_path)
+    # These use the simulation execution lane; the policy execution intent is
+    # still the separate candidate-only band asserted below.
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
     service.bind_llm_producer_settlement_store(
         BudgetMiddleware(BudgetState(), ledger=FileBudgetLedger(tmp_path / "producer-ledger.json"))
     )
@@ -2710,6 +2930,7 @@ async def test_candidate_only_budget_scope_is_replayed_under_actual_worker_lease
             request,
             principal=RuntimePrincipal.from_user_claims(claims),
             authorization_proof=bound_nl_authorization_proof(claims, request),
+            idempotency_key=f"candidate-budget-scope-{expected}",
         )
         observed = []
 

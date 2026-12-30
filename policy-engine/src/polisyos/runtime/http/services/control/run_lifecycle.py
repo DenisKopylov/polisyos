@@ -15,6 +15,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from threading import Lock
 from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, cast, overload
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
@@ -148,6 +149,7 @@ from polisyos.runtime.http.execution_policy import (
 from polisyos.runtime.http.resilience import (
     _GuardedStoreSignatureVerifier,
     _read_guarded_selected_core_json_snapshot,
+    _scoped_runtime_artifact_store,
     build_guarded_signature_verifier,
     guard_runtime_cas,
     guard_runtime_control_store,
@@ -9202,8 +9204,9 @@ class ControlPlaneService(
             appointment_resolver=self._evaluation_safety_appointment_resolver,
             verifier_registry=self._evaluation_safety_verifier_registry,
         )
+        self._evaluation_safety_decision_evidence_lock = Lock()
         self._evaluation_safety_decision_evidence: dict[
-            tuple[str, str], EvaluationSafetyDecisionEvidence
+            tuple[str, str, str, str, str], tuple[EvaluationSafetyDecisionEvidence, ...]
         ] = {}
         self._human_decision_sink = HumanDecisionAuthoritySink(
             artifact_store=self._artifact_store,
@@ -12233,6 +12236,14 @@ class ControlPlaneService(
             ).artifact_id
         )
 
+    def _artifact_store_for_writer_scope(
+        self, tenant_context: ArtifactTenantContextInfo
+    ) -> ArtifactStore:
+        """Select the admitted writer before creating a manifest or returning a view."""
+        return _scoped_runtime_artifact_store(
+            self._artifact_store, tenant_id=tenant_context.tenant_id, cell_id=tenant_context.cell_id
+        )
+
     def _put_json_artifact_ref(
         self,
         payload: object,
@@ -12257,30 +12268,43 @@ class ControlPlaneService(
             if input_roles not in (None, ()):
                 raise ValueError("runtime_artifact_input_roles_mismatch")
             manifest_inputs = None
-        artifact_ref = self._artifact_store.put_json(
-            payload,
-            ArtifactWriteOptions(
-                kind=kind,
-                media_type="application/json",
-                schema=SchemaInfo(name=schema_name, version=schema_version),
-                inputs=manifest_inputs,
-                governance=governance,
-                tenant_context=tenant_context,
-            ),
-            canon_spec=CanonSpec(forbid_floats=False),
-            return_selected_profile=True,
+        store = (
+            self._artifact_store
+            if tenant_context is None
+            else self._artifact_store_for_writer_scope(tenant_context)
         )
-        if tenant_context is not None:
-            record_owner = getattr(self._artifact_store, "record_artifact_owner", None)
-            if not callable(record_owner):
-                raise RuntimeError("tenant_scoped_artifact_owner_record_unavailable")
-            record_owner(
-                artifact_ref.artifact_id,
-                tenant_id=tenant_context.tenant_id,
-                cell_id=tenant_context.cell_id,
-                writer="runtime.control.run_lifecycle",
+        record_owner = (
+            getattr(store, "record_artifact_owner", None) if tenant_context is not None else None
+        )
+        if tenant_context is not None and not callable(record_owner):
+            raise RuntimeError("tenant_scoped_artifact_owner_record_unavailable")
+
+        def persist() -> ArtifactRef:
+            artifact_ref = store.put_json(
+                payload,
+                ArtifactWriteOptions(
+                    kind=kind,
+                    media_type="application/json",
+                    schema=SchemaInfo(name=schema_name, version=schema_version),
+                    inputs=manifest_inputs,
+                    governance=governance,
+                    tenant_context=tenant_context,
+                ),
+                canon_spec=CanonSpec(forbid_floats=False),
+                return_selected_profile=True,
             )
-        return artifact_ref
+            if tenant_context is not None and record_owner is not None:
+                record_owner(
+                    artifact_ref.artifact_id,
+                    tenant_id=tenant_context.tenant_id,
+                    cell_id=tenant_context.cell_id,
+                    writer="runtime.control.run_lifecycle",
+                )
+            return artifact_ref
+
+        if tenant_context is None:
+            return persist()
+        return run_guarded_dependency_operation(self._artifact_store, persist)
 
     def _persist_job_payload(
         self,

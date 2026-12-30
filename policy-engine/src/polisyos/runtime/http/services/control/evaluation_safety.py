@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from copy import copy
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
@@ -158,7 +159,7 @@ class _KindScopedCASManifestInventory(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
-class _DecisionInventoryEntry:
+class _KindInventoryEntry:
     """Normalized selected manifest receipt from either CAS inventory API."""
 
     artifact_ref: core_artifacts.ArtifactID | core_artifacts.ArtifactRef
@@ -484,6 +485,24 @@ class EvaluationSafetyPersistenceService:
         self._artifact_store = artifact_store
         self._event_log = event_log
 
+    def for_scoped_stores(
+        self,
+        *,
+        artifact_store: core_artifacts.ArtifactStore,
+        event_log: RuntimeDiagnosticEventLog,
+    ) -> EvaluationSafetyPersistenceService:
+        """Return an attempt-local copy bound to supplied tenant-scoped stores.
+
+        Copying preserves an injected subclass and its instrumentation while
+        keeping scoped storage dependencies local to this attempt.
+        """
+        scoped = copy(self)
+        if scoped is self:
+            raise ValueError("eval_safety_scoped_service_copy_not_established")
+        scoped._artifact_store = artifact_store
+        scoped._event_log = event_log
+        return scoped
+
     def compose_and_persist_attempt(
         self,
         *,
@@ -508,7 +527,7 @@ class EvaluationSafetyPersistenceService:
             ),
         )
         intake_ref = self._verified_eval_ref(
-            intake_write.cas_ref.artifact_id,
+            intake_write.cas_ref,
             key="intake",
             semantic_hash=str(intake_write.cas_ref.artifact_id),
             expected_context=intake_write.identity_context,
@@ -555,7 +574,7 @@ class EvaluationSafetyPersistenceService:
                 blocking_status="non_blocking",
             )
             request_ref = self._verified_eval_ref(
-                request_write.cas_ref.artifact_id,
+                request_write.cas_ref,
                 key="request",
                 semantic_hash=str(request_write.cas_ref.artifact_id),
                 expected_context=request_write.identity_context,
@@ -595,7 +614,7 @@ class EvaluationSafetyPersistenceService:
                 ),
             )
             pack_admission_ref = self._verified_eval_ref(
-                pack_write.cas_ref.artifact_id,
+                pack_write.cas_ref,
                 key="pack_admission",
                 semantic_hash=admitted_pack.content_hash,
                 expected_context=pack_write.identity_context,
@@ -615,7 +634,7 @@ class EvaluationSafetyPersistenceService:
                 blocking_status="non_blocking",
             )
             classification_offer_ref = self._verified_eval_ref(
-                offer_write.cas_ref.artifact_id,
+                offer_write.cas_ref,
                 key="classification_offer",
                 semantic_hash=offer.content_hash,
                 expected_context=offer_write.identity_context,
@@ -701,7 +720,7 @@ class EvaluationSafetyPersistenceService:
                 blocking_status="non_blocking",
             )
             certificate_ref = self._verified_eval_ref(
-                certificate_write.cas_ref.artifact_id,
+                certificate_write.cas_ref,
                 key="certificate",
                 semantic_hash=certificate.content_hash,
                 expected_context=certificate_write.identity_context,
@@ -1109,7 +1128,7 @@ class EvaluationSafetyPersistenceService:
                 blocking_status="non_blocking",
             )
             offer_ref = self._verified_eval_ref(
-                written.cas_ref.artifact_id,
+                written.cas_ref,
                 key="classification_offer",
                 semantic_hash=offer.content_hash,
                 expected_context=written.identity_context,
@@ -1244,7 +1263,7 @@ class EvaluationSafetyPersistenceService:
             expected_context=written.identity_context,
         )
         event_ref = self._verified_eval_ref(
-            written.diagnostic_event_ref.artifact_id,
+            written.diagnostic_event_ref,
             key="decision",
             semantic_hash=str(written.diagnostic_event_ref.artifact_id),
             artifact_type="runtime_quality.diagnostic_event",
@@ -1289,7 +1308,7 @@ class EvaluationSafetyPersistenceService:
                 blocking_status=("blocking" if revision.action == "revoke" else "non_blocking"),
             )
             revision_ref = self._verified_eval_ref(
-                written.cas_ref.artifact_id,
+                written.cas_ref,
                 key="certificate_revision",
                 semantic_hash=revision.content_hash,
                 expected_context=written.identity_context,
@@ -1337,7 +1356,7 @@ class EvaluationSafetyPersistenceService:
                 int,
             ],
         ] = {}
-        for entry in self._decision_inventory_entries():
+        for entry in self._kind_inventory_entries(identity):
             manifest = entry.manifest
             if manifest.kind != identity.kind:
                 continue
@@ -1456,7 +1475,6 @@ class EvaluationSafetyPersistenceService:
                     or producer.version != _PRODUCER_VERSION
                 ):
                     raise ValueError("eval_safety_decision_producer_mismatch")
-                reconciled.append((selected_ref, rebuilt))
                 event_authority = read_core_manifest_profile(
                     self._artifact_store,
                     selected_core_ref,
@@ -1474,19 +1492,19 @@ class EvaluationSafetyPersistenceService:
                 event_schema = event_manifest.artifact_schema
                 if event_schema is None:
                     raise ValueError("eval_safety_diagnostic_event_schema_missing")
-                event_refs.append(
-                    EvalSafetyArtifactRef(
-                        artifact_id=str(event_manifest.artifact_id),
-                        artifact_type=event_manifest.kind,
-                        content_hash=str(event_manifest.artifact_id),
-                        schema_ref=event_schema.name,
-                        uri=f"cas://sha256/{event_manifest.artifact_id.hex}",
-                        version=event_schema.version,
-                        manifest_profile_sha256=(selected_event_ref.manifest_profile_sha256),
-                    )
+                event_ref = EvalSafetyArtifactRef(
+                    artifact_id=str(event_manifest.artifact_id),
+                    artifact_type=event_manifest.kind,
+                    content_hash=str(event_manifest.artifact_id),
+                    schema_ref=event_schema.name,
+                    uri=f"cas://sha256/{event_manifest.artifact_id.hex}",
+                    version=event_schema.version,
+                    manifest_profile_sha256=(selected_event_ref.manifest_profile_sha256),
                 )
                 if report.status != "pass":
                     raise ValueError("eval_safety_reconciliation_not_established")
+                reconciled.append((selected_ref, rebuilt))
+                event_refs.append(event_ref)
             except (
                 AttributeError,
                 AuthorityReconciliationError,
@@ -1565,9 +1583,11 @@ class EvaluationSafetyPersistenceService:
             source_event_refs=tuple(sorted(event_refs, key=lambda ref: ref.artifact_id)),
         )
 
-    def _decision_inventory_entries(self) -> tuple[_DecisionInventoryEntry, ...]:
-        """Select decision manifests from the strongest available stable inventory."""
-        identity = EVALUATION_SAFETY_ARTIFACT_IDENTITIES["decision"]
+    def _kind_inventory_entries(
+        self,
+        identity: EvaluationSafetyArtifactIdentity,
+    ) -> tuple[_KindInventoryEntry, ...]:
+        """Select exact-kind manifests from the strongest available stable inventory."""
         try:
             manifest_inventory = getattr(
                 self._artifact_store,
@@ -1610,7 +1630,7 @@ class EvaluationSafetyPersistenceService:
                     is None
                 ):
                     raise ValueError("eval_safety_selection_not_established")
-                entries: list[_DecisionInventoryEntry] = []
+                entries: list[_KindInventoryEntry] = []
                 for manifest_entry in snapshot.entries:
                     if not matches_runtime_protocol(
                         manifest_entry,
@@ -1652,7 +1672,7 @@ class EvaluationSafetyPersistenceService:
                     ):
                         raise ValueError("eval_safety_selection_not_established")
                     entries.append(
-                        _DecisionInventoryEntry(
+                        _KindInventoryEntry(
                             artifact_ref=manifest_entry.artifact_ref,
                             manifest=manifest_entry.manifest,
                             manifest_profile_sha256=manifest_entry.manifest_profile_sha256,
@@ -1679,7 +1699,7 @@ class EvaluationSafetyPersistenceService:
             raise ValueError("eval_safety_selection_not_established")
         if type(snapshot.entries) is not tuple:
             raise ValueError("eval_safety_selection_not_established")
-        full_entries: list[_DecisionInventoryEntry] = []
+        full_entries: list[_KindInventoryEntry] = []
         for full_entry in snapshot.entries:
             if not matches_runtime_protocol(
                 full_entry,
@@ -1715,7 +1735,7 @@ class EvaluationSafetyPersistenceService:
             if selected_ref.manifest_profile_sha256 is None:
                 raise ValueError("eval_safety_selection_not_established")
             full_entries.append(
-                _DecisionInventoryEntry(
+                _KindInventoryEntry(
                     artifact_ref=full_entry.artifact_ref,
                     manifest=full_entry.manifest,
                     manifest_profile_sha256=selected_ref.manifest_profile_sha256,
@@ -1733,26 +1753,80 @@ class EvaluationSafetyPersistenceService:
         """Reload the complete selected certificate revision lineage from canonical CAS."""
         identity = EVALUATION_SAFETY_ARTIFACT_IDENTITIES["certificate_revision"]
         nodes: list[EvalSafetyCertificateRevisionNode] = []
-        for artifact_id in self._artifact_store.iter_artifact_ids():
-            typed_id = core_artifacts.ArtifactID.model_validate(artifact_id)
-            manifest = read_core_manifest_profile(self._artifact_store, typed_id)[0]
+        seen_profiles: dict[
+            tuple[str, str],
+            tuple[core_artifacts.ArtifactManifest, str | None, int | None, str, int],
+        ] = {}
+        for entry in self._kind_inventory_entries(identity):
+            manifest = entry.manifest
+            if manifest.kind != identity.kind:
+                # The full-inventory fallback returns unrelated kinds too.
+                continue
             schema = manifest.artifact_schema
             if (
-                manifest.kind != identity.kind
+                manifest.media_type != "application/json"
                 or schema is None
                 or schema.name != identity.schema
                 or schema.version != "1.0"
             ):
+                raise ValueError("eval_safety_selection_not_established")
+            selected_core_ref = core_artifacts.artifact_ref_for_manifest(manifest)
+            if selected_core_ref.manifest_profile_sha256 is None or (
+                isinstance(entry.artifact_ref, core_artifacts.ArtifactRef)
+                and entry.artifact_ref != selected_core_ref
+            ):
+                raise ValueError("eval_safety_selection_not_established")
+            profile_identity = (
+                str(selected_core_ref.artifact_id),
+                selected_core_ref.manifest_profile_sha256,
+            )
+            profile_receipt = (
+                manifest,
+                entry.blob_sha256,
+                entry.blob_byte_size,
+                entry.manifest_sha256,
+                entry.manifest_byte_size,
+            )
+            previous_receipt = seen_profiles.get(profile_identity)
+            if previous_receipt is not None:
+                if previous_receipt != profile_receipt:
+                    raise ValueError("eval_safety_selection_not_established")
                 continue
+            seen_profiles[profile_identity] = profile_receipt
+            if entry.blob_sha256 is None:
+                raw_manifest_reader = getattr(self._artifact_store, "get_raw_manifest_bytes", None)
+                if not callable(raw_manifest_reader):
+                    raise ValueError("eval_safety_selection_not_established")
+                try:
+                    selected_manifest_bytes = raw_manifest_reader(selected_core_ref)
+                except (OSError, TypeError, ValueError) as exc:
+                    raise ValueError("eval_safety_selection_not_established") from exc
+                if (
+                    type(selected_manifest_bytes) is not bytes
+                    or len(selected_manifest_bytes) != entry.manifest_byte_size
+                    or "sha256:" + hashlib.sha256(selected_manifest_bytes).hexdigest()
+                    != entry.manifest_sha256
+                ):
+                    raise ValueError("eval_safety_selection_not_established")
+            try:
+                selected_manifest = read_core_manifest_profile(
+                    self._artifact_store,
+                    selected_core_ref,
+                )[0]
+            except (OSError, TypeError, ValueError) as exc:
+                raise ValueError("eval_safety_selection_not_established") from exc
+            if selected_manifest != manifest:
+                raise ValueError("eval_safety_selection_not_established")
             raw = EvalSafetyCertificateRevision.model_validate(
-                read_core_json_artifact(self._artifact_store, typed_id).value
+                read_core_json_artifact(self._artifact_store, selected_core_ref).value
             )
             if raw.revision_lineage_id != certificate.revision_lineage_id:
                 continue
             revision_ref = _eval_ref(
-                typed_id,
+                selected_core_ref.artifact_id,
                 identity=identity,
                 semantic_hash=raw.content_hash,
+                manifest_profile_sha256=selected_core_ref.manifest_profile_sha256,
             )
             persisted = self._read_model(
                 revision_ref,
@@ -1980,7 +2054,7 @@ class EvaluationSafetyPersistenceService:
             blocking_status="non_blocking",
         )
         projection_ref = self._verified_eval_ref(
-            written.cas_ref.artifact_id,
+            written.cas_ref,
             key="metrics_projection",
             semantic_hash=str(written.cas_ref.artifact_id),
             expected_context=written.identity_context,
@@ -2042,6 +2116,8 @@ class EvaluationSafetyPersistenceService:
         key: str,
         model_type: type[ModelT],
     ) -> ModelT:
+        if artifact_ref.manifest_profile_sha256 is None:
+            raise ValueError("eval_safety_selected_profile_not_established")
         artifact_id = core_artifacts.ArtifactID.model_validate(artifact_ref.artifact_id)
         identity = EVALUATION_SAFETY_ARTIFACT_IDENTITIES[key]
         selected_core_ref = core_artifacts.ArtifactRef(
@@ -2157,13 +2233,13 @@ class EvaluationSafetyPersistenceService:
         schema_ref: str | None = None,
     ) -> EvalSafetyArtifactRef:
         selected_ref = artifact_id if isinstance(artifact_id, core_artifacts.ArtifactRef) else None
-        typed_id = core_artifacts.ArtifactID.model_validate(
-            selected_ref.artifact_id if selected_ref is not None else artifact_id
-        )
+        if selected_ref is None or selected_ref.manifest_profile_sha256 is None:
+            raise ValueError("eval_safety_selected_profile_not_established")
+        typed_id = core_artifacts.ArtifactID.model_validate(selected_ref.artifact_id)
         identity = EVALUATION_SAFETY_ARTIFACT_IDENTITIES[key]
         if artifact_type is not None or schema_ref is not None:
-            verification = self._artifact_store.verify(typed_id)
-            manifest = read_core_manifest_profile(self._artifact_store, typed_id)[0]
+            verification = self._artifact_store.verify(selected_ref or typed_id)
+            manifest = read_core_manifest_profile(self._artifact_store, selected_ref or typed_id)[0]
             manifest_schema = manifest.artifact_schema
             if (
                 not verification.ok
@@ -2203,7 +2279,7 @@ class EvaluationSafetyPersistenceService:
                 "metrics_projection": EvalSafetyMetricsProjection,
             }
             parsed = model_types[key].model_validate(
-                read_core_json_artifact(self._artifact_store, typed_id).value
+                read_core_json_artifact(self._artifact_store, selected_ref or typed_id).value
             )
             embedded_hash = getattr(parsed, "content_hash", None)
             expected_semantic_hash = (
@@ -2218,9 +2294,7 @@ class EvaluationSafetyPersistenceService:
             schema_ref=schema_ref or identity.schema,
             uri=f"cas://sha256/{typed_id.hex}",
             version="1.0",
-            manifest_profile_sha256=(
-                selected_ref.manifest_profile_sha256 if selected_ref is not None else None
-            ),
+            manifest_profile_sha256=selected_ref.manifest_profile_sha256,
         )
 
 

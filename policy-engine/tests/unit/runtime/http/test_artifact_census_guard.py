@@ -190,6 +190,58 @@ def test_claim_inventory_cursor_requires_registered_stock_proxy(tmp_path: Path) 
         guarded.close()
 
 
+def test_scoped_cas_preserves_owner_and_parent_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tenant selection cannot turn guarded I/O into a synchronous raw-store call."""
+    from threading import Event
+
+    from polisyos.runtime.http.errors import RuntimeDependencyTimeoutError
+    from polisyos.runtime.http.resilience import _scoped_runtime_artifact_store
+
+    backend = FileSystemCAS(tmp_path / "cas").with_ambient_ownership_enforcement()
+    writer = backend.for_tenant("north", "a")
+    ref = writer.put_bytes(
+        b"owned",
+        PutOptions(kind="test.ordinary", media_type="text/plain"),
+        return_selected_profile=True,
+    )
+    monkeypatch.setenv("POLISYOS_RUNTIME_CAS_TIMEOUT_SECONDS", "0.4")
+    guarded = guard_runtime_cas(backend)
+    started, release, finished = Event(), Event(), Event()
+    try:
+        view = _scoped_runtime_artifact_store(guarded, tenant_id="north", cell_id="a")
+        assert isinstance(view, GuardedDependencyProxy)
+        assert view._guard is guarded._guard
+        assert view.get_bytes(ref) == b"owned"
+        assert view.manifest_inventory_snapshot(kind="test.ordinary").verdict == "pass"
+        assert not _scoped_runtime_artifact_store(guarded, tenant_id="north", cell_id="b").has(ref)
+        reader = view._target.get_bytes
+
+        def blocked_read(*args, **kwargs):
+            started.set()
+            try:
+                release.wait(timeout=5)
+                return reader(*args, **kwargs)
+            finally:
+                finished.set()
+
+        monkeypatch.setattr(view._target, "get_bytes", blocked_read)
+        with pytest.raises(RuntimeDependencyTimeoutError):
+            view.get_bytes(ref)
+        assert started.is_set() and not finished.is_set()
+        release.set()
+        assert finished.wait(timeout=5)
+        monkeypatch.setattr(backend, "for_tenant", lambda *_args: writer)
+        with pytest.raises(
+            ArtifactUnavailableError, match="tenant_scoped_artifact_guard_unavailable"
+        ):
+            _scoped_runtime_artifact_store(guarded, tenant_id="north", cell_id="b")
+    finally:
+        release.set()
+        guarded.close()
+
+
 def test_manifest_inventory_snapshot_requires_registered_stock_proxy(tmp_path: Path) -> None:
     backend = FileSystemCAS(tmp_path / "cas").with_ambient_ownership_enforcement()
     with tenant_scope(None, tenant_id="tenant-a", cell_id="cell-a"):

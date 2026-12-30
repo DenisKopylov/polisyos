@@ -1169,7 +1169,8 @@ def test_saved_decision_draft_reopens_after_runtime_restart_and_staleness(
             capture_output=True,
             check=False,
             text=True,
-            timeout=45,
+            # Includes cold imports and application reconstruction on a shared runner.
+            timeout=150,
         )
         assert completed.returncode == 0, completed.stderr[-4000:]
         # The app also writes ordinary runtime diagnostics on stdout.

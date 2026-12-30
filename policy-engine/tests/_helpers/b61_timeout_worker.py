@@ -51,5 +51,9 @@ def run_held_timeout_worker_after_group_ready(
     result_channel.close_reader()
     os.setsid()
     group_ready.set()
+    marker = os.environ.get("POLISYOS_TEST_TIMEOUT_WORKER_ENTRY")
+    if marker:
+        with open(marker, "w", encoding="utf-8") as handle:
+            handle.write(f"{os.getpid()} {os.getppid()}")
     time.sleep(10.0)
     result_channel.close_writer()

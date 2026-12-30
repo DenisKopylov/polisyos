@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import time
 from contextlib import nullcontext
 from unittest.mock import MagicMock
@@ -98,6 +100,31 @@ class _SlowCanonicalFailureNode(_ReportNode):
         )
 
 
+def _held_fork_timeout_worker(
+    node,
+    ctx,
+    state,
+    result_channel,
+    group_ready,
+    completion_time,
+    *,
+    worker_binding=None,
+    compute_deadline=None,
+) -> None:
+    """Keep the actual Linux fork child alive past its admitted deadline."""
+    del node, ctx, state, group_ready, completion_time, worker_binding, compute_deadline
+    _record_timeout_worker_entry()
+    time.sleep(10.0)
+    result_channel.close_writer()
+
+
+def _record_timeout_worker_entry() -> None:
+    marker = os.environ.get("POLISYOS_TEST_TIMEOUT_WORKER_ENTRY")
+    if marker:
+        with open(marker, "w", encoding="utf-8") as handle:
+            handle.write(f"{os.getpid()} {os.getppid()}")
+
+
 def _build_context(tmp_path) -> tuple[FileSystemCAS, ExecutionContext]:
     store = FileSystemCAS(tmp_path / "cas")
     run = MagicMock()
@@ -188,11 +215,21 @@ async def test_workflow_executor_persists_and_reopens_canonical_report(
 
     # Hold the admitted worker past its deadline even when process startup is fast.
     if is_timeout:
-        monkeypatch.setattr(
-            retry_module,
-            "_typed_node_timeout_worker",
-            run_held_timeout_worker_after_group_ready,
-        )
+        start_method = retry_module._timeout_worker_start_method()
+        entry_marker = tmp_path / "timeout-worker-entry"
+        monkeypatch.setenv("POLISYOS_TEST_TIMEOUT_WORKER_ENTRY", str(entry_marker))
+        if start_method == "fork":
+            # Linux runs this function inside _node_execute_supervisor's actual
+            # forked child. Patching only the spawn target would never hold it.
+            monkeypatch.setattr(retry_module, "_node_execute_worker", _held_fork_timeout_worker)
+        elif start_method == "spawn":
+            monkeypatch.setattr(
+                retry_module,
+                "_typed_node_timeout_worker",
+                run_held_timeout_worker_after_group_ready,
+            )
+        else:
+            pytest.fail("test requires a supported timeout worker process")
     scope = (
         tenant_scope(None, tenant_id=_TIMEOUT_TENANT_ID, cell_id=_TIMEOUT_CELL_ID)
         if is_timeout
@@ -207,6 +244,19 @@ async def test_workflow_executor_persists_and_reopens_canonical_report(
     assert result.report.status == "fail"
     assert result.report.nodes[0].error is not None
     if is_timeout:
+        assert entry_marker.is_file(), "timeout control did not reach the selected worker process"
+        worker_pid, supervisor_pid = map(int, entry_marker.read_text(encoding="utf-8").split())
+        process_ids = [worker_pid, supervisor_pid] if start_method == "fork" else [worker_pid]
+        assert worker_pid != os.getpid()
+        for process_id in process_ids:
+            for _ in range(100):
+                try:
+                    os.kill(process_id, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.01)
+            else:
+                pytest.fail(f"timeout worker process {process_id} remained after completion")
         error = result.report.nodes[0].error
         assert error.code == "node.timeout", error.details
         encoded_timeout = error.details["timeout_seconds_binary64_hex"]
@@ -228,6 +278,12 @@ async def test_workflow_executor_persists_and_reopens_canonical_report(
     assert replayed.nodes[0].error is not None
     assert replayed.nodes[0].error.code == result.report.nodes[0].error.code
     assert replayed.nodes[0].error.details == result.report.nodes[0].error.details
+    if is_timeout:
+        assert store.verify(result.run_ref).ok
+        run_events = [
+            json.loads(line) for line in ctx.run.trace_path.read_text(encoding="utf-8").splitlines()
+        ]
+        assert sum(event.get("event") == "RUN_FINALIZED" for event in run_events) == 1
 
 
 @pytest.mark.asyncio

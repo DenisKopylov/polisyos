@@ -70,6 +70,9 @@ class _ReadGateCAS(FileSystemCAS):
         self.entered = threading.Event()
         self.release = threading.Event()
         self.finished = threading.Event()
+        self.entered_at: float | None = None
+        self.release_at: float | None = None
+        self.finished_at: float | None = None
         self.reads = 0
         self.gate_read = 1
 
@@ -80,12 +83,14 @@ class _ReadGateCAS(FileSystemCAS):
         self.reads += 1
         if self.reads != self.gate_read:
             return super().get_bytes(ref)
+        self.entered_at = time.monotonic()
         self.entered.set()
         try:
             if not self.release.wait(5):
                 raise RuntimeError("actual CAS read watchdog expired")
             return super().get_bytes(ref)
         finally:
+            self.finished_at = time.monotonic()
             self.finished.set()
 
 
@@ -143,7 +148,9 @@ def _release_after_enter(store, seconds):
     def release():
         assert store.entered.wait(5)
         time.sleep(seconds)
-        store.release.set()
+        if not store.release.is_set():
+            store.release_at = time.monotonic()
+            store.release.set()
 
     thread = threading.Thread(target=release)
     thread.start()
@@ -318,9 +325,10 @@ async def test_expired_native_cache_lookup_cannot_refresh_provider_admission(tmp
     # node's absolute deadline before the miss can reach the actual provider.
     store.gate_read = 2
     workflow.nodes[0].timeout_s = 0.2
-    release = _release_after_enter(store, 0.4)
+    returned_at: float | None = None
     try:
         result = await executor.execute(workflow, state)
+        returned_at = time.monotonic()
         assert not store.release.is_set()
         assert result.report.status == "fail"
         assert result.report.nodes[0].error.code == "node.timeout"
@@ -328,9 +336,13 @@ async def test_expired_native_cache_lookup_cannot_refresh_provider_admission(tmp
         assert result.report.nodes[0].error.details["execution_state"] == "not_admitted"
         assert result.state.params == {"seed": 7}
     finally:
+        if not store.release.is_set():
+            store.release_at = time.monotonic()
         store.release.set()
-        release.join(5)
         assert await asyncio.to_thread(store.finished.wait, 5)
+    assert store.entered_at is not None and returned_at is not None
+    assert store.release_at is not None and store.finished_at is not None
+    assert store.entered_at < returned_at < store.release_at <= store.finished_at
     assert node.calls == 1
     assert store.reads == 2
     assert len(node.refs) == 1

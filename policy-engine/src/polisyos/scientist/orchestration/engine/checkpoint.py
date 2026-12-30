@@ -64,7 +64,13 @@ if TYPE_CHECKING:
     from polisyos.core.artifacts.protocol import ArtifactStore, AsyncArtifactStore
     from polisyos.core.resources import WorkResourceProfile
     from polisyos.scientist.orchestration.engine.budget_ledger import BudgetLedger
-    from polisyos.scientist.orchestration.engine.context import ExecutionContext
+    from polisyos.scientist.orchestration.engine.context import (
+        ExecutionContext,
+        FabricPort,
+        FoundryPort,
+        LexPort,
+        ScholarPort,
+    )
     from polisyos.scientist.orchestration.engine.workflow_spec import WorkflowSpec
 
 logger = get_logger(__name__)
@@ -279,6 +285,10 @@ class CheckpointResumeRequest:
     reservation_dir: Path | None = None
     resource_execution_timeout_s: float | None = None
     resource_deadline_ns: int | None = None
+    foundry: FoundryPort | None = None
+    fabric: FabricPort | None = None
+    scholar: ScholarPort | None = None
+    lex: LexPort | None = None
 
 
 class CheckpointError(PolicyOSError):
@@ -4208,6 +4218,10 @@ def resume_from_checkpoint(
     continuation_ledger: BudgetLedger | None = None,
     registry: CheckpointRegistry | None = None,
     registry_bundle_ref: ArtifactRef | None = None,
+    foundry: FoundryPort | None = None,
+    fabric: FabricPort | None = None,
+    scholar: ScholarPort | None = None,
+    lex: LexPort | None = None,
     checkpoint_policy: CheckpointPolicy = "strict",
     resume_strategy: CheckpointResumeStrategy = "require_cache_seed",
     force_lock: bool = False,
@@ -4222,6 +4236,9 @@ def resume_from_checkpoint(
     A selected resource profile requires the same registry and absolute Unix
     deadline as the original request. The relative execution timeout applies
     to this invocation; it does not extend the absolute deadline on resume.
+    Caller-supplied Foundry, Fabric, Scholar, and Lex ports are rebound to the
+    resumed execution context. An omitted port stays unavailable; resume does
+    not synthesize a replacement adapter.
     """
     # Local imports avoid circular dependency at module import time.
     from polisyos.scientist.nodes.builtins.state_keys import INPUT_REGISTRY_BUNDLE_REF
@@ -4253,6 +4270,10 @@ def resume_from_checkpoint(
         continuation_ledger = request.continuation_ledger
         registry = request.registry
         registry_bundle_ref = request.registry_bundle_ref
+        foundry = request.foundry
+        fabric = request.fabric
+        scholar = request.scholar
+        lex = request.lex
         checkpoint_policy = request.checkpoint_policy
         resume_strategy = request.resume_strategy
         force_lock = request.force_lock
@@ -4639,6 +4660,10 @@ def resume_from_checkpoint(
             registry_bundle_ref,
             run_id=run_id,
             resume_run_dir=run_dir,
+            foundry=foundry,
+            fabric=fabric,
+            scholar=scholar,
+            lex=lex,
         )
 
         ctx.run.emit(

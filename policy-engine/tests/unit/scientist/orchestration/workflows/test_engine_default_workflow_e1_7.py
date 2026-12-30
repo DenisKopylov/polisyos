@@ -20,13 +20,16 @@ from polisyos.ir.model_layer.types import SelectorOperator
 from polisyos.ir.trinity import TrinityBundle, persist_trinity_bundle_artifact
 from polisyos.scientist.adapters.foundry_bridge import DefaultFoundryPort
 from polisyos.scientist.orchestration.engine.checkpoint import (
+    CASCheckpointHook,
     CheckpointError,
     iter_verified_checkpoint_history,
     load_checkpoint,
+    materialize_checkpoint_state,
     resolve_latest_checkpoint,
     resume_from_checkpoint,
 )
 from polisyos.scientist.orchestration.engine.state import ExperimentState
+from polisyos.scientist.orchestration.workflows import builder as workflow_builder
 from polisyos.scientist.orchestration.workflows.builder import run_default_workflow
 from polisyos.scientist.orchestration.workflows.default import default_workflow_spec
 
@@ -52,7 +55,26 @@ def _put_data_snapshot(
     return DataSnapshotRef.model_validate(ref.model_dump(mode="python"))
 
 
-def test_engine_default_workflow_e1_7(tmp_path) -> None:
+def test_engine_default_workflow_e1_7(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("POLISYOS_RUNNER_BACKEND", "local")
+
+    class _StopAfterSecondSave(BaseException):
+        pass
+
+    class _InterruptingCheckpointHook(CASCheckpointHook):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._saved_count = 0
+
+        def on_node_complete(self, **kwargs):
+            result = super().on_node_complete(**kwargs)
+            if result is not None:
+                self._saved_count += 1
+                if self._saved_count == 2:
+                    raise _StopAfterSecondSave
+            return result
+
+    monkeypatch.setattr(workflow_builder, "CASCheckpointHook", _InterruptingCheckpointHook)
     store = FileSystemCAS(tmp_path)
     registry_bundle = build_default_registry_bundle(store, return_selected_profile=True)
 
@@ -107,17 +129,9 @@ def test_engine_default_workflow_e1_7(tmp_path) -> None:
         },
     )
 
-    result = run_default_workflow(state, store=store, foundry=DefaultFoundryPort())
+    with pytest.raises(_StopAfterSecondSave):
+        run_default_workflow(state, store=store, foundry=DefaultFoundryPort())
 
-    exec_plan_ref = result.state.artifacts_index.get("exec_plan_ref")
-    sim_ref = result.state.artifacts_index.get("simulation_result_ref")
-
-    assert exec_plan_ref is not None, repr(result.report)
-    assert exec_plan_ref.kind == "foundry.exec_plan"
-    assert sim_ref is not None
-    assert sim_ref.kind == "foundry.simulation_result"
-    assert "workflow_report" in result.state.reports_index
-    assert result.run_ref is not None
     resolved = resolve_latest_checkpoint(store, state.run_id)
     assert resolved is not None
     head, checkpoint = resolved
@@ -140,17 +154,15 @@ def test_engine_default_workflow_e1_7(tmp_path) -> None:
         load_checkpoint(store, entry.checkpoint_ref) for entry in first_two_saves
     )
     assert first_saved.metadata.sequence_number < next_saved.metadata.sequence_number
+    assert first_saved.metadata.completed_node_alias == "start"
+    assert next_saved.metadata.completed_node_alias == "build_data_snapshot"
     assert first_saved.metadata.selected_input_refs == expected_inputs
     assert next_saved.metadata.selected_input_refs == expected_inputs
-
-    resumed = resume_from_checkpoint(
-        store,
-        state.run_id,
-        workflow=default_workflow_spec(),
+    saved_state = ExperimentState.model_validate(
+        materialize_checkpoint_state(store, first_two_saves[1].checkpoint_ref)
     )
-    assert resumed.report.status == "ok"
-    assert resumed.report.nodes == []
-    assert resumed.state.inputs == result.state.inputs
+    assert {key: saved_state.inputs[key] for key in expected_inputs} == expected_inputs
+    assert "pii_scan_results" not in saved_state.params
 
     with pytest.raises(CheckpointError, match="checkpoint resume registry bundle ref mismatch"):
         resume_from_checkpoint(
@@ -159,6 +171,29 @@ def test_engine_default_workflow_e1_7(tmp_path) -> None:
             workflow=default_workflow_spec(),
             registry_bundle_ref=trinity_ref_payload,
         )
+
+    resumed = resume_from_checkpoint(
+        store,
+        state.run_id,
+        workflow=default_workflow_spec(),
+        foundry=DefaultFoundryPort(),
+    )
+    assert resumed.report.status == "ok", [
+        (record.alias, record.status, record.error)
+        for record in resumed.report.nodes
+        if record.status != "ok"
+    ]
+    resumed_aliases = {record.alias for record in resumed.report.nodes}
+    assert "start" not in resumed_aliases
+    assert "build_data_snapshot" not in resumed_aliases
+    assert "run_simulation" in resumed_aliases
+    assert {key: resumed.state.inputs[key] for key in expected_inputs} == expected_inputs
+    assert resumed.state.artifacts_index["exec_plan_ref"].kind == "foundry.exec_plan"
+    assert (
+        resumed.state.artifacts_index["simulation_result_ref"].kind == "foundry.simulation_result"
+    )
+    assert "workflow_report" in resumed.state.reports_index
+    assert resumed.run_ref is not None
 
 
 def test_default_workflow_refuses_unprofiled_trinity_before_artifact_writes(

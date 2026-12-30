@@ -35,8 +35,10 @@ from polisyos.scientist.nodes.builtins.state_keys import (
 )
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.protocol import (
+    InputAwareNodeSpec,
     NodeError,
     NodeEvent,
+    NodeInputRule,
     NodeOutcome,
     NodeSpec,
 )
@@ -91,7 +93,7 @@ _METADATA = ComponentMetadata(
     capabilities=Capability.SCIENTIST_NODE,
 )
 
-_SPEC = NodeSpec(
+_SPEC = InputAwareNodeSpec(
     metadata=_METADATA,
     state_reads=[
         "run_id",
@@ -102,6 +104,30 @@ _SPEC = NodeSpec(
         "params.tenant_tier",
         "params.pii_scan_results",
     ],
+    input_rules=(
+        NodeInputRule(path="run_id"),
+        NodeInputRule(path="artifacts_index"),
+        NodeInputRule(path=f"inputs.{INPUT_DATA_SNAPSHOT_REF}"),
+        NodeInputRule(
+            path=f"inputs.{INPUT_INPUT_BINDINGS_REF}",
+            availability="optional",
+        ),
+        NodeInputRule(
+            path="params.governance_profile",
+            availability="optional",
+            allow_null=True,
+        ),
+        NodeInputRule(
+            path="params.tenant_tier",
+            availability="optional",
+            allow_null=True,
+        ),
+        NodeInputRule(
+            path="params.pii_scan_results",
+            availability="optional",
+            allow_null=True,
+        ),
+    ),
     state_writes=[
         "params.data_plane_gate_profile",
         "params.data_plane_gate_issues",

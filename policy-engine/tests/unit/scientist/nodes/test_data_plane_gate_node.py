@@ -18,6 +18,7 @@ from polisyos.scientist.nodes.builtins.governance.data_plane_gate import (
 )
 from polisyos.scientist.nodes.builtins.state_keys import INPUT_DATA_SNAPSHOT_REF
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
+from polisyos.scientist.orchestration.engine.protocol import InputAwareNodeSpec
 from polisyos.scientist.orchestration.engine.state import ExperimentState
 from polisyos.scientist.orchestration.engine.state_branching import (
     branch_state as real_branch_state,
@@ -139,6 +140,75 @@ def _put_snapshot_with_retrieval_summary(store: FileSystemCAS):
         return_selected_profile=True,
     )
     return snapshot_ref, summary_ref
+
+
+def test_data_plane_gate_declares_optional_pii_and_required_snapshot_inputs() -> None:
+    spec = DataPlaneGateNode().spec
+
+    assert isinstance(spec, InputAwareNodeSpec)
+    rules = {rule.path: rule for rule in spec.input_rules}
+    assert set(rules) == set(spec.state_reads)
+    assert {path: (rule.availability, rule.allow_null) for path, rule in rules.items()} == {
+        "run_id": ("required", False),
+        "artifacts_index": ("required", False),
+        f"inputs.{INPUT_DATA_SNAPSHOT_REF}": ("required", False),
+        "inputs.input_bindings_ref": ("optional", False),
+        "params.governance_profile": ("optional", True),
+        "params.tenant_tier": ("optional", True),
+        "params.pii_scan_results": ("optional", True),
+    }
+
+
+def test_data_plane_gate_refuses_missing_required_snapshot_input(tmp_path) -> None:
+    store = FileSystemCAS(tmp_path)
+    ctx, _ = _ctx(store)
+
+    outcome = DataPlaneGateNode().execute(ctx, ExperimentState(run_id="R_gate_missing_snapshot"))
+
+    assert outcome.status == "fail"
+    assert outcome.error is not None
+    assert outcome.error.code == "node.missing_input"
+    assert outcome.error.details == {"required": [INPUT_DATA_SNAPSHOT_REF]}
+
+
+def test_data_plane_gate_uses_snapshot_pii_over_stale_state_summary(tmp_path) -> None:
+    store = FileSystemCAS(tmp_path)
+    ctx, _ = _ctx(store)
+    snapshot_ref = _put_snapshot_with_quality(
+        store,
+        tier="silver",
+        is_fresh=True,
+        pii_total_entities=2,
+        pii_max_severity="high",
+    )
+    state = ExperimentState(
+        run_id="R_gate_stale_pii_summary",
+        inputs={INPUT_DATA_SNAPSHOT_REF: snapshot_ref},
+        params={
+            "governance_profile": "mvp",
+            "tenant_tier": "shared",
+            "pii_scan_results": {
+                "max_severity": "none",
+                "total_entities_found": 0,
+                "entities_by_type": {},
+            },
+        },
+    )
+
+    outcome = DataPlaneGateNode().execute(ctx, state)
+
+    assert outcome.status == "fail"
+    assert outcome.error is not None
+    assert outcome.error.code == "governance.data_plane_blocked"
+    assert any(
+        issue["code"] == "PII_CEILING_EXCEEDED"
+        for issue in outcome.state.params["data_plane_gate_issues"]
+    )
+    assert outcome.state.params["pii_scan_results"] == {
+        "max_severity": "high",
+        "total_entities_found": 2,
+        "entities_by_type": {"person": 2},
+    }
 
 
 def test_data_plane_gate_blocks_strict_profile_on_quality_and_pii(tmp_path) -> None:

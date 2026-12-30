@@ -161,6 +161,16 @@ def _require_all_r4_profiles_passed(attempts: list[dict[str, Any]]) -> None:
                 "status": attempt.get("status"),
                 "child_returncode": attempt.get("child_returncode"),
                 "output_receipts": attempt.get("output_receipts", {}),
+                "stdout_tail": (
+                    str(attempt.get("stdout_tail", ""))[-4000:]
+                    if attempt.get("status") != "passed"
+                    else None
+                ),
+                "stderr_tail": (
+                    str(attempt.get("stderr_tail", ""))[-4000:]
+                    if attempt.get("status") != "passed"
+                    else None
+                ),
             }
             for attempt in attempts
         ]
@@ -349,8 +359,22 @@ def test_r4_worker_owner_oracle_rejects_swaps_and_ambiguous_running_sources() ->
             )
 
 
+def _r4_receipt_path_is_allowed(path: Path) -> bool:
+    """Allow ignored-RAW receipts or descendants of one explicit external scratch root."""
+    candidate = path.expanduser().resolve()
+    if candidate.is_relative_to(_R4_RAW_ROOT.resolve()):
+        return True
+    configured_root = os.environ.get("POLISYOS_R4_RECEIPT_ROOT")
+    if not configured_root:
+        return False
+    external_root = Path(configured_root).expanduser().resolve()
+    return not external_root.is_relative_to(_REPO_ROOT.resolve()) and candidate.is_relative_to(
+        external_root
+    )
+
+
 def _r4_profile_receipt_root() -> Path:
-    """Choose a unique ignored-RAW destination for complete child receipts."""
+    """Choose a unique ignored-RAW or explicitly configured external receipt root."""
     configured_root = os.environ.get("POLISYOS_R4_RECEIPT_ROOT")
     if configured_root is None:
         configured_root = os.environ.get("POLISYOS_R4_RECEIPT_DIR")
@@ -359,9 +383,27 @@ def _r4_profile_receipt_root() -> Path:
         if configured_root
         else _R4_RAW_ROOT / f"r4-shared-admission-{uuid.uuid4().hex}"
     )
-    if not root.resolve().is_relative_to(_R4_RAW_ROOT.resolve()):
-        raise ValueError("R4 profile receipts must be written under ignored LOCAL/raw")
+    if not _r4_receipt_path_is_allowed(root):
+        raise ValueError(
+            "R4 profile receipts need ignored LOCAL/raw or a configured external scratch root"
+        )
     return root
+
+
+def test_r4_profile_receipt_root_requires_explicit_external_scratch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    external_root = tmp_path / "receipts"
+    assert not external_root.resolve().is_relative_to(_REPO_ROOT.resolve())
+    monkeypatch.setenv("POLISYOS_R4_RECEIPT_ROOT", str(external_root))
+    assert _r4_profile_receipt_root().resolve() == external_root.resolve()
+    assert _r4_receipt_path_is_allowed(external_root / "child")
+    assert not _r4_receipt_path_is_allowed(external_root.parent / "sibling")
+
+    monkeypatch.setenv("POLISYOS_R4_RECEIPT_ROOT", str(_REPO_ROOT / "docs/plans"))
+    with pytest.raises(ValueError, match="configured external scratch root"):
+        _r4_profile_receipt_root()
 
 
 class _ObservedWorkQueue:
@@ -376,6 +418,8 @@ class _ObservedWorkQueue:
         observations: list[dict[str, Any]],
         guard_observations: list[dict[str, Any]],
         other_observations: list[dict[str, Any]],
+        first_method_dispatch_ready: threading.Event,
+        second_method_submission_enqueued: threading.Event,
         lock: Any,
     ) -> None:
         self._delegate = delegate
@@ -384,6 +428,8 @@ class _ObservedWorkQueue:
         self._observations = observations
         self._guard_observations = guard_observations
         self._other_observations = other_observations
+        self._first_method_dispatch_ready = first_method_dispatch_ready
+        self._second_method_submission_enqueued = second_method_submission_enqueued
         self._lock = lock
         self._queued_at_ns: dict[int, tuple[int, dict[str, Any]]] = {}
 
@@ -422,6 +468,11 @@ class _ObservedWorkQueue:
                     self._delegate.put(item, block=block)
                 else:
                     self._delegate.put(item, block=block, timeout=timeout)
+                if (
+                    observed_context.get("observer_kind") == "method_dispatch"
+                    and self._first_method_dispatch_ready.is_set()
+                ):
+                    self._second_method_submission_enqueued.set()
             except BaseException:
                 with self._lock:
                     self._queued_at_ns.pop(identity, None)
@@ -606,6 +657,8 @@ def _run_child(
     guard_operations_idle.set()
     queue_observation_lock = threading.Lock()
     queue_observation_context = threading.local()
+    first_method_dispatch_ready = threading.Event()
+    second_method_submission_enqueued = threading.Event()
     active_guard_operation: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
         "r4_active_guard_operation", default=None
     )
@@ -702,6 +755,8 @@ def _run_child(
         observations=queue_wait_rows,
         guard_observations=guard_queue_wait_rows,
         other_observations=other_queue_wait_rows,
+        first_method_dispatch_ready=first_method_dispatch_ready,
+        second_method_submission_enqueued=second_method_submission_enqueued,
         lock=queue_observation_lock,
     )
     physical_executor._work_queue = observed_work_queue
@@ -1167,14 +1222,21 @@ def _run_child(
                             "shared_executor_worker": on_shared_worker,
                         }
                     )
+                    if capacity == 1 and not bypass and len(dispatch_rows) == 1:
+                        # Signal only after the real dispatcher receipt exists.
+                        # The second producer can now enqueue behind this active
+                        # worker, giving queue measurement an in-flight witness.
+                        first_method_dispatch_ready.set()
                     if dispatch_active == 2:
                         both_dispatches_waiting.set()
                 try:
                     if capacity == 1 and not bypass:
-                        # Do not make the only worker wait for a second call.
-                        # The call-level counter below records whether another
-                        # producer reached the shared executor while this one ran.
-                        pass
+                        assert second_method_submission_enqueued.wait(
+                            timeout=barrier_timeout_seconds
+                        ), (
+                            "second actual MethodBackend submission was not enqueued "
+                            "behind the active capacity-one dispatcher within the bounded wait"
+                        )
                     else:
                         assert release_dispatches.wait(timeout=60), (
                             "dispatch release was not signaled after observing both producers"
@@ -1202,10 +1264,12 @@ def _run_child(
                 # The bridge receives a callable, not the MethodDispatcher kwargs.
                 # Read identity from the active MethodBackend invocation context.
                 is_tmle = active_method_fqn.get() == TMLEEstimator.signature.fqn.split("@", 1)[0]
+                submission_ordinal: int | None = None
                 if is_tmle:
                     assert active_study.get() is not None
                     with submission_lock:
                         submit_count += 1
+                        submission_ordinal = submit_count
                         submit_active += 1
                         submit_peak = max(submit_peak, submit_active)
                         if submit_count == 2:
@@ -1219,6 +1283,11 @@ def _run_child(
                         finally:
                             with submission_lock:
                                 submit_active -= 1
+                if not bypass and capacity == 1 and submission_ordinal == 2:
+                    assert first_method_dispatch_ready.wait(timeout=barrier_timeout_seconds), (
+                        "first actual MethodDispatcher receipt did not become ready "
+                        "before the second MethodBackend submission"
+                    )
                 previous_queue_context = getattr(queue_observation_context, "current", None)
                 queue_observation_context.current = (
                     {
@@ -1324,11 +1393,10 @@ def _run_child(
                         for payload in slow_cas_payloads
                     ]
                 receipt_directory = Path(receipt_directory_raw).resolve()
-                raw_root = _R4_RAW_ROOT.resolve()
-                if not receipt_directory.is_relative_to(raw_root):
+                if not _r4_receipt_path_is_allowed(receipt_directory):
                     return [
                         {
-                            "payload_retention_status": "receipt_directory_outside_ignored_raw",
+                            "payload_retention_status": "receipt_directory_outside_allowed_root",
                             "operation_id": payload["operation_id"],
                             "artifact_id": payload["artifact_id"],
                             "content_sha256": payload["content_sha256"],
@@ -2700,8 +2768,8 @@ def _invoke_child(
     profile = "removal" if bypass else "configured"
     case_id = case_id or f"cap-{capacity}-{profile}"
     receipt_directory = receipt_directory or (_r4_profile_receipt_root() / case_id)
-    if not receipt_directory.resolve().is_relative_to(_R4_RAW_ROOT.resolve()):
-        raise ValueError("R4 profile child outputs must be retained under ignored LOCAL/raw")
+    if not _r4_receipt_path_is_allowed(receipt_directory):
+        raise ValueError("R4 profile child outputs must stay within an allowed receipt root")
     receipt_directory.mkdir(parents=True, exist_ok=True)
     child_env = dict(os.environ)
     child_env.pop("POLISYOS_R4_FAIL_AFTER_RUN_EXPERIMENT_STUDY", None)
@@ -2853,6 +2921,8 @@ def _retain_child_output(
     if configured_directory is None:
         return {}
     directory = Path(configured_directory)
+    if not _r4_receipt_path_is_allowed(directory):
+        raise ValueError("R4 child output must stay within an allowed receipt root")
     directory.mkdir(parents=True, exist_ok=True)
     profile = "removal" if bypass else "configured"
     stem = f"cap-{capacity}-{profile}"
@@ -2897,6 +2967,7 @@ def test_r4_child_output_retention_writes_full_timeout_streams(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     receipt_directory = tmp_path / "receipts"
+    monkeypatch.setenv("POLISYOS_R4_RECEIPT_ROOT", str(tmp_path))
     monkeypatch.setenv("POLISYOS_R4_RECEIPT_DIR", str(receipt_directory))
 
     _retain_child_output(
@@ -3045,9 +3116,17 @@ def test_runtime_control_worker_native_sibling_failure_cleanup(
     )
 
 
-def test_runtime_control_worker_shared_method_admission_and_removal_probe() -> None:
-    """Measure cap 1/2, preserve results, and prove bridge removal escapes the cap."""
-    receipt_root = _r4_profile_receipt_root()
+def test_runtime_control_worker_shared_method_admission_and_removal_probe(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Run all child profiles with retained receipts outside the source tree."""
+    receipt_root = tmp_path / "r4-profile-receipts"
+    assert not receipt_root.resolve().is_relative_to(_REPO_ROOT.resolve())
+    monkeypatch.setenv("POLISYOS_R4_RECEIPT_ROOT", str(receipt_root))
+    receipt_root.mkdir(parents=True)
+    assert _r4_profile_receipt_root().resolve() == receipt_root.resolve()
+    assert not _r4_receipt_path_is_allowed(_REPO_ROOT / "docs/plans")
 
     def invoke_profile(profile_case: dict[str, Any]) -> dict[str, Any]:
         case_id = str(profile_case["case_id"])

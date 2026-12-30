@@ -10,11 +10,11 @@ whole dependency trees. Root exports and package facades describe current
 supported imports; they do not imply that deprecated module paths are
 registered as compatibility aliases.
 
-Freshness: 2026-12-17
+Freshness: 2026-12-30
 Owner: `@ir-owners`
 Source of truth: `src/polisyos/ir/api.py`, `src/polisyos/ir/__init__.py`, `src/polisyos/ir/analytics/__init__.py`, `src/polisyos/ir/kernel/__init__.py`, `src/polisyos/ir/world/__init__.py`, `tests/unit/ir/test_public_surface.py`
 The six counts below come from the complete package export maps in
-`src/polisyos/ir/api.py` (SHA-256 `717ee84821cbe224ba27bae8baab7e423bfea9ac38bb35d960eaada7aec562ba`).
+`src/polisyos/ir/api.py` (SHA-256 `563cedae70feda33e38f957913b83dbd623353451c5b71bf4767a6c84e35a5bd`).
 `tests/unit/ir/test_public_surface.py` checks the maps against this table, package
 `__all__` values and lazy imports. The counts describe discovery and import behavior.
 The reader remains responsible for validating the evidence behind a decision.
@@ -24,9 +24,9 @@ Source plan phase: D1-L4 Phase 3 public surface cleanup and hot-path import opti
 
 | Facade | Symbol count | Import policy |
 | --- | --- | --- |
-| `polisyos.ir.analytics` | 343 | curated lazy facade |
-| `polisyos.ir.kernel` | 81 | full lazy facade |
-| `polisyos.ir.loading` | 13 | owner-curated lazy facade |
+| `polisyos.ir.analytics` | 357 | curated lazy facade |
+| `polisyos.ir.kernel` | 84 | full lazy facade |
+| `polisyos.ir.loading` | 28 | owner-curated lazy facade |
 | `polisyos.ir.model_layer` | 6 | owner-curated lazy facade |
 | `polisyos.ir.registry` | 130 | full typed-reference lazy facade |
 | `polisyos.ir.world` | 54 | full lazy facade |

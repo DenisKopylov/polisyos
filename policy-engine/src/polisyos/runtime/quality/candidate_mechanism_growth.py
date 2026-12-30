@@ -579,40 +579,36 @@ def _verify_chain(
     return prepared, last_page, tuple(page_refs), replayed, verified_work
 
 
-def execute_candidate_mechanism_expansion_page(
+def _prepare_expansion_continuation(
     store: artifacts.FileSystemCAS,
     request: CandidateMechanismExpansionRequest,
     *,
     trust: CurrentPolicyTrust,
     profile: CandidateMechanismExpansionProfile,
-    predecessor_ref: artifacts.ArtifactRef | None = None,
-    read_limits: CoreJsonReadLimits | None = None,
-) -> artifacts.ArtifactRef:
-    """Generate and persist one bounded page, verifying any predecessor first."""
-    request = CandidateMechanismExpansionRequest.model_validate(dict(request))
-    profile = _selected_profile(request, profile)
+    predecessor_ref: artifacts.ArtifactRef | None,
+    read_limits: CoreJsonReadLimits | None,
+) -> tuple[_PreparedExpansion, artifacts.ArtifactRef | None, int, int, int]:
+    """Prepare one expansion call and validate its complete prior page chain."""
     if predecessor_ref is None:
-        prepared = _prepare(store, request, profile, trust)
-        start, replayed, pages = 0, 0, 0
-    else:
-        if read_limits is None:
-            raise ValueError("candidate_expansion_read_limits_required")
-        prepared, previous, prior_refs, _, replayed = _verify_chain(
-            store, predecessor_ref, trust=trust, profile=profile, limits=read_limits
-        )
-        if prepared.request != request:
-            raise ValueError("candidate_expansion_resume_request_mismatch")
-        if previous.next_index is None:
-            raise ValueError("candidate_expansion_already_complete")
-        pages = len(prior_refs)
-        start = previous.next_index
-    count = min(profile.max_page_sequences, prepared.total_sequences - start)
-    if pages + 1 > profile.max_replay_pages or replayed + count > profile.max_replay_sequences:
-        raise ValueError("candidate_expansion_replay_work_budget_exceeded")
-    page = _build_page(prepared, profile, start, predecessor_ref)
-    payload = page.model_dump(mode="json")
+        return _prepare(store, request, profile, trust), None, 0, 0, 0
+    if read_limits is None:
+        raise ValueError("candidate_expansion_read_limits_required")
+    prepared, previous, prior_refs, _, replay_work = _verify_chain(
+        store, predecessor_ref, trust=trust, profile=profile, limits=read_limits
+    )
+    if prepared.request != request:
+        raise ValueError("candidate_expansion_resume_request_mismatch")
+    if previous.next_index is None:
+        raise ValueError("candidate_expansion_already_complete")
+    return prepared, predecessor_ref, len(prior_refs), replay_work, previous.next_index
+
+
+def _persist_expansion_page(
+    store: artifacts.FileSystemCAS, page: _ExpansionPage
+) -> artifacts.ArtifactRef:
+    """Persist one fully formed page through the canonical candidate CAS writer."""
     return store.put_json(
-        payload,
+        page.model_dump(mode="json"),
         artifacts.PutOptions(
             kind=_KIND,
             media_type="application/json",
@@ -623,6 +619,132 @@ def execute_candidate_mechanism_expansion_page(
         canon_spec=canon.CanonSpec(forbid_floats=False),
         return_selected_profile=True,
     )
+
+
+def _execute_candidate_mechanism_expansion_pages(
+    store: artifacts.FileSystemCAS,
+    request: CandidateMechanismExpansionRequest,
+    *,
+    trust: CurrentPolicyTrust,
+    profile: CandidateMechanismExpansionProfile,
+    max_pages: int,
+    predecessor_ref: artifacts.ArtifactRef | None,
+    read_limits: CoreJsonReadLimits,
+) -> artifacts.ArtifactRef:
+    """Produce a bounded run of pages from one prepared expansion basis."""
+    bounded_limits = artifacts.CoreJsonReadLimits(
+        max_bytes=min(read_limits.max_bytes, profile.max_page_bytes),
+        max_depth=read_limits.max_depth,
+        max_elements=read_limits.max_elements,
+        max_manifest_bytes=read_limits.max_manifest_bytes,
+    )
+    prepared, previous_ref, page_count, replay_work, start = _prepare_expansion_continuation(
+        store,
+        request,
+        trust=trust,
+        profile=profile,
+        predecessor_ref=predecessor_ref,
+        read_limits=read_limits,
+    )
+
+    page_allowance = min(max_pages, profile.max_replay_pages - page_count)
+    if page_allowance < 1:
+        raise ValueError("candidate_expansion_replay_page_budget_exceeded")
+    remaining = prepared.total_sequences - start
+    if remaining < 0:
+        raise ValueError("candidate_expansion_cursor_out_of_range")
+    planned_work = min(remaining, page_allowance * profile.max_page_sequences)
+    if replay_work + planned_work > profile.max_replay_sequences:
+        raise ValueError("candidate_expansion_replay_work_budget_exceeded")
+
+    last_ref: artifacts.ArtifactRef | None = None
+    produced_pages = 0
+    while produced_pages < page_allowance and (
+        start < prepared.total_sequences or (prepared.total_sequences == 0 and produced_pages == 0)
+    ):
+        page = _build_page(prepared, profile, start, previous_ref)
+        page_budget = min(profile.max_page_sequences, prepared.total_sequences - start)
+        if replay_work + page_budget > profile.max_replay_sequences:
+            raise ValueError("candidate_expansion_replay_work_budget_exceeded")
+        if prepared.total_sequences > start and not page.sequences:
+            raise ValueError("candidate_expansion_sequence_bytes_budget_exceeded")
+        page_ref = _persist_expansion_page(store, page)
+
+        # Reopen each exact reference through the selected read envelope. A
+        # returned batch ref is usable only after its persisted bytes and
+        # manifest agree with the source-bound page derived in this operation.
+        reopened = _load_page(store, page_ref, bounded_limits)
+        if reopened != page:
+            raise ValueError("candidate_expansion_page_persisted_content_mismatch")
+        _verify_page(prepared, reopened)
+        if reopened.predecessor_ref != previous_ref or reopened.start_index != start:
+            raise ValueError("candidate_expansion_page_chain_scope_mismatch")
+
+        replay_work += page_budget
+        start = prepared.total_sequences if reopened.next_index is None else reopened.next_index
+        previous_ref = page_ref
+        last_ref = page_ref
+        produced_pages += 1
+
+    if last_ref is None:
+        raise ValueError("candidate_expansion_exact_page_required")
+
+    # Source artifacts are content addressed, but an owner head or backing CAS
+    # member can still be revoked while the batch is running. Re-open the basis
+    # once at the end before returning any of the newly persisted references.
+    if _prepare(store, request, profile, trust) != prepared:
+        raise ValueError("candidate_expansion_batch_inputs_changed")
+    return last_ref
+
+
+def execute_candidate_mechanism_expansion_page(
+    store: artifacts.FileSystemCAS,
+    request: CandidateMechanismExpansionRequest,
+    *,
+    trust: CurrentPolicyTrust,
+    profile: CandidateMechanismExpansionProfile,
+    predecessor_ref: artifacts.ArtifactRef | None = None,
+    read_limits: CoreJsonReadLimits | None = None,
+    max_pages: int = 1,
+) -> artifacts.ArtifactRef:
+    """Generate a bounded page batch and return its last exact reference.
+
+    ``max_pages`` defaults to one for the existing call path. Larger batches
+    require explicit read limits, re-open each persisted page and rederive it
+    against one prepared basis. The complete predecessor chain still needs an
+    independent replay before a caller may reconcile candidates.
+    """
+    request = CandidateMechanismExpansionRequest.model_validate(dict(request))
+    profile = _selected_profile(request, profile)
+    if type(max_pages) is not int or max_pages < 1:
+        raise ValueError("candidate_expansion_batch_page_count_invalid")
+    if max_pages > profile.max_replay_pages:
+        raise ValueError("candidate_expansion_replay_page_budget_exceeded")
+    if max_pages > 1:
+        if read_limits is None:
+            raise ValueError("candidate_expansion_batch_read_limits_required")
+        return _execute_candidate_mechanism_expansion_pages(
+            store,
+            request,
+            trust=trust,
+            profile=profile,
+            max_pages=max_pages,
+            predecessor_ref=predecessor_ref,
+            read_limits=read_limits,
+        )
+    prepared, previous_ref, pages, replayed, start = _prepare_expansion_continuation(
+        store,
+        request,
+        trust=trust,
+        profile=profile,
+        predecessor_ref=predecessor_ref,
+        read_limits=read_limits,
+    )
+    count = min(profile.max_page_sequences, prepared.total_sequences - start)
+    if pages + 1 > profile.max_replay_pages or replayed + count > profile.max_replay_sequences:
+        raise ValueError("candidate_expansion_replay_work_budget_exceeded")
+    page = _build_page(prepared, profile, start, previous_ref)
+    return _persist_expansion_page(store, page)
 
 
 def read_candidate_mechanism_expansion_page(

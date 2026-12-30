@@ -450,6 +450,320 @@ def test_full_registry_reads_verified_pages_once_per_pass(
     assert reopen(last_ref, split) == partitioned
 
 
+def test_batched_expansion_matches_sequential_and_checks_each_written_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = build_candidate_mechanism_case(tmp_path, operator_kinds=("income_tax",))
+    grammars = tuple(
+        case.persist_grammar(
+            district_funding_policy(
+                f"batch_policy_{index}",
+                district_funding_action(f"batch_action_{index}", operator="income_tax", rate=rate),
+            )
+        )
+        for index, rate in enumerate((".10", ".20"))
+    )
+    request = CandidateMechanismExpansionRequest.model_validate(
+        {**case.request.model_dump(mode="python"), "grammar_refs": grammars, "composition_depth": 2}
+    )
+    profile = _profile(max_page_sequences=1, max_replay_sequences=8)
+
+    for invalid in (True, 0, -1, 1.0, profile.max_replay_pages + 1):
+        with pytest.raises(ValueError):
+            execute_candidate_mechanism_expansion_page(
+                case.store,
+                request,
+                trust=case.trust,
+                profile=profile,
+                max_pages=invalid,  # type: ignore[arg-type]
+                read_limits=_LIMITS,
+            )
+    with pytest.raises(ValueError, match="batch_read_limits_required"):
+        execute_candidate_mechanism_expansion_page(
+            case.store, request, trust=case.trust, profile=profile, max_pages=2
+        )
+
+    real_prepare = growth_owner._prepare
+    real_sequence_result = growth_owner._sequence_result
+    prepare_calls: list[str] = []
+    sequence_calls: list[int] = []
+
+    def count_prepare(*args: object, **kwargs: object) -> growth_owner._PreparedExpansion:
+        prepare_calls.append("prepare")
+        return real_prepare(*args, **kwargs)  # type: ignore[arg-type]
+
+    def count_sequence(
+        prepared: growth_owner._PreparedExpansion, index: int
+    ) -> growth_owner.CandidateMechanismSequence:
+        sequence_calls.append(index)
+        return real_sequence_result(prepared, index)
+
+    sequential_refs: list[artifacts.ArtifactRef] = []
+    predecessor: artifacts.ArtifactRef | None = None
+    with monkeypatch.context() as patcher:
+        patcher.setattr(growth_owner, "_prepare", count_prepare)
+        patcher.setattr(growth_owner, "_sequence_result", count_sequence)
+        for _ in range(4):
+            predecessor = execute_candidate_mechanism_expansion_page(
+                case.store,
+                request,
+                trust=case.trust,
+                profile=profile,
+                predecessor_ref=predecessor,
+                read_limits=_LIMITS if predecessor is not None else None,
+            )
+            sequential_refs.append(predecessor)
+    assert predecessor is not None
+    sequential_last = predecessor
+    sequential_prepare_count = len(prepare_calls)
+    sequential_sequence_count = len(sequence_calls)
+    assert sequential_prepare_count == 4
+
+    prepare_calls.clear()
+    sequence_calls.clear()
+    with monkeypatch.context() as patcher:
+        patcher.setattr(growth_owner, "_prepare", count_prepare)
+        patcher.setattr(growth_owner, "_sequence_result", count_sequence)
+        batched_last = execute_candidate_mechanism_expansion_page(
+            artifacts.FileSystemCAS(case.store.root),
+            request,
+            trust=case.trust,
+            profile=profile,
+            read_limits=_LIMITS,
+            max_pages=4,
+        )
+    assert batched_last == sequential_last
+    assert len(prepare_calls) == 2
+    assert len(prepare_calls) < sequential_prepare_count
+    assert len(sequence_calls) < sequential_sequence_count
+
+    resumed = execute_candidate_mechanism_expansion_page(
+        artifacts.FileSystemCAS(case.store.root),
+        request,
+        trust=case.trust,
+        profile=profile,
+        predecessor_ref=sequential_refs[0],
+        read_limits=_LIMITS,
+        max_pages=3,
+    )
+    assert resumed == sequential_last
+    sequential_registry = read_candidate_mechanism_expansion_registry(
+        artifacts.FileSystemCAS(case.store.root),
+        sequential_last,
+        trust=case.trust,
+        profile=profile,
+        read_limits=_LIMITS,
+    )
+    batched_registry = read_candidate_mechanism_expansion_registry(
+        artifacts.FileSystemCAS(case.store.root),
+        batched_last,
+        trust=case.trust,
+        profile=profile,
+        read_limits=_LIMITS,
+    )
+    assert batched_registry.candidates == sequential_registry.candidates
+    assert batched_registry.excluded == sequential_registry.excluded
+    assert batched_registry.candidate_set_digest == sequential_registry.candidate_set_digest
+
+    # A batch still honors the per-page byte cap when that is tighter than
+    # the row-count cap. Derive a cap that admits exactly one initial row.
+    wide_profile = _profile(max_page_sequences=4, max_replay_sequences=20, max_page_bytes=100_000)
+    byte_store = artifacts.FileSystemCAS(case.store.root)
+    prepared = growth_owner._prepare(byte_store, request, wide_profile, case.trust)
+    wide_first = growth_owner._build_page(prepared, wide_profile, 0, None)
+    assert len(wide_first.sequences) == 4
+
+    def encoded_page_size(page: growth_owner._ExpansionPage) -> int:
+        return len(
+            canon.to_canonical_bytes(
+                page.model_dump(mode="json"), canon.CanonSpec(forbid_floats=False)
+            )
+        )
+
+    def with_prefix(page: growth_owner._ExpansionPage, count: int) -> growth_owner._ExpansionPage:
+        stop = count
+        return page.model_copy(
+            update={
+                "sequences": page.sequences[:count],
+                "next_index": stop if stop < page.total_sequences else None,
+                "remaining_sequences": page.total_sequences - stop,
+                "coverage": (
+                    "open_selected_sequence_space"
+                    if stop < page.total_sequences
+                    else "complete_selected_sequence_space"
+                ),
+            }
+        )
+
+    one_row_size = encoded_page_size(with_prefix(wide_first, 1))
+    two_row_size = encoded_page_size(with_prefix(wide_first, 2))
+    byte_profile = _profile(
+        max_page_sequences=4,
+        max_replay_sequences=20,
+        max_page_bytes=one_row_size,
+    )
+    # The profile itself is persisted in each page. Recompute the exact cap
+    # after substituting its byte limit, then ensure the second row cannot fit.
+    byte_basis = wide_first.model_copy(update={"work_profile": byte_profile})
+    one_row_size = encoded_page_size(with_prefix(byte_basis, 1))
+    two_row_size = encoded_page_size(with_prefix(byte_basis, 2))
+    if one_row_size != byte_profile.max_page_bytes:
+        byte_profile = _profile(
+            max_page_sequences=4,
+            max_replay_sequences=20,
+            max_page_bytes=one_row_size,
+        )
+        byte_basis = wide_first.model_copy(update={"work_profile": byte_profile})
+        one_row_size = encoded_page_size(with_prefix(byte_basis, 1))
+        two_row_size = encoded_page_size(with_prefix(byte_basis, 2))
+    assert one_row_size == byte_profile.max_page_bytes
+    assert two_row_size > one_row_size
+    byte_last = execute_candidate_mechanism_expansion_page(
+        byte_store,
+        request,
+        trust=case.trust,
+        profile=byte_profile,
+        read_limits=_LIMITS,
+        max_pages=4,
+    )
+    byte_chain: list[growth_owner._ExpansionPage] = []
+    byte_ref: artifacts.ArtifactRef | None = byte_last
+    while byte_ref is not None:
+        byte_page = growth_owner._load_page(byte_store, byte_ref, _LIMITS)
+        assert encoded_page_size(byte_page) <= byte_profile.max_page_bytes
+        byte_chain.append(byte_page)
+        byte_ref = byte_page.predecessor_ref
+    byte_chain.reverse()
+    assert len(byte_chain) > 1
+    assert len(byte_chain[0].sequences) == 1
+    byte_registry = read_candidate_mechanism_expansion_registry(
+        byte_store,
+        byte_last,
+        trust=case.trust,
+        profile=byte_profile,
+        read_limits=_LIMITS,
+    )
+    assert byte_registry.candidates == sequential_registry.candidates
+    assert byte_registry.excluded == sequential_registry.excluded
+    assert byte_registry.candidate_set_digest == sequential_registry.candidate_set_digest
+
+    insufficient = _profile(max_page_sequences=1, max_replay_sequences=3, max_replay_pages=10)
+    before_budget_failure: list[str] = []
+    put_json = artifacts.FileSystemCAS.put_json
+
+    def count_put(
+        store: artifacts.FileSystemCAS, *args: object, **kwargs: object
+    ) -> artifacts.ArtifactRef:
+        before_budget_failure.append("put")
+        return put_json(store, *args, **kwargs)  # type: ignore[arg-type]
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(artifacts.FileSystemCAS, "put_json", count_put)
+        with pytest.raises(ValueError, match="replay_work_budget_exceeded"):
+            execute_candidate_mechanism_expansion_page(
+                artifacts.FileSystemCAS(case.store.root),
+                request,
+                trust=case.trust,
+                profile=insufficient,
+                read_limits=_LIMITS,
+                max_pages=4,
+            )
+    assert before_budget_failure == []
+
+    first_ref = sequential_refs[0]
+    first_member, _ = case.store._paths(first_ref.artifact_id)
+    first_bytes = first_member.read_bytes()
+    parked = first_member.with_name(first_member.name + ".parked")
+    first_member.rename(parked)
+    try:
+        first_member.write_bytes(b"{" + b" " * (len(first_bytes) - 1))
+        with pytest.raises(ValueError):
+            execute_candidate_mechanism_expansion_page(
+                artifacts.FileSystemCAS(case.store.root),
+                request,
+                trust=case.trust,
+                profile=profile,
+                predecessor_ref=first_ref,
+                read_limits=_LIMITS,
+                max_pages=3,
+            )
+    finally:
+        parked.replace(first_member)
+    assert (
+        read_candidate_mechanism_expansion_registry(
+            artifacts.FileSystemCAS(case.store.root),
+            sequential_last,
+            trust=case.trust,
+            profile=profile,
+            read_limits=_LIMITS,
+        )
+        == sequential_registry
+    )
+
+    before_budget_failure.clear()
+    first_member.rename(parked)
+    try:
+        with monkeypatch.context() as patcher:
+            patcher.setattr(artifacts.FileSystemCAS, "put_json", count_put)
+            with pytest.raises(ValueError):
+                execute_candidate_mechanism_expansion_page(
+                    artifacts.FileSystemCAS(case.store.root),
+                    request,
+                    trust=case.trust,
+                    profile=profile,
+                    predecessor_ref=first_ref,
+                    read_limits=_LIMITS,
+                    max_pages=3,
+                )
+    finally:
+        parked.replace(first_member)
+    assert before_budget_failure == []
+
+    grammar_member, _ = case.store._paths(grammars[0].artifact_id)
+    grammar_bytes = grammar_member.read_bytes()
+    mutated = False
+    changed_batch_page_refs: list[artifacts.ArtifactRef] = []
+
+    def mutate_input_during_batch(
+        prepared: growth_owner._PreparedExpansion, index: int
+    ) -> growth_owner.CandidateMechanismSequence:
+        nonlocal mutated
+        result = real_sequence_result(prepared, index)
+        if not mutated:
+            mutated = True
+            grammar_member.write_bytes(b"{" + b" " * (len(grammar_bytes) - 1))
+        return result
+
+    def record_changed_batch_page(
+        store: artifacts.FileSystemCAS, *args: object, **kwargs: object
+    ) -> artifacts.ArtifactRef:
+        ref = put_json(store, *args, **kwargs)  # type: ignore[arg-type]
+        changed_batch_page_refs.append(ref)
+        return ref
+
+    try:
+        with monkeypatch.context() as patcher:
+            patcher.setattr(growth_owner, "_sequence_result", mutate_input_during_batch)
+            patcher.setattr(artifacts.FileSystemCAS, "put_json", record_changed_batch_page)
+            with pytest.raises(ValueError):
+                execute_candidate_mechanism_expansion_page(
+                    artifacts.FileSystemCAS(case.store.root),
+                    request,
+                    trust=case.trust,
+                    profile=profile,
+                    read_limits=_LIMITS,
+                    max_pages=4,
+                )
+    finally:
+        grammar_member.write_bytes(grammar_bytes)
+    assert mutated
+    assert len(changed_batch_page_refs) == 4
+    assert all(
+        ref.kind == growth_owner.CANDIDATE_MECHANISM_EXPANSION_KIND
+        for ref in changed_batch_page_refs
+    )
+
+
 def test_completed_expansion_reaches_real_n6_and_incomplete_cannot(tmp_path: Path) -> None:
     from polisyos.runtime.quality.design_search_portfolio import (
         DesignSearchProgram,

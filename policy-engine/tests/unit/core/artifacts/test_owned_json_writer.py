@@ -27,6 +27,7 @@ from polisyos.core.canon import CanonicalResourceLimits, CanonViolation
 from polisyos.core.contracts.foundry import MethodArtifactOutputPayload
 from polisyos.foundry.execute import read_method_artifact_output_bounded
 from polisyos.foundry.execute._internal.graph import _method_artifact_output_writer_policy
+from tests._helpers.inventory_resource_profile import inventory_resource_profile
 from tests._helpers.method_artifact_writer import (
     capture_fixture,
     cas_content,
@@ -82,6 +83,19 @@ def test_retained_store_projects_the_bounded_writer_and_local_providers(
         assert read.selected_artifact_id == str(selected.artifact_id)
         assert read.selected_manifest_profile_sha256 == selected.manifest_profile_sha256
 
+    inventory = local_store(tmp_path / "inventory")
+    item = inventory.put_bytes(
+        b"retained", PutOptions(kind="test.inventory", media_type="text/plain")
+    )
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    assert list(
+        inventory._iter_verified_artifact_ids(
+            scratch_directory=scratch,
+            resource_profile=inventory_resource_profile(tmp_path),
+        )
+    ) == [item.artifact_id]
+
     root = ledger._loaded_policy_engine_root()
     analysis = ledger._IntegrityAnalysisContext()
     observed = ledger._n5_locked_optional_imports(root, analysis)
@@ -120,7 +134,13 @@ def test_retained_store_projects_the_bounded_writer_and_local_providers(
             assert event.provider is provider
             assert event.retained_exports[alias.name] is getattr(provider, alias.name)
             local_routes.add((source, alias.name, alias.asname or alias.name, owner_name))
-    assert len(local_routes) == 10
+    assert len(local_routes) == 13
+    assert (
+        "polisyos.core.contracts.resource_policy",
+        "resolve_limit",
+        "resolve_limit",
+        "_resolve_inventory_byte_limit",
+    ) in local_routes
     assert (
         "polisyos.core.artifacts.canonical_profile",
         "_decode_core_json_snapshot",
@@ -129,7 +149,12 @@ def test_retained_store_projects_the_bounded_writer_and_local_providers(
     ) in local_routes
 
     def project(names: set[str]) -> dict[str, Any]:
-        modules = [store_module, *(import_module(name) for name in sorted(names))]
+        modules = [
+            store_module,
+            store_module._atomic_write_module,
+            store_module._inventory_scratch_module,
+            *(import_module(name) for name in sorted(names)),
+        ]
         closure = []
         for module in modules:
             relative = Path(module.__file__).relative_to(root)

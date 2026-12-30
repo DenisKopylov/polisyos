@@ -4923,11 +4923,37 @@ def test_retained_transfer_report_imported_defaults(
     observed = ledger._n5_locked_optional_imports(root, analysis)
     assert observed is not None
     assert artifacts.PutOptions is store.PutOptions is writes.ArtifactWriteOptions
+    scratch = importlib.import_module(f"{artifacts.__name__}._inventory_scratch")
+    from polisyos.core.resources import WorkResourceProfile
+
+    assert artifacts.InventoryResourceProfile is scratch._InventoryResourceProfile
+    resource_work = WorkResourceProfile(
+        owner="test.inventory",
+        work_unit="manifest-and-index-cache",
+        memory_bytes_per_unit=2 * 1024**2,
+        memory_capacity_bytes=4 * 1024**2,
+        memory_estimate_source="test.profile.v1",
+        capacity_source="test.profile.v1",
+    )
+    resource_profile_args = {
+        "version": "test.inventory.v1",
+        "work": resource_work,
+        "max_manifest_bytes": 1024,
+        "max_index_bytes": 4096,
+        "minimum_free_bytes": 0,
+    }
+    default_profile = scratch._InventoryResourceProfile(**resource_profile_args)
+    configured_profile = scratch._InventoryResourceProfile(
+        **resource_profile_args, sqlite_cache_bytes=4096
+    )
+    assert default_profile.sqlite_cache_bytes == 1_048_576
+    assert configured_profile.sqlite_cache_bytes == 4096
     assert store._atomic_write_module is atomic
+    assert store._inventory_scratch_module is scratch
     assert transfer.fsync_directory is atomic.fsync_directory
     closure = tuple(
         (owner.__name__, Path(owner.__file__).relative_to(root).as_posix())
-        for owner in (artifacts, transfer, store, writes, atomic)
+        for owner in (artifacts, transfer, store, writes, atomic, scratch)
     )
 
     def route(

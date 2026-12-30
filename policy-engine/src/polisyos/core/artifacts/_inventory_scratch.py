@@ -52,7 +52,7 @@ class _InventoryResourceProfile:
     max_manifest_bytes: int
     max_index_bytes: int
     minimum_free_bytes: int
-    sqlite_cache_bytes: int = 1024 * 1024
+    sqlite_cache_bytes: int = 1_048_576  # 1 MiB
     reservation_directory: Path | None = None
 
     def __post_init__(self) -> None:

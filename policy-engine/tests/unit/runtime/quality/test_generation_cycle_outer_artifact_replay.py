@@ -1,13 +1,15 @@
-"""Outer-artifact replay witness for an N6 source-custody-limited run."""
+"""Outer-artifact replay witnesses for both N6 source-custody outcomes."""
 
 from __future__ import annotations
 
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.security.tenant_context import tenant_scope
+from polisyos.pdc import gy_content_hash
 from polisyos.runtime.http.execution_policy import RuntimeExecutionPolicyResolver
 from polisyos.runtime.http.resilience import guard_runtime_cas
 from polisyos.runtime.http.services.control import ControlPlaneService
@@ -19,22 +21,39 @@ from polisyos.runtime.quality.acquisition_route_loop import (
     AcquisitionRouteClosureError,
     AcquisitionRouteLoop,
 )
-from polisyos.runtime.quality.generation_cycle import GENERATION_CYCLE_SCHEMA_VERSION
+from polisyos.runtime.quality.design_axes.coupling_composition import (
+    derive_recursive_design_graph,
+)
+from polisyos.runtime.quality.generation_cycle import (
+    GENERATION_CYCLE_SCHEMA_VERSION,
+    GenerationCycleController,
+    GenerationCycleRun,
+)
+from polisyos.runtime.quality.recursive_generation_cycle import (
+    RecursiveCycleBudget,
+    RecursiveGenerationCycleController,
+)
+from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
 from tests.unit.runtime.http.test_control_service_di import (
     _build_registry_providers,
     _NoOpRetrievalService,
 )
 from tests.unit.runtime.quality.test_acquisition_route_loop import _compiled
+from tests.unit.runtime.quality.test_generation_cycle import (
+    _CgfGenerationPort,
+    _CostedDataGapValuePort,
+    _problem,
+)
 
 pytest_plugins = ("tests.unit.runtime.quality.test_generation_cycle",)
 
 
 @pytest.mark.asyncio
-async def test_source_limited_n6_run_replays_through_guarded_compiled_artifact_owner(
+async def test_n6_run_with_source_store_replays_without_false_custody_limit(
     tmp_path: Path,
     n7_complete_catalog_source: tuple[Path, object],
 ) -> None:
-    """Persist/reopen the current run through runtime owners, then deny a foreign tenant."""
+    """A store-backed current run remains un-limited across guarded owner replay."""
     source_root, catalog_source = n7_complete_catalog_source
     source_cas = FileSystemCAS(tmp_path / "compiled-source-cas").for_tenant(
         "tenant-a", cell_id="cell-a"
@@ -50,10 +69,113 @@ async def test_source_limited_n6_run_replays_through_guarded_compiled_artifact_o
     assert len(leaf_runs) == 1
     produced_run = leaf_runs[0]
     assert produced_run.schema_version == GENERATION_CYCLE_SCHEMA_VERSION
+    assert produced_run.source_custody_limitation is None
+
+    await _assert_tenant_owner_replay_and_foreign_refusal(
+        compiled=compiled,
+        produced_run=produced_run,
+        tmp_path=tmp_path,
+    )
+
+
+async def _compiled_after_source_store_io_failure(
+    *,
+    recursive_store: FileSystemCAS,
+    source_root: Path,
+    catalog_source: object,
+) -> CompiledRecursiveGenerationCycleRun:
+    """Run the same compiled path when the real contract-test CAS root is a file."""
+    problem = _problem("ds15_costed_closure")
+    problem_ref = gy_content_hash(problem.model_dump(mode="json"))
+    root_ref = f"design-problem://{problem_ref.removeprefix('sha256:')}"
+    graph = derive_recursive_design_graph(
+        design_ref=root_ref,
+        module_refs=(),
+        parent_child_edges=(),
+        rule_version_ref="polisyos.runtime.recursive_generation_cycle.v1",
+    )
+    recursive = RecursiveGenerationCycleController.for_contract_testing(
+        repo_root=source_root,
+        artifact_store=recursive_store,
+        cycle_controller_factory=lambda _node_ref, _problem: GenerationCycleController(
+            generation_port=_CgfGenerationPort(target_world_slots=("administrative_tax_receipts",)),
+            value_port=_CostedDataGapValuePort(),
+            authority_scope="contract_testing",
+            artifact_store=None,
+            repo_root=source_root,
+            catalog_serving_source=catalog_source,
+        ),
+    )
+    recursive_run = await recursive.run(
+        graph,
+        problems_by_node={root_ref: problem},
+        budget_state=BudgetState(limits={"run": BudgetLimit(key="run", max_usd=Decimal("5.0"))}),
+        recursive_budget=RecursiveCycleBudget(
+            max_depth=0,
+            max_nodes=1,
+            min_cycles_per_leaf=1,
+            max_cycles_per_leaf=1,
+        ),
+    )
+    payload = {
+        "schema_version": COMPILED_RECURSIVE_GENERATION_CYCLE_SCHEMA_VERSION,
+        "design_problem_ref": problem_ref,
+        "design_problem": problem.model_dump(mode="json"),
+        "cycle_substrate_context_ref": None,
+        "recursive_run": recursive_run.model_dump(mode="json", exclude={"leaf_nodes"}),
+    }
+    return CompiledRecursiveGenerationCycleRun.model_validate(
+        {**payload, "content_hash": gy_content_hash(payload)}
+    )
+
+
+@pytest.mark.asyncio
+async def test_source_store_io_failure_stays_limited_after_guarded_owner_replay(
+    tmp_path: Path,
+    n7_complete_catalog_source: tuple[Path, object],
+) -> None:
+    """A failed CAS-root creation stays typed and tenant-bound through replay."""
+    source_root, catalog_source = n7_complete_catalog_source
+    blocked_store_root = source_root / ".tmp" / "n6-generation-source-cas"
+    assert not blocked_store_root.exists()
+    assert not blocked_store_root.is_symlink()
+    blocked_store_root.parent.mkdir(parents=True, exist_ok=True)
+    blocked_store_root.write_bytes(b"fixture: this path is intentionally a file")
+    assert blocked_store_root.is_file()
+    assert not blocked_store_root.is_symlink()
+
+    recursive_store = FileSystemCAS(tmp_path / "source-limited-recursive-cas").for_tenant(
+        "tenant-a", cell_id="cell-a"
+    )
+    compiled = await _compiled_after_source_store_io_failure(
+        recursive_store=recursive_store,
+        source_root=source_root,
+        catalog_source=catalog_source,
+    )
+    leaf_runs = tuple(
+        node.cycle_run for node in compiled.recursive_run.leaf_nodes if node.cycle_run is not None
+    )
+    assert len(leaf_runs) == 1
+    produced_run = leaf_runs[0]
+    assert produced_run.schema_version == GENERATION_CYCLE_SCHEMA_VERSION
     assert produced_run.source_custody_limitation is not None
     assert produced_run.source_custody_limitation.status == "not_established"
     assert produced_run.source_custody_limitation.reason_code == "source_store_unavailable"
 
+    await _assert_tenant_owner_replay_and_foreign_refusal(
+        compiled=compiled,
+        produced_run=produced_run,
+        tmp_path=tmp_path,
+    )
+
+
+async def _assert_tenant_owner_replay_and_foreign_refusal(
+    *,
+    compiled: CompiledRecursiveGenerationCycleRun,
+    produced_run: GenerationCycleRun,
+    tmp_path: Path,
+) -> None:
+    """Persist/reopen through the production owner and deny a foreign tenant."""
     runtime_root = tmp_path / "runtime-cas"
     tenant_store = guard_runtime_cas(
         FileSystemCAS(runtime_root).with_ambient_ownership_enforcement()

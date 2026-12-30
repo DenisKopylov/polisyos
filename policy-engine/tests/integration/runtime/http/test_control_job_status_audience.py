@@ -106,20 +106,49 @@ def test_control_job_status_uses_exact_verified_author_and_audience(
     )
 
     with client:
-        accepted = client.post(
-            "/api/v1/control/runs/nl",
-            headers={**_headers("author", tenant), "Idempotency-Key": "owned-job-status-test"},
-            json={
-                "request": "Compare a local library booking pilot and the status quo.",
-                "llm_model": "gpt-5-mini",
-                "execution_profile": "dev",
-                "max_iterations": 1,
-            },
-        )
+        launch_body = {
+            "request": "Compare a local library booking pilot and the status quo.",
+            "llm_model": "gpt-5-mini",
+            "execution_profile": "dev",
+            "max_iterations": 1,
+        }
+        launch_headers = {
+            **_headers("author", tenant),
+            "Idempotency-Key": "owned-job-status-test",
+        }
+        accepted = client.post("/api/v1/control/runs/nl", headers=launch_headers, json=launch_body)
         assert accepted.status_code == 200, accepted.text
         job_id = accepted.json()["job_id"]
         run_id = accepted.json()["run_id"]
         store = client.app.state._control_service._control_store
+        accepted_replay = client.post(
+            "/api/v1/control/runs/nl", headers=launch_headers, json=launch_body
+        )
+        assert accepted_replay.status_code == 200, accepted_replay.text
+        assert accepted_replay.json()["job_id"] == job_id
+        assert accepted_replay.json()["run_id"] == run_id
+        assert (
+            len(
+                store.list_jobs_by_run_and_kind(run_id=run_id, kind="natural_language_run", limit=2)
+            )
+            == 1
+        )
+        conflicting_replay = client.post(
+            "/api/v1/control/runs/nl",
+            headers=launch_headers,
+            json={
+                **launch_body,
+                "request": "Use a different policy question under the same intent key.",
+            },
+        )
+        assert conflicting_replay.status_code == 409, conflicting_replay.text
+        assert conflicting_replay.json()["code"] == "control_pre_admission_idempotency_conflict"
+        assert (
+            len(
+                store.list_jobs_by_run_and_kind(run_id=run_id, kind="natural_language_run", limit=2)
+            )
+            == 1
+        )
         issuer_digest = "sha256:" + sha256(author.iss.encode()).hexdigest()
         assert store.get_job_created_event_payload(job_id)["actor_issuer_sha256"] == issuer_digest
         outbox = store.get_job_created_outbox_event(job_id)

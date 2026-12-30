@@ -533,20 +533,160 @@ def _typed_execution_profile(value: str) -> ExecutionProfile:
     return TypeAdapter(ExecutionProfile).validate_python(value, strict=True)
 
 
-def _pre_admission_producer_event_refs(
+def _pre_admission_producer_records(
     settlement_store: BudgetMiddleware | None,
     producer_run_binding: BudgetLedgerProducerRunBinding | None,
-) -> tuple[tuple[str, ...], Literal["not_applicable", "complete", "unavailable"]]:
-    """Read exact durable event IDs for one typed run binding without copying cost claims."""
+    *,
+    attempt_id: str,
+) -> tuple[BudgetLedgerProducerRecord, ...] | None:
+    """Distinguish a readable empty attempt from unavailable ledger evidence."""
     if settlement_store is None or producer_run_binding is None:
-        return (), "not_applicable"
+        return None
     try:
         records = settlement_store.list_producer_events_for_run_safe(producer_run_binding)
     except Exception:
         logger.exception("Pre-admission provider event references could not be read")
+        return None
+    return tuple(
+        record
+        for record in records
+        if record.run_binding == producer_run_binding
+        and record.pre_admission_attempt_id == attempt_id
+        and record.control_job_attempt is None
+    )
+
+
+def _pre_admission_producer_event_refs(
+    records: tuple[BudgetLedgerProducerRecord, ...] | None,
+) -> tuple[tuple[str, ...], Literal["complete", "unavailable"]]:
+    """Keep pending evidence visible without treating its presence as settlement."""
+    if not records:
         return (), "unavailable"
-    event_ids = tuple(sorted({str(record.event_id) for record in records}))
-    return event_ids, "complete" if event_ids else "unavailable"
+    event_ids = tuple(sorted(record.event_id for record in records))
+    if len(set(event_ids)) != len(records):
+        return (), "unavailable"
+    complete = all(record.status in {"committed", "unknown"} for record in records)
+    return event_ids, "complete" if complete else "unavailable"
+
+
+def _load_nl_preflight_diagnostic_registry(
+    control_store: ControlPlaneStore, *, attempt_id: str
+) -> DiagnosticEventTypeRegistry:
+    """Capture the diagnostic registry or record a refusal before provider I/O."""
+    try:
+        return load_diagnostic_event_type_registry()
+    except (OSError, ValueError) as exc:
+        control_store.observe_pre_admission_attempt(
+            attempt_id=attempt_id,
+            event_type="refused",
+            failure_code="provider_preflight_not_started",
+            producer_event_observation="no_call",
+            producer_no_call_reason="provider_preflight_not_started",
+        )
+        raise service_unavailable(
+            "Natural-language launch diagnostics are unavailable.",
+            code="runtime_diagnostic_registry_unavailable",
+        ) from exc
+
+
+def _observe_nl_preflight_report(
+    control_store: ControlPlaneStore,
+    *,
+    attempt_id: str,
+    report: ProviderPreflightReport,
+    settlement_store: BudgetMiddleware | None,
+    producer_run_binding: BudgetLedgerProducerRunBinding | None,
+) -> bool:
+    """Observe exact durable settlement, returning whether completion never started."""
+    if type(report) is not ProviderPreflightReport:
+        raise RuntimeError("control_pre_admission_provider_preflight_report_invalid")
+    records = _pre_admission_producer_records(
+        settlement_store, producer_run_binding, attempt_id=attempt_id
+    )
+    event_ids, observation = _pre_admission_producer_event_refs(records)
+    if report.producer_completion_observation == "not_started":
+        if report.status not in {"failed", "skipped"}:
+            raise RuntimeError("control_pre_admission_provider_preflight_no_call_status_invalid")
+        if event_ids:
+            raise RuntimeError(
+                "control_pre_admission_provider_preflight_no_call_has_producer_events"
+            )
+        if records == ():
+            return True
+    elif (
+        report.producer_completion_observation == "complete"
+        and report.status in {"ok", "failed"}
+        and observation == "complete"
+        and records
+    ):
+        checks = [check for check in report.checks if check.name == "tiny_completion"]
+        event = checks[0].details.get("producer_event") if len(checks) == 1 else None
+        if isinstance(event, Mapping) and any(
+            record.event_id == event.get("event_id")
+            and record.request_digest == event.get("request_digest")
+            and record.payload_digest == event.get("payload_digest")
+            and record.status == event.get("settlement_status")
+            for record in records
+        ):
+            control_store.observe_pre_admission_attempt(
+                attempt_id=attempt_id,
+                event_type="settled",
+                producer_event_ids=event_ids,
+                producer_event_observation="complete",
+            )
+            return False
+    control_store.observe_pre_admission_attempt(
+        attempt_id=attempt_id,
+        event_type="failed",
+        producer_event_ids=event_ids,
+        producer_event_observation="unavailable",
+        failure_code="provider_preflight_settlement_unavailable",
+    )
+    raise conflict(
+        "Provider preflight completion or producer settlement is unresolved. "
+        "Inspect the attempt and reconcile its history before retrying.",
+        code="control_pre_admission_attempt_unresolved",
+        extensions={
+            "pre_admission_attempt_id": attempt_id,
+            "pre_admission_attempt_status": "failed",
+        },
+    )
+
+
+def _record_nl_preflight_failure(
+    control_store: ControlPlaneStore,
+    *,
+    attempt_id: str,
+    exc: BaseException,
+    settlement_store: BudgetMiddleware | None,
+    producer_run_binding: BudgetLedgerProducerRunBinding | None,
+) -> None:
+    """Preserve durable preflight evidence when the request fails before enqueue."""
+    attempt = control_store.get_pre_admission_attempt(attempt_id)
+    if attempt is None or attempt.status not in {"started", "settled"}:
+        return
+    event_ids, observation = _pre_admission_producer_event_refs(
+        _pre_admission_producer_records(
+            settlement_store, producer_run_binding, attempt_id=attempt_id
+        )
+    )
+    if attempt.status == "started" and observation == "complete":
+        control_store.observe_pre_admission_attempt(
+            attempt_id=attempt_id,
+            event_type="settled",
+            producer_event_ids=event_ids,
+            producer_event_observation="complete",
+        )
+    cancelled = isinstance(exc, asyncio.CancelledError)
+    control_store.observe_pre_admission_attempt(
+        attempt_id=attempt_id,
+        event_type="cancelled" if cancelled else "failed",
+        producer_event_ids=event_ids,
+        producer_event_observation=observation,
+        failure_code=(
+            "provider_preflight_cancelled" if cancelled else "provider_preflight_exception"
+        ),
+    )
 
 
 def _build_control_nl_producer_budget_reconciler(
@@ -2333,6 +2473,7 @@ if TYPE_CHECKING:
     )
     from polisyos.scientist.orchestration.engine import (
         BudgetLedger,
+        BudgetLedgerProducerRecord,
         BudgetLedgerProducerRunBinding,
         BudgetLedgerReentryBudgetScope,
         NodeRegistry,
@@ -6681,6 +6822,9 @@ class AcquisitionRouteLoopAuthoritySink:
         candidate_experiment_orphan_ref: ArtifactRef | None = None,
     ) -> AcquisitionActionHeadRecord:
         """Persist one already-fenced terminal and require orphan identity reuse."""
+        from polisyos.runtime.quality.acquisition_timing import require_candidate_acquisition_time
+
+        require_candidate_acquisition_time(job_id=typed.job_id)
         return self._persist_receipt(
             typed,
             artifact_kind="runtime_quality.acquisition_route_loop_receipt",
@@ -23087,20 +23231,9 @@ class ControlPlaneService(
                     code="producer_run_binding_not_established",
                 )
             if provider_preflight_required:
-                try:
-                    diagnostic_registry = load_diagnostic_event_type_registry()
-                except (OSError, ValueError) as exc:
-                    self._control_store.observe_pre_admission_attempt(
-                        attempt_id=pre_admission_attempt_id,
-                        event_type="refused",
-                        failure_code="provider_preflight_not_started",
-                        producer_event_observation="no_call",
-                        producer_no_call_reason="provider_preflight_not_started",
-                    )
-                    raise service_unavailable(
-                        "Natural-language launch diagnostics are unavailable.",
-                        code="runtime_diagnostic_registry_unavailable",
-                    ) from exc
+                diagnostic_registry = _load_nl_preflight_diagnostic_registry(
+                    self._control_store, attempt_id=pre_admission_attempt_id
+                )
                 try:
                     preflight_report = await run_provider_preflight(
                         models=requested_models,
@@ -23119,98 +23252,25 @@ class ControlPlaneService(
                         producer_budget_key=f"nl-run:{run_id}",
                         require_producer_settlement=True,
                     )
-                    if type(preflight_report) is not ProviderPreflightReport:
-                        raise RuntimeError(
-                            "control_pre_admission_provider_preflight_report_invalid"
-                        )
-                    producer_event_ids, producer_event_observation = (
-                        _pre_admission_producer_event_refs(
-                            producer_settlement_store, producer_run_binding
-                        )
+                    pre_admission_preflight_no_call = _observe_nl_preflight_report(
+                        self._control_store,
+                        attempt_id=pre_admission_attempt_id,
+                        report=preflight_report,
+                        settlement_store=producer_settlement_store,
+                        producer_run_binding=producer_run_binding,
                     )
                     provider_preflight_payload = preflight_report.model_dump(mode="json")
-                    completion_observation = preflight_report.producer_completion_observation
-                    if completion_observation == "not_started":
-                        if preflight_report.status not in {"failed", "skipped"}:
-                            raise RuntimeError(
-                                "control_pre_admission_provider_preflight_no_call_status_invalid"
-                            )
-                        if producer_event_observation == "complete" or producer_event_ids:
-                            raise RuntimeError(
-                                "control_pre_admission_provider_preflight_no_call_has_producer_events"
-                            )
-                        pre_admission_preflight_no_call = True
-                    elif (
-                        completion_observation == "complete"
-                        and preflight_report.status != "unknown"
-                        and producer_event_observation == "complete"
-                        and producer_event_ids
-                    ):
-                        self._control_store.observe_pre_admission_attempt(
-                            attempt_id=pre_admission_attempt_id,
-                            event_type="settled",
-                            producer_event_ids=producer_event_ids,
-                            producer_event_observation="complete",
-                        )
-                    else:
-                        self._control_store.observe_pre_admission_attempt(
-                            attempt_id=pre_admission_attempt_id,
-                            event_type="failed",
-                            producer_event_ids=producer_event_ids,
-                            producer_event_observation="unavailable",
-                            failure_code="provider_preflight_settlement_unavailable",
-                        )
-                        raise conflict(
-                            (
-                                "Provider preflight completion or producer settlement is "
-                                "unresolved; "
-                                "inspect the attempt and reconcile its history before retrying."
-                            ),
-                            code="control_pre_admission_attempt_unresolved",
-                            extensions={
-                                "pre_admission_attempt_id": pre_admission_attempt_id,
-                                "pre_admission_attempt_status": "failed",
-                            },
-                        )
                 except BaseException as exc:
-                    current_attempt = self._control_store.get_pre_admission_attempt(
-                        pre_admission_attempt_id
-                    )
-                    if current_attempt is not None and current_attempt.status in {
-                        "started",
-                        "settled",
-                    }:
-                        event_refs, event_observation = _pre_admission_producer_event_refs(
-                            producer_settlement_store, producer_run_binding
+                    try:
+                        _record_nl_preflight_failure(
+                            self._control_store,
+                            attempt_id=pre_admission_attempt_id,
+                            exc=exc,
+                            settlement_store=producer_settlement_store,
+                            producer_run_binding=producer_run_binding,
                         )
-                        terminal_status = (
-                            "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed"
-                        )
-                        try:
-                            if (
-                                current_attempt.status == "started"
-                                and event_refs
-                                and event_observation == "complete"
-                            ):
-                                current_attempt = self._control_store.observe_pre_admission_attempt(
-                                    attempt_id=pre_admission_attempt_id,
-                                    event_type="settled",
-                                    producer_event_ids=event_refs,
-                                    producer_event_observation=event_observation,
-                                )
-                            self._control_store.observe_pre_admission_attempt(
-                                attempt_id=pre_admission_attempt_id,
-                                event_type=terminal_status,
-                                producer_event_ids=event_refs,
-                                producer_event_observation=event_observation,
-                                failure_code=(
-                                    "provider_preflight_cancelled"
-                                    if terminal_status == "cancelled"
-                                    else "provider_preflight_exception"
-                                ),
-                            )
-                        except BaseException:
-                            logger.exception("Pre-admission attempt terminal observation failed")
+                    except BaseException:
+                        logger.exception("Pre-admission attempt terminal observation failed")
                     raise
                 if preflight_report.status != "ok":
                     preflight_ref = self._put_json_artifact(
@@ -23418,9 +23478,16 @@ class ControlPlaneService(
                     except TypeError, ValueError:
                         observation = "unavailable"
                     else:
-                        refs, observation = _pre_admission_producer_event_refs(
-                            self._llm_producer_settlement_store, bound
-                        )
+                        if self._llm_producer_settlement_store is not None:
+                            refs, observation = _pre_admission_producer_event_refs(
+                                _pre_admission_producer_records(
+                                    self._llm_producer_settlement_store,
+                                    bound,
+                                    attempt_id=current_attempt.attempt_id,
+                                )
+                            )
+                        else:
+                            observation = "not_applicable"
                 existing_job = self._control_store.get_job(job_id)
                 linked = existing_job is not None and (
                     existing_job.state != "failed"

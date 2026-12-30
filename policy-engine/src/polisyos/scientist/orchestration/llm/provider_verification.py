@@ -537,6 +537,7 @@ def _preflight_record_matches_event(
     *,
     settlement_status: Any,
     run_binding: BudgetLedgerProducerRunBinding,
+    pre_admission_attempt_id: str | None,
     budget_key: str,
 ) -> bool:
     if type(record) is not BudgetLedgerProducerRecord:
@@ -574,6 +575,8 @@ def _preflight_record_matches_event(
         and record.origin_event_id == event.origin_event_id
         and record.status == settlement_status
         and record.run_binding == run_binding
+        and record.pre_admission_attempt_id == pre_admission_attempt_id
+        and record.control_job_attempt is None
     )
 
 
@@ -585,6 +588,7 @@ def _preflight_event_reference_is_current(
     expected_provider: str,
     expected_budget_key: str,
     expected_run_binding: BudgetLedgerProducerRunBinding,
+    expected_pre_admission_attempt_id: str | None,
     expected_producer_scope_digest: str,
     expected_cache_scope_digest: str,
     expected_request_digest: str | None,
@@ -633,6 +637,7 @@ def _preflight_event_reference_is_current(
         event,
         settlement_status=reference.get("settlement_status"),
         run_binding=expected_run_binding,
+        pre_admission_attempt_id=expected_pre_admission_attempt_id,
         budget_key=expected_budget_key,
     ):
         return False
@@ -661,6 +666,7 @@ def _preflight_event_reference_is_current(
             expected_provider=expected_provider,
             expected_budget_key=expected_budget_key,
             expected_run_binding=expected_run_binding,
+            expected_pre_admission_attempt_id=expected_pre_admission_attempt_id,
             expected_producer_scope_digest=expected_producer_scope_digest,
             expected_cache_scope_digest=expected_cache_scope_digest,
             expected_request_digest=expected_request_digest,
@@ -676,6 +682,7 @@ def _preflight_producer_event_reference(
     expected_provider: str,
     expected_budget_key: str,
     expected_run_binding: BudgetLedgerProducerRunBinding,
+    expected_pre_admission_attempt_id: str | None,
     expected_producer_scope_digest: str,
     expected_cache_scope_digest: str,
     expected_request_digest: str | None,
@@ -747,6 +754,7 @@ def _preflight_producer_event_reference(
             expected_provider=expected_provider,
             expected_budget_key=expected_budget_key,
             expected_run_binding=expected_run_binding,
+            expected_pre_admission_attempt_id=expected_pre_admission_attempt_id,
             expected_producer_scope_digest=expected_producer_scope_digest,
             expected_cache_scope_digest=expected_cache_scope_digest,
             expected_request_digest=expected_request_digest,
@@ -1725,6 +1733,7 @@ async def run_provider_preflight(
         or producer_settlement_store is not None
         or producer_run_binding is not None
         or producer_budget_key is not None
+        or pre_admission_attempt_id is not None
     )
     accounting_failure: str | None = None
     accounting_unknown: str | None = None
@@ -1739,6 +1748,11 @@ async def run_provider_preflight(
                 "Provider preflight requires a durable producer ledger and a "
                 "server-issued run binding."
             )
+        elif pre_admission_attempt_id is not None and (
+            not isinstance(pre_admission_attempt_id, str)
+            or not re.fullmatch(r"[a-f0-9]{32}", pre_admission_attempt_id)
+        ):
+            accounting_failure = "Provider preflight requires an exact pre-admission attempt ID."
         else:
             expected_budget_key = f"nl-run:{producer_run_binding.run_id}"
             resolved_producer_budget_key = producer_budget_key or expected_budget_key
@@ -1792,6 +1806,7 @@ async def run_provider_preflight(
                         {
                             "provider": resolved_provider,
                             "run_binding": producer_run_binding.model_dump(mode="json"),
+                            "pre_admission_attempt_id": pre_admission_attempt_id,
                             "settlement_owner_identity": owner_identity,
                         },
                         sort_keys=True,
@@ -1898,6 +1913,7 @@ async def run_provider_preflight(
                     expected_provider=resolved_provider,
                     expected_budget_key=resolved_producer_budget_key or "run",
                     expected_run_binding=producer_run_binding,
+                    expected_pre_admission_attempt_id=pre_admission_attempt_id,
                     expected_producer_scope_digest=producer_scope_key or "",
                     expected_cache_scope_digest=cache_scope_digest,
                     expected_request_digest=expected_completion_request_digest,
@@ -2126,6 +2142,7 @@ async def run_provider_preflight(
                 expected_provider=resolved_provider,
                 expected_budget_key=resolved_producer_budget_key or "run",
                 expected_run_binding=producer_run_binding,
+                expected_pre_admission_attempt_id=pre_admission_attempt_id,
                 expected_producer_scope_digest=producer_scope_key or "",
                 expected_cache_scope_digest=cache_scope_digest,
                 expected_request_digest=expected_completion_request_digest,
@@ -2190,6 +2207,7 @@ async def run_provider_preflight(
                     expected_provider=resolved_provider,
                     expected_budget_key=resolved_producer_budget_key or "run",
                     expected_run_binding=producer_run_binding,
+                    expected_pre_admission_attempt_id=pre_admission_attempt_id,
                     expected_producer_scope_digest=producer_scope_key or "",
                     expected_cache_scope_digest=cache_scope_digest,
                     expected_request_digest=expected_completion_request_digest,

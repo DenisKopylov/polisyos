@@ -2299,6 +2299,9 @@ class TestLaunchNlRun:
         from tests.unit.runtime.http.test_control_service_di import _fixture_claims
 
         monkeypatch.setenv("POLISYOS_RESEARCH_ALLOW_LOCAL_CONTROL_PLANE", "1")
+        # Admit the in-process fixture without authorizing a live provider operation.
+        # The fake below supplies only negative or unresolved producer observations.
+        monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
         execute_called = False
         preflight_inputs: dict[str, object] = {}
         preflight_calls: list[dict[str, object]] = []

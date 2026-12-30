@@ -2525,7 +2525,9 @@ async def prepared_preflight_gateway(monkeypatch, tmp_path):
     state: dict[str, Any] = {
         "reject_format": False,
         "wait_for_response": False,
+        "usage": {"prompt_tokens": 2, "completion_tokens": 1, "cost_usd": 0.001},
         "bodies": [],
+        "catalog_reads": [],
         "gateways": [],
         "entered": asyncio.Event(),
         "release": asyncio.Event(),
@@ -2539,6 +2541,7 @@ async def prepared_preflight_gateway(monkeypatch, tmp_path):
     monkeypatch.setattr(module.GatewayLLMClient, "prepare_cache_request", observe_gateway)
 
     async def catalog(request: web.Request) -> web.Response:
+        state["catalog_reads"].append(request.path)
         assert request.headers.get("Authorization") == "Bearer sk-preflight-prepared-local-key"
         if request.path == "/v1/models":
             return web.json_response({"data": [{"id": "gpt-4o"}]})
@@ -2560,7 +2563,7 @@ async def prepared_preflight_gateway(monkeypatch, tmp_path):
                 "model": "gpt-4o",
                 "id": f"prepared-{len(state['bodies'])}",
                 "choices": [{"message": {"content": '{"status":"ok"}'}}],
-                "usage": {"prompt_tokens": 2, "completion_tokens": 1, "cost_usd": 0.001},
+                **({"usage": state["usage"]} if state["usage"] is not None else {}),
             }
         )
 
@@ -2778,6 +2781,73 @@ async def test_preflight_uses_its_exact_prepared_request_across_catalog_waits(
         row.run_binding == binding and row.pre_admission_attempt_id == "a" * 32 for row in persisted
     )
     assert all(client._session is None for client in state["gateways"])
+
+
+@pytest.mark.asyncio
+async def test_preflight_reuses_only_within_the_exact_admission_attempt(
+    prepared_preflight_gateway,
+) -> None:
+    from polisyos.scientist.orchestration.engine.budget_ledger import FileBudgetLedger
+
+    _module, kwargs, state, ledger_path, binding = prepared_preflight_gateway
+    second_attempt = {**kwargs, "pre_admission_attempt_id": "b" * 32}
+    reports = [
+        await run_provider_preflight(**kwargs),
+        await run_provider_preflight(**second_attempt),
+        await run_provider_preflight(**kwargs),
+        await run_provider_preflight(**second_attempt),
+    ]
+    events = [_prepared_preflight_event(report) for report in reports]
+    assert [event["event_kind"] for event in events] == ["provider", "provider", "reuse", "reuse"]
+    assert events[0]["request_digest"] == events[1]["request_digest"]
+    assert events[2]["origin_event_id"] == events[0]["event_id"]
+    assert events[3]["origin_event_id"] == events[1]["event_id"]
+    assert len(state["bodies"]) == 2
+
+    persisted = {
+        row.event_id: row
+        for row in FileBudgetLedger(ledger_path).list_producer_events_for_run(binding)
+    }
+    assert len(persisted) == 4
+    assert [persisted[event["event_id"]].pre_admission_attempt_id for event in events] == [
+        "a" * 32,
+        "b" * 32,
+        "a" * 32,
+        "b" * 32,
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed_owner", ["other-admission-attempt", "worker-lease"])
+async def test_preflight_cache_refuses_attribution_drift(
+    prepared_preflight_gateway, changed_owner: str
+) -> None:
+    _module, kwargs, state, ledger_path, _binding = prepared_preflight_gateway
+    first = _prepared_preflight_event(await run_provider_preflight(**kwargs))
+    ledger = json.loads(ledger_path.read_bytes())
+    record = ledger["producer_settlements"][first["event_id"]]
+    if changed_owner == "other-admission-attempt":
+        record["pre_admission_attempt_id"] = "b" * 32
+    else:
+        record["pre_admission_attempt_id"] = None
+        record["control_job_attempt"] = 1
+    ledger_path.write_text(json.dumps(ledger), encoding="utf-8")
+
+    refusal = await run_provider_preflight(**kwargs)
+    assert refusal.status == "unknown"
+    assert refusal.producer_completion_observation == "unavailable"
+    assert len(state["bodies"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_preflight_refuses_malformed_attempt_attribution_before_io(
+    prepared_preflight_gateway,
+) -> None:
+    _module, kwargs, state, _ledger_path, _binding = prepared_preflight_gateway
+    report = await run_provider_preflight(**(kwargs | {"pre_admission_attempt_id": "bad-attempt"}))
+    assert report.status == "failed"
+    assert report.producer_completion_observation == "not_started"
+    assert state["catalog_reads"] == state["bodies"] == []
 
 
 @pytest.mark.asyncio

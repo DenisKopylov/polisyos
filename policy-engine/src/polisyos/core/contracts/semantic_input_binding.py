@@ -11,6 +11,7 @@ from polisyos.core.artifacts import (
     ArtifactRef,
     ArtifactStore,
     InputRef,
+    artifact_ref_identity_key,
     input_ref_from_artifact_ref,
     validate_core_model_json_artifact,
 )
@@ -348,6 +349,41 @@ class ResolvedEntityVectorInputAtStep(BaseModel):
         return self.selection.lineage_inputs()
 
 
+class ResolvedSQLStateVectorInput(BaseModel):
+    """Select one physical column and its key in one admitted SQL snapshot.
+
+    The obligation carries the model-selected axis. This selection does not
+    certify source meaning, real population membership or current use.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    binding_id: str = Field(pattern=r"^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$")
+    port_id: str = Field(min_length=1)
+    model_input_obligation_ref: SelectedVariableBindingRef
+    source_path: str = Field(min_length=1)
+    entity_id_source_path: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _require_distinct_flat_columns(self) -> ResolvedSQLStateVectorInput:
+        ref = self.model_input_obligation_ref
+        if (
+            ref.kind != "runtime.quality.model_input_obligation"
+            or ref.media_type != "application/json"
+        ):
+            raise ValueError("resolved_input_binding_obligation_kind_mismatch")
+        if (
+            self.port_id != self.port_id.strip()
+            or self.entity_id_source_path == self.source_path
+            or any(
+                "." in path or path != path.strip() or path.isdigit()
+                for path in (self.source_path, self.entity_id_source_path)
+            )
+        ):
+            raise ValueError("resolved_sql_state_vector_column_invalid")
+        return self
+
+
 class ResolvedInputBindingManifest(BaseModel):
     """The selected measurement inputs and explicit retained predecessor rules.
 
@@ -357,24 +393,26 @@ class ResolvedInputBindingManifest(BaseModel):
     measurement step transport must not be represented by a no-op derivation.
     Version 4 selects direct candidate entity vectors against the original
     predecessor snapshot as context, without a copied or derived payload.
-    Mixed scalar/vector manifests are not part of that bounded profile.
+    Version 5 selects physical agent state columns by a common SQL row key.
+    Both vector profiles exclude mixed scalar and vector selections.
     """
 
     ARTIFACT_KIND: ClassVar[str] = "foundry.resolved_input_binding_manifest"
     ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
     ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.core.ResolvedInputBindingManifest"
     ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.0"
-    ARTIFACT_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.0", "2.0", "3.0", "4.0")
+    ARTIFACT_SCHEMA_VERSIONS: ClassVar[tuple[str, ...]] = ("1.0", "2.0", "3.0", "4.0", "5.0")
     ARTIFACT_PAYLOAD_SCHEMA_VERSION_BY_MANIFEST: ClassVar[dict[str, str]] = {
         "1.0": "1.0",
         "2.0": "2.0",
         "3.0": "3.0",
         "4.0": "4.0",
+        "5.0": "5.0",
     }
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    schema_version: Literal["1.0", "2.0", "3.0", "4.0"] = "1.0"
+    schema_version: Literal["1.0", "2.0", "3.0", "4.0", "5.0"] = "1.0"
     authority_purpose: Literal["candidate_simulation_input_only"] = (
         "candidate_simulation_input_only"
     )
@@ -393,9 +431,38 @@ class ResolvedInputBindingManifest(BaseModel):
     entity_vector_steps: tuple[ResolvedEntityVectorInputAtStep, ...] = Field(
         default=(), max_length=32, exclude_if=lambda value: not value
     )
+    sql_state_vectors: tuple[ResolvedSQLStateVectorInput, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
 
     @model_validator(mode="after")
     def _require_exact_unique_selections(self) -> ResolvedInputBindingManifest:
+        if self.schema_version == "5.0":
+            rows = self.sql_state_vectors
+            if (
+                not rows
+                or self.retained_binding_ids
+                or self.measurements
+                or self.derivations
+                or self.entity_vector_steps
+                or self.method_input_steps
+                or self.model_fields_set.intersection(
+                    {"measurements", "derivations", "entity_vector_steps", "method_input_steps"}
+                )
+            ):
+                raise ValueError("resolved_input_binding_v5_requires_sql_vectors_only")
+            ids = tuple(row.binding_id for row in rows)
+            refs = {artifact_ref_identity_key(row.model_input_obligation_ref) for row in rows}
+            if (
+                ids != tuple(sorted(set(ids)))
+                or len(refs) != len(rows)
+                or len({row.port_id for row in rows}) != len(rows)
+                or len({row.source_path for row in rows}) != len(rows)
+                or len({row.entity_id_source_path for row in rows}) != 1
+            ):
+                raise ValueError("resolved_sql_state_vector_inventory_invalid")
+        elif self.sql_state_vectors or "sql_state_vectors" in self.model_fields_set:
+            raise ValueError("resolved_input_binding_sql_vectors_version_mismatch")
         if self.schema_version != "4.0" and (
             self.entity_vector_steps or "entity_vector_steps" in self.model_fields_set
         ):
@@ -485,6 +552,13 @@ class ResolvedInputBindingManifest(BaseModel):
             inputs.extend(row.lineage_inputs())
         for row in self.entity_vector_steps:
             inputs.extend(row.lineage_inputs())
+        inputs.extend(
+            input_ref_from_artifact_ref(
+                vector.model_input_obligation_ref,
+                role=f"binding.{vector.binding_id}.obligation",
+            )
+            for vector in self.sql_state_vectors
+        )
         return inputs
 
     def require_lineage(self, manifest: ArtifactManifest) -> None:

@@ -2157,6 +2157,9 @@ class FoundryInputBindingRule(BaseModel):
     binding_id: str
     source_path: str
     target_slot_id: str
+    entity_id_source_path: str | None = Field(
+        default=None, strict=True, min_length=1, exclude_if=lambda value: value is None
+    )
     required: bool = True
     default_value: Any = None
     transforms: list[FoundryInputBindingTransform] = Field(default_factory=list)

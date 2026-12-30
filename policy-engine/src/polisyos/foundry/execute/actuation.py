@@ -18,6 +18,8 @@ from polisyos.core.artifacts import (
 )
 from polisyos.core.contracts import (
     ExecPlan,
+    FoundryExecutionInputBasis,
+    FoundryInputBindings,
     LoweredIR,
     ProgramGraph,
     ProgramGraphActuationSelectionRef,
@@ -306,3 +308,268 @@ def resolve_program_graph_actuation(
         order=order,
         groups=groups,
     )
+
+
+def _require_single_actuation_mask_lifecycle(
+    graph: ProgramGraph,
+    order: tuple[str, ...],
+    *,
+    apply_node_id: str,
+    mask_node_id: str,
+    inactive_apply_node_ids: tuple[str, ...],
+) -> None:
+    """Require a clean selector prestate and a single final state merge."""
+    nodes = {node.node_id: node for node in graph.nodes}
+    if apply_node_id not in order or mask_node_id not in order:
+        raise ValueError("program_graph_actuation_rows_mask_order_not_established")
+    mask_index = order.index(mask_node_id)
+    apply_index = order.index(apply_node_id)
+    if mask_index >= apply_index:
+        raise ValueError("program_graph_actuation_rows_mask_order_not_established")
+    inactive = set(inactive_apply_node_ids)
+    read_only_ops = {"make_mask", "read_view", "check_constraints"}
+    for node_id in order[:mask_index]:
+        node = nodes[node_id]
+        if node_id in inactive:
+            if node.node_kind != "op" or node.op is None or node.op.op_kind != "apply_mechanism":
+                raise ValueError("program_graph_actuation_rows_inactive_node_mismatch")
+            continue
+        if node.node_kind != "op" or node.op is None or node.op.op_kind not in read_only_ops:
+            raise ValueError("program_graph_actuation_rows_mutating_prefix_not_established")
+    for node_id in order[mask_index + 1 : apply_index]:
+        node = nodes[node_id]
+        if node_id in inactive:
+            if node.node_kind != "op" or node.op is None or node.op.op_kind != "apply_mechanism":
+                raise ValueError("program_graph_actuation_rows_inactive_node_mismatch")
+            continue
+        if node.node_kind != "op" or node.op is None or node.op.op_kind not in read_only_ops:
+            raise ValueError("program_graph_actuation_rows_mutating_between_mask_and_apply")
+
+    final_merge_seen = False
+    for node_id in order[apply_index + 1 :]:
+        node = nodes[node_id]
+        if node_id in inactive:
+            if node.node_kind != "op" or node.op is None or node.op.op_kind != "apply_mechanism":
+                raise ValueError("program_graph_actuation_rows_inactive_node_mismatch")
+            continue
+        if node.node_kind == "op" and node.op is not None and node.op.op_kind == "merge_state":
+            if final_merge_seen:
+                raise ValueError("program_graph_actuation_rows_repeated_final_merge")
+            final_merge_seen = True
+            continue
+        if node.node_kind == "op" and node.op is not None and node.op.op_kind in read_only_ops:
+            continue
+        raise ValueError("program_graph_actuation_rows_mutating_suffix_not_established")
+
+
+def recompute_single_actuation_rows(
+    store: CoreJSONArtifactStore,
+    basis: FoundryExecutionInputBasis,
+    *,
+    node_id: str,
+    plan_index: int,
+) -> tuple[int, ...]:
+    """Recompute one selected apply node's row mask from its bound opening state.
+
+    The function only supports an explicit, single-step actuation selection at
+    step zero. It reopens the exact basis, registry, graph, plan, selection,
+    compiler binding, and opening snapshot. A state-changing node before the
+    linked mask or between that mask and its apply makes the native mask path
+    unestablished and is refused. After the selected apply, one final merge
+    and read-only operations are allowed. Inactive actuation nodes are safe
+    because the selected execution ledger skips them.
+
+    Args:
+        store: Canonical read-only source for the selected Foundry artifacts.
+        basis: Execution basis returned by admission of the native result.
+        node_id: Selected compiled apply node whose native rows are requested.
+        plan_index: Exact position of the apply node in the selected plan.
+
+    Returns:
+        Sorted, distinct row indices addressed by the recomputed selector.
+
+    Raises:
+        TypeError: If the source basis or invocation locator is not typed.
+        ValueError: If the basis, source graph, selector scope, or prestate is
+            incomplete, unsupported, or inconsistent.
+    """
+    import numpy as np
+    from pydantic import TypeAdapter
+
+    from polisyos.core.registry import load_registry_bundle_payload
+    from polisyos.foundry.execute._internal.ops import evaluate_selector
+    from polisyos.foundry.execute._internal.snapshots import load_state_snapshot
+    from polisyos.ir.governance.selector_expr import SelectorExpr
+    from polisyos.ir.kernel import SelectorFieldRegistry, SlotScope
+
+    if type(basis) is not FoundryExecutionInputBasis:
+        raise TypeError("program_graph_actuation_rows_basis_untyped")
+    if type(node_id) is not str or not node_id or node_id != node_id.strip():
+        raise TypeError("program_graph_actuation_rows_node_id_untyped")
+    if type(plan_index) is not int or plan_index < 0:
+        raise TypeError("program_graph_actuation_rows_plan_index_untyped")
+    basis = FoundryExecutionInputBasis.model_validate_json(basis.model_dump_json())
+    selection_ref = basis.actuation_selection_ref
+    if (
+        basis.schema_version != "1.4"
+        or basis.execution_mode != "single_step"
+        or basis.effective_step != 0
+        or basis.semantic_horizon_step is not None
+        or basis.feedback_execution_context is not None
+        or selection_ref is None
+        or basis.request.schema_version != "1.1"
+        or basis.request.actuation_selection_ref is None
+        or artifact_ref_identity_key(basis.request.actuation_selection_ref)
+        != artifact_ref_identity_key(selection_ref)
+        or basis.request.feedback_config_ref is not None
+        or basis.parameter_override_bundle_ref is not None
+        or basis.parameter_overrides is not None
+        or basis.request.parameter_override_bundle_ref is not None
+        or basis.observed_range_bundle_ref is not None
+        or basis.request.observed_range_bundle_ref is not None
+    ):
+        raise ValueError("program_graph_actuation_rows_basis_profile_not_established")
+    if (
+        artifact_ref_identity_key(basis.request.exec_plan_ref)
+        != artifact_ref_identity_key(basis.exec_plan_ref)
+        or artifact_ref_identity_key(basis.request.input_bindings_ref)
+        != artifact_ref_identity_key(basis.input_bindings_ref)
+        or basis.request.registry_bundle_ref is None
+        or artifact_ref_identity_key(basis.request.registry_bundle_ref)
+        != artifact_ref_identity_key(basis.runtime_registry_ref)
+        or artifact_ref_identity_key(basis.base_state_snapshot_ref)
+        != artifact_ref_identity_key(basis.bound_state_snapshot_ref)
+    ):
+        raise ValueError("program_graph_actuation_rows_basis_source_mismatch")
+    for selected, kind in (
+        (basis.exec_plan_ref, ExecPlan.ARTIFACT_KIND),
+        (basis.program_graph_ref, ProgramGraph.ARTIFACT_KIND),
+        (basis.input_bindings_ref, FoundryInputBindings.ARTIFACT_KIND),
+        (basis.base_state_snapshot_ref, "foundry.state_snapshot"),
+        (basis.runtime_registry_ref, "core.registry_bundle"),
+        (selection_ref, "foundry.program_graph_actuation_selection"),
+    ):
+        _require_selected_ref(selected, kind)
+
+    bindings = validate_core_model_json_artifact(
+        FoundryInputBindings, store, _core_ref(basis.input_bindings_ref)
+    )
+    if (
+        artifact_ref_identity_key(bindings.data_snapshot_ref)
+        != artifact_ref_identity_key(basis.data_snapshot_ref)
+        or artifact_ref_identity_key(bindings.bound_state_snapshot_ref)
+        != artifact_ref_identity_key(basis.bound_state_snapshot_ref)
+        or artifact_ref_identity_key(bindings.registry_bundle_ref)
+        != artifact_ref_identity_key(basis.binding_registry_ref)
+    ):
+        raise ValueError("program_graph_actuation_rows_bound_input_mismatch")
+    bindings_manifest = store.get_manifest(basis.input_bindings_ref)
+    for role, source in (
+        ("input.data_snapshot_ref", bindings.data_snapshot_ref),
+        ("input.registry_bundle_ref", bindings.registry_bundle_ref),
+        ("artifact.bound_state_snapshot_ref", bindings.bound_state_snapshot_ref),
+    ):
+        _require_edge(bindings_manifest, role, source)
+
+    runtime_members = load_registry_bundle_payload(store, basis.runtime_registry_ref)
+    if runtime_members.model_dump(mode="json") != basis.runtime_registry_members.model_dump(
+        mode="json"
+    ):
+        raise ValueError("program_graph_actuation_rows_runtime_registry_mismatch")
+    selector_registry_ref = runtime_members.selector_field_registry
+    selector_registry = None
+    runtime_manifest = store.get_manifest(basis.runtime_registry_ref)
+    selector_edges = [
+        edge for edge in runtime_manifest.inputs if edge.role == "selector_field_registry"
+    ]
+    if selector_registry_ref is None:
+        if selector_edges:
+            raise ValueError("program_graph_actuation_rows_selector_registry_edge_unexpected")
+    else:
+        _require_selected_ref(selector_registry_ref, "ir.selector_field_registry")
+        _require_edge(runtime_manifest, "selector_field_registry", selector_registry_ref)
+        selector_registry = validate_core_model_json_artifact(
+            SelectorFieldRegistry, store, _core_ref(selector_registry_ref)
+        )
+
+    graph, plan, order = _load_program(
+        store, program_ref=basis.program_graph_ref, exec_plan_ref=basis.exec_plan_ref
+    )
+    if plan_index >= len(order) or order[plan_index] != node_id:
+        raise ValueError("program_graph_actuation_rows_plan_position_mismatch")
+    resolution = resolve_program_graph_actuation(
+        store,
+        program_ref=basis.program_graph_ref,
+        exec_plan_ref=basis.exec_plan_ref,
+        actuation_selection_ref=selection_ref,
+    )
+    if (
+        resolution.selected_intervention_ids is None
+        or len(resolution.selected_intervention_ids) != 1
+        or resolution.active_apply_node_ids != (node_id,)
+    ):
+        raise ValueError("program_graph_actuation_rows_single_selection_required")
+    groups = tuple(group for group in resolution.binding_groups if group.apply_node_id == node_id)
+    if len(groups) != 1 or groups[0].intervention_ids != resolution.selected_intervention_ids:
+        raise ValueError("program_graph_actuation_rows_binding_group_mismatch")
+    nodes = {node.node_id: node for node in graph.nodes}
+    apply_node = nodes.get(node_id)
+    group = groups[0]
+    mask_node = nodes.get(group.mask_node_id)
+    if (
+        apply_node is None
+        or apply_node.node_kind != "op"
+        or apply_node.op is None
+        or apply_node.op.op_kind != "apply_mechanism"
+        or mask_node is None
+        or mask_node.node_kind != "op"
+        or mask_node.op is None
+        or mask_node.op.op_kind != "make_mask"
+        or mask_node.node_id not in order[:plan_index]
+        or apply_node.op.params.get("mask_id") != mask_node.node_id
+        or "selector" not in mask_node.op.params
+    ):
+        raise ValueError("program_graph_actuation_rows_mask_source_mismatch")
+
+    _require_single_actuation_mask_lifecycle(
+        graph,
+        order,
+        apply_node_id=node_id,
+        mask_node_id=group.mask_node_id,
+        inactive_apply_node_ids=resolution.inactive_apply_node_ids,
+    )
+
+    state = load_state_snapshot(store, snapshot_ref=basis.base_state_snapshot_ref)
+    selector = TypeAdapter(SelectorExpr).validate_python(mask_node.op.params["selector"])
+    mask, scope = evaluate_selector(selector, state, selector_field_registry=selector_registry)
+    if scope == SlotScope.PER_AGENT:
+        population = getattr(state, "agents", None)
+        fallback = "income"
+    elif scope == SlotScope.PER_FIRM:
+        population = getattr(state, "firms", None)
+        fallback = "capital"
+    else:
+        raise ValueError("program_graph_actuation_rows_entity_scope_not_established")
+    if population is None:
+        raise ValueError("program_graph_actuation_rows_native_roster_missing")
+    size = getattr(population, "size", None)
+    if size is None:
+        values = getattr(population, fallback, None)
+        shape = getattr(values, "shape", None)
+        if not shape:
+            raise ValueError("program_graph_actuation_rows_native_roster_missing")
+        size = shape[0]
+    if type(size) is not int or size < 0:
+        try:
+            size = int(size)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("program_graph_actuation_rows_native_roster_invalid") from exc
+        if size < 0:
+            raise ValueError("program_graph_actuation_rows_native_roster_invalid")
+    array = np.asarray(mask)
+    if array.dtype.kind != "b" or array.ndim != 1 or array.shape != (size,):
+        raise ValueError("program_graph_actuation_rows_mask_shape_mismatch")
+    rows = tuple(int(row) for row in np.flatnonzero(array))
+    if rows != tuple(sorted(set(rows))) or any(row < 0 or row >= size for row in rows):
+        raise ValueError("program_graph_actuation_rows_mask_membership_invalid")
+    return rows

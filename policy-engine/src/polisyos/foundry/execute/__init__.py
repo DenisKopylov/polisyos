@@ -9,6 +9,9 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from polisyos.foundry.execute._internal.labor_income import replay_selected_labor_income
+    from polisyos.foundry.execute.actuation import (
+        recompute_single_actuation_rows as recompute_single_actuation_rows,
+    )
     from polisyos.foundry.execute.executor import load_model, load_payload
     from polisyos.foundry.methods.exceptions import StatePathTraversalError
 
@@ -58,6 +61,7 @@ __all__ = [
     "read_numeric_npz_bounded",
     "read_state_snapshot_inputs_bounded",
     "replay_selected_labor_income",
+    "recompute_single_actuation_rows",
     "resolve_execution_posture",
 ]
 
@@ -77,6 +81,10 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "resolve_program_graph_actuation": (
         "polisyos.foundry.execute.actuation",
         "resolve_program_graph_actuation",
+    ),
+    "recompute_single_actuation_rows": (
+        "polisyos.foundry.execute.actuation",
+        "recompute_single_actuation_rows",
     ),
     "load_stored_selected_method_input_occurrences": (
         "polisyos.foundry.execute.api",

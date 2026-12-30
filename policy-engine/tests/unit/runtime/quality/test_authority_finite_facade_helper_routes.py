@@ -11,6 +11,10 @@ from pathlib import Path
 
 import pytest
 
+# Match the cold verification session watchdog in test_confidence_ledger.
+# These subprocesses check actual import origins, not import latency.
+_COLD_SOURCE_IMPORT_TIMEOUT_SECONDS = 120
+
 
 def _workspace_product_root() -> Path:
     for parent in Path(__file__).resolve().parents:
@@ -643,16 +647,6 @@ def test_nested_imported_symbol_cycle_fails_closed(tmp_path: Path) -> None:
     assert actual.returncode != 0
 
 
-def _link_or_copy(source: str, destination: str) -> str:
-    """Materialize source bytes without duplicating checkout data when possible."""
-
-    try:
-        os.link(source, destination)
-    except OSError:
-        shutil.copy2(source, destination)
-    return destination
-
-
 def _materialize_runtime_source_overlay(tmp_path: Path) -> Path:
     """Build an isolated source root that exercises the selected ledger bytes."""
 
@@ -661,11 +655,10 @@ def _materialize_runtime_source_overlay(tmp_path: Path) -> Path:
     overlay_root = tmp_path / "runtime-source-overlay"
     overlay_root.mkdir()
     for name in ("pyproject.toml", "uv.lock"):
-        _link_or_copy(str(product_root / name), str(overlay_root / name))
+        shutil.copy2(product_root / name, overlay_root / name)
     shutil.copytree(
         product_root / "src",
         overlay_root / "src",
-        copy_function=_link_or_copy,
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
     )
     for entry in product_root.iterdir():
@@ -684,6 +677,29 @@ def _materialize_runtime_source_overlay(tmp_path: Path) -> Path:
     return overlay_root
 
 
+def test_runtime_overlay_cannot_mutate_or_follow_checkout_edits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = tmp_path / "product"
+    ledger = Path("src/polisyos/runtime/quality/confidence_ledger.py")
+    sibling = ledger.with_name("another_module.py")
+    (workspace / ledger).parent.mkdir(parents=True)
+    files = (Path("pyproject.toml"), Path("uv.lock"), ledger, sibling)
+    for member in files:
+        (workspace / member).write_bytes(b"original")
+    monkeypatch.setattr(sys.modules[__name__], "_workspace_product_root", lambda: workspace)
+    monkeypatch.setattr(sys.modules[__name__], "_candidate_product_root", lambda: workspace)
+
+    overlay = _materialize_runtime_source_overlay(tmp_path)
+    for member in files:
+        source, view = workspace / member, overlay / member
+        assert not view.samefile(source), member
+        source.write_bytes(b"later checkout revision")
+        assert view.read_bytes() == b"original"
+        view.write_bytes(b"probe")
+        assert source.read_bytes() == b"later checkout revision"
+
+
 def test_runtime_import_and_unbound_bare_facade_provider_branch(
     tmp_path: Path,
 ) -> None:
@@ -696,6 +712,7 @@ import polisyos.runtime.quality.generation_cycle as generation_cycle
 import polisyos.runtime.quality.confidence_ledger as ledger
 
 root = Path(ledger._loaded_policy_engine_root())
+assert root.resolve() == Path.cwd().resolve()
 assert generation_cycle.__name__ == "polisyos.runtime.quality.generation_cycle"
 assert Path(ledger.__file__).resolve() == (
     root / "src/polisyos/runtime/quality/confidence_ledger.py"
@@ -734,7 +751,7 @@ print(
         capture_output=True,
         check=False,
         text=True,
-        timeout=45,
+        timeout=_COLD_SOURCE_IMPORT_TIMEOUT_SECONDS,
     )
     assert result.returncode == 0, result.stderr
     payload = __import__("json").loads(result.stdout)
@@ -1182,7 +1199,7 @@ print(json.dumps({"common": common.serialization.__name__,
         capture_output=True,
         check=False,
         text=True,
-        timeout=45,
+        timeout=_COLD_SOURCE_IMPORT_TIMEOUT_SECONDS,
     )
 
     assert result.returncode == 0, result.stderr

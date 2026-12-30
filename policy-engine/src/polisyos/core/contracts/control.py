@@ -889,6 +889,27 @@ class WorkflowRunRequest(BaseModel):
         json_schema_extra=_conditional_transport_request_schema,
     )
 
+    @property
+    def uses_durable_ordinary_launch_owner(self) -> bool:
+        """Return whether the typed ordinary-workflow owner can claim this request."""
+        data_source = self.data_source
+        return (
+            self.mode == "workflow"
+            and self.observational_input is None
+            and self.stress_objective_intent is None
+            and self.registered_sql_model_input is None
+            and data_source is not None
+            and bool(data_source.data_snapshot_ref)
+            and data_source.input_bindings_ref is None
+            and data_source.data_view_request_ref is None
+            and data_source.registered_sql_admission_ref is None
+        )
+
+    @property
+    def uses_durable_launch_owner(self) -> bool:
+        """Return whether a supported durable workflow-launch owner handles this request."""
+        return self.stress_objective_intent is not None or self.uses_durable_ordinary_launch_owner
+
     @model_serializer(mode="wrap")
     def _serialize_selected_input(  # type: ignore[no-untyped-def]  # noqa: ANN202
         self, handler: SerializerFunctionWrapHandler

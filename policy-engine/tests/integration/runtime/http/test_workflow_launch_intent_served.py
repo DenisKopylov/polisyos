@@ -9,7 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import time
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from copy import deepcopy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -21,6 +21,7 @@ _KEY = "selected-workflow-origin"
 _PENDING_KEY = "selected-workflow-unresolved"
 _LATE_KEY = "selected-workflow-reply-withheld"
 _LEGACY_KEY = "selected-workflow-legacy"
+_EMPTY_SELECTOR_KEY = "selected-workflow-explicit-empty-selector"
 _RECIPIENT_B_KEY = "selected-workflow-recipient-b"
 _RECIPIENT_A = "synthetic-recipient-A"
 _RECIPIENT_B = "synthetic-recipient-B"
@@ -28,6 +29,8 @@ _PATH = "/api/v1/control/runs"
 _TENANT = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 _OTHER_TENANT = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 _CELL = "018f47a0-0000-7000-8000-000000000001"
+_ACTOR_SUBJECT = "user-1"
+_ACTOR_ISSUER = "https://idp.example/realms/polisyos"
 _COMMITTED_WITHOUT_REPLY = 73
 _OWNER_ROW_QUERIES = {
     "jobs": "SELECT * FROM control_jobs",
@@ -37,6 +40,21 @@ _OWNER_ROW_QUERIES = {
     "diagnostics": "SELECT * FROM control_diagnostic_events",
     "intents": "SELECT * FROM runtime_operation_intents",
 }
+
+
+def _scoped_workflow_intent_id(idempotency_key: str) -> str:
+    """Bind the durable intent id to this test's verified user identity."""
+    legacy_intent_id = hashlib.sha256(idempotency_key.encode("ascii")).hexdigest()
+    actor_issuer_sha256 = "sha256:" + hashlib.sha256(_ACTOR_ISSUER.encode("utf-8")).hexdigest()
+    material = "|".join((legacy_intent_id, "user", _ACTOR_SUBJECT, actor_issuer_sha256))
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def _record_timing(root: Path, phase: str, event: str, **details: Any) -> None:
+    """Persist monotonic process-boundary timing while a worker is still running."""
+    row = {"event": event, "monotonic_ns": time.monotonic_ns(), **details}
+    with (root / f"{phase}-timings.jsonl").open("a", encoding="utf-8") as output:
+        output.write(json.dumps(row, sort_keys=True) + "\n")
 
 
 def _snapshot(sqlite_path: Path) -> dict[str, Any]:
@@ -71,11 +89,33 @@ def _snapshot(sqlite_path: Path) -> dict[str, Any]:
         }
 
 
-def _wait_for_marker(marker: Path, *, process: subprocess.Popen[bytes] | None = None) -> None:
-    deadline = time.monotonic() + 90
+def _wait_for_marker(
+    marker: Path,
+    *,
+    process: subprocess.Popen[bytes] | None = None,
+    timeout_seconds: float = 90,
+) -> None:
+    started_ns = time.monotonic_ns()
+    deadline = time.monotonic() + timeout_seconds
     while not marker.exists():
-        if (process is not None and process.poll() is not None) or time.monotonic() >= deadline:
-            raise AssertionError(f"Runtime did not reach {marker.name}")
+        exited = process is not None and process.poll() is not None
+        if exited or time.monotonic() >= deadline:
+            root = marker.parent
+            phase = (
+                "producer" if marker.name == "owner-pending" else marker.name.removesuffix("-ready")
+            )
+            timing_path = root / f"{phase}-timings.jsonl"
+            timing_rows = (
+                timing_path.read_text(encoding="utf-8").splitlines() if timing_path.exists() else []
+            )
+            log_path = root / f"{phase}.log"
+            log_tail = log_path.read_text(encoding="utf-8", errors="replace")[-3000:]
+            raise AssertionError(
+                f"Runtime did not reach {marker.name}; elapsed_ns="
+                f"{time.monotonic_ns() - started_ns}; process_exit="
+                f"{process.returncode if exited and process is not None else None}; "
+                f"timings={timing_rows}; log_tail={log_tail}"
+            )
         time.sleep(0.05)
 
 
@@ -92,6 +132,7 @@ def _runtime_process(root: Path, phase: str) -> Iterator[subprocess.Popen[bytes]
                 "PYTHONPATH": os.pathsep.join(
                     map(str, (repo_root / "src", repo_root, repo_root / "tests"))
                 ),
+                "POLISYOS_TEST_PARENT_STARTED_NS": str(time.monotonic_ns()),
             },
             stdout=output,
             stderr=subprocess.STDOUT,
@@ -107,8 +148,23 @@ def _runtime_process(root: Path, phase: str) -> Iterator[subprocess.Popen[bytes]
 def _assert_worker_exit(
     process: subprocess.Popen[bytes], root: Path, phase: str, *, exit_code: int = 0
 ) -> None:
-    assert process.wait(timeout=150) == exit_code, (root / f"{phase}.log").read_text(
-        encoding="utf-8"
+    try:
+        actual_exit_code = process.wait(timeout=150)
+    except subprocess.TimeoutExpired as error:
+        if process.poll() is None:
+            with suppress(ProcessLookupError):
+                process.kill()
+        process.wait(timeout=5)
+        timing_path = root / f"{phase}-timings.jsonl"
+        timing_rows = (
+            timing_path.read_text(encoding="utf-8").splitlines() if timing_path.exists() else []
+        )
+        log_tail = (root / f"{phase}.log").read_text(encoding="utf-8", errors="replace")[-6000:]
+        raise AssertionError(
+            f"Runtime {phase} did not exit; timings={timing_rows}; log_tail={log_tail}"
+        ) from error
+    assert actual_exit_code == exit_code, (root / f"{phase}.log").read_text(
+        encoding="utf-8", errors="replace"
     )[-6000:]
 
 
@@ -127,6 +183,13 @@ def _exercise_worker(root: Path, phase: str) -> None:
         _fixture_bearer,
     )
 
+    _record_timing(
+        root,
+        phase,
+        "process_started",
+        parent_started_ns=int(os.environ["POLISYOS_TEST_PARENT_STARTED_NS"]),
+        pid=os.getpid(),
+    )
     db = root / "control.sqlite3"
     cas = root / "cas"
     repo_root = Path(__file__).resolve().parents[4]
@@ -152,6 +215,7 @@ def _exercise_worker(root: Path, phase: str) -> None:
         repo_root=repo_root,
         cell_spec=cell_spec,
     )
+    _record_timing(root, phase, "client_constructed")
     provider.put_claim(
         bearer,
         _claims(
@@ -210,24 +274,60 @@ def _exercise_worker(root: Path, phase: str) -> None:
     ):
         key_header = "X-Idempotency-Key" if legacy_header else "Idempotency-Key"
         headers = {**scope_headers, key_header: key}
-        if raw_body is not None:
-            return client.post(
-                _PATH,
-                content=raw_body,
-                headers={**headers, "Content-Type": "application/json"},
+        started_ns = time.monotonic_ns()
+        _record_timing(root, phase, "request_started", idempotency_key=key)
+        try:
+            if raw_body is not None:
+                response = client.post(
+                    _PATH,
+                    content=raw_body,
+                    headers={**headers, "Content-Type": "application/json"},
+                )
+            else:
+                response = client.post(
+                    _PATH,
+                    json=body if request_body is None else request_body,
+                    headers=headers,
+                )
+        except Exception as error:
+            _record_timing(
+                root,
+                phase,
+                "request_failed",
+                idempotency_key=key,
+                elapsed_ns=time.monotonic_ns() - started_ns,
+                exception=type(error).__name__,
             )
-        return client.post(
-            _PATH,
-            json=body if request_body is None else request_body,
-            headers=headers,
+            raise
+        _record_timing(
+            root,
+            phase,
+            "request_completed",
+            idempotency_key=key,
+            elapsed_ns=time.monotonic_ns() - started_ns,
+            status_code=response.status_code,
         )
+        return response
 
     if phase == "contender":
         with client:
+            _record_timing(root, phase, "runtime_ready")
+            (root / "contender-ready").touch()
+            snapshot_started_ns = time.monotonic_ns()
             before = _snapshot(db)
+            _record_timing(
+                root,
+                phase,
+                "pre_request_snapshot_complete",
+                elapsed_ns=time.monotonic_ns() - snapshot_started_ns,
+                job_count=len(before["jobs"]),
+            )
             pending = launch(_LATE_KEY)
             assert pending.status_code == 409, pending.text
-            assert pending.json()["code"] == "workflow_launch_intent_unresolved"
+            assert pending.json()["code"] == "workflow_launch_intent_unresolved", (
+                f"Unexpected owner-pending replay: status={pending.status_code}; "
+                f"body={pending.text}; headers={dict(pending.headers)}"
+            )
             changed = launch(_LATE_KEY, changed_body)
             assert changed.status_code == 409, changed.text
             assert changed.json()["code"] == "workflow_launch_intent_body_conflict"
@@ -244,6 +344,9 @@ def _exercise_worker(root: Path, phase: str) -> None:
         return
 
     with client:
+        _record_timing(root, phase, "runtime_ready")
+        if phase == "reader":
+            (root / "reader-ready").touch()
         before = _snapshot(db) if phase == "reader" else None
         response = launch(_KEY, raw_body=legacy_request_bytes)
         assert response.status_code == 200, response.text
@@ -270,6 +373,7 @@ def _exercise_worker(root: Path, phase: str) -> None:
 
             def commit_then_exit(**kwargs: Any) -> None:
                 # The durable claim is visible while job admission waits for the other request.
+                _record_timing(root, phase, "owner_pending_dispatch_boundary")
                 (root / "owner-pending").touch()
                 _wait_for_marker(root / "contender-joined")
                 enqueue(**kwargs)
@@ -309,7 +413,7 @@ def _exercise_worker(root: Path, phase: str) -> None:
 
             explicitly_empty = deepcopy(body)
             explicitly_empty["data_source"]["data_view_request_ref"] = None
-            empty_selector = launch(_LEGACY_KEY, explicitly_empty)
+            empty_selector = launch(_EMPTY_SELECTOR_KEY, explicitly_empty)
             assert empty_selector.status_code == 422, empty_selector.text
 
             viewer_bearer = _fixture_bearer("workflow-durable-intent-viewer")
@@ -424,16 +528,24 @@ def _exercise_worker(root: Path, phase: str) -> None:
 
 def test_ordinary_workflow_intent_reopens_in_a_second_runtime_process(tmp_path: Path) -> None:
     """A late owner commits once and exits before a fresh Runtime replays its receipt."""
+    _record_timing(tmp_path, "harness", "test_started")
     with _runtime_process(tmp_path, "producer") as producer:
+        _record_timing(tmp_path, "harness", "producer_spawned")
         _wait_for_marker(tmp_path / "owner-pending", process=producer)
+        _record_timing(tmp_path, "harness", "producer_owner_pending_observed")
         with _runtime_process(tmp_path, "contender") as contender:
+            _record_timing(tmp_path, "harness", "contender_spawned")
+            _wait_for_marker(tmp_path / "contender-ready", process=contender)
+            _record_timing(tmp_path, "harness", "contender_ready_observed")
             _assert_worker_exit(contender, tmp_path, "contender")
+            _record_timing(tmp_path, "harness", "contender_exited")
         assert producer.poll() is None
         overlapping = json.loads((tmp_path / "contender.json").read_text(encoding="utf-8"))
         assert overlapping["before"] == overlapping["owner"]
         pending = overlapping["owner"]
         assert sorted(row[1] for row in pending["intent"]) == ["completed", "pending", "pending"]
         assert len(pending["jobs"]) == len(pending["creation"]) == len(pending["outbox"]) == 2
+        _record_timing(tmp_path, "harness", "contender_joined")
         (tmp_path / "contender-joined").touch()
         _assert_worker_exit(producer, tmp_path, "producer", exit_code=_COMMITTED_WITHOUT_REPLY)
 
@@ -441,17 +553,112 @@ def test_ordinary_workflow_intent_reopens_in_a_second_runtime_process(tmp_path: 
         stored = connection.execute(
             "SELECT result_ref_json FROM runtime_operation_intents "
             "WHERE intent_id = ? AND purpose = 'control.workflow_launch.v1' AND state = 'completed'",
-            (hashlib.sha256(_LATE_KEY.encode()).hexdigest(),),
+            (_scoped_workflow_intent_id(_LATE_KEY),),
         ).fetchone()
     assert stored is not None
     (tmp_path / "committed-before-reply.json").write_text(stored[0], encoding="utf-8")
 
     with _runtime_process(tmp_path, "reader") as reader:
+        _wait_for_marker(tmp_path / "reader-ready", process=reader)
         _assert_worker_exit(reader, tmp_path, "reader")
 
     first = json.loads((tmp_path / "producer.json").read_text(encoding="utf-8"))
     fresh = json.loads((tmp_path / "reader.json").read_text(encoding="utf-8"))
     assert len({first["pid"], overlapping["pid"], fresh["pid"]}) == 3
+    producer_timing = [
+        json.loads(row)
+        for row in (tmp_path / "producer-timings.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    contender_timing = [
+        json.loads(row)
+        for row in (tmp_path / "contender-timings.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    harness_timing = [
+        json.loads(row)
+        for row in (tmp_path / "harness-timings.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    producer_ready_ns = next(
+        event["monotonic_ns"] for event in producer_timing if event["event"] == "runtime_ready"
+    )
+    first_grant_ns = next(
+        event["monotonic_ns"]
+        for event in producer_timing
+        if event["event"] == "request_completed"
+        and event["idempotency_key"] == _KEY
+        and event["status_code"] == 200
+    )
+    late_request_started_ns = next(
+        event["monotonic_ns"]
+        for event in producer_timing
+        if event["event"] == "request_started" and event["idempotency_key"] == _LATE_KEY
+    )
+    pending_boundary_ns = next(
+        event["monotonic_ns"]
+        for event in producer_timing
+        if event["event"] == "owner_pending_dispatch_boundary"
+    )
+    contender_ready_ns = next(
+        event["monotonic_ns"] for event in contender_timing if event["event"] == "runtime_ready"
+    )
+    contender_late_reply = next(
+        event
+        for event in contender_timing
+        if event["event"] == "request_completed" and event["idempotency_key"] == _LATE_KEY
+    )
+    harness_owner_ns = next(
+        event["monotonic_ns"]
+        for event in harness_timing
+        if event["event"] == "producer_owner_pending_observed"
+    )
+    harness_contender_ready_ns = next(
+        event["monotonic_ns"]
+        for event in harness_timing
+        if event["event"] == "contender_ready_observed"
+    )
+    contender_spawned_ns = next(
+        event["monotonic_ns"] for event in harness_timing if event["event"] == "contender_spawned"
+    )
+    producer_start_ns = next(
+        event["parent_started_ns"]
+        for event in producer_timing
+        if event["event"] == "process_started"
+    )
+    contender_start_ns = next(
+        event["parent_started_ns"]
+        for event in contender_timing
+        if event["event"] == "process_started"
+    )
+    timing_ms = {
+        "producer_process_start_to_runtime_ready": (producer_ready_ns - producer_start_ns) / 1e6,
+        "producer_first_grant_request": (
+            first_grant_ns
+            - next(
+                event["monotonic_ns"]
+                for event in producer_timing
+                if event["event"] == "request_started" and event["idempotency_key"] == _KEY
+            )
+        )
+        / 1e6,
+        "late_request_to_dispatch_boundary": (pending_boundary_ns - late_request_started_ns) / 1e6,
+        "owner_marker_visibility": (harness_owner_ns - pending_boundary_ns) / 1e6,
+        "contender_process_start_to_runtime_ready": (contender_ready_ns - contender_start_ns) / 1e6,
+        "contender_spawn_to_ready_observation": (harness_contender_ready_ns - contender_spawned_ns)
+        / 1e6,
+        "contender_pending_response": contender_late_reply["elapsed_ns"] / 1e6,
+    }
+    assert producer_ready_ns < first_grant_ns < late_request_started_ns
+    assert late_request_started_ns <= pending_boundary_ns < contender_ready_ns
+    assert pending_boundary_ns <= harness_owner_ns <= harness_contender_ready_ns
+    assert contender_late_reply["status_code"] == 409
+    assert contender_late_reply["elapsed_ns"] >= 0
+    assert timing_ms["producer_process_start_to_runtime_ready"] <= 90_000, timing_ms
+    assert timing_ms["producer_first_grant_request"] <= 90_000, timing_ms
+    assert timing_ms["late_request_to_dispatch_boundary"] <= 90_000, timing_ms
+    assert timing_ms["contender_process_start_to_runtime_ready"] <= 90_000, timing_ms
+    assert timing_ms["contender_pending_response"] <= 150_000, timing_ms
+    sys.stderr.write(
+        "workflow_launch_intent_timing_ms=" + json.dumps(timing_ms, sort_keys=True) + "\n"
+    )
     assert first["response"] == fresh["response"]
     assert first["legacy"] == fresh["legacy"]
     assert fresh["before"] == fresh["after_replays"]

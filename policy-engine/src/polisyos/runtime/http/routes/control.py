@@ -550,18 +550,7 @@ def launch_run(
     control = _get_control_service(request)
     request_id = ensure_request_id(request)
     principal = _get_principal(request)
-    data_source = body.data_source
-    ordinary_intent_supported = (
-        body.mode == "workflow"
-        and body.observational_input is None
-        and body.stress_objective_intent is None
-        and body.registered_sql_model_input is None
-        and data_source is not None
-        and bool(data_source.data_snapshot_ref)
-        and data_source.input_bindings_ref is None
-        and data_source.data_view_request_ref is None
-        and data_source.registered_sql_admission_ref is None
-    )
+    ordinary_intent_supported = body.uses_durable_ordinary_launch_owner
     if body.stress_objective_intent is not None and idempotency_key is not None:
         result, replayed = control.launch_idempotent_stress_workflow_run(
             body,

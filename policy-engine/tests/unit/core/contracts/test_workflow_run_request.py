@@ -73,6 +73,36 @@ def test_replaying_omissions_preserves_explicit_null_refusal() -> None:
         WorkflowRunRequest.model_validate({**dumped, "observational_input": None})
 
 
+def test_durable_launch_owner_predicate_matches_supported_request_shapes() -> None:
+    snapshot = "sha256:" + "c" * 64
+    ordinary = WorkflowRunRequest.model_validate({"data_source": {"data_snapshot_ref": snapshot}})
+    assert ordinary.uses_durable_ordinary_launch_owner
+    assert ordinary.uses_durable_launch_owner
+
+    fallback = WorkflowRunRequest.model_validate(
+        {"data_source": {"input_bindings_ref": _ref("foundry.input_bindings")}}
+    )
+    assert not fallback.uses_durable_ordinary_launch_owner
+    assert not fallback.uses_durable_launch_owner
+
+    stress = WorkflowRunRequest.model_validate(
+        {
+            "data_source": {"data_snapshot_ref": snapshot},
+            "stress_objective_intent": {
+                "candidate_ref": _ref("policy.candidate"),
+                "plan_ref": _ref("policy.plan"),
+                "metric_id": "coverage",
+                "unit": "share",
+                "rule_spec": "coverage >= 0.8",
+                "direction": "maximize",
+                "threshold": 0.8,
+            },
+        }
+    )
+    assert not stress.uses_durable_ordinary_launch_owner
+    assert stress.uses_durable_launch_owner
+
+
 @pytest.mark.parametrize("successor", [False, True])
 def test_observational_request_does_not_acquire_workflow_options(successor: bool) -> None:
     observation: dict[str, Any] = {

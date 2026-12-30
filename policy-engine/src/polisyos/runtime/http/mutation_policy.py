@@ -32,6 +32,7 @@ from polisyos.core.security import AccessScope
 from polisyos.runtime.http.errors import problem_response
 from polisyos.runtime.http.execution_policy import RuntimePrincipal
 from polisyos.runtime.http.resource_limits import (
+    authorization_body_limit,
     mutation_json_limits,
     mutation_minimum_free_bytes,
     mutation_record_limit,
@@ -460,7 +461,11 @@ def _is_mutation_path(method: str, path: str) -> bool:
 
 
 def _uses_route_owned_idempotency(
-    method: str, path: str, *, has_workflow_intent: bool = False
+    method: str,
+    path: str,
+    *,
+    has_workflow_intent: bool = False,
+    has_durable_workflow_launch_owner: bool = False,
 ) -> bool:
     """Return whether a route exclusively owns idempotency in its typed store."""
     return method.upper() == "POST" and (
@@ -469,7 +474,27 @@ def _uses_route_owned_idempotency(
         or _is_run_predictive_calibration_path(path)
         or _is_control_owner_mutation(path)
         or (has_workflow_intent and path.rstrip("/") == "/api/v1/control/data/ingest")
+        or (has_durable_workflow_launch_owner and path.rstrip("/") == "/api/v1/control/runs")
     )
+
+
+def _request_has_durable_workflow_launch_owner(body: bytes, *, limits: CoreJsonReadLimits) -> bool:
+    """Identify only typed run requests with an installed durable intent owner."""
+    try:
+        enforce_core_json_structure_bounds(body, limits=limits)
+        from polisyos.core.contracts import WorkflowRunRequest
+
+        request = WorkflowRunRequest.model_validate_json(body)
+    except (
+        CoreJsonReadBoundsRefusalError,
+        TypeError,
+        ValueError,
+        OverflowError,
+        UnicodeError,
+        RecursionError,
+    ):
+        return False
+    return request.uses_durable_launch_owner
 
 
 def _rest_ingestion_owner_ready(request: Request) -> bool:
@@ -1178,9 +1203,33 @@ class MutationProtectionMiddleware(_BaseHTTPMiddleware):
                     instance=path,
                     error=code,
                 )
+        workflow_owner_body: bytes | None = None
+        has_durable_workflow_launch_owner = False
+        if (
+            method == "POST"
+            and path.rstrip("/") == "/api/v1/control/runs"
+            and request.headers.getlist("Idempotency-Key")
+        ):
+            # The route-level owner consumes the standard header. Its legacy X-key path
+            # still relies on the compatibility response cache below.
+            workflow_owner_body = await request.body()
+            if json_limits is not None:
+                workflow_owner_limits = CoreJsonReadLimits(
+                    max_bytes=authorization_body_limit(),
+                    max_depth=max_depth,
+                    max_elements=max_elements,
+                    max_manifest_bytes=1,
+                )
+                has_durable_workflow_launch_owner = _request_has_durable_workflow_launch_owner(
+                    workflow_owner_body, limits=workflow_owner_limits
+                )
+
         # Even a rejected route-owned request must reach its scoped validation.
         route_owned = _uses_route_owned_idempotency(
-            method, path, has_workflow_intent="Idempotency-Key" in request.headers
+            method,
+            path,
+            has_workflow_intent="Idempotency-Key" in request.headers,
+            has_durable_workflow_launch_owner=has_durable_workflow_launch_owner,
         )
         idempotency_key = None if route_owned else legacy_idempotency_key
         if repeatable and not route_owned and standard_count:
@@ -1269,7 +1318,9 @@ class MutationProtectionMiddleware(_BaseHTTPMiddleware):
                 )
         request_hash_value: str | None = None
         if legacy_idempotency_key or idempotency_key:
-            raw_body = await request.body()
+            raw_body = (
+                workflow_owner_body if workflow_owner_body is not None else await request.body()
+            )
             if repeatable and not route_owned and idempotency_key:
                 try:
                     request_hash_value = _scoped_request_hash(request, raw_body)

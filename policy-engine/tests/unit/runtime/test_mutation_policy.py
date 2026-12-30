@@ -4,19 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from httpx import ASGITransport, AsyncClient
 from starlette.responses import JSONResponse, Response, StreamingResponse
 
+from polisyos.core.security import AccessScope
 from polisyos.runtime.http import mutation_policy
 from polisyos.runtime.http.mutation_policy import (
     MutationProtectionMiddleware,
     RuntimeRateLimiter,
     build_runtime_mutation_services,
 )
+from polisyos.runtime.http.security import build_fixture_identity_claims
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -33,6 +35,74 @@ _LIVE_PATH = "/api/v1/runs/live"
 _POST_PATH = "/api/v1/control/capture-probe"
 _EVENT = b"data: selected\n\n"
 _X_KEY = {"X-Idempotency-Key": "legacy-write"}
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "workflow_intent", "launch_owner", "expected"),
+    [
+        ("POST", "/api/v1/control/runs", False, True, True),
+        ("POST", "/api/v1/control/runs/", False, True, True),
+        ("POST", "/api/v1/control/runs", False, False, False),
+        ("GET", "/api/v1/control/runs", False, True, False),
+        ("POST", "/api/v1/control/runs/other", False, True, False),
+        ("POST", "/api/v1/control/capture-probe", False, True, False),
+        ("POST", "/api/v1/control/data/ingest", True, False, True),
+        ("POST", "/api/v1/control/data/ingest", False, False, False),
+        ("POST", "/api/v1/control/runs/nl", False, False, True),
+    ],
+)
+def test_route_owned_idempotency_is_exact_to_its_owner(
+    method: str,
+    path: str,
+    workflow_intent: bool,
+    launch_owner: bool,
+    expected: bool,
+) -> None:
+    assert (
+        mutation_policy._uses_route_owned_idempotency(
+            method,
+            path,
+            has_workflow_intent=workflow_intent,
+            has_durable_workflow_launch_owner=launch_owner,
+        )
+        is expected
+    )
+
+
+def test_workflow_launch_owner_classifier_keeps_unsupported_requests_on_generic_owner() -> None:
+    from polisyos.core.contracts.control import WorkflowRunRequest
+
+    limits = mutation_policy.CoreJsonReadLimits(
+        max_bytes=1_024,
+        max_depth=24,
+        max_elements=256,
+        max_manifest_bytes=1,
+    )
+    ordinary = WorkflowRunRequest.model_validate(
+        {"data_source": {"data_snapshot_ref": "sha256:" + "c" * 64}}
+    )
+    fallback = WorkflowRunRequest.model_validate(
+        {"data_source": {"input_bindings_ref": "sha256:" + "d" * 64}}
+    )
+    too_large = WorkflowRunRequest.model_validate(
+        {
+            "data_source": {"data_snapshot_ref": "sha256:" + "e" * 64},
+            "params": {"local_fixture": "x" * 2_000},
+        }
+    )
+
+    assert mutation_policy._request_has_durable_workflow_launch_owner(
+        ordinary.model_dump_json().encode("utf-8"), limits=limits
+    )
+    assert not mutation_policy._request_has_durable_workflow_launch_owner(
+        fallback.model_dump_json().encode("utf-8"), limits=limits
+    )
+    assert not mutation_policy._request_has_durable_workflow_launch_owner(
+        too_large.model_dump_json().encode("utf-8"), limits=limits
+    )
+    assert not mutation_policy._request_has_durable_workflow_launch_owner(
+        b"{not-json", limits=limits
+    )
 
 
 class _StreamMetrics:
@@ -134,7 +204,11 @@ async def test_http_live_cancellation_releases_the_admitted_slot(
 
 
 def _post_app(
-    tmp_path: Path, handler: Callable[[dict[str, int]], Awaitable[Response]]
+    tmp_path: Path,
+    handler: Callable[[dict[str, Any]], Awaitable[Response]],
+    *,
+    path: str = _POST_PATH,
+    verified_scope: bool = False,
 ) -> tuple[FastAPI, RuntimeIdempotencyStore, RuntimeMutationAuditTrail]:
     limiter, cache, audit = build_runtime_mutation_services(cas_root=tmp_path)
     app = FastAPI()
@@ -144,7 +218,18 @@ def _post_app(
         idempotency_store=cache,
         audit_trail=audit,
     )
-    app.add_api_route(_POST_PATH, handler, methods=["POST"])
+    if verified_scope:
+
+        @app.middleware("http")
+        async def verified_fixture_scope(request: Request, call_next):
+            claims = build_fixture_identity_claims()
+            scope = AccessScope.from_user_claims(claims)
+            request.state.access_scope = scope
+            request.state.user_claims = claims
+            request.state.authz_effective_scope = scope
+            return await call_next(request)
+
+    app.add_api_route(path, handler, methods=["POST"])
     return app, cache, audit
 
 
@@ -243,6 +328,60 @@ async def test_http_post_releases_local_slot_without_repeating_effect(
             assert changed.json()["code"] == "idempotency_key_reused"
     assert not fresh_cache._pending
     assert effects.read_text(encoding="utf-8").splitlines() == ["1"]
+
+
+@pytest.mark.asyncio
+async def test_unsupported_workflow_launch_shape_keeps_generic_idempotency_protection(
+    tmp_path: Path,
+) -> None:
+    path = "/api/v1/control/runs"
+    effects: list[dict[str, Any]] = []
+
+    async def handler(body: dict[str, Any]) -> Response:
+        effects.append(body)
+        return JSONResponse({"launch_count": len(effects)})
+
+    app, _, _ = _post_app(tmp_path, handler, path=path, verified_scope=True)
+    body = {"data_source": {"input_bindings_ref": "sha256:" + "d" * 64}}
+    changed_body = {**body, "params": {"changed": True}}
+    headers = {"Idempotency-Key": "unsupported-workflow-shape"}
+    async with _post_client(app) as client:
+        first = await client.post(path, json=body, headers=headers)
+        replay = await client.post(path, json=body, headers=headers)
+        changed = await client.post(path, json=changed_body, headers=headers)
+
+    assert first.status_code == 200
+    assert replay.status_code == 200
+    assert replay.json() == first.json()
+    assert replay.headers.get("X-Idempotent-Replay") == "true"
+    assert changed.status_code == 409
+    assert changed.json()["code"] == "idempotency_key_reused"
+    assert effects == [body]
+
+
+@pytest.mark.asyncio
+async def test_legacy_workflow_launch_header_keeps_generic_replay_compatibility(
+    tmp_path: Path,
+) -> None:
+    path = "/api/v1/control/runs"
+    effects: list[dict[str, Any]] = []
+
+    async def handler(body: dict[str, Any]) -> Response:
+        effects.append(body)
+        return JSONResponse({"launch_count": len(effects)})
+
+    app, _, _ = _post_app(tmp_path, handler, path=path, verified_scope=True)
+    body = {"data_source": {"data_snapshot_ref": "sha256:" + "e" * 64}}
+    headers = {"X-Idempotency-Key": "legacy-workflow-owner"}
+    async with _post_client(app) as client:
+        first = await client.post(path, json=body, headers=headers)
+        replay = await client.post(path, json=body, headers=headers)
+
+    assert first.status_code == 200
+    assert replay.status_code == 200
+    assert replay.json() == first.json()
+    assert replay.headers.get("X-Idempotent-Replay") == "true"
+    assert effects == [body]
 
 
 @pytest.mark.asyncio

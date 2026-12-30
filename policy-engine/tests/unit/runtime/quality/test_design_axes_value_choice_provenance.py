@@ -1012,6 +1012,20 @@ def test_generation_source_reader_refuses_content_bound_candidate_basis_transiti
             ),
         }
     )
+    # The historical v2 summary predates these grounding projection fields.
+    # A v9 transition binds the target cycle to its summary, so carry the
+    # target's exact issue set and report ref into the synthetic v9 projection.
+    candidate_summaries = tuple(
+        row.model_copy(
+            update={
+                "grounding_issue_codes": target_cycle.grounding.issue_codes,
+                "grounding_report_ref": target_cycle.grounding.report_ref,
+            }
+        )
+        if row.cycle_index == target_cycle.cycle_index and row.candidate_id == candidate_id
+        else row
+        for row in base_run.candidate_summaries
+    )
     source_payload = base_run.model_dump(mode="json")
     transition = CandidateSourceBasisTransition.issue(
         tenant_id="tenant:test",
@@ -1059,6 +1073,7 @@ def test_generation_source_reader_refuses_content_bound_candidate_basis_transiti
             "schema_version": "policyos.runtime.generation_cycle_controller.v9",
             "design_problem_ref": basis_ref,
             "cycles": (source_cycle, target_cycle),
+            "candidate_summaries": candidate_summaries,
             "basis_transitions": (transition,),
             "promotion_port": base_run.promotion_port.model_copy(
                 update={

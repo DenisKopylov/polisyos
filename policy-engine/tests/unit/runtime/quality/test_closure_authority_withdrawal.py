@@ -39,7 +39,7 @@ def _positive_boundary() -> dict[str, Any]:
             "source_authority": "runtime_quality",
             "posture": "authority",
             "authoritative_for": ["publication", "runtime_closeout_authority"],
-            "may_not_use_for": [],
+            "may_not_use_for": ["runtime_execution"],
             "rule_version_refs": ["rule://c38-regression"],
         },
     }

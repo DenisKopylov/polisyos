@@ -116,6 +116,7 @@ def test_workflow_worker_rechecks_durable_exact_launch_resource(
             "Authorization": f"Bearer {token}",
             "X-Tenant-ID": tenant_id,
             "Content-Type": "application/json",
+            "Idempotency-Key": "organization-exact-launch-first",
         }
         principal = OrganizationPrincipal.from_claims(claims)
         membership_key = Ed25519PrivateKey.generate()
@@ -271,7 +272,25 @@ def test_workflow_worker_rechecks_durable_exact_launch_resource(
             assert first_receipt["payload_ref"] == first_event["payload_ref"]
             service._verify_organization_job_actor(_admission_for(service, first_job))
 
-            second = client.post("/api/v1/control/runs", headers=headers, content=second_bytes)
+            first_replay = client.post("/api/v1/control/runs", headers=headers, content=first_bytes)
+            assert first_replay.status_code == 200, first_replay.text
+            assert first_replay.headers.get("X-Idempotent-Replay") == "true"
+            assert first_replay.json() == first.json()
+            assert first_replay.json()["job_id"] == first_job
+
+            conflicting_replay = client.post(
+                "/api/v1/control/runs", headers=headers, content=second_bytes
+            )
+            assert conflicting_replay.status_code == 409, conflicting_replay.text
+            assert conflicting_replay.json()["code"] == "idempotency_key_reused"
+
+            second_headers = {
+                **headers,
+                "Idempotency-Key": "organization-exact-launch-second",
+            }
+            second = client.post(
+                "/api/v1/control/runs", headers=second_headers, content=second_bytes
+            )
             assert second.status_code == 200, second.text
             second_job = second.json()["job_id"]
             second_event = service._control_store.get_job_created_event_payload(second_job)
@@ -286,7 +305,13 @@ def test_workflow_worker_rechecks_durable_exact_launch_resource(
                     "params": {"launch_case": "changed-after-signing"},
                 }
             )
-            changed = client.post("/api/v1/control/runs", headers=headers, content=changed_body)
+            changed_headers = {
+                **headers,
+                "Idempotency-Key": "organization-exact-launch-changed",
+            }
+            changed = client.post(
+                "/api/v1/control/runs", headers=changed_headers, content=changed_body
+            )
             assert changed.status_code == 403, changed.text
             assert changed.json()["code"] == "organization_appointment_not_current"
 

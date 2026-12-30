@@ -97,12 +97,20 @@ async def _record_candidate_scenario_proposal(
     context: Any,
     recording: dict[str, Any],
     *,
+    source_recording: dict[str, Any],
     repo_root: Path,
 ) -> dg.N4CandidateProposalSource:
     """Run canonical N4 against a supplied fixture-owned source root."""
+    from tests._helpers.controlled_candidate_profile import (
+        _controlled_synthetic_scope_critic_replay_client,
+    )
     from tools.quality.validation import check_layer3_gy_design_generation_contract as contract
 
-    replay = contract.RecordedGenerationReplayClient(copy.deepcopy(recording))
+    replay = _controlled_synthetic_scope_critic_replay_client(
+        source_recording,
+        copy.deepcopy(recording),
+        expected_problem_frame_id=problem.to_scientist_problem_frame().frame_id,
+    )
     with contract._recorded_runtime_environment(recording):
         result = await dg.generate_design_candidate_scenario_proposal_under_a(
             problem,
@@ -111,7 +119,13 @@ async def _record_candidate_scenario_proposal(
             repo_root=repo_root,
             cycle_substrate_context=context,
         )
-    assert type(result) is dg.N4CandidateScenarioProposalRun
+    assert type(result) is dg.N4CandidateScenarioProposalRun, (
+        f"N4 candidate scenario stopped with {type(result).__name__}: "
+        f"status={result.result.status}, "
+        f"preflight={result.result.preflight.status}, "
+        f"calls={len(result.result.llm_calls)}, "
+        f"grounding={result.result.grounding_disposition_summary.model_dump(mode='json')}"
+    )
     responses = recording["responses"]
     assert isinstance(responses, list)
     assert replay._cursor == len(result.proposal.llm_calls) == len(responses)
@@ -160,6 +174,7 @@ async def test_n4_producers_emit_declared_query_coordinates_and_preserve_legacy_
     recording = _controlled_procurement_recording(
         source_recording,
         outcome_variable=original_problem.outcome_of_interest.target_variable,
+        new_scope_review=True,
     )
     legacy_problem = _current_compiler_problem(recording)
 
@@ -255,6 +270,7 @@ async def test_n4_producers_emit_declared_query_coordinates_and_preserve_legacy_
             coordinate_problem,
             coordinate_context,
             recording,
+            source_recording=source_recording,
             repo_root=source_root,
         )
         proposal_candidate = dg.build_candidate_scenario_proposal_candidate(
@@ -315,6 +331,7 @@ async def test_n4_producers_emit_declared_query_coordinates_and_preserve_legacy_
             legacy_problem,
             legacy_context,
             recording,
+            source_recording=source_recording,
             repo_root=source_root,
         )
         legacy_candidate = dg.build_candidate_scenario_proposal_candidate(
@@ -357,6 +374,7 @@ async def test_n4_producers_emit_declared_query_coordinates_and_preserve_legacy_
             conflicting_problem,
             conflicting_context,
             recording,
+            source_recording=source_recording,
             repo_root=source_root,
         )
     atom_builder_calls: list[dict[str, Any]] = []

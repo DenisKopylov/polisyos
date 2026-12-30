@@ -96,7 +96,9 @@ def test_unconfirmed_support_cannot_charge_before_confirmed_singleton(tmp_path: 
 
 
 def _exercise(tmp_path: Path):
-    reference = _reference()
+    # This suite measures structural admission and durable spend. Keep the
+    # separate legal-source relation gate out of its exact-support fixture.
+    reference = _reference(include_legal_associations=False)
     engine = GroundingRelationEngine(reference)
     good = tuple(
         engine.certificate_for(_pure_synonym_probe(engine), proposal_id=f"good-{i}")
@@ -427,7 +429,8 @@ def test_replay_owner_check_removal_control_keeps_event_bytes_and_markers(
 
 
 def test_synthetic_production_refusal_is_not_an_absent_calibration_mask() -> None:
-    reference = _reference()
+    # Isolate synthetic ancestry from the independently tested legal-source gate.
+    reference = _reference(include_legal_associations=False)
     reference = replace(
         reference,
         essential_edges={
@@ -564,7 +567,7 @@ def test_governed_resolver_recomputes_synthetic_ancestry_despite_false_flag() ->
     from polisyos.pdc import gy_content_hash
     from polisyos.runtime.quality.grounding_bind import recompute_grounding_decision_content_hash
 
-    source = _reference()
+    source = _reference(include_legal_associations=False)
     edges = {
         key: replace(edge, provenance={**edge.provenance, "synthetic": True}).with_content_hash()
         for key, edge in source.essential_edges.items()

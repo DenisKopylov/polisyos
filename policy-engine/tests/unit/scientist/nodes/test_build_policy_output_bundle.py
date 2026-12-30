@@ -569,6 +569,75 @@ def _candidate() -> PolicyCandidateSchema:
     )
 
 
+def test_candidate_source_input_comparison_uses_persisted_json_and_id_presence() -> None:
+    """Typed candidate inputs round-trip exactly; explicit-null IDs stay distinct."""
+    from polisyos.core.canon import CanonSpec, to_canonical_bytes
+    from polisyos.scientist.nodes.builtins.state_keys import INPUT_TRINITY_BUNDLE_REF
+    from polisyos.scientist.orchestration.engine.state import ExperimentState
+    from polisyos.scientist.policy_design.phase3 import _candidate_source_inputs_equal
+
+    candidate = _candidate()
+
+    def contains_none(value: object) -> bool:
+        if value is None:
+            return True
+        if isinstance(value, dict):
+            return any(contains_none(key) or contains_none(item) for key, item in value.items())
+        if isinstance(value, (list, tuple)):
+            return any(contains_none(item) for item in value)
+        return False
+
+    assert contains_none(candidate.model_dump())
+    candidate_state = ExperimentState(run_id="R_candidate_source_json_boundary")
+    candidate_state.params["policy_candidate_schema"] = candidate
+    persisted_basis = ExperimentState.model_validate(
+        from_canonical_bytes(
+            to_canonical_bytes(candidate_state.model_dump(), CanonSpec(forbid_floats=False))
+        )
+    )
+    assert _candidate_source_inputs_equal(candidate_state, persisted_basis)
+    persisted_candidate = PolicyCandidateSchema.model_validate(
+        persisted_basis.params["policy_candidate_schema"]
+    )
+    assert persisted_candidate.candidate_hash() == candidate.candidate_hash()
+
+    changed_candidate_state = ExperimentState(run_id=candidate_state.run_id)
+    changed_candidate_state.params["policy_candidate_schema"] = _candidate().model_copy(
+        update={"candidate_id": "different_candidate"}
+    )
+    assert not _candidate_source_inputs_equal(changed_candidate_state, persisted_basis)
+
+    trinity_ref = ArtifactRef(
+        artifact_id=ArtifactID.model_validate("sha256:" + "d" * 64),
+        kind="ir.trinity_bundle",
+        media_type="application/json",
+    )
+    missing_id = ExperimentState(
+        run_id="R_candidate_source_id_presence",
+        inputs={INPUT_TRINITY_BUNDLE_REF: trinity_ref},
+    )
+    explicit_null_id = ExperimentState(
+        run_id=missing_id.run_id,
+        inputs={INPUT_TRINITY_BUNDLE_REF: trinity_ref},
+        params={"policy_candidate_id": None},
+    )
+    assert not _candidate_source_inputs_equal(explicit_null_id, missing_id)
+    assert _candidate_source_inputs_equal(explicit_null_id, explicit_null_id.model_copy(deep=True))
+
+    malformed_values = (
+        {1: "integer-key", "1": "string-key"},
+        {"value": float("nan")},
+        {"value": object()},
+    )
+    for malformed in malformed_values:
+        malformed_state = ExperimentState(run_id="R_candidate_source_malformed")
+        malformed_state.params["policy_candidate_schema"] = malformed
+        assert not _candidate_source_inputs_equal(
+            malformed_state,
+            malformed_state.model_copy(deep=True),
+        )
+
+
 def _evaluation_vector(candidate: PolicyCandidateSchema) -> PolicyEvaluationVector:
     return PolicyEvaluationVector(
         candidate_id=candidate.candidate_id,

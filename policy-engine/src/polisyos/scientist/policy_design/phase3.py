@@ -7,6 +7,7 @@ from contextlib import nullcontext
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic_core import PydanticSerializationError
 
 from polisyos.common.canonical_profile import (
     CanonicalProfileRefusalError,
@@ -726,25 +727,39 @@ def _candidate_source_inputs_equal(
     basis: ExperimentState,
 ) -> bool:
     """Compare every state field that can change candidate-source selection."""
-    current_values = (
-        current.params.get("policy_candidate_schema"),
-        current.params.get("policy_candidate_ref"),
-        current.params.get("policy_candidate_id"),
-        current.params.get("workflow_id"),
-        current.inputs.get(INPUT_TRINITY_BUNDLE_REF),
+    # Candidate ID membership is significant: the Trinity resolver derives the
+    # bundle's policy ID only when this key is absent, and rejects an explicit None.
+    if ("policy_candidate_id" in current.params) != ("policy_candidate_id" in basis.params):
+        return False
+    param_keys = (
+        "policy_candidate_schema",
+        "policy_candidate_ref",
+        "policy_candidate_id",
+        "workflow_id",
     )
-    basis_values = (
-        basis.params.get("policy_candidate_schema"),
-        basis.params.get("policy_candidate_ref"),
-        basis.params.get("policy_candidate_id"),
-        basis.params.get("workflow_id"),
-        basis.inputs.get(INPUT_TRINITY_BUNDLE_REF),
-    )
+    selection = {"params": set(param_keys), "inputs": {INPUT_TRINITY_BUNDLE_REF}}
     spec = CanonSpec(forbid_floats=False)
-    return all(
-        to_canonical_bytes(current_value, spec) == to_canonical_bytes(basis_value, spec)
-        for current_value, basis_value in zip(current_values, basis_values, strict=True)
-    )
+
+    def selector_bytes(state: ExperimentState) -> bytes:
+        # Match executor._persist_state without copying unrelated run data. Use
+        # Python-mode values so the canonicalizer can still reject non-string keys.
+        payload = state.model_dump(include=selection)
+        params = payload.get("params")
+        inputs = payload.get("inputs")
+        if not isinstance(params, Mapping) or not isinstance(inputs, Mapping):
+            raise ValueError("runtime_candidate_source_mapping_required")
+        return to_canonical_bytes(
+            {
+                "params": {key: params.get(key) for key in param_keys},
+                "inputs": {INPUT_TRINITY_BUNDLE_REF: inputs.get(INPUT_TRINITY_BUNDLE_REF)},
+            },
+            spec,
+        )
+
+    try:
+        return selector_bytes(current) == selector_bytes(basis)
+    except (PydanticSerializationError, TypeError, ValueError):
+        return False
 
 
 def _resolve_welfare_bundle_ref(

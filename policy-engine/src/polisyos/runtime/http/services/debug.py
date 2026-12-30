@@ -619,39 +619,28 @@ class DebugService:
                 "The manifest schema version is not bound to the SimulationResult payload",
             )
 
-        from polisyos.core.contracts import REGISTERED_SQL_MEASUREMENT_LIMITATIONS
         from polisyos.core.contracts.runtime import ExAnteSourceUseDebugView
         from polisyos.runtime.http.services.debug_registered_sql import (
-            read_registered_sql_graph_source_use,
-            read_registered_sql_source_use,
+            read_registered_sql_debug_projection,
         )
 
         control = self._source_use_control_service
         source_use = None
         graph_source_use = None
+        source_use_notes: tuple[str, ...] = ()
         if control is None:
             source_use = ExAnteSourceUseDebugView(
                 status="unknown",
                 method_replay_status="verification_missing",
                 limitations=("registered_sql_runtime_owner_not_established",),
             )
-        elif all(
-            f"semantic_input_limitation:{code}" in simulation_result.notes
-            for code in REGISTERED_SQL_MEASUREMENT_LIMITATIONS
-        ):
-            # Route by the persisted profile's notes. The reader replays the actual selection.
-            graph_source_use = read_registered_sql_graph_source_use(
-                store=self._store,
-                control=control,
-                run=run,
-                simulation_ref=state_ref,
-            )
         else:
-            source_use = read_registered_sql_source_use(
+            source_use, graph_source_use, source_use_notes = read_registered_sql_debug_projection(
                 store=self._store,
                 control=control,
                 run=run,
                 simulation_ref=state_ref,
+                simulation_notes=tuple(simulation_result.notes),
             )
         return SimulationResultCandidateView(
             exante_source_use=source_use,
@@ -674,6 +663,7 @@ class DebugService:
                         "core_run_finalization_manifest_tenant_not_established",
                     }
                 ),
+                *source_use_notes,
             ],
         )
 

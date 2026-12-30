@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, cast
 from polisyos.core.artifacts import ArtifactRef, CoreJsonReadLimits, SchemaInfo
 from polisyos.core.artifacts.canonical_profile import read_core_manifest_profile_bounded
 from polisyos.core.artifacts.manifest import (
+    ArtifactManifest,
     artifact_ref_identity_key,
     input_ref_from_artifact_ref,
 )
@@ -46,6 +47,7 @@ from polisyos.runtime.http.resilience import _require_runtime_ambient_ownership
 if TYPE_CHECKING:
     from polisyos.core.artifacts.protocol import ArtifactStore
     from polisyos.core.contracts.foundry import FoundryExecutionInputBasis
+    from polisyos.core.contracts.semantic_input_binding import ResolvedInputBindingManifest
     from polisyos.runtime.http.services.control import ControlPlaneService
     from polisyos.runtime.http.services.run_index import IndexedRunRecord
     from polisyos.scientist.nodes.builtins.decide.policy_runtime_method_metrics import (
@@ -61,6 +63,17 @@ def _unknown(reason: str) -> ExAnteSourceUseDebugView:
         method_replay_status="verification_missing",
         limitations=(reason,),
     )
+
+
+def _unknown_graph(reason: str) -> RegisteredSQLGraphSourceUseDebugView:
+    return RegisteredSQLGraphSourceUseDebugView(status="unknown", limitations=(reason,))
+
+
+_REGISTERED_SQL_STATE_VECTOR_CANDIDATE_NOTES = (
+    "registered_sql_state_vector_candidate_only",
+    "registered_sql_source_column_units_unverified",
+    "registered_sql_population_coverage_unverified",
+)
 
 
 def _same(left: ArtifactRef, right: ArtifactRef) -> bool:
@@ -330,8 +343,10 @@ def _reconcile_selected_sql_inputs(
     store: ArtifactStore,
     *,
     basis: FoundryExecutionInputBasis,
+    graph: ProgramGraph | None = None,
     call: _VerifiedRestrictedExAnteCall,
     budget: _ProjectionReadBudget,
+    candidate_notes_collector: list[str] | None = None,
 ) -> None:
     """Replay the consumed rows and compare the real captured method arrays."""
     import numpy as np
@@ -348,7 +363,9 @@ def _reconcile_selected_sql_inputs(
     )
 
     reader = _BoundedExecutionSourceReader(cast("Any", store), budget)
-    _, bindings, _, _ = reader.read_typed_model(FoundryInputBindings, basis.input_bindings_ref)
+    bindings_manifest, bindings, _, _ = reader.read_typed_model(
+        FoundryInputBindings, basis.input_bindings_ref
+    )
     _, snapshot, _, _ = reader.read_typed_model(DataSnapshotOwnerBound, basis.data_snapshot_ref)
     slot_ref = basis.binding_registry_members.slot_registry
     slot_manifest, slots, _, _ = reader.read_typed_model(SlotRegistry, slot_ref)
@@ -417,6 +434,33 @@ def _reconcile_selected_sql_inputs(
     ):
         raise ValueError("registered_sql_replay_state_mismatch")
     _require_bound_blob(store, state_ref=state.state_ref, expected=encoded, budget=budget)
+    if bindings.schema_version == "1.3" and bindings.resolved_binding_manifest_ref is not None:
+        from polisyos.core.contracts.semantic_input_binding import ResolvedInputBindingManifest
+
+        _, resolved, _, _ = reader.read_typed_model(
+            ResolvedInputBindingManifest, bindings.resolved_binding_manifest_ref
+        )
+        if resolved.schema_version == "5.0":
+            selected_graph = graph
+            if selected_graph is None:
+                _, selected_graph, _, _ = reader.read_typed_model(
+                    ProgramGraph, basis.program_graph_ref
+                )
+            _reconcile_selected_sql_state_vectors(
+                reader=reader,
+                basis=basis,
+                bindings_manifest=bindings_manifest,
+                bindings=bindings,
+                resolved=resolved,
+                payload=payload.value,
+                slots=slots,
+                graph=selected_graph,
+                call=call,
+                encoded=encoded,
+            )
+            if candidate_notes_collector is not None:
+                candidate_notes_collector.extend(_REGISTERED_SQL_STATE_VECTOR_CANDIDATE_NOTES)
+            return
     captured = call.input_values
     if tuple(item.slot_id for item in captured) != ("baseline", "scenario") or not {
         "baseline",
@@ -439,12 +483,213 @@ def _reconcile_selected_sql_inputs(
                 raise ValueError("registered_sql_replay_method_input_mismatch")
 
 
+def _reconcile_selected_sql_state_vectors(
+    *,
+    reader: _BoundedExecutionSourceReader,
+    basis: FoundryExecutionInputBasis,
+    bindings_manifest: ArtifactManifest,
+    bindings: FoundryInputBindings,
+    resolved: ResolvedInputBindingManifest,
+    slots: SlotRegistry,
+    graph: ProgramGraph,
+    call: _VerifiedRestrictedExAnteCall,
+    payload: object,
+    encoded: bytes,
+) -> None:
+    """Reopen keyed SQL rows and prove they match the axis and actual method call."""
+    from collections.abc import Mapping
+
+    import numpy as np
+
+    from polisyos.core.contracts.entity_axis import SelectedEntityAxis
+    from polisyos.core.contracts.model_input_requirements import load_model_input_obligation_set
+    from polisyos.core.contracts.semantic_input_binding import ResolvedInputBindingManifest
+    from polisyos.foundry.data_plane.bindings import require_resolved_input_binding_manifest_edge
+    from polisyos.foundry.data_plane.sql_state_vectors import (
+        align_registered_sql_state_vector_rows_to_axis,
+        verify_registered_sql_state_vector_axis,
+    )
+    from polisyos.ir.kernel.slots import SlotScope, SlotValueType
+
+    if (
+        bindings.schema_version != "1.3"
+        or bindings.resolved_binding_manifest_ref is None
+        or bindings.registered_sql_admission_ref is None
+        or resolved.schema_version != "5.0"
+        or not _same(bindings.data_snapshot_ref, basis.data_snapshot_ref)
+        or not _same(bindings.bound_state_snapshot_ref, basis.bound_state_snapshot_ref)
+        or not _same(bindings.registered_sql_admission_ref, basis.registered_sql_admission_ref)
+        or not _same(resolved.data_snapshot_ref, basis.data_snapshot_ref)
+        or not resolved.sql_state_vectors
+        or resolved.measurements
+        or resolved.derivations
+        or resolved.method_input_steps
+        or resolved.entity_vector_steps
+        or resolved.retained_binding_ids
+        or not set(_REGISTERED_SQL_STATE_VECTOR_CANDIDATE_NOTES).issubset(bindings.notes)
+    ):
+        raise ValueError("registered_sql_state_vector_profile_not_established")
+    require_resolved_input_binding_manifest_edge(bindings, bindings_manifest)
+    manifest, selected = reader.read_typed_model(
+        ResolvedInputBindingManifest, bindings.resolved_binding_manifest_ref
+    )
+    if selected != resolved or manifest.artifact_schema != SchemaInfo(
+        name=ResolvedInputBindingManifest.ARTIFACT_SCHEMA_NAME, version="5.0"
+    ):
+        raise ValueError("registered_sql_state_vector_manifest_profile_mismatch")
+    selected.require_lineage(manifest)
+
+    rows = resolved.sql_state_vectors
+    rules = tuple(bindings.rules)
+    if (
+        tuple(row.binding_id for row in rows) != tuple(sorted(row.binding_id for row in rows))
+        or tuple(rule.binding_id for rule in rules)
+        != tuple(sorted(rule.binding_id for rule in rules))
+        or tuple(row.binding_id for row in rows) != tuple(rule.binding_id for rule in rules)
+        or not rules
+        or any(
+            row.source_path != rule.source_path
+            or row.entity_id_source_path != rule.entity_id_source_path
+            for row, rule in zip(rows, rules, strict=True)
+        )
+    ):
+        raise ValueError("registered_sql_state_vector_rule_inventory_mismatch")
+
+    semantic_store = reader.semantic_input_reader()
+    obligation_set, obligations = load_model_input_obligation_set(
+        semantic_store, resolved.model_input_obligation_set_ref
+    )
+    selected_refs = tuple(artifact_ref_identity_key(row.model_input_obligation_ref) for row in rows)
+    set_refs = tuple(artifact_ref_identity_key(ref) for ref in obligation_set.obligation_refs)
+    if (
+        len(set(selected_refs)) != len(selected_refs)
+        or len(set_refs) != len(selected_refs)
+        or set(set_refs) != set(selected_refs)
+        or not _same(obligation_set.invocation.program_graph_ref, basis.program_graph_ref)
+        or not _same(obligation_set.invocation.exec_plan_ref, basis.exec_plan_ref)
+        or not _same(obligation_set.invocation.registry_bundle_ref, basis.runtime_registry_ref)
+        or obligation_set.invocation.steps != (basis.effective_step,)
+    ):
+        raise ValueError("registered_sql_state_vector_obligation_set_mismatch")
+    obligations_by_ref = {
+        artifact_ref_identity_key(ref): obligation
+        for ref, obligation in zip(obligation_set.obligation_refs, obligations, strict=True)
+    }
+    ports: dict[str, Any] = {}
+    for row, rule in zip(rows, rules, strict=True):
+        obligation = obligations_by_ref.get(
+            artifact_ref_identity_key(row.model_input_obligation_ref)
+        )
+        if (
+            obligation is None
+            or not _same(obligation.program_graph_ref, basis.program_graph_ref)
+            or not _same(obligation.exec_plan_ref, basis.exec_plan_ref)
+            or not _same(obligation.registry_bundle_ref, basis.runtime_registry_ref)
+            or obligation.port.port_id != row.port_id
+            or obligation.port.carrier != "state_path"
+            or obligation.port.purpose != "initial_state"
+            or obligation.port.slot_id != rule.target_slot_id
+            or obligation.port.state_path is None
+            or obligation.port.entity_axis_ref is None
+            or obligation.port.physical_encoding is None
+        ):
+            raise ValueError("registered_sql_state_vector_obligation_port_mismatch")
+        slot = slots.slots.get(obligation.port.slot_id)
+        if (
+            slot is None
+            or slot.scope != SlotScope.PER_AGENT
+            or slot.value_type != SlotValueType.DECIMAL
+            or slot.state_path != obligation.port.state_path
+            or slot.dtype != obligation.port.physical_encoding.dtype
+            or slot.shape != ["n_agents"]
+        ):
+            raise ValueError("registered_sql_state_vector_slot_profile_mismatch")
+        ports[row.binding_id] = obligation.port
+
+    axis_refs = tuple(artifact_ref_identity_key(port.entity_axis_ref) for port in ports.values())
+    if not axis_refs or len(set(axis_refs)) != 1:
+        raise ValueError("registered_sql_state_vector_axis_reference_mismatch")
+    axis_ref = next(port.entity_axis_ref for port in ports.values())
+    axis_manifest, axis, _, _ = reader.read_typed_model(SelectedEntityAxis, axis_ref)
+    if axis_manifest.artifact_schema != SelectedEntityAxis.ARTIFACT_SCHEMA:
+        raise ValueError("registered_sql_state_vector_axis_schema_mismatch")
+    if any(member.kind != "integer" or type(member.value) is not int for member in axis.members):
+        raise ValueError("registered_sql_state_vector_axis_integer_members_required")
+    axis_ids = tuple(member.value for member in axis.members)
+    aligned = align_registered_sql_state_vector_rows_to_axis(payload, rules, axis_ids)
+    verify_registered_sql_state_vector_axis(aligned, ports, axis, axis_ref=axis_ref)
+
+    method_nodes = [node for node in graph.nodes if node.node_kind == "method"]
+    if len(method_nodes) != 1 or method_nodes[0].node_id != call.occurrence.node_id:
+        raise ValueError("registered_sql_state_vector_single_method_required")
+    input_ports = method_nodes[0].input_ports
+    if not isinstance(input_ports, Mapping) or len(input_ports) != len(rows):
+        raise ValueError("registered_sql_state_vector_graph_ports_not_established")
+    input_slot_by_binding: dict[str, str] = {}
+    for row in rows:
+        port = ports[row.binding_id]
+        matches = [
+            input_slot_id
+            for input_slot_id, source in input_ports.items()
+            if getattr(source, "source_kind", None) == "registry_slot"
+            and getattr(source, "slot_id", None) == port.slot_id
+        ]
+        if len(matches) != 1:
+            raise ValueError("registered_sql_state_vector_graph_binding_mismatch")
+        input_slot_by_binding[row.binding_id] = matches[0]
+    captured_by_slot = {item.slot_id: item for item in call.input_values}
+    if (
+        len(captured_by_slot) != len(call.input_values)
+        or set(captured_by_slot) != set(input_ports)
+        or set(input_slot_by_binding.values()) != set(captured_by_slot)
+    ):
+        raise ValueError("registered_sql_state_vector_capture_inventory_mismatch")
+
+    with np.load(BytesIO(encoded), allow_pickle=False) as arrays:
+        if "agents.agent_id" not in arrays:
+            raise ValueError("registered_sql_state_vector_state_axis_missing")
+        state_ids = np.asarray(arrays["agents.agent_id"])
+        expected_ids = np.asarray(axis_ids, dtype=np.int32)
+        if (
+            state_ids.dtype != expected_ids.dtype
+            or state_ids.shape != expected_ids.shape
+            or state_ids.tobytes(order="C") != expected_ids.tobytes(order="C")
+        ):
+            raise ValueError("registered_sql_state_vector_state_axis_mismatch")
+        for row in rows:
+            port = ports[row.binding_id]
+            path = port.state_path
+            if path is None or path not in arrays:
+                raise ValueError("registered_sql_state_vector_state_path_missing")
+            state_values = np.asarray(arrays[path])
+            expected = np.asarray(
+                aligned.values_by_binding_id[row.binding_id], dtype=state_values.dtype
+            )
+            captured = captured_by_slot[input_slot_by_binding[row.binding_id]]
+            captured_values = np.asarray(captured.values, dtype=state_values.dtype).reshape(
+                captured.shape
+            )
+            if (
+                port.physical_encoding is None
+                or state_values.dtype != np.dtype(port.physical_encoding.dtype)
+                or state_values.shape != (axis.cardinality,)
+                or expected.shape != state_values.shape
+                or expected.tobytes(order="C") != state_values.tobytes(order="C")
+                or captured.dtype != state_values.dtype.str
+                or captured.shape != state_values.shape
+                or captured_values.tobytes(order="C") != state_values.tobytes(order="C")
+            ):
+                raise ValueError("registered_sql_state_vector_dispatch_value_mismatch")
+
+
 def read_registered_sql_source_use(
     *,
     store: ArtifactStore,
     control: ControlPlaneService,
     run: IndexedRunRecord,
     simulation_ref: ArtifactRef,
+    _aggregate_read_budget: _ProjectionReadBudget | None = None,
+    _candidate_notes_collector: list[str] | None = None,
 ) -> ExAnteSourceUseDebugView:
     """Recompute one profile and query the installed C105 owner at every read.
 
@@ -472,7 +717,7 @@ def read_registered_sql_source_use(
     owner = control._decision_validity_service
     if not tenant or not cell or owner is None or owner._store is not store:
         return _unknown("registered_sql_owner_or_scope_not_established")
-    aggregate_budget = _ProjectionReadBudget()
+    aggregate_budget = _aggregate_read_budget or _ProjectionReadBudget()
     try:
         _require_runtime_ambient_ownership(store)
         with tenant_scope(None, tenant_id=tenant, cell_id=cell):
@@ -536,7 +781,14 @@ def read_registered_sql_source_use(
                 )
             ):
                 raise ValueError("registered_sql_restricted_graph_not_established")
-            _reconcile_selected_sql_inputs(store, basis=basis, call=call, budget=budget)
+            _reconcile_selected_sql_inputs(
+                store,
+                basis=basis,
+                graph=graph,
+                call=call,
+                budget=budget,
+                candidate_notes_collector=_candidate_notes_collector,
+            )
             source_ref = basis.registered_sql_admission_ref
             carrier = _registered_source_carrier(
                 reader,
@@ -788,12 +1040,181 @@ def _read_registered_graph_occurrences(
     return tuple(rows)
 
 
+def _selected_sql_state_vector_profile(
+    *,
+    store: ArtifactStore,
+    control: ControlPlaneService,
+    run: IndexedRunRecord,
+    simulation_ref: ArtifactRef,
+    budget: _ProjectionReadBudget,
+) -> bool:
+    """Select the v5 keyed-vector consumer from actual persisted lineage."""
+    from polisyos.core.contracts.semantic_input_binding import ResolvedInputBindingManifest
+    from polisyos.foundry.data_plane.bindings import require_resolved_input_binding_manifest_edge
+    from polisyos.foundry.execute import admit_execution_source_bounded
+    from polisyos.scientist.nodes.builtins.decide.policy_runtime_method_metrics import (
+        _BoundedExecutionSourceReader,
+    )
+
+    tenant, cell = run.details.tenant_id, run.details.cell_id
+    if not tenant or not cell:
+        raise ValueError("registered_sql_selected_profile_scope_missing")
+    scope = get_current_access_scope_or_none()
+    owner = control._decision_validity_service
+    if (
+        not isinstance(scope, AccessScope)
+        or (scope.tenant_id, scope.cell_id) != (tenant, cell)
+        or owner is None
+        or owner._store is not store
+    ):
+        raise ValueError("registered_sql_selected_profile_owner_or_scope_not_established")
+    _require_runtime_ambient_ownership(store)
+    with tenant_scope(None, tenant_id=tenant, cell_id=cell):
+        selection = _selected_terminal_graph_execution(
+            store,
+            control=control,
+            run=run,
+            simulation_ref=simulation_ref,
+            tenant=tenant,
+            cell=cell,
+            budget=budget,
+        )
+        reader = _BoundedExecutionSourceReader(cast("Any", store), budget)
+        before = budget.observed_bytes
+        admission = admit_execution_source_bounded(
+            store,
+            SimulationResultRef.model_validate(selection.simulation_result_ref.model_dump()),
+            reader=reader,
+        )
+        if (
+            admission.mode != "single_step_basis"
+            or admission.basis is None
+            or admission.source_read_bytes != budget.observed_bytes - before
+            or admission.basis.registered_sql_admission_ref is None
+        ):
+            raise ValueError("registered_sql_selected_profile_basis_not_established")
+        basis = admission.basis
+        bindings_manifest, bindings, _, _ = reader.read_typed_model(
+            FoundryInputBindings, basis.input_bindings_ref
+        )
+        if (
+            bindings.schema_version != "1.3"
+            or bindings.resolved_binding_manifest_ref is None
+            or not _same(bindings.registered_sql_admission_ref, basis.registered_sql_admission_ref)
+            or not _same(bindings.data_snapshot_ref, basis.data_snapshot_ref)
+        ):
+            return False
+        require_resolved_input_binding_manifest_edge(bindings, bindings_manifest)
+        resolved_manifest, resolved, _, _ = reader.read_typed_model(
+            ResolvedInputBindingManifest, bindings.resolved_binding_manifest_ref
+        )
+        if resolved.schema_version != "5.0":
+            return False
+        if resolved_manifest.artifact_schema != SchemaInfo(
+            name=ResolvedInputBindingManifest.ARTIFACT_SCHEMA_NAME, version="5.0"
+        ) or not _same(resolved.data_snapshot_ref, basis.data_snapshot_ref):
+            raise ValueError("registered_sql_state_vector_manifest_profile_mismatch")
+        resolved.require_lineage(resolved_manifest)
+        if not set(_REGISTERED_SQL_STATE_VECTOR_CANDIDATE_NOTES).issubset(bindings.notes):
+            raise ValueError("registered_sql_state_vector_candidate_limits_not_established")
+        return True
+
+
+def read_registered_sql_debug_projection(
+    *,
+    store: ArtifactStore,
+    control: ControlPlaneService,
+    run: IndexedRunRecord,
+    simulation_ref: ArtifactRef,
+    simulation_notes: tuple[str, ...],
+) -> tuple[
+    ExAnteSourceUseDebugView | None,
+    RegisteredSQLGraphSourceUseDebugView | None,
+    tuple[str, ...],
+]:
+    """Route one bounded SQL debug read by the selected persisted input profile.
+
+    Complete legacy SQL-measurement limitations route to the graph-scalar
+    projection, except when exact v1.3/v5 SQL-vector lineage selects the
+    restricted ex-ante reader. A partial limitation set cannot select either
+    consumer because it may describe a mixed or incomplete product.
+    """
+    from polisyos.core.contracts.variable_binding import REGISTERED_SQL_MEASUREMENT_LIMITATIONS
+    from polisyos.scientist.nodes.builtins.decide.policy_runtime_method_metrics import (
+        _ProjectionReadBudget,
+    )
+
+    expected = {
+        f"semantic_input_limitation:{code}" for code in REGISTERED_SQL_MEASUREMENT_LIMITATIONS
+    }
+    present = expected.intersection(simulation_notes)
+    if present and present != expected:
+        return (
+            _unknown("registered_sql_mixed_limitation_profile_not_established"),
+            None,
+            (),
+        )
+    if not present:
+        candidate_notes: list[str] = []
+        source_use = read_registered_sql_source_use(
+            store=store,
+            control=control,
+            run=run,
+            simulation_ref=simulation_ref,
+            _candidate_notes_collector=candidate_notes,
+        )
+        return (
+            source_use,
+            None,
+            tuple(candidate_notes),
+        )
+
+    budget = _ProjectionReadBudget()
+    try:
+        vector_profile = _selected_sql_state_vector_profile(
+            store=store,
+            control=control,
+            run=run,
+            simulation_ref=simulation_ref,
+            budget=budget,
+        )
+    except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError):
+        return None, _unknown_graph("registered_sql_selected_profile_not_established"), ()
+    if vector_profile:
+        candidate_notes = []
+        source_use = read_registered_sql_source_use(
+            store=store,
+            control=control,
+            run=run,
+            simulation_ref=simulation_ref,
+            _aggregate_read_budget=budget,
+            _candidate_notes_collector=candidate_notes,
+        )
+        return (
+            source_use,
+            None,
+            tuple(candidate_notes),
+        )
+    return (
+        None,
+        read_registered_sql_graph_source_use(
+            store=store,
+            control=control,
+            run=run,
+            simulation_ref=simulation_ref,
+            _aggregate_read_budget=budget,
+        ),
+        (),
+    )
+
+
 def read_registered_sql_graph_source_use(
     *,
     store: ArtifactStore,
     control: ControlPlaneService,
     run: IndexedRunRecord,
     simulation_ref: ArtifactRef,
+    _aggregate_read_budget: _ProjectionReadBudget | None = None,
 ) -> RegisteredSQLGraphSourceUseDebugView:
     """Read current applicability for one bounded SQL-backed candidate graph result."""
     from polisyos.foundry.execute import admit_execution_source_bounded
@@ -816,7 +1237,7 @@ def read_registered_sql_graph_source_use(
         return RegisteredSQLGraphSourceUseDebugView(
             status="unknown", limitations=("registered_sql_graph_caller_scope_not_established",)
         )
-    budget = _ProjectionReadBudget()
+    budget = _aggregate_read_budget or _ProjectionReadBudget()
     try:
         _require_runtime_ambient_ownership(store)
         with tenant_scope(None, tenant_id=tenant, cell_id=cell):

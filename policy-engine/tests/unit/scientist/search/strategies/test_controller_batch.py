@@ -325,6 +325,7 @@ def test_explicit_generation_notice_controls_retry_and_precedes_evaluation(
 ) -> None:
     from polisyos.scientist.methods.search import service
     from polisyos.scientist.methods.search.contracts import GenerationNotice, GenerationTransition
+
     actual_context = {"cumulative_cost_usd": 0.0, "selected_resource": "missing"}
     pauses: list[float] = []
     monkeypatch.setattr(service, "sleep", pauses.append)
@@ -400,6 +401,7 @@ def test_explicit_generation_notice_controls_retry_and_precedes_evaluation(
 @pytest.mark.parametrize("cost_budget", [1.0, 3.0])
 def test_terminal_generation_notice_evaluates_only_admitted_prefix(cost_budget: float) -> None:
     from polisyos.scientist.methods.search.contracts import GenerationNotice, GenerationTransition
+
     class Source:
         calls = 0
 

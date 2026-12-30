@@ -417,6 +417,7 @@ def _double_resume_worker(
                     timeout_seconds=resource_kwargs["resource_execution_timeout_s"],
                 )
             else:
+
                 class FirstStop(CASCheckpointHook):
                     def on_node_complete(self, **kwargs: Any) -> Any:
                         result = super().on_node_complete(**kwargs)
@@ -458,9 +459,7 @@ def _double_resume_worker(
             **resource_kwargs,
         )
     elif stage == 2:
-        resume_budget_kwargs = (
-            {"require_reconciled_attempts": True} if resource_kwargs else {}
-        )
+        resume_budget_kwargs = {"require_reconciled_attempts": True} if resource_kwargs else {}
         result = resume_from_checkpoint(
             store,
             run_id,

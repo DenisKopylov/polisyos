@@ -397,6 +397,7 @@ def test_three_child_overlay_marks_only_fresh_synthetic_critic_subjects() -> Non
         if row.get("design_problem_id") == _RECORDING_ID
     )
     original = copy.deepcopy(source)
+
     def critic_payload(recording: dict[str, Any]) -> dict[str, Any]:
         (index,) = tuple(
             index for index, row in enumerate(recording["responses"]) if row.get("role") == "critic"

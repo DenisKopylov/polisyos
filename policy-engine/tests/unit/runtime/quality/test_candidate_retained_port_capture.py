@@ -221,9 +221,7 @@ def test_retained_port_refuses_changed_ledger_before_capture_write(
         case.binding.tenant_id, cell_id=case.binding.cell_id
     )
 
-    def parent(
-        kind: str, label: str, *, schema: SchemaInfo | None = None
-    ) -> ArtifactRef:
+    def parent(kind: str, label: str, *, schema: SchemaInfo | None = None) -> ArtifactRef:
         return store.put_json(
             {"component_parent": label},
             ArtifactWriteOptions(kind=kind, media_type="application/json", schema=schema),

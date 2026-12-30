@@ -8061,9 +8061,7 @@ async def test_pre_n9_rechecks_canonical_identity_without_refusing_candidates(
     candidate_issue_codes = {issue["code"] for issue in candidate_issues}
     if loaded_identities[0] != loaded_identities[1]:
         stale_issue = next(
-            issue
-            for issue in candidate_issues
-            if issue["code"] == "strangle_receipt_stale"
+            issue for issue in candidate_issues if issue["code"] == "strangle_receipt_stale"
         )
         assert stale_issue["reason"] == "generation_cycle_deployment_identity_mismatch"
         assert capture_count == 3

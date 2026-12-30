@@ -206,9 +206,7 @@ async def test_first_n5_prior_requires_real_selected_v3_and_exact_scheduler_defe
             type(proposal_run).__name__,
             tuple(
                 (item.organ, item.reason, item.details)
-                for item in getattr(
-                    getattr(proposal_run, "result", None), "degraded_artifacts", ()
-                )
+                for item in getattr(getattr(proposal_run, "result", None), "degraded_artifacts", ())
             ),
         )
         # This recorded gateway capture includes three drafter-multipass calls

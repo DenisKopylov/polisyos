@@ -682,9 +682,8 @@ def test_current_fold_uses_exact_v2_history_for_the_selected_head(
     def selected_profile_adapter(selected_store, receipt_ref, profile):
         assert selected_store is cas
         manifest = manifests_by_ref[receipt_ref]
-        if (
-            type(manifest) is not ArtifactManifest
-            or profile != artifact_manifest_profile_sha256(manifest)
+        if type(manifest) is not ArtifactManifest or profile != artifact_manifest_profile_sha256(
+            manifest
         ):
             raise ValueError("component_receipt_profile_mismatch")
         return manifest

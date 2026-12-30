@@ -817,9 +817,7 @@ def test_unknown_stage_b_failure_is_not_numerical_invalidity(
         calls += 1
         if calls == (33 if adaptive else 1):
             raise error
-        return _candidate_cost_simulation_result(
-            math.nan if not adaptive and calls == 2 else 2.0
-        )
+        return _candidate_cost_simulation_result(math.nan if not adaptive and calls == 2 else 2.0)
 
     space = SearchSpace([ParameterBounds(name="p0", lower=-1.0, upper=1.0)])
     report = run_stress_test(

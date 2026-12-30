@@ -254,9 +254,7 @@ async def test_zero_budget_n6_retains_real_selected_n4_source_without_n5(
                     item.reason,
                     item.details,
                 )
-                for item in getattr(
-                    getattr(proposal_run, "result", None), "degraded_artifacts", ()
-                )
+                for item in getattr(getattr(proposal_run, "result", None), "degraded_artifacts", ())
             ),
         )
         assert (

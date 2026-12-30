@@ -92,9 +92,9 @@ def test_full_workflow_trace_consistency(in_memory_exporter, monkeypatch, tmp_pa
         ),
     )
     trinity_ref = ArtifactRef.model_validate(
-        persist_trinity_bundle_artifact(
-            ensure_ir_artifact_store(store), trinity_bundle
-        ).model_dump(mode="python")
+        persist_trinity_bundle_artifact(ensure_ir_artifact_store(store), trinity_bundle).model_dump(
+            mode="python"
+        )
     )
 
     initial_state = {

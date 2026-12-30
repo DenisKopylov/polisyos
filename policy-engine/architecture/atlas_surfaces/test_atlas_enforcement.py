@@ -818,7 +818,9 @@ class AtlasEnforcementTests(unittest.TestCase):
                     before_render
                     == after_render
                     == {
-                        "apps/runtime-dashboard/src/nested/owner.tsx": "export const owner = true;\n",
+                        "apps/runtime-dashboard/src/nested/owner.tsx": (
+                            "export const owner = true;\n"
+                        ),
                         "apps/runtime-dashboard/src/owner.ts": "export const visible = true;\n",
                     }
                 )

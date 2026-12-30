@@ -533,9 +533,10 @@ def test_runtime_session_recomputes_indexed_balance_before_selection(
         assert session.selection_vector.metadata[
             "policy_runtime_selected_period_deficit_projection_ref"
         ] == selected_projection_ref.model_dump(mode="json")
-        assert session.selection_vector.metadata[
-            "policy_runtime_selected_period_deficit_score"
-        ] == projection_score
+        assert (
+            session.selection_vector.metadata["policy_runtime_selected_period_deficit_score"]
+            == projection_score
+        )
         assert measurement.objective_status == "not_established"
 
     selection_ref = session.selection_vector_ref

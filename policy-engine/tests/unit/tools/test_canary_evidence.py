@@ -4229,8 +4229,7 @@ def test_canary_scorecard_rebuild_reopens_only_the_first_verified_run_cost_ref(
         "authority_level": "production",
         "public_impact": "high",
         "evidence_lines": [
-            {"line_id": f"line-{index}", "source_ref": f"source-{index}"}
-            for index in range(4)
+            {"line_id": f"line-{index}", "source_ref": f"source-{index}"} for index in range(4)
         ],
         "scientist_budget_usd": 6,
         "scientist_actual_cost_usd": 5,
@@ -4425,11 +4424,12 @@ def test_canary_scorecard_rebuild_reopens_only_the_first_verified_run_cost_ref(
     assert projected_job is not None
     assert projected_run is None
     assert job_payload == source_job
-    assert RuntimeQualityAuthorityRefs.from_runtime_payloads(
-        job_payload=projected_job,
-    ).get_selected_ref(
-        canary_evidence_module.RUN_COST_PROPORTIONALITY_LEDGER_REF_KEY
-    ) == first_ref
+    assert (
+        RuntimeQualityAuthorityRefs.from_runtime_payloads(
+            job_payload=projected_job,
+        ).get_selected_ref(canary_evidence_module.RUN_COST_PROPORTIONALITY_LEDGER_REF_KEY)
+        == first_ref
+    )
 
     second_scorecard = _build_quality_scorecard_impl(
         canary_kind="production",

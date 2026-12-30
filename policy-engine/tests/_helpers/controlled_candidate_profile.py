@@ -1015,8 +1015,7 @@ class _ControlledSyntheticScopeCriticReplayClient:
         n4_contract._validate_recording_fixture(recording)
         n4_contract._validate_recording_fixture(controlled)
         if (
-            controlled.get("recording_source")
-            != "synthetic_controlled_overlay_of_recorded_capture"
+            controlled.get("recording_source") != "synthetic_controlled_overlay_of_recorded_capture"
             or controlled.get("derived_from_recording_id") != recording.get("recording_id")
             or controlled.get("derived_from_content_hash")
             != recording.get("recording_content_hash")

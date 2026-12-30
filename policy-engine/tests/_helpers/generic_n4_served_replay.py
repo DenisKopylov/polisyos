@@ -3910,9 +3910,7 @@ async def prepare_generic_n4_served_replay(
             expected_compiled_profile_selection_ref=expected_selection_ref,
         )
         controlled_candidate_gateway.set_fixture(
-            copy.deepcopy(recording)
-            if recording_mode == "original_second_capture"
-            else recording,
+            copy.deepcopy(recording) if recording_mode == "original_second_capture" else recording,
             problem=recorded_problem,
             provider_profile=provider_profile,
             compiler_reply_factory=compiler_reply_factory,

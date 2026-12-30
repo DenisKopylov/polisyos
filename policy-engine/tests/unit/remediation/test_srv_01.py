@@ -304,9 +304,7 @@ def test_explicit_ask_goal_and_space_reach_the_traced_producer_and_selected_reco
 
     client = PromptClient()
     controller = SearchController(
-        SearchConfig(
-            MaxIterations(4), _candidate_cost_objective()
-        ),
+        SearchConfig(MaxIterations(4), _candidate_cost_objective()),
         candidate_generator=TracedLLMCandidateGenerator(
             client=client,  # type: ignore[arg-type]
             system_prompt="Choose the requested endpoint in the search bounds.",

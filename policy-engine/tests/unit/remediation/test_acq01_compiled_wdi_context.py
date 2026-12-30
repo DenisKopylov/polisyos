@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -61,6 +62,7 @@ def test_n7_controller_rebuilds_wdi_context_from_persisted_compiler_basis(
         require_catalog_source_registry_binding,
     )
     from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
+    from tests._helpers import selected_substrate_source_context
     from tests._helpers.catalog_source_admission import _write_substrate_catalog_fixture
     from tests.unit.remediation.test_acq_01 import (
         _acq01_verified_job_execution,
@@ -141,6 +143,15 @@ def test_n7_controller_rebuilds_wdi_context_from_persisted_compiler_basis(
             candidate_id="candidate_metric_test",
         )
         compiler_spec = _compiled_data_requirement_spec(problem, family=expected_family)
+
+        def reject_unselected_catalog(*_args: Any, **_kwargs: Any) -> None:
+            pytest.fail("N7 discarded its selected publisher in favor of an ambient catalog.")
+
+        monkeypatch.setattr(
+            selected_substrate_source_context,
+            "select_substrate_source_context",
+            reject_unselected_catalog,
+        )
         with (
             _real_acq01_route(
                 tmp_path / "selected-wdi-route",
@@ -449,3 +460,32 @@ def test_n7_controller_rebuilds_wdi_context_from_persisted_compiler_basis(
                     assert len(simulation.observations) == 1
                     assert controller._candidate_cycle_context_job_ref == prior_context_ref
                     assert controller._cycle_substrate_context is prior_context
+
+
+def test_n7_selected_catalog_refuses_conflicting_regime_version(tmp_path: Path) -> None:
+    """Rebuild with a changed data-catalog regime while retaining the code-owned epoch."""
+    from polisyos.runtime.quality.substrate_registry import (
+        SubstrateRegistryError,
+        default_substrate_catalog_paths,
+        load_l5_catalog_authority,
+    )
+    from tests._helpers.catalog_source_admission import _write_substrate_catalog_fixture
+
+    _write_substrate_catalog_fixture(tmp_path, include_graphs=False)
+    paths = default_substrate_catalog_paths(tmp_path)
+    correct = load_l5_catalog_authority(paths, repo_root=tmp_path)
+    expected = correct.latest_schema_regime()
+    epoch_path = paths.epoch_schema_regime_registry_path
+    assert epoch_path is not None
+
+    data_registry = json.loads(paths.schema_regime_registry_path.read_bytes())
+    epoch_registry = json.loads(epoch_path.read_bytes())
+    regime_id = expected.schema_regime_id
+    data_registry["regimes"][regime_id] = dict(epoch_registry["regimes"][regime_id])
+    data_registry["regimes"][regime_id]["source_version"] = "wrong-owner-version"
+    paths.schema_regime_registry_path.write_text(json.dumps(data_registry), encoding="utf-8")
+
+    with pytest.raises(SubstrateRegistryError) as failure:
+        load_l5_catalog_authority(paths, repo_root=tmp_path)
+    assert failure.value.code == "l5_schema_regime_owner_sources_disagree"
+    assert regime_id in str(failure.value)
